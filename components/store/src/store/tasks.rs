@@ -93,7 +93,7 @@ pub struct Rows {
 }
 
 impl Domain for TaskTables {
-    const FORMAT: u32 = ledger_format::TASKS;
+    const FORMAT: u32 = ledger_format::WORK;
     type Rows = Rows;
 
     fn place(store: &Store) -> &Place<Self> {

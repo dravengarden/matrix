@@ -77,9 +77,7 @@ async fn start_with(dir: &Path, actors: bool) -> anyhow::Result<Running> {
     args.database_url = Some(format!("sqlite://{}?mode=rwc", main.display()));
     let plugins = PluginDir::open(&args.data_dir)?;
     let mut lifetime = PersistenceLifetime::default();
-    if actors {
-        lifetime.run_session_actors();
-    }
+    lifetime.set_session_actors(actors);
     lifetime.install_lock(ControllerLock::acquire(&plugins)?);
     let identity = crate::service_identity::load_or_create(&args.data_dir)?;
     let auth = provider_accounts::retirement::open_provider_auth(&args.data_dir)?;
@@ -452,7 +450,7 @@ async fn without_the_ledger_only_the_moved_session_is_unavailable() {
     let moved = mark(dir);
     hide(dir);
     // No release that moves sessions has run on this host.
-    set_floor(dir, matrix_server_runtime::ledger_format::READER);
+    set_floor(dir, matrix_server_runtime::ledger_format::SESSIONS - 1);
     for (broken, actors, other) in [
         (false, false, OTHERS[0]),
         (false, true, OTHERS[1]),
@@ -927,7 +925,7 @@ async fn a_start_that_holds_every_session_says_why_and_what_to_do() {
 async fn a_floor_without_sessions_holds_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
-    set_floor(dir, matrix_server_runtime::ledger_format::READER);
+    set_floor(dir, matrix_server_runtime::ledger_format::SESSIONS - 1);
     let running = start(dir).await;
     seed(&running, dir).await;
     running.stop().await;

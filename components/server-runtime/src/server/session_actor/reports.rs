@@ -182,7 +182,11 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Reports<B, E> {
             stored,
             command: None,
         };
-        if matches!(report.rule, Rule::CameBack { .. } | Rule::Inherited { .. }) {
+        let brings_text = matches!(
+            report.rule,
+            Rule::CameBack { .. } | Rule::Inherited { .. } | Rule::ArmWakeup { .. }
+        );
+        if brings_text {
             report.fall_back();
         }
         let backlog = self.waiting.entry(session).or_default();
@@ -218,9 +222,19 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Reports<B, E> {
 
     async fn bring_to(&self, session: &str, backlog: &mut Backlog) {
         while let Some(report) = backlog.reports.front_mut() {
-            // It was deleted for good, and nobody needs its reports.
+            // It was deleted for good, or the Hub has it, which knows the rest.
             if !self.hub.is_actor_session(session) {
-                backlog.reports.clear();
+                for report in backlog.reports.drain(..) {
+                    match (report.rule, report.text) {
+                        (Rule::AbandonEdit { id, epoch }, _) => {
+                            self.hub.release_edit(session, id, epoch);
+                        }
+                        (Rule::ArmWakeup { at_ms, .. }, Some(text)) => {
+                            self.hub.schedule_wakeup_at(session, at_ms, text.text);
+                        }
+                        _ => {}
+                    }
+                }
                 backlog.again = None;
                 return;
             }

@@ -124,8 +124,7 @@
   },
   "components/server-accounts/src/server/provider_accounts/usage.rs": {
     "call:clear_native_login_renewal": 1,
-    "call:record_native_login_renewal": 2,
-    "call:reset_notice": 1
+    "call:record_native_login_renewal": 2
   },
   "components/server-accounts/src/server/provider_accounts/usage/pools.rs": {
     "call:record_verified_pool": 1
@@ -577,7 +576,7 @@
   "components/server-runtime/src/server/client_commands/actor.rs": {
     "call:add_draft": 1,
     "call:move_draft": 3,
-    "call:release_actor_edit": 1
+    "call:release_edit": 1
   },
   "components/server-runtime/src/server/client_commands/clear.rs": {
     "call:begin_clear_discarding": 1,
@@ -718,7 +717,7 @@
     "ordering:folders": 2
   },
   "components/server-runtime/src/server/library/transfers.rs": {
-    "call:commit_durable_draft_transfer": 2,
+    "call:commit_durable_draft_transfer": 1,
     "call:release_restored_draft": 1,
     "call:reserve_draft_for_transfer": 1,
     "call:stage_atomic_draft_removal": 1,
@@ -864,7 +863,6 @@
     "call:submit_experiment": 1
   },
   "components/server-runtime/src/server/moved_rows.rs": {
-    "call:project_moved_notices": 1,
     "call:project_turn_end": 1,
     "call:settle_new_rows": 1,
     "call:settle_notices_by_rows": 1,
@@ -916,7 +914,7 @@
   },
   "components/server-runtime/src/server/peer_notices/recovery.rs": {
     "call:admit_peer_watch": 2,
-    "call:delete_peer_watch": 3,
+    "call:delete_peer_watch": 2,
     "call:drain_peer_notice": 1,
     "call:note_startup_failure_cleanup": 1,
     "ordering:pending_commit_lock": 1
@@ -990,6 +988,9 @@
     "call:settle_actor_steer": 1,
     "setting:SESSION_DELIVERY_HOLD_PREFIX": 1
   },
+  "components/server-runtime/src/server/session_actor.rs": {
+    "call:trash_facts": 1
+  },
   "components/server-runtime/src/server/session_actor/deleting.rs": {
     "call:set_setting": 2,
     "setting:SESSION_WAITING_DELETION_PREFIX": 1
@@ -1002,8 +1003,12 @@
     "call:retire_lost_handoff": 2,
     "call:settle_actor_prompt": 1
   },
+  "components/server-runtime/src/server/session_actor/import.rs": {
+    "call:trash_facts": 1
+  },
   "components/server-runtime/src/server/session_actor/import/back.rs": {
     "setting:SESSION_AUTOMATIC_RESTART_PREFIX": 1,
+    "setting:SESSION_DELIVERY_HOLD_PREFIX": 1,
     "setting:SESSION_FAILURE_HOLD_PREFIX": 1,
     "setting:SESSION_HELD_SENDS_PREFIX": 1,
     "setting:SESSION_HIBERNATED_PREFIX": 1,
@@ -1013,6 +1018,7 @@
   },
   "components/server-runtime/src/server/session_actor/import/build.rs": {
     "setting:SESSION_AUTOMATIC_RESTART_PREFIX": 1,
+    "setting:SESSION_DELIVERY_HOLD_PREFIX": 1,
     "setting:SESSION_FAILURE_HOLD_PREFIX": 1,
     "setting:SESSION_HELD_SENDS_PREFIX": 1,
     "setting:SESSION_HIBERNATED_PREFIX": 1,
@@ -1022,11 +1028,14 @@
   },
   "components/server-runtime/src/server/session_actor/import/moves.rs": {
     "call:mark_session": 3,
-    "call:move_session": 1
+    "call:move_session": 1,
+    "call:trash_facts": 1,
+    "setting:SESSION_DELIVERY_HOLD_PREFIX": 1
   },
   "components/server-runtime/src/server/session_actor/reports.rs": {
     "call:release_actor_edit": 1,
-    "call:release_edit": 1
+    "call:release_edit": 2,
+    "call:schedule_wakeup_at": 1
   },
   "components/server-runtime/src/server/session_actor/returning.rs": {
     "call:move_draft": 1,
@@ -1451,8 +1460,8 @@
     "setting:SESSION_SWARM_IDENTITY_PREFIX": 3,
     "setting:SESSION_SWARM_POLICY_PREFIX": 3,
     "setting:SESSION_TOOLS_PREFIX": 3,
-    "setting:SESSION_TRASHED_WITH_PREFIX": 3,
     "setting:SESSION_TRASH_KEPT_PREFIX": 3,
+    "setting:SESSION_TRASHED_WITH_PREFIX": 3,
     "setting:SESSION_TRIGGER_PREFIX": 3,
     "setting:SESSION_TURN_BUDGET_PREFIX": 3,
     "setting:SESSION_TURN_GRANTS_PREFIX": 3,
@@ -1509,7 +1518,7 @@
     "setting:SESSION_RESOURCE_WAIT_PREFIX": 1,
     "setting:SESSION_REVIEW_EFFORT_PREFIX": 1,
     "setting:SESSION_SIDEBAR_DETACHED_PREFIX": 1,
-    "setting:SESSION_SOL_DELEGATION_DELIVERY_PREFIX": 1,
+    "setting:SESSION_SOL_DELEGATION_DELIVERY_PREFIX": 2,
     "setting:SESSION_SOL_DELEGATION_PREFIX": 1,
     "setting:SESSION_SOL_DELEGATION_REFUSALS_PREFIX": 1,
     "setting:SESSION_SPAWNED_FROM_PREFIX": 1,
@@ -1522,8 +1531,8 @@
     "setting:SESSION_SWARM_IDENTITY_PREFIX": 1,
     "setting:SESSION_SWARM_POLICY_PREFIX": 1,
     "setting:SESSION_TOOLS_PREFIX": 1,
-    "setting:SESSION_TRASHED_WITH_PREFIX": 1,
     "setting:SESSION_TRASH_KEPT_PREFIX": 1,
+    "setting:SESSION_TRASHED_WITH_PREFIX": 1,
     "setting:SESSION_TRIGGER_PREFIX": 1,
     "setting:SESSION_TURN_BUDGET_PREFIX": 1,
     "setting:SESSION_TURN_GRANTS_PREFIX": 1,
@@ -1535,7 +1544,6 @@
   },
   "components/store/src/session_import/back.rs": {
     "setting:SESSION_CANCELLED_PROMPTS_PREFIX": 1,
-    "setting:SESSION_DELIVERY_HOLD_PREFIX": 1,
     "setting:SESSION_HELD_SENDS_PREFIX": 1,
     "setting:SESSION_IN_FLIGHT_PROMPTS_PREFIX": 1,
     "setting:SESSION_PENDING_UNDELIVERED_NOTICES_PREFIX": 1,
@@ -1590,7 +1598,7 @@
     "call:commit_catalog": 2,
     "call:insert_private_tx": 2,
     "call:project_additions": 1,
-    "call:write_agent": 7,
+    "call:write_agent": 6,
     "call:write_agent_noted": 1,
     "sql:update:session_agents": 1,
     "sql:update:session_folders": 1
@@ -1744,18 +1752,17 @@
     "ordering:folders": 1
   },
   "components/store/src/store/draft_documents/trash.rs": {
-    "call:purge_trashed_drafts_with_restore_receipt": 1,
     "sql:delete_from:draft_document_history": 2,
     "sql:delete_from:draft_document_tombstones": 1,
     "sql:delete_from:draft_document_trash_meta": 3,
     "sql:delete_from:draft_documents": 2,
-    "sql:insert_into:draft_document_owners": 6,
+    "sql:insert_into:draft_document_owners": 4,
     "sql:insert_into:draft_document_purged_ops": 2,
     "sql:insert_into:draft_document_tombstones": 2,
     "sql:insert_into:draft_document_trash_meta": 2,
     "sql:insert_into:draft_workspace_folder_imports": 1,
     "sql:update:draft_document_trash_meta": 1,
-    "sql:update:draft_documents": 3
+    "sql:update:draft_documents": 1
   },
   "components/store/src/store/eval_facts/capture.rs": {
     "call:insert_eval_facts": 2,
@@ -2388,8 +2395,8 @@
     "call:trash_idle_sessions_checked": 1,
     "call:trash_idle_sessions_with_cascade": 1,
     "call:write_trash_state": 2,
-    "setting:SESSION_TRASHED_WITH_PREFIX": 1,
     "setting:SESSION_TRASH_KEPT_PREFIX": 1,
+    "setting:SESSION_TRASHED_WITH_PREFIX": 1,
     "sql:delete_from:settings": 2,
     "sql:insert_into:settings": 1,
     "sql:update:session_folders": 1,
@@ -2397,8 +2404,8 @@
   },
   "components/store/src/store/session_trash/marks.rs": {
     "call:write_trash_state": 1,
-    "setting:SESSION_TRASHED_WITH_PREFIX": 1,
     "setting:SESSION_TRASH_KEPT_PREFIX": 1,
+    "setting:SESSION_TRASHED_WITH_PREFIX": 1,
     "sql:delete_from:settings": 1,
     "sql:insert_into:settings": 1
   },
@@ -2669,7 +2676,7 @@
     "call:sync_worker_background_for_status": 1,
     "call:take_rows_as_stored": 1,
     "ordering:folders": 2,
-    "ordering:sessions": 40,
+    "ordering:sessions": 39,
     "ordering:settings": 4,
     "setting:SESSION_DELIVERY_HOLD_PREFIX": 1,
     "setting:SESSION_PROVIDER_UPDATE_WHEN_IDLE_PREFIX": 2,
@@ -3058,11 +3065,12 @@
   },
   "src/core/hub_wakeup.rs": {
     "call:arm_wakeup_if_current": 1,
-    "call:arm_wakeup_timer": 3,
+    "call:arm_wakeup_timer": 4,
     "call:clear_persisted_wakeup_if_current": 1,
     "call:release_failed_pending_wakeup": 1,
+    "call:schedule_wakeup_at": 1,
     "call:submit_automatic_firing": 1,
-    "ordering:sessions": 10,
+    "ordering:sessions": 13,
     "store_write:DeleteWakeup": 2,
     "store_write:UpsertWakeup": 1
   },
@@ -3119,8 +3127,8 @@
     "setting:SESSION_SIDEBAR_DETACHED_PREFIX": 1,
     "setting:SESSION_SPAWNED_FROM_PREFIX": 1,
     "setting:SESSION_SUBAGENT_PARENT_PREFIX": 1,
-    "setting:SESSION_TRASHED_WITH_PREFIX": 1,
     "setting:SESSION_TRASH_KEPT_PREFIX": 1,
+    "setting:SESSION_TRASHED_WITH_PREFIX": 1,
     "store_write:AppendEvent": 3,
     "store_write:Barrier": 1,
     "store_write:ClearAgentSession": 1,
@@ -3231,12 +3239,14 @@
     "ordering:sessions": 1
   },
   "src/core/session_leaving.rs": {
-    "call:arm_draft_timer": 1,
+    "call:arm_draft_timer": 2,
+    "call:arm_wakeup_timer": 1,
     "call:cancel_draft_timer": 1,
     "call:publish_pending_snapshot": 2,
     "call:set_setting": 1,
-    "ordering:sessions": 3,
+    "ordering:sessions": 4,
     "setting:SESSION_AUTOMATIC_RESTART_PREFIX": 1,
+    "setting:SESSION_DELIVERY_HOLD_PREFIX": 1,
     "setting:SESSION_FAILURE_HOLD_PREFIX": 1,
     "setting:SESSION_HELD_SENDS_PREFIX": 1,
     "setting:SESSION_HIBERNATED_PREFIX": 1,
@@ -3259,8 +3269,8 @@
     "setting:SESSION_CREATED_BY_PREFIX": 1,
     "setting:SESSION_SIDEBAR_DETACHED_PREFIX": 2,
     "setting:SESSION_SPAWNED_FROM_PREFIX": 1,
-    "setting:SESSION_TRASHED_WITH_PREFIX": 1,
-    "setting:SESSION_TRASH_KEPT_PREFIX": 1
+    "setting:SESSION_TRASH_KEPT_PREFIX": 1,
+    "setting:SESSION_TRASHED_WITH_PREFIX": 1
   },
   "src/core/session_residency.rs": {
     "call:arm_restored_dispatches": 1,
@@ -3289,10 +3299,10 @@
     "call:trash_standing": 1,
     "call:trash_state": 6,
     "ordering:folders": 15,
-    "ordering:sessions": 12,
+    "ordering:sessions": 13,
     "ordering:settings": 2,
-    "setting:SESSION_TRASHED_WITH_PREFIX": 2,
     "setting:SESSION_TRASH_KEPT_PREFIX": 1,
+    "setting:SESSION_TRASHED_WITH_PREFIX": 2,
     "store_write:ReplaceSessionFolders": 1,
     "store_write:SetSessionsTrashed": 1,
     "store_write:UpdateSessionPlacement": 1

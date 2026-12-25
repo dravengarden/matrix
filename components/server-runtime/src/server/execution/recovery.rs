@@ -575,6 +575,10 @@ async fn checked(
             .select_environment(&current, &intent.previous.workspace.id)
             .await?;
         check("").await?;
+        if grant.is_some() {
+            super::pause::pause_actor(state, session).await?;
+            check("").await?;
+        }
     }
     if expected == &original {
         if !store
@@ -678,6 +682,7 @@ async fn commit_recovered_binding(
         .accept_execution_recovery(session, pending, prepared)
 }
 
+/// The queue of an actor was paused before the binding changed.
 fn pause_for_operator_maintenance(state: &AppState, session: &str) {
     state.hub.set_paused(session, true);
     // No target effects can pass the intent fence. Cancel is allowed even

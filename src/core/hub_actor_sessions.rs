@@ -52,6 +52,8 @@ pub struct ActorView {
     pub settings: Settings,
     /// The Clear that holds its queue.
     pub clear: Option<String>,
+    /// When the agent wants to be woken.
+    pub wakeup: Option<i64>,
 }
 
 /// A prompt that an actor sent.

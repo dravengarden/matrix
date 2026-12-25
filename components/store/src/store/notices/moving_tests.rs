@@ -57,7 +57,7 @@ impl Start {
             db,
             ledger: Ledger::start(writer),
         };
-        start.reads(ledger_format::WORKFLOWS);
+        start.reads(ledger_format::WORK);
         start
     }
 
@@ -202,7 +202,7 @@ async fn one_format_alone_moves_nothing() {
         let early = start.moves(&hold).await.unwrap_err();
         assert!(format!("{early:#}").contains("rollback_release_unverified"));
     }
-    start.reads(ledger_format::WORKFLOWS);
+    start.reads(ledger_format::WORK);
     // As soon as this process may have one of them in hand, it is too late.
     start.store.calls_may_run();
     let late = start.moves(&hold).await.unwrap_err();
@@ -287,7 +287,7 @@ async fn a_start_finds_them_where_they_are() {
     for (reader, expected) in [
         (Some(ledger_format::EXPERIMENTS), DomainPlace::Main),
         (None, DomainPlace::Main),
-        (Some(ledger_format::WORKFLOWS), DomainPlace::Unreadable),
+        (Some(ledger_format::WORK), DomainPlace::Unreadable),
         (Some(0), DomainPlace::Unreadable),
     ] {
         match reader {
@@ -300,7 +300,7 @@ async fn a_start_finds_them_where_they_are() {
         assert_eq!(place, expected, "{reader:?}");
     }
 
-    start.reads(ledger_format::WORKFLOWS);
+    start.reads(ledger_format::WORK);
     let hold = start.store.hold_notices().unwrap();
     start.moves(&hold).await.unwrap();
     let (next, place) = located().await;

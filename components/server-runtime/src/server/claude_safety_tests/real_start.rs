@@ -34,6 +34,7 @@ use crate::store::fixtures::transcript_gate;
 
 mod commands;
 mod sessions;
+mod unmoved;
 
 /// What `serve` stops at its end.
 pub(super) struct Served {
@@ -77,9 +78,7 @@ async fn serve_as(dir: &Path, machine: &Machine, moves: bool, actors: bool) -> H
     if !moves {
         lifetime.move_nothing();
     }
-    if actors {
-        lifetime.run_session_actors();
-    }
+    lifetime.set_session_actors(actors);
     let auth = provider_accounts::retirement::open_provider_auth(&args.data_dir).unwrap();
     let health = Arc::new(RuntimeHealth::default());
     let opened = open_persistence(

@@ -521,12 +521,13 @@ async fn a_failed_move_keeps_the_session_readable() {
 async fn a_session_that_used_an_anthropic_account_does_not_move() {
     const ALL: &[&str] = &[
         "codex",
+        "antigravity",
         "claude-code",
         "claude-deepseek",
         "matrix-pi-anthropic",
     ];
-    assert_eq!(MOVABLE, ["codex"]);
-    assert_eq!(ANTHROPIC, &ALL[1..]);
+    assert_eq!(MOVABLE, &ALL[..2]);
+    assert_eq!(ANTHROPIC, &ALL[2..]);
     let old = Old::new().await;
     let home = directory();
     let ledger = Ledger::start(open_home(home.path()));
