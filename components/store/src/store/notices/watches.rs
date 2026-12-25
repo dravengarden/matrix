@@ -14,7 +14,7 @@ use crate::{
     store::{
         StorageBackend, Store,
         agent_api_operations::peer_watches::PeerWatch,
-        ledger_place::{Domain, Place},
+        ledger_place::{Back, Domain, Place, Table},
     },
 };
 
@@ -466,6 +466,25 @@ impl Domain for WatchTables {
         }
         tx.execute("INSERT INTO core_watches_moved VALUES(1,?)", [at_ms])?;
         Ok(())
+    }
+}
+
+impl Back for WatchTables {
+    const TABLES: &'static [&'static str] = &["core_watches_rows", "core_watches_moved"];
+
+    /// A row is there only until its result was handed over, so there is none.
+    fn for_main(db: &Connection) -> Result<Self::Rows> {
+        ensure!(count(db)? == 0, "a watch is not over");
+        Ok(Vec::new())
+    }
+
+    fn tables(_: &Self::Rows) -> Result<Vec<Table>> {
+        Ok(vec![Table {
+            name: "peer_watches",
+            key: &["sender", "target", "prompt", "generation"],
+            kept: &[],
+            rows: Vec::new(),
+        }])
     }
 }
 

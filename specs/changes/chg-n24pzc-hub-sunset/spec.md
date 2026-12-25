@@ -4508,11 +4508,21 @@ nothing is open, and only for a request (`components/store/src/store/notices/ask
   the time, watches included, and on two days for only 3 to 4 %. The range is there
   because the end of a third of the watches is not recorded. Half of the others lasted
   20 minutes or less, the longest ten hours. So no way for an open watch is built.
-- **The way back is not built yet**, and a request for it is refused. It writes all five
-  into the main Store, compares them, and clears them in one ledger commit (`Return` in
-  `store/ledger_place.rs`). The sessions stay with their actors, and new work uses the
-  rows of the main Store with a lease again. So that path stays until Stage 11, which
-  also ends this way back. No release writes `WORK` before the way back is built.
+- **The way back** (`components/store/src/store/ledger_place/together_back.rs`) is asked
+  for with `--to main`. It needs no floor. It is refused like the way there: while one of
+  these is open in the ledger, a push about an end is not taken yet, or a message to or
+  from an actor of this work has not arrived.
+  1. One commit gives the main Store every row of the five. It refuses all other changes
+     of them before and after it. Rows that the ledger removed go. The columns that only
+     the main Store has are kept, or written as the ledger answers for them. The text of a
+     notice that an actor wrote is empty: its session has had it.
+  2. The rows are read again and compared.
+  3. One ledger commit checks again that nothing is open and nothing has changed, and
+     removes all rows. Only this commit decides. Before it the ledger has the work,
+     whatever the main Store contains.
+- **The sessions stay with their actors** on the way back. They find their calls in the
+  main Store, and new work uses its rows with a lease again. So that path stays until
+  Stage 11, which also ends this way back.
 - **What goes away then.** The import of open rows, and `Resume` and the recovery that
   only such an import needs.
 
@@ -4522,6 +4532,12 @@ nothing is open, and only for a request (`components/store/src/store/notices/ask
 - Verified-by: `test:components/store/src/store/notices/asked_tests.rs::a_request_ends_after_a_day_or_when_it_is_withdrawn`
 - Verified-by: `test:components/store/src/store/notices/asked_tests.rs::work_that_starts_meanwhile_is_refused_or_stops_the_move`
 - Verified-by: `test:components/store/src/store/notices/asked_tests.rs::a_killed_start_leaves_the_work_on_one_side`
+- Verified-by: `test:components/store/src/store/notices/back_tests.rs::every_column_comes_back`
+- Verified-by: `test:components/store/src/store/notices/back_tests.rs::what_the_actors_did_comes_back_too`
+- Verified-by: `test:components/store/src/store/notices/back_tests.rs::a_session_with_an_actor_goes_on_after_the_way_back`
+- Verified-by: `test:components/store/src/store/notices/back_tests.rs::open_work_in_the_ledger_refuses_the_way_back`
+- Verified-by: `test:components/store/src/store/notices/back_tests.rs::work_that_starts_during_the_way_back_stops_it_or_is_refused`
+- Verified-by: `test:components/store/src/store/notices/back_tests.rs::a_killed_way_back_leaves_the_work_on_one_side`
 
 ##### The actor `notices:<session>`
 

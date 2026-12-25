@@ -208,6 +208,34 @@ impl Store {
         self.move_together(all, home, ledger, floor, writes, last)
             .await
     }
+
+    /// Move all of it back into the main Store, while `hold` keeps this process from any
+    /// work. Only if all of it is over, like the way there. The sessions stay with their
+    /// actors. Nothing is sent, started or asked.
+    ///
+    /// # Errors
+    /// When work is open, or the main Store does not have every row afterwards. A failure
+    /// leaves everything in the ledger.
+    pub(in crate::store) async fn return_work(
+        &self,
+        hold: &NoticeHold,
+        ledger: &Ledger,
+    ) -> Result<()> {
+        ensure!(hold.is_of(self), "the hold of another Store");
+        self.moved.calls.none_runs()?;
+        // The order in which the rows are written: a notice names its work.
+        let all = vec![
+            self.go_back::<CallTables>().await?,
+            self.go_back::<TaskTables>().await?,
+            self.go_back::<WorkflowTables>().await?,
+            self.go_back::<WatchTables>().await?,
+            self.go_back::<NoticeTables>().await?,
+        ];
+        let look = ledger.clone();
+        tokio::task::spawn_blocking(move || look.read(super::open::nothing_in_ledger)).await??;
+        let last = Box::new(super::open::nothing_in_ledger);
+        self.return_together(all, ledger, last).await
+    }
 }
 
 #[cfg(test)]

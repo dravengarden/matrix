@@ -1,0 +1,316 @@
+//! The way back of several domains at once, into the main Store. The main Store gets
+//! every row in one commit and is read again. Then one ledger commit removes them all,
+//! and only this one decides. Until then the ledger has the domains, whatever is
+//! already written in the main Store.
+use std::pin::Pin;
+
+use anyhow::{Context as _, Result, bail, ensure};
+use rusqlite::Connection;
+use serde_json::{Value, json};
+use tokio::{sync::RwLockWriteGuard, task::spawn_blocking};
+
+#[cfg(any(test, feature = "test-support"))]
+use super::faults;
+use super::{
+    Condition, Domain, MARKS, MOVED, MOVING, Source, StorageBackend, Store, Together, has, sql,
+};
+use crate::{
+    actor_ledger::{CoreTx, Ledger, WriteClass},
+    store::session_fence::MARK,
+};
+
+/// All rows of one table of the main Store, each as an object with every column.
+pub(in crate::store) struct Table {
+    pub name: &'static str,
+    pub key: &'static [&'static str],
+    /// Columns that a row which is still there keeps.
+    pub kept: &'static [&'static str],
+    pub rows: Vec<Value>,
+}
+
+/// A domain that goes back together with others.
+pub(in crate::store) trait Back: Domain {
+    /// Everything that `clear` empties, the row of the move included.
+    const TABLES: &'static [&'static str];
+    /// The rows as `read_main` will find them. What only the ledger can say about a
+    /// row that is over is left out. An error refuses the way back.
+    fn for_main(db: &Connection) -> Result<Self::Rows>;
+    /// The tables, those first that others refer to.
+    fn tables(rows: &Self::Rows) -> Result<Vec<Table>>;
+}
+
+type Compare = Box<
+    dyn for<'a> FnOnce(&'a Store) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>> + Send,
+>;
+type Clear = Box<dyn FnOnce(&CoreTx<'_, Together>) -> Result<()> + Send>;
+type Read = fn(&Connection) -> Result<(Vec<Table>, Compare, Clear)>;
+
+/// A domain on its way back. Nobody else reads or writes it.
+pub(in crate::store) struct Returning<'a> {
+    name: &'static str,
+    place: RwLockWriteGuard<'a, Source>,
+    has: fn(&Connection) -> Result<bool>,
+    read: Read,
+}
+
+fn read_of<D: Back>(db: &Connection) -> Result<(Vec<Table>, Compare, Clear)> {
+    let rows = D::for_main(db)?;
+    let tables = D::tables(&rows)?;
+    let (main, last) = (rows.clone(), rows);
+    let compare: Compare = Box::new(move |store| {
+        Box::pin(async move {
+            let stored = D::read_main(store).await?;
+            ensure!(stored == main, "the returned {} differ", D::NAME);
+            Ok(())
+        })
+    });
+    let clear: Clear = Box::new(move |tx| {
+        let tx = tx.of::<D>();
+        ensure!(
+            D::for_main(&tx)? == last,
+            "the ledger has other {}",
+            D::NAME
+        );
+        for table in D::TABLES {
+            tx.execute(&format!("DELETE FROM {table}"), [])?;
+        }
+        Ok(())
+    });
+    Ok((tables, compare, clear))
+}
+
+/// Remove the rows that the ledger does not have any more.
+async fn remove(db: &mut sqlx::SqliteConnection, table: &Table) -> Result<()> {
+    let keys: Vec<Vec<&Value>> = table
+        .rows
+        .iter()
+        .map(|row| table.key.iter().map(|column| &row[*column]).collect())
+        .collect();
+    let parts: Vec<_> = (0..table.key.len())
+        .map(|at| format!("json_extract(value,'$[{at}]')"))
+        .collect();
+    let query = format!(
+        "DELETE FROM {} WHERE ({}) NOT IN (SELECT {} FROM json_each($1))",
+        table.name,
+        table.key.join(","),
+        parts.join(",")
+    );
+    sql::query(&query)
+        .bind(serde_json::to_string(&keys)?)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+async fn put(db: &mut sqlx::SqliteConnection, table: &Table) -> Result<()> {
+    let columns: Vec<String> = sql::query_scalar("SELECT name FROM pragma_table_info($1)")
+        .bind(table.name)
+        .fetch_all(&mut *db)
+        .await?;
+    let values: Vec<_> = columns
+        .iter()
+        .map(|name| format!("json_extract($1,'$.{name}')"))
+        .collect();
+    let changes: Vec<_> = columns
+        .iter()
+        .filter(|name| !table.key.contains(&name.as_str()) && !table.kept.contains(&name.as_str()))
+        .map(|name| format!("{name}=excluded.{name}"))
+        .collect();
+    let query = format!(
+        "INSERT INTO {} ({}) VALUES ({}) ON CONFLICT ({}) DO UPDATE SET {}",
+        table.name,
+        columns.join(","),
+        values.join(","),
+        table.key.join(","),
+        changes.join(",")
+    );
+    for row in &table.rows {
+        let given = row.as_object().context("a row is an object")?;
+        // A column that a later migration adds must not be forgotten here.
+        let complete =
+            given.len() == columns.len() && columns.iter().all(|column| given.contains_key(column));
+        ensure!(complete, "a row for {} has other columns", table.name);
+        sql::query(&query)
+            .bind(row.to_string())
+            .execute(&mut *db)
+            .await
+            .with_context(|| format!("write a row of {}", table.name))?;
+    }
+    Ok(())
+}
+
+impl Store {
+    pub(in crate::store) async fn go_back<D: Back>(&self) -> Result<Returning<'_>> {
+        let place = D::place(self).source.write().await;
+        ensure!(
+            matches!(&*place, Source::Home(_)),
+            "{} are not in the ledger",
+            D::NAME
+        );
+        Ok(Returning {
+            name: D::NAME,
+            place,
+            has: has::<D>,
+            read: read_of::<D>,
+        })
+    }
+
+    /// Write all rows into the main Store, in one commit. It has two fences around
+    /// them, one for the domains and one for each session with an actor. Both are away
+    /// inside this transaction only.
+    async fn write_back(&self, tables: &[Table], names: &[&str]) -> Result<()> {
+        let StorageBackend::Sqlite(db) = &self.backend else {
+            bail!("only a SQLite Store has a ledger")
+        };
+        let mut tx = sql::immediate(&db.pool, "ledger_place::write_back").await?;
+        let sessions: Vec<(String, String)> =
+            sql::query_as("SELECT key, value FROM settings WHERE substr(key, 1, length($1)) = $1")
+                .bind(MARK)
+                .fetch_all(&mut *tx)
+                .await?;
+        sql::query("DELETE FROM settings WHERE substr(key, 1, length($1)) = $1")
+            .bind(MARK)
+            .execute(&mut *tx)
+            .await?;
+        for name in names {
+            sql::query(
+                "DELETE FROM agent_api_operations \
+                 WHERE owner_user_id=$1 AND parent_session_id='' AND operation_id=$2",
+            )
+            .bind(MARKS)
+            .bind(name)
+            .execute(&mut *tx)
+            .await?;
+        }
+        for table in tables.iter().rev() {
+            remove(&mut tx, table).await?;
+        }
+        for table in tables {
+            put(&mut tx, table).await?;
+        }
+        for name in names {
+            sql::query(
+                "INSERT INTO agent_api_operations \
+                 (owner_user_id,parent_session_id,operation_id,request_hash,created_at_ms) \
+                 VALUES ($1,'',$2,$3,0)",
+            )
+            .bind(MARKS)
+            .bind(name)
+            .bind(MOVING)
+            .execute(&mut *tx)
+            .await?;
+        }
+        for (key, value) in sessions {
+            sql::query("INSERT INTO settings (key, value) VALUES ($1, $2)")
+                .bind(key)
+                .bind(value)
+                .execute(&mut *tx)
+                .await?;
+        }
+        sql::commit(tx).await?;
+        Ok(())
+    }
+
+    /// Everything until the ledger has decided. `last` is asked in its commit.
+    async fn export(&self, all: &[Returning<'_>], ledger: &Ledger, last: Condition) -> Result<()> {
+        let reads: Vec<Read> = all.iter().map(|one| one.read).collect();
+        let look = ledger.clone();
+        let read = spawn_blocking(move || {
+            look.read(|db| {
+                reads
+                    .iter()
+                    .map(|read| read(db))
+                    .collect::<Result<Vec<_>>>()
+            })
+        });
+        let (mut tables, mut compares, mut clears) = (Vec::new(), Vec::new(), Vec::new());
+        for (own, compare, clear) in read.await?? {
+            tables.extend(own);
+            compares.push(compare);
+            clears.push(clear);
+        }
+        let names: Vec<_> = all.iter().map(|one| one.name).collect();
+        #[cfg(any(test, feature = "test-support"))]
+        faults::hit("before the main commit")?;
+        self.write_back(&tables, &names).await?;
+        #[cfg(any(test, feature = "test-support"))]
+        faults::hit("after the main commit")?;
+        for compare in compares {
+            compare(self).await?;
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        faults::hit("before the ledger commit")?;
+        ledger
+            .core::<Together, _>(WriteClass::Control, move |tx| {
+                last(tx)?;
+                clears.into_iter().try_for_each(|clear| clear(tx))
+            })
+            .await?;
+        #[cfg(any(test, feature = "test-support"))]
+        faults::hit("after the ledger commit")?;
+        Ok(())
+    }
+
+    /// Move all of them back, or none. A failure leaves every one in the ledger.
+    pub(in crate::store) async fn return_together(
+        &self,
+        mut all: Vec<Returning<'_>>,
+        ledger: &Ledger,
+        last: Condition,
+    ) -> Result<()> {
+        let failure = self.export(&all, ledger, last).await.err();
+        let looks: Vec<_> = all.iter().map(|one| one.has).collect();
+        let look = ledger.clone();
+        let there = spawn_blocking(move || {
+            look.read(|db| {
+                let there = looks.iter().map(|has| has(db));
+                let there = there.collect::<Result<Vec<_>>>()?;
+                ensure!(there.iter().all(|one| *one == there[0]), "half a move");
+                Ok(there[0])
+            })
+        });
+        match (there.await?, failure) {
+            (Ok(false), failure) => {
+                if let Some(error) = failure {
+                    tracing::warn!(%error, "the domains went back, but the answer was lost");
+                }
+                for one in &all {
+                    self.set_mark(one.name, None).await?;
+                }
+                for one in &mut all {
+                    *one.place = Source::Main;
+                }
+                Ok(())
+            }
+            (Ok(true), failure) => {
+                for one in &all {
+                    self.set_mark(one.name, Some(MOVED)).await?;
+                }
+                Err(failure.context("the domains did not leave the ledger")?)
+            }
+            (Err(error), _) => {
+                for one in &mut all {
+                    let home = match &*one.place {
+                        Source::Home(home) => home.path.clone(),
+                        _ => bail!("{} are not in the ledger", one.name),
+                    };
+                    *one.place = Source::Unreadable {
+                        home,
+                        reason: format!("{error:#}").into(),
+                    };
+                }
+                Err(error)
+            }
+        }
+    }
+}
+
+/// `row` as an object with these columns too.
+pub(in crate::store) fn with(row: impl serde::Serialize, more: &Value) -> Result<Value> {
+    let mut row = serde_json::to_value(row)?;
+    let (Some(all), Some(more)) = (row.as_object_mut(), more.as_object()) else {
+        bail!("a row is an object");
+    };
+    all.extend(more.clone());
+    Ok(json!(all))
+}

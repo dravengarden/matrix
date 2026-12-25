@@ -3,6 +3,7 @@
 //! changes one here yet.
 use anyhow::{Context as _, Result, bail, ensure};
 use rusqlite::{OptionalExtension as _, params};
+use serde_json::json;
 
 use super::approvals::{self, ManagedCallApproval as Approval, steps::Asked};
 use super::{Record, Request, Row, StorageBackend, Store, checksum, rules, sql};
@@ -10,7 +11,7 @@ use crate::{
     actor_ledger::{Connection, CoreTables, CoreTx},
     ledger_format,
     store::{
-        ledger_place::{Domain, Place},
+        ledger_place::{Back, Domain, Place, Table},
         task_notifications::Intent,
     },
     task_notifications::Occurrence,
@@ -617,6 +618,107 @@ impl Domain for CallTables {
         }
         tx.execute("INSERT INTO core_calls_moved VALUES(1,?)", params![at_ms])?;
         Ok(())
+    }
+}
+
+impl Back for CallTables {
+    const TABLES: &'static [&'static str] = &[
+        "core_calls_records",
+        "core_calls_inputs",
+        "core_calls_sources",
+        "core_calls_occurrences",
+        "core_calls_approvals",
+        "core_calls_prompts",
+        "core_calls_moved",
+    ];
+
+    fn for_main(db: &Connection) -> Result<Rows> {
+        let mut rows = Self::read(db)?;
+        for call in &mut rows.calls {
+            ensure!(!call.active(), "the call {} is not over", call.call_id);
+            // The main Store asks its own rows for these, and not for a call that is over.
+            call.owner = None;
+            call.clear_generation = 0;
+            call.read = false;
+        }
+        Ok(rows)
+    }
+
+    fn tables(rows: &Rows) -> Result<Vec<Table>> {
+        let calls = rows.calls.iter().map(|call| {
+            let entry = call.clone().decode()?;
+            let finished = rules::notice_finished_at(&entry.record);
+            let notify = entry
+                .request
+                .labels
+                .get(crate::managed_calls::review::NOTIFY);
+            Ok(json!({
+                "admission_order": call.admission_order,
+                "call_id": call.call_id,
+                "parent_session_id": call.parent_session_id,
+                "request_id": call.request_id,
+                "request_document": call.request_document,
+                "child_session_id": call.child_session_id,
+                "state": call.state,
+                "revision": call.revision,
+                "document": call.document,
+                "document_sha256": call.document_sha256,
+                "dismissed": call.dismissed,
+                "notice_finished_at_ms": finished,
+                "notice_parent": finished.is_some(),
+                "owner_turn": call.owner_turn,
+                "request_notify_parent": notify.is_some_and(|value| value == "parent"),
+            }))
+        });
+        let inputs = rows.inputs.iter().map(|(parent, identity, call)| {
+            json!({"parent_session_id": parent, "input_identity": identity, "call_id": call})
+        });
+        let sources = rows.sources.iter().map(|(call, parent, source)| {
+            json!({"call_id": call, "parent_session_id": parent, "source_call_id": source})
+        });
+        let prompts = rows.prompts.iter().map(
+            |(parent, revision)| json!({"parent_session_id": parent, "prompt_revision": revision}),
+        );
+        let approvals = rows.approvals.iter().map(serde_json::to_value);
+        let table = |name, key, rows| Table {
+            name,
+            key,
+            kept: &[],
+            rows,
+        };
+        Ok(vec![
+            Table {
+                name: "managed_agent_calls",
+                key: &["call_id"],
+                // Those of a call from before the move are as its release wrote them.
+                kept: &[
+                    "notice_finished_at_ms",
+                    "notice_parent",
+                    "request_notify_parent",
+                ],
+                rows: calls.collect::<Result<_>>()?,
+            },
+            table(
+                "managed_review_inputs",
+                &["parent_session_id", "input_identity"],
+                inputs.collect(),
+            ),
+            table(
+                "managed_review_sources",
+                &["parent_session_id", "call_id"],
+                sources.collect(),
+            ),
+            table(
+                "managed_call_approvals",
+                &["approval_id"],
+                approvals.collect::<Result<_, _>>()?,
+            ),
+            table(
+                "managed_call_approval_revisions",
+                &["parent_session_id"],
+                prompts.collect(),
+            ),
+        ])
     }
 }
 

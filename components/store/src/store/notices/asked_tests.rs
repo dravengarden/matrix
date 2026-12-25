@@ -12,6 +12,9 @@ use crate::{
     },
 };
 
+#[path = "back_tests.rs"]
+mod back;
+
 const DIR: &str = "MATRIX_TEST_WORK_ASKED";
 const MARKED: &str = "INSERT INTO settings(key,value)
     SELECT 'session_ledger:session:'||id, '{\"state\":\"moved\",\"generation\":1}' FROM sessions";
@@ -180,11 +183,6 @@ async fn open_work_is_waited_for_and_never_touched() {
             "peer watch",
         ),
         (
-            "UPDATE managed_agent_calls SET state='running'".into(),
-            "UPDATE managed_agent_calls SET state='completed'".into(),
-            "managed call",
-        ),
-        (
             format!("{notice} state='enqueued'"),
             format!("{notice} state='consumed'"),
             "managed call notice",
@@ -195,7 +193,18 @@ async fn open_work_is_waited_for_and_never_touched() {
             "managed call notice",
         ),
     ];
-    let mut tries = 0;
+    // A call that waits for its start.
+    host.main("DELETE FROM settings WHERE key LIKE 'session_ledger:session:%'");
+    let (queued, request) = managed_call(["a", "q", "b", "r2"], "later", false, 3);
+    let admitted = host.store.admit_managed_call(&queued, &request).await;
+    admitted.unwrap();
+    host.main(MARKED);
+    let said = why(host.start().await);
+    assert!(said.contains("1 managed call (q)"), "{said}");
+    let ended = managed_call_in(&queued, State::Failed, 4);
+    let ended = host.store.advance_managed_call(&queued, &ended).await;
+    assert!(ended.unwrap());
+    let mut tries = 1;
     for (open, over, name) in main {
         host.main(&open);
         let asked = host.start().await;
@@ -330,9 +339,21 @@ async fn child() {
     host.start().await;
 }
 
+/// Start another process on `dir`, which gets SIGKILL at `point`.
+fn kill_a_start_at(point: &str, dir: &Path) {
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([&format!("{module}::child"), "--exact", "--ignored"])
+        .env(DIR, dir)
+        .env(KILL_AT, point)
+        .stdout(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert_eq!(status.signal(), Some(9), "{point}: {status}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_killed_start_leaves_the_work_on_one_side() {
-    let (_, module) = module_path!().split_once("::").unwrap();
     for (point, there) in [
         ("after the note", false),
         ("before the mark", false),
@@ -346,14 +367,7 @@ async fn a_killed_start_leaves_the_work_on_one_side() {
         host.ask(DomainPlace::Home).await.unwrap();
         let rows = host.session_rows();
         drop(host);
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([&format!("{module}::child"), "--exact", "--ignored"])
-            .env(DIR, dir.path())
-            .env(KILL_AT, point)
-            .stdout(std::process::Stdio::null())
-            .status()
-            .unwrap();
-        assert_eq!(status.signal(), Some(9), "{point}: {status}");
+        kill_a_start_at(point, dir.path());
 
         let host = Host::open(dir.path()).await;
         let place = host.store.work_place().await;

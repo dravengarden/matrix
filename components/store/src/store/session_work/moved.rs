@@ -154,6 +154,16 @@ fn rows(
     Ok(all.collect::<Result<_, _>>()?)
 }
 
+/// All of it, whatever session it is of. All five domains have to be there. An approval
+/// that nobody has let run out yet counts.
+pub(in crate::store) fn all_in_ledger(db: &Connection) -> Result<Vec<SessionWorkRow>> {
+    let mut all = Vec::new();
+    for query in [CALLS, TASKS, WORKFLOWS, WATCHES, NOTICES] {
+        all.extend(rows(db, query, None, i64::MIN)?);
+    }
+    Ok(all)
+}
+
 impl Store {
     async fn work_of<D: Domain>(
         &self,

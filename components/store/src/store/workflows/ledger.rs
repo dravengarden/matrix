@@ -21,7 +21,7 @@ use crate::{
         child_capacity::{
             MAX_ACTIVE_DURABLE_CHILDREN_PER_MACHINE, MAX_TOTAL_DURABLE_CHILDREN_PER_MACHINE,
         },
-        ledger_place::{Domain, Place},
+        ledger_place::{Back, Domain, Place, Table},
         notices::start::Said,
     },
 };
@@ -659,6 +659,66 @@ impl Domain for WorkflowTables {
             params![at_ms],
         )?;
         Ok(())
+    }
+}
+
+impl Back for WorkflowTables {
+    const TABLES: &'static [&'static str] = &[
+        "core_workflows_runs",
+        "core_workflows_agents",
+        "core_workflows_receipts",
+        "core_workflows_events",
+        "core_workflows_moved",
+    ];
+
+    fn for_main(db: &Connection) -> Result<Vec<Whole>> {
+        let mut rows = Self::read(db)?;
+        for Whole { entry, .. } in &mut rows {
+            let record = &entry.run.record;
+            let id = &record.workflow_id;
+            ensure!(!record.state.is_active(), "the workflow {id} is not over");
+            ensure!(
+                entry.run.held_notice.is_none(),
+                "the caller of the workflow {id} may still take its result"
+            );
+            // What the main Store says of each that is over.
+            entry.asked = true;
+            entry.clear_generation = 0;
+        }
+        Ok(rows)
+    }
+
+    fn tables(rows: &Vec<Whole>) -> Result<Vec<Table>> {
+        let mut all = [const { Vec::new() }; 4];
+        for Whole { entry, events } in rows {
+            all[0].push(serde_json::to_value(&entry.run.record)?);
+            for agent in &entry.run.agents {
+                all[1].push(serde_json::to_value(agent)?);
+            }
+            for receipt in entry.run.receipts.values() {
+                all[2].push(serde_json::to_value(receipt)?);
+            }
+            for event in events {
+                all[3].push(serde_json::to_value(event)?);
+            }
+        }
+        let [runs, agents, receipts, events] = all;
+        let table = |name, key, rows| Table {
+            name,
+            key,
+            kept: &[],
+            rows,
+        };
+        Ok(vec![
+            table("workflows", &["workflow_id"], runs),
+            table("workflow_agents", &["agent_id"], agents),
+            table(
+                "workflow_rpc_receipts",
+                &["workflow_id", "rpc_id"],
+                receipts,
+            ),
+            table("workflow_events", &["workflow_id", "seq"], events),
+        ])
     }
 }
 

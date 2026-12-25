@@ -27,6 +27,9 @@ use crate::{
     ledger_format,
 };
 
+mod together_back;
+pub(in crate::store) use together_back::{Back, Table, with};
+
 /// The reserved owner of the marks in `agent_api_operations`, one row for each
 /// domain. No user has such an ID.
 pub(in crate::store) const MARKS: &str = "matrix.moved";

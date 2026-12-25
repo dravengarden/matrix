@@ -11,6 +11,7 @@ use crate::{
         StorageBackend, Store,
         ledger_place::{LastLook, main},
         observed_sql as sql,
+        session_work::all_in_ledger,
     },
 };
 
@@ -64,6 +65,32 @@ fn in_sessions(db: &Connection) -> Result<Vec<Item>> {
     let mut query = db.prepare(IN_SESSIONS)?;
     let items = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
     Ok(items.collect::<Result<_, _>>()?)
+}
+
+/// What only the ledger has while it has the work: a browser that is being changed, a
+/// push about an end that nobody has taken, and a message to or from an actor of this
+/// work that has not arrived.
+const IN_LEDGER: &str = "SELECT 'browser', browser FROM core_tasks_browsers WHERE pending \
+    UNION SELECT 'push', session FROM core_calls_occurrences \
+    UNION SELECT 'message on its way', recipient FROM deliveries \
+        LEFT JOIN log ON log.receipt = deliveries.receipt \
+        WHERE kind = 'message' AND EXISTS (SELECT 1 FROM json_each( \
+            '[\"call:\",\"task:\",\"workflow:\",\"notices:\",\"approvals:\"]') AS of \
+            WHERE instr(recipient, of.value) = 1 OR instr(log.actor, of.value) = 1) \
+    ORDER BY 1, 2";
+
+/// The last look before the way back, and in its commit.
+pub(super) fn nothing_in_ledger(db: &Connection) -> Result<()> {
+    let work = all_in_ledger(db)?.into_iter();
+    let mut items: Vec<Item> = work
+        .filter(|row| row.role == "owner")
+        .map(|row| (row.work_kind, row.work_id))
+        .collect();
+    items.extend(in_sessions(db)?);
+    let mut query = db.prepare(IN_LEDGER)?;
+    let others = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    items.extend(others.collect::<Result<Vec<Item>, _>>()?);
+    none(&items)
 }
 
 impl Store {

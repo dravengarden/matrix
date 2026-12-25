@@ -4,7 +4,7 @@
 use anyhow::{Context as _, Result, bail, ensure};
 use rusqlite::{OptionalExtension as _, Row, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::rules::Notice;
 use crate::{
@@ -13,7 +13,7 @@ use crate::{
     ledger_format,
     store::{
         NoticeDeliveryState as State, NoticeDispatchProvenance, StorageBackend, Store,
-        ledger_place::{Domain, Place},
+        ledger_place::{Back, Domain, Place, Table, with},
         managed_calls::{kind_key, kind_table, trusted_origin_list},
         observed_sql as sql,
     },
@@ -433,7 +433,8 @@ impl Imported {
 
     /// Another key order is the same row.
     fn normal(mut self) -> Result<Self> {
-        self.old = serde_json::from_str::<Value>(&self.old)?.to_string();
+        let old: std::collections::BTreeMap<String, Value> = serde_json::from_str(&self.old)?;
+        self.old = serde_json::to_string(&old)?;
         Ok(self)
     }
 }
@@ -538,6 +539,106 @@ impl Domain for NoticeTables {
             params![rows.len(), at_ms],
         )?;
         Ok(())
+    }
+}
+
+/// The columns that only the main Store has, for a notice that an actor wrote. They
+/// say what `reads` says of it. Its text is gone, because the session has had it.
+fn others(kind: NoticeKind, row: &Imported) -> Result<Value> {
+    let mut all = json!({
+        "dispatch_started_at_ms": null,
+        "dispatch_command_id": null,
+        "dispatch_worker_epoch": null,
+        "last_undelivered_key": null,
+    });
+    if kind != NoticeKind::Call {
+        all["clear_generation"] = 0.into();
+        all["notice_text"] = "".into();
+    }
+    if kind.rebindable() {
+        let other = (row.delivery != row.notice).then(|| row.delivery.clone());
+        all["delivery_cmid"] = other.into();
+    }
+    match kind {
+        NoticeKind::Call => all["call_id"] = row.subject.clone().into(),
+        NoticeKind::BackgroundCommand => all["command_id"] = row.subject.clone().into(),
+        NoticeKind::Workflow => all["workflow_id"] = row.subject.clone().into(),
+        NoticeKind::Approval => {
+            let outcome = row.notice.rsplit_once(':');
+            let (_, outcome) = outcome.context("an approval notice without an outcome")?;
+            all["approval_id"] = row.subject.clone().into();
+            all["outcome"] = outcome.into();
+        }
+        NoticeKind::Peer => {
+            all["notice_kind"] = super::reads::kind_of(&row.notice).code().into();
+            all["membership_available"] = 0.into();
+            all["member_keys_json"] = "[]".into();
+            all["startup_failure_json"] = Value::Null;
+        }
+        NoticeKind::Subagent | NoticeKind::Swarm => bail!("a notice of a kind that stays"),
+    }
+    Ok(all)
+}
+
+impl Back for NoticeTables {
+    const TABLES: &'static [&'static str] = &["core_notices_rows", "core_notices_moved"];
+
+    fn for_main(db: &Connection) -> Result<Vec<Imported>> {
+        // One that went to another session has its row there.
+        let mut query =
+            db.prepare("SELECT session,notice FROM core_notices_rows WHERE moving LIKE '{%'")?;
+        let gone = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let gone: std::collections::HashSet<(String, String)> = gone.collect::<Result<_, _>>()?;
+        let mut rows = Vec::new();
+        for mut row in Self::read(db)? {
+            if gone.contains(&(row.session.clone(), row.notice.clone())) {
+                continue;
+            }
+            let over = matches!(row.state.as_str(), "consumed" | "unknown");
+            ensure!(
+                over && row.left_as.is_none(),
+                "the notice {} is not over",
+                row.notice
+            );
+            let kind = NoticeKind::from_cmid(&row.notice).context("a notice of no kind")?;
+            if row.old.is_empty() {
+                row.old = others(kind, &row)?.to_string();
+            }
+            if kind == NoticeKind::Peer {
+                row.subject.clone_from(&row.notice);
+            }
+            rows.push(row.normal()?);
+        }
+        rows.sort_unstable();
+        Ok(rows)
+    }
+
+    fn tables(rows: &Vec<Imported>) -> Result<Vec<Table>> {
+        let mut all = Vec::new();
+        for (kind, _) in MOVES {
+            let own = rows
+                .iter()
+                .filter(|row| NoticeKind::from_cmid(&row.notice) == Some(kind));
+            let own = own.map(|row| {
+                let common = json!({
+                    "completion_id": row.notice,
+                    "parent_session_id": row.session,
+                    "state": row.state,
+                    "echo_seq": row.echo_seq,
+                    "reason": row.reason,
+                    "created_at_ms": row.created_at_ms,
+                    "updated_at_ms": row.updated_at_ms,
+                });
+                with(serde_json::from_str::<Value>(&row.old)?, &common)
+            });
+            all.push(Table {
+                name: kind_table(kind),
+                key: &["completion_id"],
+                kept: &[],
+                rows: own.collect::<Result<_>>()?,
+            });
+        }
+        Ok(all)
     }
 }
 

@@ -135,9 +135,10 @@ impl Store {
             }
             return Ok(());
         }
-        ensure!(to == DomainPlace::Home, "the way back is not built yet");
-        ensure!(self.may_move_work(floor), "rollback_release_unverified");
-        self.no_session_in_the_hub().await?;
+        if to == DomainPlace::Home {
+            ensure!(self.may_move_work(floor), "rollback_release_unverified");
+            self.no_session_in_the_hub().await?;
+        }
         let now = now_ms();
         let asked = Asked {
             to,
@@ -203,9 +204,10 @@ impl Store {
             self.note_work(&asked).await?;
             #[cfg(any(test, feature = "test-support"))]
             faults::hit("after the note")?;
-            let moved = match floor {
-                Some(floor) => self.move_notices(hold, home, ledger, floor).await,
-                None => Err(anyhow::anyhow!("rollback_release_unverified")),
+            let moved = match (asked.to, floor) {
+                (DomainPlace::Main, _) => self.return_work(hold, ledger).await,
+                (_, Some(floor)) => self.move_notices(hold, home, ledger, floor).await,
+                (_, None) => Err(anyhow::anyhow!("rollback_release_unverified")),
             };
             asked.reason = moved.err().map(|error| format!("{error:#}"));
         }
