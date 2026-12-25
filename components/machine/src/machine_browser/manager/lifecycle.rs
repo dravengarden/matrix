@@ -59,7 +59,8 @@ impl BrowserManager {
             )
             .is_err()
             {
-                return refuse(Reason::HostRequirements);
+                tracing::warn!(?variant, "browser reuse denied by Machine admission policy");
+                return refuse(Reason::ConfinementUnverified);
             }
             // A positive capability may predate a host policy change.
             if ipv4_only(network)
@@ -116,7 +117,8 @@ impl BrowserManager {
         // was started (or kept at adoption) only with it.
         let network = self.enforced_network.or(network);
         if !p10_browser_open_allowed(&instance_id, variant) {
-            return hibernated(Reason::HostRequirements);
+            tracing::warn!(?variant, "browser open denied by Machine admission policy");
+            return hibernated(Reason::ConfinementUnverified);
         }
         // Browser instances are plain per-account tabs, independent of any
         // native login. The retired sign-in purpose stays decodable on the

@@ -697,14 +697,17 @@ async fn browser_floor_loss_latches_periodic_stop_and_refuses_lease_renewal() {
                 if periodic {
                     assert_eq!(
                         f.manager.recheck_periodic_async(instance).await,
-                        Err(Reason::HostRequirements)
+                        Err(Reason::ConfinementUnverified)
                     );
                 } else {
-                    assert_eq!(renew().unwrap().reason, Some(Reason::HostRequirements));
+                    assert_eq!(renew().unwrap().reason, Some(Reason::ConfinementUnverified));
                 }
             })
             .await;
-        assert_eq!(instance.latched_reason(), Some(Reason::HostRequirements));
+        assert_eq!(
+            instance.latched_reason(),
+            Some(Reason::ConfinementUnverified)
+        );
         assert!(renew().is_some());
         assert_eq!(
             instance

@@ -14,6 +14,23 @@ async fn survivor(network: Option<BrowserNetwork>) -> Fixture {
 }
 
 #[tokio::test]
+async fn missing_browser_authorization_reports_policy_denial_before_reuse() {
+    let f = survivor(IPV4).await;
+    let open = f.manager.open(
+        "open",
+        f.account.clone(),
+        "inst-1".into(),
+        Purpose::Tab,
+        VIEW,
+        (IPV4, PolicyVariant::Default),
+    );
+    let event = crate::machine_floor::MISSING_POLICY.scope((), open).await;
+    assert_eq!(event.state, State::Hibernated);
+    assert_eq!(event.reason, Some(Reason::ConfinementUnverified));
+    assert!(f.units.terminations().is_empty());
+}
+
+#[tokio::test]
 async fn per_unit_support_requires_enforcement_without_disabling_regular_browsing() {
     let f = survivor(None).await;
     let restricted = survivor(IPV4).await;

@@ -303,7 +303,7 @@ impl BrowserManager {
     /// The socket scan and runtime directory checks.
     fn recheck_unlatched(&self, instance: &Arc<Instance>) -> Result<(), Recheck> {
         if !browser_floor_permits(instance.policy_variant) {
-            return Err(Recheck::Stop(Reason::HostRequirements));
+            return Err(Recheck::Stop(Reason::ConfinementUnverified));
         }
         let denied = match verify::scan_sockets_periodic(&instance.cgroup_dir) {
             Ok(()) => false,
@@ -466,8 +466,8 @@ pub(super) fn require_live_floor(instance: &Instance) -> Result<(), Reason> {
         return Err(reason);
     }
     if !browser_floor_permits(instance.policy_variant) {
-        latch_forced(instance, Reason::HostRequirements);
-        return Err(Reason::HostRequirements);
+        latch_forced(instance, Reason::ConfinementUnverified);
+        return Err(Reason::ConfinementUnverified);
     }
     Ok(())
 }

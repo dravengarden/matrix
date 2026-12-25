@@ -602,7 +602,8 @@ const REASON_TEXT: Record<string, string> = {
   not_available: "Browsers are not available on this Machine.",
   host_requirements: "This Machine does not meet the browser host requirements.",
   sandbox_unavailable: "The browser sandbox is unavailable on this Machine.",
-  confinement_unverified: "The browser’s confinement could not be verified, so it was stopped.",
+  confinement_unverified:
+    "The remote Machine could not verify browser authorization or isolation. Ask the operator to check the browser policy on the Controller and Machine.",
   listener_detected: "The browser opened a network listener and was stopped.",
   storage_exceeded: "The browser profile exceeded its storage budget.",
   profile_newer_than_runtime:
