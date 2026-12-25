@@ -9,6 +9,7 @@ struct Stuck {
     go_on: Notify,
     /// The actors that hang now, and the most there ever were.
     held: Mutex<(Vec<String>, usize)>,
+    panics: AtomicUsize,
 }
 
 impl ActorPackExecutor for Stuck {
@@ -20,6 +21,7 @@ impl ActorPackExecutor for Stuck {
         input: &Value,
     ) -> Result<Value> {
         if input["payload"] == "panic" {
+            self.panics.fetch_add(1, Ordering::SeqCst);
             panic!("a bug in the executor");
         }
         if input["payload"] == "hang" && self.hangs.load(Ordering::SeqCst) {
@@ -83,6 +85,7 @@ async fn home(path: &Path, hangs: bool) -> Result<Arc<Home>> {
         hangs: AtomicBool::new(hangs),
         go_on: Notify::new(),
         held: Mutex::default(),
+        panics: AtomicUsize::new(0),
     };
     let host = Home::new(writer, admission, Backend(Arc::default()), 128, stuck)
         .with_rust_actor(Inbox::<true>)
@@ -244,11 +247,16 @@ async fn one_pack_that_hangs_or_panics_holds_up_itself_only() -> Result<()> {
     // not show that: it counts as a failure of the entry.
     assert_eq!(host.executor.held.lock().1, 1);
     let failed = "SELECT attempts FROM deliveries WHERE recipient='broken'";
-    assert_eq!(
-        host.ledger
-            .read(|db| Ok(db.query_row(failed, [], |r| r.get::<_, i64>(0))?))?,
-        1
-    );
+    let attempts = || {
+        let count = |db: &Connection| Ok(db.query_row(failed, [], |r| r.get::<_, i64>(0))?);
+        usize::try_from(host.ledger.read(count).unwrap()).unwrap()
+    };
+    // A slow host has tried it again by now.
+    until("each panic counts once", || {
+        let panics = host.executor.panics.load(Ordering::SeqCst);
+        panics > 0 && attempts() == panics
+    })
+    .await;
     host.executor.go_on.notify_waiters();
     until("it goes on too", || {
         heard(&host, "stuck") == ["hang", "after"]
