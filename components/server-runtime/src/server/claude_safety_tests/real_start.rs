@@ -36,6 +36,7 @@ mod calls;
 mod commands;
 mod sessions;
 mod unmoved;
+mod watches;
 
 /// Which releases the host lets in. Without this file no session moves.
 const SESSIONS_FLOOR: &str = "sessions-floor.json";

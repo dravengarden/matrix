@@ -308,7 +308,7 @@ pub async fn untell(
     Ok(withdrawn)
 }
 
-async fn notice_state(desk: &impl Desk, session: &str, notice: &str) -> Result<NoticeState> {
+pub async fn notice_state(desk: &impl Desk, session: &str, notice: &str) -> Result<NoticeState> {
     let items = Look {
         notices: vec![notice.to_owned()],
         ..Look::default()

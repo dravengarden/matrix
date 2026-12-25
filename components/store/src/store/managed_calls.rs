@@ -24,9 +24,9 @@ pub(in crate::store) use approvals::{
     expire_approvals_for_locked_pg, expire_approvals_for_locked_sqlite,
 };
 pub use notice_delivery::{
-    CallNoticeDelivery, DispatchClaim, ECHO_UNREADABLE, LegacyAdoptionOutcome, NoticeClaimRelease,
-    NoticeDeliveryState, NoticeEchoEvidence, NoticeSteps, completion_id_for_call,
-    is_completed_turn_stop_reason,
+    CallNoticeDelivery, DispatchClaim, ECHO_UNREADABLE, HandingOver, Leaving,
+    LegacyAdoptionOutcome, NoticeClaimRelease, NoticeDeliveryState, NoticeEchoEvidence,
+    NoticeSteps, completion_id_for_call, is_completed_turn_stop_reason,
 };
 pub(in crate::store) use notice_delivery::{
     clear_calls_on_transcript_clear_pg, clear_calls_on_transcript_clear_sqlite,

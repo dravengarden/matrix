@@ -10,7 +10,10 @@ use serde_json::Value;
 
 use crate::{
     model::settings_keys::SESSION_WAITING_DELETION_PREFIX as KEY,
-    server::{AppState, background_commands::leased, session_context::passing, session_trash},
+    server::{
+        AppState, background_commands::leased, peer_notices::leased as watches,
+        session_context::passing, session_trash,
+    },
 };
 
 /// Somebody asked for it, or the time in the Trash is over.
@@ -133,13 +136,18 @@ pub(in crate::server) async fn back(
         let said = |error: anyhow::Error| format!("{error:#}");
         let mut reasons = returns.give_back(state, member).await.map_err(said)?;
         // Only when nothing else keeps it, so that a refused deletion stops nothing.
-        let work =
-            |reason: &String| matches!(reason.as_str(), "work" | "notice" | "pending_approval");
+        let work = |reason: &String| {
+            matches!(
+                reason.as_str(),
+                "work" | "watch" | "notice" | "pending_approval"
+            )
+        };
         if !reasons.is_empty() && reasons.iter().all(work) {
             // The return can take a while, and the owner may want to keep it now.
             if !is_still_there(state, root, at) {
                 return Ok(false);
             }
+            watches::give_up(state, member).await.map_err(said)?;
             leased::give_up(state, member).await.map_err(said)?;
             reasons = returns.give_back(state, member).await.map_err(said)?;
         }

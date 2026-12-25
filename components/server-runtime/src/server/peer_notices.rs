@@ -29,6 +29,7 @@ pub(super) mod goal_creation;
 pub(in crate::server) mod handoff;
 pub(in crate::server) mod in_ledger;
 mod inline;
+pub(in crate::server) mod leased;
 pub(in crate::server) mod pending;
 mod recovery;
 mod registry;
@@ -589,7 +590,7 @@ async fn start_new_watch(
     // Admit under the `[sender, target]` session locks first: a watch is
     // never started for a sender or target that Trash already took.
     if let Some(store) = &state.store {
-        let refusal = match recovery::persist(store, &watch.record).await {
+        let refusal = match recovery::persist(state, store, &watch.record).await {
             Some(PeerWatchAdmission::SenderUnavailable) => Some("sender_unavailable"),
             Some(PeerWatchAdmission::TargetUnavailable) => Some("target_unavailable"),
             Some(PeerWatchAdmission::Admitted) => None,
@@ -667,11 +668,11 @@ async fn watch_prompt(
     let mut crashed_since: Option<Instant> = None;
     let mut saved: Vec<SavedReminder> =
         serde_json::from_str(&watch.record.reminders).unwrap_or_default();
-    let mut reminders = Reminders::from_saved(&saved);
+    let mut reminders = leased::reminders(state, &saved);
     let mut offline = advisories::Offline::default();
     let mut goal = pending::GoalWatch::new(state, &watch.record);
     while handoff::poll(state, deadline, inline).await {
-        if state.hub.status(&watch.record.sender).is_none() {
+        if leased::is_over(state, &watch.record).await {
             return Terminal::Discard.into();
         }
         // An inline reply still belongs to the call that is waiting for it.

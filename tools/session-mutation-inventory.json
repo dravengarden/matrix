@@ -915,7 +915,6 @@
     "ordering:pending_commit_lock": 1
   },
   "components/server-runtime/src/server/peer_notices/handoff.rs": {
-    "call:admit_peer_watch": 1,
     "call:remove_queued_by_cmid": 1,
     "call:submit_peer_notice": 1
   },
@@ -926,8 +925,14 @@
   "components/server-runtime/src/server/peer_notices/inline.rs": {
     "call:arm_startup_cleanup": 1
   },
+  "components/server-runtime/src/server/peer_notices/leased.rs": {
+    "call:admit_leased_peer_watch": 1,
+    "call:admit_peer_watch": 1,
+    "call:delete_peer_watch": 2,
+    "call:record_told_peer_notice": 1
+  },
   "components/server-runtime/src/server/peer_notices/recovery.rs": {
-    "call:admit_peer_watch": 2,
+    "call:admit_peer_watch": 1,
     "call:delete_peer_watch": 2,
     "call:drain_peer_notice": 1,
     "call:note_startup_failure_cleanup": 1,
@@ -1629,6 +1634,7 @@
     "call:move_receipts_as": 2
   },
   "components/store/src/store/agent_api_operations/peer_watches.rs": {
+    "call:admit_leased_peer_watch": 1,
     "call:update_peer_watch": 2
   },
   "components/store/src/store/agents.rs": {
