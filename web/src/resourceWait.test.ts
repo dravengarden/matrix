@@ -38,7 +38,7 @@ test("an interrupted session asks for a person and promises nothing by itself", 
 test("a refused start says why and that a reload helps, in the list too", () => {
   const refused = {
     resource_wait: "an earlier worker still runs",
-    resource_wait_kind: "reload",
+    resource_wait_action: "reload",
   } as const;
   const words = `An earlier worker still runs. ${RELOAD_HELP}`;
   assert.equal(resourceWaitReason(refused), words);
@@ -52,8 +52,17 @@ test("a refused start says why and that a reload helps, in the list too", () => 
     ...refused,
   };
   const html = render(h(SessionUpdateBadge, { session }));
-  assert.match(html, new RegExp(RELOAD_HELP));
-  assert.doesNotMatch(html, /resources/);
+  const dot = render(
+    h(StatusDot, {
+      status: "exited",
+      resourceWait: refused.resource_wait,
+      resourceWaitAction: refused.resource_wait_action,
+    }),
+  );
+  for (const shown of [html, dot]) {
+    assert.match(shown, new RegExp(RELOAD_HELP));
+    assert.doesNotMatch(shown, /resources/);
+  }
 });
 
 test("the session list names the wait without calling it a resource problem", () => {

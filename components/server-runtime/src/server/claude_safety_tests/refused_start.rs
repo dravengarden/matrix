@@ -8,17 +8,18 @@ use super::machine::Machine;
 use super::{Controller, End};
 use crate::agent_model::Status;
 use crate::core::wait_reason::OTHER_RELEASE;
-use crate::model::ResourceWaitKind;
+use crate::model::ResourceWaitAction;
 
 const SESSION: &str = "claude-1";
 /// Several rounds of maintenance, and longer than the time between two starts.
 const LONGER_THAN_A_TURN: Duration = Duration::from_secs(25);
 
 /// What every client is told, also one that has just loaded the page.
-fn waits(controller: &HubController) -> (Option<String>, Option<ResourceWaitKind>) {
+fn waits(controller: &HubController) -> (Option<String>, Option<ResourceWaitAction>) {
     let mut sessions = controller.hub().session_list().into_iter();
     let meta = sessions.find(|meta| meta.id == SESSION).unwrap();
-    (meta.resource_wait, meta.resource_wait_kind)
+    assert_eq!(meta.resource_wait_kind, None, "no kind is true");
+    (meta.resource_wait, meta.resource_wait_action)
 }
 
 #[tokio::test]
@@ -40,7 +41,7 @@ async fn a_refused_start_says_why_and_starts_only_when_a_person_reloads() {
     assert_eq!(hub.status(SESSION), Some(Status::Exited));
     assert_eq!(waits(&controller), (None, None));
     controller.submit(SESSION, "second", "second").await;
-    let shown = (Some(OTHER_RELEASE.into()), Some(ResourceWaitKind::Reload));
+    let shown = (Some(OTHER_RELEASE.into()), Some(ResourceWaitAction::Reload));
     let refused = tokio::time::timeout(Duration::from_secs(30), async {
         while waits(&controller) != shown {
             tokio::time::sleep(Duration::from_millis(20)).await;

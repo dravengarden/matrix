@@ -56,7 +56,7 @@ export function paletteSessionState(session: SessionMeta): string {
   )
     return "Waiting for background tasks";
   if (session.resource_wait && session.status !== "busy" && session.status !== "starting")
-    return session.resource_wait_kind === "reload"
+    return session.resource_wait_action === "reload"
       ? RELOAD_HELP
       : session.resource_wait_kind === "start_turn" ? START_TURN_LABEL : "Waiting for resources";
   if (session.status === "busy") return "Running";

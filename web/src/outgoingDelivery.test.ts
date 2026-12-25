@@ -182,7 +182,7 @@ test("a refused start stays on its row with the reason and offers a reload", () 
     ...idle,
     status: "exited",
     resource_wait: "an earlier worker still runs",
-    resource_wait_kind: "reload",
+    resource_wait_action: "reload",
   };
   assertPartition(refused, [row("a"), row("b")], online, open, [row("a")]);
   assertEquals(outgoingWait(refused, online), {

@@ -5,7 +5,7 @@
 //! wait. Code that refuses for one of these reasons takes the constant; clients
 //! read [`kind`] and never the text.
 pub use super::{MACHINE_CONNECTION_WAIT, TARGET_WAIT_REASON};
-use crate::model::ResourceWaitKind;
+use crate::model::{ResourceWaitAction, ResourceWaitKind};
 
 /// Another session of the account started just now (`claude_pace`).
 pub const START_TURN: &str = "other sessions of this account start first";
@@ -28,9 +28,17 @@ pub const OTHER_WORKER: &str =
     "the Machine cannot match this session's Provider release or account with its earlier worker";
 
 /// Whether `reason` says that the Machine refused a start for an earlier worker.
+/// It has no [`kind`]: each of them would say something else to a client that
+/// does not know [`action`], and without one it shows the reason itself.
 #[must_use]
 pub fn refused_start(reason: &str) -> bool {
     [OTHER_RELEASE, OTHER_WORKER].contains(&reason)
+}
+
+/// What a person can do about `reason`.
+#[must_use]
+pub fn action(reason: &str) -> Option<ResourceWaitAction> {
+    refused_start(reason).then_some(ResourceWaitAction::Reload)
 }
 
 pub const DISPATCH_FULL: &str = "the dispatch queue is full";
@@ -83,8 +91,6 @@ pub fn kind(reason: &str) -> Option<ResourceWaitKind> {
         Some(ResourceWaitKind::StartTurn)
     } else if [STOPPED, FAILED_AGAIN].contains(&reason) {
         Some(ResourceWaitKind::Stopped)
-    } else if refused_start(reason) {
-        Some(ResourceWaitKind::Reload)
     } else if TRANSIENT.contains(&reason) {
         Some(ResourceWaitKind::Transient)
     } else {
@@ -103,8 +109,11 @@ mod tests {
         assert_eq!(kind(START_TURN), Some(ResourceWaitKind::StartTurn));
         assert_eq!(kind(STOPPED), Some(ResourceWaitKind::Stopped));
         assert_eq!(kind(FAILED_AGAIN), Some(ResourceWaitKind::Stopped));
-        assert_eq!(kind(OTHER_RELEASE), Some(ResourceWaitKind::Reload));
-        assert_eq!(kind(OTHER_WORKER), Some(ResourceWaitKind::Reload));
+        for refused in [OTHER_RELEASE, OTHER_WORKER] {
+            assert_eq!(kind(refused), None);
+            assert_eq!(action(refused), Some(ResourceWaitAction::Reload));
+        }
+        assert_eq!(action(STOPPED), None);
         assert_eq!(kind(MEMORY), Some(ResourceWaitKind::Transient));
         assert_eq!(kind(CONTROLS_LOADING), Some(ResourceWaitKind::Transient));
     }

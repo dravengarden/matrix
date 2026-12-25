@@ -562,7 +562,7 @@ export async function runOutgoingDeliveryBrowserConformance(): Promise<string[]>
       ...session,
       status: "exited",
       resource_wait: "an earlier worker still runs",
-      resource_wait_kind: "reload",
+      resource_wait_action: "reload",
     });
     await until(() => reloadButton() !== undefined, `${surface}: refused start offers a reload`);
     check(

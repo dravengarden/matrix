@@ -332,10 +332,13 @@ export interface SessionMeta extends AgentBinding {
   /** What that wait is for: `start_turn` another session of the account just
    *  started, `transient` a Machine, memory, a workspace or a record being
    *  written. Both end by themselves. `stopped`: the session was interrupted
-   *  and a person has to send the message. `reload`: the Machine refused a
-   *  start beside an earlier worker, and a person has to reload. Absent with a reason: it may be a
+   *  and a person has to send the message. Absent with a reason: it may be a
    *  hold of the account (or an older Controller sent it). */
-  resource_wait_kind?: "start_turn" | "transient" | "stopped" | "reload";
+  resource_wait_kind?: "start_turn" | "transient" | "stopped";
+  /** What helps, where only a person can. `reload`: the Machine refused a start
+   *  beside an earlier worker. Beside it the kind is absent, since older
+   *  clients would read any as something else. */
+  resource_wait_action?: "reload";
   /** Full latest ACP usage update. `raw` retains optional standard cost and
    * provider `_meta` rate-limit fields for the Info → Usage panel. */
   usage?: {

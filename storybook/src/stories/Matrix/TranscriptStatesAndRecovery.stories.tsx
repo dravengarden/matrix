@@ -203,7 +203,7 @@ const REFUSED_WAIT = outgoingWait(
     status: "exited",
     machine_id: "local",
     resource_wait: "an earlier worker of this session still runs on another Provider release",
-    resource_wait_kind: "reload",
+    resource_wait_action: "reload",
   },
   [],
 );

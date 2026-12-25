@@ -17,7 +17,7 @@ export function SessionUpdateBadge({ session }: { session: SessionMeta }) {
   const waiting = resourceWaitReason(session);
   const turn = waiting !== undefined && session.resource_wait_kind === "start_turn";
   const stopped = waiting !== undefined && session.resource_wait_kind === "stopped";
-  const reload = waiting !== undefined && session.resource_wait_kind === "reload";
+  const reload = waiting !== undefined && session.resource_wait_action === "reload";
   if (!offer && !waiting) return null;
   const queued = Boolean(waiting) || offer?.when_idle === true;
   const description = waiting

@@ -64,6 +64,7 @@ fn derive_session_meta(
         && let Some(reason) = refused_start(session)
     {
         meta.resource_wait_kind = wait_reason::kind(reason);
+        meta.resource_wait_action = wait_reason::action(reason);
         meta.resource_wait = Some(reason.to_owned());
     }
     meta.provider_update_available =
