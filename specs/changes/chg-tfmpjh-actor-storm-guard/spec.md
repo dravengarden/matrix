@@ -1,13 +1,13 @@
 # Limits, alarms and tests against actor storms
 
 Status: approved by the owner on 2026-12-25, in the form with format 14 before the first
-move. A second review round is running; slice 1 is being built.
+move. Two review rounds are worked in and the design is closed; slice 1 is being built.
 
 | Decided by the owner | |
 | --- | --- |
 | Scope | Slices 0 to 2 before the first move, slice 3 before the mass move |
 | Signal code | `actor.work_held`, exactly as below |
-| Release | Only by the owner. No time, restart or build releases a hold |
+| Release | Only by the owner. No time, restart or build releases a hold. Lanes that are slowed and not held go on by themselves |
 | A person's prompt | Passes automatic prompts held by **this** limit only. Behind any other hold the order stays as it is |
 
 ## Context
@@ -69,50 +69,77 @@ must add entries or call directly, so it must pay.
 
 | Balance | Size | Refill | At zero |
 | --- | --- | --- | --- |
-| Lane of an actor, own wakes, Core or an agent | 600 | 5 a minute | **Held** until the owner releases it |
-| Lane of effect reports or the host | 3,000 | 10 a minute | Held |
-| Lane of a person | 3,000 | 60 a minute | "Busy, retry". Never held |
-| New actors made without a person, whole Home | 500 | 10 a minute | Inputs for actors that do not exist yet are held |
-| Whole Home, without persons | 10,000 | 5 a second | Lanes wait for points; those with the most left go first. The last 2,000 are for effect reports and the host |
+| Lane of another actor | 600 | 5 a minute | **Held** until the owner releases it |
+| Lane of own wakes | 600 | 10 a minute | **Slowed**: served as points come back |
+| Lane of Core or an agent | 600 | 5 a minute | Slowed |
+| Lane of effect reports or the host | 3,000 | 30 a minute | Slowed |
+| Lane of a person | 3,000 | 60 a minute | Slowed: "busy, retry" |
+| New actors made by a message, whole Home | 500 | 10 a minute | Messages for actors that do not exist yet are held |
+| Whole Home, without persons | 10,000 | 5 a second | Messages and wakes wait for points. Effect reports and direct calls do not |
+
+**Why only messages are held.** A message waits in the ledger and loses nothing. All
+else can be the end of something: the report of a prompt that was sent, the end of a
+turn, the deadline of a lease. Held, it would keep the session's place taken, and the
+owner's next prompt would wait for ever. Slowed, it comes seconds later. The maximum is
+as hard: size + 1,000 + refill.
+
+| Lane at zero | What waits | What never waits for the owner's release |
+| --- | --- | --- |
+| Other actor | Its notices, leases and answers. An open lease stays open, so the session cannot be purged or moved meanwhile | A person's prompt, the running turn and its end |
+| Own wakes | Timers, 6 s each | The same |
+| Effect reports, host | Reports, 2 s each | The same |
+| Agent, Core | Their calls get a stable error or an answer "held" and can be repeated | The same |
+
+The test for this table puts **every** lane of a session at zero and lets a person send.
+The prompt must leave, and its end must free the place.
 
 Rules:
 
-1. **Before a turn**, the lane must have a balance above zero and no hold. The driver
-   looks before it starts the turn, and the writer looks again in the commit. If it says
-   no, the commit is undone, and the input stays in the queue as it was.
-2. **In the same savepoint** the writer counts all entries added since it began, also
-   those that Core sends, and takes the points. No path can add an entry without being
-   counted. A replay of a known operation adds nothing and is free.
+1. **Before a turn**, its lane must not be held or at zero. The choice of the next entry
+   of an actor leaves such lanes out, before it takes the first entry and before any
+   limit on their number, so that a held entry never hides another one. The writer looks
+   again in the commit. Its refusal is no failure: the entry keeps its place, its time
+   and its count of tries.
+2. **In the same transaction** the points are taken. There are only four ways to add an
+   entry, and each one pays: a turn pays for its messages, wakes and effects; a message
+   from Core pays from the lane of its receiver; the report of an effect pays when the
+   effect is settled or given up. A replay is free. Returning the messages of a deleted
+   actor is free, because each one replaces an entry.
 3. The last turn may bring the balance below zero. One turn may add at most 1,000
-   points; more is an error of that turn. So any lane adds at most its size + 1,000 +
-   refill.
-4. At zero the same commit stores the hold. A held lane is not served. Its entries stay
-   unchanged and in order. Other lanes of the same actor go on.
-5. A direct call on a held lane is refused before anything is written, with a stable
+   points; more is an error of that turn.
+4. At zero the same commit stores that the lane is held or slowed, and the alarm.
+5. A direct call on a lane at zero is refused before anything is written, with a stable
    error. Its caller still has its input. Each caller of the host is listed with what it
    does then.
-6. Core's own rows never fail because of a hold. Their message is stored and waits in
-   its lane.
-7. Only the owner releases, by an operator command first and a button later. "Release"
-   fills the balance. "Discard" gives waiting messages back to their senders as
-   undelivered, as for a deleted actor, so a lease or a call gets an end. Wakes and
-   effect reports cannot be discarded, because nobody else would end what waits for
-   them. No time, restart or new build releases anything.
+6. The settlement of an effect is never refused. Rows of Core never fail because of a
+   hold: a message to a held receiver is not stored, and the caller learns that and
+   still owes it. No caller in production sends such messages today.
+7. Only the owner releases a held lane, by an operator command first and a button later.
+   That fills its balance. **There is no "discard"**: a message can be the end of a
+   lease, which nobody would send again.
 
 Today `Foreground` means "someone waits" and is also used by agents and the host. The
 source is therefore a new, explicit value that defaults to the host. Only a signed-in
 request can say "person".
 
-**The loop above** adds one entry in each of its three lanes per round, so the first of
-them is held after about 600 rounds: some 15 s in the test's form, about 25 minutes with
-the 2 s wake, sooner with several notices. The slow form costs some 1,900 turns until
-then instead of 130,000 a day. The session, its owner and the notices of other sessions
-go on. The worst endless loop that is never held stays under 5 additions a minute: 7,200
-a day in one lane, about 5 MB. The report by age below finds it.
+**The loop above** adds one entry in each of its three lanes per round, so a lane between
+the two actors is held after about 600 rounds: some 15 s in the test's form, about 25
+minutes with the 2 s wake, sooner with several notices. That costs some 1,900 turns
+instead of 130,000 a day. Own wakes get points back faster than messages, so that a loop
+of both ends in a hold and does not settle at a slow pace. The session, its owner and
+the notices of other sessions go on.
 
-**A named weakness.** A lease request that waits in a held lane can pass its 60 s
-deadline. When it is served, it is answered "ended", so the work does not start and its
-owner is told. That is what happens today after a long delay.
+What goes on for ever: a loop of messages below 5 additions a minute, 7,200 a day, about
+5 MB; and a loop of own wakes or effects alone, which is slowed to 10 or 30 a minute with
+an alarm, but not stopped. The report by age below finds the first.
+
+**A named weakness.** A lease request that waits longer than its 60 s deadline is
+answered "ended", so the work does not start and its owner is told, as today after a
+long delay. One case is worse: a watch that moves to another session is taken there
+before its new lease is kept. If that lane is held, the new watch has no lease. Notices
+and watches become actors only with their own ledger format, after the first sessions.
+Before that, the old session must keep its lease until the new one says "kept". That
+belongs to that change, about two hours. Until then no such lane exists in production.
 
 ### Exact balances, restart and rollback
 
@@ -122,7 +149,7 @@ restart gives no credit, because points and turns are one commit. Refill uses th
 clock but never exceeds the size, so a jump forward gives at most one full balance.
 After a jump back the stored time is set to now, without credit.
 
-`user_version` stays at 1, because the table only adds. That alone is **not** safe for a
+`user_version` stays at 1, because the tables only add. That alone is **not** safe for a
 rollback: an older release would ignore the holds and go on with the loop. So the guard
 is a kind of ledger data with a **format number**. `READER` is 13 today, so the next
 free released number is **14**. The provisional numbers (1001 to 1003 in main, others on
@@ -131,13 +158,14 @@ first; numbers follow the release order.
 
 | Step | Release | Rollback then |
 | --- | --- | --- |
-| 1 | R1 reads 14 and does not write it. The guard already works in it, with its table | To a release without the guard. No session has moved, so nothing depends on it |
-| 2 | After R1 is accepted, activation of R2, which may write 14. Running release and rollback target both read 14, so the host sets its floor to 14 | To R1, with the same guard and the same holds |
-| 3 | The first session move marks 14 in the ledger, together with 13. It answers `rollback_release_unverified` before step 2 | Releases without the guard are refused by the host and by the ledger |
+| 1 | R1 reads 14 and does not write it. The guard counts and raises alarms, but **holds and slows nothing** until 14 is marked. It refuses every session move until the floor is 14 (`session_rows/gate.rs` asks for 13 today) | To a release without the guard. Nothing is held, so nothing is let go |
+| 2 | The bootstrap release of the Controller on the host is one that reads 14 | The same |
+| 3 | After R1 is accepted, activation of R2, which may write 14. Running release, rollback target and bootstrap read 14, so the host sets its floor to 14 | To R1 |
+| 4 | The first session move marks 14 in the ledger, together with 13. From that commit on the guard holds and slows | Releases without the guard are refused by the host and by the ledger |
 
-That is two activations. R1 can travel with the next planned batch, so it costs **one
-extra activation**, two if it travels alone. Without the number it costs none beyond R1,
-but only a rule for people then prevents a rollback to a release without the guard.
+That is two activations and one change of the bootstrap pin. R1 can travel with the next
+planned batch, so it costs **one extra activation**, two if it travels alone. This slice
+is required.
 
 ### Attempts that add nothing
 
@@ -148,7 +176,9 @@ but only a rule for people then prevents a rollback to a release without the gua
   is held and the owner is told. Its outcome stays "unknown". It never becomes "not
   sent" by a limit.
 - Failures that are not counted today (`unavailable` in `driver.rs`: 1 s or 30 s for
-  ever) count too, with the same delays.
+  ever) count too, with the same delays, but apart from the ten failures of the entry
+  itself. A backup that pauses writing, or a full queue, offered nothing and does not
+  count.
 - Waiting for a known hold, or for a Machine that is not connected, is no attempt if
   nothing was offered. It is looked at each 5 minutes at most, or when the event comes.
 - A delivery that is itself wrong still parks after ten attempts, and now raises the
@@ -166,9 +196,10 @@ counts as automatic.
 | Per account, any Provider | 60 | 45 an hour | 67 / 105 / 1,140 |
 | Per Claude account | 50 | 35 an hour | 55 / 85 / 890 |
 
-- The point is taken in the commit that marks the prompt as leaving, keyed by its stored
-  command. Sending the same command again is free. If the ledger cannot store it, the
-  automatic prompt waits.
+- For a session actor the point is taken in the commit that marks the prompt as leaving.
+  If the prompt comes back as certainly not sent, the same commit gives the point back,
+  once. In every other case it stays paid. Sending the same frame again in the transport
+  is no new prompt. If the ledger cannot store it, the automatic prompt waits.
 - At zero only **automatic** prompts of that session or account wait, with a reason that
   people see, until the owner releases them. This hold is its own. It never touches an
   account hold or a manual pause, and it ends neither.
@@ -181,20 +212,24 @@ Every path that can carry a prompt, and when the limit covers it:
 | Path | Before the first move | Before the mass move |
 | --- | --- | --- |
 | Queue of a session actor, with its notices, wakeups and calls | **Yes** | Yes |
-| Prompts of Packs (own lane, one at a time with a pause) | **Yes** | Yes |
-| Queue of a Hub session (`dispatch_one`): notices, wakeups, scheduled drafts, call rounds | No, as today | Yes |
+| The same session after it went back to the Hub | **Yes, while it is held**: the Hub obeys the hold | Yes |
+| Queue of any other Hub session (`dispatch_one`): notices, wakeups, scheduled drafts, call rounds | No, as today | Yes |
+| Prompts that a Pack asks for (`automation.start_run`, swarms) | No, as today: one at a time with a pause | Yes |
 | Direct prompts: automations, workflows, external intake, local session API, start of a call | No, as today | Yes |
 | Superagent follow-ups | No, as today | Yes |
 | Steers (`send_delivery.rs`), also those of agents | No, as today | Yes, an automatic one pays |
 | Side questions (`BtwAsk`) | No, as today; only a signed-in client can ask | Yes: needs the mark of a person, else it pays |
-| Recovery or restart that sends a stored prompt again | Same command: free | Same |
+| Recovery or restart that sends a stored frame again | Same command: free | Same |
 | Requests that a native agent or its subagents make inside a prompt | **Never**. Matrix does not see them in advance | Never |
 
 For the last column, sending needs a permit value that only the balance or a signed-in
-request can make. `RemoteRuntime::reserve_for_write`, the last common step before a
-Machine, refuses a prompt, steer or side question without one. It cannot take the point
-itself, because it runs under transport locks, and the command does not say who asked.
-The permit is therefore taken before the command enters the transport.
+request can make. The point is always taken in the ledger, also for prompts whose record
+is in the main Store. The order is: all present gates and account holds; then the point,
+durably; then the record in the main Store; then the transport. A crash after the point
+loses it. No crash can give a prompt without a point. A Home without a ledger keeps the
+same table in its main Store. `RemoteRuntime::reserve_for_write` refuses a prompt or
+steer without a permit, and `RemoteRuntime::btw`, which has a channel of its own to the
+Machine, does the same for side questions.
 
 **Claude.** Session actors send no prompt to Anthropic at all; `session_lane.rs` refuses
 it until Stage 8. So an actor storm cannot reach a Claude account through a session
@@ -212,17 +247,17 @@ restart a worker on its own (`Restart=no`), but a cutover of worker generations,
 of a Provider or a reset starts declared workers again. Those follow a command of the
 Controller, with one command for many sessions.
 
-So the promise is only: start commands are counted durably per session and account from
-the first release, and an alarm is raised at 20 in 10 minutes for one account. **Nothing
-is held**, because no normal value was ever measured, and a deploy or a Machine that
-comes back legitimately starts many workers. A limit is decided on the measured numbers
-before the mass move. The brake for a Controller that crashes in a loop is separate work
-and stays separate.
+So the promise is only: before the mass move (slice 3), start commands are counted
+durably per session and account, and an alarm is raised at 20 in 10 minutes for one
+account. **Nothing is held**, because no normal value was ever measured, and a deploy or
+a Machine that comes back legitimately starts many workers. A limit follows later on the
+measured numbers. The brake for a Controller that crashes in a loop is separate work.
 
 ### The alarm
 
-The hold row is the alarm's own outbox: a hold without the mark "told" is owed. A task
-outside the actor runtime reads it each 5 s. It
+An alarm is a row of its own, written in the commit that stores the hold and never
+changed by a release. A task outside the actor runtime reads the rows that are not told
+each 5 s. It
 
 1. logs the signal;
 2. sends the push **directly** with `src/web_push.rs`, to the owner's subscriptions,
@@ -230,14 +265,17 @@ outside the actor runtime reads it each 5 s. It
    does not care whether a client is open;
 3. writes the incident as a best effort with a 2 s limit, so it cannot delay the push.
 
-It marks "told" when a push service has accepted one push, else it tries again with
-delays up to 5 minutes. Target 30 s from the hold. Without a subscription there is no
-push; the client shows the hold, and the signal says that nobody was told. At most five
-pushes an hour, then one with the number.
+It marks the row told by its number when a push service has accepted one push, else it
+tries again with delays up to 5 minutes. A crash between push and mark can repeat one
+push. Before each push it checks that the subscription still belongs to the owner.
+Target 30 s from the hold. Without a subscription there is no push; the client shows the
+hold, and the signal says that nobody was told. At most five pushes an hour, then one
+with the number. A push about no session opens the list of holds.
 
-The same task sends a push without the ledger if the writer has had waiting work and no
-commit for 30 s. If the whole process is dead, only a monitor outside it can tell; that
-is the host's task, not this design's.
+A second, independent task watches the writer in memory only: work that waits or runs,
+and the last successful commit. After 30 s without one it sends a push without the
+ledger. If the whole process is dead, only a monitor outside it can tell; that is the
+host's task, not this design's.
 
 Text: "Matrix stopped a loop between `notices:X` and `session:X`. The session still
 works. Its automatic notices wait." No message text.
@@ -291,7 +329,7 @@ limits, because the writer applies them.
 | Slice | Content | Before |
 | --- | --- | --- |
 | 0 | The fix of the known loop, which exists on a branch; bounded test helpers | The first move |
-| 1 | Lanes, Home and new actors; attempts; automatic prompts of actors, with a person's prompt passing them; alarm; operator command; tests below | The first move |
+| 1 | Lanes, Home and new actors; attempts; automatic prompts of session actors, with a person's prompt passing them and the Hub obeying their hold; one wake for all overdue timers of a session; alarm; operator command; tests below | The first move |
 | 2 | Format 14: R1, R2 and the floor | The first move |
 | 3 | Permits on every prompt path; count of start commands with its alarm; hourly report; search for livelocks of the four kinds | The mass move |
 | 4 | Declared connections, retry function, button, limit on start commands | Later, or before the first business actor in TypeScript |
@@ -321,9 +359,13 @@ Each protection has a test that fails when only that protection is taken out:
 | --- | --- |
 | Balance of a lane | Two actors that answer each other are held after 600 answers each |
 | Check before the turn | At zero, a turn that would send a prompt or give a lease changes no row; after release it runs once |
-| Counting in the savepoint | Core sends in a loop: held. A replay: free. A failed commit: no points lost |
+| Counting in the savepoint | Messages of Core and settled effects in a loop reach zero. A replay: free. A failed commit: no points lost |
 | Free turns without additions | 5,000 waiting messages that add nothing are all served |
-| Lanes instead of actors | A person sends to `session:X` while its lane for `notices:X` is held, and the turn ends |
+| Lanes instead of actors | Every lane of `session:X` at zero: a person's prompt leaves and its end frees the place |
+| Choice before the limit | 16 actors whose first entry is held: the entries of all others, and the other lanes of the 16, are served |
+| Refusal is no failure | An entry refused in the commit keeps its place, time and tries |
+| Alarm row of its own | Release before the task looks: the push still goes out, and a late mark silences no later alarm |
+| Marked format | Without mark 14 the same storm is only counted and told |
 | Stored balances | A kill after each commit of the storm: the total stays the same as without kills |
 | Limit on new actors | A chain that makes a new actor in each turn is held; an existing session is served as before |
 | Attempts | An effect whose answer is always "try again" is held after 300, outcome unknown |
@@ -352,8 +394,9 @@ Each protection has a test that fails when only that protection is taken out:
 ### ADDED req-st0rm1: What background work adds is bounded in every lane
 
 Every entry added to the ledger without a person MUST be paid from the balance of its
-lane, in the same commit. A lane at zero MUST be held before its next turn. Its inputs
-stay unchanged and in order, and other lanes, persons and other actors go on. No
+lane, in the same commit. At zero, messages of another actor MUST wait until the owner
+releases them, and all other lanes MUST be slowed to their refill. Inputs stay unchanged
+and in order. A person can always send, and a finished prompt always frees its place. No
 configuration can raise a limit.
 
 - Verified-by: manual:Slice 1 names the tests of "Proof by removal" here.
