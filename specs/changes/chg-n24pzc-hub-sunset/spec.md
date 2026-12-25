@@ -1496,16 +1496,18 @@ not know the marks.
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/births.rs::a_release_without_actors_leaves_an_open_creation_alone`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/births.rs::a_session_that_began_at_its_actor_goes_to_the_hub_and_can_be_deleted`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/births.rs::only_codex_begins_at_an_actor`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/beginnings.rs::a_new_session_begins_at_its_actor_and_sends_its_first_prompt_once`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/beginnings.rs::a_kill_at_any_step_of_a_creation_makes_one_whole_session_or_none`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/beginnings.rs::a_creation_that_takes_long_is_one_session_and_refuses_every_command`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/beginnings.rs::a_workspace_that_cannot_be_prepared_keeps_the_first_prompt`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/beginnings.rs::a_fork_and_a_copy_begin_at_their_actor_with_what_the_source_had`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/beginnings.rs::a_kill_while_a_fork_or_a_copy_begins_needs_only_the_same_operation`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/beginnings.rs::a_successor_begins_once_at_its_actor_or_not_at_all`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/beginnings.rs::the_switch_needs_the_host_and_never_takes_claude_or_antigravity`
 
-**Tests.** On the real start with a fake Machine: a kill after each step and between
-the commit and its answer, each with a first prompt, without one, and for a fork and a
-successor; two starts after each. Every case counts the prompts that the Machine got:
-never two, and none after a crash before step 4. Also: a ledger that cannot be read or
-refuses step 4; the same request twice at once and after a restart; switch off with an
-open birth; the way back to the Hub, and the purge, of a session that began at an
-actor; the restore of batch 46 with an open birth, with and without an owner in the
-ledger; Claude and Antigravity with every switch on, where not one row differs from
-today.
+**Not tested.** "Continue" of an automation has no test over a real start, and two
+equal requests that arrive at the same moment are covered only by the tests of the
+receipt that all creations share.
 
 #### Clear, fork, Trash and purge
 
