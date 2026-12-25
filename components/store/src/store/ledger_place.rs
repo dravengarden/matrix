@@ -316,7 +316,8 @@ impl Stay<'_> {
     }
 }
 
-fn open_read_only(home: &Path) -> Result<Option<Connection>> {
+/// `None` if there is no file. Creates nothing.
+pub(in crate::store) fn open_read_only(home: &Path) -> Result<Option<Connection>> {
     let path = home.join("home.sqlite3");
     if !path.try_exists()? {
         return Ok(None);
@@ -326,24 +327,43 @@ fn open_read_only(home: &Path) -> Result<Option<Connection>> {
     Ok(Some(db))
 }
 
-/// `has` for the ledger under `home`, through the open one if there is one.
-fn look<D: Domain>(home: &Path, ledger: Option<&Ledger>) -> Result<bool> {
+/// What the ledger under `home` says of the domain, through the open one if there is
+/// one. `None` without a file, and like `says`.
+fn look<D: Domain>(home: &Path, ledger: Option<&Ledger>) -> Result<Option<bool>> {
+    let table = moved_table::<D>();
     match ledger {
-        Some(ledger) => ledger.read(has::<D>),
-        None => open_read_only(home)?.map_or(Ok(false), |db| has::<D>(&db)),
+        Some(ledger) => ledger.read(|db| says(db, &table)),
+        None => open_read_only(home)?.map_or(Ok(None), |db| says(&db, &table)),
     }
+}
+
+/// Whether `table`, in which a move leaves its row, has one. `None` if this ledger
+/// never had the table. A move installs it before it writes its mark, so a ledger
+/// without it is not the one of that move, and says nothing about how it ended.
+pub(in crate::store) fn says(db: &Connection, table: &str) -> Result<Option<bool>> {
+    let installed: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?)",
+        [table],
+        |row| row.get(0),
+    )?;
+    if !installed {
+        return Ok(None);
+    }
+    let query = format!("SELECT EXISTS(SELECT 1 FROM {table})");
+    Ok(Some(db.query_row(&query, [], |row| row.get(0))?))
+}
+
+/// Why rows are lost whose move began or ended, while `says` answers `None`.
+pub(in crate::store) const NO_WITNESS: &str =
+    "the Home ledger is gone, or another one is in its place";
+
+fn moved_table<D: Domain>() -> String {
+    format!("core_{}_moved", D::NAME)
 }
 
 /// Whether this ledger has the domain. False too if the tables are missing.
 pub(in crate::store) fn has<D: Domain>(db: &Connection) -> Result<bool> {
-    let table = format!("core_{}_moved", D::NAME);
-    let installed: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?)",
-        [&table],
-        |row| row.get(0),
-    )?;
-    let query = format!("SELECT EXISTS(SELECT 1 FROM {table})");
-    Ok(installed && db.query_row(&query, [], |row| row.get(0))?)
+    Ok(says(db, &moved_table::<D>())? == Some(true))
 }
 
 impl Home {
@@ -585,19 +605,21 @@ impl Store {
                 let ledger = ledger.get().cloned();
                 spawn_blocking(move || look::<D>(&home, ledger.as_ref())).await?
             }
-            None => Ok(false),
+            None => Ok(None),
         };
         Ok(match (found, mark.as_deref(), home) {
-            (Ok(true), mark, Some(path)) => {
+            (Ok(Some(true)), mark, Some(path)) => {
                 if mark != Some(MOVED) {
                     self.set_moved_mark::<D>(Some(MOVED)).await?;
                 }
                 let ledger = Arc::clone(ledger);
                 Source::Home(Arc::new(Home { path, ledger }))
             }
-            (Ok(false), None, _) => Source::Main,
-            (Ok(false), Some(MOVING), Some(_)) => {
-                // The move ended before its commit, or the way back after it.
+            // Also a new installation, which has no ledger yet.
+            (Ok(_), None, _) => Source::Main,
+            (Ok(Some(false)), Some(MOVING), Some(_)) => {
+                // The move ended before its commit, or the way back after it. Only
+                // the ledger of that move can say so.
                 self.set_moved_mark::<D>(None).await?;
                 Source::Main
             }
@@ -606,6 +628,7 @@ impl Store {
                 home,
                 reason: format!("{error:#}").into(),
             },
+            (Ok(None), Some(_), Some(_)) => Source::Lost(NO_WITNESS.into()),
             _ => Source::Lost("no configured Home ledger has them".into()),
         })
     }
@@ -962,3 +985,6 @@ impl Store {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod missing_tests;

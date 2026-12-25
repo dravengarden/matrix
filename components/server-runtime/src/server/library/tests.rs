@@ -110,7 +110,7 @@ async fn users(store: &Store) {
 }
 
 /// A Home can be opened again once the last user of this one has ended.
-async fn gone<T>(runtime: &Weak<T>) {
+pub(in crate::server) async fn gone<T>(runtime: &Weak<T>) {
     let ended = async {
         while runtime.strong_count() > 0 {
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -510,6 +510,119 @@ async fn an_unreadable_order_is_neither_guessed_nor_replaced() {
 
     let server = Server::start(dir).await;
     assert_eq!(server.sidebar(), before);
+    server.stop().await;
+}
+
+/// Only the ledger of the move can say how it ended. Without it both marks and the
+/// guard of the old rows stay, and folders and drafts say why they are not there.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_open_move_without_its_ledger_leaves_the_library_unavailable() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let before = seed(dir).await;
+    let server = Server::start(dir).await;
+    move_all_to(&server.store, &server.home, dir).await.unwrap();
+    // The process ended after the commits and before the last marks.
+    for statement in [
+        "UPDATE workspace_item_order SET value='[\"moving\"]' WHERE owner_user_id='matrix.library'",
+        "INSERT INTO agent_api_operations
+             (owner_user_id,parent_session_id,operation_id,request_hash,created_at_ms)
+             VALUES('matrix.moved','','library','moving',0)",
+    ] {
+        server.store.execute_for_test(statement).await.unwrap();
+    }
+    server.stop().await;
+    let old = old_rows(dir);
+    let marks = || {
+        let main = dir.join("main.sqlite");
+        let side = "SELECT request_hash FROM agent_api_operations
+            WHERE owner_user_id='matrix.moved' AND operation_id='library'";
+        [
+            rows(&main, "SELECT state FROM library_moved"),
+            rows(&main, side),
+            mark(dir).into_iter().map(|mark| vec![mark]).collect(),
+        ]
+    };
+    let open_move = marks();
+    assert_eq!(open_move, [[["moved"]], [["moving"]], [[r#"["moving"]"#]]]);
+
+    let (ledger, away) = (state(dir), dir.join("away"));
+    std::fs::rename(&ledger, &away).unwrap();
+    let refused = async || {
+        let store = store(dir).await;
+        store
+            .locate_library(Some(ledger.clone()), None)
+            .await
+            .unwrap();
+        assert!(store.library_lost().await.is_some());
+        for error in [
+            store.load_session_folders().await.unwrap_err(),
+            store.draft_documents("alice").await.unwrap_err(),
+            store.replace_session_folders(None, &[]).await.unwrap_err(),
+        ] {
+            let error = format!("{error:#}");
+            assert!(
+                error.starts_with("folders and drafts unavailable: "),
+                "{error}"
+            );
+        }
+        // The order is only a default one, and a new one replaces nothing.
+        assert!(store.load_workspace_orders().await.unwrap().is_empty());
+        let new = ["session:d".to_owned()];
+        store.update_workspace_order("alice", &new).await.unwrap();
+        assert_eq!(marks(), open_move);
+        assert_eq!(old_rows(dir), old);
+    };
+    refused().await;
+    // An empty ledger in its place says nothing either.
+    let home = open(dir).await;
+    let runtime = Arc::downgrade(&home.runtime().unwrap());
+    drop(home);
+    gone(&runtime).await;
+    refused().await;
+    std::fs::write(ledger.join("home.sqlite3"), b"damaged".repeat(1000)).unwrap();
+    refused().await;
+
+    std::fs::remove_dir_all(&ledger).unwrap();
+    std::fs::rename(&away, &ledger).unwrap();
+    let server = Server::start(dir).await;
+    assert_eq!(server.sidebar(), before);
+    assert_eq!(mark(dir).as_deref(), Some(r#"["moved"]"#));
+    assert!(server.store.library_lost().await.is_none());
+    server.stop().await;
+}
+
+/// A move that ended before its commit leaves the library where it was.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_library_move_that_never_reached_the_ledger_is_undone() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    seed(dir).await;
+    let server = Server::start(dir).await;
+    // The tables are there before the mark is.
+    let ledger = server.home.service.ledger().await.unwrap();
+    let floor = floor_of(dir, ledger_format::LIBRARY);
+    let commands = commands(&server.home.service);
+    let home = state(dir);
+    let moving = server
+        .store
+        .move_library_contents_for_test(&home, &ledger, &floor, commands);
+    failing_at("after the library mark", moving)
+        .await
+        .unwrap_err();
+    for statement in [
+        "INSERT INTO library_moved (singleton,state) VALUES (1,'moved')",
+        "INSERT INTO agent_api_operations
+             (owner_user_id,parent_session_id,operation_id,request_hash,created_at_ms)
+             VALUES('matrix.moved','','library','moving',0)",
+    ] {
+        server.store.execute_for_test(statement).await.unwrap();
+    }
+    drop(ledger);
+    server.stop().await;
+    let server = Server::start(dir).await;
+    assert!(server.store.library_lost().await.is_none());
+    assert!(server.store.library_home().await.unwrap().is_none());
     server.stop().await;
 }
 
