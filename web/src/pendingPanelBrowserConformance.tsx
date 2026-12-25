@@ -10,6 +10,8 @@ import { composerStackExpandedStore } from "./composerStackAccordion";
 import { MessagePreview } from "./MessagePreview";
 import { NativeDeliveryRow } from "./NativeDeliveryRow";
 import type { Attachment } from "./attachments";
+import { clearPendingEdit, setPendingEdit } from "./pendingEditStore";
+import type { QueuedMessage } from "./store/types";
 
 const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 60));
 function check(value: unknown, message: string): asserts value {
@@ -312,6 +314,52 @@ export async function checkPendingPreviewTouchDisclosure(): Promise<string> {
     await container.querySelector<HTMLImageElement>("img")?.decode();
     check(container.querySelector<HTMLImageElement>("img")?.naturalWidth, "Attachment-only current turn renders its image");
     return "Pending preview Show more toggles once per stationary touch, consumes its paired click, ignores scrolls, and keeps mouse/keyboard clicks";
+  } finally {
+    root.unmount();
+    container.remove();
+  }
+}
+
+/** An open Queue/Draft edit saves itself, and that save gives its own row a
+ * delivery status until the echo. The editor must outlive the round trip. */
+export async function checkPendingEditSurvivesOwnSave(): Promise<string> {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const sessionId = "pending-own-save-fixture";
+  try {
+    for (const kind of ["queued", "draft"] as const) {
+      const row: QueuedMessage = { id: `${kind}-own-save`, text: "Before", attachments: [] };
+      setPendingEdit({
+        sessionId, kind, id: row.id, text: "After", attachments: [],
+        baseText: row.text, baseAttachments: [],
+      });
+      const render = (item: QueuedMessage): void => flushSync(() => root.render(
+        <SurfaceProvider><BrowserProductTheme>
+          <PendingPanel
+            key={kind} desktop={false} keyboardOpen={false} kind={kind} sessionId={sessionId}
+            items={[item]} status="running" commands={() => []}
+          />
+        </BrowserProductTheme></SurfaceProvider>,
+      ));
+      const editor = (): Element | null =>
+        container.querySelector("[data-mobile-pending-row-editing='true'] .cm-content, [data-mobile-pending-row-editing='true'] textarea");
+      render(row);
+      await tick();
+      const opened = editor();
+      check(opened, `${kind}: the recovered edit opens its editor`);
+      for (const status of ["committing", "sending"] as const) {
+        render({ ...row, text: "After", status });
+        await tick();
+        check(editor() === opened, `${kind}: the editor stays mounted while its save is ${status}`);
+      }
+      render({ ...row, text: "After" });
+      await tick();
+      check(editor() === opened, `${kind}: the editor stays mounted after the echo`);
+      flushSync(() => root.render(null));
+      clearPendingEdit(sessionId, kind, row.id);
+    }
+    return "An open Queue/Draft edit keeps one editor through its own save and echo";
   } finally {
     root.unmount();
     container.remove();

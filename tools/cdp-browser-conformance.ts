@@ -30,7 +30,7 @@ const ENTRIES: Readonly<Record<string, [string, number]>> = {
   "review-compare": ["runReviewCompareBrowserConformance", 4],
   "info-metrics": ["runInfoMetricsBrowserConformance", 38],
   "about-layout": ["runAboutLayoutBrowserConformance", 15],
-  "desktop-composer": ["runDesktopComposerBrowserConformance", 36],
+  "desktop-composer": ["runDesktopComposerBrowserConformance", 37],
   "desktop-composer-ime": ["runComposerImeBrowserConformance", 3],
   "option-popups": ["runOptionPopupBrowserConformance", 9],
   "desktop-palette": ["runDesktopPaletteBrowserConformance", 8],

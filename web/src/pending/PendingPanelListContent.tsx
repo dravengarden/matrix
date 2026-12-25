@@ -110,7 +110,10 @@ export function PendingPanelListContent(props: PendingPanelListContentProps): Re
           const index = sortable.order.indexOf(id);
           const m = props.byId.get(id);
           if (!m) return null;
-          const optimistic = m.status !== undefined;
+          // Saving an open edit gives its own row a delivery status. Keep that
+          // row's editor mounted: swapping it out remounts it on the echo, which
+          // starts a fresh autosave and flickers forever.
+          const optimistic = m.status !== undefined && (desktop || editingId !== m.id);
           const leadingHandle = editingId !== m.id && !optimistic && !m.schedule && count > 1;
           const arrivalFlashActive = pendingRowMatchesArrival(m, props.arrivalFlash);
           const isCurrentDesktopRow = desktop
