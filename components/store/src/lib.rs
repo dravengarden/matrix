@@ -87,7 +87,7 @@ pub mod provider_behavior;
 pub mod provider_service;
 #[cfg(feature = "full")]
 pub mod restored_queue;
-
+#[cfg(feature = "full")]
 pub mod review_directory;
 #[cfg(feature = "full")]
 pub mod session_agent_key;

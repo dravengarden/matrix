@@ -249,6 +249,7 @@ pub use matrix_store::{provider_service, supply_descriptor};
 pub mod remote_runtime;
 #[cfg(feature = "full")]
 pub use matrix_store::restored_queue;
+#[cfg(feature = "full")]
 pub use matrix_store::review_directory;
 #[cfg(feature = "full")]
 pub mod runtime;
