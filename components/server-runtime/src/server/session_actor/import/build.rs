@@ -183,11 +183,13 @@ pub(super) fn waits(wait: Option<&Value>, head: Option<&Item>) -> Waits {
         let returned = text("retry_dispatch");
         returned.is_some() && head.cmid.as_deref() == returned
     });
+    let not_stored = text("reason") == Some(request::NOT_STORED);
+    // Only one that nobody refused for good is named there.
+    let came_back = if not_stored { head } else { named };
     Waits {
-        // Only one that nobody refused for good is named there.
-        came_back: named.map(|head| CameBack {
+        came_back: came_back.map(|head| CameBack {
             id: head.id.clone(),
-            passes: true,
+            passes: !not_stored,
             reason: text("reason").map(str::to_owned),
         }),
         awaits_target: wait.is_some_and(request::awaits_target),

@@ -407,7 +407,9 @@ pub fn has_waiters(state: &AppState, machine: &str) -> bool {
         s.machine_id == machine
             && workspace_ready_for_slot(&state.hub, &s.id)
             // Waiting for an execution Machine needs no runtime worker slot.
-            && waiting(&state.hub, &s.id).is_some_and(|(_, reason)| reason != TARGET_WAIT_REASON)
+            && waiting(&state.hub, &s.id).is_some_and(|(_, reason)| {
+                ![TARGET_WAIT_REASON, wait_reason::NOT_STORED].contains(&reason.as_str())
+            })
             && state.hub.session_info(&s.id).is_some_and(|i| {
                 let (queued, explicit) = state.session_maintenance.actors.queued(&state.hub, &i);
                 queued
@@ -537,6 +539,8 @@ fn retry_waiting_sessions(
         };
         let retry = returned.is_some() || (awaits_target && !stop_holds(&state.hub, meta, head));
         let waits = reason.is_some();
+        // A person has to send this one.
+        let not_stored = actor.is_none() && reason.as_deref() == Some(wait_reason::NOT_STORED);
         if waits {
             state.hub.set_resource_wait(&meta.id, reason);
         }
@@ -550,6 +554,11 @@ fn retry_waiting_sessions(
                 head.is_some_and(|head| head.requested),
             ),
         };
+        if not_stored && !explicit {
+            // Its reason goes with it, and not with a crash of the session.
+            wait_ended(&state.hub, meta, queued, true, explicit);
+            continue;
+        }
         // Before the wait can end: the Hub's own queue of an actor is empty.
         if stopped(&state.hub, meta, head, retry, explicit) {
             wait(&state.hub, &meta.id, wait_reason::STOPPED);
@@ -619,7 +628,7 @@ async fn retry_sessions(state: &Arc<AppState>, sessions: &[crate::core::SessionM
         return;
     };
     let drains = retry_waiting_sessions(state, &read.sessions, &read.heads);
-    actor_queues::show_failed_again(&state.hub, &read.sessions, &read.heads);
+    actor_queues::show_what_stays(&state.hub, &read.sessions, &read.heads);
     queues.go_on(drains).await;
 }
 

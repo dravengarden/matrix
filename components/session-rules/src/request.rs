@@ -14,8 +14,8 @@ use serde_json::Value;
 use super::{Never, Now, Outcome, Rules};
 pub use receipts::{CLOCK_SKEW_MS, MAX_COMMAND_BYTES, MAX_RECEIPTS, REPLAY_HORIZON_MS, Receipts};
 pub use wait::{
-    Head, RETRY_FIELD, TARGET_REASON, awaits_target, next_wait, retires, returned_dispatch,
-    without_legacy,
+    Head, NOT_STORED, RETRY_FIELD, TARGET_REASON, awaits_target, next_wait, retires,
+    returned_dispatch, without_legacy,
 };
 
 /// The request a row carries.

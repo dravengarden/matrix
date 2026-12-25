@@ -23,6 +23,7 @@ mod live_move;
 mod login;
 mod machine;
 mod moved_session;
+mod not_stored;
 mod notice_replay;
 mod real_start;
 mod refused_notice;

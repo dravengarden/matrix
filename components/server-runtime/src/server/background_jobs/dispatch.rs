@@ -1,6 +1,7 @@
 //! Queued prompt dispatcher and dispatch fencing.
 
 use super::super::*;
+use crate::core::wait_reason;
 use crate::core::{ActorPromptEnd, Of};
 
 /// Drain the Hub→dispatcher channel: each [`DispatchReq`] is a queued prompt the
@@ -702,12 +703,12 @@ pub(crate) async fn record_dispatch_provenance_in(
                 record.cmid = dispatch_cmid.clone();
                 if let Err(error) = store.record_prompt_dispatch(&record).await {
                     tracing::error!(%error, session = %session_id, "prompt_dispatches write failed");
-                    return Err((dispatch_cmid, "dispatch provenance store unavailable"));
+                    return Err((dispatch_cmid, wait_reason::NOT_STORED));
                 }
             }
             Err(error) => {
                 tracing::error!(%error, session = %session_id, "prompt_dispatches write failed");
-                return Err((dispatch_cmid, "dispatch provenance store unavailable"));
+                return Err((dispatch_cmid, wait_reason::NOT_STORED));
             }
         }
     }
@@ -1058,7 +1059,11 @@ pub fn retain_failed_dispatch(
     // A refusal that is not a wait ends an earlier retry: the prompt stays
     // queued for explicit intervention instead of failing every two seconds.
     // A Send now held meanwhile for another row keeps the wait it needs.
-    hub.clear_resource_wait_unless_held(&session_id);
+    let cleared = hub.clear_resource_wait_unless_held(&session_id);
+    if cleared && !returned && error == wait_reason::NOT_STORED {
+        // Only shown, also after a restart: maintenance does not retry it.
+        session_maintenance::wait(hub, &session_id, error);
+    }
     // Restore-timeout holds already explain the queue and the next step.
     // Prefixing "send failed:" makes a protective refusal look like a
     // transport crash.
