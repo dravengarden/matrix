@@ -93,7 +93,9 @@ pub(super) async fn launches(url: &str) {
     // Other cases of the contract share the database.
     let notices = store.unsettled_approval_notices_page(None, 100);
     let notices = notices.await.unwrap();
-    let told = notices.iter().filter(|notice| notice.approval_id == "apr-a");
+    let told = notices
+        .iter()
+        .filter(|notice| notice.approval_id == "apr-a");
     assert_eq!(told.count(), 1);
 
     // The call first: then it is too late.

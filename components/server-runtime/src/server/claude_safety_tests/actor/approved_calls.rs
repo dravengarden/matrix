@@ -24,15 +24,15 @@ async fn asks_for_a_workspace(hub: &HubController, parent: &str, call: &str) {
 /// What the runner does once the workspace is there: it starts the worker itself, and
 /// then the prompt goes to the Hub. No Machine prepares a workspace here. That step only
 /// ends sooner or later, so it can delay these two and let many calls reach them
-/// together. It cannot let them pass the gate of the account, which is asked after it,
-/// right before the Machine gets the start. The test lets calls arrive on either side of
-/// the end of the hold, and together, which is the worst that the step can do.
-fn has_its_workspace(hub: &HubController, call: &str) {
+/// together. It cannot let them pass the account, which is asked after it: by the
+/// supervisor, and once more right before the Machine gets the start. The test lets calls
+/// arrive during a hold, and then together, which is the worst that the step can do.
+fn has_its_workspace(hub: &HubController, call: &str) -> Result<(), String> {
     let child = format!("child-{call}");
     let supervisor = &hub.state().supervisor;
-    let started = supervisor.start_registered_session_requiring_resume(&child, None);
-    started.unwrap();
+    supervisor.start_registered_session_requiring_resume(&child, None)?;
     hub.hub().submit_managed_prompt(&child, call, call.into());
+    Ok(())
 }
 
 #[tokio::test]
@@ -79,19 +79,29 @@ async fn approved_calls_start_one_by_one_after_a_hold() {
         };
         asks_for_a_workspace(&hub, parent, call).await;
     }
-    // Calls of both parents, on either side.
-    let (early, late): (Vec<_>, Vec<_>) = calls.iter().partition(|call| !call.ends_with("-2"));
-    early.iter().for_each(|call| has_its_workspace(&hub, call));
+    // Of each parent: one whose worker cannot start, so the runner ends the call, one
+    // whose prompt waits already, and one that comes when the hold is over.
+    let of = |n: &'static str| calls.iter().filter(move |call| call.ends_with(n));
+    for call in of("-0") {
+        let refused = has_its_workspace(&hub, call).unwrap_err();
+        assert!(refused.contains("requires verification"), "{refused}");
+    }
+    for call in of("-1") {
+        let child = format!("child-{call}");
+        hub.hub().submit_managed_prompt(&child, call, call.clone());
+    }
     assert!(machine.settled().await.is_empty(), "sent past the hold");
     assert!(machine.asked_to_start().is_empty(), "started past the hold");
 
     let gap = Duration::from_millis(1_500);
     hub.pace_starts(gap);
     hub.release_account().await;
-    late.iter().for_each(|call| has_its_workspace(&hub, call));
-    assert!(machine.wait_for(6).await, "{}", hub.explain().await);
+    for call in of("-2") {
+        has_its_workspace(&hub, call).unwrap();
+    }
+    assert!(machine.wait_for(4).await, "{}", hub.explain().await);
     let started = machine.asked_to_start();
-    assert_eq!(started.len(), 6);
+    assert_eq!(started.len(), 4);
     for pair in started.windows(2) {
         let apart = pair[1].1 - pair[0].1;
         assert!(apart >= gap - Duration::from_millis(200), "{started:?}");
@@ -99,6 +109,7 @@ async fn approved_calls_start_one_by_one_after_a_hold() {
     let delivered = machine.settled().await;
     let mut texts: Vec<_> = delivered.into_iter().map(|one| one.text).collect();
     texts.sort();
+    calls.retain(|call| !call.ends_with("-0"));
     calls.sort();
-    assert_eq!(texts, calls, "each once");
+    assert_eq!(texts, calls, "each once, and none that was refused");
 }

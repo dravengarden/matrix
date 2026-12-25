@@ -42,8 +42,8 @@ use crate::{
     },
     session_import::StoredSession,
     store::{
-        ApprovalDecision, ApprovalDecisionInput, ApprovalScopeKind, ApprovalState, NewApproval,
-        RecordApprovalOutcome, Store,
+        ApprovalDecision, ApprovalDecisionInput, ApprovalNoticeInput, ApprovalScopeKind,
+        ApprovalState, NewApproval, RecordApprovalOutcome, Store,
     },
     transcript::sqlite::TranscriptTables,
 };
@@ -954,7 +954,10 @@ async fn a_session_with_a_pending_approval_stays_on_either_side() {
         let decline = ApprovalDecisionInput {
             approval_id: id.into(),
             decision: ApprovalDecision::Decline,
-            decline_notice: None,
+            decline_notice: Some(ApprovalNoticeInput {
+                notice_text: "declined".into(),
+                clear_generation: 0,
+            }),
         };
         let done = store.decide_approval_batch(S, &[decline], 1, 2).await;
         done.unwrap();
