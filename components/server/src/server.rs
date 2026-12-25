@@ -1224,14 +1224,12 @@ async fn serve_axum(
     if home.is_some() {
         library::settle(state.store.as_ref(), &state.hub).await;
     }
-    // It writes to the ledger.
-    if let Some(moves) = &transcript_moves {
-        moves.shutdown().await;
-    }
-    if let Some(moves) = &session_moves {
-        moves.shutdown().await;
-    }
-    state.session_maintenance.births.shutdown().await;
+    stop_moves(
+        &state,
+        transcript_moves.as_deref(),
+        session_moves.as_deref(),
+    )
+    .await;
     guard::stop(alarms).await;
     if let Some(home) = home
         && let Err(error) = home.shutdown().await
@@ -1251,6 +1249,21 @@ async fn serve_axum(
     }
     code_buffers.shutdown().await;
     result
+}
+
+/// These write to the ledger, so they end before it.
+async fn stop_moves(
+    state: &AppState,
+    transcripts: Option<&transcript_moves::TranscriptMoves>,
+    sessions: Option<&session_actor::service::runs::SessionMoves>,
+) {
+    if let Some(moves) = transcripts {
+        moves.shutdown().await;
+    }
+    if let Some(moves) = sessions {
+        moves.shutdown().await;
+    }
+    state.session_maintenance.births.shutdown().await;
 }
 
 /// None without the actors of the sessions.
