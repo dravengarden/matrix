@@ -318,6 +318,8 @@ fn head(row: &str) -> ActorHead {
         requested: false,
         came_back: false,
         refused: false,
+        slow: false,
+        by_wake: false,
         after_wait: true,
         by_itself: true,
         awaits_target: false,
@@ -379,6 +381,7 @@ async fn an_actor_is_asked_only_when_its_way_is_free() {
         vec![ActorDrain {
             session: "actor".into(),
             row: "a".into(),
+            revive: by != Drain::Automatic,
             by,
         }]
     };
@@ -436,6 +439,57 @@ async fn an_actor_is_asked_only_when_its_way_is_free() {
     };
     heads.insert("actor".into(), Some(requested));
     assert_eq!(round(&heads), drain(Drain::RepeatedRequest));
+}
+
+/// The slow retry has the way of every other prompt: nothing that holds those lets it
+/// pass, and what is held keeps its try.
+#[tokio::test]
+async fn the_gates_of_maintenance_hold_a_slow_retry() {
+    let (world, _) = pair("slow-retry").await;
+    let state = world.state();
+    let hub = &state.hub;
+    let slow = slow_retries::SlowRetries::default();
+    let mut now = std::time::Instant::now();
+    let mut round = |by_wake| {
+        now += slow_retries::EVERY;
+        let refused = ActorHead {
+            refused: true,
+            by_wake,
+            // Its session sleeps, or does nothing now.
+            by_itself: false,
+            after_wait: false,
+            ..head("call-notice:n")
+        };
+        let mut heads = Heads::from([("actor".to_owned(), Some(refused))]);
+        slow.begin_round(&mut heads, now);
+        let drains = retry_waiting_sessions(state, &hub.session_list(), &heads);
+        drains.iter().for_each(|drain| slow.offered(drain, now));
+        drains.len()
+    };
+    let slots = |max_sessions, draining| {
+        let capacity = MachineCapacity {
+            max_sessions,
+            draining,
+        };
+        (state.session_maintenance).observe_capacity("slow-retry", capacity);
+    };
+    assert_eq!(round(true), 0, "the first wait");
+    hub.set_paused("actor", true);
+    assert_eq!(round(true), 0, "paused");
+    hub.set_paused("actor", false);
+    assert_eq!(round(false), 0, "its rules hold it");
+    slots(0, false);
+    assert_eq!(round(true), 0, "no slot");
+    slots(8, true);
+    assert_eq!(round(true), 0, "the Machine is draining");
+    slots(8, false);
+    for status in [Status::Crashed, Status::Interrupted, Status::Busy] {
+        hub.set_status("actor", status, None);
+        assert_eq!(round(true), 0, "{status:?}");
+    }
+    hub.set_status("actor", Status::Exited, None);
+    let offers: usize = (0..50).map(|_| round(true)).sum();
+    assert_eq!(offers, 10);
 }
 
 /// H45, with the facts that the actor reports.

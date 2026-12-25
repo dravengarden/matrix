@@ -26,16 +26,15 @@ pub struct Queues<B, E> {
     hub: Hub,
 }
 
-fn rule(by: Drain, row: &str) -> Rule {
+fn rule(by: Drain, row: &str, revive: bool) -> Rule {
     Rule::Drain {
         by,
         row: Some(row.to_owned()),
-        // As maintenance does it in the Hub.
-        revive: by != Drain::Automatic,
+        revive,
     }
 }
 
-fn leaves(state: &State, context: &Context, by: Drain, row: &str) -> bool {
+fn leaves(state: &State, context: &Context, by: Drain, revive: bool, row: &str) -> bool {
     let input = Input {
         facts: Facts {
             // Maintenance itself asks for the way, and for the history.
@@ -44,7 +43,7 @@ fn leaves(state: &State, context: &Context, by: Drain, row: &str) -> bool {
             context: context.clone(),
             known: Vec::new(),
         },
-        command: rule(by, row),
+        command: rule(by, row, revive),
     };
     let decided = Session::decide(state, input, Now::from_unix_ms(now_ms()));
     let send = |effect: &Effect| matches!(effect, Effect::Send { .. });
@@ -63,14 +62,19 @@ fn head(state: &State, context: &Context) -> Option<ActorHead> {
     } else {
         Drain::Retry
     };
+    let refused = state.returned_head().is_some_and(|back| !back.passes);
+    let by_itself = |revive| leaves(state, context, Drain::Automatic, revive, &first.id);
     Some(ActorHead {
         row: first.id.clone(),
         cmid: first.cmid.clone(),
         requested,
         came_back: state.returned_head().is_some_and(|back| back.passes),
-        refused: state.returned_head().is_some_and(|back| !back.passes),
-        after_wait: leaves(state, context, after, &first.id),
-        by_itself: leaves(state, context, Drain::Automatic, &first.id),
+        refused,
+        slow: false,
+        by_wake: refused && by_itself(true),
+        // As maintenance does it in the Hub.
+        after_wait: leaves(state, context, after, true, &first.id),
+        by_itself: by_itself(false),
         awaits_target: state.requests.awaits_target,
         reason: state.returned_head().and_then(|back| back.reason.clone()),
         cut_off: state.cut_off(),
@@ -125,12 +129,17 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> ActorQueues for Q
 
     fn go_on(&self, drain: ActorDrain) -> BoxFuture<'_, Result<()>> {
         Box::pin(async move {
-            let ActorDrain { session, row, by } = drain;
+            let ActorDrain {
+                session,
+                row,
+                by,
+                revive,
+            } = drain;
             let at = now_ms();
             // A second one for the same row finds it gone, or decides anew.
             let op = format!("drain/{row}/{at}");
             let command = Command::Decide {
-                rule: rule(by, &row),
+                rule: rule(by, &row, revive),
                 open: true,
                 unread: false,
                 context: self.hub.actor_facts(&session).context,

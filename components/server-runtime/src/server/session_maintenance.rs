@@ -14,6 +14,9 @@ mod actor_queues_tests;
 pub mod crashed_workers;
 #[cfg(test)]
 mod reclaim_retry_tests;
+mod slow_retries;
+#[cfg(test)]
+mod slow_retries_tests;
 
 use actor_queues::{ActorDrain, ActorHead, Heads};
 
