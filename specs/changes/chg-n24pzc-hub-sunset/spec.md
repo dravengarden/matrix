@@ -3849,6 +3849,50 @@ Built for commands:
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/commands.rs::a_deletion_leaves_the_commands_of_a_restored_session`
 - Verified-by: `test:components/server-runtime/src/server/background_commands/leased/tests.rs::nobody_starts_or_tells_anything_while_every_session_is_held`
 
+**Calls.** The order was decided by the coordinator on 2026-12-25. The steps are those
+of the table above, with these differences. Until all of it is built, a session that has
+moved starts no call (`session_has_moved`).
+
+- **Who holds.** The parent has the lease as owner. A new child belongs to the Hub, and
+  its open call keeps it there. Afterwards it is an ordinary session, and may move. If it
+  has moved and the parent continues it, it has a lease as participant, also when the
+  parent is in the Hub.
+- **Start.** The lease, the row `queued`, `Keep`. The runner gives `Keep` again before it
+  claims the call, so a crash between two steps is found there. If a lease is over, the
+  call ends with `parent_unavailable`, and no child starts. While nobody has one of the
+  two sessions, or it does not answer, the call waits. It can be cancelled then.
+- **End.** The call and the row of its notice are one commit, as today. Then the session
+  gets `Tell`, which ends the lease. Without a notice it gets `End`. The child's lease
+  ends too. The recovery of the Hub skips such a session.
+- **A result that was read** takes the notice back, as for commands.
+
+| An approval | Where | A crash after it |
+| --- | --- | --- |
+| 1. The row `waiting`, without a lease. The mark must say `moved` | Main Store | The start shows it again |
+| 2. A person decides | Main Store, one commit | As today. A refusal and the row of its notice are one commit |
+| 3. The launch: every check of a new call, then the lease | Ledger | There is no call. The launch is tried again under the same request ID |
+| 4. The row of the call. The same transaction asks whether the approval still stands, for this request | Main Store | The next try finds the call, and settles the approval |
+| 5. The approval is `dispatched` | Main Store | Repeated |
+| 6. `Tell` of a refusal or a failed launch, without a lease | Ledger | Repeated under its ID |
+
+- **An approval blocks a move**, both ways, while it waits or its launch does. The reason
+  that `session-moves` shows is `pending_approval`, so a person can answer or cancel it.
+  Nobody cancels one, or lets it run out, so that a session can move. The way back looks
+  once more after the mark says `moving`, because no approval gets in after that.
+- **An approval alone starts nothing.** The launch goes the way of every new call: the
+  account and its state, the agent policy, the limits of the turn and of the account, the
+  readiness of the target. What refuses a call there ends the launch with that reason, and
+  the agent is told. What makes it wait there, makes the launch wait. The prompt of the
+  child then waits for holds and for the spacing of starts like every prompt of the Hub.
+- **A waiting launch** is a row, so it survives a restart. Its owner sees it in the place
+  of the question, and can cancel it. Cancelling and the row of the call are two
+  transactions of one database, so only one of them happens. A session that is held or
+  moves makes the launch wait. It is neither lost nor failed.
+- **At most one start.** The request ID admits one call, and only one runner claims it. A
+  call whose child may have its prompt already never gets a second one.
+- **Who may approve:** a person, through the request that the approval prompt sends. No
+  message of an actor, a Pack or an agent decides one.
+
 **The format `WORK` after that.** Decided by the coordinator on 2026-12-24: notices,
 watches, tasks, calls and workflows are one format, because the end of a work and its
 notice are one commit, so no ledger may have only some of them. Until the constants
