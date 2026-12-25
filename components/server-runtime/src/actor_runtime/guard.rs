@@ -15,7 +15,6 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use crate::actor_ledger::{HomeWriter, Ledger, OwedAlarm, WriteClass, owed_alarms};
-use crate::server::home_admission_http::HomeAdmissionHttpService;
 use crate::store::{RuntimeIncidentWrite, Store};
 
 mod alarm;
@@ -46,14 +45,10 @@ const REMEMBERED: usize = 20 * OWED;
 /// What a receiver is told instead of the name of the machine.
 const HOME: &str = "home-1";
 
-/// Start handing over alarms, if this Home has a ledger. No release has a receiver yet:
+/// Start handing over alarms. No release has a receiver yet:
 /// it comes as a plugin, and until then nobody outside Matrix is told.
-pub async fn start(
-    store: &Option<Store>,
-    home: Option<&Arc<HomeAdmissionHttpService>>,
-) -> Option<AlarmThread> {
-    let ledger = home?.ledger().await?;
-    AlarmThread::start(ledger, store.clone(), None, HOME)
+pub fn start(store: Option<Store>, ledger: Ledger) -> Option<AlarmThread> {
+    AlarmThread::start(ledger, store, None, HOME)
         .inspect_err(|error| {
             let error = format!("{error:#}");
             tracing::error!(error, "nobody is told of work that the guard stops");

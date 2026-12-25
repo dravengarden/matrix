@@ -1003,6 +1003,14 @@ async fn open_home_files(
     Ok((placement, (files, hold)))
 }
 
+/// Before the actors, so that it sees what stops them.
+async fn start_alarms(
+    home: Option<&home_admission_http::startup::OpenedHomeAdmission>,
+    state: &AppState,
+) -> Option<guard::AlarmThread> {
+    guard::start(state.store.clone(), home?.service.ledger().await?)
+}
+
 async fn start_home_actors(
     home: Option<&home_admission_http::startup::OpenedHomeAdmission>,
     state: &Arc<AppState>,
@@ -1104,7 +1112,7 @@ async fn serve_axum(
     )
     .await?;
     lifetime.connect_ledger(home.as_deref(), &state).await;
-    let alarms = guard::start(&state.store, home.as_deref().map(|it| &it.service)).await;
+    let alarms = start_alarms(home.as_deref(), &state).await;
     let home_domains = start_home_actors(home.as_deref(), &state, home_work).await;
     let transcript_moves = home_domains.as_ref().and_then(|domains| {
         let (ledger, floor) = domains.ledger();
