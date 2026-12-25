@@ -1395,6 +1395,15 @@ impl Hub {
     /// stable sort), so a stale/partial order can't drop messages. Also re-tries
     /// the drain in case the new head is now dispatchable.
     pub fn reorder_queue(&self, session_id: &str, order: &[String]) {
+        self.reorder_queue_by(session_id, |_| Some(order.to_vec()));
+    }
+
+    /// `order` chooses from the queue as it is when its rows move, or nothing.
+    fn reorder_queue_by(
+        &self,
+        session_id: &str,
+        order: impl FnOnce(&[QueuedMessage]) -> Option<Vec<String>>,
+    ) {
         if self.refuses_actor(session_id, None) {
             return;
         }
@@ -1406,7 +1415,10 @@ impl Hub {
             if self.refuses_edit(s, queue::Edit::Reorder, None) {
                 return;
             }
-            sort_by_id_order(&mut s.queue, order, |m| &m.id);
+            let Some(order) = order(&s.queue) else {
+                return;
+            };
+            sort_by_id_order(&mut s.queue, &order, |m| &m.id);
             self.settle_explicit_locked(session_id, s);
         }
         // A held row moved off the head no longer carries its Send now.

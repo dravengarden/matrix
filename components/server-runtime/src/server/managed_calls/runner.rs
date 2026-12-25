@@ -1491,10 +1491,10 @@ pub async fn starting_step(state: &Arc<AppState>, record: &Record) {
     launch_when_free(state, &store, record).await;
 }
 
-/// Whether the launch of `record` has run out of time, as `launch` sees it.
+/// How long the launch of `record` has taken, as `launch` sees it.
 #[cfg(test)]
-pub fn launch_expired(state: &AppState, record: &Record) -> bool {
-    configuration::launch_time(state, record) - record.created_at_ms > LAUNCH_DEADLINE_MS
+pub fn launch_age(state: &AppState, record: &Record) -> i64 {
+    configuration::launch_time(state, record) - record.created_at_ms
 }
 
 #[cfg(test)]

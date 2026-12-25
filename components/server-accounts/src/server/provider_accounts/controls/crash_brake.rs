@@ -25,6 +25,7 @@ use tokio::time::Instant;
 
 use super::{AppState, Cache, SessionMeta, claude};
 use crate::core::Asked;
+use crate::remote_runtime::account_gate::Step;
 use crate::server::AuthenticatedProductRequest;
 
 /// Unplanned starts this close count together, and a process that ran this
@@ -78,6 +79,10 @@ struct Record {
     boot: Option<String>,
     /// That process was asked to stop.
     stopped: bool,
+    /// The loop goes on until a process has run long enough, however old its
+    /// crashes are by then.
+    #[serde(default)]
+    looping: bool,
     unplanned: Vec<Unplanned>,
 }
 
@@ -172,11 +177,15 @@ impl Starts {
         if let Err(error) = &before {
             tracing::error!(%error, path = %path.display(), "the record of Controller starts cannot be read");
         }
+        let went_on = before
+            .as_ref()
+            .is_ok_and(|record| record.as_ref().is_some_and(|record| record.looping));
         let unplanned = unplanned(before, now, WINDOW);
         let record = Record {
             schema: SCHEMA.into(),
             boot: now.boot.clone(),
             stopped: false,
+            looping: went_on || is_loop(&unplanned),
             unplanned,
         };
         // The next start could not see this one.
@@ -184,7 +193,7 @@ impl Starts {
         if let Err(error) = &lost {
             tracing::error!(%error, path = %path.display(), "the start of the Controller cannot be recorded");
         }
-        let brakes = lost.is_err() || is_loop(&record.unplanned);
+        let brakes = lost.is_err() || record.looping;
         if brakes {
             tracing::error!(
                 unplanned = record.unplanned.len(),
@@ -203,7 +212,10 @@ impl Starts {
         tokio::spawn(async move {
             tokio::time::sleep(run).await;
             if let Some(starts) = weak.upgrade() {
-                starts.change(|record| record.unplanned.clear());
+                starts.change(|record| {
+                    record.looping = false;
+                    record.unplanned.clear();
+                });
             }
         });
         starts
@@ -238,6 +250,7 @@ impl Starts {
             let brake = Brake {
                 until: self.settled,
                 by_hand: parking_lot::Mutex::default(),
+                waited: parking_lot::Mutex::default(),
             };
             // A process starts once.
             let _ = state.account_controls.crash_brake.set(brake);
@@ -248,9 +261,28 @@ impl Starts {
 /// The brake of this process.
 pub(super) struct Brake {
     until: Instant,
-    /// The sessions that a person made by hand since, until their first worker
-    /// runs. `true`: that person has sent a prompt, so it may start.
-    by_hand: parking_lot::Mutex<HashMap<String, bool>>,
+    /// The sessions that a person made by hand since.
+    by_hand: parking_lot::Mutex<HashMap<String, ByHand>>,
+    /// When a program last had to wait with the worker of a session.
+    waited: parking_lot::Mutex<HashMap<String, Instant>>,
+}
+
+/// A session that a person made by hand. It may start one worker, with a prompt
+/// that a person sent.
+#[derive(Default)]
+struct ByHand {
+    /// The client message ids of a person who is signed in.
+    prompts: Vec<String>,
+    /// The one of them that is on its way.
+    leaves: Option<String>,
+    /// The start went out to the Machine.
+    started: bool,
+}
+
+impl ByHand {
+    fn may_start(&self) -> bool {
+        self.leaves.is_some() && !self.started
+    }
 }
 
 impl Brake {
@@ -263,18 +295,42 @@ impl Brake {
         (!rest.is_zero()).then_some(rest)
     }
 
-    /// Whether a person may start `session` now. `take` when it starts.
-    fn admits(&self, session: &str, take: bool) -> bool {
+    /// Whether `prompt` may start `session` now. `take` when it leaves.
+    fn admits(&self, session: &str, prompt: &str, take: bool) -> bool {
         let mut by_hand = self.by_hand.lock();
-        let Some(starts) = by_hand.get_mut(session) else {
+        let Some(session) = by_hand.get_mut(session) else {
             return false;
         };
-        *starts |= take;
-        true
+        let admits = !session.started && session.prompts.iter().any(|id| id == prompt);
+        if admits && take {
+            session.leaves = Some(prompt.to_owned());
+        }
+        admits
     }
 
-    fn starts(&self, session: &str) -> bool {
-        self.by_hand.lock().get(session) == Some(&true)
+    fn may_start(&self, session: &str) -> bool {
+        self.by_hand
+            .lock()
+            .get(session)
+            .is_some_and(ByHand::may_start)
+    }
+
+    /// The same for a frame to the Machine. The start that goes out is the only
+    /// one, also when its worker ends at once.
+    fn admits_frame(&self, session: &str, step: Step<'_>) -> bool {
+        let mut by_hand = self.by_hand.lock();
+        let Some(session) = by_hand.get_mut(session) else {
+            return false;
+        };
+        match step {
+            Step::Asks => session.may_start(),
+            Step::Goes => {
+                let goes = session.may_start();
+                session.started |= goes;
+                goes
+            }
+            Step::Prompt(id) => id.is_some() && session.leaves.as_deref() == id,
+        }
     }
 }
 
@@ -292,47 +348,51 @@ fn active<'a>(state: &'a AppState, meta: &SessionMeta) -> Option<&'a Brake> {
 
 /// Whether the session of `meta` may not start a worker now.
 pub fn braked(state: &AppState, meta: &SessionMeta) -> bool {
-    active(state, meta).is_some_and(|brake| !brake.starts(&meta.id))
+    active(state, meta).is_some_and(|brake| !brake.may_start(&meta.id))
 }
 
 /// Whether a prompt that `asked` wants to send waits for the end of the loop. A
 /// running worker takes what somebody asked for. Only a person starts one, with
 /// the first prompt of a session made by hand. `take` when it leaves now.
-pub(super) fn holds_back(state: &AppState, meta: &SessionMeta, take: bool, asked: Asked) -> bool {
+pub(super) fn holds_back(state: &AppState, meta: &SessionMeta, take: bool, asked: &Asked) -> bool {
     let Some(brake) = active(state, meta) else {
         return false;
     };
     if state.supervisor.has_live_worker(&meta.id) {
-        return asked == Asked::Nobody;
+        return *asked == Asked::Nobody;
     }
-    asked != Asked::Person || !brake.admits(&meta.id, take)
+    !matches!(asked, Asked::Person(prompt) if brake.admits(&meta.id, prompt, take))
 }
 
 /// `session` is about to be made for `auth`. Only a person who is signed in at a
 /// browser or an app makes it by hand; programs can have any other credential of
-/// a person. `at_once`: it starts without a prompt.
+/// a person. `prompts`: the ids that its first prompt can have, if that person
+/// sends one with it.
 pub fn opened_by_hand(
     state: &AppState,
     auth: &AuthenticatedProductRequest,
     session: &str,
-    at_once: bool,
+    prompts: Vec<String>,
 ) {
     if let Some(brake) = state.account_controls.crash_brake.get()
         && auth.is_signed_in_person()
     {
-        brake.by_hand.lock().insert(session.to_owned(), at_once);
+        let made = ByHand {
+            prompts,
+            ..ByHand::default()
+        };
+        brake.by_hand.lock().insert(session.to_owned(), made);
     }
 }
 
-/// A session is new only until its first worker runs.
-pub(super) fn forget_started(state: &AppState) {
-    if let Some(brake) = state.account_controls.crash_brake.get() {
-        let sessions: Vec<_> = brake.by_hand.lock().keys().cloned().collect();
-        for session in sessions {
-            if state.supervisor.has_live_worker(&session) {
-                brake.by_hand.lock().remove(&session);
-            }
-        }
+/// A person who is signed in ([`opened_by_hand`]) sends `prompt` to `session`.
+/// Call it before the prompt is queued. Who has it queued says less: a program
+/// with a device credential counts as its owner.
+pub fn asked_by_hand(state: &AppState, session: &str, prompt: &str) {
+    if let Some(brake) = state.account_controls.crash_brake.get()
+        && let Some(session) = brake.by_hand.lock().get_mut(session)
+    {
+        session.prompts.push(prompt.to_owned());
     }
 }
 
@@ -340,26 +400,33 @@ pub(super) fn forget_started(state: &AppState) {
 /// its queue, has to wait: for the end of a crash loop, and then for its turn.
 /// `take` when it starts now. `None` in a process that began without a loop.
 pub fn start_held(state: &Arc<AppState>, session: &str, take: bool) -> Option<&'static str> {
-    state.account_controls.crash_brake.get()?;
+    let brake = state.account_controls.crash_brake.get()?;
     let meta = state.hub.session_info(session)?.meta;
     if state.supervisor.has_live_worker(session) {
         return None;
     }
-    claude::start_wait(state, &meta, take, Asked::Other)
+    let reason = claude::start_wait(state, &meta, take, &Asked::Other)?;
+    let now = Instant::now();
+    brake.waited.lock().insert(session.to_owned(), now);
+    Some(reason)
 }
 
-/// When this process released what a crash loop held back, or `now_ms` if it
-/// still holds it. `None` without a loop.
-pub fn brake_ended_ms(state: &AppState, now_ms: i64) -> Option<i64> {
+/// When [`start_held`] last let the worker of `session` wait, for whichever of
+/// its reasons. `None` if it never did.
+pub fn waited_until_ms(state: &AppState, session: &str, now_ms: i64) -> Option<i64> {
     let brake = state.account_controls.crash_brake.get()?;
-    let since = Instant::now().saturating_duration_since(brake.until);
+    let since = brake.waited.lock().get(session)?.elapsed();
     Some(now_ms - i64::try_from(since.as_millis()).unwrap_or(i64::MAX))
 }
 
 /// The same for the transport, which knows the workers.
 pub fn start_brake(state: &Arc<AppState>) -> crate::remote_runtime::account_gate::Brake {
     let weak = Arc::downgrade(state);
-    Arc::new(move |meta| weak.upgrade().is_some_and(|state| braked(&state, meta)))
+    Arc::new(move |meta, step| {
+        weak.upgrade().is_some_and(|state| {
+            active(&state, meta).is_some_and(|brake| !brake.admits_frame(&meta.id, step))
+        })
+    })
 }
 
 #[cfg(test)]
@@ -410,6 +477,25 @@ mod tests {
         begin(dir.path(), &at("a", 1));
         begin(dir.path(), &at("a", 2)).stopping();
         assert!(begin(dir.path(), &at("a", 3)).brakes);
+    }
+
+    /// Its crashes are too old to count by then, but nothing has run for long.
+    #[tokio::test(start_paused = true)]
+    async fn a_planned_start_does_not_end_a_loop_whose_crashes_are_old() {
+        let dir = tempfile::tempdir().unwrap();
+        begin(dir.path(), &at("a", 0));
+        begin(dir.path(), &at("a", 1));
+        let third = begin(dir.path(), &at("a", 590));
+        assert!(third.brakes);
+        third.stopping();
+        for second in [602, 1_300] {
+            let next = begin(dir.path(), &at("a", second));
+            assert!(next.brakes, "{second}");
+            next.stopping();
+        }
+        begin(dir.path(), &at("a", 1_301));
+        tokio::time::sleep(WINDOW + Duration::from_secs(1)).await;
+        assert!(!begin(dir.path(), &at("a", 2_000)).brakes, "one crash");
     }
 
     #[tokio::test]

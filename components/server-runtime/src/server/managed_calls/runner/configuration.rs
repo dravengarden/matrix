@@ -24,12 +24,16 @@ pub(super) fn held(state: &AppState, child: &str) -> bool {
     reason.is_some()
 }
 
-/// The time by which the launch of `record` is judged: a crash loop that held it
-/// back does not count.
+/// The time by which the launch of `record` is judged. What it waited for does
+/// not count: the end of a crash loop, and then its turn to start.
 pub(super) fn launch_time(state: &AppState, record: &Record) -> i64 {
     let (now, created) = (now_ms(), record.created_at_ms);
-    let held = provider_accounts::controls::brake_ended_ms(&state.accounts, now)
-        .map_or(0, |end| (end - created).max(0));
+    let held = provider_accounts::controls::waited_until_ms(
+        &state.accounts,
+        &record.child_session_id,
+        now,
+    )
+    .map_or(0, |end| (end - created).max(0));
     now - held
 }
 

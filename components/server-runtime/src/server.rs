@@ -1323,6 +1323,8 @@ pub struct WebSocketQuery {
 pub struct WebSocketAuthentication {
     pub principal: ProductPrincipal,
     pub caller: crate::prompt_origin::RequestCaller,
+    /// A person is signed in, not a program that has a credential of that person.
+    pub by_hand: bool,
     pub via_cookie: bool,
     pub cookie_token: Option<String>,
     pub bearer: Option<String>,

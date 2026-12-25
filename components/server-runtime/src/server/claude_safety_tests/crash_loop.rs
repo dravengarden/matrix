@@ -1,9 +1,14 @@
 //! A Controller that crashes again and again (`crash_brake`): after two crashes
 //! within ten minutes nothing that waits reaches Claude until it has run for a
 //! while. Stops that somebody asked for hold nothing back.
+use std::collections::HashMap;
+use std::ops::ControlFlow;
 use std::path::Path;
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
+use axum::Extension;
+use axum::extract::{Path as Segment, State as Shared};
 use serde_json::json;
 
 use super::hub::{Gate, HubController};
@@ -22,7 +27,8 @@ use crate::server::agents::policy::RESUME_RETRY;
 use crate::server::capability_exposure::test_support::OWNER_ID;
 use crate::server::managed_calls::runner;
 use crate::server::provider_accounts::controls::{Starts, Uptime};
-use crate::server::session_api::new_session_id;
+use crate::server::session_api::{api_session_prompt, new_session_id};
+use crate::server::{client_commands, client_ws, session_maintenance};
 use crate::store::ProductUserSession;
 
 const SESSIONS: [&str; 5] = ["claude-0", "claude-1", "claude-2", "claude-3", "claude-4"];
@@ -179,59 +185,178 @@ fn signed_in(caller: RequestCaller, browser: bool) -> AuthenticatedProductReques
 
 /// `auth` makes this session. The API begins with its ID; the Machine here cannot
 /// prepare a workspace for the rest.
-async fn create(controller: &HubController, auth: AuthenticatedProductRequest, session: &str) {
-    let id = new_session_id(controller.state(), &auth, Some(session.into()), false);
+async fn create(controller: &HubController, auth: &AuthenticatedProductRequest, session: &str) {
+    let id = new_session_id(controller.state(), auth, Some(session.into()), None);
     controller.add_session(&id).await;
 }
 
+/// `auth` sends a prompt with the API.
+async fn send(
+    controller: &HubController,
+    auth: &AuthenticatedProductRequest,
+    session: &str,
+    text: &str,
+) {
+    let request = json!({"text": text, "operation": format!("{session}-{text}")});
+    let sent = api_session_prompt(
+        Shared(Arc::clone(controller.state())),
+        Extension(auth.clone()),
+        Segment(session.to_owned()),
+        axum::Json(serde_json::from_value(request).unwrap()),
+    );
+    let status = sent.await.status();
+    assert!(status.is_success(), "{session}: {status}");
+}
+
+/// The same with the connection of a client.
+async fn send_connected(
+    controller: &HubController,
+    auth: &AuthenticatedProductRequest,
+    session: &str,
+    text: &str,
+) {
+    let (state, by_hand) = (controller.state(), auth.is_signed_in_person());
+    let command = json!({"type": "submit", "session_id": session, "text": text,
+        "cmid": format!("{session}-{text}")});
+    let (command, mut held) = (command.to_string(), HashMap::new());
+    let (principal, caller) = (&auth.principal, &auth.caller);
+    client_commands::note_by_hand(state, by_hand, &command);
+    let done = client_ws::handle_command(state, principal, caller, &command, &mut held, None);
+    assert!(done.await);
+}
+
+/// The worker of `session` ends, and the Controller knows it.
+async fn worker_ends(controller: &HubController, machine: &Machine, session: &str) {
+    machine.end_agent(session);
+    let gone = async {
+        while controller.state().supervisor.has_live_worker(session) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    tokio::time::timeout(LONG, gone).await.unwrap();
+}
+
 /// A new session has not started yet, so whoever makes it starts one more
-/// worker. Without certainty that a person did, it waits like the others.
+/// worker. Without certainty that a person did, and that a person sent the
+/// prompt, it waits like the others.
 #[tokio::test]
 async fn only_a_session_that_a_person_opens_by_hand_starts_during_a_loop() {
     let directory = tempfile::tempdir().unwrap();
     let machine = Machine::default();
     let controller = looping(directory.path(), &machine, LONG).await;
-    let person = RequestCaller::Person;
+    let person = signed_in(RequestCaller::Person, true);
+    // As the command line has it, or any program of that person.
+    let device = signed_in(RequestCaller::Person, false);
     let makers = [
-        ("by-agent", agent(), true),
-        ("by-automation", RequestCaller::Automation, true),
-        ("by-somebody", person.clone(), false),
+        ("by-agent", &signed_in(agent(), true)),
+        ("by-automation", &signed_in(RequestCaller::Automation, true)),
+        ("by-somebody", &device),
     ];
-    for (session, maker, browser) in makers {
-        create(&controller, signed_in(maker, browser), session).await;
+    for (session, maker) in makers {
+        create(&controller, maker, session).await;
         // Whoever sends the prompt.
-        say_as(&controller, &person, session, "go").await;
+        send(&controller, &person, session, "go").await;
         until_shown(&controller, session).await;
     }
-    for session in ["mine", "taken"] {
-        create(&controller, signed_in(person.clone(), true), session).await;
+    for session in ["mine", "taken", "by-program", "typed", "empty"] {
+        create(&controller, &person, session).await;
     }
     say_as(&controller, &agent(), "taken", "go").await;
-    until_shown(&controller, "taken").await;
+    send(&controller, &device, "by-program", "go").await;
+    for session in ["taken", "by-program"] {
+        until_shown(&controller, session).await;
+    }
+    // As for a new session without a prompt, also one of the system.
+    let supervisor = &controller.state().supervisor;
+    supervisor.start_registered_session("empty").unwrap();
     tokio::time::sleep(ONE_START).await;
     assert!(machine.settled().await.is_empty() && machine.launches() == 0);
 
-    say_as(&controller, &person, "mine", "go").await;
+    send(&controller, &person, "mine", "go").await;
     assert!(machine.wait_for(1).await, "{}", controller.explain().await);
     machine.finish("mine");
     say_as(&controller, &agent(), "mine", "more").await;
     assert!(machine.wait_for(2).await, "{}", controller.explain().await);
     machine.finish("mine");
+    worker_ends(&controller, &machine, "mine").await;
 
-    // It is not new any more.
-    tokio::time::sleep(Duration::from_secs(5)).await;
-    machine.end_agent("mine");
-    let gone = async {
-        while controller.state().supervisor.has_live_worker("mine") {
+    send_connected(&controller, &person, "typed", "go").await;
+    assert!(machine.wait_for(3).await, "{}", controller.explain().await);
+    machine.finish("typed");
+    // At once: nothing looks at the workers in between.
+    worker_ends(&controller, &machine, "typed").await;
+
+    // Each has started once and is not new any more.
+    for session in ["mine", "typed"] {
+        send(&controller, &person, session, "again").await;
+        until_shown(&controller, session).await;
+    }
+    tokio::time::sleep(ONE_START).await;
+    assert_eq!(machine.settled().await.len(), 3);
+    assert_eq!(machine.launches(), 2);
+}
+
+/// A new worker in place of one that runs is a start too. The old one goes on
+/// where the Controller can refuse, and is replaced once afterwards where not.
+#[tokio::test]
+async fn a_running_worker_is_not_replaced_during_a_loop() {
+    let run = Duration::from_secs(40);
+    let directory = tempfile::tempdir().unwrap();
+    let directory = directory.path();
+    let machine = Machine::default();
+    let controller = start(directory, &machine, uptime("a", 0), LONG).await;
+    controller.add_session("kept").await;
+    controller.submit("kept", "first", "first").await;
+    assert!(machine.wait_for(1).await, "{}", controller.explain().await);
+    machine.finish("kept");
+    machine.settled().await;
+    controller.end(End::Crash).await;
+    let controller = start(directory, &machine, uptime("a", 1), LONG).await;
+    controller.end(End::Crash).await;
+
+    let from = Instant::now();
+    let controller = start(directory, &machine, uptime("a", 2), run).await;
+    let state = controller.state();
+    let connected = async {
+        while !state.supervisor.has_live_worker("kept") {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     };
-    tokio::time::timeout(LONG, gone).await.unwrap();
-    say_as(&controller, &person, "mine", "again").await;
-    until_shown(&controller, "mine").await;
+    tokio::time::timeout(LONG, connected).await.unwrap();
+    let refused = session_maintenance::reload_lease(state, "kept").err();
+    assert!(refused.is_some_and(|reason| reason.contains(CRASH_LOOP)));
+    let refused = client_commands::reset_session_command(state, "kept".into());
+    assert!(matches!(refused, ControlFlow::Continue(Err(reason)) if reason == CRASH_LOOP));
+
+    state.supervisor.recycle_session("kept").unwrap();
+    controller.submit("kept", "second", "second").await;
+    tokio::time::sleep((from + run).saturating_duration_since(Instant::now())).await;
+    assert_eq!((machine.launches(), machine.delivered().len()), (1, 1));
+
+    assert!(machine.wait_for(2).await, "{}", controller.explain().await);
+    assert_eq!((machine.launches(), machine.settled().await.len()), (2, 2));
+}
+
+/// The crashes are too old to count when somebody restarts the Controller, but
+/// no process has run for long since.
+#[tokio::test]
+async fn a_planned_restart_does_not_end_a_loop_early() {
+    let directory = tempfile::tempdir().unwrap();
+    let directory = directory.path();
+    let machine = Machine::default();
+    let controller = with_overdue_wakeups(directory, &machine).await;
+    controller.end(End::Crash).await;
+    let controller = start(directory, &machine, uptime("a", 1), LONG).await;
+    controller.end(End::Crash).await;
+    let controller = start(directory, &machine, uptime("a", 590), LONG).await;
+    controller.end(End::Release).await;
+
+    let controller = start(directory, &machine, uptime("a", 602), LONG).await;
     tokio::time::sleep(ONE_START).await;
-    assert_eq!(machine.settled().await.len(), 2);
-    assert_eq!(machine.launches(), 1);
+    assert!(machine.settled().await.is_empty() && machine.launches() == 0);
+    for session in SESSIONS {
+        until_shown(&controller, session).await;
+    }
 }
 
 /// A session that an agent makes during the loop waits like the older ones, also
@@ -251,7 +376,7 @@ async fn a_new_session_that_waits_leaves_once_or_is_cancelled() {
     controller.cancel("cancelled", "cancelled-go").await;
     controller.end(End::Release).await;
 
-    let from = std::time::Instant::now();
+    let from = Instant::now();
     let controller = start(directory, &machine, uptime("a", 3), run).await;
     for session in ["late", "later"] {
         controller.add_session(session).await;
@@ -260,7 +385,7 @@ async fn a_new_session_that_waits_leaves_once_or_is_cancelled() {
     for session in ["kept", "other", "late", "later"] {
         until_shown(&controller, session).await;
     }
-    tokio::time::sleep((from + run).saturating_duration_since(std::time::Instant::now())).await;
+    tokio::time::sleep((from + run).saturating_duration_since(Instant::now())).await;
     assert!(machine.delivered().is_empty() && machine.launches() == 0);
     // Four starts take longer than one wait allows.
     let all = machine.wait_for(3).await && machine.wait_for(4).await;
@@ -287,6 +412,7 @@ async fn a_call_waits_with_the_worker_of_its_child() {
     let directory = tempfile::tempdir().unwrap();
     let machine = Machine::default();
     let controller = looping(directory.path(), &machine, run).await;
+    let from = Instant::now();
     controller.add_session("child").await;
     let state = controller.state();
     let meta = controller.hub().session_info("child").unwrap().meta;
@@ -308,8 +434,14 @@ async fn a_call_waits_with_the_worker_of_its_child() {
     tokio::time::sleep(ONE_START).await;
     assert_eq!(launch().await, Err(RESUME_RETRY));
     assert_eq!(machine.launches(), 0);
-    // It is much older than the time that a launch may take.
-    assert!(!runner::launch_expired(state, &record));
+    // It is much older, but only what it does not wait for counts.
+    let waits = 5_000;
+    assert!(runner::launch_age(state, &record) < waits);
+    let released = from + run + Duration::from_secs(10);
+    tokio::time::sleep(released.saturating_duration_since(Instant::now())).await;
+    assert_eq!(launch().await, Err(RESUME_RETRY), "it waits for its turn");
+    assert!(!shows_the_loop(&controller, "child"));
+    assert!(runner::launch_age(state, &record) < waits);
 
     let started = async {
         while machine.launches() == 0 {
@@ -320,12 +452,11 @@ async fn a_call_waits_with_the_worker_of_its_child() {
     let started = tokio::time::timeout(Duration::from_secs(90), started).await;
     assert!(started.is_ok(), "{}", controller.explain().await);
     assert_eq!(machine.launches(), 1);
-    assert!(!runner::launch_expired(state, &record));
     controller.end(End::Release).await;
 
     // Without a loop its age counts.
     let controller = start(directory.path(), &machine, uptime("b", 1), run).await;
-    assert!(runner::launch_expired(controller.state(), &record));
+    assert!(runner::launch_age(controller.state(), &record) > 1_000_000);
 }
 
 /// Everything leaves once when the process has run long enough, in turn.
@@ -345,14 +476,14 @@ async fn what_waited_during_a_loop_leaves_once_and_in_turn_afterwards() {
     let controller = start(directory, &machine, uptime("a", 1), LONG).await;
     controller.end(End::Crash).await;
 
-    let from = std::time::Instant::now();
+    let from = Instant::now();
     let controller = start(directory, &machine, uptime("a", 2), run).await;
     controller.submit("typed", "typed", "typed").await;
     for session in ["typed", "woken", "older"] {
         until_shown(&controller, session).await;
     }
     assert_eq!(controller.seen("typed", "typed").0, 1, "it is kept");
-    let left = (from + run).saturating_duration_since(std::time::Instant::now());
+    let left = (from + run).saturating_duration_since(Instant::now());
     tokio::time::sleep(left).await;
     assert!(machine.delivered().is_empty() && machine.launches() == 0);
 

@@ -600,7 +600,12 @@ async fn create_checked(
     if !accepts(&generation.behavior, &executor) {
         return Err("This installed Provider cannot run tools in the selected environment".into());
     }
-    let session_id = new_session_id(state, authenticated, request.reserved_id, false);
+    let session_id = new_session_id(
+        state,
+        authenticated,
+        request.reserved_id,
+        request.initial_prompt.as_deref(),
+    );
     let mut registration = state.supervisor.prepare_session_on_with_id(
         &session_id,
         &request.provider,

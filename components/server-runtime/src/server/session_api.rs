@@ -485,6 +485,7 @@ pub async fn api_session_prompt(
     Path(session_id): Path<String>,
     Json(req): Json<SessionPromptRequest>,
 ) -> Response {
+    let by_hand = authenticated.is_signed_in_person();
     let caller = authenticated.caller;
     if let Some(rejection) = prompt_admission::reject_prompt_target(&state, &session_id).await {
         return rejection;
@@ -516,6 +517,9 @@ pub async fn api_session_prompt(
         .clone()
         .unwrap_or_else(|| format!("api:{}", uuid::Uuid::new_v4()));
     req.operation = Some(p10_op.clone());
+    if by_hand {
+        provider_accounts::controls::asked_by_hand(&state.accounts, &session_id, &p10_op);
+    }
     let p10_guard = match super::session_create_replay::p10_prepare_session_effect(
         &state,
         &info.meta,
@@ -924,15 +928,18 @@ pub(super) async fn finalize_creation(
 }
 
 /// The ID is known before the session exists, so that nothing can start it before
-/// the Controller knows who made it. `at_once`: it starts without a prompt.
+/// the Controller knows who made it. `prompt`: the first one, if any.
 pub(in crate::server) fn new_session_id(
     state: &AppState,
     authenticated: &AuthenticatedProductRequest,
     reserved: Option<String>,
-    at_once: bool,
+    prompt: Option<&str>,
 ) -> String {
     let id = reserved.unwrap_or_else(|| super::session_create_replay::session_id(state));
-    provider_accounts::controls::opened_by_hand(&state.accounts, authenticated, &id, at_once);
+    let prompts = creation_prompt_id(&id, prompt)
+        .map(|cmid| vec![format!("execution-{cmid}"), cmid])
+        .unwrap_or_default();
+    provider_accounts::controls::opened_by_hand(&state.accounts, authenticated, &id, prompts);
     id
 }
 
@@ -1021,7 +1028,8 @@ async fn create_new_session(
     }
     let cwd = req.cwd.take();
     let reserved = req.reserved_id.take();
-    let session_id = new_session_id(&state, &authenticated, reserved, req.system);
+    let prompt = req.initial_prompt.as_deref();
+    let session_id = new_session_id(&state, &authenticated, reserved, prompt);
     if web_session_is_missing_machine(&req.machine_id, &req.origin) {
         return (
             StatusCode::CONFLICT,

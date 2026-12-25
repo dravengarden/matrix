@@ -55,7 +55,6 @@ pub fn start(state: &Arc<AppState>) {
             if *state.shutdown.borrow() {
                 return;
             }
-            super::crash_brake::forget_started(&state);
             if let Some(controls) = of(&state) {
                 drop(state);
                 controls.tick().await;

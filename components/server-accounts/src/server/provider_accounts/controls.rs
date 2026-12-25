@@ -49,7 +49,7 @@ pub use claude::{
 };
 pub use claude_restore::files_observed;
 pub use crash_brake::{
-    Starts, Uptime, brake_ended_ms, braked, opened_by_hand, start_brake, start_held,
+    Starts, Uptime, asked_by_hand, braked, opened_by_hand, start_brake, start_held, waited_until_ms,
 };
 pub use dispatch::{before_dispatch, handoff};
 pub use quota::{
@@ -716,7 +716,7 @@ pub fn handoff_refusal(state: &Arc<AppState>, session: &str, cmid: Option<&str>)
         })
         .or_else(|| {
             let asked = state.hub.asked_dispatch(session, cmid);
-            start_wait(state, &meta, true, asked).map(str::to_owned)
+            start_wait(state, &meta, true, &asked).map(str::to_owned)
         });
     reason.map(|reason| wait(&reason))
 }

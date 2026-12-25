@@ -157,6 +157,7 @@ pub async fn ws_upgrade(
         && crate::product_auth::bearer_token(&headers).is_none();
     let cookie_token = crate::product_auth::user_cookie_token(&headers);
     let bearer = crate::product_auth::bearer_token(&headers);
+    let by_hand = authenticated.is_signed_in_person();
     let device_identity = authenticated.device_identity;
     let caller = authenticated.caller;
     ws.on_upgrade(move |socket| {
@@ -168,6 +169,7 @@ pub async fn ws_upgrade(
             WebSocketAuthentication {
                 principal,
                 caller,
+                by_hand,
                 via_cookie,
                 cookie_token,
                 bearer,
@@ -514,6 +516,7 @@ pub async fn handle_ws(
     let WebSocketAuthentication {
         principal,
         caller,
+        by_hand,
         via_cookie,
         cookie_token,
         bearer,
@@ -622,6 +625,7 @@ pub async fn handle_ws(
                             }
                             continue;
                         }
+                        note_by_hand(&state, by_hand, &text);
                         dispatch_ws_command(&state, &principal, &caller, &text, &mut held).await;
                     }
                     // Other frame types (ping/pong/binary) are ignored.
@@ -663,12 +667,12 @@ async fn admit_active_client(
 ) -> Option<Option<(i64, i64)>> {
     let WebSocketAuthentication {
         principal,
-        caller: _,
         via_cookie,
         cookie_token,
         bearer,
         device_identity,
         capacity,
+        ..
     } = authentication;
     let capacity_policy = state.product_authentication.capacity;
     if capacity.principal_class == "system" {

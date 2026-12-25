@@ -102,7 +102,7 @@ pub fn start_wait(
     state: &Arc<AppState>,
     meta: &SessionMeta,
     take: bool,
-    asked: crate::core::Asked,
+    asked: &crate::core::Asked,
 ) -> Option<&'static str> {
     if !holds(meta) {
         return None;

@@ -27,9 +27,11 @@ pub fn is_unasked(cmid: &str) -> bool {
 }
 
 /// Who wants a prompt to leave.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Asked {
-    Person,
+    /// The owner, or a program with a credential of the owner, with this client
+    /// message id.
+    Person(String),
     /// An agent, a call, an automation, or somebody who is not known.
     Other,
     /// See [`is_unasked`].
@@ -39,12 +41,12 @@ pub enum Asked {
 impl Asked {
     #[must_use]
     pub fn of(cmid: Option<&str>, by: Option<&crate::prompt_origin::DeliveryOrigin>) -> Self {
-        if cmid.is_some_and(is_unasked) {
-            Self::Nobody
-        } else if by.is_some_and(crate::prompt_origin::DeliveryOrigin::is_owner) {
-            Self::Person
-        } else {
-            Self::Other
+        match cmid {
+            Some(cmid) if is_unasked(cmid) => Self::Nobody,
+            Some(cmid) if by.is_some_and(crate::prompt_origin::DeliveryOrigin::is_owner) => {
+                Self::Person(cmid.to_owned())
+            }
+            _ => Self::Other,
         }
     }
 }
@@ -73,14 +75,11 @@ impl Hub {
 
     /// Automatic prompts wait: the first one that somebody asked for passes them.
     pub fn pass_unasked(&self, session: &str) {
-        let passes = self.inspect_session(session, |s| {
-            let asked = |row: &QueuedMessage| Asked::of(row.cmid.as_deref(), None);
-            let row = s.queue.iter().position(|row| asked(row) != Asked::Nobody)?;
-            (row > 0).then(|| s.queue[row].id.clone())
+        self.reorder_queue_by(session, |queue| {
+            let asked = |row: &QueuedMessage| !row.cmid.as_deref().is_some_and(is_unasked);
+            let row = queue.iter().position(asked).filter(|row| *row > 0)?;
+            Some(vec![queue[row].id.clone()])
         });
-        if let Some(row) = passes.flatten() {
-            self.reorder_queue(session, &[row]);
-        }
     }
 
     /// The same for a prompt that is on its way to the worker.

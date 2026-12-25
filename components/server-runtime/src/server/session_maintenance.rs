@@ -380,7 +380,7 @@ fn start_waits(
     state: &Arc<AppState>,
     meta: &crate::core::SessionMeta,
     take: bool,
-    asked: crate::core::Asked,
+    asked: &crate::core::Asked,
 ) -> bool {
     let reason = provider_accounts::controls::start_wait(&state.accounts, meta, take, asked);
     if let Some(reason) = reason {
@@ -483,6 +483,10 @@ pub fn reload_lease(state: &Arc<AppState>, session: &str) -> Result<Box<dyn Send
         return admit(state, session);
     }
     provider_accounts::controls::revival_gate(&state.accounts, &info.meta)?;
+    // The worker that runs goes on meanwhile.
+    if provider_accounts::controls::braked(&state.accounts, &info.meta) {
+        return Err(format!("{WAIT_PREFIX}{}", wait_reason::CRASH_LOOP));
+    }
     session_reclaim::decisions(&info.meta.machine_id)
         .try_lock_owned()
         .map(|guard| Box::new(guard) as Box<dyn Send>)
@@ -565,7 +569,7 @@ fn retry_waiting_sessions(
             };
             if retry_blocked(state, meta, explicit)
                 || head.is_some_and(stays)
-                || start_waits(state, meta, false, asked)
+                || start_waits(state, meta, false, &asked)
             {
                 continue;
             }
@@ -586,7 +590,7 @@ fn retry_waiting_sessions(
                     continue;
                 }
             }
-            if start_waits(state, meta, true, asked) {
+            if start_waits(state, meta, true, &asked) {
                 continue;
             }
             if let Some(head) = head {

@@ -211,6 +211,19 @@ pub fn command_authored_cmid(cmd: &Inbound) -> Option<String> {
 
 pub use residency::command_session_id;
 
+/// `by_hand`: a person is signed in on the connection that sends `text`.
+pub fn note_by_hand(state: &AppState, by_hand: bool, text: &str) {
+    if by_hand
+        && let Ok(Inbound::Submit {
+            session_id,
+            cmid: Some(cmid),
+            ..
+        }) = serde_json::from_str(text)
+    {
+        provider_accounts::controls::asked_by_hand(&state.accounts, &session_id, &cmid);
+    }
+}
+
 /// Take or release this connection's queue edit hold.
 #[allow(clippy::too_many_arguments)]
 pub fn set_queue_editing_command(
@@ -447,6 +460,13 @@ pub fn reset_session_command(
         provider_accounts::retirement::session_refusal(&state.accounts, &session_id)
     {
         return ControlFlow::Continue(Err(refusal.to_owned()));
+    }
+    // The worker keeps its context while no other one may start.
+    if let Some(info) = state.hub.session_info(&session_id)
+        && state.supervisor.has_live_worker(&session_id)
+        && provider_accounts::controls::braked(&state.accounts, &info.meta)
+    {
+        return ControlFlow::Continue(Err(crate::core::wait_reason::CRASH_LOOP.to_owned()));
     }
     {
         if state.hub.session_info(&session_id).is_some_and(|info| {

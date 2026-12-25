@@ -183,19 +183,26 @@ the process has run for 10 minutes. That includes the new sessions of agents,
 calls, workflows and automations, and every session whose maker is not certain.
 Wakeups, scheduled drafts and completion notices do not go to a running worker
 either, and no automation starts a run on Claude. What a person or another agent
-sends to a running worker goes out, and running turns go on. What has to wait
+sends to a running worker goes out, and running turns go on. No worker is
+replaced either: reloading a session or clearing its conversation is refused
+while its worker runs, and a replacement that is already under way waits, with
+the prompts for it. What has to wait
 shows why, can be cancelled and waits on after a restart. Afterwards all of it
-starts in turn, as after an outage. A call does not run out of time meanwhile.
+starts in turn, as after an outage. For a call, neither this time nor the wait
+for its turn counts as time to start.
 
 Only a person who is signed in at a browser or an app starts a worker during the
 loop: once, with the first prompt that a person sends to a session made by hand.
+Without a prompt it does not start, and if its worker ends, the next one waits.
 The normal admission of the account applies. A device credential, such as that of
-the command line, is no proof, because a program can use it too.
+the command line, is no proof, neither for the session nor for the prompt,
+because a program can use it too.
 
 A start is planned if somebody asked the process before to stop (SIGTERM or
 SIGINT). That process writes this down as soon as it is asked. A machine that
-went down without that counts only if it happens twice. A planned start does not
-end a loop that has begun. The record, `controller-starts.json` in the data
+went down without that counts only if it happens twice. A loop that has begun
+ends only when one process has run for 10 minutes, whatever was planned. The
+record, `controller-starts.json` in the data
 directory, is not in the Store, which may be what fails. It uses the time since
 boot and never the time of day. If it cannot be read or written, the process
 starts as one of a loop. Without a record no start has been counted yet.
@@ -234,6 +241,8 @@ runs on the single Machine that host policy pins.
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/crash_loop.rs::a_clock_that_goes_back_does_not_release_the_brake`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/crash_loop.rs::only_a_session_that_a_person_opens_by_hand_starts_during_a_loop`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/crash_loop.rs::a_new_session_that_waits_leaves_once_or_is_cancelled`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/crash_loop.rs::a_running_worker_is_not_replaced_during_a_loop`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/crash_loop.rs::a_planned_restart_does_not_end_a_loop_early`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/crash_loop.rs::a_call_waits_with_the_worker_of_its_child`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/crash_loop.rs::a_call_that_waits_can_be_cancelled`
 - Verified-by: `test:components/server-accounts/src/server/provider_accounts/controls/crash_brake.rs::a_record_that_cannot_be_used_brakes`

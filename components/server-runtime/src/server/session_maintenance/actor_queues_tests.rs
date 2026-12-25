@@ -42,7 +42,8 @@ fn retry_before(state: &Arc<AppState>, sessions: &[crate::core::SessionMeta]) {
             if cut_off(state, meta) {
                 provider_accounts::controls::cut_off(&state.accounts, meta);
             }
-            if retry_blocked(state, meta, explicit) || start_waits(state, meta, false, Asked::Other)
+            if retry_blocked(state, meta, explicit)
+                || start_waits(state, meta, false, &Asked::Other)
             {
                 continue;
             }
@@ -63,7 +64,7 @@ fn retry_before(state: &Arc<AppState>, sessions: &[crate::core::SessionMeta]) {
                     continue;
                 }
             }
-            if start_waits(state, meta, true, Asked::Other) {
+            if start_waits(state, meta, true, &Asked::Other) {
                 continue;
             }
             if explicit {
