@@ -827,7 +827,7 @@ async fn without_a_ledger_every_request_gives_the_reason_and_sessions_start() {
     for (n, (status, body)) in answers.iter().enumerate() {
         let error = body["error"].as_str().unwrap();
         assert_eq!(*status, 503, "{n}: {error}");
-        assert!(error.contains("no configured Home ledger"), "{n}: {error}");
+        assert!(error.contains("the Home ledger is gone"), "{n}: {error}");
     }
     assert!(
         store

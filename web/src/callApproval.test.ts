@@ -71,6 +71,16 @@ test("the prompt names the caller, the targets and why", () => {
   assertEquals(callApprovalPresetLabel("astra-6-3-medium"), "astra-6-3-medium");
 });
 
+test("an approved call that waits for its session can only be cancelled", () => {
+  const waiting = approval({ reason: "launch_waiting" });
+  assertEquals(callApprovalDecisions(waiting), ["decline"]);
+  assertEquals(callApprovalTitle(waiting), "1 approved call of Claude waiting to start");
+  assertEquals(
+    callApprovalReason(waiting),
+    "The session is busy or on its way. The call starts by itself once it can.",
+  );
+});
+
 test("one shared expiry timer is replaced as prompts change; unrelated session selections stay stable", async () => {
   const schedule = spyOn(globalThis, "setTimeout");
   const cancel = spyOn(globalThis, "clearTimeout");

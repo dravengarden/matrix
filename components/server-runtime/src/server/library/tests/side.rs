@@ -199,7 +199,7 @@ async fn a_lost_library_is_neither_guessed_nor_replaced() {
     std::fs::rename(state(dir), &away).unwrap();
     let server = Server::start(dir).await;
     let reason = server.store.library_lost().await;
-    assert!(reason.unwrap().contains("no configured Home ledger"));
+    assert!(reason.unwrap().contains("the Home ledger is gone"));
     let read = server.store.load_session_folders().await.unwrap_err();
     assert!(read.is::<LibraryUnavailable>());
     for (n, next) in [

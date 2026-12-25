@@ -1,5 +1,6 @@
 use super::super::accept_echo_sql;
 use super::super::tests::{complete_steps, make_notify_call};
+use super::handing_over::HandingOver;
 use super::*;
 use crate::store::agent_api_operations::peer_watches::PeerWatch;
 use crate::store::background_commands::{AdmitBackgroundCommand, AdmitBackgroundCommandOutcome};
@@ -135,6 +136,62 @@ async fn admitted_commands(store: &Store) {
     assert_eq!(running.clear_generation, 7);
 }
 
+/// Another session took over, and gets what `s-t` was never sent.
+async fn a_notice_goes_over(store: &Store) {
+    let (session, id) = ("s-t", "session-notice:s-t-t:p");
+    let recorded = store.record_told_peer_notice(&notice(session), &[]).await;
+    assert_eq!(recorded.unwrap(), PeerNoticeCommit::Inserted);
+    let open = async || {
+        let open = store.open_peer_notices().await.unwrap();
+        open.iter().any(|(of, open, _)| of == session && open == id)
+    };
+    let row = async || {
+        let row = store
+            .peer_notice(session, id)
+            .await
+            .unwrap()
+            .unwrap()
+            .ledger;
+        (row.state, row.reason)
+    };
+    let to = |to: &str| HandingOver {
+        to: to.into(),
+        text: "it's done".into(),
+    };
+    assert!(open().await);
+    let (no_row, a) = ("session-notice:x:y", to("a"));
+    let not_there = store.hand_notice_over(session, no_row, &a, 1).await;
+    assert!(!not_there.unwrap());
+    for next in ["a", "b"] {
+        let noted = store.hand_notice_over(session, id, &to(next), 1).await;
+        assert!(noted.unwrap());
+        let leaving = store.leaving_notices().await.unwrap();
+        assert_eq!(leaving.len(), 1);
+        assert_eq!((&*leaving[0].session, &*leaving[0].notice), (session, id));
+        assert_eq!(leaving[0].over, to(next));
+    }
+    // No word of the session ends it now, and nobody tells it again.
+    let gone = (NoticeDeliveryState::Unknown, "withdrawn");
+    let ended = store.settle_told_notice(session, id, gone, 2).await;
+    assert!(!ended.unwrap() && !open().await);
+    assert_eq!(store.waiting_notices(session).await.unwrap(), [id]);
+
+    store.notice_stays(session, id, 3).await.unwrap();
+    assert_eq!(row().await, (NoticeDeliveryState::Enqueued, None));
+    assert!(open().await && store.leaving_notices().await.unwrap().is_empty());
+    // Only one that was noted before goes over.
+    store.notice_was_handed_over(session, id, 4).await.unwrap();
+    assert!(open().await);
+
+    let noted = store.hand_notice_over(session, id, &to("a"), 5).await;
+    assert!(noted.unwrap());
+    store.notice_was_handed_over(session, id, 6).await.unwrap();
+    let over = (NoticeDeliveryState::Unknown, Some("handed_off".into()));
+    assert_eq!(row().await, over);
+    let late = store.hand_notice_over(session, id, &to("a"), 7).await;
+    assert!(!late.unwrap(), "it has an end");
+}
+
 async fn rows_of_a_moved_session(url: &str) {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::connect(url, dir.path().join("artifacts"))
@@ -147,23 +204,25 @@ async fn rows_of_a_moved_session(url: &str) {
     // Admission counts on the lease, not on the old row.
     let (record, request) = make_notify_call("s", "c", "r", true);
     assert!(store.admit_managed_call(&record, &request).await.is_err());
-    let admitted = store.admit_leased_managed_call(&record, &request, Some(4));
+    let leased = Leased {
+        parent: true,
+        ..Leased::default()
+    };
+    let admitted = store.admit_leased_managed_call(&record, &request, Some(4), leased);
     assert!(admitted.await.unwrap() == record);
     let mut started = record.clone();
     started.state = State::Running;
-    let refused = store.admit_leased_managed_call(&started, &request, None);
+    let refused = store.admit_leased_managed_call(&started, &request, None, leased);
     assert!(refused.await.is_err());
 
     admitted_commands(&store).await;
 
     let watch = watch();
     for _ in 0..2 {
-        store.admit_leased_peer_watch(&watch, 11, 12).await.unwrap();
+        store.insert_peer_watch(&watch).await.unwrap();
     }
     let watches = store.peer_watches_before_generation("later").await.unwrap();
     assert_eq!(watches.len(), 1);
-    assert_eq!(watches[0].sender_created_at_ms, Some(11));
-    assert_eq!(watches[0].target_created_at_ms, Some(12));
 
     // A notice waits in its row.
     let key = PeerWatchKey {
@@ -200,6 +259,7 @@ async fn rows_of_a_moved_session(url: &str) {
         store.waiting_notices("s").await.unwrap(),
         ["session-notice:s-t:p", "call-notice:c"]
     );
+    a_notice_goes_over(&store).await;
     assert!(store.waiting_notices("s-t").await.unwrap().is_empty());
 
     // Its session's answer ends it once, and only while it waits.

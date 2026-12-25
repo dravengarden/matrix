@@ -2,7 +2,8 @@
 //! from inside their own task, and completion notices the old agent never took
 //! are relayed. Nothing here starts a turn of the replaced agent.
 use super::*;
-use crate::store::agent_api_operations::peer_watches::PeerWatchRetarget;
+use crate::core::WorkOwner;
+use crate::store::agent_api_operations::peer_watches::{PeerWatchAdmissionMode, PeerWatchRetarget};
 use sha2::Digest;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,18 +68,19 @@ async fn retarget(
             }
         }
     } else if let Some(store) = &state.store {
-        let outcome = match store.retarget_peer_watch(record, successor).await {
+        let given = match state.hub.work_owner(successor) {
+            WorkOwner::Hub => store.retarget_peer_watch(record, successor).await,
+            WorkOwner::Actor => leased::hand_over(state, store, record, successor).await,
+            WorkOwner::Nobody => Ok(PeerWatchRetarget::Unavailable),
+        };
+        let outcome = match given {
             // A watch whose restart record is gone gets one for its new sender.
             Ok(PeerWatchRetarget::Missing) => {
                 let moved = PeerWatch {
                     sender: successor.to_owned(),
                     ..record.clone()
                 };
-                store
-                    .admit_peer_watch(
-                        &moved,
-                        crate::store::agent_api_operations::peer_watches::PeerWatchAdmissionMode::Recovery,
-                    )
+                leased::admit(state, store, &moved, PeerWatchAdmissionMode::Recovery)
                     .await
                     .map(|admission| match admission {
                         PeerWatchAdmission::Admitted => None,
@@ -105,7 +107,8 @@ async fn retarget(
         }
     }
     tracing::info!(from = %record.sender, to = successor, target = %record.target, "peer watch moved with its replaced session");
-    successor.clone_into(&mut record.sender);
+    let old = std::mem::replace(&mut record.sender, successor.to_owned());
+    leased::changed(state, &[&old]).await;
     registration.retarget(successor);
     session_context::settlement::wake();
     Retarget::Moved
@@ -113,7 +116,7 @@ async fn retarget(
 
 /// The same relay of one notice always has the same identity, so a crash
 /// between its two commits repeats the first one as a no-op.
-fn relay_cmid(source: &str, cmid: &str, successor: &str) -> String {
+pub(super) fn relay_cmid(source: &str, cmid: &str, successor: &str) -> String {
     let hash = sha2::Sha256::digest(
         serde_json::to_vec(&(source, cmid, successor)).expect("notice identity serializes"),
     );
@@ -124,12 +127,45 @@ fn relay_cmid(source: &str, cmid: &str, successor: &str) -> String {
     )
 }
 
-fn relay_text(source: &str, text: &str) -> String {
+pub(super) fn relay_text(source: &str, text: &str) -> String {
     const PREFIX: &str = "[Matrix] For the session you took over";
     if text.starts_with(PREFIX) {
         return text.to_owned();
     }
     format!("{PREFIX} ({source}), which never saw this notice:\n\n{text}")
+}
+
+/// The relayed notice for `successor`. False: that session cannot receive any.
+pub(super) async fn copy(
+    state: &AppState,
+    store: &Store,
+    (successor, owner): (&str, Option<&str>),
+    relayed: &str,
+    text: &str,
+) -> anyhow::Result<bool> {
+    let spec = durable::Spec {
+        sender: successor,
+        owner,
+        cmid: relayed,
+        kind: crate::store::PeerNoticeKind::Single,
+        member_keys: Vec::new(),
+        startup_failure_json: None,
+        text,
+        watches: Vec::new(),
+    };
+    let guard = recovery::begin_confirmed_notice(&state.hub, successor).await;
+    let staged = durable::stage(&state.hub, store, &guard, &spec).await?;
+    drop(guard);
+    match staged {
+        durable::Staged::Queued { row_id } => {
+            recovery::wake_confirmed_notice(&state.hub, successor, &row_id);
+        }
+        durable::Staged::Told => leased::changed(state, &[successor]).await,
+        durable::Staged::Settled => {
+            return Ok(store.peer_notice(successor, relayed).await?.is_some());
+        }
+    }
+    Ok(true)
 }
 
 /// Relay every notice `source` never took to `successor`: first a durable
@@ -140,6 +176,11 @@ pub(in crate::server) async fn relay_notices(
     source: &str,
     successor: &str,
 ) -> anyhow::Result<bool> {
+    match state.hub.work_owner(source) {
+        WorkOwner::Hub => {}
+        WorkOwner::Actor => return leased::relay::all(state, source, successor).await,
+        WorkOwner::Nobody => anyhow::bail!("nobody has the replaced session now"),
+    }
     let owner = state
         .hub
         .session_info(source)
@@ -163,22 +204,8 @@ pub(in crate::server) async fn relay_notices(
             let relayed = relay_cmid(source, cmid, successor);
             let text = relay_text(source, &row.text);
             if let Some(store) = &state.store {
-                let spec = durable::Spec {
-                    sender: successor,
-                    owner: owner.as_deref(),
-                    cmid: &relayed,
-                    kind: crate::store::PeerNoticeKind::Single,
-                    member_keys: Vec::new(),
-                    startup_failure_json: None,
-                    text: &text,
-                    watches: Vec::new(),
-                };
-                let guard = recovery::begin_confirmed_notice(&state.hub, successor).await;
-                let staged = durable::stage(&state.hub, store, &guard, &spec).await?;
-                drop(guard);
-                if let durable::Staged::Queued { row_id } = staged {
-                    recovery::wake_confirmed_notice(&state.hub, successor, &row_id);
-                } else if store.peer_notice(successor, &relayed).await?.is_none() {
+                let to = (successor, owner.as_deref());
+                if !copy(state, store, to, &relayed, &text).await? {
                     // It went to Trash meanwhile: keep the original for the next one.
                     anyhow::bail!("the session that took over cannot receive notices");
                 }
@@ -221,7 +248,7 @@ pub(in crate::server) async fn start_watch_for_test(
     let watch = Watch::new(sender.into(), owner, target.into(), prompt.into(), false);
     let store = state.store.as_ref().unwrap();
     assert_eq!(
-        recovery::persist(store, &watch.record).await,
+        recovery::persist(state, store, &watch.record).await,
         Some(PeerWatchAdmission::Admitted)
     );
     let registration =

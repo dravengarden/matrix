@@ -11,6 +11,7 @@ import {
   samePromptOrigin,
 } from "./promptOrigin";
 import type { Subagent } from "./subagents";
+import { carryCoverage } from "./streamFold";
 import { toolContent } from "./tools/result";
 import type { PinnedDocCard } from "./api/pinnedDocsApi";
 import type { WidgetRowData } from "./widgets/widgetRows";
@@ -127,6 +128,7 @@ const HIGH_WATER = new WeakMap<Envelope[], number>();
  * a successor array; WeakMap keys keep released history collectible. */
 export function linkTimeline(next: Envelope[], previous: Envelope[], live?: Envelope): Envelope[] {
   if (next === previous) return next;
+  carryCoverage(next, previous);
   const priorSeq = HIGH_WATER.get(previous) ?? previous.at(-1)?.seq ?? -1;
   HIGH_WATER.set(next, Math.max(priorSeq, live?.seq ?? -1, next.at(-1)?.seq ?? -1));
 

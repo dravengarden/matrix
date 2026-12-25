@@ -78,6 +78,15 @@ Source: `components/server-runtime/src/server/managed_calls/notice_delivery.rs`.
 - Verified-by: `test:components/server-runtime/src/server/managed_calls/notice_delivery/tests.rs::reading_terminal_result_marks_consumed_and_withdraws_queued_notice`
 - Verified-by: `test:components/server-runtime/src/server/managed_calls/notice_delivery/tests.rs::result_relay_reservation_and_notice_claim_are_mutually_exclusive`
 
+### req-ce2vpv: A result that may be missing is shown
+
+While a call's result may not have reached the agent and no person has written
+to the session since, the session says so. Nothing is sent again.
+
+Source: `components/server-runtime/src/server/managed_calls/notice_delivery/missing_results.rs`.
+
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/notice_delivery/missing_results.rs::an_unconfirmed_result_is_missing_until_a_person_writes`
+
 ### req-e1000f: Background activity is reconcilable beyond transcript tails
 
 Maintain one durable transcript anchor per task identity. Reconnect

@@ -89,7 +89,7 @@ pub(super) fn items(controller: &HubController) -> [Vec<String>; 2] {
     items_of(controller, MOVED)
 }
 
-fn items_of(controller: &HubController, session: &str) -> [Vec<String>; 2] {
+pub(super) fn items_of(controller: &HubController, session: &str) -> [Vec<String>; 2] {
     let (queue, drafts) = (controller.hub())
         .queue_and_drafts(session, |_| true)
         .expect("the session is there");
@@ -171,7 +171,7 @@ fn first_draft(controller: &HubController) -> String {
     hub.actor_item(MOVED, &drafts[0].id)
 }
 
-async fn give(controller: &HubController, rule: Rule) {
+pub(super) async fn give(controller: &HubController, rule: Rule) {
     let command = ActorCommand {
         session: MOVED.into(),
         op: format!("test/{}", uuid::Uuid::new_v4()),

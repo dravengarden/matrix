@@ -23,7 +23,39 @@ type Kind = (&'static str, &'static str, &'static str);
 const CLAUDE: Kind = ("claude-code", "claude-subscription", "claude-ai");
 const CODEX: Kind = ("codex", "chatgpt-subscription", "chatgpt");
 
+/// The version, digest and login contract that a Provider had at the sign-in.
+type Release = (String, String, String);
+
+/// One that no catalog has.
+fn unknown_release() -> Release {
+    let digest = |letter: &str| format!("sha256:{}", letter.repeat(64));
+    ("1.0.0".into(), digest("a"), digest("c"))
+}
+
 pub(super) async fn sign_in(store: &Store, directory: &Path) {
+    enroll_and_sign_in(store, directory, CLAUDE, unknown_release()).await;
+}
+
+/// The same to an installed release of either Provider.
+pub(super) async fn sign_in_to(
+    store: &Store,
+    directory: &Path,
+    provider: &str,
+    release: Release,
+) -> ProviderAccountId {
+    let kind = [CLAUDE, CODEX]
+        .into_iter()
+        .find(|kind| kind.0 == provider)
+        .unwrap();
+    enroll_and_sign_in(store, directory, kind, release).await
+}
+
+async fn enroll_and_sign_in(
+    store: &Store,
+    directory: &Path,
+    kind: Kind,
+    release: Release,
+) -> ProviderAccountId {
     let key = crate::machine_auth::MachineIdentity::load_or_create(directory).unwrap();
     let recipient = base64::engine::general_purpose::STANDARD.encode([9_u8; 32]);
     let token = store
@@ -34,9 +66,10 @@ pub(super) async fn sign_in(store: &Store, directory: &Path) {
         .consume_machine_enrollment(&token, key.public_key(), &recipient)
         .await
         .unwrap();
-    let account = create(store, "claude-code", 0).await;
-    let login = begin(store, (LOGIN, CLAUDE), account, &recipient).await;
+    let account = create(store, kind.0, 0).await;
+    let login = begin(store, (LOGIN, kind), release, account.clone(), &recipient).await;
     finish(store, login).await;
+    account
 }
 
 /// The same for an account of Codex, once this Machine has the one of Claude.
@@ -45,7 +78,14 @@ pub(super) async fn sign_in_to_codex(store: &Store) -> NativeProfileReceipt {
     let account = create(store, "codex", revision).await;
     let recipient = store.machine_encryption_public_key(MACHINE).await.unwrap();
     let login = (LOGIN_TO_CODEX, CODEX);
-    let login = begin(store, login, account, &recipient.unwrap()).await;
+    let login = begin(
+        store,
+        login,
+        unknown_release(),
+        account,
+        &recipient.unwrap(),
+    )
+    .await;
     let profile = login.completion.profile.clone();
     finish(store, login).await;
     profile
@@ -80,7 +120,14 @@ pub(super) async fn sign_in_again(store: &Store) {
 pub(super) async fn begin_again(store: &Store) -> Started {
     let account = profile(store).await.account_id;
     let recipient = store.machine_encryption_public_key(MACHINE).await.unwrap();
-    begin(store, (LOGIN_AGAIN, CLAUDE), account, &recipient.unwrap()).await
+    begin(
+        store,
+        (LOGIN_AGAIN, CLAUDE),
+        unknown_release(),
+        account,
+        &recipient.unwrap(),
+    )
+    .await
 }
 
 /// A sign-in whose identity is still to be verified.
@@ -93,14 +140,15 @@ pub(super) struct Started {
 async fn begin(
     store: &Store,
     (login, (provider, method, authority)): (&'static str, Kind),
+    (provider_version, generation_digest, contract): Release,
     account_id: ProviderAccountId,
     recipient: &str,
 ) -> Started {
     let request = Request {
         account_id,
         machine_id: MACHINE.into(),
-        provider_version: "1.0.0".into(),
-        generation_digest: format!("sha256:{}", "a".repeat(64)),
+        provider_version,
+        generation_digest,
         method: method.into(),
     };
     let claim = store
@@ -126,7 +174,7 @@ async fn begin(
             method: request.method,
             provider_version: request.provider_version,
             generation_digest: request.generation_digest,
-            auth_contract_fingerprint: format!("sha256:{}", "c".repeat(64)),
+            auth_contract_fingerprint: contract,
             identity: NativeIdentity {
                 authority: authority.into(),
                 subject: "fixture".into(),

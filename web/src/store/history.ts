@@ -10,6 +10,7 @@ import { HISTORY_FETCH_TIMEOUT_MS, SNAPSHOT_GAP_FILL_PAGES, fetchHistoryPage as 
 import { reportClientLog } from "../observability";
 import { type SessionBootstrapResponse } from "../protocol";
 import { mergeEvents } from "../storeTimeline";
+import { streamEpoch } from "../streamFold";
 import { retainTimelineState, retainedEventCountForRows } from "../timelineRetention";
 import { transcriptNeedsHydration, transcriptRetryDelay } from "../transcriptHydrationPolicy";
 import { ACTIVE_HISTORY_HIGH_WATER, ACTIVE_HISTORY_RENDER_ROWS, ACTIVE_HISTORY_TAIL, INACTIVE_HISTORY_TAIL, SESSION_HYDRATION_RETRY_DELAYS_MS } from "./types";
@@ -291,6 +292,20 @@ function hydrationIsLive(sessionId: string): boolean {
     rt.state.hydrated.has(sessionId) && rt.state.transcriptSources.get(sessionId)?.source === "live";
 }
 
+function applyBootstrap(
+  bootstrap: SessionBootstrapResponse,
+  streamAtRequestStart: number,
+  bootstrapGen: number,
+  applyConfig: boolean,
+): void {
+  // The Controller reads this watermark before the transcript rows, so the
+  // rows hold every event up to it. Another connection proves nothing here.
+  const through = streamAtRequestStart === streamEpoch() ? bootstrap.subagent_state?.watermark_seq ?? 0 : null;
+  for (const message of bootstrap.messages) {
+    rt.ops.applyBootstrapMessage(message, bootstrapGen, applyConfig, through);
+  }
+}
+
 export async function hydrateSession(
   sessionId: string,
   replace = false,
@@ -320,6 +335,7 @@ export async function hydrateSession(
   const startedStamp = hydrationStamp(sessionId);
   const startedLive = rt.socketReady && rt.state.connected;
   const bootstrapGen = rt.socketGeneration;
+  const streamAtRequestStart = streamEpoch();
   const epochAtRequestStart = transcriptEpoch.get(sessionId) ?? 0;
   const configOptionsRevisionAtRequestStart =
     configOptionsRevisions.get(sessionId) ?? 0;
@@ -357,9 +373,7 @@ export async function hydrateSession(
       );
       const release = holdStorePresentation();
       try {
-        for (const message of bootstrap.messages) {
-          rt.ops.applyBootstrapMessage(message, bootstrapGen, applyHydratedConfigOptions);
-        }
+        applyBootstrap(bootstrap, streamAtRequestStart, bootstrapGen, applyHydratedConfigOptions);
         if (!bootstrap.messages.some((message) => message.type === "snapshot" && message.session_id === sessionId)) {
           throw new Error("session bootstrap contained no transcript snapshot");
         }
