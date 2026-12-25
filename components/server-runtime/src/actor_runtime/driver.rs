@@ -14,8 +14,8 @@ use tokio::{sync::watch, task::spawn_blocking};
 
 use super::{ActorPackExecutor, ActorRuntimeHost, Turn, names, now_ms};
 use crate::actor_ledger::{
-    BackgroundWritesPaused, Delivery, DeliveryKind, LedgerBusy, LedgerReads, ParkedDelivery,
-    Recipients, TransitionPriority, WriteClass,
+    self, BackgroundWritesPaused, Delivery, DeliveryKind, GuardRefused, LedgerBusy, LedgerReads,
+    ParkedDelivery, Recipients, Source, TransitionPriority, WriteClass,
 };
 use crate::home_admission::{AdmissionError, AdmissionOrigin};
 
@@ -110,6 +110,8 @@ impl<B: PoolBackend, E: ActorPackExecutor + 'static> ActorRuntimeHost<B, E> {
                 actor: &delivery.actor,
                 component: delivery.component.as_deref(),
                 delivery: Some(delivery.id),
+                // The entry itself says it.
+                source: Source::Host,
                 owner_scope: &delivery.owner_scope,
                 origin: AdmissionOrigin::LocalLoopback,
                 home_epoch,
@@ -137,6 +139,10 @@ impl<B: PoolBackend, E: ActorPackExecutor + 'static> ActorRuntimeHost<B, E> {
         else {
             return Ok(());
         };
+        if error.is::<GuardRefused>() {
+            // No failure: it keeps its place, and the next look leaves it out.
+            return Ok(());
+        }
         let (attempts, delay) = match unavailable(&error) {
             Some(delay) => (delivery.attempts, delay),
             None => (delivery.attempts + 1, backoff_ms(delivery.attempts)),
@@ -263,6 +269,31 @@ impl<B, E> ActorRuntimeHost<B, E> {
     pub fn resolve_parked(&self, id: i64, retry: bool) -> Result<bool> {
         self.ledger.write(WriteClass::Control, move |home| {
             home.resolve_parked(id, retry)
+        })
+    }
+
+    /// What the storm guard holds or slows, and how many entries wait there.
+    pub fn held(&self) -> Result<Vec<(actor_ledger::Hold, i64)>> {
+        self.ledger.read(|db| {
+            let held = actor_ledger::holds(db)?.into_iter();
+            held.map(|hold| {
+                let waiting = actor_ledger::waiting(db, &hold.actor, &hold.source)?;
+                Ok((hold, waiting))
+            })
+            .collect()
+        })
+    }
+
+    /// The alarms of the storm guard that nobody has accepted yet.
+    pub fn untold(&self) -> Result<Vec<actor_ledger::Untold>> {
+        self.ledger.read(actor_ledger::untold)
+    }
+
+    /// Let a hold go on, with a full balance. Only for the operator. False if it
+    /// is gone.
+    pub fn release_hold(&self, id: i64) -> Result<bool> {
+        self.ledger.write(WriteClass::Control, move |home| {
+            Ok(home.release_hold(id)?.is_some())
         })
     }
 }

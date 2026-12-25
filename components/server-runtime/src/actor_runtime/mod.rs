@@ -33,7 +33,7 @@ pub use rust_actor::{
 };
 pub use scheduler::{EffectHandler, EffectHandlers, EffectReply, EffectRequest, Reconciled};
 pub(crate) use session_lane::STOP_WAIT;
-pub use session_lane::{ACCOUNT_REFUSED, Line, PASSES};
+pub use session_lane::{ACCOUNT_REFUSED, Line, PASSES, UNSTARTED};
 
 use anyhow::Result;
 use matrix_codeact_runtime::bluegreen_pool::{
@@ -51,7 +51,7 @@ use std::sync::{
 
 use crate::actor_ledger::{
     DeliveryCounts, HomeWriter, Ledger, LedgerReads, LocalCas, ObjectRef, Receipt,
-    RecoveryEvidence, TransitionPriority, WriteClass,
+    RecoveryEvidence, Source, TransitionPriority, WriteClass,
 };
 use crate::home_admission::{AdmissionOrigin, NetmapApplyError};
 
@@ -82,6 +82,8 @@ pub struct Turn<'a> {
     pub component: Option<&'a str>,
     /// Only the driver runs turns that take a queued entry.
     pub delivery: Option<i64>,
+    /// Who asks, if it takes none.
+    pub source: Source,
     pub owner_scope: &'a str,
     pub origin: AdmissionOrigin<'a>,
     pub home_epoch: i64,

@@ -45,7 +45,7 @@ pub(super) async fn runs(dir: &Path, machine: &Machine) -> HubController {
 /// the format.
 pub(super) fn moves(controller: &HubController, dir: &Path) -> Arc<SessionMoves> {
     let floor = dir.join("sessions-floor.json");
-    let reader = crate::ledger_format::SESSIONS;
+    let reader = crate::ledger_format::GUARD;
     let text = json!({"schema": 1, "readerSchema": reader}).to_string();
     std::fs::write(&floor, text).unwrap();
     let home = &controller.served.as_ref().unwrap().home;

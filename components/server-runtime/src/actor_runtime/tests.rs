@@ -5,7 +5,9 @@ mod regressions;
 mod rust_actor;
 mod session_actor;
 mod session_lane;
-use crate::actor_ledger::{Attempt, Authority, Effect, EffectOutcome, ExecutionState, Startup};
+use crate::actor_ledger::{
+    Attempt, Authority, Effect, EffectOutcome, ExecutionState, Source, Startup,
+};
 use matrix_codeact_runtime::bluegreen_pool::{
     MultithreadProbe, PoolColor, PoolError, WorkerdCommandSpec,
 };
@@ -163,6 +165,7 @@ pub(crate) fn request<'a>(epoch: i64, actor: &'a str, op: &'a str, version: i64)
         actor,
         component: None,
         delivery: None,
+        source: Source::Host,
         owner_scope: AUTH.owner_scope,
         origin: AdmissionOrigin::LocalLoopback,
         home_epoch: epoch,

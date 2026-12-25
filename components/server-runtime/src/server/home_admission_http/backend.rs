@@ -2,7 +2,7 @@
 use super::*;
 use crate::home_admission::SessionAdmissionReceipt;
 use crate::{
-    actor_ledger::{Ledger, ParkedDelivery},
+    actor_ledger::{Hold, Ledger, ParkedDelivery, Untold},
     actor_runtime::{CoreRows, EffectHandlers, RuntimeDiagnostics, TurnOutcome},
 };
 use futures::future::BoxFuture;
@@ -78,6 +78,21 @@ pub(super) trait HomeAdmissionBackend: Send + Sync {
 
     /// Blocking.
     fn resolve_parked(&self, _id: i64, _retry: bool) -> anyhow::Result<bool> {
+        Err(AdmissionError::NotSessionHome.into())
+    }
+
+    /// Blocking.
+    fn held(&self) -> anyhow::Result<Vec<(Hold, i64)>> {
+        Err(AdmissionError::NotSessionHome.into())
+    }
+
+    /// Blocking.
+    fn untold(&self) -> anyhow::Result<Vec<Untold>> {
+        Err(AdmissionError::NotSessionHome.into())
+    }
+
+    /// Blocking.
+    fn release_hold(&self, _id: i64) -> anyhow::Result<bool> {
         Err(AdmissionError::NotSessionHome.into())
     }
 
@@ -201,6 +216,18 @@ impl<B: PoolBackend, E: ActorPackExecutor + 'static> HomeAdmissionBackend
 
     fn resolve_parked(&self, id: i64, retry: bool) -> anyhow::Result<bool> {
         ActorRuntimeHost::resolve_parked(self, id, retry)
+    }
+
+    fn held(&self) -> anyhow::Result<Vec<(Hold, i64)>> {
+        ActorRuntimeHost::held(self)
+    }
+
+    fn untold(&self) -> anyhow::Result<Vec<Untold>> {
+        ActorRuntimeHost::untold(self)
+    }
+
+    fn release_hold(&self, id: i64) -> anyhow::Result<bool> {
+        ActorRuntimeHost::release_hold(self, id)
     }
 
     fn admit_session(

@@ -541,7 +541,8 @@ async fn core_adds_rows_to_a_turn_and_reaches_an_actor_with_its_own() -> Result<
                 payload: b"\"ended\"",
             })
         })
-        .await?;
+        .await
+        .map(|sent| assert_eq!(sent, crate::actor_ledger::CoreSent::Queued))?;
     // The writer answers first and tells the driver right after it.
     let told = tokio::time::timeout(Duration::from_secs(10), committed.changed());
     told.await.expect("the driver is told")?;

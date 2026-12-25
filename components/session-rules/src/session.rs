@@ -8,6 +8,8 @@
 mod clearing;
 mod configuring;
 mod delivery;
+mod facts;
+mod holding;
 mod items;
 mod leases;
 mod lists;
@@ -27,6 +29,7 @@ use super::{
     transfer, trash,
 };
 pub use configuring::{Correction, Settings, corrections};
+pub use facts::{Context, Facts};
 pub use items::{CameBack, Delivery, Editor, Item, Kind, Origin, Schedule, Steered, Text};
 pub use leases::{Ask as LeaseAsk, Lease, Stage as LeaseStage};
 pub use notices::{Row as NoticeRow, Told};
@@ -212,54 +215,6 @@ impl State {
             unattended: 0,
             supervisor: None,
         }
-    }
-}
-
-/// What the caller observed for this command.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Facts {
-    /// A prompt can leave now: the worker can be reached or started, the
-    /// account admits it and there is memory.
-    pub open: bool,
-    /// The stored conversation cannot be read now.
-    pub unread: bool,
-    /// Which prompts the conversation takes.
-    pub context: Context,
-    /// Those of the message IDs in question that were used before.
-    pub known: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum Context {
-    Open,
-    /// Only the prompt with this message ID, if any.
-    Held {
-        except: Option<String>,
-    },
-    /// Another session took over. Completion notices that wait here belong to
-    /// it, and everything else leaves as before.
-    TakenOver,
-}
-
-impl Facts {
-    fn knows(&self, cmid: &str) -> bool {
-        self.known.iter().any(|known| known == cmid)
-    }
-}
-
-impl Context {
-    fn allows(&self, cmid: Option<&str>) -> bool {
-        match self {
-            Self::Open | Self::TakenOver => true,
-            Self::Held { except } => cmid.is_some() && except.as_deref() == cmid,
-        }
-    }
-
-    /// The same for one that waits in the queue.
-    fn lets_go(&self, item: &Item) -> bool {
-        let elsewhere = *self == Self::TakenOver && item.kind == Kind::Notice;
-        !elsewhere && self.allows(item.cmid.as_deref())
     }
 }
 
@@ -842,6 +797,7 @@ impl Rules for Session {
             effects: Vec::new(),
             left: notices::Left::default(),
         };
+        turn.let_persons_pass();
         turn.run(command)?;
         turn.drop_unwanted();
         turn.settle_requests();

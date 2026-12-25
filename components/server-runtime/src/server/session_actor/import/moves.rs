@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use super::{Import, Move, Refusal, Stays, back, build};
 use crate::{
-    actor_ledger::{Connection, LocalCas},
+    actor_ledger::{Connection, LocalCas, PromptPayer, prompts_held},
     actor_runtime::{ActorPackExecutor, ActorRuntimeHost},
     core::{Hub, Leaving, Returning, SessionMark, SessionMeta},
     model::settings_keys as keys,
@@ -262,6 +262,10 @@ impl<B: PoolBackend, E: ActorPackExecutor> Moves<'_, B, E> {
     pub async fn export(&self, session: &str) -> Result<(State, Back)> {
         let state = self.state(session)?;
         Stays::check(back::refusals(&state))?;
+        let account = self.hub.session_account(session);
+        let payer = PromptPayer::new(format!("{PREFIX}{session}"), account);
+        let waits = self.host.ledger().read(|db| prompts_held(db, &payer))?;
+        Stays::check(back::holds_prompts(waits))?;
         let trash = self.hub.trash_facts(session);
         self.nothing_replaces(session, state.delivery_hold.as_deref())
             .await?;

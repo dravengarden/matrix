@@ -244,6 +244,7 @@ impl Pair {
     fn actor(&mut self, command: Command, text: Option<&str>) -> Option<String> {
         let input = actor::Input {
             facts: actor::Facts {
+                prompts_held: false,
                 open: true,
                 unread: self.unread,
                 context: actor::Context::Open,

@@ -1,0 +1,630 @@
+use super::super::guard::{self, Limit, Zero};
+use super::*;
+
+const SMALL: Limit = Limit {
+    points: 3,
+    per_hour: 1,
+};
+const HOUR: i64 = 3_600_000;
+
+#[test]
+fn a_balance_is_exact_and_no_clock_gives_more_than_it_holds() -> Result<()> {
+    let dir = tempdir()?;
+    let home = open(dir.path())?;
+    let key = ("a", "wakes");
+    let left = |now| guard::left(&home.db, key, SMALL, now);
+    assert_eq!(left(0)?, 3);
+    guard::take(&home.db, key, SMALL, 3, 0)?;
+    assert_eq!(left(0)?, 0);
+    assert_eq!(left(HOUR - 1)?, 0, "a part of a point is no point");
+    assert_eq!(left(HOUR)?, 1);
+    // Taking in small steps loses no part of the refill.
+    for minute in 1..=60 {
+        guard::take(&home.db, key, SMALL, 0, minute * HOUR / 60)?;
+    }
+    assert_eq!(left(HOUR)?, 1);
+    // Back: no credit. Far ahead: full, not more.
+    assert_eq!(left(0)?, 1);
+    guard::take(&home.db, key, SMALL, 1, 0)?;
+    assert_eq!(left(0)?, 0);
+    assert_eq!(left(1_000 * HOUR)?, 3);
+    Ok(())
+}
+
+#[test]
+fn a_hold_owes_one_alarm_and_a_release_leaves_it() -> Result<()> {
+    let dir = tempdir()?;
+    let mut home = open(dir.path())?;
+    let key = ("session:x", "actor:notices:x");
+    let zero = |enforced| Zero {
+        reason: HoldReason::Lane,
+        points: 600,
+        until_ms: None,
+        enforced,
+    };
+    let owed = |home: &HomeWriter, enforced: bool| {
+        let which = "told_at_ms IS NULL AND operation='notices>session' AND session_id='x'
+            AND reason='lane' AND count=600";
+        let sql =
+            format!("SELECT count(*) FROM guard_alarms WHERE {which} AND enforced={enforced}");
+        scalar(home, &sql)
+    };
+    guard::hold(&home.db, key, zero(false), 1)?;
+    guard::hold(&home.db, key, zero(false), 2)?;
+    assert_eq!((owed(&home, false), owed(&home, true)), (1, 0));
+    // A note becomes a hold, and never a note again.
+    guard::hold(&home.db, key, zero(true), 3)?;
+    guard::hold(&home.db, key, zero(false), 4)?;
+    assert_eq!((owed(&home, false), owed(&home, true)), (1, 1));
+    guard::take(&home.db, key, SMALL, 3, now_ms())?;
+
+    let held = guard::holds(&home.db)?;
+    assert_eq!(held.len(), 1, "held once");
+    let first = &held[0];
+    assert!(first.enforced && first.until_ms.is_none());
+    let held = home.release_hold(first.id)?.unwrap();
+    assert_eq!(held.lane().unwrap().actor, "session:x");
+    assert_eq!(guard::left(&home.db, key, SMALL, now_ms())?, 3);
+    assert!(home.release_hold(first.id)?.is_none());
+    // Nobody was told of either, so both are still offered and listed.
+    let untold: Vec<_> = guard::untold(&home.db)?
+        .iter()
+        .map(|it| it.enforced)
+        .collect();
+    assert_eq!(untold, [false, true]);
+    guard::hold(&home.db, key, zero(true), 5)?;
+    drop(home);
+    let home = open(dir.path())?;
+    let again = guard::holds(&home.db)?;
+    assert_eq!(again.len(), 1, "a restart keeps it");
+    assert_ne!(again[0].id, first.id);
+    assert_eq!(owed(&home, true), 2, "each hold owes a word of its own");
+    Ok(())
+}
+
+/// What a turn adds.
+#[derive(Clone, Copy, Default)]
+struct Adds<'a> {
+    to: &'a [&'a str],
+    wakes: usize,
+    effect: Option<&'a str>,
+}
+
+fn commit(
+    home: &mut HomeWriter,
+    actor: &str,
+    meta: TurnMeta<'_>,
+    op_id: &str,
+    adds: Adds<'_>,
+) -> Result<Receipt> {
+    let revision = "SELECT coalesce(max(revision),0) FROM actors WHERE actor=?";
+    let messages: Vec<_> = adds
+        .to
+        .iter()
+        .map(|recipient| Message {
+            recipient,
+            payload: b"1",
+        })
+        .collect();
+    let wakes: Vec<_> = (0..adds.wakes)
+        .map(|_| Wake {
+            at_ms: 1,
+            payload: b"1",
+        })
+        .collect();
+    let effects: Vec<_> = adds
+        .effect
+        .iter()
+        .map(|id| EffectIntent {
+            effect_id: id,
+            payload: br#"{"kind":"start"}"#,
+            ..INTENT
+        })
+        .collect();
+    let expected_revision = home.db.query_row(revision, [actor], |row| row.get(0))?;
+    home.commit_turn(
+        &Transition {
+            actor,
+            op_id,
+            expected_revision,
+            messages: &messages,
+            wakes: &wakes,
+            effects: &effects,
+            ..request(home.epoch()?)
+        },
+        TurnMeta {
+            component: Some("pack"),
+            ..meta
+        },
+    )
+}
+
+/// A direct call of `source`.
+fn call(
+    home: &mut HomeWriter,
+    (actor, source): (&str, Source),
+    op_id: &str,
+    adds: Adds<'_>,
+) -> Result<Receipt> {
+    let meta = TurnMeta {
+        source,
+        ..TurnMeta::default()
+    };
+    commit(home, actor, meta, op_id, adds)
+}
+
+fn serve(home: &mut HomeWriter, entry: &Delivery, adds: Adds<'_>) -> Result<Receipt> {
+    let meta = TurnMeta {
+        delivery: Some(entry.id),
+        ..TurnMeta::default()
+    };
+    commit(home, &entry.actor, meta, &entry.op_id, adds)
+}
+
+fn due(home: &HomeWriter) -> Result<Vec<Delivery>> {
+    home.due_deliveries(now_ms(), 16)
+}
+
+fn refused<T>(result: Result<T>) -> bool {
+    result.is_err_and(|error| error.is::<GuardRefused>())
+}
+
+/// Leave `left` points in a lane.
+fn drain(home: &HomeWriter, actor: &str, source: &Source, left: i64) -> Result<()> {
+    let limit = source.limit();
+    let points = limit.points - left;
+    guard::take(&home.db, (actor, &source.key()), limit, points, now_ms())?;
+    Ok(())
+}
+
+fn hold(
+    home: &HomeWriter,
+    key: (&str, &str),
+    reason: HoldReason,
+    until: Option<i64>,
+) -> Result<()> {
+    let zero = Zero {
+        reason,
+        points: 1,
+        until_ms: until,
+        enforced: true,
+    };
+    guard::hold(&home.db, key, zero, now_ms())
+}
+
+const NOTHING: Adds<'static> = Adds {
+    to: &[],
+    wakes: 0,
+    effect: None,
+};
+
+fn say<'a>(to: &'a [&'a str]) -> Adds<'a> {
+    Adds { to, ..NOTHING }
+}
+
+/// `a` and `b` answer each other. Returns how often until nothing was due.
+fn ping_pong(home: &mut HomeWriter, most: usize) -> Result<usize> {
+    for turns in 0..most {
+        let Some(entry) = due(home)?.into_iter().find(|it| it.actor != "other") else {
+            return Ok(turns);
+        };
+        let to = if entry.actor == "a" { "b" } else { "a" };
+        serve(home, &entry, say(&[to]))?;
+    }
+    Ok(most)
+}
+
+#[test]
+fn a_loop_of_messages_stops_until_the_owner_releases_it() -> Result<()> {
+    let dir = tempdir()?;
+    let mut home = open(dir.path())?;
+    home.enforce_guard()?;
+    call(
+        &mut home,
+        ("a", Source::Host),
+        "start",
+        say(&["b", "other"]),
+    )?;
+    let (from_a, from_b) = (Source::Actor("a".into()), Source::Actor("b".into()));
+    drain(&home, "b", &from_a, 10)?;
+    drain(&home, "a", &from_b, 20)?;
+    let turns = ping_pong(&mut home, 100)?;
+    assert_eq!(turns, 20, "ten answers of b, which are paid by its lane");
+    // Nothing is lost, and nobody else waits.
+    let waits = due(&home)?;
+    assert_eq!(waits.len(), 1);
+    assert_eq!(waits[0].actor, "other");
+    assert_eq!(home.delivery_counts()?.pending, 2);
+    let held = holds(&home.db)?;
+    assert_eq!(held.len(), 1);
+    assert_eq!((held[0].actor.as_str(), held[0].until_ms), ("b", None));
+    assert_eq!(waiting(&home.db, "b", &held[0].source)?, 1);
+    // Not by waiting, and not by starting again.
+    assert!(home.due_deliveries(now_ms() + 1_000 * HOUR, 16)?.len() == 1);
+    drop(home);
+    let mut home = open(dir.path())?;
+    assert_eq!(due(&home)?.len(), 1);
+    // A person's call to the same actor goes on.
+    call(&mut home, ("b", Source::Person), "ask", NOTHING)?;
+    home.release_hold(held[0].id)?.unwrap();
+    assert_eq!(due(&home)?.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn a_kill_after_each_turn_gives_a_loop_nothing() -> Result<()> {
+    let dir = tempdir()?;
+    let mut home = open(dir.path())?;
+    home.enforce_guard()?;
+    call(&mut home, ("a", Source::Host), "start", say(&["b"]))?;
+    drain(&home, "b", &Source::Actor("a".into()), 10)?;
+    drain(&home, "a", &Source::Actor("b".into()), 20)?;
+    let mut turns = 0;
+    while ping_pong(&mut home, 1)? == 1 {
+        turns += 1;
+        assert!(turns < 100, "it never stops");
+        drop(home);
+        home = open(dir.path())?;
+    }
+    assert_eq!(turns, 20, "as many as without a kill");
+    Ok(())
+}
+
+/// Also in a ledger that is in use with the format before this one, as every
+/// ledger is when the first release with the guard starts.
+#[test]
+fn until_the_ledger_is_marked_the_guard_only_counts() -> Result<()> {
+    for older in [None, Some(crate::ledger_format::GUARD - 1)] {
+        let dir = tempdir()?;
+        let mut home = open(dir.path())?;
+        if let Some(older) = older {
+            home.enforce_guard()?;
+            home.db.execute("UPDATE ledger_use SET reader=?", [older])?;
+        }
+        call(&mut home, ("a", Source::Host), "start", say(&["b"]))?;
+        drain(&home, "b", &Source::Actor("a".into()), 5)?;
+        assert_eq!(ping_pong(&mut home, 40)?, 40, "it goes on");
+        let held = holds(&home.db)?;
+        assert_eq!(held.len(), 1);
+        assert!(!held[0].enforced);
+        assert_eq!(scalar(&home, "SELECT count(*) FROM guard_alarms"), 1);
+        // The mark makes it real with the next entry.
+        home.enforce_guard()?;
+        assert!(ping_pong(&mut home, 40)? < 3);
+        assert_eq!(scalar(&home, "SELECT count(*) FROM guard_alarms"), 2);
+    }
+    Ok(())
+}
+
+#[test]
+fn held_entries_hide_no_others() -> Result<()> {
+    let dir = tempdir()?;
+    let mut home = open(dir.path())?;
+    let names: Vec<_> = (0..20).map(|n| format!("held{n}")).collect();
+    let to: Vec<_> = names.iter().map(String::as_str).collect();
+    call(&mut home, ("a", Source::Host), "first", say(&to))?;
+    for name in &names {
+        hold(&home, (name, "actor:a"), HoldReason::Lane, None)?;
+    }
+    // More than one look takes. The same actors have other input too.
+    call(
+        &mut home,
+        ("z", Source::Host),
+        "second",
+        say(&["free", "held3"]),
+    )?;
+    let seen: Vec<_> = due(&home)?.into_iter().map(|it| it.actor).collect();
+    assert_eq!(seen, ["free", "held3"]);
+    Ok(())
+}
+
+#[test]
+fn a_refused_commit_leaves_the_entry_as_it_was() -> Result<()> {
+    let dir = tempdir()?;
+    let mut home = open(dir.path())?;
+    call(&mut home, ("a", Source::Host), "first", say(&["b"]))?;
+    let entry = due(&home)?.remove(0);
+    let row = "SELECT id+due_at_ms+attempts*1000+parked*100 FROM deliveries";
+    let before = (counts(&home), scalar(&home, row));
+    // Held after it was chosen.
+    hold(&home, ("b", "actor:a"), HoldReason::Lane, None)?;
+    assert!(refused(serve(&mut home, &entry, NOTHING)));
+    assert_eq!((counts(&home), scalar(&home, row)), before);
+    home.release_hold(1)?.unwrap();
+    serve(&mut home, &entry, NOTHING)?;
+    // The answer to a repeated call does not wait.
+    hold(&home, ("b", "actor:a"), HoldReason::Lane, None)?;
+    hold(&home, ("a", "host"), HoldReason::Lane, Some(i64::MAX))?;
+    let again = Transition {
+        actor: "a",
+        op_id: "first",
+        ..request(home.epoch()?)
+    };
+    assert!(home.commit(&again)?.replay);
+    Ok(())
+}
+
+#[test]
+fn wakes_and_reports_are_slowed_and_never_held() -> Result<()> {
+    let dir = tempdir()?;
+    let mut home = open(dir.path())?;
+    home.enforce_guard()?;
+    let wake = Adds {
+        wakes: 1,
+        ..NOTHING
+    };
+    call(&mut home, ("a", Source::Host), "first", wake)?;
+    drain(&home, "a", &Source::Wakes, 1)?;
+    let entry = due(&home)?.remove(0);
+    serve(&mut home, &entry, wake)?;
+    let now = now_ms();
+    assert!(due(&home)?.is_empty());
+    let next = home.next_delivery_after(Recipients::All, now)?.unwrap();
+    // Ten a minute.
+    assert!((1..=6_000).contains(&(next - now)), "{}", next - now);
+    assert_eq!(home.due_deliveries(next, 16)?.len(), 1);
+    assert_eq!(holds(&home.db)?[0].until_ms, Some(next));
+    Ok(())
+}
+
+#[test]
+fn an_outcome_is_stored_whatever_its_lane_says() -> Result<()> {
+    let dir = tempdir()?;
+    let mut home = open(dir.path())?;
+    home.enforce_guard()?;
+    let effect = Adds {
+        effect: Some("send"),
+        ..NOTHING
+    };
+    call(&mut home, ("user", Source::Host), "first", effect)?;
+    drain(&home, "user", &Source::Effects, 0)?;
+    hold(
+        &home,
+        ("user", "effects"),
+        HoldReason::Lane,
+        Some(now_ms() + HOUR),
+    )?;
+    hold(&home, ("", "home"), HoldReason::Home, Some(now_ms() + HOUR))?;
+    let attempt = start(&mut home)?;
+    home.mark_may_have_sent(&attempt)?;
+    home.complete_with_report(&attempt, EffectOutcome::Applied, 0, b"{}")?;
+    assert_eq!(home.delivery_counts()?.pending, 1, "its report waits");
+    assert!(due(&home)?.is_empty());
+    let until = holds(&home.db)?[0].until_ms.unwrap();
+    assert_eq!(
+        home.due_deliveries(until, 16)?.len(),
+        1,
+        "the Home is not asked"
+    );
+    Ok(())
+}
+
+#[test]
+fn an_outcome_is_paid_and_slows_the_next_ones() -> Result<()> {
+    let dir = tempdir()?;
+    let mut home = open(dir.path())?;
+    home.enforce_guard()?;
+    let effect = Adds {
+        effect: Some("send"),
+        ..NOTHING
+    };
+    call(&mut home, ("user", Source::Host), "first", effect)?;
+    drain(&home, "user", &Source::Effects, 1)?;
+    assert!(holds(&home.db)?.is_empty());
+    let attempt = start(&mut home)?;
+    home.mark_may_have_sent(&attempt)?;
+    home.complete_with_report(&attempt, EffectOutcome::Applied, 0, b"{}")?;
+    let held = holds(&home.db)?;
+    assert_eq!(held.len(), 1);
+    let lane = held[0].lane().unwrap();
+    assert_eq!(
+        (lane.actor.as_str(), lane.source),
+        ("user", Source::Effects)
+    );
+    assert!(held[0].until_ms.is_some(), "slowed, not held");
+    Ok(())
+}
+
+#[test]
+fn a_held_receiver_stops_no_row_of_core() -> Result<()> {
+    struct Notes;
+    impl CoreTables for Notes {
+        const NAME: &'static str = "notes";
+        const STEPS: &'static [&'static str] =
+            &["CREATE TABLE core_notes_rows (body TEXT NOT NULL) STRICT"];
+    }
+    let dir = tempdir()?;
+    let mut home = open(dir.path())?;
+    home.install_core::<Notes>()?;
+    home.enforce_guard()?;
+    drain(&home, "user", &Source::Core, 1)?;
+    let send = |home: &mut HomeWriter| {
+        home.core::<Notes, _>(|tx| {
+            tx.execute("INSERT INTO core_notes_rows VALUES('text')", [])?;
+            tx.send(&CoreMessage {
+                owner_scope: AUTH.owner_scope,
+                component: "pack",
+                recipient: "user",
+                payload: b"1",
+            })
+        })
+    };
+    assert_eq!(send(&mut home)?, CoreSent::Queued);
+    assert_eq!(send(&mut home)?, CoreSent::Held);
+    assert_eq!(home.delivery_counts()?.pending, 1);
+    assert_eq!(scalar(&home, "SELECT count(*) FROM core_notes_rows"), 2);
+    Ok(())
+}
+
+#[test]
+fn the_limits_of_the_home_let_persons_and_known_actors_pass() -> Result<()> {
+    let dir = tempdir()?;
+    let mut home = open(dir.path())?;
+    let both = Adds {
+        to: &["known", "new"],
+        wakes: 1,
+        effect: None,
+    };
+    call(&mut home, ("known", Source::Host), "first", NOTHING)?;
+    call(&mut home, ("a", Source::Host), "second", both)?;
+    let seen = |home: &HomeWriter| -> Result<Vec<String>> {
+        Ok(due(home)?.into_iter().map(|it| it.actor).collect())
+    };
+    let chosen = due(&home)?;
+    assert_eq!(seen(&home)?, ["known", "new", "a"]);
+    hold(&home, ("", "new_actors"), HoldReason::NewActors, None)?;
+    assert_eq!(seen(&home)?, ["known", "a"]);
+    assert!(refused(serve(&mut home, &chosen[1], NOTHING)));
+    call(&mut home, ("made", Source::Host), "third", NOTHING)?;
+
+    hold(&home, ("", "home"), HoldReason::Home, Some(now_ms() + HOUR))?;
+    assert!(seen(&home)?.is_empty());
+    assert!(refused(serve(&mut home, &chosen[0], NOTHING)));
+    call(&mut home, ("a", Source::Person), "fourth", NOTHING)?;
+    call(&mut home, ("a", Source::Host), "fifth", NOTHING)?;
+    let home_used = "SELECT used/3600000 FROM guard_balances WHERE actor='' AND source='home'";
+    let before = scalar(&home, home_used);
+    call(&mut home, ("a", Source::Person), "sixth", both)?;
+    assert!(
+        scalar(&home, home_used) <= before,
+        "persons do not use it up"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_chain_of_new_actors_stops() -> Result<()> {
+    let dir = tempdir()?;
+    let mut home = open(dir.path())?;
+    home.enforce_guard()?;
+    let limit = Limit {
+        points: 500,
+        per_hour: 600,
+    };
+    guard::take(&home.db, ("", "new_actors"), limit, 490, now_ms())?;
+    call(&mut home, ("n0", Source::Host), "first", say(&["n1"]))?;
+    // Each has a lane of its own, so no lane ever runs out.
+    let mut made = 0;
+    while let Some(entry) = due(&home)?.pop() {
+        made += 1;
+        assert!(made < 50);
+        serve(&mut home, &entry, say(&[&format!("n{}", made + 1)]))?;
+    }
+    assert_eq!(made, 10);
+    let held = holds(&home.db)?;
+    assert_eq!(
+        (held[0].reason, held[0].until_ms),
+        (HoldReason::NewActors, None)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_turn_that_adds_nothing_is_free_and_one_that_adds_too_much_fails() -> Result<()> {
+    let dir = tempdir()?;
+    let mut home = open(dir.path())?;
+    home.enforce_guard()?;
+    call(&mut home, ("a", Source::Host), "first", say(&["b"]))?;
+    let entry = due(&home)?.remove(0);
+    let balances = "SELECT count(*) FROM guard_balances WHERE actor='b'";
+    let flood = Adds {
+        wakes: 1_001,
+        ..NOTHING
+    };
+    let before = counts(&home);
+    let error = serve(&mut home, &entry, flood).unwrap_err();
+    assert!(!error.is::<GuardRefused>(), "its own failure");
+    assert_eq!((counts(&home), scalar(&home, balances)), (before, 0));
+    serve(&mut home, &entry, NOTHING)?;
+    assert_eq!(scalar(&home, balances), 0);
+    Ok(())
+}
+
+struct Prompts;
+
+impl CoreTables for Prompts {
+    const NAME: &'static str = "prompts";
+    const STEPS: &'static [&'static str] = &["CREATE TABLE core_prompts_rows (id TEXT) STRICT"];
+}
+
+fn payer(session: &str, provider: &str) -> PromptPayer {
+    let account = (provider.to_owned(), "account".to_owned());
+    PromptPayer::new(format!("session:{session}"), Some(account))
+}
+
+/// How many automatic prompts leave before they wait.
+fn leave(home: &mut HomeWriter, payers: &[PromptPayer], name: &str) -> Result<usize> {
+    let mut left = 0;
+    for payer in payers.iter().cycle() {
+        let effect = format!("{name}{left}");
+        match home.core::<Prompts, _>(|tx| tx.pay_prompt(&effect, payer)) {
+            Err(error) if error.is::<GuardRefused>() => break,
+            paid => paid?,
+        }
+        left += 1;
+        assert!(left < 100);
+    }
+    Ok(left)
+}
+
+#[test]
+fn automatic_prompts_wait_for_the_owner_by_session_and_account() -> Result<()> {
+    for (provider, account) in [("codex", 60), ("claude-code", 50)] {
+        let dir = tempdir()?;
+        let mut home = open(dir.path())?;
+        home.install_core::<Prompts>()?;
+        home.enforce_guard()?;
+        let one = [payer("one", provider)];
+        assert_eq!(leave(&mut home, &one, "a")?, 40);
+        let two = [payer("two", provider), payer("three", provider)];
+        assert_eq!(leave(&mut home, &two, "b")?, account - 40);
+        let other = payer("four", "another");
+        assert!(!prompts_held(&home.db, &other)?);
+        assert!(prompts_held(&home.db, &payer("four", provider))?);
+        // A restart changes nothing, and time does not either.
+        drop(home);
+        let mut home = open(dir.path())?;
+        home.install_core::<Prompts>()?;
+        assert_eq!(leave(&mut home, &one, "c")?, 0);
+        let held = holds(&home.db)?;
+        assert_eq!(held.len(), 2);
+        assert!(held.iter().all(|hold| hold.until_ms.is_none()));
+        assert!(held.iter().all(|hold| hold.reason == HoldReason::Prompts));
+        for hold in held {
+            home.release_hold(hold.id)?.unwrap();
+        }
+        assert_eq!(leave(&mut home, &one, "d")?, 40);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_prompt_that_was_not_sent_is_paid_back_once() -> Result<()> {
+    let dir = tempdir()?;
+    let mut home = open(dir.path())?;
+    home.install_core::<Prompts>()?;
+    let payer = payer("one", "codex");
+    let used = |home: &HomeWriter| {
+        // A part of the first point has come back by now.
+        let sql = "SELECT max((used+3599999)/3600000) FROM guard_balances WHERE source='prompts'";
+        scalar(home, sql)
+    };
+    home.core::<Prompts, _>(|tx| tx.pay_prompt("a", &payer))?;
+    home.core::<Prompts, _>(|tx| tx.pay_prompt("b", &payer))?;
+    assert_eq!(used(&home), 2);
+    // The commit that sends it fails: nothing is paid.
+    let failed = home.core::<Prompts, ()>(|tx| {
+        tx.pay_prompt("c", &payer)?;
+        anyhow::bail!("another reason")
+    });
+    assert!(failed.is_err());
+    assert_eq!(used(&home), 2);
+    for _ in 0..3 {
+        home.core::<Prompts, _>(|tx| tx.prompt_ended("a", true))?;
+    }
+    assert_eq!(used(&home), 1);
+    home.core::<Prompts, _>(|tx| tx.prompt_ended("b", false))?;
+    home.core::<Prompts, _>(|tx| tx.prompt_ended("b", true))?;
+    assert_eq!(used(&home), 1);
+    Ok(())
+}

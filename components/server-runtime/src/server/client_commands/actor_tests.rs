@@ -1102,6 +1102,8 @@ mod clears;
 mod contexts;
 #[path = "fork_tests.rs"]
 mod forks;
+#[path = "held_prompt_tests.rs"]
+mod held_prompts;
 #[path = "maintenance_tests.rs"]
 mod maintenance;
 #[path = "moved_draft_tests.rs"]

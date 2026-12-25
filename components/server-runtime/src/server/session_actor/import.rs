@@ -94,6 +94,7 @@ impl SessionActor {
                 let state = load(state)?;
                 ensure!(state == *stored, "the session has changed since");
                 Stays::check(back::refusals(&state))?;
+                Stays::check(back::holds_prompts(known.prompts_held))?;
                 leaves(id, now_ms, generation, &state)
             }
         }

@@ -9,6 +9,7 @@ use matrix_codeact_runtime::bluegreen_pool::PoolBackend;
 
 use super::{Command, PREFIX, give, load};
 use crate::{
+    actor_ledger::{PromptPayer, prompts_held},
     actor_runtime::{ActorPackExecutor, ActorRuntimeHost},
     core::Hub,
     matrix_session_rules::{
@@ -35,7 +36,7 @@ fn rule(by: Drain, row: &str) -> Rule {
     }
 }
 
-fn leaves(state: &State, context: &Context, by: Drain, row: &str) -> bool {
+fn leaves(state: &State, (context, prompts_held): (&Context, bool), by: Drain, row: &str) -> bool {
     let input = Input {
         facts: Facts {
             // Maintenance itself asks for the way, and for the history.
@@ -43,6 +44,7 @@ fn leaves(state: &State, context: &Context, by: Drain, row: &str) -> bool {
             unread: false,
             context: context.clone(),
             known: Vec::new(),
+            prompts_held,
         },
         command: rule(by, row),
     };
@@ -55,7 +57,7 @@ pub(super) fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
-fn head(state: &State, context: &Context) -> Option<ActorHead> {
+fn head(state: &State, facts: (&Context, bool)) -> Option<ActorHead> {
     let first = state.queue.first()?;
     let requested = first.request.is_some();
     let after = if requested {
@@ -69,8 +71,8 @@ fn head(state: &State, context: &Context) -> Option<ActorHead> {
         requested,
         came_back: state.returned_head().is_some_and(|back| back.passes),
         refused: state.returned_head().is_some_and(|back| !back.passes),
-        after_wait: leaves(state, context, after, &first.id),
-        by_itself: leaves(state, context, Drain::Automatic, &first.id),
+        after_wait: leaves(state, facts, after, &first.id),
+        by_itself: leaves(state, facts, Drain::Automatic, &first.id),
         awaits_target: state.requests.awaits_target,
         reason: state.returned_head().and_then(|back| back.reason.clone()),
         cut_off: state.cut_off(),
@@ -99,10 +101,19 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Queues<B, E> {
                 heads.insert(session, None);
                 continue;
             }
-            let state = host.actor_state(&format!("{PREFIX}{session}"), scope)?;
+            let actor = format!("{PREFIX}{session}");
+            let state = host.actor_state(&actor, scope)?;
             // One session that cannot be read must not stop the others.
             let first = match load(state) {
-                Ok(state) => head(&state, &hub.actor_facts(&session).context),
+                Ok(mut state) => {
+                    let payer = PromptPayer::new(actor, hub.session_account(&session));
+                    let held = host.ledger().read(|db| prompts_held(db, &payer))?;
+                    if held {
+                        // As the actor does before each command.
+                        state.persons_first();
+                    }
+                    head(&state, (&hub.actor_facts(&session).context, held))
+                }
                 Err(error) => {
                     tracing::error!(session, %error, "a session actor cannot be read");
                     None

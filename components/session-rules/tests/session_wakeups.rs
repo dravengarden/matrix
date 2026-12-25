@@ -14,6 +14,7 @@ type Decided = Result<Outcome<State, Event, Effect>, Refusal>;
 
 fn decide_in(state: &State, context: Context, known: &[&str], command: Command) -> Decided {
     let facts = Facts {
+        prompts_held: false,
         open: true,
         context,
         unread: false,

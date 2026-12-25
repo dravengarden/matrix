@@ -20,6 +20,7 @@ use tempfile::tempdir;
 
 mod core_rows;
 mod delivery;
+mod guard;
 mod history;
 mod regressions;
 mod writer;

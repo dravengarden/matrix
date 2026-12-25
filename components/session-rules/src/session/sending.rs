@@ -8,6 +8,26 @@ use super::{
 
 type Done = Result<(), Refusal>;
 
+/// What waits in the queue and a new prompt may pass.
+#[derive(Clone, Copy)]
+enum Passed {
+    Nothing,
+    /// What nobody asked for, while the session is restarted for it.
+    Unasked,
+    /// What is no person's, while the automatic prompts are held.
+    Automatic,
+}
+
+impl Passed {
+    fn has(self, item: &Item) -> bool {
+        match self {
+            Self::Nothing => false,
+            Self::Unasked => item.kind.unasked() && item.cmid.is_some(),
+            Self::Automatic => !item.is_persons(),
+        }
+    }
+}
+
 impl State {
     /// What stands between the session and its next prompt. `unread` is
     /// [`super::Facts::unread`].
@@ -190,7 +210,7 @@ impl Turn<'_> {
         let queued = self.s.queue_for(by.is_owner());
         let gate = self.s.gate(self.facts.unread);
         let placed = queue::place(gate, queued, admission, || allowed);
-        if placed == queue::Placement::Direct {
+        if placed == queue::Placement::Direct && !self.facts.holds(&item, Some(&by)) {
             if !by.is_owner() {
                 self.starts_unasked(item.kind, item.cmid.as_deref(), true);
             }
@@ -292,10 +312,9 @@ impl Turn<'_> {
         }
     }
 
-    fn placement(&self, cmid: Option<&str>, front: bool, passes: bool) -> queue::Placement {
-        let unasked = |item: &Item| item.kind.unasked() && item.cmid.is_some();
+    fn placement(&self, cmid: Option<&str>, front: bool, passed: Passed) -> queue::Placement {
         let mut queued = self.s.queue_facts();
-        queued.empty |= passes && self.s.queue.iter().all(unasked);
+        queued.empty |= self.s.queue.iter().all(|item| passed.has(item));
         let admission = queue::Admission {
             wired: self.facts.open,
             front,
@@ -326,7 +345,9 @@ impl Turn<'_> {
         match self.s.stop.unasked(self.s.status, restart, own) {
             stop::Unasked::Free => false,
             stop::Unasked::Counted => {
-                recovery || self.placement(cmid, front, false) != queue::Placement::Direct
+                recovery
+                    || self.facts.prompts_held
+                    || self.placement(cmid, front, Passed::Nothing) != queue::Placement::Direct
             }
             stop::Unasked::Held => true,
         }
@@ -370,8 +391,15 @@ impl Turn<'_> {
         passes: bool,
         requested: bool,
     ) {
-        let unasked = |item: &Item| item.kind.unasked() && item.cmid.is_some();
-        let mut placed = self.placement(item.cmid.as_deref(), front, passes);
+        let passed = match (passes, self.facts.prompts_held && item.is_persons()) {
+            (_, true) => Passed::Automatic,
+            (true, false) => Passed::Unasked,
+            (false, false) => Passed::Nothing,
+        };
+        let mut placed = self.placement(item.cmid.as_deref(), front, passed);
+        if placed == queue::Placement::Direct && self.facts.holds(&item, Some(&by)) {
+            placed = queue::Placement::Back;
+        }
         let leaves = placed == queue::Placement::Direct;
         if !by.is_owner() && !self.starts_unasked(item.kind, item.cmid.as_deref(), leaves) {
             placed = queue::Placement::Back;
@@ -383,11 +411,9 @@ impl Turn<'_> {
                 let queue = &mut self.s.queue;
                 let at = if front {
                     0
-                } else if passes {
-                    let asked = queue.iter().rposition(|item| !unasked(item));
-                    asked.map_or(0, |last| last + 1)
                 } else {
-                    queue.len()
+                    let asked = queue.iter().rposition(|item| !passed.has(item));
+                    asked.map_or(0, |last| last + 1)
                 };
                 queue.insert(at, item);
             }
@@ -461,6 +487,9 @@ impl Turn<'_> {
         };
         let (gate, facts) = (self.s.gate(self.facts.unread), self.s.queue_for(by_owner));
         if queue::drain(gate, facts, by, revive, context, steered) != queue::Decision::Dispatch {
+            return;
+        }
+        if self.facts.holds(head, asked.or(head.by.as_ref())) {
             return;
         }
         let (kind, cmid) = (head.kind, head.cmid.clone());
@@ -629,6 +658,7 @@ impl Turn<'_> {
         }
         let idle = pair
             && self.facts.open
+            && !self.facts.prompts_held
             && !self.s.is_paused()
             && self.s.queue.is_empty()
             && self.s.gate(self.facts.unread).ready(false)

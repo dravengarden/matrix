@@ -671,6 +671,14 @@ impl RemoteRuntime {
         });
     }
 
+    /// How many commands that start or replace the worker of a session were ever
+    /// given to this runtime, also those that were never written. Same number twice:
+    /// nothing was asked to start in between.
+    #[must_use]
+    pub fn starts_asked(&self, session_id: &str) -> u64 {
+        self.shared.pending.lock().starts_asked(session_id)
+    }
+
     /// Content-free reader-stage evidence when the local runtime tunnel stalls.
     pub fn pump_progress(&self) -> pump_observation::PumpProgress {
         self.shared.pump_observation.snapshot()

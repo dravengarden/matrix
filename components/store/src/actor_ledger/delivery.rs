@@ -6,8 +6,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
 use super::{
-    Attempt, Authority, Effect, EffectClass, ExecutionState, HomeWriter, ResourceBinding,
-    core_rows, effects,
+    Attempt, Authority, Effect, EffectClass, ExecutionState, HomeWriter, Lane, ResourceBinding,
+    Source, core_rows, effects, guard,
     ledger::{check_epoch, now_ms},
     resources,
 };
@@ -17,12 +17,14 @@ const STEP: usize = 256;
 const STEP_BYTES: usize = 1024 * 1024;
 
 /// What the host adds to a transition that it runs as a turn.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 pub struct TurnMeta<'a> {
     /// The Pack component that evaluated the turn. An actor keeps its first.
     pub component: Option<&'a str>,
     /// The queue entry this turn takes.
     pub delivery: Option<i64>,
+    /// Who asks, if it takes none.
+    pub source: Source,
     /// The input and what the actor made of it, for its history. The ledger
     /// keeps the whole state instead if there is none.
     pub record: Option<&'a [u8]>,
@@ -251,7 +253,7 @@ pub fn component_of(db: &Connection, actor: &str) -> Result<Option<String>> {
 }
 
 /// Call after the actor's row and before the commit.
-pub(super) fn record_turn(tx: &Connection, actor: &str, meta: TurnMeta<'_>) -> Result<()> {
+pub(super) fn record_turn(tx: &Connection, actor: &str, meta: &TurnMeta<'_>) -> Result<()> {
     if let Some(component) = meta.component {
         tx.execute(
             "INSERT OR IGNORE INTO actor_components VALUES(?,?)",
@@ -287,7 +289,11 @@ pub(super) fn report(tx: &Connection, effect_id: &str, payload: &[u8]) -> Result
          ON CONFLICT(effect_id) DO UPDATE SET reported=1",
         [effect_id],
     )?;
-    Ok(())
+    let actor = tx
+        .prepare_cached("SELECT actor FROM effects JOIN log USING(receipt) WHERE effect_id=?")?
+        .query_row([effect_id], |row| row.get(0))?;
+    let source = Source::Effects;
+    guard::pay(tx, &Lane { actor, source }, guard::cost(payload), now_ms())
 }
 
 /// The actors a query is about, by how their names start.
@@ -328,7 +334,8 @@ pub trait LedgerReads {
         now: i64,
         limit: usize,
     ) -> Result<Vec<Delivery>> {
-        let mut query = self.db().prepare_cached(
+        let eligible = guard::eligible();
+        let mut query = self.db().prepare_cached(&format!(
             "SELECT d.id,d.epoch,d.kind,d.recipient,l.actor,sender.owner_scope,
                 coalesce(rc.component,CASE WHEN recipient.actor IS NULL THEN sc.component END),
                 d.payload,d.at_ms,d.attempts,d.undelivered
@@ -344,9 +351,10 @@ pub trait LedgerReads {
                 WHERE first.recipient=d.recipient AND first.parked=0 AND first.due_at_ms<=?1
                     AND NOT EXISTS(SELECT 1 FROM log s JOIN deleted USING(actor)
                         WHERE s.receipt=first.receipt)
+                    AND {eligible}
                 ORDER BY first.due_at_ms,first.id LIMIT 1)
-             ORDER BY d.id LIMIT ?2",
-        )?;
+             ORDER BY d.id LIMIT ?2"
+        ))?;
         let (prefixes, wanted) = to.parameters()?;
         let limit = i64::try_from(limit)?;
         let rows = query.query_map(params![now, limit, prefixes, wanted], |row| {
@@ -385,7 +393,9 @@ pub trait LedgerReads {
         let (prefixes, wanted) = to.parameters()?;
         let mut query = self.db().prepare_cached(&sql)?;
         let next = query.query_row(params![now, prefixes, wanted], |row| row.get(0));
-        Ok(next.optional()?)
+        // What is due in a slowed lane comes with the next point of that lane.
+        let slowed = guard::next_after(self.db(), now)?;
+        Ok(next.optional()?.into_iter().chain(slowed).min())
     }
 
     fn delivery_counts(&self) -> Result<DeliveryCounts> {

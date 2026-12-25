@@ -5,6 +5,7 @@ mod checkpoint;
 mod core_rows;
 mod delivery;
 mod effects;
+mod guard;
 mod history;
 mod ledger;
 mod local_cas;
@@ -12,13 +13,17 @@ mod resources;
 mod writer;
 
 pub use checkpoint::{BackgroundWritesPaused, BackupReader, Checkpoint, CheckpointController};
-pub use core_rows::{CoreMessage, CoreTables, CoreTx, is_reserved};
+pub use core_rows::{CoreMessage, CoreSent, CoreTables, CoreTx, is_reserved};
 pub use delivery::{
     Delivery, DeliveryCounts, DeliveryKind, LedgerReads, ParkedDelivery, Recipients,
     ScheduledEffect, TurnMeta, component_of,
 };
 pub use effects::{
     Attempt, Effect, EffectClass, EffectIntent, EffectOutcome, ExecutionState, NegativeCharge,
+};
+pub use guard::{
+    GuardRefused, Hold, HoldReason, Lane, Limit, PromptPayer, Source, Untold, holds, prompts_held,
+    untold, waiting,
 };
 pub use history::Pruned;
 pub use ledger::{

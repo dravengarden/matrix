@@ -13,14 +13,35 @@ use crate::runtime_wire::CoreCommand;
 pub(in crate::remote_runtime) struct PendingCommands {
     next_version: u64,
     entries: HashMap<String, (u64, CoreCommand)>,
+    /// How often each session was asked to start or replace its worker.
+    starts: HashMap<String, u64>,
+}
+
+/// The session whose worker `command` would start.
+fn starts(command: &CoreCommand) -> Option<&str> {
+    match command {
+        CoreCommand::EnsureSession { session } if !session.adopt_only => {}
+        CoreCommand::RecoverExecutionSession { .. } => {}
+        CoreCommand::StopSession { command_id, .. } if command_id.starts_with("reset-") => {}
+        _ => return None,
+    }
+    command.session_id()
 }
 
 impl PendingCommands {
     pub(in crate::remote_runtime) fn insert(&mut self, key: String, command: CoreCommand) -> u64 {
         self.next_version = self.next_version.saturating_add(1);
         let version = self.next_version;
+        if let Some(session) = starts(&command) {
+            *self.starts.entry(session.to_owned()).or_default() += 1;
+        }
         self.entries.insert(key, (version, command));
         version
+    }
+
+    /// See [`super::RemoteRuntime::starts_asked`].
+    pub(in crate::remote_runtime) fn starts_asked(&self, session: &str) -> u64 {
+        self.starts.get(session).copied().unwrap_or_default()
     }
 
     /// Update an existing command in place ONLY when its version still matches
