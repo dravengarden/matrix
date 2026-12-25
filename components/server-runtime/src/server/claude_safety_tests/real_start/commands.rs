@@ -8,9 +8,8 @@ use super::*;
 use crate::server::{
     AppState,
     background_commands::{leased, leased::tests as made_up, reconcile::recover_unsettled_notices},
-    claude_safety_tests::moved_session::owner,
+    claude_safety_tests::login,
     session_actor::deleting,
-    session_trash,
 };
 
 const WAITS: &str = "waits";
@@ -113,8 +112,13 @@ fn a_sent_notice_keeps_the_session_only_for_its_turn(repeated: bool) {
     let (dir, machine) = (directory.path(), Machine::default());
     process(async {
         let controller = HubController::start(dir, &machine).await;
+        let profile = login::sign_in_to_codex(&controller.store()).await;
         for id in [MOVED, OTHER] {
-            controller.add_session_of(CODEX, id).await;
+            let signed_in = |meta: &mut crate::core::SessionMeta| {
+                meta.provider_account_id = profile.account_id.clone();
+                meta.provider_auth_generation = Some(profile.generation);
+            };
+            controller.add_changed_session(CODEX, id, signed_in).await;
         }
         controller.end(End::Release).await;
     });
@@ -174,7 +178,8 @@ fn a_session_goes_home_after_a_notice_that_nobody_can_confirm() {
 }
 
 /// The owner restores the session while its return is tried. The deletion had been
-/// asked for before that, so it stops no command and drops no notice.
+/// asked for before that, so it stops no command and drops no notice. The Trash takes
+/// no session that works, so here only the Hub puts it there.
 #[test]
 fn a_deletion_leaves_the_commands_of_a_restored_session() {
     let directory = tempfile::tempdir().unwrap();
@@ -193,9 +198,9 @@ fn a_deletion_leaves_the_commands_of_a_restored_session() {
         queue_is(&controller, &[WAITS, &notice]).await;
 
         let members = [MOVED.to_owned()];
-        let trashed = async || {
-            let done = session_trash::trash(state, &owner(), &[], &members).await;
-            done.unwrap();
+        let actor = crate::session_folders::FolderActor::local();
+        let trashed = |at_ms| {
+            hub.trash_items(&actor, &[], &members, at_ms).unwrap();
             hub.session_info(MOVED).unwrap().meta.trashed_at_ms
         };
         let store = controller.store();
@@ -203,17 +208,17 @@ fn a_deletion_leaves_the_commands_of_a_restored_session() {
             let command = store.background_command(MOVED, &running).await.unwrap();
             !command.unwrap().state.is_terminal()
         };
-        let before = trashed().await;
-        assert!(before.is_some());
-        session_trash::restore(state, &owner(), &[], &members).unwrap();
+        let before = trashed(1);
+        assert_eq!(before, Some(1));
+        hub.restore_items(&actor, &[], &members).unwrap();
         let goes_on = deleting::back(state, MOVED, before, &members).await;
         assert_eq!(goes_on, Ok(false));
         assert!(runs().await && hub.is_actor_session(MOVED));
         assert_eq!(store.waiting_notices(MOVED).await.unwrap(), [&*notice]);
         assert_eq!(items(&controller)[0], [WAITS, &notice]);
 
-        let now = trashed().await;
-        assert_ne!(now, before);
+        let now = trashed(2);
+        assert_eq!(now, Some(2));
         let goes_on = deleting::back(state, MOVED, now, &members).await;
         assert_eq!(goes_on, Ok(true));
         assert!(!runs().await && !hub.is_actor_session(MOVED));
