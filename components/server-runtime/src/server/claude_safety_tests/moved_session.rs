@@ -317,8 +317,8 @@ async fn what_a_crash_lost_comes_again_once() {
 /// before the Machine hears that the event was taken. The queue sends the
 /// prompt again, and then the event comes once more, over a new connection.
 /// If the Controller has not heard by then that the second dispatch `arrived`,
-/// it keeps the prompt as a draft too, as after any lost connection. Only the
-/// owner can send that.
+/// it keeps the prompt as a draft too, as after any lost connection, until the
+/// worker shows the prompt.
 async fn a_return_comes_again_after_the_second_dispatch(session: &str, arrived: bool) {
     let mut scene = Scene::new().await;
     scene.machine.lose_prompts(true);
@@ -375,8 +375,8 @@ async fn a_return_comes_again_after_the_second_dispatch(session: &str, arrived: 
         scene.machine.frames(),
     );
     assert_eq!(scene.queued(session), 0, "not pulled back: {state}");
-    let drafts = scene.controller.drafts(session);
-    assert_eq!(drafts, usize::from(!arrived), "{state}");
+    let seen = scene.controller.seen(session, "from the owner");
+    assert_eq!(seen, (0, 0, 1), "{state}");
     assert_eq!(delivered.len(), 3, "no second dispatch: {state}");
     assert!(!scene.controller.hub().output_is_held(session));
 }

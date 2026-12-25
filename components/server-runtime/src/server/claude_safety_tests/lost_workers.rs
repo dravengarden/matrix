@@ -10,6 +10,8 @@ use super::{Controller, End};
 enum Gone {
     /// The Machine tells it at once.
     Told,
+    /// The worker tells it itself.
+    Tells,
     /// The Machine comes back without it.
     Missing,
 }
@@ -34,7 +36,7 @@ async fn drafts(controller: &HubController, count: usize) {
 #[tokio::test]
 async fn a_prompt_whose_worker_is_gone_is_a_draft_or_in_the_transcript() {
     for echoed in [false, true] {
-        for gone in [Gone::Told, Gone::Missing] {
+        for gone in [Gone::Told, Gone::Tells, Gone::Missing] {
             let directory = tempfile::tempdir().unwrap();
             let machine = Machine::default();
             let mut controller = begun(directory.path(), &machine).await;
@@ -49,6 +51,7 @@ async fn a_prompt_whose_worker_is_gone_is_a_draft_or_in_the_transcript() {
             assert_eq!(controller.drafts("claude"), 0);
             match gone {
                 Gone::Told => machine.lose_worker("claude"),
+                Gone::Tells => machine.crash_worker("claude"),
                 Gone::Missing => {
                     controller.disconnect();
                     machine.lose_workers();
@@ -61,7 +64,7 @@ async fn a_prompt_whose_worker_is_gone_is_a_draft_or_in_the_transcript() {
             let expected = (0, usize::from(!echoed), usize::from(echoed));
             assert_eq!(controller.seen("claude", "do it"), expected, "{case}");
             // Neither a new worker nor the next process sends it or loses it.
-            let more = usize::from(matches!(gone, Gone::Told));
+            let more = usize::from(!matches!(gone, Gone::Missing));
             if more == 1 {
                 controller.submit("claude", "b", "next").await;
                 assert!(machine.wait_for(2).await, "{case}");

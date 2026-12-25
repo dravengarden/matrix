@@ -341,7 +341,7 @@ export function PendingRowReadView({
           />
         )}
         {kind === "draft" && isRecoveryDraftId(message.id) && (
-          <Box sx={{ mt: 0.5, fontSize: desktopSize(12), color: tokenVar("warning.main") }}>
+          <Box sx={{ mt: 0.5, fontSize: desktopSize(12), color: tokenVar("status.warning.fg") }}>
             {MAY_BE_RUNNING}
           </Box>
         )}

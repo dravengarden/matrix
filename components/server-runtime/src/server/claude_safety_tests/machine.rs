@@ -433,6 +433,20 @@ impl Machine {
         });
     }
 
+    /// The worker of `session` says that it crashed, and nothing of its turn.
+    pub(super) fn crash_worker(&self, session: &str) {
+        let mut state = self.0.lock();
+        let worker = state.workers.get_mut(session).unwrap();
+        (worker.crashed, worker.turn) = (true, None);
+        state.event(
+            session,
+            RuntimeEvent::Status {
+                state: WorkerState::Crashed,
+                detail: None,
+            },
+        );
+    }
+
     /// Lose the last event of `session`, as a worker's damaged buffer would.
     pub(super) fn lose_last_event(&self, session: &str) {
         let mut state = self.0.lock();
