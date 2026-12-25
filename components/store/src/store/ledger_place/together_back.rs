@@ -13,7 +13,7 @@ use tokio::{sync::RwLockWriteGuard, task::spawn_blocking};
 use super::faults;
 use super::{
     Condition, DROP_MARK, Domain, MARKS, MOVED, MOVING, NOT_NOTED, PUT_MARK, Source,
-    StorageBackend, Store, Together, generation, has, mark_of, sql,
+    StorageBackend, Store, Together, generation, has, move_mark, sql,
 };
 use crate::{
     actor_ledger::{CoreTx, Ledger, WriteClass},
@@ -272,7 +272,7 @@ impl Store {
             })
         });
         let came = came.await??;
-        let moving = mark_of(MOVING, &came);
+        let moving = move_mark(MOVING, &came);
         let failure = self.export(&all, ledger, last, &moving).await.err();
         let looks: Vec<_> = all.iter().map(|one| one.has).collect();
         let look = ledger.clone();
@@ -287,7 +287,7 @@ impl Store {
         // If the look itself breaks off, nobody knows, as with an error of the ledger.
         let there = there.await.map_err(anyhow::Error::from).flatten();
         if let Ok(there) = &there {
-            let mark = there.then(|| mark_of(MOVED, &came));
+            let mark = there.then(|| move_mark(MOVED, &came));
             if let Err(error) = self.note_end(&names, mark.as_deref()).await {
                 for one in &mut all {
                     *one.place = Source::Lost(NOT_NOTED.into());

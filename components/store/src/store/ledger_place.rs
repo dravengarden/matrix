@@ -404,7 +404,7 @@ fn generation(db: &Connection, name: &str) -> Result<String> {
 }
 
 /// A mark with the generation of its move.
-fn mark_of(step: &str, generation: &str) -> String {
+fn move_mark(step: &str, generation: &str) -> String {
     format!("{step}:{generation}")
 }
 
@@ -742,7 +742,7 @@ impl Store {
             }
             (Ok(Some(Found::Here(there))), step, Some(path)) => {
                 if step != Some(MOVED) {
-                    let mark = there.map(|there| mark_of(MOVED, &there));
+                    let mark = there.map(|there| move_mark(MOVED, &there));
                     let mark = mark.as_deref().unwrap_or(MOVED);
                     self.set_moved_mark::<D>(Some(mark)).await?;
                 }
@@ -993,9 +993,13 @@ impl Store {
                 Ok(there[0])
             })
         });
-        let there = there.await?;
+        let there = match there.await {
+            // The look itself broke off, so nobody knows.
+            Err(error) if repeats => Err(error.into()),
+            there => there?,
+        };
         if let (Some(generation), Ok(there)) = (&generation, &there) {
-            let mark = there.then(|| mark_of(MOVED, generation));
+            let mark = there.then(|| move_mark(MOVED, generation));
             if let Err(error) = self.note_end(&names, mark.as_deref()).await {
                 for one in &mut all {
                     *one.place = Source::Lost(NOT_NOTED.into());
@@ -1055,7 +1059,7 @@ impl Store {
         // All of them before the first row is read, so that no change of one
         // that is read later says something about one that was read before.
         if let Some(generation) = &generation {
-            self.set_marks(&names, Some(&mark_of(MOVING, generation)))
+            self.set_marks(&names, Some(&move_mark(MOVING, generation)))
                 .await?;
         } else {
             for name in &names {

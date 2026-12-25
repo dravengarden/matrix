@@ -4631,6 +4631,18 @@ nothing is open, and only for a request (`components/store/src/store/notices/ask
 - **The sessions stay with their actors** on the way back. They find their calls in the
   main Store, and new work uses its rows with a lease again. So that path stays until
   Stage 11, which also ends this way back.
+- **Each move there has a generation** (`core_<name>_moved` and the mark in the main
+  Store have the same one). The work can go there and back again and again, so an older
+  copy of either store could look right. If a start finds work in the ledger with another
+  generation than the mark, or without a mark, all of it is unavailable, as without a
+  ledger. A person then puts back the two stores that belong together. A copy of the
+  same move is not recognized, as with every restored ledger.
+- **No row is deleted while both stores have it.** From the first mark until the end is
+  noted, the main Store refuses each deletion of a row of this work, and of what it
+  belongs to. Otherwise a row could be nowhere after the way back, or come back after the
+  way there. Later a deleted session takes its old rows with it, as before.
+- **The end is noted in one commit** for all five, in either direction. If that fails,
+  this process uses none of them. The next start asks the ledger and notes it.
 - **The ledger keeps its format mark** after the way back. So a release that does not
   read `WORK` still refuses that ledger.
 - **No open row is taken over.** An earlier import of open notices and watches, for
@@ -4652,6 +4664,9 @@ nothing is open, and only for a request (`components/store/src/store/notices/ask
 - Verified-by: `test:components/store/src/store/notices/back_tests.rs::open_work_in_the_ledger_refuses_the_way_back`
 - Verified-by: `test:components/store/src/store/notices/back_tests.rs::work_that_starts_during_the_way_back_stops_it_or_is_refused`
 - Verified-by: `test:components/store/src/store/notices/back_tests.rs::a_killed_way_back_leaves_the_work_on_one_side`
+- Verified-by: `test:components/store/src/store/notices/orders_tests.rs::a_copy_from_before_another_move_is_not_taken`
+- Verified-by: `test:components/store/src/store/notices/orders_tests.rs::no_row_is_deleted_during_a_move`
+- Verified-by: `test:components/store/src/store/notices/orders_tests.rs::an_end_that_is_not_noted_leaves_no_half_view`
 - Verified-by: `test:components/server-runtime/src/server/work_commands/tests/startup.rs::a_controller_start_takes_the_work_there_and_back`
 
 ##### The actor `notices:<session>`

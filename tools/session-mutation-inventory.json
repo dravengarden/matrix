@@ -1884,12 +1884,14 @@
   },
   "components/store/src/store/ledger_place.rs": {
     "call:move_together": 1,
+    "call:note_end": 1,
     "call:set_mark": 4,
+    "call:set_marks": 2,
     "call:set_moved_mark": 6,
     "call:write_main": 1
   },
   "components/store/src/store/ledger_place/together_back.rs": {
-    "call:set_mark": 2,
+    "call:note_end": 1,
     "call:write_back": 1,
     "sql:delete_from:settings": 1,
     "sql:insert_into:settings": 1
