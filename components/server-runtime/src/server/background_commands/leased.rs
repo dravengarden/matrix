@@ -116,7 +116,8 @@ async fn never_started(store: &Store, record: &Record) -> Result<()> {
     store.settle_background_command(end).await.map(drop)
 }
 
-async fn stored(state: &AppState, session: &str) -> Result<()> {
+/// All output of the session that the Controller has is in the Store.
+pub(in crate::server) async fn stored(state: &AppState, session: &str) -> Result<()> {
     if !state.hub.has_store_writer() {
         return Ok(());
     }

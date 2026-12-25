@@ -395,7 +395,7 @@ async fn send_bootstrap_messages(
         let Some(approval) = state
             .managed_calls
             .approvals
-            .view(&session_id, &info.meta.provider)
+            .shown(&session_id, &info.meta.provider)
         else {
             continue;
         };

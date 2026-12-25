@@ -41,7 +41,10 @@ use crate::{
         session_actor::{Command, SessionActor, reports::Reports, sought},
     },
     session_import::StoredSession,
-    store::Store,
+    store::{
+        ApprovalDecision, ApprovalDecisionInput, ApprovalScopeKind, ApprovalState, NewApproval,
+        RecordApprovalOutcome, Store,
+    },
     transcript::sqlite::TranscriptTables,
 };
 
@@ -922,6 +925,86 @@ async fn what_the_actor_changed_comes_back() {
     for cmid in ["head", "overdue"] {
         assert_eq!(desk.submit(cmid), PromptAdmission::Duplicate, "{cmid}");
     }
+    desk.nothing_left();
+    desk.end().await;
+}
+
+/// A person has to answer first. The move says so, and it changes nothing about the
+/// approval; one that comes during the export stops the last step too.
+#[tokio::test]
+async fn a_session_with_a_pending_approval_stays_on_either_side() {
+    let mut desk = Desk::new(full()).await;
+    let ask = |id: &str| NewApproval {
+        approval_id: id.into(),
+        parent_session_id: S.into(),
+        request_id: id.into(),
+        scope_kind: ApprovalScopeKind::Preset,
+        scope_value: "astra-max".into(),
+        request_fingerprint: "fp".into(),
+        agent: "codex".into(),
+        purpose_json: "\"review\"".into(),
+        summary: "check".into(),
+        reason: "preset_approval_required".into(),
+        preset: Some("astra-max".into()),
+        deferred_call_json: Some("{}".into()),
+        expires_at_ms: DUE,
+        now_ms: 1,
+    };
+    let answered = async |store: &Store, id: &str| {
+        let decline = ApprovalDecisionInput {
+            approval_id: id.into(),
+            decision: ApprovalDecision::Decline,
+            decline_notice: None,
+        };
+        let done = store.decide_approval_batch(S, &[decline], 1, 2).await;
+        done.unwrap();
+        store
+            .execute_for_test("DELETE FROM approval_notices")
+            .await
+            .unwrap();
+    };
+    let store = desk.store.clone();
+    let waiting = async |id: &str| {
+        let row = store.managed_call_approval(S, id).await.unwrap().unwrap();
+        row.state == ApprovalState::Waiting
+    };
+
+    store
+        .record_pending_approval(&ask("in-the-hub"))
+        .await
+        .unwrap();
+    let error = desk.moves().to_actor(S).await.unwrap_err();
+    assert!(
+        format!("{error:#}").contains("pending_approval"),
+        "{error:#}"
+    );
+    assert!(waiting("in-the-hub").await);
+    answered(&store, "in-the-hub").await;
+    desk.moves().to_actor(S).await.unwrap();
+
+    let asked = store.record_approval_of_actor(&ask("of-the-actor")).await;
+    assert!(matches!(
+        asked.unwrap(),
+        RecordApprovalOutcome::Recorded { .. }
+    ));
+    let error = desk.moves().to_hub(S).await.unwrap_err();
+    assert_eq!(reasons(&error), ["pending_approval"]);
+    assert!(waiting("of-the-actor").await);
+    answered(&store, "of-the-actor").await;
+
+    let (state, _) = desk.moves().export(S).await.unwrap();
+    let asked = store.record_approval_of_actor(&ask("too-late")).await;
+    assert!(matches!(
+        asked.unwrap(),
+        RecordApprovalOutcome::Recorded { .. }
+    ));
+    let error = desk.moves().hand_over(S, &state).await.unwrap_err();
+    assert_eq!(reasons(&error), ["pending_approval"]);
+    assert_eq!(desk.owned(), Some(1));
+    assert!(waiting("too-late").await);
+    answered(&store, "too-late").await;
+    desk.moves().to_hub(S).await.unwrap();
+    assert_eq!(desk.owned(), None);
     desk.nothing_left();
     desk.end().await;
 }

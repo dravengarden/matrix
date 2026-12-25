@@ -10,6 +10,7 @@ use tokio::sync::watch;
 use super::{AppState, handle_terminal_report, now_ms, rules, submit_bg_notice_if_enqueued};
 use crate::core::WorkOwner;
 use crate::machine_protocol::background_command::{Command, ReconcileEntry, Response};
+use crate::server::managed_calls::leased as leased_calls;
 use crate::server::managed_calls::{
     MAX_CONFLICT_RETRIES, Transition, transition_accepted_if, transition_unknown_if,
 };
@@ -51,6 +52,7 @@ pub fn on_machine_connected(state: &Arc<AppState>, machine_id: String) {
 pub async fn run_reconciler(state: Arc<AppState>, mut shutdown: watch::Receiver<bool>) {
     let mut waiting = recover_unsettled_notices(&state).await;
     super::leased::follow_all(&state).await;
+    leased_calls::follow_all(&state).await;
     let mut tick_count: u64 = 0;
     loop {
         tokio::select! {
@@ -75,6 +77,7 @@ pub async fn run_reconciler(state: Arc<AppState>, mut shutdown: watch::Receiver<
             reconcile_machine(&state, &machine_id, include_all).await;
         }
         super::leased::follow_all(&state).await;
+        leased_calls::follow_all(&state).await;
     }
 }
 

@@ -12,6 +12,7 @@ mod cleared_workers;
 mod coordinator;
 mod history;
 mod implicit;
+pub(super) mod leased;
 #[cfg_attr(
     not(test),
     expect(dead_code, reason = "Stage 7 of chg-n24pzc connects it")
@@ -26,6 +27,8 @@ mod selection;
 pub(super) use selection::skills::preset_matches;
 mod wait_observation;
 
+#[cfg(test)]
+pub(super) use approval::made_up_launches;
 pub use cleared_workers::{ClearedWorkers, current_worker};
 pub use coordinator::{
     Coordinator, authorize, code_changes, code_observation_head, creator_grants, delete_child,
@@ -275,7 +278,7 @@ pub async fn decide_approval(
         approval::decide(&state, &info.meta, body.decision, body.presented.as_deref()).await;
     state
         .hub
-        .broadcast_call_approval(&parent, approvals.view(&parent, &info.meta.provider));
+        .broadcast_call_approval(&parent, approvals.shown(&parent, &info.meta.provider));
     match outcome {
         approval::DecideOutcome::Applied => StatusCode::NO_CONTENT.into_response(),
         approval::DecideOutcome::Unavailable => StatusCode::SERVICE_UNAVAILABLE.into_response(),

@@ -62,27 +62,11 @@ impl Follower {
             Row::Missing => (true, None),
             Row::Over { clean, notice } => (clean, notice),
         };
-        if let Some(notice) = notice
-            && !self.0.lock().contains(&notice.id)
-        {
-            let id = notice.id.clone();
+        if let Some(notice) = notice {
             let ends = (clean && open).then(|| work.clone());
-            if notice_state(desk, session, &id).await? == (NoticeState::Sent { turn_over: true }) {
-                stored().await?;
-            }
-            let command = Command::Tell {
-                notice: notice.id,
-                text: notice.text,
-                source: notice.source,
-                clear_generation: notice.clear_generation,
-                ends,
-            };
-            let now_ms = chrono::Utc::now().timestamp_millis();
-            match tell(desk, store, session, command, now_ms).await? {
-                // Its lease keeps the session until the notice is there.
-                Told::Later => return Ok(()),
-                Told::Queued => {}
-                Told::Over => _ = self.0.lock().insert(id),
+            // Its lease keeps the session until the notice is there.
+            if !(self.tell(desk, store, session, notice, ends, stored)).await? {
+                return Ok(());
             }
         }
         match lease(desk, session, work).await? {
@@ -94,5 +78,42 @@ impl Follower {
                 .await
                 .map(drop),
         }
+    }
+
+    /// Only the notice. `ends`: the work that is over with it. `false`: the session
+    /// takes it later.
+    ///
+    /// # Errors
+    /// When the session or the Store does not answer.
+    pub async fn tell(
+        &self,
+        desk: &impl Desk,
+        store: &Store,
+        session: &str,
+        notice: Waiting,
+        ends: Option<Work>,
+        stored: impl AsyncFnOnce() -> Result<()>,
+    ) -> Result<bool> {
+        let id = notice.id.clone();
+        if self.0.lock().contains(&id) {
+            return Ok(true);
+        }
+        if notice_state(desk, session, &id).await? == (NoticeState::Sent { turn_over: true }) {
+            stored().await?;
+        }
+        let command = Command::Tell {
+            notice: notice.id,
+            text: notice.text,
+            source: notice.source,
+            clear_generation: notice.clear_generation,
+            ends,
+        };
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        match tell(desk, store, session, command, now_ms).await? {
+            Told::Later => return Ok(false),
+            Told::Queued => {}
+            Told::Over => _ = self.0.lock().insert(id),
+        }
+        Ok(true)
     }
 }

@@ -23,6 +23,7 @@
 mod durable;
 mod launch;
 mod recovery;
+mod waiting_launch;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -41,6 +42,8 @@ pub use durable::{
 #[cfg(test)]
 pub use launch::ensure_approval_notice;
 pub use recovery::spawn as spawn_recovery;
+#[cfg(test)]
+pub(in crate::server) use waiting_launch::tests as made_up_launches;
 
 pub const PRESET_APPROVAL_REASON: &str = "preset_approval_required";
 /// A retry under a live approval key whose call inputs differ from the ones
@@ -255,6 +258,7 @@ pub struct Approvals {
     parents: Mutex<HashMap<String, Parent>>,
     /// Approval ids whose deferred launch runs in this process now.
     launching: Mutex<HashSet<String>>,
+    launches: waiting_launch::Launches,
     /// Per-parent serialization of `Decision::Session` policy widenings.
     policy_locks: Mutex<HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
 }
@@ -674,7 +678,7 @@ impl Approvals {
         })
     }
 
-    /// Parent session IDs that currently have at least one live waiting prompt
+    /// Parent session IDs that currently have a waiting prompt or launch
     /// (used to push active approvals when a WebSocket client connects).
     pub fn active_parents(&self) -> Vec<String> {
         let now = Instant::now();
@@ -683,11 +687,13 @@ impl Approvals {
             entry.prune(now);
             !entry.is_empty()
         });
-        parents
+        let mut active: BTreeSet<String> = parents
             .iter()
             .filter(|(_, entry)| !entry.waiting.is_empty())
             .map(|(parent, _)| parent.clone())
-            .collect()
+            .collect();
+        active.extend(self.launches.parents());
+        active.into_iter().collect()
     }
 
     /// The parent's prompt, or `None` when nothing waits.
