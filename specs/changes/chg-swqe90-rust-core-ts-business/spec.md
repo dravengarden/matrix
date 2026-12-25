@@ -1,110 +1,109 @@
-# Stable Rust core, business code in strict TypeScript
+# Small stable Rust core, business code in strict TypeScript
 
 ## Context
 
-Status: **accepted** by the owner on 2026-12-25, after two design reviews and a follow-up.
-No product code exists. Work starts after the legacy Hub is gone (chg-n24pzc, Stage 11).
+Status: **revision of the accepted plan, waiting for reviews and the owner.** The accepted
+text is this file at `3a2b409fd`. No product code exists.
 
-**Decided:**
+**What changed against the accepted version**
 
-1. Core logic, performance and security stay in Rust, as crates split by function, with
-   general APIs that change rarely. Business code is strict TypeScript.
-2. Order: legacy Hub removed, then the crate split, then the cloud control plane
-   (chg-zzyvak).
-3. Fast iteration and hot update are the purpose of the actor model. A business change
-   compiles no Rust and restarts no Controller.
-4. Matrix writes its own contract generator. It must be fast, support hot update, make
-   code that passes the strictest type checks, and give messages that lead an AI to the
-   right fix.
-5. No hot-updated actor can reach or relax the Claude account rules, sign-in,
-   credentials or the effect policy.
-6. A signer apart from the test worker signs new versions of harmless components by itself.
+| Topic | Accepted | Now | Why |
+| --- | --- | --- | --- |
+| New Rust crates | 12, by function | **3**: `ledger`, `actor-host`, `contract`. Each only when its API has settled (section 12) | Owner: a crate only for core infrastructure or performance, and **with a stable API** |
+| Stable API | A goal | **A hard condition**: a recorded API that the gate compares; a break needs a review and the owner | Owner |
+| Security and critical code | Crates `accounts`, `auth`, `session`, `dispatch` ... | **Directories and actors**, each with one manifest (sections 13, 14) | Owner |
+| Risk | Decided for each review by hand | **Derived** from what a component may do: high, medium, low. Unknown is high | Owner |
+| Line to TypeScript | About 92,000 lines of Rust [M] | About **142,000** [M]: also notices, agents, superagent, review choice, folder views | Owner: Rust only where it is worth it |
+| Limit of 40,000 lines a crate, order of 12 splits | Planned | **Dropped** | They bring almost no speed (section 12) |
+| This text | One file | Three: this one, [contracts.md](contracts.md) (sections 2 to 11, decisions unchanged, figures of the trial shortened) and [risk.md](risk.md) (sections 13 and 14, new) | Shorter to read |
+| Work before the old server is gone | None | Four small steps that touch no file of the running batches | Speed first |
+
+The three crates replace `pack-host`, `session`, `transcript`, `accounts`, `auth`,
+`dispatch`, `machine-link`, `edge` and the new `server`, which are no longer planned.
+Crates that exist today stay as they are: merging them back would cost work and gain nothing.
+
+**Decided by the owner:**
+
+1. A part becomes a crate only if it is core infrastructure or decides performance, **and**
+   its API can stay stable. Until then it is a directory. All else is TypeScript as far as
+   possible.
+2. Security and critical code is kept apart by directory and by actor. A standard mechanism
+   says what is high risk. Whoever changes it has to be careful.
+3. Order: old server removed, then the crates, then the cloud control plane (chg-zzyvak).
+   Build speed comes first, so steps that help now may come now.
+4. Hot update is the purpose of the actor model. A business change compiles no Rust and
+   restarts no Controller. It opens with `session-supervisor`, then `quota-hold` as a
+   shadow; Swarm and Automations after T4.
+5. Matrix writes its own contract generator.
+6. No hot-updated actor can reach or relax the Claude account rules, sign-in, credentials
+   or the effect policy.
+7. A signer apart from the test worker signs new versions of harmless components by itself.
    The owner approves each version of a component that can cause a prompt, a session, a
    fetch or an approval (section 11).
-7. A bad version goes back by itself only if the way back is free. Otherwise the component
+8. A bad version goes back by itself only if the way back is free. Otherwise the component
    stops and the owner is told (section 8).
-8. Hot update opens with `session-supervisor`, then `quota-hold` as a shadow. Swarm and
-   Automations follow after T4.
-9. The first domain that moves is the views of Signals, then preferences for records. Not
-   pinned documents: they hold Objects.
-10. The crate split does not wait for the generator. `contract` is the first new crate, and
-    T1 and T2 run beside the split.
-11. The cloud control plane shares the contracts for messages and samples. Its settings
-    schema stays in Rust (chg-zzyvak).
+9. The first domain that moves is the views of Signals, then preferences.
+10. The cloud control plane shares the contracts for messages and samples. Its settings
+    schema stays in Rust.
 
-Evidence marks: **[M]** measured, **[C]** read in code at `adcadc4cf` (the integration
-branch of the migration; the files are not all on `main` yet), **[A]** assumed or
-estimated. Paths without a crate are in `components/server-runtime/src/`.
+**Open for the owner** are the questions at the end of "Migration".
+
+Evidence marks: **[M]** measured, **[C]** read in code, **[A]** assumed or estimated. New
+figures are from `764317c9b`. Paths without a crate are in
+`components/server-runtime/src/`.
 
 ### What is true today
 
-- Actors do not give hot update yet. Rust actors are compiled into the Controller
-  (`actor_runtime/rust_actor.rs:105`) [C]. A Pack runs in workerd and can be switched,
-  but the digests of first-party Packs are read from host configuration at startup
-  (`server/home_admission_http/startup.rs:237`, `deploy_activator/pack_host.rs:250`)
-  [C]. So each new Pack version needs a host change and a restart.
-- A Pack cannot reply (`actor_runtime/turn.rs:160`), read other state, write indexed
-  rows, or serve HTTP or MCP. Its rules are small and the Rust around them is not:
-  Automations has 1,260 lines of TypeScript and 9,145 of Rust [M].
-- Payloads are plain JSON. The host checks the envelope strictly
-  (`actor_runtime/envelope.rs:21`), but not message, wake, effect or state bodies. The
-  Packs cast the request: `(await request.json()) as TransitionRequest`
-  (`contracts/actor-sdk-v1/swarm/swarm-worker.ts:18`; the same in the other three) [C].
-- So a bad message is committed by the sender and fails at the receiver, which retries
-  and parks it at the 10th failure (`actor_runtime/driver.rs:21`). An effect of an
-  unknown kind is committed and never sent (`actor_runtime/scheduler.rs:469` asks only
-  for registered handlers) [C].
-- Reader and writer versions are numbers that the Pack declares
-  (`deploy_activator/pack_host.rs:37`). Nothing compares them with stored states or
-  queued messages. The preflight only asks `/healthz` [C].
-- After a restart the holds in the state of `quota-hold` are taken over and can decide a
-  dispatch (`server/quota_actor.rs:109`,
-  `components/store/src/account_controls/quota_hold.rs:340`) [C]. So it is no pure observer.
-- The Rust actor envelope and `contracts/actor-sdk-v1/types.ts` are written by hand
-  twice [C].
+- Actors do not give hot update yet. Rust actors are compiled into the Controller. A Pack
+  runs in workerd and can be switched, but the digests of first-party Packs are read from
+  host configuration at startup (`server/home_admission_http/startup.rs`) [C]. So each new
+  Pack version needs a host change and a restart.
+- A Pack cannot reply, read other state, write indexed rows, or serve HTTP or MCP. The Rust
+  around it is larger than its rules: Automations has 1,260 lines of TypeScript and 9,145
+  of Rust [M].
+- The host checks the envelope of a turn strictly, but not the bodies of messages, wakes,
+  effects or state. The Packs cast the request. A bad message is committed by the sender
+  and fails at the receiver. An effect of an unknown kind is committed and never sent [C].
+- Reader and writer versions are numbers that the Pack declares. Nothing compares them
+  with stored data [C].
+- The code of one actor is spread. The session actor alone has files in the runtime
+  crate, in `components/session-rules`, in the store and in `src/core` [C].
 
-### Is iteration really faster?
+### Where the time goes
 
-For each business change, yes. For the whole stream of commits, only a little at first.
+| Measured: edits on a quiet host, gate and checks on a shared one | Time [M] |
+| --- | --- |
+| Edit in `matrix-store`, then build all tests / only those of the runtime | 63 s / 41 s |
+| Edit in the runtime crate, all / only its tests | 42 s / 18 s |
+| Gate of a whole batch: builds before it, then the gate | 2 min 10 s, then 7 min 12 s |
+| of that, 8,403 main tests; 244 tests that wait on a clock, beside them | 292 s; 229 s |
+| The group of static checks alone | 2 min |
 
-| Commits | No production Rust | Core Rust only | Core and business | Business only |
-| --- | --- | --- | --- | --- |
-| Last 200 (10 hours of migration) | 92 | 86 | 15 | 7 |
-| 200 before the migration | 81 | 74 | 37 | 8 |
-| 2,860 before the migration | 1,623 | 757 | 405 | 75 |
+On busy hosts the large compiles take two to three times as long. The test program of the
+runtime crate needs up to 16 GB, so few large compiles run at once.
 
-[M], sorted by path, so coarse. A split alone would have spared Rust in 3 to 4% of commits.
-With all API gaps closed the upper bound is 11 to 23%. Most commits built the platform
-itself; the share should rise when it is done [A]. The crate split and smaller gates help
-everybody.
-
-Of the 37 mixed commits before the migration, 21 were pulled into Rust by a missing
-general API: views, routes and MCP operations 7, permit checks at each caller 7, approvals
-4, session succession 2, call context 1 [A, read by hand]. The host APIs of the later stages
-close these gaps, one at a time. Until then only rules of an existing Pack gain.
+Two facts decide the plan. **The gate mostly runs tests, it does not compile.** And of the
+last 500 commits (1.1 days of migration), 193 touched the store and 160 more the runtime
+as their lowest crate; only **7** touched production code of the ledger or the actor
+host [M]. So a crate split alone speeds up very little. What helps is less Rust that
+changes often, and tests that can be built without the rest.
 
 ## Options & Trade-offs
 
 | Question | Decision | Rejected, and why |
 | --- | --- | --- |
-| Business language | TypeScript in workerd | **Rust everywhere**: each change compiles and restarts. **Rust in Wasm**: hot, but still compiles, and has its own ABI to keep. **An embedded JS engine**: loses the isolation that exists |
-| Moving code | When it changes anyway, after a pilot | **One rewrite**: about 225,000 lines of working Rust [M] would be at risk for no new function |
-| Wasm | Not in the plan. Allowed later for one pure function that both sides need | **Host crates in Wasm**: they need SQLite, sockets and processes, so they gain nothing |
-| Business contracts | TypeSpec as text, own small IR behind it | **Protobuf**: see below. **JSON Schema by hand**: long and hard to read. **Types from Rust** (ts-rs, specta): each business change compiles Rust, and nothing is checked at runtime. **TypeScript first** (typia, zod): the type language is too open to compare two versions. **WIT, Cap'n Proto**: good for Wasm or RPC, no stored state, no limits |
-| Descriptor in the Pack | The IR | **JSON Schema**: same speed [M], but needs a large validator crate and a regex engine in the core, and cannot say "64-bit integer". It stays possible as an extra output |
-| Rust validator | Own interpreter of the IR | **`jsonschema` crate**: kept in tests as a second opinion |
-| Decoders in TypeScript | Generated straight-line code | **zod, valibot**: slower and a dependency in each Pack. **typebox, ajv, arktype compiled at runtime**: workerd forbids `eval` [M] |
-| Errors in business code | A returned `Refusal` | **Exceptions**: not in the type. **effect, neverthrow**: a second language for one union type |
+| Business language | TypeScript in workerd | **Rust everywhere**: each change compiles and restarts. **Rust in Wasm**: still compiles, and has an ABI of its own. **An embedded JS engine**: loses the isolation that exists |
+| Crates | Three, when stable | **One for each function**: they would all depend on each other, and Cargo compiles all dependents again, also when only a function body changes [M] |
+| How critical code is marked | A manifest in its directory, level derived from capabilities | **A list of paths in one file**: forgets moved and new files. **The author chooses the level**: can be wrong without notice |
+| Moving code | When it changes anyway, after a pilot | **One rewrite**: working code at risk for no new function |
+| Business contracts | TypeSpec as text, own small IR behind it | **Protobuf**: `buf breaking` let a new needed field and a lower limit pass [M]; missing fields become defaults. **JSON Schema by hand**: hard to read, and needs a large validator in the core. **Types from Rust**: each change compiles Rust. **typia, zod**: types too open to compare two versions |
+| Decoders in TypeScript | Generated straight-line code | **zod, valibot**: slower, and a dependency in each Pack. **ajv, typebox**: need `eval`, which workerd forbids [M] |
+| Errors in business code | A returned `Refusal` | **Exceptions**: not in the type |
 | Unknown fields | Refused in state, messages and effects | **Kept or ignored**: hides errors of the sender. Only UI read events ignore them |
-| Request and reply | Two durable messages, when two domains need it | **A call that is awaited**: it holds a turn open, and can deadlock |
-| Change of stored shape | Read the new shape first, write it later | **Upgrade and downgrade functions**: the old version is gone when an idle actor needs them. **Dropping new fields on the way back**: changes what a queued order means |
+| Request and reply | Two durable messages, when two domains need it | **A call that is awaited**: holds a turn open, and can deadlock |
+| Change of stored shape | Read the new shape first, write it later | **Upgrade and downgrade functions**: the old version is gone when an idle actor needs them |
 | Prompts and sessions from a Pack | A Rust handler per component, as today | **One general prompt effect**: every Pack that has it could prompt any session |
 | Order of messages | Not promised | **A queue per pair**: one parked message would stop all later ones |
-
-**Protobuf** (buf 1.76, protobuf-es 2.17) [M]: `buf breaking` found a removed variant, a
-rename, a changed type and a removed enum value, but let pass a new field that is needed
-and a lower limit. Missing fields become defaults, which is wrong for state that must be
-refused.
 
 ## Decision & Invariants
 
@@ -119,363 +118,164 @@ Code stays in Rust if one answer is yes:
   runs?
 - **R3.** Does it hold secrets, sockets, files or processes?
 
-Otherwise it belongs in TypeScript, and Rust checks what it proposes. Two tests hold the
-line. **Kill test**: with all Packs stopped, sessions, sending, stopping and sign-in work.
-**Hostile Pack test**: a Pack that proposes anything it likes breaks no invariant.
+Otherwise it belongs in TypeScript, and Rust checks what it proposes. "It works in Rust
+today" is no longer a reason to plan it there. Two tests hold the line. **Kill test**: with
+all Packs stopped, sessions, sending, stopping and sign-in work. **Hostile Pack test**: a
+Pack that proposes anything it likes breaks no invariant.
 
-| Domain | Lines [M] | Side | Reason |
+| Domain | Side | Against before | Order, and what the host must offer first |
 | --- | --- | --- | --- |
-| Session rules, transcript, session API | 10,168 rules; 6,195 actor | Rust | R1, R2. Through workerd 16 parallel turns took 160 ms p99, the budget is 50 [M, chg-n24pzc] |
-| Claude rules, accounts, credentials, quota decision | 30,820 | Rust | R1, R3. No part is configurable from a Pack |
-| Sign-in, approvals | 13,861 | Rust | R1. A Pack may ask for an approval, never give one |
-| Ledger, effects, actor host, Machine links, HTTP and WebSocket edge | about 109,000 | Rust | R2, R3 |
-| Folders and Trash (library) | 1,581 + store 7,315 | Rust | R1: it decides on deletion. Titles, sorting and views can move |
-| Managed calls: start, stop, permit, hold | part of 25,966 | Rust | R1 |
-| Managed calls: routing, preset choice, review limits, texts | rest of it | TS | Rust checks the permit again |
-| Workflows, automations, swarms | 5,357; 9,145; 1,795 | TS | Policy. What the user approved, and the rights of a worker, are kept and checked in Rust |
-| Notifications, digests | 1,535; 1,971 | TS | Text and views. Taking in signals, acknowledging them and sending notices stay |
-| Notices | 9,772 | Rust for now | Its text becomes a prompt of a session. Moves only when Rust issues the right to each notice |
-| Preferences, widgets, pinned docs, experiments, eval views, spec review, translation policy, usage views, catalogs | about 22,000 | TS | Business code. Security settings are the exception: Rust |
-| Operator commands and import code of the migration | with the Hub | gone | Stage 11 deletes `src/core.rs`, `src/core/` (48,300 lines with tests) and the main store |
+| Session rules and actor, transcript | Rust, R1, R2 | same. Through workerd 16 parallel turns took 160 ms p99, the budget is 50 [M] | |
+| Accounts and their protection, credentials, quota decision, storm guard | Rust, R1, R3 | same. No part can be set from a Pack | |
+| Sign-in, approvals | Rust, R1 | same. A Pack may ask for an approval, never give one | |
+| Ledger, effects, actor host, Machine links, HTTP and WebSocket | Rust, R2, R3 | same | |
+| Start, stop, permit and hold of calls, commands and workers | Rust, R1 | same | |
+| Deletion, Trash, purge, export | Rust, R1 | same | |
+| Rules of `session-supervisor`, `quota-hold` | TS | same | 1. Signed versions (T2) |
+| Views of Signals, evals, usage, experiments, catalog | TS | same | 2. Views (T5) |
+| Preferences, widgets, pinned documents, drafts of documents | TS | drafts are new | 3. `records` (T6). Security settings stay |
+| Folders: order, titles, search, views | TS | **moves** | 3. `records`. What goes to the Trash stays in Rust |
+| Automations, swarms, workflows | TS | same | 4. Rights and approvals kept by Rust (T4) |
+| Choice of model, reviewer and limits of rounds; superagent and delegation policy | TS | **moves** as a whole | 4. Operations (T5). Rust checks permit and account again |
+| Agents: instructions, tools shown, defaults | TS | **moves**. What a tool may do stays | 4. `records` |
+| Descriptions, help and argument checks of MCP and HTTP operations | TS, generated | **moves** | 5. The registry of operations (T5) |
+| Notices and watches: text, order, joining, when to ask again | TS | **moves**, was "Rust for now" | 6. Rust issues a right for each notice: one session, one delivery. Its text is still a prompt, so it stays high |
+| Notifications, digests, spec review, translation policy | TS | same | with the next change |
+| Operator commands and import code of the migration | gone | same | Stage 11 of chg-n24pzc |
 
-Being wrong about this costs most in the first four rows. Being too careful costs little:
-the code already works.
+Not planned, because it changes rarely or gains nothing: the command line client, the
+diagnostic log reader, plugin adapters and everything on a Machine.
 
-**Rust actors that exist** [C]:
+**What this gives.** Sorted by path, so coarse: of 917 commits before the migration that
+touched production Rust, 14 touched only code behind the old line and 187 more a part of
+it. With the new line it is 28 and 258 [M]. So the upper bound rises from 22 to 31%, and it
+is only reached when the host APIs of section 9 exist, because most of these commits also
+touched other Rust. Rust actors that exist stay Rust until their domain moves.
 
-| Actor | Goes to TS | When |
-| --- | --- | --- |
-| Principal: preferences, document settings | yes | First user of `records` (stage T6). Security settings stay |
-| Catalog: signals, experiments, agents | yes | Views first. What a plugin may do stays |
-| Workflows, Tasks | yes | When next changed in substance, after `ask` exists |
-| Notices, Calls | policy only | Last. Permits, leases and the text of a prompt stay |
-| Library, Session, Approvals | no | R1, R2 |
+### 2 to 11. Contracts, hot update, trust
 
-### 2. Two contract layers
+These are in [contracts.md](contracts.md), and no decision in them changed. In short:
 
-| | Host ABI | Business contracts |
-| --- | --- | --- |
-| Holds | Envelope of a turn, effects and their outcomes, wakes, limits, the projection of a Pack's state | State, commands, messages, replies, records and views of a domain |
-| Owner | Rust | The Pack that keeps the state or does the work |
-| Source | One contract file in the Rust crate `contract` | `contract.tsp` beside the Pack |
-| Generated | Rust types and TypeScript | TypeScript only. Rust reads the descriptor |
-| Changes | Rarely. Two ABI versions are served together | Daily |
-
-**Projection.** The few fields of a state that Rust reads have fixed names and types in the
-Host ABI. For `session-supervisor`: session, last session revision, notice, pending
-notifications and next check. Rust reads only these and ignores the rest; the descriptor
-checks the whole. Today Rust parses the full state and refuses an unknown field
-(`server/session_supervisor/mod.rs:135`) [C], so each new field would need a Rust change.
-
-A Pack that uses another one's contract imports it and carries the part it uses in its
-artifact, so the host can compare both without old files. Types are identified by
-namespace and name, not by name alone.
-
-### 3. Closed types and the IR
-
-The generator lowers TypeSpec to a small versioned IR. All outputs are made from the IR,
-so TypeSpec could be replaced. Everything not in this table is refused:
-
-| Type | Wire | TypeScript | Rule |
-| --- | --- | --- | --- |
-| `text` | string | branded string | Largest length in code points, no lone surrogates |
-| `token` | string | branded string | ASCII class for the first and for the other characters, largest length. No general regex: both languages would differ, and it can be slow |
-| `int` | number | branded number | Least and largest, within ±(2^53 - 1) |
-| `int64` | decimal string | `bigint` | One spelling only |
-| `bool`, `enum`, `const` | | literal types | |
-| `nullable` | value or `null` | `T \| null` | |
-| `list`, `map` | array, object | readonly | Largest size. Key at most 200 characters, not `__proto__` |
-| `object` | object | readonly type | Closed. `null` and absent are different |
-| `union` | object with a tag | tagged union | The tag is the first field of each variant |
-| `ref` | | the named type | No cycles, so depth has a bound |
-
-No fractions, no `any`, no defaults, no inheritance. A free JSON value, such as the plan
-of a swarm today, becomes an Object with its digest in the message. If a real case does
-not fit, the IR gets a new version, and the validator reads both.
-
-`Contract` in each file names the entry points: `state`, `command`, effects, and later
-messages, records and views. A part marked `readOnly` can be read but not yet, or no
-longer, be written (section 7). Names on `Object.prototype` are refused.
-
-### 4. Generator
-
-Strict TypeScript. It reads TypeSpec through the compiler's own API. Outputs:
-
-1. TypeScript types, decoders, encoders, and constructors for branded values
-2. The descriptor: canonical JSON of the IR. Its SHA-256 is its name
-3. Compatibility report against the last released descriptor
-4. Fixed accept and refuse samples, used by the tests of both languages
-5. Random valid values and random damage, for tests
-
-Output is the same for the same input, and only changed files are written. The gate
-generates again and compares. Generated files are committed.
-
-**How brands work without a cast.** A type guard is the only way to make a branded value.
-There is one guard per scalar, and it is generated:
-
-```ts
-export const isSeq = (raw: unknown): raw is Seq =>
-  typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 0 && raw <= 9007199254740991;
-
-// Business code
-const next = makeSeq(state.next_seq + 1);
-if (next instanceof Refusal) return next;
-```
-
-A decoder for an object builds a new object from checked fields, so the compiler proves
-that each field was read. The guards of the scalars are the only code that has to be
-trusted, and the samples and random tests cover them.
-
-**Trial** (outside the product, sources kept as `matrix-evidence/contract-generator-trial`;
-the real swarm commands, state and one effect; 11 command variants) [M]:
-
-| What | Result |
-| --- | --- |
-| Generation, two contracts, cold / one changed | 0.15 s / 0.14 s, with the TypeSpec compiler |
-| Type check of generator and output, flags of section 13 except `noUnusedLocals`, `isolatedDeclarations` and library checks | 0.06 s, no error |
-| Type-aware lint of the output | No finding. The generator itself still has 8 |
-| Output | 49 KB TypeScript for 50 lines of TypeSpec; worker 23 KB minified; descriptor 9.5 KB |
-| Decode in workerd, JSON parse included | 461 B: 0.4 µs. 14 KB: 17 µs. 231 KB: 168 µs. Parsing alone is about 70 to 75% of it |
-| Rust interpreter, without parse | 0.10, 6.4 and 32 µs. `jsonschema`: 0.11, 6.7 and 31 µs |
-| Compile a descriptor in Rust | 92 µs. `jsonschema`: 1.7 ms for the three entry points |
-| 60,000 random samples, two thirds damaged | Rust and TypeScript agreed on all but one: `338051e3`, a whole number written with an exponent |
-| Same samples, IR against `jsonschema` | 4 differences: that number, and 3 values too large for 64 bits |
-| Hostile descriptors: cycle, 60 levels, unknown kind, unknown version | All refused |
-
-The one difference is wanted: Rust takes only plain integers, so no exponent and no `-0`.
-`JSON.stringify` never writes those. Section 14 has the defects of the trial as test cases.
-
-**What this cannot prove**: that a value has the right meaning, that the sender may send
-it, or that it fits the present state. These stay checks of the reducer and of Rust.
-
-### 5. Checks at runtime
-
-The code that wrote a state, a message or an effect can be older or newer than its reader.
-
-| Point | Who | On failure |
-| --- | --- | --- |
-| Command from outside | Rust. Only declared operations reach a Pack | Refusal, no turn |
-| Stored state before a turn | Rust, then the generated decoder | Actor parks. Never read as empty |
-| **State, wakes, effects, messages, before the commit** | Rust, against the contract of the reader | Nothing is committed. The error is at the sender |
-| Effect before it is sent | Rust: permit, account, approval, Claude rules, rate | Outcome `not_applied` with a reason |
-
-The host has one place for the third check (`actor_runtime/turn.rs:138`) [C]. Cost: for 461
-bytes under 1 µs, for a 231 KB state about 0.3 ms with parsing [M], in a turn of 4.8 ms p50
-and 9.8 ms p99 [M, chg-zvd8v2].
-
-A wrong shape cannot heal by waiting, so it parks at once. A parked entry blocks no other
-actor. Whether it blocks a new contract depends on its kind (section 8, scan).
-
-### 6. Limits of a descriptor
-
-The host compiles a descriptor once for each digest and shares it. Compilation is bounded:
-256 KB, 1,024 types, 8,192 nodes, 256 fields, 24 levels on the longest path through all
-references, 64 descriptors in memory. Fields, tags and names are unique. A comparison visits
-each pair of types once and reports at most 50 findings. A value has at most 1 MiB.
-
-### 7. One rule for compatibility
-
-**What any writer may write, every reader must be able to read.** It holds for state,
-commands, messages, effects, replies, records and views, for the new version and for the
-way back. A contract has two shapes: `read` is everything, `write` is everything without
-the `readOnly` parts. The host refuses a commit that adds or changes a `readOnly` value. An
-equal value that the stored state already has in this field may stay, or be removed. So a
-version that went back can still write states which the newer one has touched.
-
-| Check | Meaning |
-| --- | --- |
-| `write`(old) within `read`(new) | The new version can take over |
-| `write`(new) within `read`(old), and the scan finds nothing stored that `read`(old) lacks | The way back is free |
-| The same between a Pack and each Pack that uses its contract | The owner of a view or a reply is its writer, so its readers go first |
-
-So a new stored field, variant or value takes two switches: version 1 adds it as `readOnly`,
-version 2 removes the mark. Removing goes the other way: first `readOnly`, then a sweep in
-which the host gives each actor that still has it one turn to remove it. Only when a scan
-finds none left may it go from the contract. No step compiles Rust. A new kind of meaning
-gets a new name. There is no version number, no upgrade or downgrade function and no field
-dropped by the host. State is stored with the digest of the contract that wrote it. Older
-releases ignore additional keys beside `state` (`actor_runtime/envelope.rs:217`) [C].
-
-The generator reports this at build time. **The host decides again** with its own check.
-
-### 8. Hot update in two steps
-
-**First step: the rules change, the contract does not.** The host accepts a new version
-only if its contract has the same digest as the active one. Then every state, queued entry
-and effect fits both versions, turns of the old version may end after the switch, and the
-way back is always free. No scan and no migration is needed. It opens for two Packs that only
-observe, in this order:
-
-1. `session-supervisor`: observation and notices. Rust checks the live facts again before
-   it notifies (`server/session_supervisor/notify.rs:26`) [C].
-2. `quota-hold`, only as a shadow. Rust stores the holds that count and restores them
-   itself. What the Pack says goes to a comparison in the log and reaches no dispatch. The
-   host release before the first signed version already works so, so an older host does not
-   take holds from the Pack either.
-
-Swarm and Automations stay pinned by digest until Rust holds their rights and approvals
-(T4). The first step needs:
-
-- the trust in a signed release (section 11),
-- the checks before the commit (section 5),
-- a preflight in which the Pack answers the fixed samples, besides `/healthz` as today,
-- **a new look after a switch.** The supervisor caches its result by a digest of the facts,
-  and the time limits are constants in Rust (`server/session_supervisor/mod.rs:435`,
-  `snapshot.rs:757`) [C], so a new rule would not run for unchanged facts. The key gets the
-  generation of the release, so each switch and way back makes it look again. The Pack
-  returns when it wants the next check; Rust keeps that between 5 s and 10 min [A],
-- **a baseline for the previous host.** Today only the last accepted version is recorded,
-  older artifacts are pruned, and a failed restore is only logged
-  (`deploy_activator/pack_host.rs:448`, `server/home_admission_http/startup.rs:1023`) [C].
-  So after two switches an older host may find nothing it accepts. The host keeps the
-  version that the previous host has pinned: artifact, configuration and record, apart
-  from the normal ones and never pruned while that host can come back. A host that cannot
-  accept the recorded version starts the baseline.
-
-The artifact stays `actor-pack/v1`, and the signature travels beside it. Until the second
-step exists, the contract digest is in the host configuration of the component; later the
-host stores the contract with the accepted version.
-
-**Second step: the contract changes.**
-
-1. **Compare** by section 7, with the active version and with all Packs that share a
-   contract.
-2. **Announce.** From now on each commit of the component must also fit the new version. If
-   one does not, it is committed and the switch is refused.
-3. **Scan** all states, queued entries, open effects, reports not yet handled, and later
-   records. An entry that fits the old contract but not the new one refuses the switch,
-   also when it is parked: the old version stays its reader until the entry is handled or
-   the owner drops it. A parked entry that fits no contract is broken; it is only reported.
-4. **Switch.** The ledger writer raises a stored deployment epoch. Each commit names the
-   epoch it was evaluated in. If it is an older one, the writer refuses it and the turn is
-   evaluated again. Today a turn that ends after the switch still commits
-   (`actor_runtime/turn.rs:285-292`) [C].
-
-The way back takes the same steps. If turns fail more often in the first 10 minutes, the
-host goes back by itself when that is free. Otherwise it stops the component and tells the
-owner.
-
-**Effects in flight** belong to the host. It keeps each open effect with its target until a
-turn has said that it handled the report; a state that forgot the effect cannot lose it. A
-switch never sends an effect again. A removed kind can no longer be sent, but its reports
-are still delivered.
-
-**Order of releases.** A host release that can read something new (signed version, contract
-digest, global effect ID, next check, place of a domain) comes before the one that writes
-it, as in `components/store/src/ledger_format.rs:5` [C]. The place of each moved domain is
-stored, so a rollback never finds two writers.
-
-### 9. General APIs, each starting small
-
-| API | First version | Later, with a second user |
-| --- | --- | --- |
-| Effects | The handlers of today, one set per component | `notify`, then `fetch` from a listed address |
-| Messages between Packs | None. The host refuses them | A fixed name prefix per Pack, as Rust actors have; receiver found by prefix |
-| Operations | One route for all Packs: component and operation, from one registry that also serves discovery, rights and MCP. The reply is part of the turn and is stored with the operation | Own paths |
-| Views | A pure function of one actor's state, for the user who asks | Over records |
-| `records` | Rows that belong to one actor and are written only by it, with declared sort keys. No references to Objects | Shared rows with expected revision, unique keys, Objects held in the same commit |
-| `ask` | None | As below |
-
-**Whose data.** Rust makes the actor name and the scope of each operation, view and record
-from the signed-in user. A Pack never names a user. The `owner_scope` of an actor is the
-Home, not a user [C, `server/home_admission_http/local_actor.rs:102`], so it is no such
-border.
-
-**Data that cannot be made again** goes into records, not into free state. A delete needs
-an order that Rust checks: a command of the user that names the rows, or a retention
-rule. A replaced row is kept for 30 days. Before a new version first writes an actor, the
-host keeps a copy of its state.
-
-**`ask`, when it comes.** The message and one row "open" are one commit. The host alone
-makes the end: reply, refusal, undeliverable, busy or its own deadline timer. Each closes
-the row by compare-and-set and queues the one end in the same commit. Rust checks that the
-reply comes from the actor that was asked. `deadline` means unknown; asking again is a new
-ask, and an operation that must not happen twice carries an ID of its own in the contract.
-No turn waits. One ask is three turns, about 15 ms p50 and 30 to 50 ms p99 [A]. Limits, and
-asks to another Home, are designed when two domains need them.
-
-### 10. Diagnostics
-
-All tools and the host use one form, as text and as JSON: stable code, place (file, line
-and column, or JSON path), expected, found, one concrete fix. From the trial:
-
-```text
-contracts/swarm.tsp command $<complete>.evidence: error COMPAT02
-  expected: a new field that old data may lack
-  found:    a new required field
-  fix:      make the new field optional: `evidence?:`
-```
-
-Values, unknown field names and map keys never appear, because they can be private: only
-type, length, position and the known fields. Errors that only follow from another one are
-left out.
-
-### 11. Trust limits
-
-- **Trust in a new version.** The host configuration has a release key instead of a list of
-  digests. Rust checks the signature over artifact, component, contract digest and release
-  number. A new version needs a higher number. A restart takes exactly the recorded version.
-  The way back goes only to the version before or the baseline, and not below a security
-  floor. The rights of today are checked each time.
-- **Who signs.** A signer apart from the worker that runs Pack tests. It checks the commit
-  on `main`, the receipt of the gate and the digest. It signs by itself only for components
-  that cannot cause a prompt, a session, a fetch or an approval. The others, from T4, need
-  the owner for each version.
-- **A ceiling per component** in the host configuration, empty by default: name prefix of
-  its actors, effect kinds with their targets, operations, views, resources, rate, memory.
-  More than that needs the owner.
-- **No Pack talks to a Rust actor.** Its message to one is refused before the commit.
-- **Claude.** No effect may cause a Claude prompt that the Rust handler of today would not
-  send. Session, provider, account, number and spacing are decided in Rust for each
-  component: Swarm is bound to its coordinator and 30 turns
-  (`server/swarms/effects.rs:32,107,157`), Automations start only launches that Rust
-  prepared (`server/automations/effects.rs:64`) [C]. A new way to prompt is a change in
-  Rust.
-- **Approval and rights.** Rust stores what the user approved (revision, digest, context)
-  and which workspace and tools a worker may have. It compares them when the effect is
-  sent. The state of a Pack is never proof of an approval.
-- **Isolation.** No network, environment or secrets. 10 s, 1 MiB and a memory limit per
-  turn. A Pack uses local effect IDs; the ledger stores a global one with the component. The
-  report carries the local ID again, because Swarm matches by it
-  (`contracts/actor-sdk-v1/swarm/swarm.ts:344`) [C]. Open effects from before keep their ID.
-  Packs have their own capacity in the delivery queue, so a slow one delays no session. A
-  budget of turns and commits per minute stops loops. Text from a Pack is data for the UI,
-  never HTML.
+- A small, closed contract language. TypeScript types, decoders and a descriptor are made
+  from it; Rust checks every body before a commit.
+- One rule: what any writer may write, every reader must be able to read. The host checks
+  it before a switch, over contracts and stored data.
+- Hot update in two steps: first rules with an unchanged contract, then changed contracts.
+- Operations, views, `records` and `ask` each start small.
+- Signed versions, a ceiling for each component, and no Pack that talks to a Rust actor.
 
 ### 12. Rust crates
 
-| Crate | Offers, in general terms | What would force a change |
+**A part becomes a crate only if all of this holds:**
+
+1. It is core infrastructure, or it decides performance.
+2. Its public surface is small: at most 300 lines in the recorded form.
+3. Names and types are general. No business word, no provider, no vendor.
+4. It depends on no other crate of Matrix, except a lower one of the three.
+5. For 30 days **and** 500 commits its API had no break and at most three additions.
+
+| Candidate | What it is | API today [M] | Changes in the last 500 commits [M] | Verdict |
+| --- | --- | --- | --- | --- |
+| `ledger` | Actors, messages, wakes, effects, holds, Objects in one commit; one writer; backup | 294 lines. Uses only the hash helper and the origin of a database file from the store | 5 commits; API changed in 3: `hold_staged` (keep an Object that was staged before), `open_before_start` (move a domain at a start), and one break, `next_delivery_at` became `next_delivery_after` (Packs must not delay sessions) | **Crate, first.** Not now: the storm guard is adding to it |
+| `actor-host` | Turn, delivery, retry, lanes, dispatch of effects, trust and switch of Packs | Not measured alone | 4 commits, 1 of them changed the API. In its first five days 86 | **Crate, second.** First its uses of the netmap, Home admission and the deploy pool become traits, and the words about accounts leave it |
+| `contract` | IR, validator, comparison, Host ABI types | Does not exist | | **Starts as a directory.** Crate when T4 has used it for two rounds of contract changes |
+| Transcript | Order, projection, storage of events | | 15 commits, 5 with a break; uses the store in ten places | Directory. Asked again after the old server is gone |
+| Ledger format numbers | | | 22 commits, 12 with a break | Directory. The ledger crate gets the allowed range as data |
+| Session rows, session rules | | rules: 1,998 lines | Rows 8 of 8 changed the API. Rules: 25 of the last 39 steps removed or changed something | Directories of the session actor |
+
+No other candidate passes points 1 to 4.
+"With a break" was counted from public lines in diffs, for `ledger` and the session rules
+with `cargo public-api`. Work on parallel branches inflates the second count.
+
+**General API, in one sentence each.** `ledger`: read an actor; commit one turn with state,
+messages, wakes, effects and rows of a table set that the caller gives; claim and settle a
+delivery; hold and release an Object. `actor-host`: register a component with its declared
+effects and limits; take a turn; deliver; switch and go back. `contract`: read a
+descriptor; check a value; compare two.
+
+Dependencies: `contract` and `ledger` know nobody; `actor-host` knows both; the rest of the
+Controller knows all three.
+
+#### Stable, and enforced
+
+- **Recorded API.** `components/<crate>/api.txt`, written by `cargo public-api -s`. The gate
+  writes it again and compares. It works with the pinned toolchain: 0.8 s for a small crate
+  after an edit, 19 s for the ledger with all dependencies for the first time [M].
+  `cargo-semver-checks` 0.47 does not: it refuses the rustdoc format of this toolchain [M].
+  It can be added when it reads it.
+- **Additions** are allowed with a new `api.txt` in the same commit.
+- **Anything removed or changed fails** unless the commit names an approved change package,
+  in the way `Signal-Approval` works today. This is a high-risk change: strictest review and
+  the owner. A changed lifetime name also shows up; that is a false alarm we accept.
+- **Removal** takes two steps: `#[deprecated]` with the replacement, and at the earliest 30
+  days and one release later the removal, when nobody uses it.
+- **Words.** The check of provider names (chg-n94nxc) runs over `api.txt` with a count of
+  zero, and a list of business words is refused there too.
+- **Meaning** is not in a signature. Each crate has a set of contract tests that use only
+  its public API. Changing one of them counts as a break.
+
+#### New needs without touching the crate
+
+| Need | Way |
+| --- | --- |
+| New state or a new field | TypeSpec contract of the actor (sections 2, 7) |
+| New action outside | A new effect kind with a handler that is registered; the crate only sees name and class |
+| New rows | A table set given to the ledger as data |
+| New message | A versioned contract between two actors |
+| New limit or time | A value in the registration of the component |
+
+**Test on five real changes** (chosen by hand from the last days):
+
+| Change | Would the three crates stay untouched? |
+| --- | --- |
+| Translation shows stored text first and reads ahead (`7a6c9f251`) | Yes. TypeScript and `records` |
+| Runs of one Claude account are spaced (`65371df18`) | Yes. But it is Rust in a high zone, before and after |
+| Supervisor carries accepted moves across switches (`a45a6aced`) | Yes. Was TypeScript only; live without a release from T2 |
+| Superagent uses another reviewer model (`c62a93b87`) | Yes. Today eight files in three crates, then one value |
+| Pinned documents belong to the user's actor (`565173c00`) | **No.** It needed "keep an Object that was staged before". This was a missing general function, an addition and no break. It exists now |
+
+Over all 500 commits, 493 left the production code of `ledger` and `actor-host`
+alone [M].
+
+#### What Cargo really does
+
+Tried with the pinned toolchain on three crates in a chain [M]: after a comment, a changed
+private function or only a new file time in the lowest one, **all dependents are compiled
+again**, for `check` and for tests. `-Zchecksum-freshness` did not change that, and this
+toolchain has no option to skip dependents when the public part is unchanged. So a stable
+API does **not** save the rebuild. The incremental cache makes it cheaper, nothing more.
+
+| Change | Today [M] | After the split |
 | --- | --- | --- |
-| `contract` | IR, validator, comparison, Host ABI types | A new type kind, a new ABI version |
-| `ledger` | Actors, messages, wakes, effects, Objects in one commit; later records and asks | A new primitive |
-| `actor-host` | Turn, delivery, retry, parking, limits | A new kind of intent |
-| `pack-host` | Trust, compare, scan, switch, way back, pools | A new workerd protocol |
-| `session` (with `session-rules`), `transcript` | Queue, turn, stop, history | Behaviour of agents |
-| `accounts`, `auth` | Permits, credentials, sign-in, approvals | A provider or a security rule |
-| `dispatch` | Effects, their handlers and policy | A new way to prompt or to start work |
-| `machine-link` | Commands and output of Machines | The wire protocol |
-| `edge` | HTTP, WebSocket, MCP, one registry of operations and views | A new transport |
-| `server` | Start and wiring only | |
+| Inside the ledger, its own 51 tests | Test program of the store, about 16 s of compiling | **About 0.5 s of compiling and 0.8 s of tests** [M, trial with the real code as a crate of its own] |
+| Inside the ledger, all tests | 63 s | The same |
+| Elsewhere in the store | 63 s | Almost the same: the ledger is 2% of its lines |
+| In the runtime crate | 42 s | Almost the same |
+| Rule of a Pack | No Rust | No Rust |
 
-Dependencies point one way: `contract` < `ledger` < `actor-host` < `pack-host`, `session`,
-`dispatch` < `edge` < `server`. `accounts` and `auth` never depend on `actor-host`.
+**What does help**, in this order: business code that is not Rust; the end of the old server
+(55,000 lines in `src/core` and the tables of the main store); tests in crates of their own,
+because 156 of 427 commits with Rust changed only tests [M]; building only the tests of
+named packages (`just test-rust-focus`, ready on its branch).
 
-*Order of the split.* First `contract`. Then the business modules lose `AppState`
-(`server/state.rs:12`), each getting a small handle with what it uses. This frees about
-45,000 lines; a cycle of 23 modules and 103,000 lines stays [M], and is cut next at managed
-calls, session context and automations. Then `ledger` and the business tables out of the
-store (212,552 lines [M]), then the others. `wire`, `plugin-sdk`, `provider-sdk`, the root
-manifest and the lock file are pinned by the retained workers (`flake.nix:1324`) [C]. Moves
-that touch them are collected into one accepted advance, and the Claude worker stays
-as it is.
+**What the split never speeds up:** a change of the store or the session, the run time of
+the gate, a release build, and anything that touches the root manifest. The root manifest
+and lock file are pinned by the retained workers. So all three crates enter in **one**
+accepted advance, and the Claude worker stays as it is.
 
-*Keeping it stable.* The gate compares the public API of each crate (cargo-public-api and
-cargo-semver-checks) and wants a written reason for a change. It refuses upward and cyclic
-dependencies, business words in public names, files over the limits of today, and a crate
-over 40,000 lines without an exception. The check of the last 200 commits is repeated at
-each stage. Goal once T6 is done: at most 1 in 10 changes of a moved domain touches Rust.
+### 13 and 14. One component, one directory; risk levels
 
-### 13. TypeScript rules
+These are in [risk.md](risk.md). In short:
+
+- Everything of an actor or critical part is in one directory with one manifest. Others see
+  only its contract.
+- The level (high, medium, low) follows from what the component may do. The host refuses
+  what is not declared. No manifest means high.
+- `just risk` says what a change touches, why, and what it needs. The gate fails if that is
+  missing. Loosening anything needs the owner.
+- Changes without a high part get a light lane; every release has the full gate.
+
+### 15. TypeScript rules
 
 Newest stable compiler (7.1.2 today). `strict`, `noUncheckedIndexedAccess`,
 `exactOptionalPropertyTypes`, `noPropertyAccessFromIndexSignature`, `noImplicitOverride`,
@@ -484,120 +284,156 @@ Newest stable compiler (7.1.2 today). `strict`, `noUncheckedIndexedAccess`,
 `isolatedModules`, `isolatedDeclarations`, `erasableSyntaxOnly`, no `skipLibCheck`. The
 existing SDK, about 10,000 lines, has 107 errors under these, 75 outside tests [M].
 
-oxlint with types, no warnings, only errors: no `any`, no `as` except `as const`, no `!`, no
-unsafe operation on `any`, complete `switch`, no floating promise, strict conditions, no
-throw in a reducer, readonly data, no `Date`, `Math.random` or timers in rules, import only
-of the SDK and generated contracts. No runtime library in rules. There is no `ignore`
-comment without an owner and an end date, and the gate fails after that date.
+oxlint with types, only errors: no `any`, no `as` except `as const`, no `!`, no unsafe
+operation, complete `switch`, no floating promise, strict conditions, no throw in a reducer,
+readonly data, no `Date`, `Math.random` or timers in rules. No runtime library in rules. An
+`ignore` comment needs an owner and an end date, and the gate fails after that date.
+Exceptions, promises and time are therefore data: `Refusal`, effects and `now`.
 
-| Where TypeScript is weaker than Rust | What closes it |
-| --- | --- |
-| Unsound types (`as`, `any`, guards) | Forbidden. Guards only generated. Rust checks again |
-| No ownership | Readonly everywhere, one synchronous reducer, new state in each turn. Frozen inputs in tests |
-| Numbers over 2^53, NaN | `int` with limits, `int64` as `bigint` |
-| Promises | None in rules. Effects are data |
-| Exceptions not in types | `Refusal` is returned. What is thrown fails the turn and writes nothing |
-| Weaker tests of the compiler | Properties, mutation tests, replay |
+**Code outside these rules is refused** at four places. There is one compiler and one lint
+configuration for `actors/`; a second one, or a TypeScript file outside a component, fails
+the layout check. Contract code is generated again and compared. The builder makes a
+bundle only for a directory with a manifest. The signer signs only what it built itself
+from a commit that passed. At run time there is no `eval`, network or environment, and a
+turn has 10 s, 1 MiB and a memory limit.
 
 *Against decay.* 800 lines a file, 150 a function, 300 KB bundle, 5 s for the tests of a
 Pack. Mutation score of rules at least 80%, checked each night.
 
-### 14. Tests
+### 16. Tests
 
-- **Same samples** for both languages; both agree on verdict, code and path. **Random
-  differential test**: 60,000 samples in the gate (seconds [M]), more at night, with raw
-  text damage. `jsonschema` is a third opinion.
+- **Same samples** for both languages, and a **random differential test**: 60,000 in the
+  gate (seconds [M]), more at night. `jsonschema` is a third opinion.
 - **Real old data.** Before a check refuses anything, it runs over states, messages and
-  effects taken from real old versions, with private text replaced, and over all rows of a
-  copy of the Home. The trial contract missed fields that exist and had too short a limit
-  for effect IDs.
+  effects from real old versions, with private text replaced, and over a copy of the Home.
 - **Compatibility**: if the check says yes, random values that the one may write must pass
-  the other. TypeScript and Rust must agree.
-- **Defects of the trial as fixed cases**: optional field `constructor`; own keys only;
-  `-0` and exponents; lone surrogates with one code; repeated field or tag in a descriptor;
-  depth through shared types; a comparison that grows exponentially; a smaller map limit;
-  two entry points that shared a type and one is narrowed; equal names in two namespaces.
+  the other.
+- **Defects of the trial as fixed cases**: field `constructor`; own keys only; `-0` and
+  exponents; lone surrogates; repeated field or tag; depth through shared types; a
+  comparison that grows exponentially; a smaller map limit; two entry points that shared a
+  type; equal names in two namespaces.
 - **Seeded mistakes**: ten contracts and reducers with one mistake each. An agent gets the
-  file and the message, nothing else. Goal: 9 of 10 fixed at the first try.
-- **Properties**: random inputs in random order, twice and late. No invariant breaks.
-- **Replay in the gate** of turns recorded on a test Home, with their reads and time. Not
-  in the live switch: the ledger keeps a full state only every 64 revisions
-  (`components/store/src/actor_ledger/history.rs:11`) [C]. No private data leaves a Home.
+  file and the message. Goal: 9 of 10 fixed at the first try.
+- **Risk tool**: a moved file, a new directory, a renamed actor, a new effect, a removed
+  capability, a shared helper used by a high actor, and a file edited after its review.
+  Each must give the stricter answer.
+- **Replay** of turns recorded on a test Home. No private data leaves a Home.
 - **Hostile Pack, hostile descriptor, kill test, switch under load, way back**: against a
   real workerd and ledger, with a fake Machine. Never a live Claude account.
 
-### 15. Time to live
+### 17. Time to live
 
-| Change | Today [M] | After [A, from measured parts] |
+| Change | Today [M] | After |
 | --- | --- | --- |
-| Rule of a Pack, same contract | Gate 5 to 12 min, build 6 to 25 min, restart about 20 to 35 s | Generate, types, tests, bundle: under 5 s. Sign and switch: under 60 s. No restart. At T2 for the two observers; Swarm and Automations from T4, with the owner's approval |
+| Rule of a Pack, same contract | Gate 5 to 12 min, build 6 to 25 min, restart 20 to 35 s | Under 5 s of checks, sign and switch under 60 s, no restart [A]. At T2 for the two observers; Swarm and Automations from T4, with the owner's approval |
 | New stored field or variant | As above, and Rust on both sides | Two switches of that kind |
 | New query or operation of a Pack | As above | Same as a rule, from T5 |
-| New domain | As above, a format number and two releases | From T6: as a rule, and once a ceiling. Earlier: as today |
-| New way to prompt, new right | As above | As today. This is wanted |
-| Core rule | As above | Full gate and restart as today. The rebuild after one edit, today 18 to 41 s for a chosen test and 42 to 63 s for all [M], gets shorter; by how much is not measured |
+| New domain | As above, a format number and two releases | From T6 as a rule, and once a ceiling |
+| New way to prompt, new right, core rule | As above | As today. This is wanted |
+| Ledger and actor host, own tests | 16 to 63 s | About 1 to 2 s for the ledger [M]; the host is not measured |
 | UI | Own path, no Controller | Unchanged |
-
-Today's parts: generating 0.15 s, types 0.06 to 0.23 s, tests of the Packs 0.2 s, bundle
-0.6 s, start of workerd 0.1 s [M]. A Pack gate waits for no build slot.
-
-**A TypeScript gate** has: generator without a diff, compatibility, types, lint, tests,
-replay, bundle and budgets, public names, and preflight against a workerd and the
-*installed* host version. Everything else needs the full gate, also the Host ABI, a ceiling,
-the generator, the compiler and workerd.
 
 ## Migration / Compatibility
 
-| Stage | Content | Done when |
-| --- | --- | --- |
-| T0 | Legacy Hub gone | Stage 11 of chg-n24pzc |
-| T1 | Crate `contract` and the generator. Contracts for the existing Packs, tested with real old data. Checks before the commit, first only counting. Projection, next check, local effect IDs, holds kept by Rust, baseline: one host release reads them, the next one writes | All rows of a copy of the Home pass; no cast is left in a Pack; open effects from before are matched |
-| T2 | **Hot update of rules** with an unchanged contract: signer, release key, preflight. `session-supervisor`, then `quota-hold` as a shadow | On a test Home under load each is changed 20 times and taken back 5 times, without restart or lost turn; a changed time limit works with unchanged facts; no hold of the shadow reaches a dispatch, also after a restart. Then the previous host starts and runs the baseline. Edit to live under 2 minutes |
-| T3 | Crate split, in the order of section 12 | An edit in one crate builds none of the others; API checks in the gate |
-| T4 | Contract changes: one rule, announce, scan, epoch, sweep. Approvals and worker rights in Rust | A field added, taken back and removed in `session-supervisor` with the same host binary; hostile Pack test passes. Then Swarm and Automations |
-| T5 | Operations and views | Views of Signals are a Pack; a new query needs no Rust |
-| T6 | `records`, small version, with preferences | Ten real changes: median edit to live under 2 minutes, at most one touched Rust. The old tables are deleted one release after no rollback can need them |
-| T7 | Messages, `ask`, shared records: each only when two domains wait for it. More domains when they are changed anyway | Each removes its Rust code in the same change |
+### Now, beside the migration
 
-T1 and T2 can run beside T3. The cloud control plane starts after T3 and does not wait for
-the rest. If T6 misses its goal, T7 does not start; T2 to T4 and the split keep their
-value. T3 changes no data. T2 starts only when the previous host release has all of T1's
-readers and the baseline.
+None of these touches a file of the batches 48p and 49 or of the storm guard, or changes
+what a running Controller, Machine or worker does. Hours are of agents [A].
 
-**What T2 does not give yet.** No new field, message, query or operation, and nothing for
-Swarm, Automations or any domain that is still Rust. Most of the gain comes with T4 to T6.
+| Step | Gain | Risk | Hours, releases |
+| --- | --- | --- | --- |
+| **N1.** Everybody uses `just test-rust-focus` (ready on its branch, goes with batch 48) | Edit in the store 63 → 41 s, in the runtime 42 → 18 s [M] | None: the gate builds everything as before | 0, 0 |
+| **N2.** `just risk`, the capability list and manifests with lists of present paths. It only reports | Agents know before they start. Needed for the light lane | None; new files only | 6, 0 |
+| **N3.** Light lane for changes without Rust | 10 → 3 min for 73 of the last 500 commits, **if they come alone**. In a batch with Rust: nothing | A wrong level. Unknown is high, and a release has the full gate | 3, 0 |
+| **N4.** Test shell for the ledger, new directory only. After the storm guard is merged | Edit and test in 1 to 2 s instead of 16 or more. Only 5 of 500 commits, but these are the delicate ones | None; the sources stay in place | 2, 0 |
+| **N5.** Trial after batch 49: the library tests (9,900 lines) as a crate of their own that uses only a test interface | 156 of 427 commits with Rust changed only tests. The saving is **not measured**; the trial goes on only if the loop is at least twice as fast | Private things become visible to tests. New lock file entries are not allowed before the accepted advance, so it is a shell like N4 or waits | 4, 0 |
 
-### What today's migration should change now
+**A request to the storm guard:** its new files use the format numbers and one provider name
+from the store. If both come in as values, the ledger stays free of other crates. This is
+cheaper now than later. The coordinator decides; this plan changes nothing there.
 
-No language switch while the Hub is being removed. Before sessions are written as actors:
+**Not now:** the crates themselves, wire types, moving `claude_safety_tests`. The wire types
+are a crate already, had no commit in the last 500 and are pinned by the workers.
 
-1. The delivery queue does not wait for the slowest entry of a batch, and Packs have their
-   own share of it (`actor_runtime/driver.rs:132`).
-2. A Pack cannot use an effect ID of a Rust actor, nor send a message to one. Both are
-   refused before the commit.
+### Stages
 
-And where a file is touched anyway: store the digest or number of the state's shape beside
-it; refuse unknown effect kinds before the commit; stable tagged names; permit and Claude
-check when the effect is sent; new actors as pure functions without `AppState`; no new
-cast of `request.json()`.
+| Stage | Content | Done when | Hours, releases [A] |
+| --- | --- | --- | --- |
+| T0 | Old server gone. This alone removes more Rust than any split | Stage 11 of chg-n24pzc | |
+| T1 | Directory `contract` and the generator. Contracts for the existing Packs, tested with real old data. Checks before the commit, first only counting. Projection, next check, local effect IDs, holds kept by Rust, baseline: one host release reads them, the next one writes | All rows of a copy of the Home pass; no cast is left in a Pack; open effects from before are matched | 25, 2 |
+| T2 | **Hot update of rules** with an unchanged contract: signer, release key, preflight. `session-supervisor`, then `quota-hold` as a shadow | On a test Home under load each is changed 20 times and taken back 5 times, without restart or lost turn; no hold of the shadow reaches a dispatch. Then the previous host starts and runs the baseline. Edit to live under 2 minutes | 20, 2 |
+| Z | Layout of section 13 for one actor after the other, `session` last. Undeclared effects and messages are refused. The gate demands evidence | The path lists are empty; each test of the risk tool passes | 25, with others |
+| C | Crates `ledger`, `actor-host`, later `contract`, each when it passes section 12, in one accepted advance | API recorded; the tests of each run without the Controller | 14, 1 |
+| T4 | Contract changes: one rule, announce, scan, epoch, sweep. Approvals and worker rights in Rust | A field added, taken back and removed with the same host binary; hostile Pack test passes. Then Swarm and Automations | 30, 2 |
+| T5 | Operations and views | Views of Signals are a Pack; a new query needs no Rust | 20, 1 |
+| T6 | `records`, small version, with preferences | Ten real changes: median edit to live under 2 minutes, at most one touched Rust | 25, 2 |
+| T7 | Notices with a right for each, `ask`, shared records: each only when two domains wait for it. More domains when they are changed anyway | Each removes its Rust code in the same change | each its own plan |
+
+T1, T2 and Z can run side by side. The cloud control plane starts after C and does not wait
+for the rest. If T6 misses its goal, T7 does not start; the rest keeps its value. Z and C
+change no data and no behaviour. T2 starts only when the previous host release has all of
+T1's readers and the baseline.
+
+**Claude.** No step changes when, how often or with what a Claude account is used. Moving
+files of the approved Claude groups changes their recorded paths, so this happens once, in
+Z, as a move without a changed line, with the owner's approval. `claude_safety_tests` stays
+unchanged through every step.
+
+### Who does what
+
+Tasks have separate paths and one proof each, so they can run at the same time.
+
+| Task | Owned paths | Proof | Executor |
+| --- | --- | --- | --- |
+| Risk tool, manifests, capability list | `tools/risk*`, `contracts/capabilities.toml`, new `*.toml` | Its seven tests | **Opus**: it decides what is strict |
+| Test shell for the ledger | `components/ledger-check/` | 51 tests run; edit to result under 3 s | Astra |
+| Trial with the library tests | New directory only | Loop at least twice as fast, same number of tests | Astra |
+| Recorded API check | `tools/check-core-api*` | A break, an addition and a business word give the right answers | Astra |
+| Generator and TypeScript rules | `tools/contracts/`, `actors/*.json` | Samples, mutation tests | Astra |
+| Validator and comparison in Rust | `contract` directory | Differential test, hostile descriptors | Astra; Opus reviews |
+| Checks before the commit, effect policy, signer, switch, rights | `actor_runtime`, `deploy_activator` | Hostile Pack, kill test, removal proofs | **Opus** |
+| Moves of low and medium actors | One actor directory each | No changed line, tests as before | Astra |
+| Moves of high actors | One actor directory each | The same, and `claude_safety_tests` | **Opus** |
+| `ledger` and `actor-host` as crates | Their directories, manifests | Contract tests, full gate | **Opus** |
+| Views, preferences, texts in TypeScript | One actor directory each | Replay against the Rust version | Astra |
+
+### What today's migration should do where it touches a file anyway
+
+Store the digest or number of the state's shape beside it; refuse unknown effect kinds
+before the commit; stable tagged names; permit and Claude check when the effect is sent; new
+actors as pure functions without `AppState`, in one directory; no new cast of
+`request.json()`. That Packs have their own share of the delivery queue, and cannot use a
+Rust actor's effect ID or send it a message, is done [C].
+
+### Questions for the owner
+
+1. May the coordinator approve ordinary high changes on the evidence, so that only
+   loosening needs you? Recommended.
+2. Two model families for the six areas of the table in section 14? Recommended. It about
+   doubles their review cost.
+3. Start N2 to N4 now? Recommended. N5 as a trial after batch 49.
+4. May a change without high parts enter the integration branch with the light lane, while
+   every release has the full gate? Recommended.
+5. A crate only after 30 quiet days: the ledger then becomes one at the end of January at
+   the earliest. Its test shell gives the speed before that. Agreed?
 
 ### Biggest risks
 
-- **The general APIs become a second framework.** So each starts small, and grows only for
-  a second user.
-- **Less changes gain than hoped.** T2 helps two small Packs. Most domains gain only at T6.
-- **Code in TypeScript drifts around Rust limits.** The hostile Pack test and handlers per
-  component hold it.
-- **The generator is ours to maintain.** About 700 dense lines in the trial; the closed set
-  keeps it small.
+- **The levels become noise.** If too much is high, nobody looks. So the count of high
+  changes is reported each month, and domains are split into a high and a low part.
+- **Less gain than hoped.** T2 helps two small Packs. Most domains gain only at T6.
+- **The general APIs become a second framework.** So each starts small and grows only for a
+  second user.
+- **The generator is ours to maintain.** About 700 dense lines in the trial.
 - **Bugs at a rewrite.** Each domain is replayed against its Rust version before the move.
 
-### What the trial leaves open
+### Not verified
 
-Fixes by an agent from messages alone; the comparison in Rust; signing; the baseline after
-several switches; scan, epoch and sweep on real data; equal reasons in both languages;
-comments in output; limits for maps in TypeSpec; generation and type check time at 50
-contracts.
+The saving of tests in crates of their own; edit times of `actor-host` as a crate; the
+SQLite authorizer for rows; `protects!`; the times of the light lanes as a whole; the first
+levels, which were set by reading and not by a tool; hours. From the trial of the generator:
+fixes by an agent from messages alone, the comparison in Rust, signing, scan and sweep on
+real data, check time at 50 contracts.
 
 ## Delta
 
@@ -659,17 +495,48 @@ stopped, sessions, sending, stopping and sign-in go on.
 
 - Verified-by: manual:Load descriptors over each limit and Packs that crash, loop and take 10 seconds. Watch memory and the wakes of a session. Then stop all Packs and use Matrix.
 
-### ADDED req-rt5w08: Rust APIs are general and change rarely
+### ADDED req-rt5w08: Core crates have a stable API
 
-Dependencies between crates point one way. A public API has no business names. A change of
-it is shown by the gate and needs a reason.
+A part becomes a crate only when it passes the five points of section 12. The API of each
+is recorded, general and small. The gate refuses an upward dependency, a business or
+provider name, and every removed or changed item without an approved change package.
+Additions are allowed.
 
-- Verified-by: manual:In a scratch branch add an upward dependency, a business name in a public API and a breaking change. Check that the gate refuses each.
+- Verified-by: manual:In a scratch branch add an upward dependency, a business name in a public API, a removal without approval and an addition. Check that only the addition passes.
+
+### ADDED req-rt5w09: A component is one directory
+
+Code, contract, state, effects, tests and manifest of an actor or critical part are in one
+directory. Other components use only its contract.
+
+- Verified-by: manual:Import a private file of another actor in Rust and in TypeScript, and put a TypeScript file outside every component. Check that each is refused.
+
+### ADDED req-rt5w10: The level follows from what a component may do
+
+The level is computed from declared capabilities and messages. An author can only raise
+it. The host refuses an effect or message that is not declared, before the commit. A path
+without a manifest is high, and shared code has the highest level of its users.
+
+- Verified-by: manual:Run the seven cases of the risk tool in section 16, and let an actor propose an undeclared effect. Check that nothing is committed.
+
+### ADDED req-rt5w11: A high change needs its evidence
+
+The gate fails when the review, the proofs or the tests that the level demands are missing
+or are older than the last edit. A lower level, a removed check and a new high capability
+need the owner.
+
+- Verified-by: manual:Edit a high file after its review, remove a proof, and lower a level. Check that the gate refuses each.
+
+### ADDED req-rt5w12: Every release passes the full gate
+
+The light lane only decides what may enter the integration branch.
+
+- Verified-by: manual:Try to build a release from a commit that passed only the light lane.
 
 ## Verification
 
-This text changes no behaviour. It had design reviews with risk `high`, because it
-touches effects, access and stored state. Each stage replaces its `manual:` anchors with
+This text changes no behaviour. The accepted version had design reviews with risk `high`,
+because it touches effects, access and stored state. This revision needs them again. Each stage replaces its `manual:` anchors with
 tests before its switch is used.
 
 - Verified-by: manual:Before each stage run the Claude check of chg-n24pzc and compare all commands sent to a fake Machine with the release before.
