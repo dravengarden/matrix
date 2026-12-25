@@ -24,8 +24,13 @@ export function difference(left, right) {
   return { at, left: part(left), right: part(right) };
 }
 
+// A text of one block is written as a plain string where no cache mark stands.
 const plain = (value) =>
-  JSON.stringify(value, (key, item) => (key === "cache_control" ? undefined : item));
+  JSON.stringify(value, (key, item) => {
+    if (key === "cache_control") return undefined;
+    const single = key === "content" && Array.isArray(item) && item.length === 1 && item[0];
+    return single && single.type === "text" ? single.text : item;
+  });
 
 /**
  * Whether `later` goes on from `earlier`: same model, system prompt and tools,

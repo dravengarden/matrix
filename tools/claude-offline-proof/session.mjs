@@ -1,6 +1,6 @@
 // One Claude Code process of this proof with its own fake API, home, workspace
 // and, behind the launcher, its own fake target.
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync, utimesSync } from "node:fs";
 import { chmod, cp, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
@@ -126,7 +126,7 @@ export class Session {
   calls(kind, id) {
     const mark = `printf '{"tool":"bash","id":"%s","side":"%s"}\\n' ${id} "$PROOF_SIDE" >> ${this.marks}`;
     if (kind === "wait") {
-      const command = `${mark}; until [ -e ${this.gate} ]; do sleep 0.1; done`;
+      const command = `${mark}; cat ${this.gate}`;
       return [["Bash", { command, description: "wait" }]];
     }
     return [
@@ -143,6 +143,7 @@ export class Session {
     await writeFile(this.marks, "");
     await writeFile(this.canary, "CANARY\n");
     await writeFile(join(this.work, "CLAUDE.md"), "Project notes of the proof.\n");
+    execFileSync("mkfifo", [this.gate]);
     this.rewindCanary();
     // Every hook names its event and the side it ran on.
     const hooks = Object.fromEntries(

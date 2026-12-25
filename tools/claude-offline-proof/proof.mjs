@@ -49,7 +49,7 @@ async function open(name, mode) {
  * Asks one side question and says everything it changed. `act` runs after the
  * question was sent; the reply is awaited for `ms`, and then it is cancelled.
  */
-async function aside(session, kind, id, { history, act, ms = 45000, idle = true } = {}) {
+async function aside(session, kind, id, { history, act, ms = 45000, idle = true, early = false } = {}) {
   await sleep(700);
   session.rewindCanary();
   const before = {
@@ -105,7 +105,8 @@ async function aside(session, kind, id, { history, act, ms = 45000, idle = true 
   };
   (session.asides ??= []).push(result);
   const what = `${kind} ${id}`;
-  check(session, `${what}: exactly one API request`, seen.length !== 1 && result.requests);
+  const right = early ? seen.length <= 1 : seen.length === 1;
+  check(session, `${what}: ${early ? "at most" : "exactly"} one API request`, !right && result.requests);
   check(
     session,
     `${what}: no request is left open`,
@@ -271,8 +272,20 @@ const scenarios = {
   ...failures("stopped", [
     ["hang", "e1", { act: cancelOnceSeen("e1"), ms: 5000 }],
     ["midhang", "e2", { act: cancelOnceSeen("e2"), ms: 5000 }],
-    ["text", "e3", { act: async (cancel) => cancel(), ms: 5000, some: true }],
+    ["text", "e3", { act: async (cancel) => cancel(), ms: 5000, early: true }],
   ]),
+  // The CLI repeats a failed question by itself and says so first. Whether a
+  // cancel at that notice comes before the second request.
+  ...failures(
+    "curbed",
+    [
+      ["s429", "k1"],
+      ["s500", "k2"],
+      ["s529", "k3"],
+      ["drop", "k4"],
+      ["middrop", "k5"],
+    ].map(([kind, id]) => [kind, id, { act: cancelAtRetry, ms: 5000 }]),
+  ),
   // The worker behind the session ends while a question runs.
   async gone(mode) {
     const session = await open("gone", mode);
@@ -318,6 +331,13 @@ function cancelOnceSeen(id) {
   };
 }
 
+async function cancelAtRetry(cancel, _request, session) {
+  const from = session.frames.length;
+  const retry = () => session.frames.slice(from).find((frame) => frame.status === "api_retry");
+  await until(retry, "a notice of a repeat");
+  cancel();
+}
+
 function failures(name, questions) {
   return {
     async [name](mode) {
@@ -348,6 +368,7 @@ function twins() {
       ["cut", "idletwin"],
       ["silent", "idletwin"],
       ["stopped", "idletwin"],
+      ["curbed", "idletwin"],
       ["parted", "idletwin"],
       ["fresh", "idletwin"],
     ];

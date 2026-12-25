@@ -1,13 +1,16 @@
 // The Messages API of this proof, on loopback only. It records every request as
-// received and answers by the marker in the last message: `ASIDE:<kind>:<id>`
+// received and answers by the last marker after the
+// latest answer: `ASIDE:<kind>:<id>`
 // in a side question, `MAIN:<kind>:<id>` in a prompt.
 import { createServer } from "node:http";
 
 const MARK = /\b(ASIDE|MAIN):([a-z0-9]+):([a-z0-9-]+)/g;
 
+// The CLI may put messages of its own after a prompt, but never after the
+// answer to it.
 function lastMark(messages) {
-  const content = messages?.at(-1)?.content;
-  const text = typeof content === "string" ? content : JSON.stringify(content ?? "");
+  const from = (messages ?? []).findLastIndex((message) => message.role === "assistant");
+  const text = JSON.stringify((messages ?? []).slice(from + 1));
   return [...text.matchAll(MARK)].at(-1);
 }
 
