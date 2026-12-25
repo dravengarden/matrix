@@ -197,8 +197,10 @@ async fn same_answers(store: &Store, ledger: &Ledger, all: &[Record]) {
 
 /// What was told is settled, so the notices can move.
 async fn settled(store: &Store) -> NoticeHold {
-    let settled = "UPDATE managed_call_notices SET state='consumed'";
-    store.execute_for_test(settled).await.unwrap();
+    for table in ["managed_call_notices", "approval_notices"] {
+        let settled = format!("UPDATE {table} SET state='consumed'");
+        store.execute_for_test(&settled).await.unwrap();
+    }
     store.hold_notices().unwrap()
 }
 

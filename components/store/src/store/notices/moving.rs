@@ -109,28 +109,31 @@ impl Store {
     }
 
     /// Move the notices and all that write them into the ledger of the open Home,
-    /// each row as it is, also the open ones. `hold` keeps this process from handing
+    /// each row as it is. Only if all of them are over, and no session holds or tells
+    /// anything of them: see `nothing_is_open`. `hold` keeps this process from handing
     /// out or settling a notice meanwhile, and `calls_may_run` was not called yet: so
-    /// all of them are only rows. Nothing is sent, started or asked. The recovery of
-    /// this start goes on with what it finds in the ledger. From the mark on, the main
-    /// Store refuses every change of the old rows.
+    /// all of them are only rows. Nothing is sent, started or asked. From the mark on, the
+    /// main Store refuses every change of the old rows.
     ///
     /// # Errors
     /// `rollback_release_unverified` until this release writes all of these formats
     /// and this host allows it. When one row cannot be taken over as it is, none is.
     /// A failure leaves everything in the main Store.
-    pub async fn move_notices(
+    pub(in crate::store) async fn move_notices(
         &self,
         hold: &NoticeHold,
         home: &Path,
         ledger: &Ledger,
         floor: &Path,
     ) -> Result<()> {
-        self.move_notices_as(hold, home, ledger, floor, ledger_format::WRITES)
+        let writes = self.moved.writes();
+        self.move_notices_as(hold, home, ledger, floor, writes, true)
             .await
     }
 
-    /// The move of a later release, which writes the formats.
+    /// The move of a later release, which writes the formats. It takes calls, commands
+    /// and workflows that are open too, as if their actors had begun them. An open notice
+    /// or watch is refused here as well.
     ///
     /// # Errors
     /// Like `move_notices`.
@@ -143,7 +146,7 @@ impl Store {
         floor: &Path,
     ) -> Result<()> {
         let writes = ledger_format::NOTICE_WRITERS;
-        self.move_notices_as(hold, home, ledger, floor, writes)
+        self.move_notices_as(hold, home, ledger, floor, writes, false)
             .await
     }
 
@@ -154,6 +157,7 @@ impl Store {
         ledger: &Ledger,
         floor: &Path,
         writes: &'static [u32],
+        only_finished: bool,
     ) -> Result<()> {
         let reads = ledger_format::reader_floor(floor);
         let allowed = |format| writes.contains(format) && reads >= *format;
@@ -174,12 +178,16 @@ impl Store {
         }
         ensure!(there == [false; 5], "only some of them are in the ledger");
         self.moved.calls.none_runs()?;
+        if only_finished {
+            self.is_quiet(ledger).await?;
+        }
         // Before the marks, so that a refusal does not even hold anything up.
         CallTables::read_main(self).await?;
         TaskTables::read_main(self).await?;
         WorkflowTables::read_main(self).await?;
         WatchTables::read_main(self).await?;
         NoticeTables::read_main(self).await?;
+        self.fence_all_deletions().await?;
         let changes = ["INSERT", "UPDATE"];
         self.fence_moved::<CallTables>(&calls::FENCED, &changes)
             .await?;
@@ -201,7 +209,51 @@ impl Store {
         ];
         let all: Vec<_> = all.into_iter().flatten().collect();
         ensure!(all.len() == 5, "only some of them are in the ledger");
-        self.move_together(all, home, ledger, floor, writes).await
+        let last = only_finished.then(|| self.nothing_is_open());
+        self.move_together(all, home, ledger, floor, writes, last)
+            .await
+    }
+
+    /// See `fence_deletions`. Every table that has a row on either way.
+    async fn fence_all_deletions(&self) -> Result<()> {
+        self.fence_deletions::<CallTables>(&calls::FENCED).await?;
+        self.fence_deletions::<TaskTables>(&tasks::FENCED).await?;
+        self.fence_deletions::<WorkflowTables>(&workflows::FENCED)
+            .await?;
+        self.fence_deletions::<WatchTables>(&["peer_watches"])
+            .await?;
+        let notices = MOVES.map(|(kind, _)| kind_table(kind));
+        self.fence_deletions::<NoticeTables>(&notices).await
+    }
+
+    /// Move all of it back into the main Store, while `hold` keeps this process from any
+    /// work. Only if all of it is over, like the way there. The sessions stay with their
+    /// actors. Nothing is sent, started or asked.
+    ///
+    /// # Errors
+    /// When work is open, or the main Store does not have every row afterwards. A failure
+    /// leaves everything in the ledger.
+    pub(in crate::store) async fn return_work(
+        &self,
+        hold: &NoticeHold,
+        ledger: &Ledger,
+    ) -> Result<()> {
+        ensure!(hold.is_of(self), "the hold of another Store");
+        self.moved.calls.none_runs()?;
+        // The order in which the rows are written: a notice names its work.
+        let all = vec![
+            self.go_back::<CallTables>().await?,
+            self.go_back::<TaskTables>().await?,
+            self.go_back::<WorkflowTables>().await?,
+            self.go_back::<WatchTables>().await?,
+            self.go_back::<NoticeTables>().await?,
+        ];
+        let look = ledger.clone();
+        tokio::task::spawn_blocking(move || look.read(super::open::nothing_in_ledger)).await??;
+        // The main Store may be one that another release prepared for the way there.
+        self.fence_all_deletions().await?;
+        let last = Box::new(super::open::nothing_in_ledger);
+        self.return_together(all, ledger, last).await
     }
 }
 

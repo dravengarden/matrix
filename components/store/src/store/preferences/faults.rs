@@ -22,6 +22,18 @@ pub async fn waiting_at<T>(
     WAIT.scope((point, test), work).await
 }
 
+type Meanwhile = (&'static str, Box<dyn Fn() + Send + Sync>);
+tokio::task_local! { static MEANWHILE: Meanwhile; }
+
+/// Run `work`, and `other` at the moment when it reaches `point`.
+pub async fn meanwhile_at<T>(
+    point: &'static str,
+    other: impl Fn() + Send + Sync + 'static,
+    work: impl Future<Output = T>,
+) -> T {
+    MEANWHILE.scope((point, Box::new(other)), work).await
+}
+
 /// Run `work` so that it fails at `point`.
 pub async fn failing_at<T>(point: &'static str, work: impl Future<Output = T>) -> T {
     FAIL.scope(point, work).await
@@ -45,6 +57,11 @@ pub fn hit(point: &str) -> Result<()> {
             test.wait();
         });
     }
+    let _ = MEANWHILE.try_with(|(at, other)| {
+        if *at == point {
+            other();
+        }
+    });
     if FAIL.try_with(|fail| *fail == point).unwrap_or_default() {
         bail!("failed {point}");
     }
