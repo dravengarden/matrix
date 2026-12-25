@@ -2,9 +2,8 @@
 
 ## Context
 
-Status: **proposed**, revised after two design reviews and a follow-up. No product code
-exists. Work starts after the legacy Hub is gone (chg-n24pzc, Stage 11). Points marked
-**decided** come from the owner. All others are open until this change has been reviewed.
+Status: **accepted** by the owner on 2026-12-25, after two design reviews and a follow-up.
+No product code exists. Work starts after the legacy Hub is gone (chg-n24pzc, Stage 11).
 
 **Decided:**
 
@@ -19,6 +18,19 @@ exists. Work starts after the legacy Hub is gone (chg-n24pzc, Stage 11). Points 
    right fix.
 5. No hot-updated actor can reach or relax the Claude account rules, sign-in,
    credentials or the effect policy.
+6. A signer apart from the test worker signs new versions of harmless components by itself.
+   The owner approves each version of a component that can cause a prompt, a session, a
+   fetch or an approval (section 11).
+7. A bad version goes back by itself only if the way back is free. Otherwise the component
+   stops and the owner is told (section 8).
+8. Hot update opens with `session-supervisor`, then `quota-hold` as a shadow. Swarm and
+   Automations follow after T4.
+9. The first domain that moves is the views of Signals, then preferences for records. Not
+   pinned documents: they hold Objects.
+10. The crate split does not wait for the generator. `contract` is the first new crate, and
+    T1 and T2 run beside the split.
+11. The cloud control plane shares the contracts for messages and samples. Its settings
+    schema stays in Rust (chg-zzyvak).
 
 Evidence marks: **[M]** measured, **[C]** read in code at `adcadc4cf` (the integration
 branch of the migration; the files are not all on `main` yet), **[A]** assumed or
@@ -214,8 +226,8 @@ A decoder for an object builds a new object from checked fields, so the compiler
 that each field was read. The guards of the scalars are the only code that has to be
 trusted, and the samples and random tests cover them.
 
-**Trial** (outside the product; the real swarm commands, state and one effect; 11
-command variants) [M]:
+**Trial** (outside the product, sources kept as `matrix-evidence/contract-generator-trial`;
+the real swarm commands, state and one effect; 11 command variants) [M]:
 
 | What | Result |
 | --- | --- |
@@ -408,7 +420,7 @@ left out.
 - **Who signs.** A signer apart from the worker that runs Pack tests. It checks the commit
   on `main`, the receipt of the gate and the digest. It signs by itself only for components
   that cannot cause a prompt, a session, a fetch or an approval. The others, from T4, need
-  the owner for each version, at least at first.
+  the owner for each version.
 - **A ceiling per component** in the host configuration, empty by default: name prefix of
   its actors, effect kinds with their targets, operations, views, resources, rate, memory.
   More than that needs the owner.
@@ -534,17 +546,6 @@ replay, bundle and budgets, public names, and preflight against a workerd and th
 *installed* host version. Everything else needs the full gate, also the Host ABI, a ceiling,
 the generator, the compiler and workerd.
 
-### Open questions for the owner
-
-| Question | Recommendation |
-| --- | --- |
-| Who signs? | As in section 11: by itself for harmless components, with your approval for the others |
-| Does a bad version go back by itself? | Yes, if the way back is free. Otherwise the component stops and you are told |
-| First Pack with hot update | `session-supervisor`, then `quota-hold` as a shadow. Swarm and Automations after T4 |
-| First domain that moves | Views of Signals, then preferences for records. Not pinned documents: they hold Objects |
-| Does the generator have to be finished before the crate split? | No. `contract` is the first new crate, and T1 and T2 run beside the split |
-| Does the cloud control plane use the same contracts? | For messages and samples yes. Its settings schema stays in Rust (chg-zzyvak) |
-
 ## Migration / Compatibility
 
 | Stage | Content | Done when |
@@ -667,7 +668,7 @@ it is shown by the gate and needs a reason.
 
 ## Verification
 
-This text changes no behaviour. It needs a design review with risk `high`, because it
+This text changes no behaviour. It had design reviews with risk `high`, because it
 touches effects, access and stored state. Each stage replaces its `manual:` anchors with
 tests before its switch is used.
 
