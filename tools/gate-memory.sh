@@ -27,12 +27,15 @@ gate_budget() {
   gate_memory_mib=$((bytes / 1048576))
   tokens=$((cores > 4 ? cores - 4 : 2))
   serial=0
-  # Every Cargo lane has one implicit job outside the shared FIFO. At
-  # 20 GiB even one lane with two extra tokens exhausted the slice.
+  # Every Cargo lane has one implicit job outside the shared FIFO.
   if ((gate_memory_mib < 32768)); then
     serial=1
     tokens=0
+    # Cargo prefers an inherited jobserver to CARGO_BUILD_JOBS. Fleet
+    # supplies both flags, so otherwise a single lane still fans out.
+    unset CARGO_MAKEFLAGS MAKEFLAGS MFLAGS
     cargo_js=CARGO_BUILD_JOBS=1
+    export "$cargo_js"
   else
     cargo_js="MAKEFLAGS=--jobserver-auth=fifo:$1"
   fi
