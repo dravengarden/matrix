@@ -8,7 +8,7 @@ use crate::{
     actor_ledger::Connection,
     store::managed_calls::approvals::{
         ApprovalScopeKind, ManagedCallApproval as Approval,
-        steps::{Asked, elapsed, over, pinned},
+        steps::{Asked, elapsed, launches, open, over, pinned},
     },
 };
 
@@ -39,6 +39,24 @@ pub fn live(
     let which = "parent=? AND request=? AND scope_kind=? AND scope=? AND live";
     let found = entries(db, which, [parent, request, kind.code(), scope])?.pop();
     Ok(found.filter(|found| found.expires_at_ms > now_ms || pinned(found)))
+}
+
+/// Whether the parent waits for a person, or for the launch of what one allowed.
+///
+/// # Errors
+/// See [`one`].
+pub fn any_open(db: &Connection, parent: &str) -> Result<bool> {
+    let live = entries(db, "parent=? AND live", [parent])?;
+    Ok(live.iter().any(open))
+}
+
+/// Whether this approval still allows a call for this request.
+///
+/// # Errors
+/// See [`one`].
+pub fn allows(db: &Connection, parent: &str, approval: &str, request: &str) -> Result<bool> {
+    let found = one(db, parent, approval)?;
+    Ok(found.is_some_and(|found| found.request_id == request && launches(&found)))
 }
 
 /// How often the list of questions for this parent has changed.

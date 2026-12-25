@@ -175,7 +175,7 @@ async fn deliver_failure(fixture: &Fixture, target: &str) -> String {
     );
     let registration =
         registry::Registration::new(state.clone(), reserve().unwrap().unwrap(), &watch);
-    recovery::persist(state.store.as_ref().unwrap(), &watch.record).await;
+    recovery::persist(state, state.store.as_ref().unwrap(), &watch.record).await;
     let (terminal, result) = completion(state, &watch, &Outcome::Stopped(Status::Crashed), None)
         .await
         .unwrap();
@@ -455,7 +455,7 @@ async fn startup_failure_batched_notice_uses_actual_carrier_and_draft_guard() {
             format!("execution-initial:{target}"),
             true,
         );
-        recovery::persist(state.store.as_ref().unwrap(), &watch.record).await;
+        recovery::persist(state, state.store.as_ref().unwrap(), &watch.record).await;
         let (terminal, _) = completion(state, &watch, &Outcome::Stopped(Status::Crashed), None)
             .await
             .unwrap();
