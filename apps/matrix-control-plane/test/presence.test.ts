@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import type { ReportAnswer } from "../src/report";
 import { MINUTE, Simulation } from "./fixtures";
 
@@ -120,6 +120,27 @@ test("a receiver that is down for an hour gets each alarm once, with growing wai
     states.set(incident, [...(states.get(incident) ?? []), state]);
   }
   expect([...states.values()]).toEqual([["opened", "resolved"], ["opened"]]);
+});
+
+test("an end that the limit of the receiver turns away is in the log, and comes later", async () => {
+  const fleet = new Simulation();
+  await fleet.run(1, "home-1");
+  await fleet.pass(15 * MINUTE);
+  const log = spyOn(console, "warn").mockImplementation(() => undefined);
+  try {
+    // This is what hermesReceiver makes of a 429.
+    fleet.answer = "retry";
+    await fleet.run(60, "home-1");
+    expect(fleet.summary).toEqual(["home-1 home_silent opened"]);
+    expect(fleet.owed).toBe(1);
+    expect(log.mock.calls[0]).toEqual(['{"event":"alarm_owed","outcome":"retry","attempts":1}']);
+  } finally {
+    log.mockRestore();
+  }
+  fleet.answer = "accepted";
+  await fleet.run(10, "home-1");
+  expect(fleet.summary).toEqual(["home-1 home_silent opened", "home-1 home_silent resolved"]);
+  expect(fleet.owed).toBe(0);
 });
 
 test("a refused alarm stays owed and is tried once an hour", async () => {

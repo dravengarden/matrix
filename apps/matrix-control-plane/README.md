@@ -43,6 +43,11 @@ Home                                       Cloudflare
   them; waits grow from 30 seconds to 10 minutes. "resolved" waits for "opened".
   Each alarm keeps the receiver of its time: another `receiver` is for new alarms only, so
   what Hermes is owed still goes to Hermes. Leave its URL and token in place until then.
+- Hermes sends the beginning of a P1 or P2 incident to the phone and as an email. Its end is
+  **only visible in the Hermes app**, and it does not close the beginning: that stays active
+  until somebody closes it there. Hermes will get a real resolved state as a change of its own.
+- Hermes takes 12 beginnings and 12 ends an hour. What is above waits here, with a line
+  `alarm_owed` in the log for each attempt, and goes out later.
 - **If Cloudflare is down, nobody notices.** Hermes runs there too.
 
 ## Contract with the Home
@@ -186,7 +191,8 @@ WantedBy=timers.target
 
 1. Start the unit by hand. It prints `"state":"healthy"`. Any problem is an exit code
    other than 0 and a line in the journal.
-2. Stop the timer for 16 minutes. One message arrives. Start it: after 5 minutes one more.
+2. Stop the timer for 16 minutes. One message arrives. Start it: after 5 minutes the Hermes
+   app shows that it ended, without a message.
 
 ## Cost
 
