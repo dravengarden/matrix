@@ -65,6 +65,25 @@ fn limit(key: &str) -> Limit {
     }
 }
 
+/// One prompt of the session or account `key`.
+pub(in crate::actor_ledger) fn charge(tx: &Connection, key: &str, now: i64) -> Result<()> {
+    let balance = Balance {
+        key: (key, SOURCE),
+        reason: HoldReason::Prompts,
+        limit: limit(key),
+        until_owner: true,
+    };
+    balance.charge(tx, 1, now)
+}
+
+/// Points of `key` that are used at `now`, in percent of its limit.
+#[cfg(test)]
+pub(in crate::actor_ledger) fn percent(db: &Connection, key: &str, now: i64) -> Result<i64> {
+    let limit = limit(key);
+    let left = super::left(db, (key, SOURCE), limit, now)?;
+    Ok((limit.points - left) * 100 / limit.points)
+}
+
 /// Whether the automatic prompts of this session or account wait.
 ///
 /// # Errors
@@ -95,13 +114,7 @@ impl<D: CoreTables> CoreTx<'_, D> {
         self.prepare_cached("INSERT INTO guard_prompts VALUES(?,?,?)")?
             .execute(params![effect, payer.session, payer.account])?;
         for key in payer.keys() {
-            let balance = Balance {
-                key: (key, SOURCE),
-                reason: HoldReason::Prompts,
-                limit: limit(key),
-                until_owner: true,
-            };
-            balance.charge(self, 1, now)?;
+            charge(self, key, now)?;
         }
         Ok(())
     }

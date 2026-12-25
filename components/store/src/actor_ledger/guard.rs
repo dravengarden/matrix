@@ -149,6 +149,19 @@ pub struct Lane {
     pub source: Source,
 }
 
+/// Kinds of actors whose effects prompt an agent without a limit on prompts. What such
+/// an actor asks of itself could keep prompting, so it waits for the owner and is not
+/// slowed. A kind leaves this list when its prompts are paid like those of a session.
+const PROMPT_UNPAID: [&str; 3] = ["automation", "automation-body", "swarm"];
+
+impl Lane {
+    fn waits_for_owner(&self) -> bool {
+        self.source.waits_for_owner()
+            || (matches!(self.source, Source::Wakes | Source::Effects)
+                && PROMPT_UNPAID.contains(&kind_of(&self.actor)))
+    }
+}
+
 /// Why something waits for the owner. The names are those of the signal
 /// `actor.work_held`. The last two raise an alarm only: the entry or effect itself
 /// says that it waits.
@@ -269,6 +282,12 @@ pub(super) fn take(
 pub(super) fn left(db: &Connection, key: (&str, &str), limit: Limit, now: i64) -> Result<i64> {
     // A part of a point is no point.
     Ok((limit.points * POINT - used(db, key, limit, now)?).div_euclid(POINT))
+}
+
+/// Points of the whole Home that are used at `now`, in percent.
+#[cfg(test)]
+pub(super) fn home_percent(db: &Connection, now: i64) -> Result<i64> {
+    Ok((HOME.points - left(db, HOME_KEY, HOME, now)?) * 100 / HOME.points)
 }
 
 const HOLDS: &str = "SELECT id,reason,actor,source,points,held_at_ms,until_ms,enforced
@@ -539,7 +558,7 @@ pub(super) fn pay(tx: &Connection, lane: &Lane, points: i64, now: i64) -> Result
         key: (&lane.actor, &source),
         reason: HoldReason::Lane,
         limit: lane.source.limit(),
-        until_owner: lane.source.waits_for_owner(),
+        until_owner: lane.waits_for_owner(),
     };
     balance.charge(tx, points, now)?;
     if lane.source != Source::Person {

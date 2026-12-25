@@ -377,6 +377,28 @@ fn wakes_and_reports_are_slowed_and_never_held() -> Result<()> {
     Ok(())
 }
 
+/// Their effects prompt, and nothing pays for that yet.
+#[test]
+fn automations_and_swarms_wait_for_the_owner_instead() -> Result<()> {
+    let dir = tempdir()?;
+    let mut home = open(dir.path())?;
+    home.enforce_guard()?;
+    for actor in ["automation:a", "swarm:s", "session:s"] {
+        for source in [Source::Wakes, Source::Effects] {
+            home.use_up(actor, source)?;
+        }
+    }
+    let waits = |actor: &str| -> Result<Vec<bool>> {
+        let held = holds(&home.db)?.into_iter();
+        let held = held.filter(|hold| hold.actor == actor);
+        Ok(held.map(|hold| hold.until_ms.is_none()).collect())
+    };
+    assert_eq!(waits("automation:a")?, [true, true]);
+    assert_eq!(waits("swarm:s")?, [true, true]);
+    assert_eq!(waits("session:s")?, [false, false]);
+    Ok(())
+}
+
 #[test]
 fn an_outcome_is_stored_whatever_its_lane_says() -> Result<()> {
     let dir = tempdir()?;

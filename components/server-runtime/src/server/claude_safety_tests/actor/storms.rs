@@ -284,3 +284,68 @@ async fn a_machine_that_is_away_holds_no_lane_and_then_forty_notices_leave() {
     assert_eq!(reasons, [HoldReason::Prompts]);
     actors.end(End::Release).await;
 }
+
+/// What the actor of the session did so far: calls of the host, reports of effects, and
+/// what its turns added.
+fn turns(actors: &Actors) -> [i64; 3] {
+    let read = |db: &crate::actor_ledger::Connection| {
+        let count = |query: &str| db.query_row(query, [], |row| row.get(0));
+        let of = "FROM seen_ops JOIN log USING(receipt) WHERE actor='session:s' AND op_id";
+        Ok([
+            count(&format!("SELECT count(*) {of} NOT LIKE 'matrix.%'"))?,
+            count(&format!("SELECT count(*) {of} LIKE 'matrix.effect.%'"))?,
+            count(
+                "SELECT (SELECT count(*) FROM messages JOIN log USING(receipt) WHERE actor='session:s')
+                    +(SELECT count(*) FROM wakes JOIN log USING(receipt) WHERE actor='session:s')
+                    +(SELECT count(*) FROM effects JOIN log USING(receipt) WHERE actor='session:s')",
+            )?,
+        ])
+    };
+    actors.host.ledger().read(read).unwrap()
+}
+
+/// The load that `tools/guard-load.py` derives from prompts and turns takes these numbers
+/// for one prompt and for one restart.
+#[tokio::test]
+async fn a_prompt_and_a_restart_cost_no_more_than_the_derived_load_says() {
+    const ROUNDS: i64 = 5;
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let mut actors = guarded(directory.path(), &machine).await;
+    // The first one also starts the worker.
+    for kind in ["first", "person", "automatic", "notice"] {
+        let before = turns(&actors);
+        for n in 0..ROUNDS {
+            let id = if kind == "notice" {
+                format!("call-notice:{n}")
+            } else {
+                format!("{kind}{n}")
+            };
+            let command = match kind {
+                "automatic" => automatic(&id),
+                "notice" => tell(&id),
+                _ => submit(&id),
+            };
+            give(&actors.host, "s", &id, &command).await;
+            let heard = || machine.delivered().iter().any(|it| it.id == id);
+            until(&actors, "the prompt arrives", heard).await;
+            machine.finish("s");
+            actors.stage("s", None).await;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let after = turns(&actors);
+        let cost: Vec<_> = (0..3).map(|n| after[n] - before[n]).collect();
+        eprintln!("RECORDED {ROUNDS} of {kind}: calls, reports, added {cost:?}");
+        assert!(cost[0] + cost[2] <= ROUNDS * 10, "{kind}: {cost:?}");
+        assert!(cost[1] <= ROUNDS, "{kind}: {cost:?}");
+    }
+    let before = turns(&actors);
+    actors.end(End::Release).await;
+    actors = next(directory.path(), &machine).await;
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    let after = turns(&actors);
+    let cost: Vec<_> = (0..3).map(|n| after[n] - before[n]).collect();
+    eprintln!("RECORDED a restart: calls, reports, added {cost:?}");
+    assert!(cost.iter().sum::<i64>() <= 15, "{cost:?}");
+    actors.end(End::Release).await;
+}
