@@ -2,10 +2,14 @@
 //! started again. Half of the sessions are the Hub's and half have an actor. For the Hub
 //! this is the first send of what a person asked for, and it is the same for an actor: in
 //! the common turn of the account, and never while the account is on hold.
+use std::time::Instant;
+
 use super::*;
 
 const HUBS: [&str; 2] = ["hub-0", "hub-1"];
 const ACTORS: [&str; 2] = ["actor-0", "actor-1"];
+/// Longer than the 15 seconds between two starts of one account, shorter than two of them.
+const TURN: Duration = Duration::from_secs(25);
 
 /// Every session asked for a worker that never came, and the connection was lost. The
 /// process knows that no prompt left, has stored it, and is killed.
@@ -89,12 +93,38 @@ async fn leaves(prompts: Arc<Prompts>, host: Arc<Host>, session: &str) {
     panic!("{session} never left");
 }
 
+/// What is recorded of every session, and when each asked for its worker.
+fn recorded(hub: &HubController, machine: &Machine, before: usize, begun: Instant) -> String {
+    let sessions = HUBS.iter().chain(&ACTORS).map(|session| {
+        let meta = hub.hub().session_info(session).unwrap().meta;
+        let queued = (hub.hub().queue_and_drafts(session, |_| true)).map(|(queue, _)| queue.len());
+        format!(
+            "{session}: {:?} queued {queued:?} waits {:?}",
+            meta.status, meta.resource_wait
+        )
+    });
+    let sessions = sessions.collect::<Vec<_>>().join("; ");
+    let asked = machine.asked_to_start().split_off(before);
+    let asked: Vec<_> = (asked.iter())
+        .map(|(session, at)| format!("{session} at {:.1} s", (*at - begun).as_secs_f32()))
+        .collect();
+    format!(
+        "{:.1} s: {sessions}; asked: {asked:?}",
+        begun.elapsed().as_secs_f32()
+    )
+}
+
 async fn all_leave_in_turn(held: bool) {
     let directory = tempfile::tempdir().unwrap();
     let machine = Machine::default();
     never_left(directory.path(), &machine, held).await;
     let before = machine.asked_to_start().len();
+    let begun = Instant::now();
     let hub = HubController::start(directory.path(), &machine).await;
+    eprintln!(
+        "RECORDED held={held} start {}",
+        recorded(&hub, &machine, before, begun)
+    );
     let host = home(directory.path()).await;
     let prompts = Arc::new(handler(&hub, &host));
     for session in ACTORS {
@@ -119,6 +149,18 @@ async fn all_leave_in_turn(held: bool) {
         asking.spawn(leaves(Arc::clone(&prompts), Arc::clone(&host), session));
     }
     let all = HUBS.len() + ACTORS.len();
+    // Each start may only wait for its turn after the one before, not longer.
+    for count in 1..=all {
+        let turn = tokio::time::timeout(TURN, async {
+            while machine.asked_to_start().len() < before + count {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        });
+        let came = turn.await.is_ok();
+        let recorded = recorded(&hub, &machine, before, begun);
+        eprintln!("RECORDED held={held} {recorded}");
+        assert!(came, "start {count} did not come in its turn: {recorded}");
+    }
     assert!(machine.wait_for(all).await, "{}", hub.explain().await);
     while let Some(left) = asking.join_next().await {
         left.unwrap();
