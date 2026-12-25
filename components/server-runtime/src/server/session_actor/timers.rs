@@ -35,6 +35,31 @@ pub(super) fn wakeup_cmid(session: &str, at_ms: i64) -> String {
     format!("{WAKEUP_PREFIX}{session}-{at_ms}")
 }
 
+/// Estimate the first free turn in schedule order. Import arms equal times
+/// in draft order followed by the agent wakeup. A deferred draft has already
+/// taken its turn. This is only a retry time: the Hub checks again on delivery.
+fn retry_at(state: &State, at_ms: i64, position: Option<usize>, until_ms: i64) -> i64 {
+    let position = position.unwrap_or(state.drafts.len());
+    let ahead = state
+        .drafts
+        .iter()
+        .enumerate()
+        .filter(|(i, draft)| {
+            draft
+                .schedule
+                .as_ref()
+                .is_some_and(|at| (at.at_ms, *i) < (at_ms, position))
+                && !state.deferred.contains(&draft.id)
+        })
+        .count();
+    let wakeup_first = state.wakeup.as_ref().is_some_and(|held| held.at_ms < at_ms)
+        && schedule::unattended(state.unattended).is_some();
+    let turns = i64::try_from(ahead)
+        .unwrap_or(i64::MAX)
+        .saturating_add(i64::from(wakeup_first));
+    until_ms.saturating_add(turns.saturating_mul(schedule::OVERDUE_GAP_MS))
+}
+
 impl SessionActor {
     /// The same wake for later, if it must wait its turn. A wake whose draft is
     /// gone or was scheduled anew takes no turn.
@@ -45,14 +70,21 @@ impl SessionActor {
         due: &Due,
         state: &State,
     ) -> Result<Option<Decision<Value, Reply>>> {
-        let scheduled = state.drafts.iter().any(|draft| {
+        let position = state.drafts.iter().position(|draft| {
             let at_ms = draft.schedule.as_ref().map(|at| at.at_ms);
             draft.id == due.draft && at_ms == Some(due.at_ms)
         });
-        self.turn_of(id, now_ms, (due.at_ms, due.late), scheduled, |late| {
-            let due = due.clone();
-            Ok(serde_json::to_value(Due { late, ..due })?)
-        })
+        self.turn_of(
+            id,
+            now_ms,
+            (due.at_ms, due.late),
+            position.is_some(),
+            |late, until_ms| {
+                let until_ms = retry_at(state, due.at_ms, position, until_ms);
+                let due = due.clone();
+                Ok((until_ms, serde_json::to_value(Due { late, ..due })?))
+            },
+        )
     }
 
     pub(super) fn wakeup_waits(
@@ -67,10 +99,17 @@ impl SessionActor {
         let leaves = held.is_some_and(|held| held.id == due.wakeup && held.at_ms == due.at_ms)
             && !state.trash.refuses_work()
             && schedule::unattended(state.unattended).is_some();
-        self.turn_of(id, now_ms, (due.at_ms, due.late), leaves, |late| {
-            let due = due.clone();
-            Ok(serde_json::to_value(WakeupDue { late, ..due })?)
-        })
+        self.turn_of(
+            id,
+            now_ms,
+            (due.at_ms, due.late),
+            leaves,
+            |late, until_ms| {
+                let until_ms = retry_at(state, due.at_ms, None, until_ms);
+                let due = due.clone();
+                Ok((until_ms, serde_json::to_value(WakeupDue { late, ..due })?))
+            },
+        )
     }
 
     fn turn_of(
@@ -79,7 +118,7 @@ impl SessionActor {
         now_ms: i64,
         (at_ms, late): (i64, bool),
         leaves: bool,
-        again: impl Fn(bool) -> Result<Value>,
+        again: impl FnOnce(bool, i64) -> Result<(i64, Value)>,
     ) -> Result<Option<Decision<Value, Reply>>> {
         let Some(hub) = self.hub.as_ref().filter(|_| leaves) else {
             return Ok(None);
@@ -91,7 +130,7 @@ impl SessionActor {
             schedule::Due::Wait { until_ms } => {
                 let (events, sent) = (Vec::new(), None);
                 let mut wait = Decision::keep(Reply::Done { events, sent });
-                wait.wakes = vec![(until_ms, again(late)?)];
+                wait.wakes = vec![again(late, until_ms)?];
                 Some(wait)
             }
         })
