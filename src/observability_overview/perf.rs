@@ -188,7 +188,10 @@ pub(crate) fn read(
     if !output.scan.complete {
         for row in &mut output.rows {
             row.coverage = "incomplete";
-            row.verdict = "incomplete";
+            // More samples cannot take back a breach of the delivered ones.
+            if row.verdict != "breach" {
+                row.verdict = "incomplete";
+            }
             row.p95_upper_ms = None;
         }
     }

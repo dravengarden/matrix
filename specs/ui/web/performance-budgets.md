@@ -85,14 +85,20 @@ The owner still requires smooth swipe/scroll without interrupted input.
 Closed cohorts are desktop-blink, desktop-webkit, mobile-webkit (tablet
 included) and all as their union, with live principal-bound admission.
 WebKit expansion requires same-build overhead acceptance first. Legacy
-01–05 are Blink-calibrated; do not apply Blink criteria to WebKit by
-pooling. The shared UI-response 06 applies separately by engine/surface/
-kind/trigger, not as a physical-device smoothness assertion.
+01–06 are the Desktop Blink budgets. Desktop, Mobile and Tablet WebKit each
+have their own (`production.webkit_cohorts`, IDs with the suffix `-WEBKIT`);
+no verdict pools an engine or a surface with another one, and a cohort
+without budgets is `observed`. None is a physical-device smoothness assertion.
 
 Percentiles are fixed histogram bucket upper bounds (5,10,16,33,50,75,
 100,150,200,250,300,400,500,750,1000 ms), only if samples >=20, observed
 delivery coverage >=80% and complete/non-conflicting evidence supports the
 estimate. Missing/invalid/overflow-only populations are not pass.
+Low delivery stays `incomplete`, with one exception: a breach that the
+delivered samples already prove is a `breach` with `certain_breach`, its
+coverage still `incomplete` and its percentiles still absent. That is a
+recurring stall count, or a p95 that stays over the limit even if every
+undelivered sample was fast. Conflicting retries prove nothing.
 Deduplicate retried histogram points within a page/operation/sequence by
 the complete admitted label tuple, including stall context and UI-response
 kind/trigger. Different contexts within a coalesced batch remain distinct;
@@ -108,13 +114,59 @@ coverage incomplete.
 | PERF-PROD-05 active main-thread stall (Blink) | recurring >500ms outside cold boot = P0 triage; legacy long-task export stays advisory without correct population/denominator |
 | PERF-PROD-06 shared ui.response paint | overlay/view p95 <=100ms; >250ms escalates, action observed only |
 
+WebKit budgets keep the product target as the pass bound, so reality slower
+than the target reads `warn`, never `pass`. The breach bound is what ordinary
+builds stayed within when it was chosen, at most 500 ms for a paint:
+
+| ID | Target p95 | Breach p95 above: Desktop / Mobile / Tablet |
+| --- | --- | --- |
+| PERF-PROD-01-WEBKIT shell, memory / replica | 33ms | 250 / 200 / 200ms; 150 / 75 / 75ms |
+| PERF-PROD-01-WEBKIT first_screen, memory / replica | 100ms | 150 / 150 / 150ms; 500 / 200 / 200ms |
+| PERF-PROD-02-WEBKIT end; mount_wait | 400ms; 100ms | 500 / 500 / 500ms; 400 / 200 / 200ms |
+| PERF-PROD-05-WEBKIT active main-thread stall | 50ms | 300 / 200 / 200ms |
+| PERF-PROD-06-WEBKIT ui.response paint, overlay; view | 50ms | 500 / 400 / 400ms; 500 / 300 / 300ms |
+
+Two or more active stalls over 500ms outside boot are a breach on every
+judged surface, whatever the sample count or the delivery. Tighten a breach
+bound when reality improves; do not raise one to silence a slow build.
+
 Keep production receipts and changing measurements outside specs.
 
+- Verified-by: `test:src/observability_overview/tests.rs::webkit_surfaces_have_their_own_budgets_and_recurring_stalls_breach_on_each`
+- Verified-by: `test:src/observability_overview/tests.rs::low_delivery_keeps_a_breach_that_the_missing_samples_cannot_undo`
 - Verified-by: `test:tools/frontend-performance-report_test.ts::suppresses percentiles for losses, conflicts, incomplete, tiny or overflow-only data`
 - Verified-by: `test:src/observability_overview/tests.rs::frontend_performance_coalesced_context_batches_keep_distinct_histograms`
 - Verified-by: `test:tools/frontend-performance-contract_test.ts::shared production threshold edges are admitted histogram bounds and Lab IDs are complete`
 - Verified-by: `test:web/src/frontendPerformancePolicy.test.ts::the performance pilot requires a matching live authenticated status`
 - Verified-by: `test:web/src/frontendPerformancePolicy.test.ts::closed WebKit cohorts recognize native-shell UA without a version token`
+
+### req-7vk3hd: Each build is compared with the earlier builds of its cohort
+
+An absolute limit misses a regression that stays under it. For the same
+operation, milestone, platform, surface, engine, source, outcome and
+UI-response kind/trigger, compare each build seen on the reported day with
+the pooled earlier builds of the last seven days, by the share of samples
+over 200, 250 and 500 ms. `production.build_comparison` holds the rule:
+
+- Fewer than 20 samples, 100 earlier samples or 3 earlier builds is
+  `insufficient_evidence`, not a result.
+- `regression` needs, at one bound, at least 5 slow samples, a share at least
+  3 percentage points higher and at least twice the earlier one, and a
+  one-sided Fisher exact p-value of at most 0.0001.
+- A regressed build does not join the baseline of the builds after it.
+- Low delivery or an incomplete query marks the evidence `incomplete`; it
+  does not hide a regression.
+- A milestone that this version does not know is compared like any other.
+  Milestones that repeat another one's samples are listed and skipped.
+
+The daily report and `diagnostics.observability_overview` apply the same rule
+to the evidence each of them has. Neither adds a store, a timer or capture.
+
+- Verified-by: `test:tools/frontend-performance-report_test.ts::flags the 24 December builds and keeps ordinary neighbouring builds quiet`
+- Verified-by: `test:tools/frontend-performance-report_test.ts::small samples and thin baselines are insufficient evidence`
+- Verified-by: `test:tools/frontend-performance-report_test.ts::the daily report compares its day with the archived ones and keeps low delivery visible`
+- Verified-by: `test:src/observability_overview/tests.rs::build_comparison_flags_the_24_december_builds_and_no_ordinary_one`
+- Verified-by: `test:src/observability_overview/tests.rs::overview_exposes_bounded_build_regressions_within_the_filters`
 
 ### req-qqtn73: Zero hot-path cost and bounded local aggregate evidence
 
