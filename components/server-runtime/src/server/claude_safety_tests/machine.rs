@@ -11,8 +11,8 @@ use tokio::net::UnixStream;
 use tokio::sync::mpsc;
 
 use crate::runtime_wire::{
-    CoreCommand, Frame, FrameReader, PROTOCOL_VERSION, RuntimeEvent, StartSession, WorkerSnapshot,
-    WorkerState, write_frame,
+    BtwEventPayload, CoreCommand, Frame, FrameReader, PROTOCOL_VERSION, RuntimeEvent, StartSession,
+    WorkerSnapshot, WorkerState, write_frame,
 };
 
 /// Two rounds of the 2 s retry of held prompts, the slowest path to a send.
@@ -504,6 +504,18 @@ impl Machine {
 
     pub(super) fn asked_aside(&self) -> usize {
         self.0.lock().asked_aside
+    }
+
+    /// The worker of `session` says this about a question beside its turn.
+    pub(super) fn tell_aside(&self, session: &str, ids: (&str, &str), event: BtwEventPayload) {
+        let state = self.0.lock();
+        state.send(Frame::BtwEvent {
+            session_id: session.into(),
+            worker_epoch: epoch(&state.workers[session]),
+            request_id: ids.0.into(),
+            conversation_id: ids.1.into(),
+            event,
+        });
     }
 
     /// Whether the Machine receives `count` prompts within a minute.

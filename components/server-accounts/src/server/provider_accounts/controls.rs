@@ -40,6 +40,7 @@ mod logout;
 mod plan;
 mod quota;
 mod reconcile;
+pub mod side_question;
 #[cfg(any(test, feature = "test-support"))]
 pub use claude::set_start_gap;
 pub use claude::{
@@ -440,6 +441,7 @@ pub struct Cache {
     /// account's dispatches and revivals wait for them (fail closed).
     pending_signals: parking_lot::Mutex<HashMap<String, usize>>,
     claude_paces: claude::Paces,
+    side_questions: side_question::SideQuestions,
     restore: claude_restore::Restore,
     /// Serializes this process's control writers (state, admission, logout)
     /// with every dispatch's eligibility check and handoff.

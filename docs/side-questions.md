@@ -31,6 +31,38 @@ There are two log lines, joined by the session:
 A worker from an older release writes no line of its own and reports only
 "Side question failed".
 
+## What the Controller refuses
+
+Only a person's client may ask, stop or clear a side question. An automation
+credential, an agent and Matrix itself are refused.
+
+A side question reaches a live worker without the queue or a launch, so for
+Claude Code the Controller applies their checks itself: a held or blocked
+account, one whose state is not known, a retired card, a sign-in that is being
+renewed, and missing account records. The uninstall fence applies to every
+Provider.
+
+One question runs at a time per session and per Claude account. A person rarely
+needs two, and one rules out a burst. Its turn ends with its answer, a stop or
+Clear. When no ending arrives within six minutes, it counts as unclear.
+
+The ending also says something about the account:
+
+- **"This provider needs you to sign in again."** holds the account at once, as
+  a rejected sign-in in a turn does. The worker says this for some errors that
+  are ambiguous in a turn; here the safe side is taken.
+- **An unclear ending** stops further side questions on that account, Retry
+  included, until a person clears a side question that showed it. Unclear are
+  "The provider could not answer.", a timeout, a synthetic answer (the CLI wrote
+  it, also for an API error) and any sentence the Controller does not know.
+- A usage limit, a session that is not running and a missing feature say
+  nothing about the account.
+
+The worker names no refusal code, so `verification_required` and
+`account_on_hold` arrive as an unclear ending: they stop side questions, not
+queued prompts, which find the refusal themselves. All this is kept in memory
+and forgotten when the Controller restarts, except the hold.
+
 ## Execution-bound Claude Code sessions
 
 The Claude Code adapter advertises side questions, but in an execution-bound

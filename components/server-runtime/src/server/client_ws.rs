@@ -938,7 +938,7 @@ fn handle_synchronous_command(
             ControlFlow::Break(done) => return done,
             ControlFlow::Continue(result) => result,
         },
-        Inbound::BtwAsk { .. } | Inbound::BtwCancel { .. } | Inbound::BtwDiscard { .. } => btw::handle(state, cmd),
+        Inbound::BtwAsk { .. } | Inbound::BtwCancel { .. } | Inbound::BtwDiscard { .. } => btw::handle(state, caller, cmd),
         Inbound::Cancel { session_id } => cancel_session_command(state, caller, &session_id),
         Inbound::CancelSubagent { .. } | Inbound::WatchSessionTaskOutput { .. } | Inbound::TrashItems { .. } => {
             unreachable!("asynchronous commands settle before synchronous dispatch")

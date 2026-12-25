@@ -4,17 +4,76 @@ use crate::acp::AgentCommand;
 use crate::runtime_wire::{BTW_PROTOCOL_VERSION, BtwCapabilities, BtwEventPayload};
 use parking_lot::Mutex;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 const NOT_RUNNING: &str = "This session is not running now.";
 
+/// How a side question ended, as far as its worker says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ending {
+    /// An answer, a stop, or a failure whose reason has nothing to do with a
+    /// refusal of the account.
+    Settled,
+    SignInRejected,
+    /// Anything else. A refusal of the account may hide behind it.
+    Unclear,
+}
+
+pub struct Ended {
+    pub session_id: String,
+    pub request_id: String,
+    pub conversation_id: String,
+    pub ending: Ending,
+    /// The credential generation its worker was launched with.
+    pub auth_generation: Option<u64>,
+}
+
+/// Hears each ending before the clients do.
+pub type Listener = Arc<dyn Fn(Ended) + Send + Sync>;
+
+/// Reads the sentences of `src/acp_btw.rs`, all the worker tells. A sentence
+/// that is not known here, as of another release, is unclear. `None`: the
+/// question still runs.
+fn ending(event: &BtwEventPayload) -> Option<Ending> {
+    match event {
+        BtwEventPayload::Started
+        | BtwEventPayload::Status { .. }
+        | BtwEventPayload::Delta { .. } => None,
+        BtwEventPayload::Cancelled => Some(Ending::Settled),
+        // The CLI wrote a synthetic answer itself, also for an API error.
+        BtwEventPayload::Completed { synthetic, .. } => Some(if *synthetic {
+            Ending::Unclear
+        } else {
+            Ending::Settled
+        }),
+        BtwEventPayload::Error { message } => match message.as_str() {
+            "This provider cannot stop a side question."
+            | "The provider did not confirm the stop." => None,
+            "This provider needs you to sign in again." => Some(Ending::SignInRejected),
+            NOT_RUNNING
+            | "Side questions do not work in this session."
+            | "Too many side questions are running."
+            | "The usage limit is reached. Try again later." => Some(Ending::Settled),
+            _ => Some(Ending::Unclear),
+        },
+    }
+}
+
 #[derive(Default)]
-pub(super) struct Channel(Mutex<Live>);
+pub(super) struct Channel(Mutex<Live>, Mutex<Option<Listener>>);
 #[derive(Default)]
 struct Live {
     tx: Option<mpsc::Sender<CoreCommand>>,
     pending: HashMap<String, (String, String, String)>,
 }
 impl Channel {
+    fn ended(&self, ended: Ended) {
+        let listener = self.1.lock().clone();
+        if let Some(listener) = listener {
+            listener(ended);
+        }
+    }
+
     pub(super) fn attach(&self) -> mpsc::Receiver<CoreCommand> {
         let (tx, rx) = mpsc::channel(64);
         *self.0.lock() = Live {
@@ -34,6 +93,13 @@ impl Channel {
             return false;
         };
         if !accepted && owner == session {
+            self.ended(Ended {
+                session_id: owner,
+                request_id: request.clone(),
+                conversation_id: conversation.clone(),
+                ending: Ending::Settled,
+                auth_generation: None,
+            });
             hub.btw_event(
                 session,
                 request,
@@ -71,6 +137,10 @@ pub(super) fn offered(shared: &Shared, worker: &WorkerSnapshot) -> Option<BtwCap
 }
 
 impl RemoteRuntime {
+    pub fn set_btw_listener(&self, listener: Listener) {
+        *self.shared.btw.1.lock() = Some(listener);
+    }
+
     pub(crate) fn btw(&self, session: &str, cmd: AgentCommand) -> Result<(), String> {
         let shared = &self.shared;
         let worker = self
@@ -186,6 +256,15 @@ pub(super) fn deliver(
             && super::snapshot::admits_worker(shared, &w)
             && shared.hub.matches_runtime_snapshot_binding(&w)
     }) {
+        if let Some(ending) = ending(&event) {
+            shared.btw.ended(Ended {
+                session_id: session.into(),
+                request_id: request.clone(),
+                conversation_id: conversation.clone(),
+                ending,
+                auth_generation: super::native_donor::launch_generation(shared, session, None),
+            });
+        }
         shared.hub.btw_event(session, request, conversation, event);
     }
 }

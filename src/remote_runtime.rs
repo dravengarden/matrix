@@ -8,7 +8,7 @@
     clippy::must_use_candidate
 )]
 
-mod btw;
+pub mod btw;
 mod custody;
 mod inventory;
 mod snapshot;
