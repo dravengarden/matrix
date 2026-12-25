@@ -88,7 +88,7 @@ const CASES: &[Case] = &[
         turn();
         show(hub.release_queue_editing_if_epoch(S, "q1", epoch))
     } },
-    case!("reorder_queue", |hub| hub.reorder_queue(S, &order(["q2", "q1"]))),
+    case!("reorder_queue_by", |hub| hub.reorder_queue(S, &order(["q2", "q1"]))),
     case!("reorder_drafts", |hub| hub.reorder_drafts(S, &order(["d2", "d1"]))),
     case!("with_restored_draft", |hub| hub.hold_restored_draft(S, "d2-c")),
     case!("reserve_draft_for_transfer", |hub| hub.reserve_draft_for_transfer(S, "d2").map(|row| row.is_some())),
