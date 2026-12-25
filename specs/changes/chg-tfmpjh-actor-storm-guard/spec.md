@@ -429,14 +429,17 @@ releases them, and all other lanes MUST be slowed to their refill. Inputs stay u
 and in order. A person can always send, and a finished prompt always frees its place. No
 configuration can raise a limit.
 
-- Verified-by: manual:Slice 1 names the tests of "Proof by removal" here.
+- Verified-by: manual:The tests in `actor_ledger/tests/guard.rs`. Each protection was
+  taken out in turn, and a test failed. Open: 5,000 waiting messages, every lane of a
+  session at zero, and attempts of effects.
 
 ### ADDED req-st0rm2: Balances and holds survive restart and rollback
 
 A restart MUST NOT give credit or release a hold. Only the owner releases. A session
 MUST NOT move before every release that a rollback can select has the guard.
 
-- Verified-by: manual:Slices 1 and 2 name the restart and format tests here.
+- Verified-by: manual:`a_kill_after_each_turn_gives_a_loop_nothing` and
+  `until_the_ledger_is_marked_the_guard_only_counts`. Slice 2 names the format test.
 
 ### ADDED req-st0rm3: Automatic prompts have limits of their own
 
@@ -444,7 +447,9 @@ Automatic prompts MUST be counted durably per session and account, apart from th
 At the limit only automatic prompts wait. A person's prompt passes, and account holds
 and manual pauses are never changed.
 
-- Verified-by: manual:Slices 1 and 3 name the tests for each path of the table here.
+- Verified-by: manual:`held_prompts.rs`, `held_prompt_tests.rs` and
+  `automatic_prompts_wait_for_the_owner_by_session_and_account`. Open: the storm against
+  the fake Machine with restarts. Slice 3 names the tests of the other paths.
 
 ### ADDED req-st0rm4: The owner hears of a hold
 
