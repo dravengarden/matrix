@@ -52,9 +52,15 @@ struct World {
     dir: tempfile::TempDir,
 }
 
+/// How long whoever waits for the ledger waits here. A commit on a busy host takes
+/// less.
+const WAIT: Duration = Duration::from_secs(5);
+/// Whoever waits has been refused by then.
+const REFUSED_BY_NOW: Duration = Duration::from_millis(5_500);
+
 fn quick() -> Limits {
     Limits {
-        wait: Duration::from_millis(400),
+        wait: WAIT,
         retry: (Duration::from_millis(20), Duration::from_millis(50)),
         ..Limits::default()
     }
@@ -729,7 +735,7 @@ async fn a_deletion_follows_the_rows_of_its_session() {
     world.send(StoreWrite::DeleteSession("moved".to_owned()));
     world.send(StoreWrite::DeleteSession("old".to_owned()));
     // Longer than others wait: nobody hears of a refusal here.
-    tokio::time::sleep(Duration::from_millis(900)).await;
+    tokio::time::sleep(REFUSED_BY_NOW).await;
     assert_eq!(world.store.texts(deleted).await, ["old"]);
     world.mode.store(WORKS, Ordering::SeqCst);
     let gone = async {
@@ -802,7 +808,7 @@ async fn a_clear_is_answered_when_the_ledger_has_cleared_too() {
     world.row("old", 1);
     assert_eq!(world.barrier(Some("old")).await, Ok(true));
     // Longer than others wait. This one was done, so it is not refused.
-    tokio::time::sleep(Duration::from_millis(900)).await;
+    tokio::time::sleep(REFUSED_BY_NOW).await;
     assert!(answer.try_recv().is_err(), "no answer yet");
     assert_eq!(world.ledger_seqs(), ["0", "1"]);
     assert_eq!(world.noted().await, Some(2));

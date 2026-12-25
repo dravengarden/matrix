@@ -342,9 +342,11 @@ async fn clearing_a_question_frees_its_turn_once_the_worker_confirmed_it() {
     settles(free).await;
     // The worker may still say that the provider did not stop.
     machine.tell_aside(FIRST, ("", "one"), says("Side discard was not confirmed"));
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    let refused = ask(state, SECOND, "two").unwrap();
-    assert!(refused.contains("without a clear answer"), "{refused}");
+    let unclear = || {
+        let refused = ask(state, SECOND, "two").expect("it is refused all the time");
+        refused.contains("without a clear answer")
+    };
+    settles(unclear).await;
     assert!(clear(state, PERSON, SECOND, "two"));
 
     // Its ending frees the turn too, and so does the loss of its worker.

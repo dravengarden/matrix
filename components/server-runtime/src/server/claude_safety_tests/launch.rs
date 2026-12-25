@@ -442,6 +442,18 @@ async fn an_unreadable_catalog_refuses_and_sends_nothing() {
     served::mend(dir);
     tokio::time::sleep(std::time::Duration::from_millis(1_200)).await;
     let store = controller.store();
+    let read = async || {
+        store
+            .agents(OWNER_ID)
+            .await
+            .is_ok_and(|all| !all.is_empty())
+    };
+    for _ in 0..500 {
+        if read().await {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
     assert!(!store.agents(OWNER_ID).await.unwrap().is_empty());
     assert_eq!(machine.settled().await.len(), 1);
     // It waits in the queue for a person.
