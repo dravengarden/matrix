@@ -302,6 +302,7 @@ pub(in crate::store) struct Places {
     pub(super) clears: Mutex<()>,
     pub(super) calls: super::managed_calls::place::Calls,
     pub(super) sessions: super::session_marks::AtStart,
+    pub(super) machines: Place<super::machines::ledger::MachineTables>,
     /// Held during the deletion of a user, and while finishing an earlier one.
     pub(super) deletions: Mutex<()>,
 }
