@@ -27,15 +27,16 @@ gate_budget() {
   gate_memory_mib=$((bytes / 1048576))
   tokens=$((cores > 4 ? cores - 4 : 2))
   serial=0
-  # Each Cargo invocation also has an implicit job outside the FIFO. Below
-  # 32 GiB run one lane, reserving 8 GiB for that job and 6 GiB per token.
+  # Every Cargo lane has one implicit job outside the shared FIFO. At
+  # 20 GiB even one lane with two extra tokens exhausted the slice.
   if ((gate_memory_mib < 32768)); then
     serial=1
-    local cap=$(((gate_memory_mib - 8192) / 6144))
-    ((cap >= 1)) || cap=1
-    ((tokens <= cap)) || tokens=$cap
+    tokens=0
+    cargo_js=CARGO_BUILD_JOBS=1
+  else
+    cargo_js="MAKEFLAGS=--jobserver-auth=fifo:$1"
   fi
-  echo "gate: $cores CPUs, $gate_memory_mib MiB, $tokens shared compile jobs, serial=$serial"
+  echo "gate: $cores CPUs, $gate_memory_mib MiB, $tokens shared compile tokens, serial=$serial"
 }
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then

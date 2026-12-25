@@ -1377,21 +1377,27 @@ check-gate: toolchain-check
     # Coordinate the 6 concurrent Cargo lanes through one POSIX FIFO jobserver
     # so they share the CPU quota instead of spawning 6 * nproc rustc jobs.
     source tools/gate-memory.sh
-    gate_budget
-    printf "%${tokens}s" "" | tr ' ' '+' >&9
+    gate_budget "$js_fifo"
+    if ((tokens)); then printf "%${tokens}s" "" | tr ' ' '+' >&9; fi
     bash tools/gate-memory.test.sh > /dev/null
-    cargo_js="MAKEFLAGS=--jobserver-auth=fifo:$js_fifo"
     export MATRIX_CHECK_DEDUPE=1
     rm -f target/test-graph/artifacts.json
     background() {
       local name="$1"
       shift
+      # Stream a lone lane so the log identifies the active crate even on OOM.
+      if ((serial)) && [[ "$name" != test-rust-clock ]]; then
+        local start=$SECONDS
+        echo "==> $name (serial)"
+        env "$@" just "$name"
+        echo "($name took $((SECONDS - start))s)"
+        return
+      fi
       # A process group of its own, so an early failure stops the whole job.
       # The status file lets `reap` see the outcome before the job is collected.
       setsid bash -c 'SECONDS=0; env "${@:3}" just "$2"; status=$?; echo "($2 took ${SECONDS}s)"; echo "$status" >"$1.status"; exit "$status"' \
         background "$logs/$name" "$name" "$@" >"$logs/$name.log" 2>&1 &
       pending+=("$!:$name")
-      if ((serial)) && [[ "$name" != test-rust-clock ]]; then collect_named "$name"; fi
     }
     collect() {
       local job="$1" status=0
@@ -1589,9 +1595,9 @@ warm-lanes:
     mkfifo "$js_fifo"
     exec 9<>"$js_fifo"
     source tools/gate-memory.sh
-    gate_budget
-    printf "%${tokens}s" "" | tr ' ' '+' >&9
-    export MAKEFLAGS="--jobserver-auth=fifo:$js_fifo"
+    gate_budget "$js_fifo"
+    if ((tokens)); then printf "%${tokens}s" "" | tr ' ' '+' >&9; fi
+    export "$cargo_js"
     lane() {
       local log="$js_dir/$1.log" status=0
       SECONDS=0
