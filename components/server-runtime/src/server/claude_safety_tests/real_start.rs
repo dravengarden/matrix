@@ -33,6 +33,7 @@ use crate::server::{RuntimeHealth, open_persistence, peer_notices, provider_acco
 use crate::store::fixtures::transcript_gate;
 
 mod sessions;
+mod unmoved;
 
 /// Which releases the host lets in. Without this file no session moves.
 const SESSIONS_FLOOR: &str = "sessions-floor.json";
@@ -79,9 +80,7 @@ async fn serve_as(dir: &Path, machine: &Machine, moves: bool, actors: bool) -> H
     if !moves {
         lifetime.move_nothing();
     }
-    if actors {
-        lifetime.run_session_actors();
-    }
+    lifetime.set_session_actors(actors);
     let auth = provider_accounts::retirement::open_provider_auth(&args.data_dir).unwrap();
     let health = Arc::new(RuntimeHealth::default());
     let opened = open_persistence(

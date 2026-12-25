@@ -77,9 +77,7 @@ async fn start_with(dir: &Path, actors: bool) -> anyhow::Result<Running> {
     args.database_url = Some(format!("sqlite://{}?mode=rwc", main.display()));
     let plugins = PluginDir::open(&args.data_dir)?;
     let mut lifetime = PersistenceLifetime::default();
-    if actors {
-        lifetime.run_session_actors();
-    }
+    lifetime.set_session_actors(actors);
     lifetime.install_lock(ControllerLock::acquire(&plugins)?);
     let identity = crate::service_identity::load_or_create(&args.data_dir)?;
     let auth = provider_accounts::retirement::open_provider_auth(&args.data_dir)?;
@@ -286,6 +284,61 @@ async fn take(store: &crate::store::Store, ledger: &Ledger) -> anyhow::Result<()
     store.move_session(ledger, S, import).await
 }
 
+/// What the Store says to a new command of `S`: nothing, or why not.
+async fn command(store: &crate::store::Store, id: &str) -> Option<&'static str> {
+    use crate::store::background_commands::{
+        AdmitBackgroundCommand, AdmitBackgroundCommandOutcome as Outcome,
+    };
+    let new = AdmitBackgroundCommand {
+        command_id: id.into(),
+        session_id: S.into(),
+        owner_user_id: "owner".into(),
+        provider_account_id: String::new(),
+        target_machine_id: "host-a".into(),
+        operation_id: id.into(),
+        args_hash: "h".into(),
+        expected_clear_generation: None,
+        command_preview: "run".into(),
+        cwd: "/tmp".into(),
+        deadline_ms: 100,
+        now_ms: 1,
+    };
+    match store.admit_background_command(new).await.unwrap() {
+        Outcome::Admitted(_) => None,
+        Outcome::Refused { code, .. } => Some(code),
+        Outcome::Replayed(_) => panic!("{id} is new"),
+    }
+}
+
+/// Whatever mark is there. A move reads the open work after its mark, so it sees
+/// what came before, and nothing comes behind it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_begins_no_work_from_its_mark_until_it_is_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let running = start(dir).await;
+    seed(&running, dir).await;
+    let (store, ledger) = (&running.store, ledger(dir).await);
+    let left = Some("session_has_moved");
+    let import = |_| async {
+        assert_eq!(mark_state(dir).as_deref(), Some("moving"));
+        assert_eq!(command(store, "moving").await, left);
+        commit(&ledger, |tx| session_rows::take(tx, S)).await
+    };
+    store.move_session(&ledger, S, import).await.unwrap();
+    assert_eq!(mark_state(dir).as_deref(), Some("moved"));
+    assert_eq!(command(store, "moved").await, left);
+    let moved = mark(dir).unwrap().to_string();
+    set_mark(dir, Some(r#"{"state":"held","reason":"a test"}"#));
+    assert_eq!(command(store, "held").await, left);
+    set_mark(dir, Some(&moved));
+    give_back(store, &ledger, dir).await.unwrap();
+    assert_eq!(mark(dir), None);
+    assert_eq!(command(store, "back").await, None);
+    drop(ledger);
+    running.stop().await;
+}
+
 /// `S` goes back with a queue that the main Store never saw.
 async fn give_back(store: &crate::store::Store, ledger: &Ledger, dir: &Path) -> anyhow::Result<()> {
     let export = async {
@@ -397,7 +450,7 @@ async fn without_the_ledger_only_the_moved_session_is_unavailable() {
     let moved = mark(dir);
     hide(dir);
     // No release that moves sessions has run on this host.
-    set_floor(dir, matrix_server_runtime::ledger_format::READER);
+    set_floor(dir, matrix_server_runtime::ledger_format::SESSIONS - 1);
     for (broken, actors, other) in [
         (false, false, OTHERS[0]),
         (false, true, OTHERS[1]),
@@ -872,7 +925,7 @@ async fn a_start_that_holds_every_session_says_why_and_what_to_do() {
 async fn a_floor_without_sessions_holds_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
-    set_floor(dir, matrix_server_runtime::ledger_format::READER);
+    set_floor(dir, matrix_server_runtime::ledger_format::SESSIONS - 1);
     let running = start(dir).await;
     seed(&running, dir).await;
     running.stop().await;

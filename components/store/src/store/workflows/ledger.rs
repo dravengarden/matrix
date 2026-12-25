@@ -567,7 +567,7 @@ fn fits(whole: &Whole) -> Result<()> {
 }
 
 impl Domain for WorkflowTables {
-    const FORMAT: u32 = ledger_format::WORKFLOWS;
+    const FORMAT: u32 = ledger_format::WORK;
     type Rows = Vec<Whole>;
 
     fn place(store: &Store) -> &Place<Self> {

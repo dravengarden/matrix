@@ -105,6 +105,7 @@ impl Hub {
                 next.committed_wakeup.is_some(),
             )
         };
+        let received = received || self.has_wakeup(destination);
         let Some((generation, fire_at_ms, prompt)) = held else {
             return !pending;
         };

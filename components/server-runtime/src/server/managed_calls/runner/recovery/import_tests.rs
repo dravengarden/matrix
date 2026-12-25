@@ -204,7 +204,7 @@ fn floor(dir: &Path) -> std::path::PathBuf {
 /// The calls can move next.
 async fn prepare(start: &Start, host: &Arc<Host>, dir: &Path) -> Result<NoticeHold> {
     let (store, ledger, floor) = (start.store(), host.ledger(), floor(dir));
-    let text = json!({"schema": 1, "readerSchema": ledger_format::WORKFLOWS});
+    let text = json!({"schema": 1, "readerSchema": ledger_format::WORK});
     std::fs::write(&floor, text.to_string())?;
     store
         .connect_calls(ledger, Arc::new(Commands::new(Arc::clone(host))))

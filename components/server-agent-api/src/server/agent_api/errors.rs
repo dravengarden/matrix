@@ -44,6 +44,9 @@ fn shared_hint(code: &str) -> Option<&'static str> {
         "automation_scope_denied" => {
             "operate only within the assigned automation/run and its allowed operations; see help for automations"
         }
+        "session_has_moved" => {
+            "this session has moved to the new session store, which cannot start calls, commands, subagents, workflows or watches yet; nothing was started; do the work in this session itself, or tell the owner"
+        }
         "preferences_unavailable" => {
             "the owner's preference snapshot is unavailable; do not assume defaults; retry the read later or report the missing context"
         }

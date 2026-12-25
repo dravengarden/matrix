@@ -28,7 +28,7 @@ async fn open_home(store: &Store, dir: &Path) -> Arc<Host> {
 pub(in crate::server) async fn move_into(store: &Store, dir: &Path, host: Host) -> Arc<Host> {
     let host = Arc::new(host);
     let floor = dir.join("floor.json");
-    let text = json!({"schema": 1, "readerSchema": ledger_format::WORKFLOWS});
+    let text = json!({"schema": 1, "readerSchema": ledger_format::WORK});
     std::fs::write(&floor, text.to_string()).unwrap();
     let commands = Decides(Arc::clone(&host), AtomicUsize::new(0));
     let commands = Arc::new(commands);

@@ -992,7 +992,9 @@ async fn start_home_actors(
     quota_actor::start(&state.accounts, &home.service).await;
     let mut effects = swarms::install(state, &home.service).await;
     effects.extend(automations::install(state, &home.service).await);
-    let mut effects = notifications::handlers(effects, state);
+    let effects = notifications::handlers(effects, state);
+    let mut effects =
+        matrix_server_runtime::server::background_commands::start_effect::handlers(effects, state);
     if let Some(sessions) = &home.service.sessions {
         let floor = domains.as_ref().and_then(|domains| domains.ledger().1);
         let transcripts =

@@ -190,19 +190,27 @@ async fn a_call_without_a_row_is_found_wherever_its_parent_is() {
 /// everything that uses Anthropic accounts.
 #[tokio::test]
 async fn only_the_listed_providers_move() {
-    assert_eq!(MOVABLE, ["codex"]);
+    assert_eq!(MOVABLE, ["codex", "antigravity"]);
     let old = Old::new().await;
     let home = directory();
     let ledger = Ledger::start(open_home(home.path()));
     let others = [
-        "antigravity",
         "claude-code",
         "matrix-pi-anthropic",
         "claude-deepseek",
         "matrix-pi-openai",
         "new-one",
     ];
-    small(&old, "codex").await;
+    let listed = ["codex", "antigravity", "codex-was-antigravity"];
+    for id in listed {
+        small(&old, id).await;
+    }
+    for set in [
+        "UPDATE sessions SET provider=id WHERE id='antigravity'",
+        "UPDATE session_agents SET provider='antigravity' WHERE session_id LIKE '%antigravity'",
+    ] {
+        assert!(old.db.execute(set, []).unwrap() > 0);
+    }
     for provider in others {
         small(&old, provider).await;
         let earlier = format!("was-{provider}");
@@ -222,7 +230,7 @@ async fn only_the_listed_providers_move() {
         }
     }
     for one in old.store.transcript_candidates().await.unwrap() {
-        let ready = one.session_id == "codex";
+        let ready = listed.contains(&one.session_id.as_str());
         assert_eq!(one.reasons.is_empty(), ready, "{one:?}");
         assert_eq!(one.reasons.contains(&"provider"), !ready);
         assert_eq!(one.rows, 4);

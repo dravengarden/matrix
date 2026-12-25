@@ -167,7 +167,7 @@ async fn start(dir: &Path) -> Moved {
 impl Moved {
     async fn move_all(&self, dir: &Path) {
         let floor = dir.join("floor.json");
-        let text = json!({"schema": 1, "readerSchema": ledger_format::WORKFLOWS});
+        let text = json!({"schema": 1, "readerSchema": ledger_format::WORK});
         std::fs::write(&floor, text.to_string()).unwrap();
         let ledger = self.home.service.ledger().await.unwrap();
         let hold = self.store.hold_notices().unwrap();

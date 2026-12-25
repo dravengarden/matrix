@@ -41,12 +41,12 @@ macro_rules! work_here {
            END)"
     };
 }
-pub(super) use work_here;
+pub(in crate::store) use work_here;
 
 /// How many of the domains the ledger has for good. Work is read there first, and then
 /// here in a transaction. If a move came between the two, this is another number, and
 /// nobody saw all of the work.
-pub(super) const MOVED: &str = "(SELECT COUNT(*) FROM agent_api_operations \
+pub(in crate::store) const MOVED: &str = "(SELECT COUNT(*) FROM agent_api_operations \
     WHERE owner_user_id = 'matrix.moved' AND parent_session_id = '' AND request_hash = 'moved' \
       AND operation_id IN ('calls', 'tasks', 'workflows', 'watches', 'notices'))";
 

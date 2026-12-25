@@ -2,6 +2,7 @@
 //! (`subagent_definitions`, `subagent_sessions`, `subagent_turns`, `subagent_notices`).
 
 use crate::store::observed_sql as sql;
+use crate::store::session_fence::HAS_LEFT;
 use anyhow::Result;
 
 use super::types::{
@@ -379,6 +380,14 @@ macro_rules! subagent_queries_impl {
                 if parent_ok.is_none() {
                     sql::rollback(tx).await?;
                     anyhow::bail!("parent session does not exist or is deleted");
+                }
+                let left: bool = sql::query_scalar(HAS_LEFT)
+                    .bind(&req.parent_session_id)
+                    .fetch_one(&mut *tx)
+                    .await?;
+                if left {
+                    sql::rollback(tx).await?;
+                    return Ok(AdmitSubagentStartOutcome::ParentHasMoved);
                 }
                 // Global lock order step 4: unified capacity counts & insert.
                 if let Some(limit) = Self::check_start_caps_tx(

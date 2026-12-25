@@ -12,6 +12,7 @@ import { checkComposerDraftPersistence } from "./composer/composerDraftBrowserCo
 import { checkDraftKeyboard } from "./desktop/draftKeyboardBrowserConformance";
 import { checkPromptSuggestion } from "./composer/promptSuggestionBrowserConformance";
 import {
+  checkPendingEditSurvivesOwnSave,
   checkPendingPanelLayout,
   checkPendingPreviewTouchDisclosure,
 } from "./pendingPanelBrowserConformance";
@@ -964,6 +965,7 @@ export async function runDesktopComposerBrowserConformance(
     setVimSetting(originalVim);
     results.push(await checkComposerDraftPersistence());
     results.push(await checkPendingPanelLayout());
+    results.push(await checkPendingEditSurvivesOwnSave());
     results.push(await checkCallNoticeLayout());
     results.push(await checkPendingPreviewTouchDisclosure());
     results.push(await checkNativeMarkdownLinks());

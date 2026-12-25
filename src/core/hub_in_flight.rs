@@ -459,6 +459,9 @@ impl Hub {
             self.mirror_in_flight_op_memory_only(session_id, &op);
             return Ok(None);
         };
+        // The queue of an actor's session is in the ledger. What the main Store has of
+        // it stays as it was at the move, and its fence refuses the whole write.
+        let of_actor = self.is_actor_session(session_id);
         let runtime = tokio::runtime::Handle::try_current().ok();
         let mut claims = self.inner.notice_claims.lock();
         // Every other queue writer holds the commit fence or the commit lock
@@ -477,10 +480,10 @@ impl Hub {
                 // Keep FIFO safety with an active conditional commit: mark dirty so its
                 // completion flushes the shrunk queue, while still committing the
                 // per-command record durably before wire transmission.
-                deferred.dirty = true;
+                deferred.dirty |= !of_actor;
                 false
             } else {
-                sessions.contains_key(session_id)
+                !of_actor && sessions.contains_key(session_id)
             };
         let op = InFlightPromptOp::Upsert {
             command_id: command_id.to_owned(),

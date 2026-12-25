@@ -52,10 +52,11 @@ pub(super) fn rows(state: &State, mut texts: Texts) -> ActorRows {
         let these = drafts.filter(|item| state.is_offered(&item.id) == offered);
         these.map(row).collect()
     };
+    let wakeup = state.wakeup.as_ref().map(|held| row(&held.item()));
     let mut rows = ActorRows {
         queue: state.queue.iter().map(row).collect(),
         drafts: drafts(false),
-        offered: drafts(true),
+        offered: drafts(true).into_iter().chain(wakeup).collect(),
         sent: state.sent.as_ref().map(|sent| row(&sent.item)),
         editing: state.editing.as_ref().map(|open| open.id.clone()),
         editing_token: (state.editing.as_ref()).and_then(|open| open.token.clone()),

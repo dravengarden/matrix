@@ -88,10 +88,10 @@ impl PersistenceLifetime {
         self.may_move = false;
     }
 
-    /// As in a release that runs the actors of sessions.
+    /// As in a release that runs the actors of sessions, or in one before that.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn run_session_actors(&mut self) {
-        self.runs_session_actors = true;
+    pub fn set_session_actors(&mut self, runs: bool) {
+        self.runs_session_actors = runs;
     }
 
     /// Whether the sessions that moved come back at the start of this one.
@@ -104,10 +104,10 @@ impl PersistenceLifetime {
     /// is `READER`: only a release that reads `SESSIONS` runs the actors.
     pub(super) const fn ledger_reader(&self) -> u32 {
         use crate::ledger_format::{READER, SESSIONS};
-        if self.runs_session_actors && READER < SESSIONS {
-            SESSIONS
-        } else {
-            READER
+        match (self.runs_session_actors, READER >= SESSIONS) {
+            (true, false) => SESSIONS,
+            (false, true) => SESSIONS - 1,
+            _ => READER,
         }
     }
 

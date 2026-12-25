@@ -17,6 +17,7 @@ const SETTINGS: &[&str] = &[
     keys::SESSION_RESOURCE_WAIT_PREFIX,
     keys::SESSION_HELD_SENDS_PREFIX,
     keys::SESSION_REMOVED_PROMPTS_PREFIX,
+    keys::SESSION_DELIVERY_HOLD_PREFIX,
 ];
 
 /// The Hub's side of the comparison before a move.
@@ -34,6 +35,15 @@ pub struct Leaving {
     /// Only a restart ended its last turn, so its work may go on.
     pub interrupted_by_restart: bool,
     pub stop: stop::State,
+    /// The row that a client edits, and its token.
+    pub editing: Option<(String, Option<String>)>,
+    /// It counts on wherever the session is: a client that is gone releases its
+    /// row by this number, and must not release that of another.
+    pub editing_epoch: u64,
+    /// When the agent wants to be woken, and with which words.
+    pub wakeup: Option<(i64, String)>,
+    /// See [`Hub::unattended_wakeups`].
+    pub unattended: u32,
     /// Those that move, by prefix, without the ones that say nothing.
     pub settings: Vec<(&'static str, Option<serde_json::Value>)>,
     /// The message IDs that the Hub takes for a repeat.
@@ -93,6 +103,11 @@ pub struct Returning {
     pub config_preferences: Option<serde_json::Value>,
     pub paused: bool,
     pub stop: stop::State,
+    /// See [`Leaving::editing`].
+    pub editing: Option<(String, Option<String>)>,
+    pub editing_epoch: u64,
+    pub wakeup: Option<(i64, String)>,
+    pub unattended: u32,
     /// Those that changed, by prefix.
     pub settings: Vec<(&'static str, serde_json::Value)>,
     pub dispatches: Vec<PromptDispatchRecord>,
@@ -126,6 +141,7 @@ impl Hub {
     fn look_at_leaving(&self, session_id: &str, fence: bool) -> Option<Leaving> {
         let paused_output = self.output_is_behind(session_id);
         let in_ledger = self.output_is_in_ledger(session_id);
+        let unattended = self.unattended_wakeups(session_id);
         let sessions = self.inner.sessions.lock();
         let s = sessions.get(session_id)?;
         let mut reasons = held(s);
@@ -134,6 +150,10 @@ impl Hub {
             (paused_output, "output_paused"),
             (!in_ledger, "transcript"),
             (self.has_unsaved_rows(session_id), "unsaved_rows"),
+            (
+                s.delivery_hold != self.restored_delivery_hold(session_id),
+                "delivery_hold",
+            ),
             (self.execution_changing(session_id), "agent_advance"),
             (
                 self.inner.context_edits.lock().contains(session_id),
@@ -159,6 +179,10 @@ impl Hub {
             rule_status: rule_status(s.meta.status),
             interrupted_by_restart: self.cut_off_by_restart(s),
             stop: s.exit_flags,
+            editing: (s.editing.clone()).map(|row| (row, s.editing_token.clone())),
+            editing_epoch: s.editing_epoch,
+            wakeup: (s.committed_wakeup.clone()).map(|(_, at_ms, prompt)| (at_ms, prompt)),
+            unattended,
             settings: SETTINGS.iter().map(setting).collect(),
             known,
             awaited: s.pending_echoes.keys().cloned().collect(),
@@ -181,6 +205,20 @@ impl Hub {
             }
             actors.views.remove(session_id);
         }
+        // Those that went off meanwhile found no queue.
+        let (wakeup, drafts) = {
+            let sessions = self.inner.sessions.lock();
+            let Some(s) = sessions.get(session_id) else {
+                return;
+            };
+            (s.committed_wakeup.clone(), due(&s.drafts))
+        };
+        if let Some((generation, at_ms, prompt)) = wakeup {
+            self.arm_wakeup_timer(session_id, generation, at_ms, prompt);
+        }
+        for (draft, at_ms) in drafts {
+            self.arm_draft_timer(session_id, &draft, at_ms);
+        }
         self.publish_pending_snapshot(session_id, &[]);
         self.broadcast_session(session_id);
     }
@@ -194,6 +232,11 @@ impl Hub {
             };
             s.queue.clear();
             s.explicit = hub_queue::ExplicitIntent::default();
+            (s.editing, s.editing_token) = (None, None);
+            s.delivery_hold = None;
+            s.committed_wakeup = None;
+            // The timers of the actor find them again.
+            s.deferred_scheduled_drafts.clear();
             let scheduled = |draft: QueuedMessage| draft.schedule.is_some().then_some(draft.id);
             s.drafts.drain(..).filter_map(scheduled).collect()
         };
@@ -209,6 +252,7 @@ impl Hub {
         for (prefix, value) in back.settings {
             self.set_setting(format!("{prefix}{session_id}"), value);
         }
+        let hold = self.restored_delivery_hold(session_id);
         let timers: Vec<(String, i64)> = {
             let mut sessions = self.inner.sessions.lock();
             let Some(s) = sessions.get_mut(session_id) else {
@@ -224,20 +268,27 @@ impl Hub {
             }
             s.meta.paused = back.paused;
             s.exit_flags = back.stop;
-            (s.editing, s.editing_token) = (None, None);
+            s.delivery_hold = hold;
+            let (row, token) = back.editing.unzip();
+            (s.editing, s.editing_token) = (row, token.flatten());
+            s.editing_epoch = back.editing_epoch;
             self.forget_actor(session_id);
-            let due = |draft: &QueuedMessage| {
-                Some((draft.id.clone(), draft.schedule.as_ref()?.fire_at_ms))
-            };
-            s.drafts.iter().filter_map(due).collect()
+            due(&s.drafts)
         };
         self.hydrate_prompt_dispatches(back.dispatches);
         for (draft, at_ms) in timers {
             self.arm_draft_timer(session_id, &draft, at_ms);
         }
+        self.returned_wakeup(session_id, back.wakeup, back.unattended);
         self.publish_pending_snapshot(session_id, &[]);
         self.broadcast_session(session_id);
     }
+}
+
+/// The timers of its drafts.
+fn due(drafts: &[QueuedMessage]) -> Vec<(String, i64)> {
+    let due = |draft: &QueuedMessage| Some((draft.id.clone(), draft.schedule.as_ref()?.fire_at_ms));
+    drafts.iter().filter_map(due).collect()
 }
 
 const ACTOR: &str = "actor";
@@ -254,14 +305,12 @@ fn held(s: &Session) -> Vec<&'static str> {
     let fences = &s.handoff_fences;
     let handoff = fences.cancel_pending || fences.transfer_pending || fences.waiting_wake.is_some();
     let drafts = !s.reserved_recovery_cmids.is_empty() || s.activating_recovery_drafts.locks_any();
-    let wakeup = s.pending_wakeup_generation.is_some() || s.committed_wakeup.is_some();
     [
         (running || s.active_turn_id.is_some(), "turn"),
         (on_its_way, "prompt_in_flight"),
         (s.meta.background_tasks > 0, "background_tasks"),
         (s.meta.awaiting.is_some(), "awaits_answer"),
         (s.clear_pending, "clear_pending"),
-        (s.meta.trashed_at_ms.is_some(), "in_trash"),
         (s.trash_pending || s.meta.closing, "closing"),
         (s.meta.system, "system"),
         (s.lineage_pins > 0, "capture"),
@@ -272,11 +321,9 @@ fn held(s: &Session) -> Vec<&'static str> {
         (s.output_pause.is_some(), "output_paused"),
         (s.unpersisted_min_seq.is_some(), "transcript"),
         (!s.steer_reservations.is_empty(), "steer"),
-        (s.delivery_hold.is_some(), "delivery_hold"),
-        (s.editing.is_some(), "editing"),
-        (!s.deferred_scheduled_drafts.is_empty(), "deferred_draft"),
         (drafts, "draft_activation"),
-        (wakeup, "wakeup"),
+        // Its answer from the Store comes in a moment.
+        (s.pending_wakeup_generation.is_some(), "wakeup"),
     ]
     .into_iter()
     .filter_map(|(is, why)| is.then_some(why))
@@ -307,23 +354,28 @@ mod tests {
             "refuses while something is open, an echo unless the transcript has it",
             "trash_pending clear_pending active_turn_id lineage_pins unpersisted_min_seq \
              handoff_fences native_fork_staging cold_tail history_unavailable output_pause \
-             editing deferred_scheduled_drafts steer_reservations in_flight delivery_hold \
+             steer_reservations in_flight \
              dispatch_pending durable_handoff_head pending_echoes pending_retired_dispatches \
              reserved_recovery_cmids in_flight_dispatch_cmids activating_recovery_drafts \
-             pending_wakeup_generation committed_wakeup active_echo",
+             pending_wakeup_generation active_echo",
         ),
         (
             "goes to the actor",
             "queue drafts config_preferences exit_flags dispatched_cmids dispatched_origins \
-             committed_parked_cmids meta log",
+             committed_parked_cmids meta log editing editing_token editing_epoch \
+             delivery_hold committed_wakeup",
+        ),
+        (
+            "is found again by the timers, which start on both ways",
+            "deferred_scheduled_drafts",
         ),
         (
             "goes to the actor from the Store, where each change is written with its rows",
             "explicit",
         ),
         (
-            "belongs to an open editor or to a prompt on its way, and there is none",
-            "editing_token editing_epoch in_flight_epoch pending_echo_order \
+            "belongs to a prompt on its way, and there is none",
+            "in_flight_epoch pending_echo_order \
              turn_completion_latched active_turn_compacting wakeup_generation",
         ),
         ("an index of another field", "dispatched_origin_order"),
@@ -407,7 +459,6 @@ mod tests {
             ("prompt_in_flight", |s| s.dispatch_pending = Some(1)),
             ("background_tasks", |s| s.meta.background_tasks = 1),
             ("clear_pending", |s| s.clear_pending = true),
-            ("in_trash", |s| s.meta.trashed_at_ms = Some(1)),
             ("closing", |s| s.trash_pending = true),
             ("capture", |s| s.lineage_pins = 1),
             ("handoff", |s| s.handoff_fences.transfer_pending = true),
@@ -415,11 +466,8 @@ mod tests {
             ("history_unavailable", |s| s.history_unavailable = true),
             ("output_paused", |s| s.output_pause = Some("why")),
             ("transcript", |s| s.unpersisted_min_seq = Some(1)),
+            // The setting does not say so.
             ("delivery_hold", |s| s.delivery_hold = Some("op".to_owned())),
-            ("editing", |s| s.editing = Some("row".to_owned())),
-            ("deferred_draft", |s| {
-                s.deferred_scheduled_drafts.push("d".to_owned());
-            }),
             ("draft_activation", |s| {
                 s.reserved_recovery_cmids.insert("c".to_owned());
             }),

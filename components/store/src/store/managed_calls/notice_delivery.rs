@@ -40,7 +40,7 @@ use tables::{
 };
 pub(in crate::store) use tables::{
     accept_echo_sql, echo_origin_compatible, kind_key, kind_table, notice_kind_or_call,
-    notice_table,
+    notice_table, trusted_origin_list,
 };
 pub use told::ECHO_UNREADABLE;
 
