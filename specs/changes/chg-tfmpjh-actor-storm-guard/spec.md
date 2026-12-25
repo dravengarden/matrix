@@ -248,9 +248,9 @@ counts as automatic.
 - A prompt that waits here sets no timer.
 - **The button.** The session shows held automatic prompts at its composer while something
   is queued, and names a Claude account as one. The button asks the present route
-  `delivery-hold/release` for exactly the holds that were shown. The session itself says
-  since when its prompts wait, so every open client hears of a hold of the account and of
-  its release. The route takes only a person who is signed in to the app and
+  `delivery-hold/release` for exactly the holds that were shown. The session itself carries
+  a number that stands for the holds that apply to it, so every open client hears of a hold
+  of the account, of a second hold beside the first, and of a release. The route takes only a person who is signed in to the app and
   owns the session: no agent, automation, queue or device credential. A second press, also a
   late one, changes nothing.
 - **After a release**, also of one session only, the automatic prompts of the whole account
@@ -258,10 +258,15 @@ counts as automatic.
   moment. The pace of Claude accounts is older, stays as it is and applies too. A prompt that
   may have arrived is not sent again.
 - **A change of the agent** takes the queue to a new session with a balance of its own. If
-  the prompts were held, the new session gets a hold in the commit that takes them over,
-  and they wait there for the same button.
+  something held the prompts that does not hold those of the new session as well, the new
+  session gets a hold of its own in the commit that takes them over, also beside one of its
+  account. They wait there for the same button.
 - **The slow retry** of a refused notice (once an hour, ten times) goes on after a hold as
   before: other prompts that pass do not end its wait, and only a try that was sent counts.
+  Each notice has its own tries and hour while it is queued. The end of a turn or a change
+  of the queue does not send it. Beside the slow retry, only the return of its worker or
+  Machine does, and a person who asks for it. Sessions of Claude have no slow retry, so
+  there the end of a turn may send it, as before.
 
 Every path that can carry a prompt, and when the limit covers it:
 
@@ -390,7 +395,8 @@ the last successful commit. After 30 s without one its alarm is in the same file
 the ledger cannot be read. It ends after an hour without another stop. After a restart of
 Matrix the control plane ends it, as soon as the file says that the new process has changed
 the ledger and committed that. A restart alone ends nothing: if nobody had taken the alarm yet, the new process reads it
-from its own last list and goes on offering it, with the same incident. If the whole process is dead, the
+from its own last list and goes on offering it, with the same incident. That alarm and its
+end always have a place in the list, however many others wait. If the whole process is dead, the
 missing health check is the alarm of the control plane.
 
 An alarm has closed words, numbers and times only: no session, account, title or message.
@@ -562,6 +568,11 @@ Each protection has a test that fails when only that protection is taken out:
 | Second look at the way back to the Hub | A hold that comes between the look and the commit keeps the session |
 | Hold that goes along | The agent changes while prompts are held: the message of the person leaves, the held prompt waits in the new session |
 | Tries of a refused notice | Twelve hours with a hold use up no try; after the release it leaves once |
+| End of a turn is no try | A person's prompt passes a refused notice and the hold ends: the end of that turn, a pause and a repeated status send nothing |
+| Own hold beside that of the account | The hold of the new account is released elsewhere: the session that brought its own still waits |
+| Tries of each notice | Two refused notices take turns at the head for 100 hours: ten tries each |
+| Number of the holds | A hold comes beside another and then replaces it: three different numbers |
+| Place of the writer's alarm | 150 open alarms: the next process still finds it, open or ended |
 | Last list of alarms | The process ends before anybody has the alarm of the writer: the next one offers it with the same incident |
 | Alarm outside the actors | All places busy, `principal:` held: the receiver has it. Nobody confirms: the hold stays, the row stays untold, and it is told once when somebody does. The control plane ends right after it stored the alarm: Hermes still gets it, once |
 | Format 14 | A release that reads 13 refuses a ledger in which a session has moved |
