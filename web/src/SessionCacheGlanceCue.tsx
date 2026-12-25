@@ -22,7 +22,7 @@ import {
   TooltipTag,
 } from "./ui/tooltip";
 import { currentProviderEntry, useProviderCatalog } from "./providerCatalog";
-import { deriveCacheGlanceCue, type CacheGlanceCue } from "./sessionCacheUi";
+import { deriveCacheGlanceCue, useTurnModelActivity, type CacheGlanceCue } from "./sessionCacheUi";
 import { openSessionSettings } from "./sessionSettingsOpen";
 import { useSessionById, useSessionPendingWork } from "./useSessionMetaStore";
 import { useLatestTurnEndSeq } from "./turnEndWatermark";
@@ -137,14 +137,26 @@ export function DesktopCacheGlanceButton({
 }: {
   sessionId: string;
 }): React.JSX.Element | null {
-  const [loaded, setLoaded] = useState<{ data: SessionCacheMetricsResponse; at: number } | null>(
-    null,
-  );
+  const [loaded, setLoaded] = useState<{
+    data: SessionCacheMetricsResponse;
+    at: number;
+    turn: object;
+  } | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
   const [clockMs, setClockMs] = useState(() => Date.now());
   const liveWatermark = useLatestTurnEndSeq(sessionId);
   const { catalog } = useProviderCatalog();
   const sessionMeta = useSessionById(sessionId);
+  const active = sessionMeta?.status === "busy" || sessionMeta?.status === "starting";
+  // Keep the first confirmed observation across transcript trimming and
+  // follow-up user messages. A new turn must never reuse an older reading.
+  const turn = useMemo(
+    () => ({ sessionId, liveWatermark, active }),
+    [sessionId, liveWatermark, active],
+  );
+  const confirmed = loaded?.turn === turn && loaded.data.modelActivityInTurn === true;
+  const observed = useTurnModelActivity(sessionId, liveWatermark, active && !confirmed);
+  const modelActivityInTurn = confirmed || observed;
   const supportsKeepalive = useMemo(() => {
     if (!sessionMeta || !catalog) return false;
     const entry = currentProviderEntry(
@@ -186,7 +198,8 @@ export function DesktopCacheGlanceButton({
     const timer = setTimeout(() => {
       void fetchSessionCacheMetrics(sessionId, 5, controller.signal)
         .then((data) => {
-          if (!controller.signal.aborted) setLoaded({ data, at: Date.now() });
+          if (!controller.signal.aborted)
+            setLoaded({ data: { ...data, modelActivityInTurn }, turn, at: Date.now() });
         })
         .catch(() => {
           if (!controller.signal.aborted) setLoaded(null);
@@ -198,9 +211,9 @@ export function DesktopCacheGlanceButton({
     };
   }, [
     sessionId,
-    liveWatermark,
+    turn,
     refreshTick,
-    sessionMeta?.status,
+    modelActivityInTurn,
     sessionMeta?.provider,
     sessionMeta?.provider_version,
     sessionMeta?.provider_generation_digest,
@@ -211,7 +224,12 @@ export function DesktopCacheGlanceButton({
     loaded?.data.session_id === sessionId &&
     (!sessionMeta || loaded.data.provider === sessionMeta.provider)
       ? deriveCacheGlanceCue(
-          { ...loaded.data, pending_work: loaded.data.pending_work === true || livePendingWork },
+          {
+            ...loaded.data,
+            active_turn: active || loaded.data.active_turn === true,
+            modelActivityInTurn: confirmed && loaded.data.active_turn === true,
+            pending_work: loaded.data.pending_work === true || livePendingWork,
+          },
           supportsKeepalive ? cacheProtection : null,
           Math.max(clockMs, loaded.at),
           supportsKeepalive && cacheProtectionUnavailable,
