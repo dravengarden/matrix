@@ -1,3 +1,4 @@
+import { forgetPerformanceAggregationCapability } from "./auth/authTypes";
 import { startUiResponseCapture } from "./uiResponseCapture";
 import type { PerformanceEngine, PerformancePlatform } from "./frontendPerformancePolicy";
 import { startFrontendPerformanceSignals } from "./frontendPerformanceSignals";
@@ -21,7 +22,7 @@ interface CaptureOptions {
   surface: PerformanceSurface;
   platform: PerformancePlatform;
   engine: PerformanceEngine;
-  scheduleCheck?: (check: () => void) => () => void;
+  scheduleCheck?: (check: () => boolean) => () => void;
   transport?: OtlpTransport;
   interactionBusy?: () => boolean;
   onRefused?: () => void;
@@ -51,6 +52,9 @@ export function startPerformanceCapture({
         if (response.status === 403 && !init?.signal?.aborted) {
           drain.stop();
           onRefused?.();
+        } else if (response.status === 400 && monitor.aggregated) {
+          // The owner replaces this collector with a queued one.
+          forgetPerformanceAggregationCapability();
         }
         return response;
       },

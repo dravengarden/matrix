@@ -143,7 +143,12 @@ export function captureFixture(
   {
     owners = "both",
     productionCadence = false,
-  }: { owners?: "both" | "stall" | "interaction"; productionCadence?: boolean } = {},
+    aggregated = false,
+  }: {
+    owners?: "both" | "stall" | "interaction";
+    productionCadence?: boolean;
+    aggregated?: boolean;
+  } = {},
 ) {
   const clock = new DrainClock(nativeIdle);
   const page = new EventTarget();
@@ -173,8 +178,8 @@ export function captureFixture(
     message() {},
     commit() {},
   });
-  const stallMonitor = createPerformanceMonitor();
-  const interactionMonitor = createPerformanceMonitor();
+  const stallMonitor = createPerformanceMonitor(undefined, { aggregated });
+  const interactionMonitor = createPerformanceMonitor(undefined, { aggregated });
   const requests: WireRequest[] = [];
   const delivered: PerformanceWireBatch[] = [];
   let response: (request: WireRequest) => Response | Promise<Response> = okReceipt;
@@ -235,7 +240,7 @@ export function captureFixture(
   const checks = productionCadence
     ? {}
     : {
-        scheduleCheck(check: () => void) {
+        scheduleCheck(check: () => boolean) {
           const interval = setInterval(check, 30_000);
           return () => clearInterval(interval);
         },

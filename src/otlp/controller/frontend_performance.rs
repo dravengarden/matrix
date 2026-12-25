@@ -8,6 +8,10 @@ pub(crate) const BOUNDS: [f64; 21] = [
     5.0, 10.0, 30.0, 60.0, 120.0,
 ];
 
+/// One label set aggregates everything observed between two uploads. The
+/// ceiling is the one of the cumulative counters below.
+const MAX_POINT_COUNT: u64 = 1_000_000;
+
 const COUNTERS: &[(&str, i64)] = &[
     ("sequence", 1_000_000),
     ("begun", 1_000_000),
@@ -123,7 +127,7 @@ pub(super) fn sanitize(
             "invalid frontend performance engine"
         );
         ensure!(
-            point.explicit_bounds == BOUNDS && point.count <= 16,
+            point.explicit_bounds == BOUNDS && point.count <= MAX_POINT_COUNT,
             "invalid frontend performance histogram"
         );
         let page = value_text(attrs, "page")
@@ -162,6 +166,10 @@ pub(super) fn sanitize(
             ended + integer(attrs, "dropped_active").unwrap_or_default() <= begun
                 && integer(attrs, "dropped_buffer").unwrap_or_default() <= ended,
             "inconsistent frontend performance delivery counts"
+        );
+        ensure!(
+            milestone != "end" || i64::try_from(point.count).is_ok_and(|count| count <= ended),
+            "frontend performance ends exceed the ended counter"
         );
         if matches!(milestone, "context" | "observed") {
             ensure!(engine == "webkit", "invalid stall context engine");
@@ -603,6 +611,72 @@ pub(crate) mod evidence {
 #[cfg(test)]
 mod admission_tests {
     use super::*;
+
+    fn aggregated_point(milestone: &str, count: u64, ended: i64) -> metrics::HistogramDataPoint {
+        let mut attributes = vec![
+            text("engine", "blink"),
+            text("page", "b04e5a9b-27db-4b4b-b969-5fe9c33ca1f9"),
+            text("milestone", milestone),
+            text("outcome", "completed"),
+        ];
+        attributes.extend(COUNTERS.iter().map(|(key, _)| {
+            int_attribute(
+                key,
+                match *key {
+                    "sequence" => 1,
+                    "begun" | "ended" => ended,
+                    _ => 0,
+                },
+            )
+        }));
+        metrics::HistogramDataPoint {
+            attributes,
+            explicit_bounds: BOUNDS.to_vec(),
+            count,
+            ..Default::default()
+        }
+    }
+
+    fn admits(instrument: &str, milestone: &str, count: u64, ended: i64) -> bool {
+        sanitize(
+            &mut aggregated_point(milestone, count, ended),
+            "web",
+            "desktop",
+            "owner",
+            super::super::performance_milestones(instrument).unwrap(),
+            instrument,
+        )
+        .is_ok()
+    }
+
+    #[test]
+    fn otlp_admits_aggregated_label_sets_up_to_the_counter_ceiling() {
+        let stalls = super::super::MAIN_THREAD_STALL_DURATION;
+        assert!(admits(stalls, "end", 700, 700));
+        assert!(admits(stalls, "active", MAX_POINT_COUNT, 700));
+        assert!(!admits(stalls, "active", MAX_POINT_COUNT + 1, 700));
+        // An upload cannot deliver more ends than its page ever completed.
+        assert!(!admits(stalls, "end", 701, 700));
+    }
+
+    #[test]
+    fn otlp_admits_the_new_milestones_only_for_their_operation() {
+        let switch = super::super::SESSION_SWITCH_DURATION;
+        let long_input = "cowboy.client.performance.prompt_long_input.duration";
+        assert!(admits(switch, "paint", 3, 3));
+        for milestone in [
+            "input_delay_blocked",
+            "input_delay_unblocked",
+            "handlers",
+            "presentation",
+        ] {
+            assert!(admits(long_input, milestone, 3, 3));
+            assert!(!admits(switch, milestone, 3, 3));
+        }
+        // The keydown count stands without any slow, completed operation.
+        assert!(admits(long_input, "keydown", 250, 0));
+        assert!(!admits(long_input, "paint", 3, 3));
+    }
 
     #[test]
     fn scope_admits_only_its_closed_engine_and_surface_population() {
