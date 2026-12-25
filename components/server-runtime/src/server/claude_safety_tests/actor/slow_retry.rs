@@ -93,19 +93,42 @@ async fn an_unclear_refusal_gets_no_slow_try() {
     actors.end(End::Release).await;
 }
 
+/// Who says first that a prompt to Claude did not leave.
+enum First {
+    /// The lane, which offers no prompt of Claude to the dispatcher.
+    Lane,
+    /// The dispatcher, as it will once the lane offers them. The answer of the lane is
+    /// then late.
+    Dispatcher,
+}
+
 /// The Hub does not repeat a refusal of the dispatcher for a session of Claude, however
 /// long it waits. So its actor is not asked either, and no worker starts for it.
-#[tokio::test]
-async fn a_refused_notice_to_claude_gets_no_slow_try() {
+async fn a_refused_notice_to_claude(first: First) {
     let directory = tempfile::tempdir().unwrap();
     let machine = Machine::default();
     let actors = Actors::start(directory.path(), &machine).await;
     actors.hub.add_session("s").await;
     begin(&actors.host, "s").await;
     maintain(&actors);
+    let places = actors.hub.hub().dispatch_places();
+    let all = u32::try_from(places.available_permits()).unwrap();
+    // The lane answers nothing before it has a place.
+    let taken = match first {
+        First::Lane => None,
+        First::Dispatcher => Some(places.acquire_many(all).await.unwrap()),
+    };
     give(&actors.host, "s", "tell", &tell(NOTICE)).await;
     give(&actors.host, "s", "drain", &drain()).await;
-    // The lane sends nothing for Claude yet, so the test says how it ended.
+    if matches!(first, First::Lane) {
+        let answered = async {
+            while state(&actors.host, "s").sent.is_some() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let answered = tokio::time::timeout(Duration::from_secs(30), answered);
+        answered.await.expect("the lane answers");
+    }
     let epoch = offers(&actors);
     let returned = Rule::Returned {
         epoch,
@@ -113,15 +136,38 @@ async fn a_refused_notice_to_claude_gets_no_slow_try() {
         passes: false,
         reason: Some("P10 admission frozen for deliver".into()),
     };
-    give(&actors.host, "s", "refused", &decide(returned, None)).await;
-    let kept = state(&actors.host, "s");
-    assert!(!kept.returned_head().unwrap().passes);
+    let told = try_give(&actors.host, "s", "refused", &decide(returned, None)).await;
+    match first {
+        First::Lane => {
+            let late = told.unwrap_err().to_string();
+            assert_eq!(late, "the session refused: NotCurrent");
+        }
+        First::Dispatcher => told.unwrap(),
+    }
+    drop(taken);
+    let refused = || {
+        let kept = state(&actors.host, "s");
+        assert!(kept.sent.is_none(), "it leaves");
+        assert!(!kept.returned_head().unwrap().passes);
+    };
+    refused();
     tokio::time::sleep(ROUNDS).await;
     for _ in 0..3 {
         hour(&actors).await;
     }
     assert_eq!(offers(&actors), epoch, "offered again");
+    refused();
     assert!(machine.settled().await.is_empty());
     assert!(machine.asked_to_start().is_empty(), "a worker was started");
     actors.end(End::Release).await;
+}
+
+#[tokio::test]
+async fn a_notice_to_claude_that_the_lane_refused_gets_no_slow_try() {
+    a_refused_notice_to_claude(First::Lane).await;
+}
+
+#[tokio::test]
+async fn a_notice_to_claude_that_the_dispatcher_refused_gets_no_slow_try() {
+    a_refused_notice_to_claude(First::Dispatcher).await;
 }
