@@ -17,9 +17,11 @@ impl Hub {
     /// Whether `caller` may neither end the pause of this session nor send past it.
     /// Nobody but a person may, while its actor was not read.
     pub fn needs_person(&self, session_id: &str, caller: &RequestCaller) -> bool {
-        if caller.is_person() {
-            return false;
-        }
+        !caller.is_person() && self.waits_for_person(session_id)
+    }
+
+    /// Whether only a person may end the pause of this session.
+    pub fn waits_for_person(&self, session_id: &str) -> bool {
         if self.is_actor_session(session_id) {
             let view = self.actor_view(session_id);
             return view.is_none_or(|view| view.needs_person);

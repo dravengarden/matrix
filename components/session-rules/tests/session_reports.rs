@@ -335,10 +335,32 @@ fn an_unknown_reason_of_a_pause_waits_for_a_person_as_well() {
         serde_json::json!({"new": [1, null]}),
         serde_json::json!(false),
     ] {
-        stored["pause_reason"] = unknown;
+        stored["pause_reason"] = unknown.clone();
         let read: State = serde_json::from_value(stored.clone()).unwrap();
-        assert_eq!(read, held);
+        assert!(read.is_paused());
+        assert_eq!(serde_json::to_value(&read).unwrap(), stored, "it stays");
+        for by in [Origin::Automation, Origin::controller("schedule")] {
+            let first = Command::SubmitFirst {
+                new: new("c"),
+                origin: Some(by.clone()),
+                by: by.clone(),
+                now: true,
+            };
+            let refused = decide(&read, first).unwrap_err();
+            assert_eq!(refused, Refusal::NeedsPerson, "{unknown}, {by:?}");
+        }
+        let refused = decide(&read, Command::Pause { on: false }).unwrap_err();
+        assert_eq!(refused, Refusal::NeedsPerson, "{unknown}");
+        let again = decide(&read, Command::AfterHold).unwrap().state;
+        assert_eq!(again.pause_reason, read.pause_reason, "it stays");
+        let resumed = decide(&read, Command::PersonResumes).unwrap().state;
+        assert!(!resumed.is_paused() && resumed.pause_reason.is_none());
     }
+    stored["pause_reason"] = "may_have_been_sent".into();
+    assert_eq!(
+        serde_json::from_value::<State>(stored.clone()).unwrap(),
+        held
+    );
     stored["paused"] = false.into();
     let read: State = serde_json::from_value(stored.clone()).unwrap();
     assert!(read.is_paused() && read.queue_facts().paused);

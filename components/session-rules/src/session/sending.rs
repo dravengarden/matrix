@@ -552,7 +552,7 @@ impl Turn<'_> {
     /// left before, and is not sent from here.
     pub(super) fn after_hold(&mut self) {
         self.s.paused = true;
-        self.s.pause_reason = Some(PauseReason::MayHaveBeenSent);
+        (self.s.pause_reason).get_or_insert(PauseReason::MayHaveBeenSent);
         if let Some(head) = self.s.queue.first_mut() {
             head.request = None;
         }

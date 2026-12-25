@@ -56,6 +56,7 @@ pub use retry::retry_turn_command;
 pub fn refuse_command(
     state: &Arc<AppState>,
     principal: &ProductPrincipal,
+    caller: &crate::prompt_origin::RequestCaller,
     cmd: &Inbound,
     session_id_for_err: &Option<String>,
     authored_cmid: &Option<String>,
@@ -157,6 +158,7 @@ pub fn refuse_command(
     if let Some(sid) = &session_id_for_err
         && is_external_child_command_blocked(cmd)
         && state.hub.is_orchestrated_child(sid)
+        && !settled_pause::ends_by_person(state, caller, cmd)
     {
         let message = "Orchestrated child sessions do not accept direct external prompts or lifecycle mutations.";
         if let Some(cmid) = &authored_cmid {
@@ -951,7 +953,11 @@ pub async fn prehandle_command(
     // user only ever sees an unaddressed toast.
     let authored_cmid: Option<String> = command_authored_cmid(cmd);
     let session_id_for_err = &command_session_id(cmd);
-    if refuse_command(state, principal, cmd, session_id_for_err, &authored_cmid) {
+    let refused = || {
+        let (session, cmid) = (session_id_for_err, &authored_cmid);
+        refuse_command(state, principal, caller, cmd, session, cmid)
+    };
+    if refused() {
         return Some(false);
     }
     if let Err(error) =
@@ -964,7 +970,7 @@ pub async fn prehandle_command(
         );
         return Some(false);
     }
-    if refuse_command(state, principal, cmd, session_id_for_err, &authored_cmid) {
+    if refused() {
         return Some(false);
     }
     if let Inbound::Submit {

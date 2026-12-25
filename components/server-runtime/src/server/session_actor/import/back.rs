@@ -7,7 +7,7 @@ use crate::{
     matrix_session_rules::{
         Now, Rules as _, Status,
         request::TARGET_REASON,
-        session::{Command as Rule, Context, Facts, Input, Session, Stage, State},
+        session::{Command as Rule, Context, Facts, Input, PauseReason, Session, Stage, State},
         trash,
     },
     model::{QueuedMessage, settings_keys as keys},
@@ -43,6 +43,10 @@ pub fn refusals(state: &State) -> Vec<Refusal> {
         (state.has_leases(), "work"),
         (!state.notices.is_empty(), "notice"),
         (state.supervisor.is_some(), "supervisor"),
+        (
+            matches!(state.pause_reason, Some(PauseReason::Unknown(_))),
+            "pause_reason",
+        ),
     ];
     let open = checks.into_iter().filter(|(is, _)| *is);
     open.map(|(_, name)| Refusal::Hub(name)).collect()

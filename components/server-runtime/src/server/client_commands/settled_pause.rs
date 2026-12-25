@@ -17,6 +17,14 @@ fn passes(cmd: &Inbound) -> bool {
     )
 }
 
+/// The one command that a child session takes from a person: nobody else can end
+/// this pause.
+pub fn ends_by_person(state: &AppState, caller: &RequestCaller, cmd: &Inbound) -> bool {
+    matches!(cmd, Inbound::SetPaused { paused: false, .. })
+        && caller.is_person()
+        && command_session_id(cmd).is_some_and(|id| state.hub.waits_for_person(&id))
+}
+
 pub fn refuses(state: &AppState, caller: &RequestCaller, cmd: &Inbound) -> bool {
     passes(cmd) && command_session_id(cmd).is_some_and(|id| state.hub.needs_person(&id, caller))
 }

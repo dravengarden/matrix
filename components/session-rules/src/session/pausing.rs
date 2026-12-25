@@ -1,24 +1,30 @@
 //! A pause, and the one that only a person ends.
 
-use serde::de::IgnoredAny;
 use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 
 use super::super::queue;
 use super::{Origin, Refusal, State, Turn};
 
 /// Why a pause is more than the wish of whoever asked for it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PauseReason {
     /// The queue may have prompts that the agent already got.
     MayHaveBeenSent,
+    /// A later release wrote it, and it stays as it is. A person looks first here
+    /// as well, and the session does not move before that.
+    #[serde(untagged)]
+    Unknown(Value),
 }
 
-/// Whatever is written there, a person looks first: a later release may know
-/// more reasons than this one.
 pub(super) fn read<'de, D: Deserializer<'de>>(from: D) -> Result<Option<PauseReason>, D::Error> {
-    let written = Option::<IgnoredAny>::deserialize(from)?;
-    Ok(written.map(|_| PauseReason::MayHaveBeenSent))
+    let known = Value::from("may_have_been_sent");
+    let written = Option::<Value>::deserialize(from)?;
+    Ok(written.map(|written| match written {
+        written if written == known => PauseReason::MayHaveBeenSent,
+        written => PauseReason::Unknown(written),
+    }))
 }
 
 impl State {

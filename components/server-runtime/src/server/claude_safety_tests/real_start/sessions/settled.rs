@@ -4,7 +4,9 @@
 use super::prompts::{asked, resume, say, send_now, signed_in};
 use super::*;
 use crate::core::PAUSE_NEEDS_A_PERSON;
-use crate::core::settings_keys::{SESSION_PAUSE_REASON_PREFIX, SESSION_QUEUE_PAUSED_PREFIX};
+use crate::core::settings_keys::{
+    SESSION_PAUSE_REASON_PREFIX, SESSION_QUEUE_PAUSED_PREFIX, SESSION_WAITING_MOVES_PREFIX,
+};
 use crate::model::PAUSE_MAY_HAVE_BEEN_SENT;
 use crate::server::claude_safety_tests::released_hold::{idle, signed_in_as};
 use crate::server::{client_commands::settled_pause, send_delivery, session_api};
@@ -266,6 +268,134 @@ fn an_unknown_reason_waits_for_a_person_and_keeps_the_session_in_the_hub() {
             assert!(!paused(&controller), "{reason}");
             send_now(&controller).await;
             assert!(machine.wait_for(1).await, "{}", controller.explain().await);
+            controller.end(End::Release).await;
+        });
+        gone(dir);
+    }
+}
+
+/// The same with an actor. The reason stays as the later release wrote it, and the
+/// session does not go back before a person has looked.
+#[test]
+fn an_unknown_reason_stays_as_it_is_and_keeps_the_session_at_its_actor() {
+    let directory = tempfile::tempdir().unwrap();
+    let (dir, machine) = (directory.path(), Machine::default());
+    signed_in(dir, &machine, true);
+    process(async {
+        let controller = runs(dir, &machine).await;
+        shifts(&controller, dir, "home").await;
+        controller.end(End::Release).await;
+    });
+    gone(dir);
+    let reason = json!({"a later reason": [1, null]});
+    let mut later: Value = serde_json::from_slice(&change_actor(dir, b"{}")).unwrap();
+    let state = &mut later["state"]["state"];
+    assert_eq!(state["paused"], true, "{state}");
+    state["pause_reason"] = reason.clone();
+    change_actor(dir, later.to_string().as_bytes());
+    let kept = || {
+        let now: Value = serde_json::from_slice(&change_actor(dir, b"{}")).unwrap();
+        change_actor(dir, now.to_string().as_bytes());
+        now["state"]["state"]["pause_reason"].clone()
+    };
+    process(async {
+        let controller = runs(dir, &machine).await;
+        programs_get_nothing(&controller, &machine, "an actor").await;
+        let to_main = json!({"to": "main", "sessions": [MOVED]});
+        let moves = moves(&controller, dir);
+        let done = run(&moves, to_main).await;
+        assert_eq!(done["moved"], json!([]), "{done}");
+        assert!(done.to_string().contains("pause_reason"), "{done}");
+        moves.shutdown().await;
+        assert!(controller.hub().is_actor_session(MOVED));
+        // Another change of the actor writes the reason again.
+        give(&controller, Rule::Pause { on: true }).await;
+        controller.end(End::Release).await;
+    });
+    gone(dir);
+    assert_eq!(kept(), reason);
+    process(async {
+        let controller = runs(dir, &machine).await;
+        resume(&controller).await;
+        assert!(!paused(&controller));
+        shifts(&controller, dir, "main").await;
+        assert!(!controller.hub().is_actor_session(MOVED));
+        nothing_leaves(&machine, 0).await;
+        controller.end(End::Release).await;
+    });
+    gone(dir);
+}
+
+/// A program moved a draft while an actor had the session, and the move was only
+/// stored. Then the session was held and settled. The move ends without the draft;
+/// one of a person goes on.
+#[test]
+fn a_stored_move_of_a_draft_goes_on_after_the_settlement_only_for_a_person() {
+    for (caller, goes) in [
+        (RequestCaller::agent("other"), false),
+        (RequestCaller::Automation, false),
+        (RequestCaller::Person, true),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let (dir, machine) = (directory.path(), Machine::default());
+        process(seeded(dir, &machine));
+        process(prepared(dir, &machine, true));
+        let later = chrono::Utc::now().timestamp_millis() + 3_600_000;
+        let draft = process(async {
+            let controller = runs(dir, &machine).await;
+            let hub = controller.hub();
+            hub.ensure_resident(MOVED, "test").await.unwrap();
+            let (_, drafts) = hub.queue_and_drafts(MOVED, |_| true).unwrap();
+            let id = drafts[0].id.clone();
+            let (text, back) = ("a draft".to_owned(), Delivery::Back);
+            let (row, person) = (Some(id.clone()), RequestCaller::Person);
+            hub.schedule_draft(MOVED, row, None, text, vec![], later, back, &person);
+            stored_now(&controller).await;
+            controller.end(End::Release).await;
+            id
+        });
+        gone(dir);
+        settled(dir, false);
+        let waits = Draft {
+            from: MOVED.to_owned(),
+            draft,
+            to: OTHER.to_owned(),
+            caller: caller.clone(),
+        };
+        put(dir, SESSION_WAITING_MOVES_PREFIX, &json!([waits]));
+        process(async {
+            let controller = runs(dir, &machine).await;
+            let returns = &controller.state().session_maintenance.returns;
+            until("the move ends", async || {
+                returns.get().is_some() && returns.waiting().is_empty()
+            })
+            .await;
+            let drafts = |session: &str| {
+                let hub = controller.hub();
+                hub.queue_and_drafts(session, |_| true).unwrap().1
+            };
+            let (here, there) = (drafts(MOVED), drafts(OTHER));
+            let count = (here.len(), there.len());
+            assert_eq!(count, if goes { (0, 1) } else { (1, 0) }, "{caller:?}");
+            let at = here.iter().chain(&there).next().unwrap().schedule.as_ref();
+            assert_eq!(at.unwrap().fire_at_ms, later);
+            assert!(paused(&controller));
+            nothing_leaves(&machine, 0).await;
+            controller.end(End::Release).await;
+        });
+        gone(dir);
+        // It is not tried again either.
+        process(async {
+            let controller = runs(dir, &machine).await;
+            assert!(
+                controller
+                    .state()
+                    .session_maintenance
+                    .returns
+                    .waiting()
+                    .is_empty()
+            );
+            assert_eq!(items_of(&controller, OTHER)[1].len(), usize::from(goes));
             controller.end(End::Release).await;
         });
         gone(dir);
