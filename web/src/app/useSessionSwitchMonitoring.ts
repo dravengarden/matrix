@@ -10,6 +10,7 @@ import type {
 } from "../services/performanceMonitor";
 import { SurfaceContext } from "../surface/SurfaceProfile";
 import { readPresentedTranscriptStatus } from "../store";
+import { markSurface } from "../uiContinuity/marks";
 
 interface PendingSwitch {
   readonly target: string;
@@ -135,6 +136,7 @@ export function recordSessionSwitchCommit(
 
 export function useSessionSwitchCommit(target: string, ready: boolean): void {
   const { performanceMonitor } = useServices();
+  useEffect(markSurface, [target]);
   useLayoutEffect(() => {
     if (!performanceMonitor.enabled) return;
     recordSessionSwitchCommit(performanceMonitor, target, ready, readPresentedTranscriptStatus(target).source);

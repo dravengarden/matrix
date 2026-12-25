@@ -95,7 +95,7 @@ operations! {
     "sessions.pause", true, "{session_id:string,paused:boolean}";
     "queue.options", false, "{session_id:string}; delivery target, queue pause and versioned policy; does not wake a worker";
     "queue.policy_set", true, "{session_id:string,mode:'steer'|'tool_boundary'|'next_turn',revision:number}; CAS session preference, including empty or dormant sessions; affects future choices only";
-    "queue.release_hold", true, "{session_id:string,operation:string}; explicitly release the matching interrupt hold only on an idle worker after inspecting transcript/receipt; never resends the replacement; preserves Pause";
+    "queue.release_hold", true, "Person only. Agent requests return owner_only_preference. The message behind a delivery hold may have arrived, so a person looks at the conversation and releases the hold in the app; queue.options shows the hold.";
     "sessions.configure", true, "{session_id:string,config_id:string,value:string|boolean}; configuration.read('session') discovers Provider choices";
     "sessions.cancel", true, "{session_id:string}; accepted means cancellation requested, not confirmed stopped";
     "sessions.cancel_subagent", true, "{session_id:string,subagent_session_id:string}; stop one ACP subagent (the sessionId of its cowboy_subagent row) while the turn continues; only while that row is cancellable; observe the row's state";

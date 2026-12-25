@@ -44,6 +44,7 @@ export { canApplyUpdateNow } from "../store";
 import type { Mode as ThemeMode } from "../theme";
 import { retainTranscriptViewportSessions } from "../transcriptViewportStore";
 import { movedToTrash } from "../trashFeedback";
+import { noteNavigation } from "../uiContinuity/marks";
 import { sessionForPermanentDeleteFallback, sessionIsWorking } from "../trashModel";
 import { useBootPresentation } from "../useBootPresentation";
 import { useReliableTouchTap } from "../useReliableTouchTap";
@@ -193,6 +194,8 @@ function createWorkspaceItemPicker(args: {
     // at once after the motion had finished.
     const pinned = pinnedDocId(id);
     const browser = browserIdOf(id);
+    const elsewhere = pinned || browser || isEvalsTabKey(id) || id.startsWith("draft:");
+    noteNavigation(elsewhere ? "workspace" : "session");
     if (isEvalsTabKey(id)) openEvalsWorkspace();
     else if (browser) openBrowserWorkspace(browser);
     else if (pinned) {

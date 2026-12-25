@@ -15,6 +15,7 @@ use crate::prompt_origin::RequestCaller;
 use crate::server::actor_commands::{ActorCommand, Answer};
 use crate::server::claude_safety_tests::moved_session::owner;
 use crate::server::client_commands::actor::{Admission, Place, submit};
+use crate::server::library::tests::move_all_to;
 use crate::server::session_actor::deleting;
 use crate::server::session_actor::import::rehearsal::rehearse_copy;
 use crate::server::session_actor::returning::Draft;
@@ -24,6 +25,7 @@ use crate::session_rows::Gate as SessionGate;
 use crate::store::fixtures::leave_one_connection;
 use crate::store::preferences::faults::{KILL_AT, failing_at};
 
+mod held;
 mod prompts;
 mod widgets;
 
@@ -38,7 +40,8 @@ async fn runs(dir: &Path, machine: &Machine) -> HubController {
     serve_as(dir, machine, true, true).await
 }
 
-/// The operator's endpoint, in a release and on a host that move sessions.
+/// The operator's endpoint, on a host that refuses every release which cannot read
+/// the format.
 fn moves(controller: &HubController, dir: &Path) -> Arc<SessionMoves> {
     let floor = dir.join("sessions-floor.json");
     let reader = crate::ledger_format::SESSIONS;
@@ -46,7 +49,7 @@ fn moves(controller: &HubController, dir: &Path) -> Arc<SessionMoves> {
     std::fs::write(&floor, text).unwrap();
     let home = &controller.served.as_ref().unwrap().home;
     let actors = Arc::clone(home.service.sessions.as_ref().unwrap());
-    let gate = SessionGate::switched(floor);
+    let gate = SessionGate::new(floor);
     SessionMoves::new(Arc::clone(controller.state()), actors, gate)
 }
 
@@ -967,6 +970,7 @@ const MADE_UP: &str = "MATRIX_REHEARSAL_MADE_UP";
 
 /// One session has its transcript in the ledger and the other one in the main
 /// Store. Both go out and in on a copy, and a start finds both at their actors.
+/// The folders are in the ledger, as on every host now.
 #[test]
 fn the_rehearsal_reads_a_transcript_from_the_copied_ledger() {
     let directory = tempfile::tempdir().unwrap();
@@ -974,13 +978,33 @@ fn the_rehearsal_reads_a_transcript_from_the_copied_ledger() {
     let dir = kept.as_deref().unwrap_or(directory.path());
     let machine = Machine::default();
     process(seeded(dir, &machine));
+    let filed = "INSERT INTO session_folders(id,name,position,created_at_ms,updated_at_ms)
+            VALUES('folder-1','a folder',1,1,1);
+        UPDATE sessions SET folder_id='folder-1';";
+    let main = Connection::open(dir.join("matrix.sqlite")).unwrap();
+    main.execute_batch(filed).unwrap();
+    drop(main);
     process(prepared(dir, &machine, true));
+    gone(dir);
+    process(async {
+        let controller = serve(dir, &machine, true).await;
+        let home = &controller.served.as_ref().unwrap().home;
+        let moved = move_all_to(&controller.store(), home, dir).await;
+        moved.unwrap();
+        controller.end(End::Release).await;
+    });
     gone(dir);
     if kept.is_some() {
         return;
     }
     let copy = tempfile::tempdir().unwrap();
     let ledger = copy.path().join("ledger");
+    // A file that is no Store: the report still says so.
+    std::fs::write(copy.path().join("main.sqlite"), "no Store").unwrap();
+    let refused = process(rehearse_copy(copy.path()));
+    let refused = serde_json::to_value(&refused).unwrap();
+    assert_eq!(refused["failed"], json!({"open_copy": 1}));
+    std::fs::remove_file(copy.path().join("main.sqlite")).unwrap();
     std::fs::create_dir(&ledger).unwrap();
     let copied = |from: &Path, to: &Path| {
         let db = Connection::open(from).unwrap();

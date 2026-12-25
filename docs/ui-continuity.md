@@ -82,8 +82,8 @@ Signals: `ui.response`, `prompt.input`, `prompt.long_input`,
 
 Signals: client boot and reload intents, `network.load.*` durations and
 `network.anomaly.bootstrap_slow`, `client_read_failed`, viewport restore
-outcomes. Gap: a field signal for a blank frame (a navigation or boot whose
-root shows no shell or content after 1 s) must be added.
+outcomes, `signals.continuity.blank_page` (a boot or navigation that shows
+neither shell nor content after 1 s).
 
 ## Rule 3 — Stable layout (no jumps)
 
@@ -104,8 +104,8 @@ root shows no shell or content after 1 s) must be added.
 
 Signals: `transcript.scroll.anomaly.unexpected_jump`,
 `transcript.scroll.anomaly.prepend_jump_recovered`, viewport restore offset
-fallbacks, Blink LayoutShift where available. Gap: a WebKit layout-shift
-proxy for non-transcript surfaces.
+fallbacks, Blink LayoutShift where available, `signals.continuity.layout_jump`
+for the fixed regions around the transcript, in every engine.
 
 ## Rule 4 — Calm (no flicker)
 
@@ -124,8 +124,9 @@ proxy for non-transcript surfaces.
   explains a change, and respects `prefers-reduced-motion`.
 
 Signals: `main_thread_stall` attribution and render-count invariants
-(`ci-count`), connection lifecycle anomalies. Gap: a field counter for
-placeholder re-entry (loading shown again for content already displayed).
+(`ci-count`), connection lifecycle anomalies,
+`signals.continuity.placeholder_reentry` (loading shown again for content
+already displayed).
 
 ## Rule 5 — Natural pace (neither abrupt nor sluggish)
 
@@ -162,8 +163,58 @@ motion. Too slow is felt as lag; too fast is seen as a flash. Both are defects.
 
 Signals: `transcript.stream` frame-gap peaks and `main_thread_stall` during
 streaming (sluggish), render-count and coalescing invariants in `ci-count`
-(flash and per-token churn). Gap: a field counter for sub-100 ms visible
-states (placeholder or status shown and replaced within one blink).
+(flash and per-token churn), `signals.continuity.placeholder_flash` (a
+placeholder on screen for less than 100 ms). Gap: status text and glyphs that
+change twice within one blink are not counted, only placeholders.
+
+## Field signals
+
+`web/src/uiContinuity/` watches a real page for what the rules forbid. Its four
+signals go through the content-free UI pipeline (`recordUiAnomaly`) and are read
+with `diagnostics.ui_anomalies` and the code prefix `signals.continuity.`. They
+hold closed names and rounded numbers, never a session, a text or a selector.
+One place reports at most once in 30 s and a page at most 12 times per signal;
+`count` is how often it happened there since its last report.
+
+| Signal | Fires when | Fields |
+| --- | --- | --- |
+| `blank_page` | 1 s after a boot, or after the last of a run of session or workspace navigations, no shell or reader is mounted and the root (after a navigation: the reading area) holds nothing to see. The page was visible all along. | `phase`, `elapsed_ms` |
+| `placeholder_flash` | A named placeholder was painted and gone within 100 ms, and the reader did nothing meanwhile. | `region`, `visible_ms` |
+| `placeholder_reentry` | A conversation, the session list or the session pane shows its placeholder again after its content, with no navigation, no other reader mounted and no input in the second before. | `region`, `gap_ms` |
+| `layout_jump` | The first sidebar row's place, the Composer, the first Desktop pane header or the Mobile navigation bar moved 12 px or more with no input, scroll of the list, resize, keyboard inset or focus change in the second before. | `region`, `shift_px`, `returned` |
+
+A placeholder names its place with `LoadingSurface` (`ui/primitives/Loading.tsx`)
+and passes the delay after which it is revealed, so a load faster than the
+180 ms delay is no flash. A new place is a new entry in `loadingMarks.ts`. A
+`SkeletonConversation` without a faded edge counts as the conversation.
+
+`layout_jump` never reads geometry. An IntersectionObserver frames the last
+known place of each region, and the browser calls back when the region leaves
+that frame. References are taken anew once the page has been quiet for a second
+after the reader's last action. After a move the region is located again 300 ms
+later: `returned` says that it went back. It cannot see:
+
+- a jump that starts and ends between two rendered frames, or a second one
+  within those 300 ms;
+- a move of less than 12 px, or in the second after any input, which includes
+  all of continuous typing;
+- a region partly out of view, such as the first row of a scrolled list, and
+  a region that shrinks inside its old place;
+- everything not on the list. The transcript has its own tracker.
+
+`blank_page` cannot see a page whose script never ran, a hole in a view that
+paints something else, a colour that hides its content, or a reader who is not
+signed in: the pipeline has no owner to record it for.
+
+Costs are `ci-count` contracts (`web/src/uiContinuity/cost.test.ts`): typing,
+scrolling and streaming cause no geometry read and no React commit, and an idle
+page keeps no timer, frame request or poll.
+
+A Controller older than these codes takes the batch, stores each unknown code as
+`signals.unknown_code` with the submitted name but without its fields, and
+answers 204. No other record is lost, so the Web release may go first. The
+codes stay in the existing `signals` domain, because the list of domains is a
+registry rule of its own.
 
 ## Design tokens
 

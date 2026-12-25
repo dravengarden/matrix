@@ -4,13 +4,17 @@
 //!
 //! A transcript that is in the ledger already is read from the copy of it. The
 //! others are written as if they had moved.
-use std::{collections::BTreeMap, path::Path, time::Instant};
+use std::{collections::BTreeMap, panic::AssertUnwindSafe, path::Path, time::Instant};
+
+use futures::FutureExt as _;
 
 use super::{tests::*, *};
 use crate::{
     actor_ledger::{Connection, CoreTx, WriteClass},
     model::{QueuedMessage, settings_keys as keys},
     remote_runtime::RemoteRuntime,
+    server::peer_notices::tests::worker,
+    session_folders::FolderActor,
     session_import::StoredSession,
     transcript::sqlite::TranscriptTables,
 };
@@ -18,6 +22,9 @@ use crate::{
 /// A directory with the copy, `main.sqlite`, and `ledger` with that of the Home.
 const COPY: &str = "MATRIX_REHEARSAL_DIR";
 const TRANSCRIPT: &str = "transcript_ledger:session:";
+
+/// Made up, and in the Trash.
+const TRASHED: &str = "sess-4";
 
 type Counts = BTreeMap<&'static str, usize>;
 
@@ -57,6 +64,8 @@ pub(super) struct Start {
 struct Provider {
     sessions: usize,
     moved_and_returned: usize,
+    /// Of these, the ones in the Trash.
+    moved_in_trash: usize,
     transcript_in_ledger: usize,
     /// Why sessions stay, as they are stored. One can have several reasons.
     /// Without the reason that the transcript has not moved.
@@ -127,6 +136,20 @@ fn at<E: Into<anyhow::Error>>(step: &'static str) -> impl FnOnce(E) -> Failed {
         step,
         cause: Some(cause.into()),
     }
+}
+
+/// A panic is a failed step as well. Otherwise there would be no report, and the
+/// script shows nothing else.
+async fn caught<T>(step: &'static str, work: impl Future<Output = T>) -> Result<T, Failed> {
+    let done = AssertUnwindSafe(work).catch_unwind().await;
+    done.map_err(|panic| {
+        let text = panic.downcast_ref::<String>().map(String::as_str);
+        let text = text.or_else(|| panic.downcast_ref::<&str>().copied());
+        at(step)(anyhow::anyhow!(
+            "{}",
+            text.unwrap_or("panic without a text")
+        ))
+    })
 }
 
 /// Only letters, so that the script knows the form of every line.
@@ -331,6 +354,7 @@ async fn tried(
     }
 
     let before = desk.main_of(session).await;
+    let trash = desk.hub.trash_facts(session);
     let clock = Instant::now();
     if let Err(error) = desk.moves().to_actor(session).await {
         let stays = error.downcast_ref::<Stays>().ok_or("move")?;
@@ -358,6 +382,11 @@ async fn tried(
     desk.moves().to_hub(session).await.map_err(at("return"))?;
     report.took[1].push(clock.elapsed().as_micros());
     compare(&before, &desk.main_of(session).await, report);
+    if desk.hub.trash_facts(session) != trash {
+        *report.differ.entry("trash").or_default() += 1;
+    }
+    let trashed = trash.is_some_and(|trash| trash.trashed.is_some());
+    provider.moved_in_trash += usize::from(trashed);
     report.moved_and_returned += 1;
     provider.moved_and_returned += 1;
     report.movable.push(session.to_owned());
@@ -381,7 +410,10 @@ async fn all_at_once(desk: &Desk, copy: &Path, report: &mut Report) {
             desk.forget_setting(&session, TRANSCRIPT).await;
         }
     }
-    report.start_with_actors = desk.start(copy).await;
+    match caught("second_start", desk.start(copy)).await {
+        Ok(start) => report.start_with_actors = start,
+        Err(failed) => count(&mut report.failed, failed.step),
+    }
     let start = &report.start_with_actors;
     if (start.with_actors, start.unavailable) != (report.moved_and_returned, 0) {
         count(&mut report.failed, "start_with_actors");
@@ -417,10 +449,14 @@ async fn messages_are_compared_by_what_they_mean() {
 async fn rehearse(desk: &mut Desk, copy: &Path) -> Report {
     let mut report = Report::default();
     let clock = Instant::now();
-    report.start_with_the_hub = desk.start(copy).await;
+    match caught("first_start", desk.start(copy)).await {
+        Ok(start) => report.start_with_the_hub = start,
+        Err(failed) => count(&mut report.failed, failed.step),
+    }
     for session in desk.store.session_ids().await.unwrap() {
         report.sessions += 1;
-        if let Err(Failed { step, cause }) = one(desk, &session, &mut report).await {
+        let done = caught("panic", one(desk, &session, &mut report)).await;
+        if let Err(Failed { step, cause }) = done.and_then(|done| done) {
             count(&mut report.failed, step);
             // Of real data the cause might say too much.
             if std::env::var_os(COPY).is_none() {
@@ -432,7 +468,10 @@ async fn rehearse(desk: &mut Desk, copy: &Path) -> Report {
     if report.moved_and_returned == 0 {
         count(&mut report.failed, "nothing_moved");
     }
-    all_at_once(desk, copy, &mut report).await;
+    let all = caught("second_moves", all_at_once(desk, copy, &mut report)).await;
+    if let Err(failed) = all {
+        count(&mut report.failed, failed.step);
+    }
     report.prompts_sent = desk.sent();
     let [there, back] = std::mem::take(&mut report.took);
     (report.to_actor_us, report.to_hub_us) = (Times::of(there), Times::of(back));
@@ -442,7 +481,14 @@ async fn rehearse(desk: &mut Desk, copy: &Path) -> Report {
 
 /// Of a directory as [`COPY`] names it. It changes the copy.
 pub(in crate::server) async fn rehearse_copy(copy: &Path) -> Report {
-    let mut desk = Desk::on_copy(copy).await;
+    let mut desk = match caught("open_copy", Desk::on_copy(copy)).await {
+        Ok(desk) => desk,
+        Err(failed) => {
+            let mut report = Report::default();
+            count(&mut report.failed, failed.step);
+            return report;
+        }
+    };
     let report = rehearse(&mut desk, copy).await;
     desk.end().await;
     report
@@ -451,26 +497,40 @@ pub(in crate::server) async fn rehearse_copy(copy: &Path) -> Report {
 #[tokio::test]
 async fn every_session_of_a_store_goes_out_and_in_again() {
     let report = if let Some(dir) = std::env::var_os(COPY) {
+        // Its text might say something of a session. The report names the step.
+        std::panic::set_hook(Box::new(|_| {}));
         rehearse_copy(Path::new(&dir)).await
     } else {
         let mut desk = Desk::new(full()).await;
-        for (id, provider) in [("sess-2", "claude-code"), ("sess-3", "codex")] {
+        for (id, provider) in [
+            ("sess-2", "claude-code"),
+            ("sess-3", "codex"),
+            (TRASHED, "codex"),
+        ] {
             desk.create(id, provider).await;
         }
         let staging = serde_json::json!({"state": "staging"});
         desk.setting_of("sess-3", keys::SESSION_FORK_PREFIX, &staging)
             .await;
+        let workers = ["sess-1", TRASHED].map(|id| worker(id, "running"));
+        let runtime = RemoteRuntime::for_test(desk.hub.clone(), workers.into());
+        desk.router.install("local".into(), runtime);
+        let gone = [TRASHED.to_owned()];
+        (desk.hub)
+            .trash_items(&FolderActor::local(), &[], &gone, 7)
+            .unwrap();
         // Its transcript is in the main Store.
         desk.forget_setting("sess-1", TRANSCRIPT).await;
         let dir = desk.directory();
         let report = rehearse(&mut desk, &dir).await;
         desk.end().await;
-        assert_eq!((report.sessions, report.moved_and_returned), (3, 1));
+        assert_eq!((report.sessions, report.moved_and_returned), (4, 2));
         assert_eq!(report.providers["claude_code"].stay["provider"], 1);
         assert_eq!(report.providers["codex"].stay["fork_staging"], 1);
-        assert_eq!(report.providers["codex"].moved_and_returned, 1);
+        assert_eq!(report.providers["codex"].moved_and_returned, 2);
+        assert_eq!(report.providers["codex"].moved_in_trash, 1);
         assert_eq!((report.queued, report.drafts, report.timers), (3, 5, 2));
-        assert_eq!(report.start_with_actors.with_actors, 1);
+        assert_eq!(report.start_with_actors.with_actors, 2);
         report
     };
     println!("{}", serde_json::to_string_pretty(&report).unwrap());

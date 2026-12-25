@@ -392,8 +392,9 @@ worker/turn, stable operation and supported protocol/delivery controls; write
 the durable delivery hold before cancellation, wait for matching turn
 settlement, then send one replacement while preserving manual Pause and
 other queued items. An ambiguous cancellation or settlement remains
-unknown and holds automatic drain across restart. Release requires matching
-operation and connected idle worker, and never replays the replacement.
+unknown and holds automatic drain across restart. Release requires a person, the
+matching operation and a connected idle worker, and never replays the replacement.
+An agent or an automation is refused: the hold stays and nothing drains.
 No generic Resume clears this safety hold.
 
 A rollback after use must retain the persistent `session_delivery_hold`

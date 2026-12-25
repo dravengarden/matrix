@@ -6,6 +6,7 @@ import { copyText } from "../clipboard";
 import { glyphSize } from "../surface/desktopSize";
 import {
   Action,
+  LoadingSurface,
   type MatrixUiTokens,
   SkeletonLine,
   StatusDot,
@@ -138,28 +139,30 @@ function ToolDetailsContent({
   return !detailReady ? (
     // Keep the shared 16px-root reading scale on Mobile; Desktop's
     // placeholders follow the same v4 unit as the frame around them.
-    <Stack
-      spacing={desktop ? 0 : 0.75}
-      sx={desktop ? { gap: uiSize(6) } : undefined}
-      role="status"
-      aria-label="Loading tool details"
-    >
-      {["92%", "78%", "86%"].map((width) =>
-        desktop ? (
-          <SkeletonLine key={width} width={width} />
-        ) : (
-          <Skeleton
-            key={width}
-            aria-hidden
-            variant="rounded"
-            animation="wave"
-            width={width}
-            height={glyphSize(12)}
-            sx={{ borderRadius: `${UI_RADIUS.inset}px`, flexShrink: 0 }}
-          />
-        ),
-      )}
-    </Stack>
+    <LoadingSurface name="tool_details">
+      <Stack
+        spacing={desktop ? 0 : 0.75}
+        sx={desktop ? { gap: uiSize(6) } : undefined}
+        role="status"
+        aria-label="Loading tool details"
+      >
+        {["92%", "78%", "86%"].map((width) =>
+          desktop ? (
+            <SkeletonLine key={width} width={width} />
+          ) : (
+            <Skeleton
+              key={width}
+              aria-hidden
+              variant="rounded"
+              animation="wave"
+              width={width}
+              height={glyphSize(12)}
+              sx={{ borderRadius: `${UI_RADIUS.inset}px`, flexShrink: 0 }}
+            />
+          ),
+        )}
+      </Stack>
+    </LoadingSurface>
   ) : raw ? (
     <Stack spacing={desktop ? 0 : 1} sx={desktop ? { gap: uiSize(8) } : undefined}>
       {item.rawInput !== undefined && (
