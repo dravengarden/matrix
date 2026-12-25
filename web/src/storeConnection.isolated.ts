@@ -13,6 +13,7 @@ import * as realDevice from "./browserDevice.ts";
 import * as observability from "./observability.ts";
 import { FakeIndexedDb } from "./idbPersistence.fixture.ts";
 import { bindProductSyncPrincipal, productSyncPrincipal } from "./productSyncIdentity.ts";
+import { runSplitReply } from "./streamFold.isolated.ts";
 import { FakeSocket, installVirtualClock, lostSidebarOrder, settle, until, virtualNow, withClock } from "./storeConnection.fixture.ts";
 
 const dataset: realDatabase.SyncDataset = {
@@ -177,9 +178,8 @@ test("authenticated bootstrap binds one socket; a failed queue scan cannot hide 
     socket!.receive({ type: "sync_patch", state: "title", version: 3, value: { "cached-session": "Cached title", "new-session": "Retry" }, confirmed: [retry.id] });
     await confirmedRename;
     await order.hydrate();
-    const orderPending = (): readonly { id: string }[] =>
-      (factory.data.get(titleKey.replace(/title$/, "workspace-order")) as ClientSnapshot<string[]> | undefined)?.pending ?? [];
-    await lostSidebarOrder(socket!, store.reorderWorkspaceItems, orderPending);
+    await lostSidebarOrder(socket!, store.reorderWorkspaceItems, () =>
+      (factory.data.get(titleKey.replace(/title$/, "workspace-order")) as ClientSnapshot<string[]> | undefined)?.pending ?? []);
   } finally {
     releaseTitle.resolve();
     unsubscribe();
@@ -779,6 +779,9 @@ test("an HTTP answer ends one backoff wait; a server that refuses sockets is not
   store.retrySyncNow();
   await until(() => FakeSocket.all.at(-1)!.readyState === FakeSocket.CONNECTING);
 }), 30_000);
+
+test("a reply split by a subagent row stays whole after reconnecting, and one late read settles a doubt",
+  () => runSplitReply(store, goLive, fireScheduledRetry), 15_000);
 
 // Last: an auth-required close pauses until the sign-in cookie changes.
 test("an auth-required close pauses reconnecting until sign-in changes", async () => {

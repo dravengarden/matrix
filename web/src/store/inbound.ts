@@ -26,7 +26,8 @@ import { evictSessionContext, pendingContextSend } from "../sessionContext";
 import { admitSuccessor } from "../successorHandoff";
 import { classifyReplicaSnapshot, dropStaleReplicaPrefix, removeSessionById, upsertSession } from "../sessionDelta";
 import { errorNoticeFrom } from "../sessionErrorNotice";
-import { applyEnvelope, containsSeq, mergeEvents } from "../storeTimeline";
+import { applyEnvelope, containsSeq, mergeEvents, mergeSnapshot } from "../storeTimeline";
+import { endsStream, takeUncertain } from "../streamFold";
 import { listedOrJustCreatedSessions } from "../transcriptSessionCache";
 import { recordTurnEndSeq } from "../turnEndWatermark";
 import { fireAlert, vibrateAlertOn } from "../turnNotify";
@@ -108,7 +109,9 @@ function applySessionRemoved(sessionId: string): void {
   schedulePrefetch();
 }
 
-function applySnapshot(msg: Extract<Outbound, { type: "snapshot" }>): void {
+/** `through` is the last sequence this read surely contains. It is null when
+ * the read belongs to an earlier connection. */
+function applySnapshot(msg: Extract<Outbound, { type: "snapshot" }>, through: number | null = 0): void {
   // A hydration response can race an LRU eviction. Reopening the session
   // starts a fresh bootstrap; retaining this stale response would defeat the
   // cache bound and can overwrite a newer transcript epoch.
@@ -171,7 +174,9 @@ function applySnapshot(msg: Extract<Outbound, { type: "snapshot" }>): void {
   const joinGap = reconciliation === "stale_prefix"
     ? null
     : snapshotJoinGap(existingTimeline, incomingEvents);
-  const timelines = mergeEvents(baseTimelines, msg.session_id, incomingEvents);
+  const timelines = through === null
+    ? mergeEvents(baseTimelines, msg.session_id, incomingEvents)
+    : mergeSnapshot(baseTimelines, msg.session_id, incomingEvents, through);
   const finalTimeline = timelines.get(msg.session_id) ?? [];
   const hydrated = rt.state.hydrated.has(msg.session_id)
     ? rt.state.hydrated
@@ -471,6 +476,12 @@ function handleEventMessage(msg: Extract<Outbound, { type: "event" }>): void {
       }
       const previousTimeline = rt.state.timelines.get(env.session_id);
       const nextTimeline = timelines.get(env.session_id);
+      // The message ended, so one more read says where the last snapshot of it stopped.
+      if (nextTimeline && rt.state.connected && endsStream(env) && takeUncertain(nextTimeline)) {
+        const reread = (): void => void rt.ops.hydrateSession(env.session_id);
+        const running = sessionHydrations.get(env.session_id)?.promise;
+        if (running === undefined) reread(); else void running.then(reread, reread);
+      }
       if (previousTimeline && nextTimeline) recordStreamingTimeline(previousTimeline, nextTimeline, env);
       if (
         timelines !== rt.state.timelines ||
@@ -712,7 +723,8 @@ export function handle(msg: Outbound): void {
   }
 }
 
-export function applyBootstrapMessage(message: Outbound, bootstrapGen: number, applyConfig: boolean): void {
+export function applyBootstrapMessage(message: Outbound, bootstrapGen: number, applyConfig: boolean, through: number | null = 0): void {
+  if (message.type === "snapshot") return applySnapshot(message, through);
   if (message.type === "config_options" && !applyConfig) return;
   if (message.type === "sync_patch" && message.state.startsWith("queue:")) {
     const sid = message.state.slice("queue:".length);

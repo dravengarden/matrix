@@ -14,6 +14,7 @@ import { productSyncDatabase as syncDatabase } from "../productSyncDatabase";
 import { type Envelope, type SessionMeta } from "../protocol";
 import { createReconnectScheduler } from "../reconnectScheduler";
 import { createReplica } from "../replica";
+import { beginStreamEpoch } from "../streamFold";
 import { type SessionActionOwner, waitForSnapshot } from "../sessionActionWait";
 import { type AuthoritativeLinkMeta } from "../sessionDelta";
 import { EMPTY_SESSION_FOLDERS, type SessionFoldersValue } from "../sessionFolders";
@@ -512,6 +513,13 @@ export const syncClients = new Map<string, SyncEntry>();
 export const closeProductSync = createSyncShutdown(syncDatabase);
 
 export const syncBase = newCmid();
+
+/** Make this the one live socket. Its events start a new, unproven run. */
+export function adoptSocket(ws: WebSocket): void {
+  rt.socket = ws;
+  rt.socketReady = false;
+  beginStreamEpoch();
+}
 
 export const replica = createReplica(syncDatabase, {
   onError: (error) => console.warn("replica persistence failed", error),
