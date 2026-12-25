@@ -411,3 +411,23 @@ async fn a_call_of_the_hub_has_no_lease_and_takes_the_ordinary_way() {
     let refused = store.admit_managed_call(&new, &request).await;
     assert_eq!(refused.err().unwrap().to_string(), HAS_MOVED);
 }
+
+/// A call that has not started yet ends at once, and nobody hears of it.
+#[tokio::test]
+async fn a_deletion_cancels_the_calls_and_drops_their_notices() {
+    let case = Case::new().await;
+    case.queued_call().await;
+    crate::server::background_commands::leased::give_up(case.state(), ACTOR)
+        .await
+        .unwrap();
+    let row = case.call(ACTOR, "call-1").await.unwrap();
+    assert_eq!(row.state, State::Cancelled);
+    case.no_lease().await;
+    assert_eq!(case.next_process().await, 0);
+    let deleted = (
+        NoticeDeliveryState::Consumed,
+        Some("session_deleted".into()),
+    );
+    assert_eq!(case.notice().await, Some(deleted));
+    assert!(case.queued().is_empty());
+}

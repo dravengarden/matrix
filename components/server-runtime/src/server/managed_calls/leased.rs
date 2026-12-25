@@ -8,7 +8,7 @@ use anyhow::{Context as _, Result, bail};
 
 use super::{
     AppState,
-    coordinator::error,
+    coordinator::{cancel_call, error},
     moved_session::{
         Admitted, Recorded, admit as admit_with,
         follow::{Row, Waiting},
@@ -292,6 +292,22 @@ pub(super) fn ended(state: &Arc<AppState>, call: &Record) {
     for session in [&call.placement.parent_session_id, &call.child_session_id] {
         follow_soon(state, session, &call.call_id);
     }
+}
+
+/// Its session is deleted for good, so the calls that it began stop.
+///
+/// # Errors
+/// When the leases cannot be read.
+pub(in crate::server) async fn cancel_all(state: &Arc<AppState>, parent: &str) -> Result<()> {
+    let actors = state.session_maintenance.commands.actors();
+    let actors = actors.context("no session belongs to an actor")?;
+    for lease in actors.open_leases(WorkKind::Call)? {
+        if lease.session == parent {
+            // A call of another parent, which this session answers, goes on.
+            cancel_call(state, parent, &lease.work).await;
+        }
+    }
+    Ok(())
 }
 
 /// What a person said about a call that the parent asked for. An approval has no lease.

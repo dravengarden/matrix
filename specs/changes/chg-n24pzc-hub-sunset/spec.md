@@ -3864,6 +3864,8 @@ of the table above, with these differences.
   gets `Tell`, which ends the lease. Without a notice it gets `End`. The child's lease
   ends too. The recovery of the Hub skips such a session.
 - **A result that was read** takes the notice back, as for commands.
+- **A deletion for good** cancels the calls that the session began, and takes their
+  notices back. A call that has started ends first, and the next round does the rest.
 
 | An approval | Where | A crash after it |
 | --- | --- | --- |
@@ -3904,6 +3906,7 @@ approvals needs a step for it before that writer.
 - Verified-by: `test:components/server-runtime/src/server/managed_calls/leased/tests.rs::a_result_that_was_read_takes_the_notice_of_the_call_back`
 - Verified-by: `test:components/server-runtime/src/server/managed_calls/leased/tests.rs::a_child_with_an_actor_grants_a_lease_of_its_own`
 - Verified-by: `test:components/server-runtime/src/server/managed_calls/leased/tests.rs::a_call_of_the_hub_has_no_lease_and_takes_the_ordinary_way`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/leased/tests.rs::a_deletion_cancels_the_calls_and_drops_their_notices`
 - Verified-by: `test:components/server-runtime/src/server/managed_calls/approval/waiting_launch/tests.rs::an_approved_launch_waits_for_its_session_and_starts_once`
 - Verified-by: `test:components/server-runtime/src/server/managed_calls/approval/waiting_launch/tests.rs::a_launch_that_was_recorded_is_not_repeated`
 - Verified-by: `test:components/server-runtime/src/server/managed_calls/approval/waiting_launch/tests.rs::a_person_can_take_a_waiting_launch_back_and_nothing_else`
