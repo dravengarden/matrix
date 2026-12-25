@@ -29,6 +29,7 @@ pub mod outcome;
 mod recovery;
 mod refused_child;
 mod registration;
+mod stopped_child;
 use actor_child::Place;
 pub use recovery::recover;
 use refused_child::release_refused_child;
@@ -1318,22 +1319,7 @@ async fn observe(
     let elapsed = now_ms() - record.updated_at_ms;
     match turn.status {
         Status::Crashed | Status::Interrupted if turn.prompted || elapsed > PROMPT_RECOVERY_MS => {
-            let detail = state.hub.latest_crash_detail(child);
-            let stopping = record.state == State::Stopping;
-            let partial = result_value(&turn.final_text, "crashed", None);
-            advance(state, store, record, move |next| {
-                next.result = Some(partial);
-                if stopping {
-                    next.state = State::Cancelled;
-                } else {
-                    next.state = State::Failed;
-                    let code = configuration::admission_failure(detail.as_deref())
-                        .unwrap_or("child_crashed");
-                    next.error = Some(CallError::new(code, detail));
-                }
-            })
-            .await;
-            return Step::Again;
+            return stopped_child::fail_call(state, store, record, &turn).await;
         }
         Status::Exited if record.state == State::Stopping => {
             advance(state, store, record, |next| next.state = State::Cancelled).await;
