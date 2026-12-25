@@ -2995,6 +2995,10 @@
     "call:settle_timers": 1,
     "ordering:sessions": 1
   },
+  "src/core/hub_queue/refused_notices.rs": {
+    "call:begin_waits_again": 3,
+    "ordering:sessions": 1
+  },
   "src/core/hub_queue/retry.rs": {
     "call:drain_head": 2,
     "call:restore_externalized_images": 1,
@@ -3447,6 +3451,7 @@
     "call:commit_park_recovery_notices": 1,
     "call:commit_undelivered_notice_requeue": 3,
     "call:mark_undelivered_key_seen": 2,
+    "call:note_notice_refused": 1,
     "call:note_provider_generation_missing": 1,
     "call:park_recovery_draft": 2,
     "call:record_call_notice_dispatch_worker_epoch": 2,
@@ -3456,6 +3461,7 @@
   "src/remote_runtime/notice_recovery/teardown.rs": {
     "call:clear_call_notice_dispatching": 1,
     "call:commit_undelivered_notice_requeue": 2,
+    "call:note_notice_refused": 1,
     "call:park_recovery_draft": 1,
     "call:release_rejected_settled_notice_dispatch": 1,
     "call:set_status": 4,

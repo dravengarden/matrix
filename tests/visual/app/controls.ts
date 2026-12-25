@@ -1,3 +1,4 @@
+import { SUBAGENT_UPDATE } from "../../../web/src/subagents";
 import type { MockMatrixServer } from "../../../storybook/src/runtime/mockMatrixServer";
 import type { Controls } from "./contract";
 import type { SubscriptionSnapshot } from "../../../web/src/subscriptionAccounts";
@@ -311,6 +312,34 @@ export function createControls(server: MockMatrixServer): Controls {
     stream: (text) => {
       if (!server["activeTurns"].has(open())) server["beginTurn"](open());
       server["appendEvent"](open(), agentText(text));
+    },
+    agents: (count, revision) => {
+      if (!server["activeTurns"].has(open())) server["beginTurn"](open());
+      for (let index = 1; index <= count; index += 1) {
+        server["appendEvent"](
+          open(),
+          update({
+            sessionUpdate: SUBAGENT_UPDATE,
+            sessionId: `agent-${index}`,
+            revision,
+            observedSeq: revision,
+            state: "running",
+            title: `Check part ${index}`,
+            prompt: `Check part ${index} of the change.`,
+            toolCalls: revision,
+            messages: 1,
+            activity: [
+              {
+                id: `read-${revision}`,
+                kind: "tool",
+                status: "completed",
+                title: `Read step ${revision}`,
+                toolKind: "read",
+              },
+            ],
+          }),
+        );
+      }
     },
     endTurn: () => {
       const turn = server["activeTurns"].get(open());

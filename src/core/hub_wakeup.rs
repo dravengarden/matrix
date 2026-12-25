@@ -70,6 +70,7 @@ impl Hub {
     /// consecutive-wakeup runaway guard. No-op if the scheduler isn't wired.
     pub fn notify_human_turn(&self, session_id: &str) {
         self.lift_automatic_hold(session_id);
+        self.person_acted_for_notices(session_id);
         let turn = crate::matrix_session_rules::session::Command::HumanTurn;
         self.tell_actor(session_id, turn);
         if let Some(tx) = self.inner.scheduler_tx.lock().as_ref() {

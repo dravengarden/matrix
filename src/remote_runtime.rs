@@ -785,6 +785,33 @@ impl RemoteRuntime {
             && self.shared.pending_worker_events.lock().is_empty()
     }
 
+    /// Whether the Machine has said that it has no worker for this session.
+    /// Before its first inventory is read, after it connects, a missing worker
+    /// only means that nobody asked yet.
+    #[must_use]
+    pub fn reports_no_worker(&self, session_id: &str) -> bool {
+        self.connected()
+            && self.shared.inventory_seen.load(Ordering::Acquire)
+            && !self
+                .shared
+                .pending_inventory
+                .lock()
+                .contains_key(session_id)
+            && !self
+                .shared
+                .pending_worker_events
+                .lock()
+                .contains_key(session_id)
+            && !self.has_worker(session_id)
+    }
+
+    /// The state between a connection and the Machine's first inventory.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn await_inventory_for_test(&self, awaiting: bool) {
+        let seen = &self.shared.inventory_seen;
+        seen.store(!awaiting, Ordering::Release);
+    }
+
     /// Negotiated runtime broker protocol (zero before the first handshake).
     pub fn protocol(&self) -> u16 {
         self.shared.protocol.load(Ordering::Acquire)

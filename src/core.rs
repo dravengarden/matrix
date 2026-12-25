@@ -3908,9 +3908,9 @@ impl Hub {
             self.observe_provider_auth_recovery_transition(s, was, status);
             s.meta.status = status;
             s.startup_history_only &= !startup_failure::turn_status(status);
-            (settled_update, auto_revive_exit)
+            (settled_update, auto_revive_exit, was != status)
         };
-        let (settled_update, auto_revive_exit) = settled_update;
+        let (settled_update, auto_revive_exit, changed) = settled_update;
         if status != Status::Starting
             && !(status == Status::Crashed
                 && self.has_active_or_uncertain_provider_reload_rollback(session_id))
@@ -3949,6 +3949,9 @@ impl Hub {
         }
         self.push(session_id, Event::Lifecycle { status, detail });
         self.broadcast_session(session_id);
+        if changed {
+            self.session_changed_for_notices(session_id);
+        }
         self.drain_head(session_id, auto_revive_exit, false, None);
         true
     }

@@ -459,12 +459,21 @@ pub async fn with_release_admission<T: Send>(
 
 /// Re-pin a dormant session through [`with_release_admission`]. The indexed
 /// native-context proof and launch metadata suffice; no transcript mutation.
+///
+/// Only the Machine knows that no worker is left. After a restart of the
+/// Controller every idle session looks workerless until its Machine reports,
+/// and a worker that then turns up on the old release blocks every start on
+/// the new one.
 pub async fn repin_dormant_session(
     state: &AppState,
     meta: &crate::core::SessionMeta,
     target: &ResolvedProviderGeneration,
 ) -> Result<(), String> {
     with_release_admission(state, meta, target, |carry| {
+        let runtime = state.runtime_router.runtime(&meta.machine_id);
+        if !runtime.is_some_and(|runtime| runtime.reports_no_worker(&meta.id)) {
+            return Err("the Machine has not reported that no worker is left".into());
+        }
         state.hub.repin_dormant_provider(
             meta,
             &target.version,

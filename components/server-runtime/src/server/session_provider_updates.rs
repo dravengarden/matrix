@@ -718,6 +718,16 @@ mod tests {
             retention_minimum: 0,
         };
         assert!(state.hub.session_is_cold(&meta.id));
+        assert!(!repin_dormant(state, &before, &target).await, "no Machine");
+        let (runtime, _peer) =
+            super::super::send_delivery::tests::connect_workers(&fixture, Vec::new()).await;
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !runtime.reports_no_worker(&meta.id) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
         assert!(repin_dormant(state, &before, &target).await);
         let after = state.hub.session_info(&meta.id).unwrap().meta;
         assert_eq!(after.provider_generation_digest, "new-digest");
