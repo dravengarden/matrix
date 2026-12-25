@@ -1113,7 +1113,13 @@ impl Pair {
             _ => {
                 self.hub.publish_delivery_hold(S, None);
                 let operation = "interrupt".to_owned();
-                self.actor(Command::ReleaseDelivery { operation }, None)
+                self.actor(
+                    Command::ReleaseDelivery {
+                        operation,
+                        by_person: true,
+                    },
+                    None,
+                )
             }
         }
     }
