@@ -66,6 +66,8 @@ pub struct Admit {
     pub owner: Option<String>,
     /// As the parent's lease says.
     pub clear_generation: u64,
+    /// The approval that allows it, if a person was asked.
+    pub approval: Option<String>,
 }
 
 /// Only IDs: the caller reads the call itself from its row.
@@ -279,7 +281,12 @@ fn admit(id: &str, new: Admit, same: Option<&Entry>, busy: bool) -> Result<Decid
     };
     let mut out = Decision::keep(known(&entry));
     out.rows = Some(Box::new(move |home, _| {
-        home.core::<CallTables, _>(|tx| rows::admit(tx, &entry))
+        home.core::<CallTables, _>(|tx| {
+            if let Some(approval) = &new.approval {
+                rows::check_launch(tx, &entry.record, approval)?;
+            }
+            rows::admit(tx, &entry)
+        })
     }));
     Ok(out)
 }

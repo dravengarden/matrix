@@ -7,7 +7,7 @@ use crate::{
     server::{
         managed_calls::{
             leased::{follow_all, tests as made_up},
-            made_up_launches::{approved_in, asks_in, launches, withdrawn_in},
+            made_up_launches::{DELETION_TITLE, approved_in, asks_in, launches, withdrawn_in},
         },
         session_trash,
     },
@@ -131,6 +131,8 @@ fn a_deletion_for_good_takes_the_approvals_of_the_session_with_it() {
         assert_eq!(stays(&controller, dir, "main").await, ["pending_approval"]);
         assert!(store.has_open_approval(MOVED).await.unwrap());
         withdrawn_in(state, MOVED).await;
+        // Nothing is open any more, so there is nothing new to say.
+        withdrawn_in(state, MOVED).await;
         controller.end(End::Crash).await;
     });
     gone(dir);
@@ -138,6 +140,12 @@ fn a_deletion_for_good_takes_the_approvals_of_the_session_with_it() {
         let controller = runs(dir, &machine).await;
         let (state, store) = (controller.state(), controller.store());
         assert!(controller.hub().is_actor_session(MOVED));
+        // A person sees both deletions that did not finish. The agent hears nothing.
+        let (stored, hub) = shown(&controller).await;
+        for rows in [stored, hub] {
+            assert_eq!(deletions_begun(&rows), 2);
+        }
+        assert_eq!(items(&controller)[0], [WAITS]);
         assert!(launches(state).await.is_empty());
         // Somebody asks for the deletion again, and there is a new approval.
         let again = asks_in(state, MOVED, "again").await;
@@ -154,4 +162,14 @@ fn a_deletion_for_good_takes_the_approvals_of_the_session_with_it() {
         controller.end(End::Release).await;
     });
     gone(dir);
+}
+
+fn deletions_begun(rows: &[Envelope]) -> usize {
+    let begun = |row: &&Envelope| match &row.event {
+        Event::Update { update } => {
+            update["sessionUpdate"] == "notice" && update["title"] == DELETION_TITLE
+        }
+        _ => false,
+    };
+    rows.iter().filter(begun).count()
 }

@@ -72,6 +72,8 @@ async fn approved(case: &Case, id: &str) {
 }
 
 /// The first step of a deletion alone.
+pub(in crate::server) use super::DELETION_TITLE;
+
 pub(in crate::server) async fn withdrawn_in(state: &AppState, parent: &str) {
     let store = state.store.as_ref().unwrap();
     withdraw_all(state, store, parent).await.unwrap();

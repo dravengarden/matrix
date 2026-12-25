@@ -5,11 +5,12 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use anyhow::ensure;
 use serde_json::{Value, json};
 
 use super::durable::{Decided, now_ms};
 use super::{Approvals, Decision, MAX_SHOWN, launch};
-use crate::core::WorkOwner;
+use crate::core::{Event, WorkOwner};
 use crate::server::AppState;
 use crate::store::{
     ApprovalNoticeInput, ApprovalNoticeOutcome, DeferredSettlement, ManagedCallApproval, Store,
@@ -17,6 +18,15 @@ use crate::store::{
 
 /// The sweep tries again every 30 seconds.
 const SHOWN: Duration = Duration::from_secs(75);
+
+/// How long a deletion waits for its notice.
+const STORED: Duration = Duration::from_secs(10);
+
+/// True while the deletion runs, and after one that did not finish.
+pub(in crate::server) const DELETION_TITLE: &str = "Permanent deletion started";
+const DELETION_DETAIL: &str = "Calls that waited for your approval were taken back. If you \
+    still see this session, its deletion did not finish. Delete it again, or go on: the \
+    agent has to ask again for a call that it still needs.";
 
 struct Launch {
     row: ManagedCallApproval,
@@ -166,6 +176,29 @@ async fn withdraw(
     Ok(withdrawn)
 }
 
+/// Stored before the approvals go, so that a person finds it if the deletion does not
+/// finish, also after a crash. A finished one takes it away with the session. The agent
+/// gets nothing.
+async fn note_deletion(state: &AppState, parent: &str) -> anyhow::Result<()> {
+    let update = json!({
+        "sessionUpdate": "notice",
+        "severity": "warning",
+        "title": DELETION_TITLE,
+        "description": DELETION_DETAIL,
+    });
+    state.hub.push(parent, Event::Update { update });
+    let Some(stored) = state.hub.session_store_barrier(parent) else {
+        // This process stores no transcript at all.
+        return Ok(());
+    };
+    let stored = tokio::time::timeout(STORED, stored).await;
+    ensure!(
+        matches!(stored, Ok(Ok(Ok(true)))),
+        "the notice of the deletion is not stored yet"
+    );
+    Ok(())
+}
+
 /// The session is deleted for good. Whatever a person was asked, or allowed and did not
 /// start yet, is over, as a step of its own before anything else of the session goes.
 ///
@@ -176,9 +209,18 @@ pub(in crate::server::managed_calls) async fn withdraw_all(
     store: &Store,
     parent: &str,
 ) -> anyhow::Result<()> {
+    let noted = store.has_open_approval(parent).await?;
+    if noted {
+        note_deletion(state, parent).await?;
+    }
     let withdrawn = store.withdraw_approvals_of_deleted(parent, now_ms());
+    let withdrawn = withdrawn.await?;
+    if !noted && !withdrawn.is_empty() {
+        // Asked at the last moment.
+        note_deletion(state, parent).await?;
+    }
     let approvals = &state.managed_calls.approvals;
-    for approval in &withdrawn.await? {
+    for approval in &withdrawn {
         approvals.launches.forget(parent, approval);
         approvals.forget(parent, approval);
     }

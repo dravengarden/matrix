@@ -4510,13 +4510,16 @@ of the table above, with these differences.
   a call: an answer comes too late, and a launch finds that its approval does not stand
   any more. A call that was faster has its lease and is cancelled next. After a crash
   between this step and the deletion, the session is still there without those approvals,
-  and the deletion can be asked for again. No move, and no way into the Trash, takes an
+  and the deletion can be asked for again. So a notice in the transcript comes before that
+  step, stored, which a person then finds. The agent is not told, and nothing is sent to
+  it: it can ask again. No move, and no way into the Trash, takes an
   approval back.
 - **Who may approve:** a person, through the request that the approval prompt sends. No
   message of an actor, a Pack or an agent decides one.
 
-Built for calls, while approvals are in the main Store. With approvals in the ledger a
-waiting launch cannot be cancelled yet; this is a condition of the writer of `WORK`, below.
+Built for calls, with the approvals in the main Store and in the ledger. In the ledger the
+commit of the call looks at the approval, and the commit of a withdrawal by a person looks
+for the call.
 
 - Verified-by: `test:components/server-runtime/src/server/managed_calls/leased/tests.rs::a_call_starts_with_a_lease_and_its_end_is_told_once`
 - Verified-by: `test:components/server-runtime/src/server/managed_calls/leased/tests.rs::a_crash_at_any_step_of_an_admission_starts_a_call_at_most_once`
@@ -4538,6 +4541,8 @@ waiting launch cannot be cancelled yet; this is a condition of the writer of `WO
 - Verified-by: `test:components/server-runtime/src/server/managed_calls/approval/waiting_launch/tests.rs::a_crash_after_the_approvals_were_taken_back_starts_no_call`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/calls.rs::a_deletion_for_good_takes_the_approvals_of_the_session_with_it`
 - Verified-by: `test:components/store/src/store/managed_calls/approvals/launch_tests.rs::a_launch_and_its_withdrawal_exclude_each_other`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/calls/approvals.rs::a_launch_in_the_ledger_and_its_withdrawal_exclude_each_other`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/calls/approvals.rs::moved_approvals_answer_as_they_did`
 - Verified-by: `test:components/server-runtime/src/server/session_actor/import/tests.rs::a_session_with_a_pending_approval_stays_on_either_side`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/actor/approved_calls.rs::approved_calls_start_one_by_one_after_a_hold`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/calls.rs::a_session_goes_home_and_back_between_two_calls`
@@ -4553,10 +4558,9 @@ are changed, the code has five names for it, `NOTICES` to `WORKFLOWS`.
   begin nothing any more.
 - It refuses when only some of the five are in the ledger.
 - **Condition of this writer: with approvals in the ledger a waiting launch can be
-  cancelled, and a deletion for good takes the approvals back.** The actor of the
-  approvals needs steps for both. Each step and the row of the
-  call exclude each other, also after a crash between them, and the agent hears of the
-  end once. It is not built, and no release writes `WORK` before it is built and tested.
+  cancelled, and a deletion for good takes the approvals back.** Built, as two steps of
+  the actor of the approvals. Each step and the row of the call exclude each other, and
+  the agent hears once of what a person took back.
 - **The way back is not built.** It is one for all five, an export into the main Store,
   and has to be decided before this format is written.
 

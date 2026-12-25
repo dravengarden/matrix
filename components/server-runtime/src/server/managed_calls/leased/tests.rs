@@ -8,9 +8,10 @@ use super::*;
 use crate::{
     core::SessionMark,
     managed_calls::lifecycle::State,
+    matrix_session_rules::work::{Answer, Command},
     server::{
         client_commands::actor::tests::{ACTOR, Desk, HUB},
-        managed_calls::runner::outcome::notify_parent,
+        managed_calls::{moved_session, runner::outcome::notify_parent},
         session_actor::commands::Fault,
     },
     store::session_fence::HAS_MOVED,
@@ -427,10 +428,43 @@ async fn a_deletion_cancels_the_calls_and_drops_their_notices() {
     assert_eq!(row.state, State::Cancelled);
     case.no_lease().await;
     assert_eq!(case.next_process().await, 0);
-    let deleted = (
-        NoticeDeliveryState::Consumed,
-        Some("session_deleted".into()),
+    // It never reached the queue, or it was taken out of it again.
+    let (state, reason) = case.notice().await.unwrap();
+    let reason = reason.unwrap();
+    assert!(
+        matches!(
+            (state, reason.as_str()),
+            (NoticeDeliveryState::Consumed, "session_deleted")
+                | (NoticeDeliveryState::Unknown, "withdrawn")
+        ),
+        "{state:?} {reason}"
     );
-    assert_eq!(case.notice().await, Some(deleted));
+    assert!(case.queued().is_empty());
+}
+
+/// The other order of the test above, by force: the session gives the notice back, and
+/// before the deletion ends the row, somebody else follows it.
+#[tokio::test]
+async fn a_notice_given_back_before_its_row_ends_is_settled_once_and_not_sent() {
+    let case = Case::new().await;
+    case.queued_call().await;
+    assert_eq!(case.next_process().await, 1);
+    case.ends(ACTOR, "call-1").await;
+    case.next_process().await;
+    let notice = completion_id_for_call("call-1");
+    assert_eq!(case.queued(), std::slice::from_ref(&notice));
+
+    let back = Command::Untell { notice };
+    let answer = moved_session::Desk::give(&desk(case.state()), ACTOR, back).await;
+    assert_eq!(answer.unwrap(), Some(Answer::Withdrawn));
+    follow_all(case.state()).await;
+    let settled = Some((NoticeDeliveryState::Unknown, Some("withdrawn".into())));
+    assert_eq!(case.notice().await, settled);
+
+    crate::server::background_commands::leased::give_up(case.state(), ACTOR)
+        .await
+        .unwrap();
+    assert_eq!(case.next_process().await, 0);
+    assert_eq!(case.notice().await, settled, "the first word stays");
     assert!(case.queued().is_empty());
 }
