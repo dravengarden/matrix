@@ -1607,8 +1607,7 @@
     "sql:update:provider_account_fences": 1
   },
   "components/store/src/store/account_controls/ledger.rs": {
-    "call:move_domain": 1,
-    "call:set_moved_mark": 1
+    "call:move_domain": 1
   },
   "components/store/src/store/account_reset_schedules.rs": {
     "sql:delete_from:provider_account_reset_schedules": 2,
@@ -1878,7 +1877,7 @@
   "components/store/src/store/ledger_place.rs": {
     "call:move_together": 1,
     "call:set_mark": 4,
-    "call:set_moved_mark": 6,
+    "call:set_moved_mark": 7,
     "call:write_main": 1
   },
   "components/store/src/store/library/agent_folders.rs": {

@@ -489,3 +489,117 @@ async fn a_killed_move_leaves_all_holds_in_one_place() {
         }
     }
 }
+
+/// The main Store as a copy from before the move has it: no mark and no guard.
+async fn older_copy(dir: &Path) {
+    let guards = "SELECT name FROM sqlite_schema WHERE type='trigger' AND name GLOB '*_moved_*'
+        AND tbl_name IN ('provider_account_controls','provider_account_fences',
+                         'provider_account_restores','provider_account_unobserved_files')";
+    let db = rusqlite::Connection::open(dir.join("main.sqlite3")).unwrap();
+    let mut guards = db.prepare(guards).unwrap();
+    let names = guards.query_map([], |row| row.get::<_, String>(0)).unwrap();
+    let names: Vec<_> = names.map(Result::unwrap).collect();
+    assert_eq!(names.len(), 12);
+    for name in names {
+        db.execute_batch(&format!("DROP TRIGGER {name}")).unwrap();
+    }
+    let mark = "DELETE FROM agent_api_operations WHERE owner_user_id='matrix.moved'";
+    db.execute(mark, []).unwrap();
+}
+
+async fn no_change_in_main(other: &Store, why: &str) {
+    for change in [
+        "DELETE FROM provider_account_controls",
+        "UPDATE provider_account_fences SET state = 'confirmed'",
+        "DELETE FROM provider_account_restores",
+        "INSERT INTO provider_account_unobserved_files VALUES('main')",
+    ] {
+        let refused = other.execute_for_test(change).await.unwrap_err();
+        let refused = format!("{refused:#}");
+        assert!(refused.contains("holds have moved"), "{why}: {refused}");
+    }
+    assert!(signal(other, "new").await.is_err(), "{why}");
+    assert!(set(other, HELD, Open).await.is_err(), "{why}");
+}
+
+/// A restored main Store knows neither the move nor the guard. A start that finds the
+/// holds in the ledger, or cannot tell, gives it both.
+#[tokio::test]
+async fn a_restored_main_store_takes_no_change_of_the_old_holds() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let (store, ledger) = (main_store(dir).await, open(dir));
+    fill(&store).await;
+    store.connect_holds(&ledger).await.unwrap();
+    move_out(&store, &ledger, dir).await.unwrap();
+    drop(store);
+    let damaged = tempfile::tempdir().unwrap();
+    let file = damaged.path().join("home.sqlite3");
+    std::fs::write(&file, b"damaged".repeat(1_000)).unwrap();
+    for (why, found, place) in [
+        ("in the ledger", home(dir), DomainPlace::Home),
+        (
+            "unreadable",
+            damaged.path().to_owned(),
+            DomainPlace::Unreadable,
+        ),
+    ] {
+        older_copy(dir).await;
+        // A process that does not look for a ledger.
+        let other = main_store(dir).await;
+        let next = main_store(dir).await;
+        next.locate_holds(Some(found)).await.unwrap();
+        assert_eq!(next.holds_place().await, place, "{why}");
+        no_change_in_main(&other, why).await;
+        no_change_in_main(&next, why).await;
+        assert!(!free_in_main(&other, FREE).await, "{why}");
+    }
+}
+
+/// Nobody ever moved the holds, and one start could not read the ledger. They are
+/// closed until a ledger can be read, and one that is gone cannot.
+#[tokio::test]
+async fn a_ledger_that_could_not_be_read_once_does_not_hold_for_ever() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let store = main_store(dir).await;
+    fill(&store).await;
+    drop(open(dir));
+    let elsewhere = tempfile::tempdir().unwrap();
+    let elsewhere = elsewhere.path().to_owned();
+    let file = elsewhere.join("home.sqlite3");
+    std::fs::write(&file, b"damaged".repeat(1_000)).unwrap();
+    let next = main_store(dir).await;
+    next.locate_holds(Some(elsewhere.clone())).await.unwrap();
+    all_closed(&next, "damaged").await;
+    std::fs::remove_file(&file).unwrap();
+    let next = main_store(dir).await;
+    next.locate_holds(Some(elsewhere)).await.unwrap();
+    assert_eq!(next.holds_place().await, DomainPlace::Lost);
+    all_closed(&next, "gone").await;
+
+    let next = main_store(dir).await;
+    next.locate_holds(Some(home(dir))).await.unwrap();
+    assert_eq!(next.holds_place().await, DomainPlace::Main);
+    assert!(free_in_main(&next, FREE).await);
+    assert!(signal(&next, FREE).await.unwrap());
+}
+
+/// A refused move leaves no trace in the main Store, not even a guard.
+#[tokio::test]
+async fn a_refused_move_installs_no_guard() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let (store, ledger) = (main_store(dir).await, open(dir));
+    let older = floor(dir, HOLDS - 1);
+    let refused = store.move_holds(&home(dir), &ledger, &older).await;
+    assert_eq!(
+        refused.unwrap_err().to_string(),
+        "rollback_release_unverified"
+    );
+    let db = rusqlite::Connection::open(dir.join("main.sqlite3")).unwrap();
+    let guards = "SELECT count(*) FROM sqlite_schema WHERE type='trigger'
+        AND name GLOB 'provider_account_*_moved_*'";
+    let guards: i64 = db.query_row(guards, [], |row| row.get(0)).unwrap();
+    assert_eq!(guards, 0);
+}

@@ -6,7 +6,8 @@ use super::*;
 use crate::{
     actor_ledger::{HomeWriter, RecoveryEvidence, Startup},
     store::{
-        agents::home::rows::CatalogTables, managed_calls::ledger::CallTables,
+        account_controls::ledger::HoldTables, agents::home::rows::CatalogTables,
+        machines::ledger::MachineTables, managed_calls::ledger::CallTables,
         notices::ledger::NoticeTables, notices::watches::WatchTables,
         runtime_incidents::SignalTables, session_pinned_docs::home::PinTables, tasks::TaskTables,
         workflows::ledger::WorkflowTables,
@@ -137,4 +138,10 @@ async fn an_open_move_of_a_later_domain_without_its_ledger_is_lost() {
     both::<WorkflowTables>().await;
     both::<WatchTables>().await;
     both::<NoticeTables>().await;
+}
+
+#[tokio::test]
+async fn an_open_move_of_a_dark_domain_without_its_ledger_is_lost() {
+    both::<HoldTables>().await;
+    both::<MachineTables>().await;
 }
