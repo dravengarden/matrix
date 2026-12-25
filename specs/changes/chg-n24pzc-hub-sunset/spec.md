@@ -494,8 +494,10 @@ another release writes it. The numbers are in `components/store/src/ledger_forma
 | Provisional | `WORK` | Notices, watches, background commands, browsers, calls, approvals and workflows, in one move | 9 |
 | Provisional | `WIDGETS` | Widgets | 10 |
 
-13 has a reader first: the release that reads it runs the actors of sessions and moves
-no session.
+13 had a reader first, which runs the actors of sessions and moves none. The release
+that writes it moves none by itself either: only `matrix operator session-moves` does,
+and it answers `rollback_release_unverified` until the floor of the host is 13. That
+floor also means that an unreadable ledger holds every session.
 
 Reader N reads every format up to N, so a kind gets its number only when its reader
 ships: the one after `READER`, which rises with it. Until then it has a provisional

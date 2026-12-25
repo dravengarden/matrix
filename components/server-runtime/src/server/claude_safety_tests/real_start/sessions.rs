@@ -38,7 +38,8 @@ async fn runs(dir: &Path, machine: &Machine) -> HubController {
     serve_as(dir, machine, true, true).await
 }
 
-/// The operator's endpoint, in a release and on a host that move sessions.
+/// The operator's endpoint, on a host that refuses every release which cannot read
+/// the format.
 fn moves(controller: &HubController, dir: &Path) -> Arc<SessionMoves> {
     let floor = dir.join("sessions-floor.json");
     let reader = crate::ledger_format::SESSIONS;
@@ -46,7 +47,7 @@ fn moves(controller: &HubController, dir: &Path) -> Arc<SessionMoves> {
     std::fs::write(&floor, text).unwrap();
     let home = &controller.served.as_ref().unwrap().home;
     let actors = Arc::clone(home.service.sessions.as_ref().unwrap());
-    let gate = SessionGate::switched(floor);
+    let gate = SessionGate::new(floor);
     SessionMoves::new(Arc::clone(controller.state()), actors, gate)
 }
 
