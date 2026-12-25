@@ -349,3 +349,29 @@ async fn a_session_without_a_worker_only_gets_a_new_binding() {
         test.end().await;
     }
 }
+
+/// After a restart of the Controller every idle session looks as if it had no
+/// worker, until its Machine reports. A new binding in between belongs to no
+/// worker: the Machine keeps the old one and refuses every start on the new.
+#[tokio::test]
+async fn a_binding_changes_only_after_the_machine_said_there_is_no_worker() {
+    for session in [HUB, ACTOR] {
+        let test = Upgrade::new(session, false).await;
+        let state = Arc::clone(&test.desk.fixture.state);
+        let meta = test.desk.hub().session_info(session).unwrap().meta;
+        let runtime = state.runtime_router.runtime(&meta.machine_id).unwrap();
+        until("the Machine reported", || {
+            runtime.reports_no_worker(session)
+        })
+        .await;
+
+        runtime.await_inventory_for_test(true);
+        assert!(!session_provider_updates::repin_dormant(&state, &meta, &test.new).await);
+        assert_eq!(test.release(), "1.0.0", "{session}: nothing is known yet");
+
+        runtime.await_inventory_for_test(false);
+        assert!(session_provider_updates::repin_dormant(&state, &meta, &test.new).await);
+        assert_eq!(test.release(), "1.1.0", "{session}");
+        test.end().await;
+    }
+}
