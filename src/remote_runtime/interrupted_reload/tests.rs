@@ -213,16 +213,14 @@ async fn a_connection_that_was_replaced_changes_nothing() {
     assert!(scene.has_record());
 }
 
-/// A person reloads the session while the pump takes its last look at it.
-#[tokio::test]
-async fn a_reload_that_begins_during_the_last_look_wins() {
-    let mut scene = scene(false);
+/// A person reloads the session when the pump has just seen no reset of it.
+fn reload_during_a_look(scene: &mut Scene, later: Duration) {
     let (hub, runtime) = (scene.hub.clone(), Arc::clone(&scene.runtime));
     let shared = Arc::clone(&runtime.shared);
     std::thread::scope(|scope| {
         // The look stops at its question for commands under way.
         let pending = shared.pending.lock();
-        let look = scope.spawn(|| scene.look(LONG));
+        let look = scope.spawn(|| scene.look(later));
         std::thread::sleep(Duration::from_millis(200));
         let reload = scope.spawn(|| {
             let fence = runtime.begin_reload_fence(S);
@@ -234,7 +232,28 @@ async fn a_reload_that_begins_during_the_last_look_wins() {
         look.join().unwrap();
         reload.join().unwrap();
     });
-    assert_eq!(hub.status(S), Some(Status::Starting));
+}
+
+#[tokio::test]
+async fn a_reload_that_begins_during_the_last_look_wins() {
+    let mut scene = scene(false);
+    reload_during_a_look(&mut scene, LONG);
+    assert_eq!(scene.status(), Status::Starting);
+}
+
+/// The same while it is about to say that the session waits for a person.
+#[tokio::test]
+async fn a_reload_that_begins_before_the_wait_is_shown_is_not_covered() {
+    let mut scene = scene(true);
+    let mut other = scene.old.clone();
+    other.launch.as_mut().unwrap().provider_version = "3.6.50".into();
+    named(&scene.runtime.shared, &other);
+    scene.look(Duration::ZERO);
+    scene.look(LONG);
+    assert_eq!(scene.wait(), None);
+    reload_during_a_look(&mut scene, 2 * LONG);
+    assert_eq!(scene.status(), Status::Starting);
+    assert_eq!(scene.wait(), None, "it does not wait: a person reloads it");
 }
 
 /// The broker of the Machine starts anew, and the Controller stays.

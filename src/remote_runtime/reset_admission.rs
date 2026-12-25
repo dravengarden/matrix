@@ -1999,7 +1999,7 @@ pub(super) mod tests {
         );
     }
 
-    pub(in crate::remote_runtime) fn named_reload_fixture(
+    pub(crate) fn named_reload_fixture(
         id: &str,
         store_sink: Option<crate::core::StoreSink>,
     ) -> (

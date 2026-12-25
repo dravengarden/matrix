@@ -136,7 +136,7 @@ fn settle(shared: &Arc<Shared>, waits: &mut Waits, now: Instant) {
             } else {
                 wait_reason::UNCLEAR_RELOAD
             };
-            shared.hub.say_start_waits(id, seen, why);
+            unless_asked(shared, id, || shared.hub.say_start_waits(id, seen, why));
         }
     }
 }
@@ -149,15 +149,23 @@ fn under_way(shared: &Shared, id: &str) -> bool {
         || (shared.pending.lock().values()).any(|one| one.session_id() == Some(id))
 }
 
-/// The Machine has no worker for `id`. A reset takes `resetting` before anything
-/// else, so none can begin between the last look and the new status.
-fn stop(shared: &Shared, id: &str, seen: Option<(Status, u64)>) {
+/// Change the status of `id` unless a command of it is under way. A reset takes
+/// `resetting` before anything else, so none can begin between the last look and
+/// the new status.
+fn unless_asked(shared: &Shared, id: &str, change: impl FnOnce()) {
     let resetting = shared.resetting.lock();
     let asked = (shared.pending.lock().values()).any(|one| one.session_id() == Some(id));
     if !asked && !resetting.contains(id) {
+        change();
+    }
+}
+
+/// The Machine has no worker for `id`.
+fn stop(shared: &Shared, id: &str, seen: Option<(Status, u64)>) {
+    unless_asked(shared, id, || {
         tracing::warn!(session = %id, "an interrupted Provider reload left no worker");
         (shared.hub).set_status_if_revision(id, seen, Status::Exited, None);
-    }
+    });
 }
 
 #[cfg(test)]

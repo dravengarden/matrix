@@ -56,6 +56,42 @@ impl ProviderReloadRollbackSlot {
         self.state = outcome.state;
         outcome.events.into_iter().next()
     }
+
+    /// Whether storage has confirmed this reload, without waiting for it.
+    fn commit_answered(&mut self) -> bool {
+        if self.state.commit == Commit::Waiting {
+            let Some(cell) = self.commit_ack.clone() else {
+                return true;
+            };
+            // Whoever else holds or took the answer records it.
+            let Ok(mut answer) = cell.try_lock() else {
+                return false;
+            };
+            let Some(receiver) = answer.as_mut() else {
+                return false;
+            };
+            let mut context = Context::from_waker(Waker::noop());
+            let Poll::Ready(outcome) = Pin::new(receiver).poll(&mut context) else {
+                return false;
+            };
+            *answer = None;
+            self.decide(commit_answer(outcome));
+        }
+        self.state.commit == Commit::Confirmed
+    }
+}
+
+/// What the answer to a reload's write says.
+fn commit_answer(
+    outcome: Result<Result<bool, String>, tokio::sync::oneshot::error::RecvError>,
+) -> reload::Command {
+    match outcome {
+        Ok(Ok(applied)) => reload::Command::Answered { applied },
+        Ok(Err(reason)) => reload::Command::AnswerLost { reason },
+        Err(_) => reload::Command::AnswerLost {
+            reason: "store writer dropped Provider reload acknowledgment".to_owned(),
+        },
+    }
 }
 
 /// What a caller does about a commit in this state, once it has settled.
@@ -251,14 +287,16 @@ enum RollbackPreparePlan {
 
 impl Hub {
     pub(crate) fn clear_provider_reload_rollback(&self, session_id: &str) {
+        let slots = &self.inner.provider_reload_rollbacks;
+        slots.lock().remove(session_id);
         let key = rollback_setting_key(session_id);
         if self.setting(&key).is_some() {
             self.set_setting(key, serde_json::Value::Null);
+            // Read from storage meanwhile. One that is not is of a newer reload.
+            slots
+                .lock()
+                .retain(|id, slot| id != session_id || !slot.restored);
         }
-        self.inner
-            .provider_reload_rollbacks
-            .lock()
-            .remove(session_id);
     }
 
     pub(crate) fn has_active_or_uncertain_provider_reload_rollback(
@@ -392,13 +430,7 @@ impl Hub {
         target_digest: &str,
         outcome: Result<Result<bool, String>, tokio::sync::oneshot::error::RecvError>,
     ) -> ReloadCommitOutcome {
-        let command = match outcome {
-            Ok(Ok(applied)) => reload::Command::Answered { applied },
-            Ok(Err(reason)) => reload::Command::AnswerLost { reason },
-            Err(_) => reload::Command::AnswerLost {
-                reason: "store writer dropped Provider reload acknowledgment".to_owned(),
-            },
-        };
+        let command = commit_answer(outcome);
         // The answer is reported even when its reload was superseded meanwhile.
         let answer = settled(Reload::decide(
             &State::default(),
@@ -1025,58 +1057,34 @@ impl Hub {
         };
         let matches = (self.inner.sessions.lock().get(id))
             .is_some_and(|session| worker_matches_rollback(session, &record, worker));
-        if !matches || !self.reload_commit_answered(id, &record) {
+        if !matches {
             return false;
         }
+        // From here on under one lock: another reload may have begun by now.
         let mut rollbacks = self.inner.provider_reload_rollbacks.lock();
         if !rollbacks.contains_key(id) {
-            // Only stored: `clear_provider_reload_rollback` ends that first.
+            // Only stored. If that just ends, `clear_provider_reload_rollback`
+            // removes this too.
             if self.stored_provider_reload_rollback(id).as_ref() != Some(&record) {
                 return false;
             }
-            let slot = ProviderReloadRollbackSlot::new(record.clone(), Commit::Confirmed, None);
+            let slot = ProviderReloadRollbackSlot {
+                restored: true,
+                ..ProviderReloadRollbackSlot::new(record.clone(), Commit::Confirmed, None)
+            };
             rollbacks.insert(id.clone(), slot);
         }
         let slot = rollbacks.get_mut(id).expect("just looked at");
-        if slot.rollback != record || !reload::stop_is_lost(record.phase, slot.state.undo, waited) {
+        if slot.rollback != record
+            || !slot.commit_answered()
+            || !reload::stop_is_lost(record.phase, slot.state.undo, waited)
+        {
             return false;
         }
         slot.rollback.phase = reload::Phase::BeforeStopAttempt;
         slot.rollback.stop_command_id = None;
         slot.restored = true;
         true
-    }
-
-    /// Whether storage has confirmed this reload, without waiting for it.
-    fn reload_commit_answered(&self, id: &str, record: &ProviderReloadRollback) -> bool {
-        let answer = {
-            let rollbacks = self.inner.provider_reload_rollbacks.lock();
-            let Some(slot) = rollbacks.get(id) else {
-                return true;
-            };
-            if slot.state.commit != Commit::Waiting {
-                return slot.state.commit == Commit::Confirmed;
-            }
-            slot.commit_ack.clone()
-        };
-        let Some(answer) = answer else {
-            return true;
-        };
-        // Whoever else holds or took the answer records it.
-        let Ok(mut answer) = answer.try_lock() else {
-            return false;
-        };
-        let Some(receiver) = answer.as_mut() else {
-            return false;
-        };
-        let mut context = Context::from_waker(Waker::noop());
-        let Poll::Ready(outcome) = Pin::new(receiver).poll(&mut context) else {
-            return false;
-        };
-        *answer = None;
-        let target = (&record.target_version, &record.target_digest);
-        let outcome = self.record_commit_ack_outcome(id, target.0, target.1, outcome);
-        matches!(outcome, ReloadCommitOutcome::Confirmed)
     }
 
     /// Whether `worker` is of another release than its session.
@@ -1359,3 +1367,6 @@ impl Hub {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
