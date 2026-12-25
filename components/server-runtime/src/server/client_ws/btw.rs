@@ -120,9 +120,8 @@ fn send(
             sent
         }
         AgentCommand::BtwDiscard { .. } => {
-            let sent = state.supervisor.send(session, command);
-            side_question::cleared(accounts, session, conversation, sent.is_ok());
-            sent
+            side_question::cleared(accounts, session, conversation);
+            state.supervisor.send(session, command)
         }
         _ => state.supervisor.send(session, command),
     }

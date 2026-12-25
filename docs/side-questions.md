@@ -42,9 +42,27 @@ account, one whose state is not known, a retired card, a sign-in that is being
 renewed, and missing account records. The uninstall fence applies to every
 Provider.
 
-One question runs at a time per session and per Claude account. A person rarely
-needs two, and one rules out a burst. Its turn ends with its answer, a stop or
-Clear. When no ending arrives within six minutes, it counts as unclear.
+One question runs at a time per session, whatever the Provider, and per Claude
+account. A person rarely needs two, and one rules out a burst. Its turn ends
+with its answer, a confirmed stop, an error, or once the worker accepted Clear.
+A stop or Clear that is refused or not answered leaves it the turn. When its
+worker is gone, or no ending arrives within six minutes, it counts as unclear.
+
+A Claude account also has a time limit, however its questions ended:
+
+- 30 seconds between two questions, and 30 seconds after Clear ended a running
+  one. The worker takes up to 20 seconds to report that the provider did not
+  stop; that report counts as unclear.
+- five minutes after an error, also after a lost answer;
+- 20 questions in an hour.
+
+A person who reads the answers stays below this. Other Providers have no time
+limit.
+
+A question can wait in the Controller until the connection writes it. Right
+before that, the worker, the session's account and its checks above are looked
+at again. A question that fails there, or whose connection ends first, is
+dropped with a visible error. It is never sent later.
 
 The ending also says something about the account:
 
@@ -58,10 +76,18 @@ The ending also says something about the account:
 - A usage limit, a session that is not running and a missing feature say
   nothing about the account.
 
+The account is parked before the turn is free, under the same lock as the next
+question, and the turn is free only once the hold is stored. One window remains:
+the worker does not repeat a side question's events. When the Controller stops
+between a rejected sign-in and the stored hold, which is one database write, or
+is away when the ending arrives, the refusal is lost. The next prompt or
+question of the account can then reach Claude once and finds the refusal itself.
+
 The worker names no refusal code, so `verification_required` and
 `account_on_hold` arrive as an unclear ending: they stop side questions, not
-queued prompts, which find the refusal themselves. All this is kept in memory
-and forgotten when the Controller restarts, except the hold.
+queued prompts, which find the refusal themselves. All this, the time limit
+included, is kept in memory and forgotten when the Controller restarts, except
+the hold.
 
 ## Execution-bound Claude Code sessions
 

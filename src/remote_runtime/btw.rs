@@ -7,13 +7,21 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 const NOT_RUNNING: &str = "This session is not running now.";
+const STOP_UNCONFIRMED: &str = "The provider did not confirm the stop.";
+const CONNECTION_LOST: &str =
+    "This side question was not sent, because the connection to the Machine was lost.";
+const NOT_ADMITTED: &str = "Side questions cannot be checked now.";
 
 /// How a side question ended, as far as its worker says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ending {
-    /// An answer, a stop, or a failure whose reason has nothing to do with a
-    /// refusal of the account.
+    /// An answer, a stop, or a question that was never sent.
     Settled,
+    /// An error whose reason has nothing to do with a refusal of the account.
+    Failed,
+    /// The worker accepted that a person cleared the conversation. It says no
+    /// more about it, unless the stop fails. `request_id` is empty.
+    Cleared,
     SignInRejected,
     /// Anything else. A refusal of the account may hide behind it.
     Unclear,
@@ -31,6 +39,10 @@ pub struct Ended {
 /// Hears each ending before the clients do.
 pub type Listener = Arc<dyn Fn(Ended) + Send + Sync>;
 
+/// Whether the question (session, request, conversation) may still go out.
+/// Asked right before the write: it may have waited for the connection.
+pub type Gate = Arc<dyn Fn(&str, &str, &str) -> Result<(), String> + Send + Sync>;
+
 /// Reads the sentences of `src/acp_btw.rs`, all the worker tells. A sentence
 /// that is not known here, as of another release, is unclear. `None`: the
 /// question still runs.
@@ -47,41 +59,80 @@ fn ending(event: &BtwEventPayload) -> Option<Ending> {
             Ending::Settled
         }),
         BtwEventPayload::Error { message } => match message.as_str() {
-            "This provider cannot stop a side question."
-            | "The provider did not confirm the stop." => None,
+            "This provider cannot stop a side question." | STOP_UNCONFIRMED => None,
             "This provider needs you to sign in again." => Some(Ending::SignInRejected),
             NOT_RUNNING
             | "Side questions do not work in this session."
             | "Too many side questions are running."
-            | "The usage limit is reached. Try again later." => Some(Ending::Settled),
+            | "The usage limit is reached. Try again later." => Some(Ending::Failed),
             _ => Some(Ending::Unclear),
         },
     }
 }
 
 #[derive(Default)]
-pub(super) struct Channel(Mutex<Live>, Mutex<Option<Listener>>);
+pub(super) struct Channel {
+    live: Mutex<Live>,
+    listener: Mutex<Option<Listener>>,
+    gate: Mutex<Option<Gate>>,
+}
 #[derive(Default)]
 struct Live {
     tx: Option<mpsc::Sender<CoreCommand>>,
-    pending: HashMap<String, (String, String, String)>,
+    /// Commands the Machine has not answered, by their ID.
+    pending: HashMap<String, Pending>,
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Ask,
+    /// This one waits to be written no longer.
+    Written,
+    Cancel,
+    Discard,
+}
+
+struct Pending {
+    kind: Kind,
+    session: String,
+    request: String,
+    conversation: String,
+}
+
 impl Channel {
     fn ended(&self, ended: Ended) {
-        let listener = self.1.lock().clone();
+        let listener = self.listener.lock().clone();
         if let Some(listener) = listener {
             listener(ended);
         }
     }
 
-    pub(super) fn attach(&self) -> mpsc::Receiver<CoreCommand> {
+    /// The question of `asked` never reached the Machine.
+    fn unsent(&self, hub: &crate::core::Hub, asked: Pending, message: String) {
+        self.ended(Ended {
+            session_id: asked.session.clone(),
+            request_id: asked.request.clone(),
+            conversation_id: asked.conversation.clone(),
+            ending: Ending::Settled,
+            auth_generation: None,
+        });
+        hub.btw_event(
+            &asked.session,
+            asked.request,
+            asked.conversation,
+            BtwEventPayload::Error { message },
+        );
+    }
+
+    fn attach(&self) -> mpsc::Receiver<CoreCommand> {
         let (tx, rx) = mpsc::channel(64);
-        *self.0.lock() = Live {
+        *self.live.lock() = Live {
             tx: Some(tx),
             pending: HashMap::new(),
         };
         rx
     }
+
     pub(super) fn ack(
         &self,
         hub: &crate::core::Hub,
@@ -89,29 +140,121 @@ impl Channel {
         id: &str,
         accepted: bool,
     ) -> bool {
-        let Some((owner, request, conversation)) = self.0.lock().pending.remove(id) else {
+        let Some(command) = self.live.lock().pending.remove(id) else {
             return false;
         };
-        if !accepted && owner == session {
-            self.ended(Ended {
-                session_id: owner,
-                request_id: request.clone(),
-                conversation_id: conversation.clone(),
-                ending: Ending::Settled,
+        if command.session != session {
+            return true;
+        }
+        match (command.kind, accepted) {
+            (Kind::Ask | Kind::Written, false) => self.unsent(hub, command, NOT_RUNNING.into()),
+            (Kind::Discard, true) => self.ended(Ended {
+                session_id: command.session,
+                request_id: command.request,
+                conversation_id: command.conversation,
+                ending: Ending::Cleared,
                 auth_generation: None,
-            });
-            hub.btw_event(
+            }),
+            // The question may still run.
+            (Kind::Cancel | Kind::Discard, false) => hub.btw_event(
                 session,
-                request,
-                conversation,
+                command.request,
+                command.conversation,
                 BtwEventPayload::Error {
-                    message: NOT_RUNNING.into(),
+                    message: STOP_UNCONFIRMED.into(),
                 },
-            );
+            ),
+            (Kind::Ask | Kind::Written | Kind::Cancel, true) => {}
         }
         true
     }
 }
+
+/// The side questions of one connection. What it did not write when it ends is
+/// dropped, and the person hears so: another connection never sends it.
+pub(super) struct Attached {
+    shared: Arc<Shared>,
+    commands: mpsc::Receiver<CoreCommand>,
+}
+
+impl Attached {
+    pub(super) fn new(shared: &Arc<Shared>) -> Self {
+        Self {
+            shared: Arc::clone(shared),
+            commands: shared.btw.attach(),
+        }
+    }
+
+    pub(super) async fn next(&mut self) -> Option<CoreCommand> {
+        self.commands.recv().await
+    }
+}
+
+impl Drop for Attached {
+    fn drop(&mut self) {
+        let channel = &self.shared.btw;
+        let live = std::mem::take(&mut *channel.live.lock());
+        for command in live.pending.into_values() {
+            if command.kind == Kind::Ask {
+                channel.unsent(&self.shared.hub, command, CONNECTION_LOST.into());
+            }
+        }
+    }
+}
+
+/// The last look at `command` before it is written. A question whose worker or
+/// account changed while it waited is dropped, and the person hears so.
+pub(super) fn admit(shared: &Shared, command: CoreCommand) -> Option<CoreCommand> {
+    let CoreCommand::BtwAsk {
+        session_id,
+        worker_epoch,
+        command_id,
+        request_id,
+        conversation_id,
+        ..
+    } = &command
+    else {
+        return Some(command);
+    };
+    let gate = shared.btw.gate.lock().clone();
+    let admitted = live_worker(shared, session_id)
+        .filter(|worker| {
+            worker.worker_epoch == *worker_epoch && available(shared, worker).is_some()
+        })
+        .ok_or_else(|| NOT_RUNNING.to_owned())
+        .and_then(|_| {
+            let gate = gate.ok_or(NOT_ADMITTED)?;
+            gate(session_id, request_id, conversation_id)
+        });
+    let refused = {
+        let mut live = shared.btw.live.lock();
+        match admitted {
+            Ok(()) => {
+                live.pending.get_mut(command_id)?.kind = Kind::Written;
+                return Some(command);
+            }
+            Err(message) => live
+                .pending
+                .remove(command_id)
+                .map(|asked| (asked, message)),
+        }
+    };
+    if let Some((asked, message)) = refused {
+        shared.btw.unsent(&shared.hub, asked, message);
+    }
+    None
+}
+
+fn live_worker(shared: &Shared, session: &str) -> Option<WorkerSnapshot> {
+    let worker = shared.workers.lock().get(session).cloned();
+    worker.filter(|worker| {
+        shared.connected.load(Ordering::Acquire)
+            && !shared.resetting.lock().contains(session)
+            && super::snapshot::admits_worker(shared, worker)
+            && shared.hub.matches_runtime_snapshot_binding(worker)
+    })
+}
+
 pub(super) fn available(shared: &Shared, worker: &WorkerSnapshot) -> Option<BtwCapabilities> {
     worker.btw.filter(|c| {
         c.supported
@@ -137,24 +280,17 @@ pub(super) fn offered(shared: &Shared, worker: &WorkerSnapshot) -> Option<BtwCap
 }
 
 impl RemoteRuntime {
-    pub fn set_btw_listener(&self, listener: Listener) {
-        *self.shared.btw.1.lock() = Some(listener);
+    pub fn set_btw_controls(&self, gate: Gate, listener: Listener) {
+        *self.shared.btw.gate.lock() = Some(gate);
+        *self.shared.btw.listener.lock() = Some(listener);
     }
 
     pub(crate) fn btw(&self, session: &str, cmd: AgentCommand) -> Result<(), String> {
         let shared = &self.shared;
-        let worker = self
-            .worker_snapshot(session)
-            .filter(|w| {
-                self.connected()
-                    && !shared.resetting.lock().contains(session)
-                    && super::snapshot::admits_worker(shared, w)
-                    && shared.hub.matches_runtime_snapshot_binding(w)
-            })
-            .ok_or(NOT_RUNNING)?;
+        let worker = live_worker(shared, session).ok_or(NOT_RUNNING)?;
         let caps =
             available(shared, &worker).ok_or("Side questions do not work in this session.")?;
-        let (id, request, conversation) = match &cmd {
+        let (kind, id, request, conversation) = match &cmd {
             AgentCommand::BtwAsk {
                 command_id,
                 request_id,
@@ -162,6 +298,7 @@ impl RemoteRuntime {
                 history,
                 ..
             } if caps.multi_turn || history.is_empty() => (
+                Kind::Ask,
                 command_id.clone(),
                 request_id.clone(),
                 conversation_id.clone(),
@@ -171,6 +308,7 @@ impl RemoteRuntime {
                 request_id,
                 conversation_id,
             } if caps.cancel => (
+                Kind::Cancel,
                 command_id.clone(),
                 request_id.clone(),
                 conversation_id.clone(),
@@ -178,7 +316,12 @@ impl RemoteRuntime {
             AgentCommand::BtwDiscard {
                 command_id,
                 conversation_id,
-            } => (command_id.clone(), String::new(), conversation_id.clone()),
+            } => (
+                Kind::Discard,
+                command_id.clone(),
+                String::new(),
+                conversation_id.clone(),
+            ),
             _ => return Err("Unsupported side question operation".into()),
         };
         let session_id = session.to_owned();
@@ -221,7 +364,7 @@ impl RemoteRuntime {
             },
             _ => unreachable!("side question"),
         };
-        let mut live = shared.btw.0.lock();
+        let mut live = shared.btw.live.lock();
         if live.pending.len() >= 128 {
             return Err("Too many pending side questions".into());
         }
@@ -233,8 +376,13 @@ impl RemoteRuntime {
                 mpsc::error::TrySendError::Full(_) => "This session is busy. Try again.",
                 mpsc::error::TrySendError::Closed(_) => NOT_RUNNING,
             })?;
-        live.pending
-            .insert(id, (session.to_owned(), request, conversation));
+        let pending = Pending {
+            kind,
+            session: session.to_owned(),
+            request,
+            conversation,
+        };
+        live.pending.insert(id, pending);
         Ok(())
     }
 }
@@ -368,6 +516,72 @@ mod tests {
             events.try_recv().unwrap().outbound(),
             Outbound::BtwEvent { .. }
         ));
+        assert!(shared.btw.attach().try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_waiting_question_goes_to_the_worker_it_was_asked_of_or_nowhere() {
+        let hub = Hub::new();
+        hub.create_local_session(
+            "s".into(),
+            "codex".into(),
+            "/tmp".into(),
+            "title".into(),
+            SessionOrigin::Web,
+            false,
+        );
+        let mut worker = super::super::tests::snapshot("s");
+        worker.btw = Some(BtwCapabilities {
+            supported: true,
+            streaming: true,
+            multi_turn: true,
+            cancel: true,
+            promote_native: false,
+        });
+        let runtime = RemoteRuntime::for_test(hub.clone(), vec![worker]);
+        runtime.connect_for_test();
+        let shared = &runtime.shared;
+        (shared.protocol).store(BTW_PROTOCOL_VERSION, Ordering::Release);
+        let endings = Arc::new(Mutex::new(Vec::new()));
+        let heard = Arc::clone(&endings);
+        let listener: Listener = Arc::new(move |ended| heard.lock().push(ended.ending));
+        let mut events = hub.subscribe();
+        let mut told = move || match events.try_recv().ok()?.outbound() {
+            Outbound::BtwEvent {
+                event: BtwEventPayload::Error { message },
+                ..
+            } => Some(message.clone()),
+            _ => None,
+        };
+        let ask = |id: &str| {
+            let ask = AgentCommand::BtwAsk {
+                command_id: id.into(),
+                request_id: id.into(),
+                conversation_id: "c".into(),
+                question: "q".into(),
+                history: vec![],
+            };
+            runtime.btw("s", ask).unwrap();
+        };
+        let mut btw = Attached::new(&runtime.shared);
+        // Nothing goes out unchecked.
+        ask("0");
+        assert!(admit(shared, btw.next().await.unwrap()).is_none());
+        assert_eq!(told().as_deref(), Some(NOT_ADMITTED));
+        runtime.set_btw_controls(Arc::new(|_, _, _| Ok(())), listener);
+        ask("1");
+        assert!(admit(shared, btw.next().await.unwrap()).is_some());
+        assert!(told().is_none() && endings.lock().is_empty());
+        ask("2");
+        (shared.workers.lock().get_mut("s").unwrap()).worker_epoch = "epoch-2".into();
+        assert!(admit(shared, btw.next().await.unwrap()).is_none());
+        assert_eq!(told().as_deref(), Some(NOT_RUNNING));
+        // The connection ends: only what was not written is over.
+        ask("3");
+        drop(btw);
+        assert_eq!(told().as_deref(), Some(CONNECTION_LOST));
+        assert!(told().is_none());
+        assert_eq!(*endings.lock(), [Ending::Settled; 2]);
         assert!(shared.btw.attach().try_recv().is_err());
     }
 }

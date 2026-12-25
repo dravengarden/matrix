@@ -111,6 +111,10 @@ struct State {
     cancelled: usize,
     /// Questions beside a running turn.
     asked_aside: usize,
+    /// What the Machine answers a stop or Clear of one: accepted by default.
+    stops_aside: AsideStop,
+    /// How many of those it received.
+    stopped_aside: usize,
     refused_starts: BTreeMap<String, (Reported, String)>,
     frames: Vec<String>,
     /// The kind of each command and its session.
@@ -506,6 +510,14 @@ impl Machine {
         self.0.lock().asked_aside
     }
 
+    pub(super) fn stop_aside(&self, answer: AsideStop) {
+        self.0.lock().stops_aside = answer;
+    }
+
+    pub(super) fn stopped_aside(&self) -> usize {
+        self.0.lock().stopped_aside
+    }
+
     /// The worker of `session` says this about a question beside its turn.
     pub(super) fn tell_aside(&self, session: &str, ids: (&str, &str), event: BtwEventPayload) {
         let state = self.0.lock();
@@ -719,6 +731,15 @@ fn fail_start(state: &mut State, id: String, command: String, how: Reported, det
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum AsideStop {
+    #[default]
+    Accepted,
+    Refused,
+    /// The Controller hears nothing.
+    Lost,
+}
+
 fn acknowledge(state: &State, session_id: String, command_id: String) {
     if state.holds_events && !state.answers {
         return;
@@ -820,7 +841,35 @@ fn command_received(state: &mut State, command: CoreCommand) {
                 state.event(&session_id, RuntimeEvent::Update { update, cmid: None });
             }
         }
-        CoreCommand::BtwAsk { .. } => state.asked_aside += 1,
+        CoreCommand::BtwAsk {
+            session_id,
+            command_id,
+            ..
+        } => {
+            state.asked_aside += 1;
+            acknowledge(state, session_id, command_id);
+        }
+        CoreCommand::BtwCancel {
+            session_id,
+            command_id,
+            ..
+        }
+        | CoreCommand::BtwDiscard {
+            session_id,
+            command_id,
+            ..
+        } => {
+            state.stopped_aside += 1;
+            if state.stops_aside != AsideStop::Lost {
+                state.send(Frame::CommandAck {
+                    busy: None,
+                    session_id,
+                    command_id,
+                    accepted: state.stops_aside == AsideStop::Accepted,
+                    reason: None,
+                });
+            }
+        }
         CoreCommand::Prompt { command_id, .. } if state.loses_prompts => {
             state.lost_prompt = Some(command_id);
         }

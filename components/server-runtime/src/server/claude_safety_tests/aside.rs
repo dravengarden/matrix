@@ -7,7 +7,7 @@ use tokio::sync::broadcast;
 
 use super::hub::HubController;
 use super::login::MACHINE;
-use super::machine::Machine;
+use super::machine::{AsideStop, Machine};
 use super::{Controller as _, End};
 use crate::core::{FanoutFrame, Hub, Outbound};
 use crate::prompt_origin::RequestCaller;
@@ -61,6 +61,7 @@ fn clear(state: &Arc<AppState>, caller: &RequestCaller, session: &str, conversat
 async fn two_used(machine: &Machine, directory: &std::path::Path) -> HubController {
     let controller = HubController::start(directory, machine).await;
     controller.start_without_gap();
+    side_question::limit_for_test(&controller.state().accounts, 0, 0, usize::MAX);
     for (sent, session) in [FIRST, SECOND].into_iter().enumerate() {
         controller.add_session(session).await;
         controller.submit(session, session, "first").await;
@@ -237,13 +238,274 @@ async fn one_side_question_runs_per_session_and_account() {
         assert!(ask(state, SECOND, "two").is_some());
         ends(&controller, &machine, FIRST, "one", ending).await;
     }
-    // Clearing it ends it, for this conversation only.
+    // Another Provider has one per session, and none per account.
+    for session in ["other-0", "other-1"] {
+        controller.add_session_of("codex", session).await;
+        machine.run_idle(session, Vec::new());
+        settles(|| state.hub.status(session) == Some(crate::agent_model::Status::Running)).await;
+        assert_eq!(ask(state, session, "one"), None);
+        assert!(ask(state, session, "two").is_some());
+    }
+    asked(&machine, count + 2).await;
+}
+
+/// The next error that the clients hear about `question`.
+async fn hears(events: &mut broadcast::Receiver<Arc<FanoutFrame>>, question: &str) -> String {
+    let heard = async {
+        loop {
+            let event = events.recv().await.unwrap();
+            if let Outbound::BtwEvent {
+                request_id,
+                event: BtwEventPayload::Error { message },
+                ..
+            } = event.outbound()
+                && request_id == question
+            {
+                return message.clone();
+            }
+        }
+    };
+    let heard = tokio::time::timeout(Duration::from_secs(60), heard).await;
+    heard.expect("the clients heard nothing")
+}
+
+/// It waits in the Controller until the connection writes it. Nothing here
+/// lets that run between the question and the change.
+#[tokio::test]
+async fn a_question_that_waited_is_checked_again_and_never_sent_later() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let mut controller = two_used(&machine, directory.path()).await;
+    let accounts = Arc::clone(&controller.state().accounts);
+    let mut events = controller.state().hub.subscribe();
+
+    assert_eq!(ask(controller.state(), FIRST, "renewed"), None);
+    side_question::renew_for_test(&accounts, FIRST, i64::MAX);
+    let refused = hears(&mut events, "renewed").await;
+    assert!(refused.contains("renewed"), "{refused}");
+    side_question::renew_for_test(&accounts, FIRST, 0);
+
+    // The connection ends, and another one comes.
+    assert_eq!(ask(controller.state(), FIRST, "cut"), None);
+    controller.disconnect();
+    let refused = hears(&mut events, "cut").await;
+    assert!(refused.contains("connection"), "{refused}");
+    controller.reconnect(&machine).await;
+    machine.settled().await;
+    assert_eq!(machine.asked_aside(), 0);
+
+    // None of them kept the turn.
+    assert_eq!(ask(controller.state(), FIRST, "held"), None);
+    let recorder = crate::server::provider_accounts::controls::refusal_recorder(&accounts);
+    let [_, error, _] = super::cases::refusals();
+    let stored = recorder(crate::remote_runtime::account_gate::Failure {
+        session_id: SECOND.into(),
+        ending: format!("error: {error}"),
+        auth_generation: None,
+    });
+    hears(&mut events, "held").await;
+    stored.unwrap().await.unwrap();
+    assert!(!side_question::has_turn_for_test(&accounts, FIRST));
+    machine.settled().await;
+    assert_eq!(machine.asked_aside(), 0);
+}
+
+#[tokio::test]
+async fn clearing_a_question_frees_its_turn_once_the_worker_confirmed_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let controller = two_used(&machine, directory.path()).await;
+    let state = controller.state();
+    let free = || !side_question::has_turn_for_test(&state.accounts, FIRST);
+    let stopped = async |count: usize| {
+        settles(|| machine.stopped_aside() == count).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
     assert_eq!(ask(state, FIRST, "one"), None);
+    asked(&machine, 1).await;
+    for (count, answer) in [AsideStop::Lost, AsideStop::Refused]
+        .into_iter()
+        .enumerate()
+    {
+        machine.stop_aside(answer);
+        assert!(clear(state, PERSON, FIRST, "one"));
+        assert!(ask(state, SECOND, "two").is_some(), "still queued");
+        stopped(count + 1).await;
+        assert!(ask(state, SECOND, "two").is_some(), "{answer:?}");
+    }
+    // Confirmed for another conversation, then for this one.
+    machine.stop_aside(AsideStop::Accepted);
     assert!(clear(state, PERSON, FIRST, "two"));
+    stopped(3).await;
     assert!(ask(state, SECOND, "two").is_some());
     assert!(clear(state, PERSON, FIRST, "one"));
+    settles(free).await;
+    // The worker may still say that the provider did not stop.
+    machine.tell_aside(FIRST, ("", "one"), says("Side discard was not confirmed"));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let refused = ask(state, SECOND, "two").unwrap();
+    assert!(refused.contains("without a clear answer"), "{refused}");
+    assert!(clear(state, PERSON, SECOND, "two"));
+
+    // Its ending frees the turn too, and so does the loss of its worker.
+    machine.stop_aside(AsideStop::Lost);
+    assert_eq!(ask(state, FIRST, "one"), None);
+    asked(&machine, 2).await;
+    assert!(clear(state, PERSON, FIRST, "one"));
+    ends(
+        &controller,
+        &machine,
+        FIRST,
+        "one",
+        BtwEventPayload::Cancelled,
+    )
+    .await;
+    assert_eq!(ask(state, FIRST, "one"), None);
+    asked(&machine, 3).await;
+    machine.lose_worker(FIRST);
+    settles(|| state.hub.status(FIRST) == Some(crate::agent_model::Status::Crashed)).await;
+    assert!(ask(state, SECOND, "two").is_some());
+    assert!(free());
+    assert!(clear(state, PERSON, SECOND, "two"));
     assert_eq!(ask(state, SECOND, "two"), None);
-    asked(&machine, count + 2).await;
+    asked(&machine, 4).await;
+}
+
+#[tokio::test]
+async fn a_refused_stop_leaves_the_question_its_turn() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let controller = two_used(&machine, directory.path()).await;
+    let state = controller.state();
+    assert_eq!(ask(state, FIRST, "one"), None);
+    asked(&machine, 1).await;
+    machine.stop_aside(AsideStop::Refused);
+    let mut events = state.hub.subscribe();
+    let stop = serde_json::json!({
+        "type": "btw_cancel", "session_id": FIRST, "request_id": "one",
+        "conversation_id": "one",
+    });
+    client_ws::side_question(state, PERSON, serde_json::from_value(stop).unwrap()).unwrap();
+    let told = hears(&mut events, "one").await;
+    assert!(told.contains("did not confirm the stop"), "{told}");
+    assert!(ask(state, FIRST, "two").is_some());
+    assert!(ask(state, SECOND, "two").is_some());
+    ends(
+        &controller,
+        &machine,
+        FIRST,
+        "one",
+        BtwEventPayload::Cancelled,
+    )
+    .await;
+    assert_eq!(ask(state, SECOND, "two"), None);
+    asked(&machine, 2).await;
+}
+
+/// Another client asks all the time while the ending arrives.
+#[tokio::test]
+async fn no_question_passes_between_an_ending_and_what_it_says() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let controller = two_used(&machine, directory.path()).await;
+    let state = controller.state();
+    for round in 1..=40 {
+        assert_eq!(ask(state, FIRST, "one"), None);
+        asked(&machine, round).await;
+        let accounts = Arc::clone(&state.accounts);
+        let asking = tokio::task::spawn_blocking(move || {
+            loop {
+                match side_question::begin(&accounts, SECOND, "two", "two") {
+                    Err(refused) if refused.contains("still running") => {}
+                    decided => return decided,
+                }
+            }
+        });
+        let unclear = says("The provider could not answer.");
+        ends(&controller, &machine, FIRST, "one", unclear).await;
+        let decided = asking.await.unwrap();
+        assert!(decided.is_err(), "asked in round {round}");
+        assert!(clear(state, PERSON, SECOND, "two"));
+    }
+}
+
+#[tokio::test]
+async fn a_question_keeps_its_turn_until_the_hold_is_stored() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let controller = two_used(&machine, directory.path()).await;
+    let state = controller.state();
+    assert_eq!(ask(state, FIRST, "one"), None);
+    asked(&machine, 1).await;
+    let stalled = controller.stall_account_writes().await;
+    let rejected = says("This provider needs you to sign in again.");
+    ends(&controller, &machine, FIRST, "one", rejected).await;
+    // Neither Clear nor another ending frees it.
+    assert!(clear(state, PERSON, FIRST, "one"));
+    ends(
+        &controller,
+        &machine,
+        FIRST,
+        "one",
+        BtwEventPayload::Cancelled,
+    )
+    .await;
+    settles(|| machine.stopped_aside() == 1).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let has_turn = || side_question::has_turn_for_test(&state.accounts, FIRST);
+    assert!(has_turn(), "free before the hold is stored");
+    drop(stalled);
+    settles(|| !has_turn()).await;
+    controller.end(End::Crash).await;
+    let controller = HubController::start(directory.path(), &machine).await;
+    assert!(claude_hold(&controller.state().accounts, FIRST).is_some());
+}
+
+/// Whatever ended the last one: an answer, a stop, Clear or an error.
+#[tokio::test]
+async fn an_account_is_asked_at_a_limited_rate() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let controller = two_used(&machine, directory.path()).await;
+    let state = controller.state();
+    let limit = |between, after_error, per_hour| {
+        side_question::limit_for_test(&state.accounts, between, after_error, per_hour);
+    };
+    let limited = |session| {
+        let refused = ask(state, session, "two").expect("not limited");
+        assert!(refused.contains("Ask again in"), "{refused}");
+    };
+    let answered = || BtwEventPayload::Completed {
+        answer: "because".into(),
+        synthetic: false,
+    };
+    limit(0, 0, 2);
+    for (done, ending) in [answered(), BtwEventPayload::Cancelled]
+        .into_iter()
+        .enumerate()
+    {
+        assert_eq!(ask(state, FIRST, "one"), None);
+        asked(&machine, done + 1).await;
+        ends(&controller, &machine, FIRST, "one", ending).await;
+    }
+    limited(FIRST);
+    limited(SECOND);
+
+    limit(0, 3000, usize::MAX);
+    assert_eq!(ask(state, FIRST, "one"), None);
+    asked(&machine, 3).await;
+    let used_up = says("The usage limit is reached. Try again later.");
+    ends(&controller, &machine, FIRST, "one", used_up).await;
+    limited(FIRST);
+    limited(SECOND);
+
+    limit(60 * 1000, 0, usize::MAX);
+    settles(|| ask(state, FIRST, "one").is_none()).await;
+    asked(&machine, 4).await;
+    ends(&controller, &machine, FIRST, "one", answered()).await;
+    limited(FIRST);
+    limited(SECOND);
+    assert_eq!(machine.asked_aside(), 4);
 }
 
 #[tokio::test]

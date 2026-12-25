@@ -163,7 +163,10 @@ A side question has no turn ending. The worker's fixed sentence that the
 provider needs a new sign-in holds the account as a rejected sign-in, at once.
 After an ending that may hide a refusal, the account takes no further side
 question until a person has cleared one that showed it. Only a person asks one,
-one at a time per session and account ([side questions](../../../docs/side-questions.md)).
+one at a time per session and account, at a limited rate per account. The account
+is checked again where the question is written to the Machine, and one that
+cannot be written is dropped with an error, never sent later
+([side questions](../../../docs/side-questions.md)).
 
 A Machine that reads one of these signals from a failed worker start does not
 start another worker generation: that would ask the refused account again.
@@ -205,6 +208,12 @@ runs on the single Machine that host policy pins.
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/aside.rs::one_side_question_runs_per_session_and_account`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/aside.rs::side_questions_pass_the_checks_of_other_sends`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/aside.rs::a_side_question_is_never_repeated_and_starts_no_worker`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/aside.rs::a_question_that_waited_is_checked_again_and_never_sent_later`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/aside.rs::clearing_a_question_frees_its_turn_once_the_worker_confirmed_it`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/aside.rs::a_refused_stop_leaves_the_question_its_turn`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/aside.rs::no_question_passes_between_an_ending_and_what_it_says`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/aside.rs::a_question_keeps_its_turn_until_the_hold_is_stored`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/aside.rs::an_account_is_asked_at_a_limited_rate`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_refusal_found_on_reconnect_comes_before_waiting_work`
 - Verified-by: `test:src/remote_runtime/account_gate.rs::options_wait_with_the_launch_of_a_held_account`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_crash_before_the_hold_is_stored_loses_no_refusal`
