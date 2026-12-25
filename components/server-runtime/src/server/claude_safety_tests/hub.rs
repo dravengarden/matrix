@@ -474,6 +474,10 @@ impl HubController {
             provider_accounts::controls::refusal_recorder(&state.accounts),
         );
         runtime.set_start_brake(provider_accounts::controls::start_brake(&state.accounts));
+        runtime.set_btw_controls(
+            client_ws::side_question_gate(state),
+            provider_accounts::controls::side_question::listener(&state.accounts),
+        );
         provider_accounts::controls::machine_connects(&state.accounts, MACHINE);
         state
             .runtime_router
@@ -679,7 +683,7 @@ impl Controller for HubController {
             "conversation_id": "aside", "question": question, "history": [],
         });
         let ask = serde_json::from_value(ask).unwrap();
-        client_ws::side_question(&self.fixture.state, ask).unwrap();
+        client_ws::side_question(&self.fixture.state, &RequestCaller::Person, ask).unwrap();
     }
 
     async fn stall_account_writes(&self) -> Box<dyn std::any::Any> {

@@ -287,6 +287,15 @@ pub fn launch_hold(state: &AppState, meta: &crate::core::SessionMeta) -> Option<
     (entry.hold_until_ms > now_ms() && !settled).then(wait)
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub fn hold_launches_for_test(state: &AppState, meta: &crate::core::SessionMeta, until_ms: i64) {
+    let mut ledger = LEDGER.lock();
+    ledger.load(state);
+    let owner = meta.owner_user_id.as_deref().unwrap();
+    let entry = ledger.entries.entry(key(owner, &meta.provider_account_id));
+    entry.or_default().hold_until_ms = until_ms;
+}
+
 /// Schedule one renewal of the account after a read of `failed` reported
 /// authentication required. Nothing is scheduled while one is, and the
 /// renewal only ever acts on that same binding and vault generation.

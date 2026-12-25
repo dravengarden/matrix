@@ -8,7 +8,7 @@
     clippy::must_use_candidate
 )]
 
-mod btw;
+pub mod btw;
 mod custody;
 mod inventory;
 mod snapshot;
@@ -2097,7 +2097,7 @@ async fn connected(
     }
     pump_observation::observe_phase!(pump, "send_pending", send_pending(shared, &mut writer))?;
     let mut heartbeat = tokio::time::interval(Duration::from_secs(10));
-    let mut btw = shared.btw.attach();
+    let mut btw = btw::Attached::new(shared);
     let mut last_broker_frame = tokio::time::Instant::now();
     loop {
         tokio::select! {
@@ -2112,8 +2112,12 @@ async fn connected(
                 pump_observation::observe_phase!(pump, "drain_ready_ingress", inventory::drain_ready_ingress(shared, &mut writer))?;
                 pump_observation::observe_phase!(pump, pump_observation::frame_phase(&frame), handle_frame(shared, frame, &mut writer))?;
             }
-            Some(command) = btw.recv() => {
-                if !shared.shutdown.load(Ordering::Acquire) {
+            Some(command) = btw.next() => {
+                // What was withheld may refuse the account.
+                pump_observation::observe_phase!(pump, "drain_ready_ingress", inventory::drain_ready_ingress(shared, &mut writer))?;
+                if !shared.shutdown.load(Ordering::Acquire)
+                    && let Some(command) = btw::admit(shared, command)
+                {
                     write_broker_frame(&mut writer, &Frame::CoreCommand { command }).await?;
                 }
             }
