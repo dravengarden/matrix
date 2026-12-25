@@ -239,7 +239,7 @@ async fn rollback_and_reupgrade(
 #[tokio::test]
 async fn sqlite_backfill_rollback_and_owner_isolation() {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::connect(
+    let store = Store::connect_without_template(
         &format!("sqlite://{}", dir.path().join("db").display()),
         dir.path().join("artifacts"),
     )
@@ -253,7 +253,7 @@ async fn sqlite_backfill_rollback_and_owner_isolation() {
 #[ignore = "run nix develop -c just test-postgres"]
 async fn postgres_identity_backfill_rollback_and_owner_isolation() {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::connect(
+    let store = Store::connect_without_template(
         &std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap(),
         dir.path().join("artifacts"),
     )
@@ -266,7 +266,7 @@ async fn postgres_identity_backfill_rollback_and_owner_isolation() {
 #[tokio::test]
 async fn sqlite_interrupt_each_write_then_resume_and_reject_conflicting_links() {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::connect(
+    let store = Store::connect_without_template(
         &format!("sqlite://{}", dir.path().join("db").display()),
         dir.path().join("artifacts"),
     )

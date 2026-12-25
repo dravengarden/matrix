@@ -93,6 +93,8 @@ impl SqliteStorage {
             pool,
             reservations: None,
             artifacts: self.artifacts.clone(),
+            #[cfg(any(test, feature = "test-support"))]
+            seeded: false,
             database_path: None,
             _observe_lifeline: None,
             auth: std::sync::Arc::default(),
