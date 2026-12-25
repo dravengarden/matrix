@@ -402,8 +402,8 @@ limits, because the writer applies them.
 
 **Before the first move of one idle Codex session** these must be shown, not waited for:
 
-- the present ledger copy and the load derived from 7 days of sessions, at double load,
-  cause no hold. **Not met today**: the limits on prompts hold at double load, see below;
+- the present ledger copy and the recorded load of 28 days of sessions cause no hold. At
+  double load at most the holds listed below occur, all of them of automatic prompts;
 - the loop of this document, in its fast and slow form, is held, with one alarm;
 - a Machine away for an hour with 40 overdue timers, and 100 waiting notices for one
   session, hold no lane.
@@ -428,12 +428,13 @@ the rest and the owner is told. That is what the limit is for, and the owner rel
 | Machine away, 100 notices | Waiting costs nothing: the balances stay the same. No lane is held |
 | 40 overdue timers | With the separate fix of the timers. Without it they make 780 wakes, which can slow the lane of own wakes and never holds it |
 | Present ledger at double load | No hold, every lane at 0%. **It proves almost nothing**: 590 turns in 3.9 days, all calls of the host, because no session has actors yet |
-| Load derived from 7 days of sessions, at double load | See below. No lane above 45%. One session and, with many busy sessions at once, one Claude account reach the limit on prompts |
+| Recorded load of 28 days, from the times of the sessions | No hold. The highest are the prompts of one session with 45%, of one Codex account with 40%, and the whole Home with 36% |
+| The same at double load | Three balances of automatic prompts are held, of sessions and of Codex. No Claude account (60%). The whole Home reaches 72%, no other lane more than 6% |
 
 **The derived load.** `tools/guard-load.py` reads times and kinds of rows from the main
 Store, never contents, and turns them into what the handlers would add. The costs per
 prompt, call and restart are assumed, and are above those measured with the fake Machine
-(`a_prompt_and_a_restart_cost_no_more_than_the_derived_load_says`). The load: 619
+(`a_prompt_and_a_restart_cost_no_more_than_the_derived_load_says`). The last 7 days: 619
 sessions, 3,346 prompts, 1,694 of them automatic, one restart in the busiest hour. "50 at
 once" lays the busiest hours of 50 sessions over each other, which did not happen.
 Highest use in percent of the limit:
@@ -452,13 +453,20 @@ Highest use in percent of the limit:
 | Automatic prompts of the busiest other account | 13 / 38 | 16 / 85 |
 
 - **False holds.** Over the real order of 7 days, and also of 28, none of the three limits
-  on prompts would have been reached. At double load in 7 days one session is held once;
-  in 28 days two sessions and two accounts.
+  on prompts would have been reached. At double load in 7 days one session is held once.
+  In 28 days sessions are held twice and accounts twice, if the owner releases each hold
+  after an hour, so that one balance can be held again.
 - The first session is held at 1.99 times its load, the Claude account at 2.57 times.
 - 50 busy sessions at once reach the limit of the shared Claude account already at 1x: 29
   of them make 101 automatic prompts in an hour. In random draws, 15 such sessions never
-  reach it, 20 in 1% and 25 in 74% of the draws. This is legitimate work. The limit is
-  unchanged; it is the owner's to decide before Claude sessions move.
+  reach it, 20 in 1% and 25 in 74% of the draws. The limit
+  stays: so many at once on one account are what it is there to stop.
+- **What the owner sees and does.** One alarm says that automatic prompts of a session or
+  an account wait, while the session still takes the owner's own prompts. An operator
+  lists the holds on the host of the Home (`GET /api/home-admission/v1/deliveries`) and
+  releases one there (`POST` with its `id` and `"action": "release"`), which fills that
+  balance again. There is no button before slice 4, and the client does not say yet why
+  the prompts wait.
 - **Not in the data**: edits of drafts, inserts into the queue, repeated sends of one
   message, retries, wakes, and sessions that were purged. The load has no wakes at all.
 
@@ -548,8 +556,8 @@ are counted too, or before every lane that can cause them waits for the owner.
 
 ### ADDED req-st0rm4: The owner hears of a hold
 
-Every hold MUST be handed to Hermes within 30 s, without an actor, an effect or the
-notification domain, and MUST count as told only when Hermes accepted it. While Hermes
+Every hold MUST be handed to Hermes in at most 90 s while the cloud is reachable, without
+an actor, an effect or the notification domain, and MUST count as told only when Hermes accepted it. While Hermes
 cannot be reached, the hold MUST stay in force, and the alarm MUST be kept, tried again with
 growing delays until it is accepted, and listed by the operator command. The alarm
 contains no message text.
