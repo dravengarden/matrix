@@ -66,3 +66,16 @@ export function signedBytes(body: Uint8Array): Uint8Array<ArrayBuffer> {
   joined.set(body, label.length);
   return joined;
 }
+
+/**
+ * The number of a report is a time as well. Without an upper bound one wrong number would
+ * lock the node out for ever; with it, time passes the number after `max_skew_ms`.
+ */
+export function clockAnswer(
+  { sent_at_ms, seq }: Report,
+  now: number,
+  max_skew_ms: number,
+): ReportAnswer | null {
+  if (Math.abs(sent_at_ms - now) <= max_skew_ms && seq <= now + max_skew_ms) return null;
+  return { accepted: false, reason: "clock", now_ms: now };
+}

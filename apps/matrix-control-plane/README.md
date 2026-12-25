@@ -14,7 +14,7 @@ Home                                       Cloudflare
 
 | File                               | Content                                                         |
 | ---------------------------------- | --------------------------------------------------------------- |
-| `src/index.ts`                     | The only public path, and the signature check                   |
+| `src/gate.ts`, `src/index.ts`      | The only public path: limits, signature, clock                  |
 | `src/report.ts`                    | Format of a report                                              |
 | `src/presence.ts`                  | States, incidents. No clock and no timer of its own             |
 | `src/outbox.ts`                    | Alarms that are still owed                                      |
@@ -73,6 +73,13 @@ Home                                       Cloudflare
 - 200 `{"accepted":true,"state":…}`. 409 with `reason`: `clock` (more than 5 minutes off,
   with `now_ms`) or `replay` (`seq` not higher, with `last_seq`); the reporter corrects
   itself and tries again. 401 for everything that is not signed by the named node.
+- 429: more than 10 verified reports of one node, or 60 requests of one address, in a minute
+  and Cloudflare location. The reporter only loses that minute. The address limit leaves room
+  for 20 Homes behind one address, even if each needs all three attempts in the same minute.
+- `seq` may be at most 5 minutes ahead of the clock of the Worker. So no number, however
+  wrong, locks a node out for longer.
+- **A key is for one control plane only.** The signature does not name the receiver, so a trial
+  deployment needs keys of its own.
 - A new field goes into the Worker first, then into the reporter.
 
 ## Tests
@@ -135,6 +142,12 @@ It creates exactly:
 - the Durable Object class `Fleet` with SQLite; one object, made by the first report or cron;
 - one cron trigger, every 5 minutes;
 - the custom domain: one proxied DNS record and its certificate.
+
+Two rate limits and a CPU limit of 50 ms per request are part of the Worker. Whether the CPU
+limit also holds for the object is not documented.
+
+The output of wrangler is not shown, because it contains settings. An error gives its exit code
+and Cloudflare's error codes. Ctrl-C stops wrangler first, and then all temporary files go.
 
 No `workers.dev` address, no preview addresses, no D1, KV, R2 or queue. Workers Logs
 keep changes of state and errors, not requests.
@@ -224,7 +237,11 @@ entry. It covers new settings, a Home that never reports, and a lost timer. The 
 Home that has reported does not depend on it. Hourly would save 7,920 requests a month, about
 $0.004, and could delay the alarm of a Home that never reported by an hour.
 
-Requests without a valid signature cost a Worker request, but never reach the object.
+**A flood without a valid signature** never reaches the object. A million requests cost **at most
+$1.30** above the quota: $0.30 for the requests, and $1.00 if each one used the whole 50 ms of
+CPU time. With 1 ms, more than a refusal should need, it is $0.32. The rate limits save only
+CPU time; a refused request is billed too. The pages on prices name none for the rate limit
+binding. Cloudflare offers a spending limit for the account, but it can stop all its Workers.
 
 Prices of 2026-12-25: [Durable Objects](https://developers.cloudflare.com/durable-objects/platform/pricing/),
 [Workers](https://developers.cloudflare.com/workers/platform/pricing/),

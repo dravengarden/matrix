@@ -1,6 +1,7 @@
 import type { Alarm, AlarmCause, AlarmKind } from "./alarm";
 import type { Outbox } from "./outbox";
 import {
+  clockAnswer,
   MATRIX_ANSWERS,
   type MatrixAnswer,
   NODE_STATES,
@@ -72,9 +73,8 @@ export class Presence {
 
   /** The signature has been checked. Time and number decide here, beside the last report. */
   receive(report: Report, now: number): ReportAnswer {
-    if (Math.abs(report.sent_at_ms - now) > this.#timing.max_skew_ms) {
-      return { accepted: false, reason: "clock", now_ms: now };
-    }
+    const wrongClock = clockAnswer(report, now, this.#timing.max_skew_ms);
+    if (wrongClock !== null) return wrongClock;
     // A silence that has ended is still told, even if the timer was late.
     this.check(now);
     const last = this.#node(report.node);

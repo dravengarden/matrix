@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import type { ReportAnswer } from "../src/report";
 import { MINUTE, Simulation } from "./fixtures";
 
 test("a missing report gives one alarm, however long it lasts", async () => {
@@ -242,4 +243,29 @@ test("a receiver that is down for a day costs a bounded number of attempts", asy
   fleet.answer = "retry";
   await fleet.pass(24 * 60 * MINUTE);
   expect(fleet.attempts).toBeLessThanOrEqual(150);
+});
+
+test("a signed number far in the future locks nobody out", async () => {
+  const fleet = new Simulation();
+  await fleet.run(3, "home-1");
+  const clock: ReportAnswer = { accepted: false, reason: "clock", now_ms: fleet.now };
+  for (const seq of [Number.MAX_SAFE_INTEGER, fleet.now + 5 * MINUTE + 1]) {
+    expect(fleet.report("home-1", { seq })).toEqual(clock);
+  }
+  expect(fleet.report("home-1")).toMatchObject({ accepted: true });
+
+  // At the edge it is accepted. The reporter goes on with the next number after it.
+  const last_seq = fleet.now + 5 * MINUTE;
+  expect(fleet.report("home-1", { seq: last_seq })).toMatchObject({ accepted: true });
+  for (let minute = 1; minute <= 6; minute++) {
+    await fleet.pass(MINUTE);
+    const last = Math.max(last_seq + minute - 1, fleet.now - MINUTE);
+    if (last >= fleet.now) {
+      expect(fleet.report("home-1")).toMatchObject({ reason: "replay", last_seq: last });
+    }
+    const seq = Math.max(last + 1, fleet.now);
+    expect(fleet.report("home-1", { seq })).toMatchObject({ accepted: true });
+  }
+  await fleet.pass(MINUTE);
+  expect(fleet.report("home-1")).toMatchObject({ accepted: true });
 });

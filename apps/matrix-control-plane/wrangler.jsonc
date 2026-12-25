@@ -20,6 +20,30 @@
       ]
     }
   ],
+  // A request needs about 2 ms.
+  "limits": {
+    "cpu_ms": 50
+  },
+  // For each Cloudflare location. The address limit is wide, because several Homes can
+  // share one address: 20 of them, if each needs all three attempts in the same minute.
+  "ratelimits": [
+    {
+      "name": "ADDRESS_LIMIT",
+      "namespace_id": "4201",
+      "simple": {
+        "limit": 60,
+        "period": 60
+      }
+    },
+    {
+      "name": "NODE_LIMIT",
+      "namespace_id": "4202",
+      "simple": {
+        "limit": 10,
+        "period": 60
+      }
+    }
+  ],
   // Wakes the object even if no Home reports, for example after new settings.
   "triggers": {
     "crons": [

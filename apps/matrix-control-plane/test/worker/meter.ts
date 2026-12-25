@@ -5,4 +5,6 @@ export interface Meter {
   readonly read: number;
   /** With one row for each setAlarm(), as it is billed. */
   readonly written: number;
+  /** Alarms that no receiver has accepted. */
+  readonly owed: number;
 }

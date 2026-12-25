@@ -34,11 +34,18 @@ export class Fleet extends RealFleet {
     super(state, env);
     const sum = (count: (cursor: (typeof cursors)[number]) => number) =>
       cursors.reduce((total, cursor) => total + count(cursor), 0);
-    this.#meter = () => ({
-      instance,
-      read: sum(({ rowsRead }) => rowsRead),
-      written: sum(({ rowsWritten }) => rowsWritten) + timers,
-    });
+    this.#meter = () => {
+      const counted = cursors.length;
+      const { owed } = this.view();
+      // The question itself does not count.
+      cursors.length = counted;
+      return {
+        instance,
+        read: sum(({ rowsRead }) => rowsRead),
+        written: sum(({ rowsWritten }) => rowsWritten) + timers,
+        owed,
+      };
+    };
   }
 
   override fetch(): Response {

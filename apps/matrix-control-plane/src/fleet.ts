@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import type { Receiver } from "./alarm";
+import { readLimited } from "./body";
 import { Outbox } from "./outbox";
 import { type NodeView, Presence } from "./presence";
 import type { Report, ReportAnswer } from "./report";
@@ -16,6 +17,7 @@ import { timerToSet } from "./timer";
 const RECOVERY_MS = 60_000;
 
 const SEND_TIMEOUT_MS = 15_000;
+const MAX_ANSWER_BYTES = 4096;
 
 /** Leaves nothing behind that keeps the object awake: no timer, no open connection. */
 async function send(request: Request): Promise<{ status: number; text: string }> {
@@ -27,7 +29,11 @@ async function send(request: Request): Promise<{ status: number; text: string }>
   );
   try {
     const response = await fetch(request, { signal: tooLate.signal });
-    return { status: response.status, text: await response.text() };
+    const body = await readLimited(response.body, MAX_ANSWER_BYTES);
+    if (body === "aborted") throw new Error("no complete answer");
+    // An answer that is too long is not one of Hermes, so it accepts nothing.
+    const text = body === "too long" ? "" : new TextDecoder().decode(body);
+    return { status: response.status, text };
   } finally {
     answered.abort();
     await limit;

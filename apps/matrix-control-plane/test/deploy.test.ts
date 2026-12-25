@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
-import { mkdir, readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { checkedSecrets, deploy } from "../deploy";
+import { checkedSecrets, configuration, deploy } from "../deploy";
 import { isFields } from "../src/values";
 import { newKey } from "./fixtures";
 
@@ -80,3 +81,68 @@ test("the secrets file has one token and nothing else, and errors do not show it
     expect(message).not.toContain("planted");
   }
 });
+
+test("a key that is no point on the curve and a URL with a user are refused", async () => {
+  const good = { "home-1": newKey().pinned };
+  const change = (part: object) =>
+    configuration({}, JSON.stringify({ ...JSON.parse(settings), nodes: good, ...part }));
+  await expect(change({})).resolves.toContain("home-1");
+  await expect(change({ nodes: { "home-1": `B${"A".repeat(86)}` } })).rejects.toThrow("home-1");
+  for (const hermes_url of [
+    "http://hermes.example.com/",
+    "https://user@hermes.example.com/",
+    "https://:planted@hermes.example.com/",
+    "https://",
+    "hermes.example.com",
+  ]) {
+    await expect(change({ hermes_url })).rejects.toThrow("hermes_url");
+  }
+});
+
+for (const [signal, code] of [
+  ["SIGINT", 130],
+  ["SIGTERM", 143],
+] as const) {
+  test(`${signal} stops wrangler, then removes all files, and nothing private is shown`, async () => {
+    const outside = await mkdtemp(join(tmpdir(), "deploy-test-"));
+    try {
+      const file = async (name: string, text: string) => {
+        await writeFile(join(outside, name), text);
+        return join(outside, name);
+      };
+      const temporary = join(outside, "tmp");
+      await mkdir(temporary);
+      const trace = await file("trace", "");
+      const start = (...more: string[]) =>
+        Bun.spawn(
+          [process.execPath, join(import.meta.dir, "programs/deploy-with-fake.ts"), ...more],
+          {
+            env: { ...process.env, TMPDIR: temporary, FAKE_WRANGLER_TRACE: trace },
+            stdout: "pipe",
+            stderr: "pipe",
+          },
+        );
+      const files = ["--settings", await file("settings.json", settings)];
+      const dry = start(...files);
+      const shown = await new Response(dry.stdout).text();
+      expect(await dry.exited).toBe(0);
+      const digest = /^digest: ([0-9a-f]{64})$/m.exec(shown)?.[1] ?? "";
+      expect(shown).toBe(`digest: ${digest}\nNothing was deployed.\n`);
+
+      files.push("--secrets", await file("secrets.json", secrets), "--apply", digest);
+      const child = start(...files);
+      while (!(await readFile(trace, "utf8")).includes("ready")) await Bun.sleep(20);
+      expect(await readdir(temporary)).toHaveLength(2);
+      child.kill(signal);
+      expect(await child.exited).toBe(code);
+      const traced = await readFile(trace, "utf8");
+      expect(traced).toContain("stopped with secrets.json");
+      expect(traced).toContain(`logs ${temporary}/`);
+      expect(await readdir(temporary)).toEqual([]);
+      expect(await new Response(child.stdout).text()).toBe("");
+      expect(await new Response(child.stderr).text()).toBe("interrupted\n");
+    } finally {
+      await rm(outside, { recursive: true, force: true });
+    }
+  }, 20_000);
+}

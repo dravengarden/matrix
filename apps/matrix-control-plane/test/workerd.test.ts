@@ -51,14 +51,22 @@ interface Setup {
   readonly timing: Timing;
   /** The program with the counters of test/worker/metered.ts. */
   readonly meter: boolean;
+  /** How many reports of one node pass in a minute. */
+  readonly node_limit: number;
 }
 
 class Cloud implements AsyncDisposable {
   readonly #name: string;
-  #setup: Setup = { nodes: ["home-1"], receiver: "hermes", timing: times, meter: false };
+  #setup: Setup = {
+    nodes: ["home-1"],
+    receiver: "hermes",
+    timing: times,
+    meter: false,
+    node_limit: 1000,
+  };
   #runtime: Miniflare;
   readonly told: Told[] = [];
-  hermes: "up" | "down" | "loses answers" = "up";
+  hermes: "up" | "down" | "loses answers" | "talks too much" = "up";
   attempts = 0;
 
   constructor(name: string, change: Partial<Setup> = {}) {
@@ -68,7 +76,7 @@ class Cloud implements AsyncDisposable {
 
   #start(change: Partial<Setup>): Miniflare {
     this.#setup = { ...this.#setup, ...change };
-    const { nodes, receiver, timing, meter } = this.#setup;
+    const { nodes, receiver, timing, meter, node_limit } = this.#setup;
     return new Miniflare(
       convertV4MiniflareOptions({
         modules: true,
@@ -76,6 +84,10 @@ class Cloud implements AsyncDisposable {
         compatibilityDate: "2026-06-01",
         durableObjects: { FLEET: { className: "Fleet", useSQLite: true } },
         resourcePersistencePath: join(scratch, this.#name),
+        ratelimits: {
+          ADDRESS_LIMIT: { namespace_id: "1", simple: { limit: 1000, period: 60 } },
+          NODE_LIMIT: { namespace_id: "2", simple: { limit: node_limit, period: 60 } },
+        },
         bindings: {
           NODES: JSON.stringify(Object.fromEntries(nodes.map((node) => [node, keys[node].pinned]))),
           RECEIVER: receiver,
@@ -92,7 +104,8 @@ class Cloud implements AsyncDisposable {
           const known = this.told.some(({ id }) => id === event["id"]);
           if (!known) this.told.push({ id: event["id"], title: event["title"] });
           if (this.hermes === "loses answers") return new Response(null, { status: 502 });
-          return Response.json({ accepted: true }, { status: 202 });
+          const text = this.hermes === "talks too much" ? "x".repeat(5000) : "";
+          return Response.json({ accepted: true, text }, { status: 202 });
         },
       }),
     );
@@ -383,3 +396,26 @@ test("the rows of a report, a look and a failed attempt are those of the cost ta
   );
   expect(attempt).toEqual({ read: 10, written: 2 });
 }, 30_000);
+
+test("a node above its limit gets 429, and the others go on", async () => {
+  await using cloud = new Cloud("limit", { nodes: ["home-1", "home-2"], node_limit: 10 });
+  const statuses: number[] = [];
+  for (let n = 0; n < 25; n++) {
+    const report = signed(newReport("home-1", Date.now()), keys["home-1"]);
+    statuses.push((await cloud.post(report)).status);
+    await Bun.sleep(2);
+  }
+  expect(statuses.slice(0, 5)).toEqual([200, 200, 200, 200, 200]);
+  expect(statuses.filter((status) => status === 200).length).toBeLessThanOrEqual(20);
+  expect(statuses).toContain(429);
+  expect(await cloud.report("home-2")).toMatchObject({ accepted: true });
+}, 20_000);
+
+test("an answer of Hermes that is too long is not read to its end and accepts nothing", async () => {
+  await using cloud = new Cloud("long", { meter: true });
+  cloud.hermes = "talks too much";
+  await cloud.report("home-1");
+  await cloud.until(() => cloud.attempts === 1);
+  await Bun.sleep(300);
+  expect((await cloud.meter()).owed).toBe(1);
+}, 20_000);

@@ -80,10 +80,18 @@ export function timing(source: SettingsSource): Timing {
   return { late_ms, silent_ms, matrix_ms, steady_ms, max_skew_ms, retry_ms };
 }
 
+/** A complete https URL without a user in it, or null. */
+export function httpsUrl(value: unknown): string | null {
+  const url = typeof value === "string" ? URL.parse(value) : null;
+  if (url === null || url.protocol !== "https:") return null;
+  return url.username === "" && url.password === "" ? url.href : null;
+}
+
 export function receiver(source: SettingsSource, name: ReceiverName, send: Send): Receiver {
   if (name === "log") return logReceiver;
-  const { HERMES_URL: url, HERMES_TOKEN: token } = source;
-  if (typeof url !== "string" || !url.startsWith("https://")) throw new Error("bad HERMES_URL");
+  const url = httpsUrl(source.HERMES_URL);
+  const token = source.HERMES_TOKEN;
+  if (url === null) throw new Error("bad HERMES_URL");
   if (typeof token !== "string" || token === "") throw new Error("HERMES_TOKEN is missing");
   return hermesReceiver(url, token, send);
 }
