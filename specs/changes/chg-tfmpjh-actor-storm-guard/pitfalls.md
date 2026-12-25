@@ -248,8 +248,8 @@ without a dead letter queue, and deletes from that queue after four days if nobo
 reads it. Lambda
 [tells the owner](https://docs.aws.amazon.com/lambda/latest/dg/invocation-recursion.html)
 of a stopped loop. **Recommendation.** General and cheap: the signal, incident and
-push of the storm design with the reason `failed_turns`, in slice 1. That push goes out
-directly. The present notifications are themselves an actor with effects, so they
+alarm of the storm design with the reason `failed_turns`, in slice 1. A task outside the
+actors hands that alarm to Hermes. The present notifications are themselves an actor with effects, so they
 cannot report their own failure.
 
 ### 14. Every start reads all actors

@@ -260,20 +260,29 @@ changed by a release. A task outside the actor runtime reads the rows that are n
 each 5 s. It
 
 1. logs the signal;
-2. sends the push **directly** with `src/web_push.rs`, to the owner's subscriptions,
-   which it keeps in memory. It uses no actor, no effect, no notification place, and
-   does not care whether a client is open;
-3. writes the incident as a best effort with a 2 s limit, so it cannot delay the push.
+2. hands the alarm to **Hermes**, with a priority and a key that is the same at every
+   try. All alarms take this one way: Matrix sends no web push for them. The task uses no
+   actor, no effect and no notification place, and does not care whether a client is open;
+3. writes the incident as a best effort with a 2 s limit, so it cannot delay the alarm.
 
-It marks the row told by its number when a push service has accepted one push, else it
-tries again with delays up to 5 minutes. A crash between push and mark can repeat one
-push. Before each push it checks that the subscription still belongs to the owner.
-Target 30 s from the hold. Without a subscription there is no push; the client shows the
-hold, and the signal says that nobody was told. At most five pushes an hour, then one
-with the number. A push about no session opens the list of holds.
+It marks the row told when Hermes has **accepted** it, else it tries again with delays up
+to 5 minutes. A crash between accepting and marking repeats the alarm with the same key.
+Target 30 s from the hold until Hermes has it. From there on Hermes decides: which device,
+what waits for the morning, and what is told as one.
+
+| Alarm | Priority |
+|---|---|
+| Work waits for the owner, or the writer stands still | High |
+| A lane or the Home is only slowed; a try or turn gave up; the hourly report | Normal |
+| Only counted, because the format is not marked | Low |
+
+The names and fields follow the contract of Hermes. While Hermes cannot be reached, the
+hold stays in force and its row stays untold, so it is handed over later. The client
+shows each hold at once, from the ledger, with or without Hermes. Nobody is reached
+outside the client in that time; the signal says so.
 
 A second, independent task watches the writer in memory only: work that waits or runs,
-and the last successful commit. After 30 s without one it sends a push without the
+and the last successful commit. After 30 s without one it tells Hermes without the
 ledger. If the whole process is dead, only a monitor outside it can tell; that is the
 host's task, not this design's.
 
@@ -338,7 +347,7 @@ limits, because the writer applies them.
 
 - the present ledger copy and the recorded busiest hours of prompts, at double load,
   cause no hold;
-- the loop of this document, in its fast and slow form, is held, with one push;
+- the loop of this document, in its fast and slow form, is held, with one alarm;
 - a Machine away for an hour with 40 overdue timers, and 100 waiting notices for one
   session, cause no hold.
 
@@ -364,13 +373,13 @@ Each protection has a test that fails when only that protection is taken out:
 | Lanes instead of actors | Every lane of `session:X` at zero: a person's prompt leaves and its end frees the place |
 | Choice before the limit | 16 actors whose first entry is held: the entries of all others, and the other lanes of the 16, are served |
 | Refusal is no failure | An entry refused in the commit keeps its place, time and tries |
-| Alarm row of its own | Release before the task looks: the push still goes out, and a late mark silences no later alarm |
+| Alarm row of its own | Release before the task looks: Hermes still gets it, and a late mark silences no later alarm |
 | Marked format | Without mark 14 the same storm is only counted and told |
 | Stored balances | A kill after each commit of the storm: the total stays the same as without kills |
 | Limit on new actors | A chain that makes a new actor in each turn is held; an existing session is served as before |
 | Attempts | An effect whose answer is always "try again" is held after 300, outcome unknown |
 | Limit on prompts | Lanes switched off, a storm that asks for prompts: the fake Machine gets 41 in the first 5 minutes at most, also with a restart after each. A person's prompt still leaves |
-| Direct push | All places busy, `principal:` held: one push within 30 s |
+| Alarm outside the actors | All places busy, `principal:` held: Hermes has it within 30 s. Hermes gone: the hold stays, the row stays untold, and it is handed over once when Hermes is back |
 | Format 14 | A release that reads 13 refuses a ledger in which a session has moved |
 
 ### Not covered
@@ -418,9 +427,10 @@ and manual pauses are never changed.
 
 ### ADDED req-st0rm4: The owner hears of a hold
 
-Every hold MUST be handed to a push service within 30 s, once, without an actor, an
-effect or the notification domain, if the owner has a subscription. It contains no
-message text.
+Every hold MUST be handed to Hermes within 30 s, without an actor, an effect or the
+notification domain, and MUST count as told only when Hermes accepted it. While Hermes
+cannot be reached, the hold MUST stay in force and be handed over later, and the client
+MUST show it. The alarm contains no message text.
 
 - Verified-by: manual:Slice 1 names the alarm test here.
 
