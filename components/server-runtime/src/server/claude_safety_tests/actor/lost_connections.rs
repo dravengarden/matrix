@@ -186,6 +186,54 @@ async fn a_refused_notice_goes_once_when_the_machine_is_back() {
     alike(Work::Notice, Accident::Refused, ONCE_AFTER).await;
 }
 
+/// The process ends after the refusal. The next one finds the worker, and the notice
+/// leaves by itself, once.
+#[tokio::test]
+async fn a_refused_notice_goes_once_when_the_next_process_finds_its_worker() {
+    for of_actor in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let machine = Machine::default();
+        let (mut actors, told) = shown(directory.path(), &machine).await;
+        if of_actor {
+            actors.add_session("s").await;
+            (actors.hub.hub()).mark_session("s", crate::core::SessionMark::Moved);
+        } else {
+            actors.hub.add_session_of(PROVIDER, "s").await;
+        }
+        maintain(&actors);
+        listen(&mut actors, told);
+        machine.refuse_prompts(Some("the worker takes no prompt"));
+        let mut side = Side {
+            actors,
+            machine: machine.clone(),
+            of_actor,
+            id: NOTICE,
+        };
+        side.give_work(Work::Notice).await;
+        side.until("it is refused", || machine.refusals() > 0).await;
+        side.until("it is back", || side.queued()).await;
+        // The Hub tries again at once, the actor when something changes.
+        let tried = machine.refusals();
+        assert!(!of_actor || tried == 1, "refused {tried} times");
+        side.actors.end(End::Crash).await;
+        assert!(machine.settled().await.is_empty());
+        machine.refuse_prompts(None);
+        side.actors = if of_actor {
+            let (mut actors, told) = shown(directory.path(), &machine).await;
+            maintain(&actors);
+            listen(&mut actors, told);
+            actors
+        } else {
+            Actors::start(directory.path(), &machine).await
+        };
+        let left = || !machine.delivered().is_empty();
+        side.until("it leaves", left).await;
+        assert_eq!(machine.settled().await.len(), 1, "of an actor: {of_actor}");
+        assert!(!side.queued(), "of an actor: {of_actor}");
+        side.actors.end(End::Release).await;
+    }
+}
+
 /// The agent may have it, so nothing sends it again.
 #[tokio::test]
 async fn what_was_written_never_goes_again_when_the_machine_is_back() {
@@ -225,12 +273,17 @@ async fn a_lost_connection_says_of_a_claude_prompt_only_what_is_certain() {
             hub.disconnect();
         };
         let (reply, ()) = tokio::join!(try_ask(&prompts, copy(&request)), lost);
+        // What the lane tells the actor then.
         if written {
             assert!(reply.is_err(), "{reply:?}");
+            let epoch = state(&host, "s").sent.unwrap().epoch;
+            let end = decide(Rule::Unconfirmed { epoch }, None);
+            give(&host, "s", "end", &end).await;
         } else {
             let reply = reply.unwrap();
             assert_eq!(reply.outcome, EffectOutcome::NotApplied, "{reply:?}");
             assert_eq!(reply.result[PASSES], json!(true));
+            give(&host, "s", "end", &returned(&host)).await;
         }
         machine.lose_launches(false);
         machine.set_silent(false);
@@ -242,8 +295,3 @@ async fn a_lost_connection_says_of_a_claude_prompt_only_what_is_certain() {
         assert_eq!(machine.settled().await.len(), usize::from(written));
     }
 }
-        // What the lane tells the actor then.
-            let epoch = state(&host, "s").sent.unwrap().epoch;
-            let end = decide(Rule::Unconfirmed { epoch }, None);
-            give(&host, "s", "end", &end).await;
-            give(&host, "s", "end", &returned(&host)).await;
