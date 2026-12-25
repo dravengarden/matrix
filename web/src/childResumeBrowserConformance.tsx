@@ -232,13 +232,15 @@ export async function runChildResumeBrowserConformance(): Promise<string[]> {
       if (!desktop) expandComposerStackPanel("queued");
       show(child, desktop);
       if (desktop) {
-        const remove = '[data-desktop-item="waiting"] [data-composer-action="remove"]';
-        (
-          await until(
-            () => document.querySelector<HTMLElement>(remove),
-            "desktop: a child has no remove",
-          )
-        ).click();
+        const remove = '[data-desktop-item="waiting"] [data-desktop-item-action="remove"]';
+        const found = () => document.querySelector<HTMLElement>(remove);
+        // The rows of a closed list are there too, and nobody sees them.
+        const seen = () => (found()?.getClientRects().length ? found() : null);
+        await until(found, "desktop: a child has no remove");
+        if (!seen()) {
+          document.querySelector<HTMLElement>('[data-composer-action="companion-queue"]')?.click();
+        }
+        (await until(seen, "desktop: the remove of a child is not visible")).click();
       } else {
         (await until(() => button("message actions"), "mobile: a row has no actions")).click();
         const remove = () =>

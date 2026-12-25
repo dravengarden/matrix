@@ -300,6 +300,8 @@ async fn a_person_resumes_a_settled_child_and_nothing_more() {
     let directory = tempfile::tempdir().unwrap();
     let machine = Machine::default();
     let controller = settled(directory.path(), &machine, &[ASLEEP]).await;
+    // It is there, so only the child is in the way of a move.
+    controller.add_session("other").await;
     let hub = controller.hub();
     let policy = SubagentLaunchPolicy {
         parent_session_id: "parent".into(),
