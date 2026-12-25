@@ -264,8 +264,11 @@ shorter than that starts none. What a crash does lose is the list of sessions th
 their turn. So a slower loop has no upper count: it can go on with up to one start every
 15 seconds, as long as sessions wait. Before stage G1d each Home therefore stores its
 last process starts. After two unplanned ones within 10 minutes, waiting Claude sessions
-and automations start only once the process has run for 10 minutes. A prompt that a
-person sends still goes, with the known spacing.
+and automations start only once the process has run for 10 minutes, and new sessions of
+agents, calls and automations wait with them. A prompt that a person or an agent sends to
+a running worker still goes. One that needs a worker start waits and shows why, also when
+a person sends it. The only exception is a new session that a signed-in person opens by
+hand: it starts, with the normal admission of its account.
 
 **Staged rollout.** One chosen node gets a revision first. After its good report and 30
 minutes, the others follow one at a time. **A pending value is not a good report:** the
