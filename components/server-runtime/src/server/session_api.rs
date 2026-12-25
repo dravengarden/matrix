@@ -1162,6 +1162,10 @@ fn creation_prompt_id(session: &str, prompt: Option<&str>) -> Option<String> {
 }
 
 /// What the new session runs with, and the generation of its account that is scheduled.
+#[expect(
+    clippy::result_large_err,
+    reason = "HTTP rejection is returned directly by the creation handler"
+)]
 async fn creation_generation(
     state: &AppState,
     principal: &ProductPrincipal,

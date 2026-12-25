@@ -19,18 +19,13 @@ use crate::model::settings_keys as keys;
 use crate::session_rows::{self as rows, ClientId, NewPrompt, PromptKey, SessionTables, Stage};
 use crate::store::in_flight_prompts::PersistedInFlightState;
 pub use crate::store::session_export::{
-    Dispatch, Refusal, StoredSession, Transfer, give_back::Back,
+    Dispatch, PROVIDERS, Refusal, StoredSession, Transfer, give_back::Back,
 };
 use crate::store::transcript_source::staying;
 
 pub mod back;
 #[cfg(test)]
 mod tests;
-
-/// The Providers whose sessions may move to an actor. A session counts with every
-/// Provider that it ever used. This list is not that of the transcripts, which
-/// move earlier: a Provider there says nothing about its prompts.
-pub const PROVIDERS: &[&str] = &["codex"];
 
 /// The prompts of the Hub's time. The first generation of an actor is 1.
 const HUB: u64 = 0;

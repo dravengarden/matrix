@@ -12,7 +12,7 @@ use crate::{
     core::Leaving,
     model::{QueuedMessage, settings_keys as keys},
     server::session_actor::{Command, give, queue::now_ms},
-    session_import::{self, StoredSession},
+    session_import::{self, Refusal, StoredSession},
     store::session_marks::births::Plan,
     transcript::{
         import::{Gate, Handover, finish},
@@ -51,6 +51,8 @@ fn as_stored(mut stored: StoredSession, plan: &Plan) -> Result<StoredSession> {
     ] {
         stored.settings.remove(prefix);
     }
+    // The copy of a session is not finished before the copy is there.
+    stored.open.retain(|open| *open != Refusal::Duplicate);
     Ok(stored)
 }
 
@@ -69,18 +71,20 @@ impl<B: PoolBackend, E: ActorPackExecutor> Moves<'_, B, E> {
             transcripts.check()?;
             let tables = ledger.clone();
             spawn_blocking(move || tables.install_core::<TranscriptTables>()).await??;
+            // The store queue has to know who keeps its rows from now on.
+            let aside = self.hub.set_output_aside(session);
+            let mut aside = aside.context("there is no store queue")?;
+            let stored = aside.stored().await;
+            stored.context("its first rows are not stored")?;
             // It never had a worker, so there is nothing to hand over.
-            finish(
-                transcripts,
-                self.store,
-                ledger,
-                session,
-                Handover::default(),
-                now_ms(),
-            )
-            .await?;
-            self.hub.keep_output_in_ledger(session);
-            self.hub.learn_durable_output(session, []);
+            let handover = Handover::default();
+            let kept = finish(transcripts, self.store, ledger, session, handover, now_ms());
+            if let Err(error) = kept.await {
+                // Nothing comes from it until the repetition has asked again.
+                aside.back();
+                return Err(error.into());
+            }
+            aside.to_ledger([]);
             let import = self.born(session, plan, generation).await?;
             let step = Command::Move(Box::new(Move::Actor(Box::new(import))));
             let op = format!("move/{generation}");

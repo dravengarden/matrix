@@ -212,9 +212,13 @@ fn a_new_session_begins_at_its_actor_and_sends_its_first_prompt_once() {
         let again = create(&controller, "one", wanted(&controller).await).await;
         assert_eq!(again, (StatusCode::CREATED, answer));
         assert_eq!(created(dir), std::slice::from_ref(&id));
+        // The ledger takes the output of its worker in this process already.
+        machine.echo(&id, &format!("initial:{id}"), "the first prompt");
+        machine.say(&id, "answer", "an answer");
+        machine.finish(&id);
+        taken(&machine, &id).await;
         controller.end(End::Crash).await;
         // The catalog of the next Controller does not have the release of the worker.
-        machine.finish(&id);
         machine.lose_workers();
         id
     });
