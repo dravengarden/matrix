@@ -32,6 +32,17 @@ pub struct Leased {
     pub target: bool,
 }
 
+impl Leased {
+    /// Each session with its lease, and what to answer if it cannot be in a watch.
+    fn of(self, watch: &PeerWatch) -> [(&String, bool, PeerWatchAdmission); 2] {
+        let (sender, target) = (&watch.sender, &watch.target);
+        [
+            (sender, self.sender, PeerWatchAdmission::SenderUnavailable),
+            (target, self.target, PeerWatchAdmission::TargetUnavailable),
+        ]
+    }
+}
+
 /// Whether a peer watch may be admitted while its target is in Trash.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PeerWatchAdmissionMode {
@@ -161,18 +172,7 @@ impl Store {
                     return Ok(PeerWatchAdmission::TargetUnavailable);
                 };
                 let mut passes = Vec::new();
-                for (session, leased, refused) in [
-                    (
-                        &watch.sender,
-                        leased.sender,
-                        PeerWatchAdmission::SenderUnavailable,
-                    ),
-                    (
-                        &watch.target,
-                        leased.target,
-                        PeerWatchAdmission::TargetUnavailable,
-                    ),
-                ] {
+                for (session, leased, refused) in leased.of(watch) {
                     let pass = <$storage>::pass_fence(&mut tx, session, leased).await?;
                     if matches!(pass, Pass::Refused) || leased != matches!(pass, Pass::Open(_)) {
                         sql::rollback(tx).await?;

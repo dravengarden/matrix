@@ -7,9 +7,9 @@ use super::sessions::{give, items_of, moves, nothing_leaves, prepared, run, runs
 use super::*;
 use crate::{
     matrix_session_rules::session::Command as Rule,
-    server::{
-        AppState,
-        peer_notices::{self, leased, leased::tests::watch_from_before},
+    server::peer_notices::{
+        leased,
+        leased::tests::{takes_up_all, watch_from_before},
     },
 };
 
@@ -33,12 +33,6 @@ async fn watches(controller: &HubController) -> usize {
     all.unwrap().len()
 }
 
-/// What `serve` starts beside the Controller.
-fn recovers(controller: &HubController) -> tokio::task::JoinHandle<()> {
-    let state: Arc<AppState> = Arc::clone(controller.state());
-    tokio::spawn(peer_notices::recover(state))
-}
-
 /// The person takes the watched prompt back.
 async fn removes_the_prompt(controller: &HubController) {
     let hub = controller.hub();
@@ -58,6 +52,12 @@ fn an_end_is_told_once(sender_moves: bool, target_moves: bool, given_up: bool) {
     let (dir, machine) = (directory.path(), Machine::default());
     process(seeded(dir, &machine));
     process(prepared(dir, &machine, true));
+    process(async {
+        let controller = serve(dir, &machine, true).await;
+        shift_of(&controller, dir, "home", OTHER).await;
+        controller.end(End::Release).await;
+    });
+    gone(dir);
     process(async {
         let controller = runs(dir, &machine).await;
         let state = controller.state();
@@ -80,11 +80,8 @@ fn an_end_is_told_once(sender_moves: bool, target_moves: bool, given_up: bool) {
     process(async {
         let controller = runs(dir, &machine).await;
         let state = controller.state();
-        let recovery = recovers(&controller);
-        until("somebody looks at the prompt", async || {
-            state.peer_watches.has_open_watch_for_target(MOVED)
-        })
-        .await;
+        takes_up_all(controller.state()).await;
+        assert!(state.peer_watches.has_open_watch_for_target(MOVED));
         assert_eq!(items_of(&controller, OTHER)[0], [""; 0]);
         if given_up {
             for session in [OTHER, MOVED] {
@@ -104,14 +101,12 @@ fn an_end_is_told_once(sender_moves: bool, target_moves: bool, given_up: bool) {
             watches(&controller).await == 0
         })
         .await;
-        recovery.abort();
         controller.end(End::Crash).await;
     });
     gone(dir);
     process(async {
         let controller = runs(dir, &machine).await;
-        let recovery = recovers(&controller);
-        leased::follow_all(controller.state()).await;
+        takes_up_all(controller.state()).await;
         nothing_leaves(&machine, 0).await;
         assert_eq!(items_of(&controller, OTHER)[0], [NOTICE]);
         if target_moves {
@@ -121,7 +116,6 @@ fn an_end_is_told_once(sender_moves: bool, target_moves: bool, given_up: bool) {
             // The agent has not read it yet.
             assert_eq!(stays(&controller, dir, OTHER, "main").await, ["notice"]);
         }
-        recovery.abort();
         controller.end(End::Release).await;
     });
     gone(dir);

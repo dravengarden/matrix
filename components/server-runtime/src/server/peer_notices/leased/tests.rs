@@ -47,6 +47,20 @@ pub(in crate::server) async fn watch_from_before(
     recovery::persist(state, store, &record).await == Some(PeerWatchAdmission::Admitted)
 }
 
+/// What a start does with the watches of earlier Controllers, once no Machine has to
+/// come back any more.
+pub(in crate::server) async fn takes_up_all(state: &Arc<AppState>) {
+    let store = state.store.as_ref().unwrap();
+    let of_now = &super::super::GENERATION;
+    let rows = store.peer_watches_before_generation(of_now).await.unwrap();
+    for row in rows {
+        let job = RecoveryJob::new(row);
+        let left = recovery::recover_one(state, store, job, Duration::MAX).await;
+        assert!(left.is_none(), "it is tried again");
+    }
+    follow_all(state).await;
+}
+
 pub(super) struct Case(pub(super) Desk);
 
 impl Case {

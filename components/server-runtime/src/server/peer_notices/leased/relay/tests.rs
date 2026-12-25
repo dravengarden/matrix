@@ -20,9 +20,11 @@ struct Replaced {
 impl Replaced {
     /// Its notice waits at the actor. The one that took over has an actor too.
     async fn by_an_actor() -> Self {
-        let case = Case::new().await;
+        let mut case = Case::new().await;
         case.0.fixture.add(NEXT, "codex", false).await;
         case.0.move_in(NEXT, "codex").await;
+        let pause = json!({"type": "set_paused", "paused": true});
+        assert!(case.0.ask(NEXT, &pause).await);
         Self::with(case, NEXT, None).await
     }
 
