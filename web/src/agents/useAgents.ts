@@ -9,6 +9,8 @@ import {
   type AgentSelection,
 } from "../api/agents";
 
+import { jsonValueEqual } from "../sessionIdentity";
+import { useSettledState } from "../settledState";
 import { productSyncPrincipal } from "../productSyncIdentity";
 import { productSessionSignal } from "../productSessionEnd";
 let reading: { owner: string; request: Promise<Agent[] | null> } | undefined;
@@ -27,10 +29,15 @@ export function refreshAgents() {
   globalThis.dispatchEvent(new Event(changed));
 }
 export { agentsApi };
-export function useAgents(enabled = true) {
+// Only for display. A form must choose from a list it loaded itself.
+let lastList: { owner: string; agents: Agent[] | null } | undefined;
+/** `remembered` starts from the last list this page loaded instead of none. */
+export function useAgents(enabled = true, remembered = false) {
   const owner = productSyncPrincipal() ?? "";
-  const [catalog, setCatalog] = useState<{ owner: string; agents: Agent[] | null }>();
-  const [error, setError] = useState("");
+  const [catalog, setCatalog] = useSettledState<typeof lastList>(() =>
+    enabled && remembered && !productSessionSignal().aborted ? lastList : undefined,
+  );
+  const [error, setError] = useSettledState("");
   useEffect(() => {
     if (!enabled) {
       setCatalog(undefined);
@@ -41,6 +48,7 @@ export function useAgents(enabled = true) {
     let ticket = 0;
     const clear = () => {
       ticket++;
+      lastList = undefined;
       setCatalog(undefined);
     };
     lifetime.addEventListener("abort", clear);
@@ -50,14 +58,19 @@ export function useAgents(enabled = true) {
       void loadAgents(owner).then(
         (list) => {
           if (ticket === mine) {
-            setCatalog({ owner, agents: list });
+            const next = { owner, agents: list };
+            if (!jsonValueEqual(lastList, next)) lastList = next;
+            setCatalog(lastList);
             setError("");
           }
         },
         (err) => {
           if (ticket === mine) {
             setError(String(err));
-            if (err instanceof AgentAccessDenied) setCatalog(undefined);
+            if (err instanceof AgentAccessDenied) {
+              lastList = undefined;
+              setCatalog(undefined);
+            }
           }
         },
       );

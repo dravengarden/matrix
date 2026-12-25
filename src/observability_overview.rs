@@ -1,6 +1,8 @@
 //! Content-free projections for the operator HTTP and MCP read surfaces.
 //! Time windows use the local store's observation clock, like the daily
 //! report. Neither the projections nor the caches are persisted.
+mod budget;
+mod comparison;
 pub(crate) mod perf;
 pub use crate::analytical_query::OverviewQuery;
 use crate::analytical_query::{
@@ -19,6 +21,8 @@ pub use crate::ui_logs::UiAnomaliesQuery;
 use crate::ui_logs::{self, UiLogs};
 use crate::vela::sql::StreamStats;
 use anyhow::Result;
+use budget::{BUDGETS, BudgetStatus, Certainty, budget, budget_verdict};
+use comparison::{BuildComparison, BuildSamples, compare_builds};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -390,6 +394,10 @@ fn window_evidence(
 struct Group {
     histogram: Histogram,
     trend: BTreeMap<i64, Histogram>,
+    /// The part inside the build comparison window, and whether the build was
+    /// still in use on its last day.
+    compared: Histogram,
+    current: bool,
 }
 
 type Cohort = (&'static str, &'static str);
@@ -406,7 +414,7 @@ struct OperationRollup {
 }
 
 impl OperationRollup {
-    fn add(&mut self, point: &Point, bucket: i64) {
+    fn add(&mut self, point: &Point, range: &ResolvedTimeRange) {
         let labels = &point.labels;
         if let Some(delivery) = &point.delivery
             && !self
@@ -427,6 +435,8 @@ impl OperationRollup {
         let group = self.groups.entry(labels.clone()).or_insert_with(|| Group {
             histogram: empty(),
             trend: BTreeMap::new(),
+            compared: empty(),
+            current: false,
         });
         if !group.histogram.add(&point.histogram) {
             self.cohort_issues
@@ -437,9 +447,14 @@ impl OperationRollup {
         }
         group
             .trend
-            .entry(bucket)
+            .entry(range.bucket_start(point.at))
             .or_insert_with(empty)
             .add(&point.histogram);
+        let (compared_from, last_day) = comparison::window(range);
+        if point.at >= compared_from {
+            group.compared.add(&point.histogram);
+            group.current |= point.at >= last_day;
+        }
     }
 }
 
@@ -449,94 +464,6 @@ enum CoverageStatus {
     Valid,
     Incomplete,
     NoData,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum BudgetStatus {
-    Pass,
-    Warn,
-    Breach,
-    InsufficientSamples,
-    Incomplete,
-    Observed,
-}
-
-impl BudgetStatus {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Pass => "pass",
-            Self::Warn => "warn",
-            Self::Breach => "breach",
-            Self::InsufficientSamples => "insufficient_samples",
-            Self::Incomplete => "incomplete",
-            Self::Observed => "observed",
-        }
-    }
-}
-
-#[derive(Deserialize)]
-struct BudgetContract {
-    production: ProductionBudgets,
-}
-#[derive(Deserialize)]
-struct ProductionBudgets {
-    min_samples: u64,
-    min_delivery_ratio: f64,
-    duration_slos: Vec<DurationBudget>,
-}
-#[derive(Deserialize)]
-struct DurationBudget {
-    id: String,
-    operation: String,
-    milestone: String,
-    source: String,
-    pass_p95_ms: f64,
-    warn_p95_ms: Option<f64>,
-    breach_p95_ms: Option<f64>,
-    recurring_over_ms: Option<f64>,
-    recurring_count: Option<u64>,
-    #[serde(default)]
-    kinds: Vec<String>,
-}
-
-static BUDGETS: LazyLock<ProductionBudgets> = LazyLock::new(|| {
-    serde_json::from_str::<BudgetContract>(include_str!(
-        "../contracts/frontend-performance-budgets.json"
-    ))
-    .expect("validated frontend performance budget contract")
-    .production
-});
-
-fn budget(labels: &Labels) -> Option<&'static DurationBudget> {
-    if labels.outcome != "completed" {
-        return None;
-    }
-    // UI response uses the same explicit paint boundary across admitted cohorts.
-    // Existing interaction SLOs retain their calibrated Desktop Blink scope.
-    let admitted = if labels.operation == "ui.response" {
-        matches!(
-            (labels.surface, labels.engine, labels.platform),
-            ("desktop", "blink" | "webkit", "web" | "macos")
-                | ("mobile" | "tablet", "webkit", "ios" | "web" | "macos")
-        )
-    } else {
-        labels.surface == "desktop"
-            && labels.engine == "blink"
-            && matches!(labels.platform, "web" | "macos")
-    };
-    if !admitted {
-        return None;
-    }
-    BUDGETS.duration_slos.iter().find(|budget| {
-        budget.operation == labels.operation
-            && budget.milestone == labels.milestone
-            && budget.source == labels.source
-            && (budget.kinds.is_empty()
-                || labels.context.get("kind").is_some_and(|kind| {
-                    budget.kinds.iter().any(|allowed| allowed.as_str() == *kind)
-                }))
-    })
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -549,6 +476,9 @@ struct SloRow {
     delivery: Option<CoverageCounts>,
     coverage_status: CoverageStatus,
     budget_status: BudgetStatus,
+    /// A breach that the delivered samples prove although coverage is not valid.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    certain_breach: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     budget_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -566,36 +496,19 @@ struct SloRow {
     trend: Option<Vec<(i64, u64, Option<f64>)>>,
 }
 
-fn budget_verdict(
-    budget: Option<&DurationBudget>,
-    histogram: &Histogram,
-    coverage: CoverageStatus,
-) -> BudgetStatus {
-    let Some(budget) = budget else {
-        return BudgetStatus::Observed;
-    };
-    if coverage != CoverageStatus::Valid {
-        return BudgetStatus::Incomplete;
-    }
-    if histogram.count() < BUDGETS.min_samples {
-        return BudgetStatus::InsufficientSamples;
-    }
-    let p95 = histogram.percentile(95).unwrap_or(f64::INFINITY);
-    let over = budget
-        .recurring_over_ms
-        .map_or(0, |edge| histogram.count_over(edge));
-    if budget.breach_p95_ms.is_some_and(|edge| p95 > edge)
-        || budget.recurring_count.is_some_and(|count| over >= count)
-    {
-        BudgetStatus::Breach
-    } else if p95 > budget.pass_p95_ms
-        || budget.warn_p95_ms.is_some_and(|edge| p95 > edge)
-        || over > 0
-    {
-        BudgetStatus::Warn
-    } else {
-        BudgetStatus::Pass
-    }
+/// The begun samples that never arrived, for the whole population: an upper
+/// bound for each of its rows. The counters are only exposed serialized.
+fn undelivered(counts: &CoverageCounts) -> Option<u64> {
+    let counts = serde_json::to_value(counts).ok()?;
+    counts["observed_begun"]
+        .as_u64()?
+        .checked_sub(counts["delivered_ends"].as_u64()?)
+}
+
+/// An early start of the retained evidence narrows the window that a verdict
+/// speaks for. Every other issue can hide samples inside it.
+fn hides_samples(issue: &String) -> bool {
+    issue != "requested_window_precedes_retained_evidence"
 }
 
 fn row_from_group(
@@ -603,6 +516,7 @@ fn row_from_group(
     group: Group,
     counts: Option<&CoverageCounts>,
     complete: bool,
+    all_read: bool,
     range: &ResolvedTimeRange,
 ) -> SloRow {
     let ratio = counts.and_then(CoverageCounts::ratio);
@@ -616,6 +530,11 @@ fn row_from_group(
     let reliable = coverage_status == CoverageStatus::Valid && sample_count >= BUDGETS.min_samples;
     let percentile = |rank| reliable.then(|| group.histogram.percentile(rank)).flatten();
     let budget = budget(&labels);
+    let certainty = Certainty {
+        consistent: counts.is_some(),
+        unseen: counts.filter(|_| all_read).and_then(undelivered),
+    };
+    let budget_status = budget_verdict(budget, &group.histogram, coverage_status, certainty);
     let trend = (0..range.bucket_count())
         .map(|index| {
             let start = range.from_ms + index * range.bucket_ms;
@@ -637,7 +556,9 @@ fn row_from_group(
         delivery_ratio: ratio,
         delivery: counts.cloned(),
         coverage_status,
-        budget_status: budget_verdict(budget, &group.histogram, coverage_status),
+        budget_status,
+        certain_breach: budget_status == BudgetStatus::Breach
+            && coverage_status != CoverageStatus::Valid,
         budget_id: budget.map(|b| b.id.clone()),
         budget_target_ms: budget.map(|b| b.pass_p95_ms),
         budget_breach_ms: budget.and_then(|b| b.breach_p95_ms),
@@ -665,6 +586,7 @@ struct Performance {
     // A compact index of ALL row verdicts, before rollup and response caps.
     // This is also how a cached view counts omissions within its own filters.
     summaries: Vec<RowSummary>,
+    comparisons: Vec<BuildComparison>,
     incomplete_populations: BTreeSet<Cohort>,
     cohort_issues: BTreeMap<Cohort, BTreeSet<String>>,
     issues: BTreeSet<String>,
@@ -712,16 +634,42 @@ fn rollup_operation(
             (key, summary)
         })
         .collect();
+    let complete = |labels: &Labels| {
+        op.issues.is_empty()
+            && common_issues.is_empty()
+            && !cohort_issues.contains_key(&cohort(labels))
+    };
+    let counts = |labels: &Labels| delivery.get(&labels.population()).and_then(Option::as_ref);
+    result
+        .comparisons
+        .extend(compare_builds(op.groups.iter().map(|(labels, group)| {
+            BuildSamples {
+                labels: labels.clone(),
+                histogram: group.compared.clone(),
+                current: group.current,
+                delivery_ratio: counts(labels).and_then(CoverageCounts::ratio),
+                complete: complete(labels),
+            }
+        })));
+    let all_read = |labels: &Labels| {
+        let cohort = cohort_issues.get(&cohort(labels));
+        let cohort = cohort.into_iter().flatten();
+        !(common_issues.iter().chain(&op.issues).chain(cohort)).any(hides_samples)
+    };
     let mut groups: Vec<_> = op.groups.into_iter().collect();
     groups.sort_by(|(a, _), (b, _)| b.build_rank().cmp(&a.build_rank()).then_with(|| a.cmp(b)));
     let mut builds = BTreeSet::new();
     let mut retained = 0;
     for (labels, group) in groups {
-        let counts = delivery.get(&labels.population()).and_then(Option::as_ref);
-        let complete = op.issues.is_empty()
-            && common_issues.is_empty()
-            && !cohort_issues.contains_key(&cohort(&labels));
-        let row = row_from_group(labels, group, counts, complete, range);
+        let (complete, all_read) = (complete(&labels), all_read(&labels));
+        let row = row_from_group(
+            labels.clone(),
+            group,
+            counts(&labels),
+            complete,
+            all_read,
+            range,
+        );
         result.summaries.push(RowSummary {
             labels: row.labels.clone(),
             budget_status: row.budget_status,
@@ -778,7 +726,7 @@ fn aggregate(
                 result.truncated = true;
                 continue;
             }
-            op.add(point, range.bucket_start(point.at));
+            op.add(point, range);
         }
     }
     result.issues = common.clone();
@@ -1106,6 +1054,8 @@ impl OverviewData {
                 row.trend = None;
             }
         }
+        let (build_comparison, build_regressions, omitted_build_regressions) =
+            comparison::project(&self.performance.comparisons, filters, &self.range);
         let range = query.range.at_bounds(self.range.from_ms, self.range.to_ms);
         let mut report = json!({
             "schema":"cowboy.observability.overview/v1", "window":range.window,
@@ -1114,6 +1064,8 @@ impl OverviewData {
             "coverage_status":coverage_status, "local_query_complete":local_query_complete, "status_counts":status_counts,
             "unobserved_page_tail":"unknown", "slo_rows":rows, "matched_slo_rows":matched, "omitted_slo_rows":omitted,
             "response_budget_exhausted":omitted > 0,
+            "build_comparison":build_comparison, "build_regressions":build_regressions,
+            "omitted_build_regressions":omitted_build_regressions,
             "anomaly_rollups":self.anomaly_rollups, "omitted_anomaly_rollups":self.omitted_anomaly_rollups,
             "ui_anomalies":self.ui_coverage, "runtime_incidents":self.runtime_incidents,
             "runtime_incidents_truncated":self.runtime_incidents_truncated,
@@ -1138,6 +1090,7 @@ fn fit_overview(report: &mut Value, trends: bool) {
         }
         let Some((array, omitted)) = [
             ("slo_rows", "omitted_slo_rows"),
+            ("build_regressions", "omitted_build_regressions"),
             ("anomaly_rollups", "omitted_anomaly_rollups"),
             ("runtime_incidents", "omitted_runtime_incidents"),
         ]

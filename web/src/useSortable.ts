@@ -603,6 +603,11 @@ function sortableItemStyle(
   };
 }
 
+// Adding or removing a blocking `pointermove` listener on the window makes
+// WebKit restyle the whole document: about 80 ms with 500 sessions, on every
+// row press and again on its release, before the click. A passive one is free.
+const PASSIVE = { passive: true } as const;
+
 type PendingGesture = { current: (() => void) | null };
 
 function startTouchHold(
@@ -638,7 +643,7 @@ function startTouchHold(
     lift(id, x, y);
   }, TOUCH_HOLD_MS);
   hold.current = cancel;
-  globalThis.addEventListener("pointermove", onMove);
+  globalThis.addEventListener("pointermove", onMove, PASSIVE);
   globalThis.addEventListener("pointerup", onEnd);
   globalThis.addEventListener("pointercancel", onEnd);
 }
@@ -685,7 +690,6 @@ function startRowDrag(
       return;
     }
     lifted = true;
-    event.preventDefault();
     window.removeEventListener("pointermove", move);
     window.getSelection()?.removeAllRanges();
     if (list) list.dataset.dragPending = "true";
@@ -707,7 +711,7 @@ function startRowDrag(
     if (event.key === "Escape" && !lifted) cleanup();
   };
   pending.current = cleanup;
-  window.addEventListener("pointermove", move);
+  window.addEventListener("pointermove", move, PASSIVE);
   window.addEventListener("pointerup", up, true);
   window.addEventListener("pointercancel", cancel);
   window.addEventListener("keydown", key, true);

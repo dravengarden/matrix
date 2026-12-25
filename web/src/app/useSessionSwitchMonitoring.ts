@@ -10,6 +10,7 @@ import type {
 } from "../services/performanceMonitor";
 import { SurfaceContext } from "../surface/SurfaceProfile";
 import { readPresentedTranscriptStatus } from "../store";
+import { markSurface } from "../uiContinuity/marks";
 
 interface PendingSwitch {
   readonly target: string;
@@ -21,6 +22,31 @@ interface PendingSwitch {
 // Product root owns one session switch per injected monitor. The target is
 // local navigation state only and never enters a performance sample.
 const pending = new WeakMap<PerformanceMonitor, PendingSwitch>();
+
+// The latest completed switch that still waits for its paint opportunity.
+const paints = new WeakMap<PerformanceMonitor, () => void>();
+
+function cancelPaint(monitor: PerformanceMonitor): void {
+  paints.get(monitor)?.();
+}
+
+/** Observe the commit's paint the way ui.response does: the first frame may
+ * paint it and the second runs after that opportunity. The operation itself
+ * has already ended at the commit. */
+function observePaint(monitor: PerformanceMonitor, record: () => void): void {
+  if (typeof requestAnimationFrame !== "function") return;
+  cancelPaint(monitor);
+  let frame = requestAnimationFrame(() => {
+    frame = requestAnimationFrame(() => {
+      paints.delete(monitor);
+      if (document.visibilityState === "visible") record();
+    });
+  });
+  paints.set(monitor, () => {
+    cancelAnimationFrame(frame);
+    paints.delete(monitor);
+  });
+}
 
 function finish(monitor: PerformanceMonitor, request: PendingSwitch, outcome: PerformanceOutcome): void {
   if (pending.get(monitor) !== request) return;
@@ -67,6 +93,7 @@ export function useSessionSwitchMonitoring(surface: "desktop" | "touch", active:
     const cancel = (): void => {
       const request = pending.get(performanceMonitor);
       if (request) finish(performanceMonitor, request, "cancelled");
+      cancelPaint(performanceMonitor);
     };
     const visibility = (): void => {
       if (document.visibilityState === "hidden") cancel();
@@ -102,11 +129,14 @@ export function recordSessionSwitchCommit(
   if (!ready) return;
   if (source) monitor.attributeSource(request.handle, source === "replica" ? "replica" : "network");
   monitor.mark(request.handle, "history_committed");
+  const paint = monitor.trail?.(request.handle, "paint");
   finish(monitor, request, "completed");
+  if (paint) observePaint(monitor, paint);
 }
 
 export function useSessionSwitchCommit(target: string, ready: boolean): void {
   const { performanceMonitor } = useServices();
+  useEffect(markSurface, [target]);
   useLayoutEffect(() => {
     if (!performanceMonitor.enabled) return;
     recordSessionSwitchCommit(performanceMonitor, target, ready, readPresentedTranscriptStatus(target).source);
