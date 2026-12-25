@@ -192,6 +192,49 @@ async fn without_the_ledger_of_the_holds_nothing_is_sent() {
     in_turn(&controller, &machine).await;
 }
 
+/// The main Store comes back from before the move, and says that the account is free. It
+/// was held since. A ledger that cannot be read comes first, then one that can and has no
+/// holds, then the right one. None of them lets anything go out: the main Store does not
+/// know the move, so nobody can tell whether they belong together.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_doubt_about_the_holds_opens_no_account() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let machine = Machine::default();
+    let controller = in_use(dir, &machine).await;
+    let (store, ledger) = (controller.store(), test_home::open(dir));
+    test_home::move_out(&store, &ledger, dir).await.unwrap();
+    hold_account(controller.state(), SESSIONS[0]).await;
+    for session in SESSIONS {
+        controller.submit(session, "second", "second").await;
+    }
+    controller.end(End::Release).await;
+    test_home::forget_the_move(dir);
+
+    let other = dir.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    let file = other.join("home.sqlite3");
+    std::fs::write(&file, b"damaged".repeat(1_000)).unwrap();
+    for (home, place) in [
+        (other.clone(), DomainPlace::Unreadable),
+        (other.clone(), DomainPlace::Lost),
+        (test_home::home(dir), DomainPlace::Lost),
+    ] {
+        let controller = start(dir, &machine, home, None).await;
+        assert_eq!(controller.store().holds_place().await, place);
+        let launches = machine.launches();
+        quiet(&machine, launches, "sent in doubt").await;
+        assert!(controller.store().account_controls().await.is_err());
+        // By the old rows, as a transaction of another domain reads them.
+        let host = made_up::Machine::connect(controller.state(), made_up::Says::Started);
+        assert_eq!(other_work(&controller, "doubt").await, [false; 3]);
+        assert_eq!(host.starts(), 0);
+        controller.end(End::Release).await;
+        let _ = std::fs::remove_file(&file);
+        test_home::empty_ledger(&other);
+    }
+}
+
 /// What an account works on besides prompts: a command, a child agent and a workflow.
 /// Whether the account may start each of them.
 async fn other_work(controller: &HubController, operation: &str) -> [bool; 3] {

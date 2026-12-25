@@ -5758,6 +5758,22 @@ accounts is not a part of this.
   for other new domains, a host without the floor is no exception.
 - A transaction of another domain that reads the old rows reads the mark first. From
   the mark on it finds every account held.
+- Each move has a generation, as for the work. A ledger with holds of another generation
+  than the mark, or a main Store without the mark, holds every account. A person puts
+  back the two stores that belong together. Nothing is stored in the ledger before the
+  main Store has `moved`. So if the process ends between the commit and that mark, and an
+  older ledger without the holds comes back, the old rows are still complete.
+- A start that cannot read the ledger and finds no mark leaves the mark `unreadable`. No
+  ledger that is found later takes it back, also not one that can be read and has no
+  holds. Only the owner does, with the answer that no move took place. Nothing asks for
+  that answer yet, and a release that can move the holds needs a way to give it.
+- A mark that a start finds out comes in one commit with the triggers that refuse every
+  change of the old rows.
+- Verified-by: `test:components/store/src/store/account_controls/ledger_tests.rs::after_a_ledger_that_could_not_be_read_only_a_person_opens_the_accounts`
+- Verified-by: `test:components/store/src/store/account_controls/ledger_tests.rs::an_older_ledger_after_a_kill_loses_no_hold`
+- Verified-by: `test:components/store/src/store/account_controls/ledger_tests.rs::nothing_reaches_the_ledger_before_the_move_is_noted`
+- Verified-by: `test:components/store/src/store/account_controls/ledger_tests.rs::a_found_mark_is_never_there_without_its_guards`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_holds.rs::a_doubt_about_the_holds_opens_no_account`
 
 Before a release can move them:
 
@@ -5984,6 +6000,10 @@ tests move them, and no start looks for them yet.
   an error, until it is decided how it reaches the Controller.
 - A ledger that is lost or cannot be read refuses each request. No Machine is taken
   for current or for unknown.
+- The generation, the mark `unreadable` and its guards work as for the holds. The one
+  difference: while the host's floor shows that no release could have moved them, a
+  ledger that cannot be read says nothing, and the old rows are used.
+- Verified-by: `test:components/store/src/store/machines/ledger_tests.rs::no_other_ledger_brings_a_revoked_machine_back`
 
 Before a release can move them:
 

@@ -264,6 +264,8 @@ fn the_statements_on_receipts_are_in_known_files() {
             "startup.rs",
             // A test that changes the note of the library's move.
             "switch.rs",
+            // Takes the mark of the holds out, as in an older copy.
+            "test_home.rs",
             // The library's tests with the mark of an open move.
             "tests.rs",
         ]

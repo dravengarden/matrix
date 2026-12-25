@@ -57,7 +57,7 @@ pub enum Domain {
 }
 
 impl Domain {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::Placement,
         Self::Receipts,
         Self::Experiments,
