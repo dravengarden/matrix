@@ -2,6 +2,7 @@
 //! Store under its ID, where the Clear and the purge change them. The answers have
 //! to be those of a session in the Hub.
 use super::*;
+use crate::core::Outbound;
 use crate::server::client_commands;
 use crate::server::client_commands::actor::{Admission, Place, submit};
 use crate::store::session_widgets::interactions::StoredInteraction;
@@ -64,15 +65,30 @@ async fn click(controller: &HubController, widget: &str, cmid: &str) {
     let write = controller.store().widget_write_now(MOVED).await.unwrap();
     assert!(record(controller, &write, widget, cmid).await);
     assert!(queue(controller, format!("Yes to {cmid}"), cmid.into()).await);
+    let waits = saved(controller).await;
+    assert!(waits[0].iter().any(|waits| waits == cmid), "{waits:?}");
+}
+
+/// The Hub shows a prompt only when it is stored. Until then a client sees it as
+/// being saved, so a look at the queue may come too early.
+async fn saved(controller: &HubController) -> [Vec<String>; 2] {
+    until("the queue is stored", async || {
+        match controller.hub().queue_resync(MOVED) {
+            Some(Outbound::SyncPatch { value, .. }) => value.get("saving").is_none(),
+            _ => false,
+        }
+    })
+    .await;
+    items(controller)
 }
 
 /// The person clicks once more, or a client repeats its request.
 async fn again(controller: &HubController, cmids: &[String]) {
-    let before = items(controller);
+    let before = saved(controller).await;
     for cmid in cmids {
         assert!(queue(controller, format!("Yes to {cmid}"), cmid.clone()).await);
     }
-    assert_eq!(items(controller), before, "a click counts once");
+    assert_eq!(saved(controller).await, before, "a click counts once");
 }
 
 /// What a start does with every click that no transcript shows. The Hub settles one
@@ -106,7 +122,7 @@ async fn seen(controller: &HubController) -> Value {
     json!({
         "widgets": widgets,
         "clears": store.session_widget_generation(MOVED).await.unwrap(),
-        "waits": items(controller),
+        "waits": saved(controller).await,
     })
 }
 
