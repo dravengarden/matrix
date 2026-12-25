@@ -60,8 +60,7 @@ const HOME_TEXTS = {
   failed_turns: `An actor fails on the same input again and again. ${BY_HAND}`,
   starts: "Matrix was started too often.",
   slow: "Actors are too slow.",
-  writer_stuck:
-    "No work is stored. If Matrix has been started again since, close this episode yourself.",
+  writer_stuck: "No work is stored, so nothing goes on.",
   other: "Matrix gives a reason that this program does not know.",
 } as const satisfies Record<HomeAlarmReason, string>;
 

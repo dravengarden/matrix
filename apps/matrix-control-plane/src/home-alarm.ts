@@ -49,6 +49,11 @@ export interface HomeAlarm extends StoredAlarm {
 export type HomeAlarms = {
   /** False: Matrix cannot read its ledger, so some may be missing. */
   readonly complete: boolean;
+  /**
+   * The running Matrix has written to its ledger, and has no alarm of its own about that. So
+   * a `writer_stuck` of an earlier one is over.
+   */
+  readonly writer_works: boolean;
   /** How many the list leaves out. */
   readonly more: number;
   /** How many were left out because they have a wrong form. */
@@ -100,19 +105,28 @@ export function readEntry(value: unknown): HomeAlarm | null {
   return { ...stored, priority, kind, reason, work, target, pending, opened_at, at };
 }
 
-const UNREADABLE = { complete: true, more: 0, broken: 1, entries: [] } as const;
+const UNREADABLE = {
+  complete: true,
+  writer_works: false,
+  more: 0,
+  broken: 1,
+  entries: [],
+} as const;
+const LIST_KEYS = ["complete", "writer_works", "more", "broken", "entries"];
 
 /** What is wrong is counted in `broken`, and the rest still counts. */
 export function readHomeAlarms(value: unknown): HomeAlarms {
   if (value === null) return null;
-  if (!isFields(value) || !hasExactly(value, ["complete", "more", "broken", "entries"])) {
+  if (!isFields(value) || !hasExactly(value, LIST_KEYS)) {
     return UNREADABLE;
   }
-  const { complete, more, broken, entries } = value;
-  if (typeof complete !== "boolean" || !isCount(more) || !isCount(broken)) return UNREADABLE;
+  const { complete, writer_works, more, broken, entries } = value;
+  if (typeof complete !== "boolean" || typeof writer_works !== "boolean") return UNREADABLE;
+  if (!isCount(more) || !isCount(broken)) return UNREADABLE;
   if (!Array.isArray(entries)) return UNREADABLE;
   const good = entries.map(readEntry).filter((entry) => entry !== null);
-  return { complete, more, broken: broken + entries.length - good.length, entries: good };
+  const wrong = broken + entries.length - good.length;
+  return { complete, writer_works, more, broken: wrong, entries: good };
 }
 
 /** The meaning of the plain words. */

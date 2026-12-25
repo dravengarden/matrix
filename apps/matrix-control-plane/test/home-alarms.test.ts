@@ -70,6 +70,31 @@ test("a beginning and its end in one report come in this order", async () => {
   expect(fleet.told.map(({ state }) => state)).toEqual(["opened", "resolved"]);
 });
 
+test("a stuck writer ends when a later Matrix has written, not when it has only started", async () => {
+  const stuck = newEntry(1, {
+    kind: "writer_stuck",
+    reason: "writer_stuck",
+    priority: "P1",
+    target: { type: "home", alias: "0" },
+  });
+  const idle = { ...listed(), writer_works: false };
+  const fleet = new Simulation();
+  await fleet.runWith(5, "home-1", { ...listed(stuck, newEntry(2)), writer_works: false });
+  expect(fleet.told).toHaveLength(2);
+  // Matrix is started again and has no list yet, then one that says nothing of a write.
+  await fleet.runWith(3, "home-1", null);
+  await fleet.runWith(60, "home-1", idle);
+  expect(fleet.told).toHaveLength(2);
+  // That of another Home is not touched.
+  await fleet.runWith(1, "home-2", { ...listed(stuck), writer_works: false });
+  await fleet.runWith(10, "home-1", listed());
+  expect(fleet.summary.slice(3)).toEqual(["home-1 writer_stuck resolved"]);
+  expect(fleet.told[3]).toMatchObject({ incident: stuck.incident, opened_at: stuck.opened_at });
+  // An end that comes late from the Matrix of that time is known already.
+  await fleet.runWith(2, "home-1", listed({ ...stuck, state: "resolved" }));
+  expect(fleet.told).toHaveLength(4);
+});
+
 test("the same number of two Homes are two alarms", async () => {
   const fleet = new Simulation();
   await fleet.runWith(2, "home-1", listed(newEntry(1)));
@@ -96,6 +121,7 @@ test("a wrong entry is counted, tells nothing, and keeps nobody from being alive
   for (const alarms of ["planted", 5, [], {}, { ...listed(), title: "planted" }]) {
     expect(parseReport(JSON.stringify({ ...report, alarms }))?.alarms).toEqual({
       ...listed(),
+      writer_works: false,
       broken: 1,
     });
   }

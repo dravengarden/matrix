@@ -96,7 +96,7 @@ async function readJson(file: string): Promise<unknown> {
 async function readAlarms(directory: string): Promise<HomeAlarms> {
   const list = await readJson(join(directory, "owed/list.json"));
   if (!isFields(list) || list["v"] !== 1) return null;
-  const { written_at_ms, read_at_ms, more, alarms } = list;
+  const { written_at_ms, read_at_ms, writer_works, more, alarms } = list;
   // Matrix and this program have the same clock.
   const recent = (at: unknown) => isCount(at) && Math.abs(Date.now() - at) <= OLDEST_LIST_MS;
   if (!recent(written_at_ms) || !isCount(more) || !Array.isArray(alarms)) return null;
@@ -104,7 +104,8 @@ async function readAlarms(directory: string): Promise<HomeAlarms> {
     .map((alarm: unknown) => (isFields(alarm) ? entryOfFile(alarm) : null))
     .filter((entry) => entry !== null);
   const broken = alarms.length - entries.length;
-  return { complete: recent(read_at_ms), more, broken, entries };
+  const complete = recent(read_at_ms);
+  return { complete, writer_works: writer_works === true, more, broken, entries };
 }
 
 /** The list has the most urgent first. What does not fit waits for a later minute. */

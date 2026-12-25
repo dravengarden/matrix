@@ -8,7 +8,8 @@ const REMEMBERED_MS = 90 * 24 * 60 * 60_000;
 /**
  * The alarms that Matrix hands over through the reporter. Each state of an incident is told
  * once. It is stored together with its place in the outbox, and only then confirmed. An
- * alarm that is not in a report any more means nothing: only "resolved" ends one.
+ * alarm that is not in a report any more means nothing. Only "resolved" ends one, or for a
+ * stuck writer the word of a later Matrix that it has written.
  */
 export class HomeAlarmBook {
   readonly #sql: Sql;
@@ -21,9 +22,14 @@ export class HomeAlarmBook {
       node TEXT NOT NULL,
       incident TEXT NOT NULL,
       state TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      opened_at TEXT NOT NULL,
       changed_ms INTEGER NOT NULL,
       PRIMARY KEY (node, incident)
     ) STRICT, WITHOUT ROWID`);
+    // So that a look for one that is still open reads nothing else.
+    sql.exec(`CREATE INDEX IF NOT EXISTS home_alarm_writer ON home_alarm (node)
+      WHERE kind = 'writer_stuck' AND state = 'opened'`);
   }
 
   receive(node: string, alarms: NonNullable<HomeAlarms>, now: number): StoredAlarm[] {
@@ -32,7 +38,19 @@ export class HomeAlarmBook {
       (a, b) => ALARM_STATES.indexOf(a.state) - ALARM_STATES.indexOf(b.state),
     );
     for (const entry of entries) this.#take(node, entry, now);
+    if (alarms.writer_works && this.#writerIsStuck(node)) this.#endOldWriter(node, now);
     return entries.map(({ incident, state }) => ({ incident, state }));
+  }
+
+  #writerIsStuck(node: string): boolean {
+    return (
+      rows(
+        this.#sql,
+        `SELECT 1 AS n FROM home_alarm
+         WHERE node = ? AND kind = 'writer_stuck' AND state = 'opened' LIMIT 1`,
+        node,
+      ).length > 0
+    );
   }
 
   forget(node: string): void {
@@ -50,15 +68,50 @@ export class HomeAlarmBook {
     const before = last === undefined ? null : word(last, "state", ALARM_STATES);
     if (before === "resolved" || before === state) return;
     this.#sql.exec(
-      `INSERT INTO home_alarm (node, incident, state, changed_ms) VALUES (?, ?, ?, ?)
+      `INSERT INTO home_alarm (node, incident, state, kind, opened_at, changed_ms)
+       VALUES (?, ?, ?, ?, ?, ?)
        ON CONFLICT (node, incident) DO UPDATE SET state = excluded.state,
          changed_ms = excluded.changed_ms`,
       node,
       incident,
       state,
+      entry.kind,
+      entry.opened_at,
       now,
     );
     this.#sql.exec("DELETE FROM home_alarm WHERE changed_ms < ?", now - REMEMBERED_MS);
+    this.#tell(node, entry, now);
+  }
+
+  /** A Matrix that was started again knows nothing of the alarm of the one before. */
+  #endOldWriter(node: string, now: number): void {
+    const open = rows(
+      this.#sql,
+      `UPDATE home_alarm SET state = 'resolved', changed_ms = ?
+       WHERE node = ? AND kind = 'writer_stuck' AND state = 'opened'
+       RETURNING incident, opened_at`,
+      now,
+      node,
+    );
+    for (const row of open) {
+      const end: HomeAlarm = {
+        incident: row.text("incident"),
+        state: "resolved",
+        priority: "P1",
+        kind: "writer_stuck",
+        reason: "writer_stuck",
+        work: "waits",
+        target: { type: "home", alias: "0" },
+        pending: 0,
+        opened_at: row.text("opened_at"),
+        at: new Date(now).toISOString(),
+      };
+      this.#tell(node, end, now);
+    }
+  }
+
+  #tell(node: string, entry: HomeAlarm, now: number): void {
+    const { incident, state } = entry;
     const cause = causeOf(entry);
     this.#outbox.add(
       {

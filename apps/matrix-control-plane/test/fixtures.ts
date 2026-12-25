@@ -53,7 +53,7 @@ export function newEntry(number: number, change: Partial<HomeAlarm> = {}): HomeA
 }
 
 export function listed(...entries: HomeAlarm[]): NonNullable<HomeAlarms> {
-  return { complete: true, more: 0, broken: 0, entries };
+  return { complete: true, writer_works: true, more: 0, broken: 0, entries };
 }
 
 export interface NodeKey {

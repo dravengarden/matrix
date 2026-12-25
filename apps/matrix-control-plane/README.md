@@ -47,7 +47,9 @@ Home                                       Cloudflare
   is stored together with its place in the outbox, and only then confirmed to Matrix, which
   offers it until then. So one alarm reaches Hermes at most about 90 seconds after the hold,
   while the cloud is reachable. After a start of the host it is one minute more.
-- Only the end that Matrix gives closes the episode, never the absence of an alarm. `attempts`
+- Only the end that Matrix gives closes the episode, never the absence of an alarm. One
+  exception: Matrix forgets a `writer_stuck` when it is started again. It is ended here when
+  `writer_works` says that the new process has committed a change. A restart alone ends nothing. `attempts`
   and `failed_turns` have no end: their text says that a person closes the episode.
 - No list for 10 minutes while Matrix is healthy: **P2 `alarms_unreadable`**. It ends after 5
   good minutes. "No list" means missing, older than 3 minutes, or that Matrix cannot read its
@@ -93,6 +95,7 @@ Home                                       Cloudflare
   ```json
   {
     "complete": true,
+    "writer_works": true,
     "more": 0,
     "broken": 0,
     "entries": [

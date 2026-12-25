@@ -370,7 +370,7 @@ class AlarmFiles {
       ...entry,
       counts: { pending },
     }));
-    const list = { v: 1, written_at_ms: at, read_at_ms: at, more: 0, alarms };
+    const list = { v: 1, written_at_ms: at, read_at_ms: at, writer_works: true, more: 0, alarms };
     await writeFile(join(this.directory, "owed/list.json"), JSON.stringify(list));
   }
 
