@@ -13,6 +13,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
+use super::provider_accounts::controls::braked;
 use super::*;
 use crate::core::ProviderUpdateOffer;
 
@@ -462,8 +463,8 @@ pub(super) async fn pass(
         if meta.status == Status::Starting || meta.closing || meta.trashed_at_ms.is_some() {
             continue;
         }
-        // A managed child serves one call and is retired after it; no Update.
-        if state.hub.is_managed_child(&meta.id) {
+        // A managed child is retired after its one call. A crash loop starts no worker.
+        if state.hub.is_managed_child(&meta.id) || braked(&state.accounts, &meta) {
             continue;
         }
         if !state.runtime_router.connected(&meta.machine_id)

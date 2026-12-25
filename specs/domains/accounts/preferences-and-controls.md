@@ -176,6 +176,39 @@ start waits the full 15 seconds. The account has recovered once no session
 waited for a minute; from then on nothing is delayed. Sessions created after
 the outage are not delayed either. Other providers are not spaced here.
 
+This spacing is kept in memory, so by itself it sets no limit to what a
+Controller starts that crashes again and again. After two unplanned starts
+within 10 minutes, the sessions of named Claude accounts start no worker until
+the process has run for 10 minutes. That includes the new sessions of agents,
+calls, workflows and automations, and every session whose maker is not certain.
+Wakeups, scheduled drafts and completion notices do not go to a running worker
+either, and no automation starts a run on Claude. What a person or another agent
+sends to a running worker goes out, and running turns go on. No worker is
+replaced either: reloading a session or clearing its conversation is refused
+while its worker runs, and a replacement that is already under way waits, with
+the prompts for it. What has to wait
+shows why, can be cancelled and waits on after a restart. Afterwards all of it
+starts in turn, as after an outage. For a call, neither this time nor the wait
+for its turn counts as time to start.
+
+Only a person who is signed in at a browser or an app starts a worker during the
+loop: once, with the first prompt that a person sends to a session made by hand.
+Without a prompt it does not start, and if its worker ends, the next one waits.
+The normal admission of the account applies. A device credential, such as that of
+the command line, is no proof, neither for the session nor for the prompt,
+because a program can use it too. A person's prompt counts only with the row that it
+adds to the queue: one that is refused, or repeats a prompt that is there, changes
+nothing.
+
+A start is planned if somebody asked the process before to stop (SIGTERM or
+SIGINT). That process writes this down as soon as it is asked. A machine that
+went down without that counts only if it happens twice. A loop that has begun
+ends only when one process has run for 10 minutes, whatever was planned. The
+record, `controller-starts.json` in the data
+directory, is not in the Store, which may be what fails. It uses the time since
+boot and never the time of day. If it cannot be read or written, the process
+starts as one of a loop. Without a record no start has been counted yet.
+
 Used-up quota, a content refusal, HTTP
 429, an ambiguous 403 (`authentication_failed`) and unknown errors hold nothing
 here. A disabled account that Claude Code reports as `invalid_request` has no
@@ -204,6 +237,19 @@ runs on the single Machine that host policy pins.
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::after_an_outage_the_sessions_of_an_account_start_in_turn_crash`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::after_an_outage_the_sessions_of_an_account_start_in_turn_release`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::after_an_outage_the_sessions_of_an_account_start_in_turn_connection`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/crash_loop.rs::a_loop_of_five_crashes_starts_no_more_than_the_first_one_may`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/crash_loop.rs::what_waited_during_a_loop_leaves_once_and_in_turn_afterwards`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/crash_loop.rs::planned_restarts_hold_nothing_back`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/crash_loop.rs::a_clock_that_goes_back_does_not_release_the_brake`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/crash_loop.rs::only_a_session_that_a_person_opens_by_hand_starts_during_a_loop`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/crash_loop.rs::a_refused_or_repeated_prompt_of_a_person_starts_nothing`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/crash_loop.rs::a_new_session_that_waits_leaves_once_or_is_cancelled`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/crash_loop.rs::a_running_worker_is_not_replaced_during_a_loop`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/crash_loop.rs::a_planned_restart_does_not_end_a_loop_early`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/crash_loop.rs::a_call_waits_with_the_worker_of_its_child`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/crash_loop.rs::a_call_that_waits_can_be_cancelled`
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/controls/crash_brake.rs::a_record_that_cannot_be_used_brakes`
+- Verified-by: `test:components/server/tests/controller_lifecycle.rs::only_a_start_after_a_kill_is_unplanned`
 - Verified-by: `test:src/project_placement.rs::controller_rejects_repeated_anthropic_pins_before_rollback`
 - Verified-by: `test:src/supervisor.rs::claude_reader_floor_rollback_preserves_host_pin`
 

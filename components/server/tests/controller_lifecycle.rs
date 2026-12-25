@@ -48,13 +48,13 @@ impl TestController {
     }
 }
 
-async fn start(root: &Path, address: std::net::SocketAddr) -> TestController {
+fn spawn(root: &Path, address: std::net::SocketAddr) -> TestController {
     let log = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(root.join("controller.log"))
         .unwrap();
-    let mut controller = TestController(
+    TestController(
         Command::new(env!("CARGO_BIN_EXE_cowboy-controller"))
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
@@ -85,7 +85,11 @@ async fn start(root: &Path, address: std::net::SocketAddr) -> TestController {
             .stderr(log)
             .spawn()
             .unwrap(),
-    );
+    )
+}
+
+async fn start(root: &Path, address: std::net::SocketAddr) -> TestController {
+    let mut controller = spawn(root, address);
     let http = reqwest::Client::new();
     tokio::time::timeout(Duration::from_secs(20), async {
         loop {
@@ -251,6 +255,40 @@ async fn sigterm_drains_accepted_state_and_restart_reopens_it() {
         "folder accepted before SIGTERM was lost: {folders}"
     );
     assert!(controller.terminate().await.success());
+}
+
+/// How many starts in a row nobody asked for, as the last process recorded it.
+fn unplanned_starts(root: &Path) -> Option<usize> {
+    let record = std::fs::read(root.join("controller-starts.json")).ok()?;
+    let record: serde_json::Value = serde_json::from_slice(&record).unwrap();
+    Some(record["unplanned"].as_array().unwrap().len())
+}
+
+/// Otherwise releases would hold back Claude, or a crash loop would not.
+#[tokio::test]
+async fn only_a_start_after_a_kill_is_unplanned() {
+    let root = tempfile::tempdir().unwrap();
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    drop(listener);
+    for _ in 0..2 {
+        let controller = start(root.path(), address).await;
+        assert_eq!(unplanned_starts(root.path()), Some(0));
+        assert!(controller.terminate().await.success());
+    }
+    // It is asked to stop before it serves.
+    std::fs::remove_file(root.path().join("controller-starts.json")).unwrap();
+    let controller = spawn(root.path(), address);
+    while unplanned_starts(root.path()).is_none() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(controller.terminate().await.success());
+    // Dropping it kills it.
+    drop(start(root.path(), address).await);
+    assert_eq!(unplanned_starts(root.path()), Some(0));
+    drop(start(root.path(), address).await);
+    assert_eq!(unplanned_starts(root.path()), Some(1));
 }
 
 #[test]

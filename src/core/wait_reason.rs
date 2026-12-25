@@ -10,6 +10,10 @@ use crate::model::ResourceWaitKind;
 /// Another session of the account started just now (`claude_pace`).
 pub const START_TURN: &str = "other sessions of this account start first";
 
+/// The Controller crashed again shortly after a crash (`crash_brake`).
+pub const CRASH_LOOP: &str =
+    "Matrix restarted unexpectedly more than once; Claude starts again within 10 minutes";
+
 /// An automatic prompt came back, and more than a restart interrupted the
 /// session: nobody but a person sends it.
 pub const STOPPED: &str = "this session was interrupted; send the queued message to go on";
@@ -42,6 +46,7 @@ pub const LIMIT_ENDED: &str = "the account's rate limit ended; send again";
 
 /// Every reason of [`ResourceWaitKind::Transient`].
 const TRANSIENT: &[&str] = &[
+    CRASH_LOOP,
     MACHINE_CONNECTION_WAIT,
     TARGET_WAIT_REASON,
     DISPATCH_FULL,
@@ -88,6 +93,7 @@ mod tests {
         assert_eq!(kind(STOPPED), Some(ResourceWaitKind::Stopped));
         assert_eq!(kind(FAILED_AGAIN), Some(ResourceWaitKind::Stopped));
         assert_eq!(kind(MEMORY), Some(ResourceWaitKind::Transient));
+        assert_eq!(kind(CRASH_LOOP), Some(ResourceWaitKind::Transient));
         assert_eq!(kind(CONTROLS_LOADING), Some(ResourceWaitKind::Transient));
     }
 

@@ -21,8 +21,53 @@ pub(in crate::core) fn is_timer(cmid: &str) -> bool {
 }
 
 /// A wakeup, a scheduled draft or a completion notice.
-pub(super) fn is_unasked(cmid: &str) -> bool {
+#[must_use]
+pub fn is_unasked(cmid: &str) -> bool {
     is_timer(cmid) || crate::agent_model::is_tracked_notice_cmid(cmid)
+}
+
+/// Who wants a prompt to leave.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Asked {
+    /// The owner, or a program with a credential of the owner, with this client
+    /// message id.
+    Person(String),
+    /// An agent, a call, an automation, or somebody who is not known.
+    Other,
+    /// See [`is_unasked`].
+    Nobody,
+}
+
+impl Asked {
+    #[must_use]
+    pub fn of(cmid: Option<&str>, by: Option<&crate::prompt_origin::DeliveryOrigin>) -> Self {
+        match cmid {
+            Some(cmid) if is_unasked(cmid) => Self::Nobody,
+            Some(cmid) if by.is_some_and(crate::prompt_origin::DeliveryOrigin::is_owner) => {
+                Self::Person(cmid.to_owned())
+            }
+            _ => Self::Other,
+        }
+    }
+}
+
+tokio::task_local! {
+    static SIGNED_IN: ();
+}
+
+/// How many prompts of each session [`Hub::sent_by_hand`] remembers. The first one
+/// that leaves is what counts.
+const SENT_BY_HAND: usize = 16;
+
+/// Run `sends`, one submit of a person. `by_hand`: that person is signed in at a
+/// browser or an app. The row that it adds to a queue is marked, under the lock that
+/// adds it, so a submit that is refused or repeats another one marks nothing.
+pub async fn signed_in<T>(by_hand: bool, sends: impl Future<Output = T>) -> T {
+    if by_hand {
+        SIGNED_IN.scope((), sends).await
+    } else {
+        sends.await
+    }
 }
 
 /// What a start nobody asked for has to do.
@@ -36,6 +81,58 @@ pub(in crate::core) enum Start {
 }
 
 impl Hub {
+    /// Who wants the first prompt in the queue to leave.
+    #[must_use]
+    pub fn asked_head(&self, session: &str) -> Asked {
+        self.inspect_session(session, |s| {
+            let head = s.queue.first();
+            head.map(|head| Asked::of(head.cmid.as_deref(), head.initiator.as_ref()))
+        })
+        .flatten()
+        .unwrap_or(Asked::Other)
+    }
+
+    /// Automatic prompts wait: the first one that somebody asked for passes them.
+    pub fn pass_unasked(&self, session: &str) {
+        self.reorder_queue_by(session, |queue| {
+            let asked = |row: &QueuedMessage| !row.cmid.as_deref().is_some_and(is_unasked);
+            let row = queue.iter().position(asked).filter(|row| *row > 0)?;
+            Some(vec![queue[row].id.clone()])
+        });
+    }
+
+    /// The same for a prompt that is on its way to the worker.
+    #[must_use]
+    pub fn asked_dispatch(&self, session: &str, cmid: Option<&str>) -> Asked {
+        let record = cmid.and_then(|cmid| self.prompt_dispatch_record(session, cmid));
+        Asked::of(cmid, record.map(|record| record.trigger).as_ref())
+    }
+
+    /// `row` is admitted now: remember it if a person sends it by hand.
+    pub(in crate::core) fn note_by_hand(s: &mut Session, row: &QueuedMessage) {
+        let owner = |by: &Option<crate::prompt_origin::DeliveryOrigin>| {
+            by.as_ref()
+                .is_some_and(crate::prompt_origin::DeliveryOrigin::is_owner)
+        };
+        if SIGNED_IN.try_with(|()| ()).is_ok()
+            && owner(&row.origin)
+            && owner(&row.initiator)
+            && let Some(cmid) = &row.cmid
+        {
+            if s.sent_by_hand.len() == SENT_BY_HAND {
+                s.sent_by_hand.pop_front();
+            }
+            s.sent_by_hand.push_back(cmid.clone());
+        }
+    }
+
+    /// Whether the prompt `cmid` came from [`signed_in`], since this process began.
+    #[must_use]
+    pub fn sent_by_hand(&self, session: &str, cmid: &str) -> bool {
+        self.inspect_session(session, |s| s.sent_by_hand.iter().any(|sent| sent == cmid))
+            .unwrap_or(false)
+    }
+
     fn automatic_restart(&self, session_id: &str) -> Option<Restart> {
         let key = format!(
             "{}{session_id}",

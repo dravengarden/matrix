@@ -206,6 +206,9 @@ impl Hub {
                 self.tell_prompt_kept(session_id, None);
                 return PromptAdmission::Rejected;
             }
+            if duplicate.is_none() {
+                Self::note_by_hand(s, &row);
+            }
             if duplicate.is_some() {
                 // fall through to the addressed confirmation below
             } else if Self::placement(s, wired, true, forced, false, || context_allows)
@@ -439,6 +442,9 @@ impl Hub {
                 consumed_wakeup: wakeup.map(|fired| fired.fire_at_ms),
                 ..PendingSave::default()
             };
+            if duplicate.is_none() {
+                Self::note_by_hand(s, &row);
+            }
             if duplicate.is_some() {
                 // fall through to the addressed confirmation below
             } else if placed == queue::Placement::Direct {
