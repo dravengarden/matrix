@@ -29,10 +29,11 @@ use crate::{
 
 const OWNER: &str = "alice";
 
-struct Actors {
-    server: Server,
-    host: Arc<Host>,
-    source: Source,
+pub(super) struct Actors {
+    pub(super) server: Server,
+    pub(super) host: Arc<Host>,
+    pub(super) commands: Arc<Commands<Backend, Executor>>,
+    pub(super) source: Source,
     ledger: tempfile::TempDir,
 }
 
@@ -42,6 +43,11 @@ impl Actors {
         let server = Server::start(dir).await;
         import(&server.store, &server.home).await;
         import_drafts(&server.store, &server.home).await;
+        Self::over(server).await
+    }
+
+    /// The same for a server that runs.
+    pub(super) async fn over(server: Server) -> Self {
         for id in ["a", "s"] {
             server.create(id);
         }
@@ -69,13 +75,14 @@ impl Actors {
         host.turn_reply(&turn, None).await.unwrap();
         let hub = server.hub.clone();
         hub.mark_session("a", crate::core::SessionMark::Moved);
-        let commands: Commands<Backend, Executor> =
-            Commands::new(host.clone(), "owner/session".into(), hub);
+        let commands = Commands::new(host.clone(), "owner/session".into(), hub);
+        let commands = Arc::new(commands);
         let source = Source::default();
-        assert!(source.install(Arc::new(commands)));
+        assert!(source.install(commands.clone()));
         Self {
             server,
             host,
+            commands,
             source,
             ledger,
         }
@@ -89,7 +96,7 @@ impl Actors {
         }
     }
 
-    async fn tell(&self, op: &str, rule: Rule, text: Option<&str>) -> Said {
+    pub(super) async fn tell(&self, op: &str, rule: Rule, text: Option<&str>) -> Said {
         let text = text.map(|text| (text.to_owned(), Vec::new()));
         self.source
             .give(ActorCommand {
@@ -116,7 +123,7 @@ impl Actors {
         self.drafts().pop().unwrap()
     }
 
-    fn drafts(&self) -> Vec<QueuedMessage> {
+    pub(super) fn drafts(&self) -> Vec<QueuedMessage> {
         self.server.hub.queue_and_drafts("a", |_| true).unwrap().1
     }
 
@@ -198,7 +205,7 @@ impl Actors {
         .await;
     }
 
-    async fn settle(&self) {
+    pub(super) async fn settle(&self) {
         let home = &self.server.home.service;
         self.sessions().settle(home).await.unwrap();
         let ledger = home.ledger().await.unwrap();
@@ -207,9 +214,9 @@ impl Actors {
         assert_eq!(actors.open_transfers().unwrap(), []);
     }
 
-    async fn stop(self) {
+    pub(super) async fn stop(self) {
         self.host.shutdown().await.unwrap();
-        drop((self.source, self.host, self.ledger));
+        drop((self.commands, self.source, self.host, self.ledger));
         self.server.stop().await;
     }
 }

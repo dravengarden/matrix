@@ -1,4 +1,4 @@
-import { noteStallStream } from "./stallContext";
+import { isStallProbeActive, noteStallStream, wasStalledDuring } from "./stallContext";
 import type { PerformanceEngine } from "./frontendPerformancePolicy";
 import type { PerformanceHandle, PerformanceMonitor, PerformanceSurface } from "./services/performanceMonitor";
 
@@ -15,6 +15,54 @@ function isPromptTarget(target: EventTarget | null): boolean {
 function canObserve(type: string): boolean {
   return typeof PerformanceObserver !== "undefined" &&
     PerformanceObserver.supportedEntryTypes?.includes(type) === true;
+}
+
+/** Split a slow keydown using only values its Event Timing entry carries.
+ * `blocked` means that stalls of at least 50 ms, observed by this page, cover
+ * the delay. `unblocked` leaves the input method, the browser and shorter
+ * page tasks; without a stall observer neither is claimed. A software
+ * keyboard dispatches almost no keydown, so iPhone typing stays a gap. */
+function markSlowKey(
+  monitor: PerformanceMonitor, sample: PerformanceHandle, timing: PerformanceEventTiming,
+  stallsObserved: boolean,
+): void {
+  const { startTime, processingStart, processingEnd, duration } = timing;
+  const delay = processingStart - startTime;
+  if (Number.isFinite(delay) && delay >= 0) {
+    monitor.mark(sample, "input_delay", delay);
+    if (stallsObserved) {
+      monitor.mark(sample,
+        wasStalledDuring(startTime, processingStart) ? "input_delay_blocked" : "input_delay_unblocked",
+        delay);
+    }
+  }
+  // Zero timestamps mean that no handler ran or the browser withheld them.
+  if (!(processingStart > 0 && processingEnd >= processingStart)) return;
+  monitor.mark(sample, "handlers", processingEnd - processingStart);
+  // The entry rounds its duration to 8 ms, which can precede processingEnd.
+  monitor.mark(sample, "presentation", Math.max(0, startTime + duration - processingEnd));
+}
+
+/** Count every keydown that Event Timing could report as slow. The value is
+ * its delay until this listener. The element is compared, never recorded:
+ * repeated keys in one editor need no DOM lookup. */
+function countPromptKeys(monitor: PerformanceMonitor, surface: PerformanceSurface): () => void {
+  let known: EventTarget | null = null;
+  let inPrompt = false;
+  const onKey = (event: KeyboardEvent): void => {
+    if (event.target !== known) {
+      known = event.target;
+      inPrompt = isPromptTarget(known);
+    }
+    if (!inPrompt || !event.isTrusted || document.visibilityState !== "visible") return;
+    monitor.observe?.("prompt.long_input", surface, "keydown",
+      Math.max(0, performance.now() - event.timeStamp));
+  };
+  document.addEventListener("keydown", onKey, { capture: true, passive: true });
+  return () => {
+    document.removeEventListener("keydown", onKey, true);
+    known = null;
+  };
 }
 
 function observePrompt(monitor: PerformanceMonitor, surface: PerformanceSurface, includeInputDelay: boolean): () => void {
@@ -72,21 +120,25 @@ function observePrompt(monitor: PerformanceMonitor, surface: PerformanceSurface,
   document.addEventListener("input", onInput, { capture: true, passive: true });
   document.addEventListener("visibilitychange", cancel);
   let events: PerformanceObserver | undefined;
+  let stopKeys: (() => void) | undefined;
   if (eventTiming) {
+    const longTasks = canObserve("longtask");
     try {
       events = new PerformanceObserver((list) => {
         if (document.visibilityState !== "visible") return;
-        for (const timing of list.getEntries().slice(0, 16) as PerformanceEventTiming[]) {
+        // Every slow keydown counts, however many other entries share the
+        // callback: a truncated burst would be a loss that nothing reports.
+        for (const timing of list.getEntries() as PerformanceEventTiming[]) {
           if (timing.name !== "keydown" || timing.duration < 50 || !isPromptTarget(timing.target)) continue;
           const sample = monitor.begin("prompt.long_input", surface);
-          if (!sample) break;
+          if (!sample) continue;
           monitor.mark(sample, "event_timing", timing.duration);
-          const delay = timing.processingStart - timing.startTime;
-          if (includeInputDelay && Number.isFinite(delay) && delay >= 0) monitor.mark(sample, "input_delay", delay);
+          if (includeInputDelay) markSlowKey(monitor, sample, timing, longTasks || isStallProbeActive());
           monitor.end(sample, "completed", timing.duration);
         }
       });
       events.observe({ type: "event", durationThreshold: 48 } as PerformanceObserverInit);
+      if (includeInputDelay) stopKeys = countPromptKeys(monitor, surface);
     } catch {
       events?.disconnect();
       eventTiming = false;
@@ -98,6 +150,7 @@ function observePrompt(monitor: PerformanceMonitor, surface: PerformanceSurface,
     document.removeEventListener("keydown", onKey, true);
     document.removeEventListener("visibilitychange", cancel);
     events?.disconnect();
+    stopKeys?.();
     cancel();
   };
 }

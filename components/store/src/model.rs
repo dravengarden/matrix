@@ -214,6 +214,29 @@ pub enum ResourceWaitKind {
     Stopped,
 }
 
+/// What a person can do about a wait that no kind describes.
+///
+/// A released client reads neither a new kind nor a new action: with one value
+/// it does not know, `acp_bridge` loses the whole session list. So a new way out
+/// comes in a field of its own, and this one is read as none if it is unknown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResourceWaitAction {
+    /// The Machine refused to start a worker beside an earlier one: reload the
+    /// session.
+    Reload,
+}
+
+/// `None` for a value from a later release.
+fn known_or_none<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(value.and_then(|value| serde_json::from_value(value).ok()))
+}
+
 /// Controller-held offer behind [`SessionMeta::provider_update_available`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderUpdateOffer {
@@ -509,8 +532,19 @@ pub struct SessionMeta {
     pub resource_wait: Option<String>,
     /// What that wait is for. `None` with a reason: it may be a hold of the
     /// account that needs a person. Derived from the reason; transient.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "known_or_none"
+    )]
     pub resource_wait_kind: Option<ResourceWaitKind>,
+    /// What helps, where only a person can. Derived with the reason; transient.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "known_or_none"
+    )]
+    pub resource_wait_action: Option<ResourceWaitAction>,
     /// Soonest fire time (epoch ms) across this session's SCHEDULED DRAFTS, or
     /// `None` if none are scheduled. Derived from the drafts in `session_list`
     /// (not stored on the struct proper) so the session-row clock badge can show

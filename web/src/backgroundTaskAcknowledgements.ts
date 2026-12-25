@@ -113,12 +113,13 @@ export function receiveTaskAcknowledgements(
   sessionId: string,
   rows: readonly TaskAcknowledgement[],
 ): void {
-  accountAcknowledgements.set(
-    sessionId,
-    new Set(rows.map((row) => entryOf(row.task_key, row.marker))),
-  );
-  accountAcknowledgementsVersion += 1;
-  for (const listener of accountListeners) listener();
+  const received = new Set(rows.map((row) => entryOf(row.task_key, row.marker)));
+  const known = accountAcknowledgements.get(sessionId);
+  accountAcknowledgements.set(sessionId, received);
+  if (received.size !== (known?.size ?? 0) || [...received].some((entry) => !known?.has(entry))) {
+    accountAcknowledgementsVersion += 1;
+    for (const listener of accountListeners) listener();
+  }
   const unsent = unsentAcknowledgements.get(sessionId) ?? [];
   unsentAcknowledgements.delete(sessionId);
   for (const ack of unsent) sendAcknowledgement(sessionId, ack);

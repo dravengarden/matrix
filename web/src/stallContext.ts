@@ -51,6 +51,30 @@ export function noteStallCommit(mounted: number): void {
   active?.commit(mounted);
 }
 
+/** The page's own recent stall observations: Blink long tasks or the WebKit
+ * probe. Only start and end times are kept, in a fixed ring. */
+const RECENT_STALLS = 32;
+const stallStarts = new Float64Array(RECENT_STALLS);
+const stallEnds = new Float64Array(RECENT_STALLS);
+let stallCursor = 0;
+export function noteObservedStall(startedMs: number, durationMs: number): void {
+  stallStarts[stallCursor] = startedMs;
+  stallEnds[stallCursor] = startedMs + durationMs;
+  stallCursor = (stallCursor + 1) % RECENT_STALLS;
+}
+/** Observed stalls cover at least half of the interval. The task that handles
+ * the input itself starts just before it and must not count as its cause. */
+export function wasStalledDuring(startMs: number, endMs: number): boolean {
+  let covered = 0;
+  for (let i = 0; i < RECENT_STALLS; i++)
+    covered += Math.max(0, Math.min(stallEnds[i]!, endMs) - Math.max(stallStarts[i]!, startMs));
+  return covered > 0 && covered >= (endMs - startMs) / 2;
+}
+/** Whether the WebKit stall probe is running on this page. */
+export function isStallProbeActive(): boolean {
+  return active !== undefined;
+}
+
 export function countBucket(count: number): StallContext["ws_messages"] {
   return count === 0 ? "0" : count < 5 ? "1-4" : count < 20 ? "5-19" : "20+";
 }

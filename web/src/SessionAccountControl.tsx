@@ -28,7 +28,9 @@ export function useSessionAccountControl(session: SessionMeta | undefined): {
   useEffect(() => { if (control && wait !== undefined) void refresh(); }, [wait, control !== undefined, refresh]);
   // Only a queued prompt is parked; an uncertain effect parks the session
   // even before the owner sends again.
-  const reason = control && session ? sessionParkedReason(control, session.id, wait, Date.now(), model, session.resource_wait_kind) : undefined;
+  // The Machine refused the start, not the account.
+  const ownWait = session?.resource_wait_action !== undefined;
+  const reason = control && session ? sessionParkedReason(control, session.id, ownWait ? undefined : wait, Date.now(), model, session.resource_wait_kind) : undefined;
   const parked = reason && (wait || reason.uncertain) ? reason : undefined;
   const identity = session ? sessionAccountIdentity(data, session) : undefined;
   const provider = session ? providerName(session.provider, session.provider_version, session.provider_generation_digest) : "";

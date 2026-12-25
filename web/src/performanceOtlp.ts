@@ -1,5 +1,3 @@
-import type { UiResponseLabels } from "./uiResponseLabels";
-import type { StallContext } from "./stallContext";
 import { type HrTime, ValueType } from "@opentelemetry/api";
 import { ProtobufMetricsSerializer } from "@opentelemetry/otlp-transformer";
 import { resourceFromAttributes } from "@opentelemetry/resources";
@@ -15,9 +13,11 @@ import {
   type PerformanceOperationDefinition,
   type PerformanceSample,
   type PerformanceSurface,
+  foldPerformanceSamples,
   performanceBounds,
   performanceOperations,
 } from "./services/performanceMonitor";
+import type { PerformanceHistogram } from "./services/performanceHistograms";
 
 export interface PerformanceIdentity {
   surface: PerformanceSurface;
@@ -41,16 +41,27 @@ function epochTime(epochMs: number): HrTime {
 
 type Point = HistogramMetricData["dataPoints"][number];
 
-/** Form one immutable OTLP request for one operation. Histogram and delivery
- * counts share admission and the transport's retry identity. */
+/** Encode queued samples of one operation. */
 export function encodePerformanceBatch(
   operation: PerformanceOperation,
   samples: readonly PerformanceSample[],
   identity: PerformanceIdentity,
   delivery: PerformanceDelivery,
 ): { bytes: Uint8Array | undefined; points: number } {
+  return encodePerformanceHistograms(
+    operation, foldPerformanceSamples(operation, samples), identity, delivery,
+  );
+}
+
+/** Form one immutable OTLP request for one operation. Histogram and delivery
+ * counts share admission and the transport's retry identity. */
+export function encodePerformanceHistograms(
+  operation: PerformanceOperation,
+  histograms: readonly PerformanceHistogram[],
+  identity: PerformanceIdentity,
+  delivery: PerformanceDelivery,
+): { bytes: Uint8Array | undefined; points: number } {
   const definition: PerformanceOperationDefinition = performanceOperations[operation];
-  const dataPoints = new Map<string, Point>();
   const startTime = epochTime(delivery.fromMs);
   const endTime = epochTime(delivery.toMs);
   const metadata = {
@@ -68,52 +79,35 @@ export function encodePerformanceBatch(
     pending: delivery.current.pending,
     pending_before: delivery.previous.pending,
   };
-  const point = (milestone: string, outcome: string, source: string | undefined, context?: StallContext, uiResponse?: UiResponseLabels): Point => {
-    const key = [milestone, outcome, source, ...Object.values(context ?? {}), ...Object.values(uiResponse ?? {})].join("/");
-    let row = dataPoints.get(key);
-    if (!row) {
-      row = {
-        startTime,
-        endTime,
-        attributes: { ...metadata, milestone, outcome, ...(source && { source }), ...context, ...uiResponse },
-        value: {
-          buckets: { boundaries: performanceBounds, counts: performanceBounds.map(() => 0).concat(0) },
-          count: 0,
-          sum: 0,
-        },
-      };
-      dataPoints.set(key, row);
-    }
-    return row;
-  };
-  for (const sample of samples) {
-    const source = operation === "session.switch" ? sample.source ?? "unknown" : undefined;
-    const record = (milestone: string, milliseconds: number): void => {
-      const seconds = milliseconds / 1000;
-      if (!Number.isFinite(seconds) || seconds < 0 || seconds > 1800) return;
-      const { value } = point(milestone, sample.outcome, source, milestone === "context" || milestone === "observed" ? sample.stallContext : undefined, sample.uiResponse);
-      const first = performanceBounds.findIndex((bound) => seconds <= bound);
-      const index = first < 0 ? performanceBounds.length : first;
-      value.buckets.counts[index] = (value.buckets.counts[index] ?? 0) + 1;
-      value.count++;
-      value.sum = (value.sum ?? 0) + seconds;
-    };
-    record("end", sample.durationMs);
-    for (const [mark, milliseconds] of Object.entries(sample.milestones)) {
-      const milestone = definition.milestones[mark];
-      if (milestone === undefined) continue;
-      record(milestone, milliseconds);
-      const interval = definition.intervalsToEnd?.[mark];
-      if (interval) record(interval, sample.durationMs - milliseconds);
-    }
-  }
+  const point = (
+    milestone: string,
+    row: Pick<PerformanceHistogram, "outcome" | "buckets" | "count" | "sum"> & Partial<PerformanceHistogram>,
+  ): Point => ({
+    startTime,
+    endTime,
+    attributes: {
+      ...metadata, milestone, outcome: row.outcome,
+      ...(row.source && { source: row.source }), ...row.stallContext, ...row.uiResponse,
+    },
+    value: {
+      buckets: { boundaries: performanceBounds, counts: row.buckets },
+      count: row.count,
+      sum: row.sum,
+    },
+  });
+  const dataPoints = histograms
+    .filter((row) => row.surface === identity.surface)
+    .map((row) => point(row.milestone, row));
   // Preserve coverage when every begun operation is still active or was dropped.
-  if (dataPoints.size === 0) point("coverage", "completed", undefined);
+  if (dataPoints.length === 0) {
+    const buckets = performanceBounds.map(() => 0).concat(0);
+    dataPoints.push(point("coverage", { outcome: "completed", buckets, count: 0, sum: 0 }));
+  }
   const metric: HistogramMetricData = {
     descriptor: { name: definition.metric, unit: "s", description: "", valueType: ValueType.DOUBLE },
     aggregationTemporality: AggregationTemporality.DELTA,
     dataPointType: DataPointType.HISTOGRAM,
-    dataPoints: [...dataPoints.values()],
+    dataPoints,
   };
   return {
     bytes: ProtobufMetricsSerializer.serializeRequest({
@@ -124,6 +118,6 @@ export function encodePerformanceBatch(
       }),
       scopeMetrics: [{ scope: { name: "cowboy.web", version: "2" }, metrics: [metric] }],
     }),
-    points: dataPoints.size,
+    points: dataPoints.length,
   };
 }

@@ -71,6 +71,67 @@
     }
   },
   {
+    "name": "sessions_with_a_refused_start",
+    "value": {
+      "type": "sessions",
+      "sessions": [
+        {
+          "id": "sess-1",
+          "provider": "codex",
+          "provider_account_id": "default",
+          "provider_version": "",
+          "provider_generation_digest": "",
+          "machine_id": "local",
+          "cwd": "/tmp",
+          "title": "owner stamp",
+          "status": "starting",
+          "origin": "web",
+          "agent_session_id": null,
+          "paused": false,
+          "system": false,
+          "context_used": 0,
+          "context_size": 0
+        },
+        {
+          "id": "sess-1",
+          "provider": "codex",
+          "provider_account_id": "default",
+          "provider_version": "",
+          "provider_generation_digest": "",
+          "machine_id": "local",
+          "cwd": "/tmp",
+          "title": "owner stamp",
+          "status": "exited",
+          "origin": "web",
+          "agent_session_id": null,
+          "paused": false,
+          "system": false,
+          "context_used": 0,
+          "context_size": 0,
+          "resource_wait": "an earlier worker of this session still runs on another Provider release",
+          "resource_wait_action": "reload"
+        },
+        {
+          "id": "sess-1",
+          "provider": "codex",
+          "provider_account_id": "default",
+          "provider_version": "",
+          "provider_generation_digest": "",
+          "machine_id": "local",
+          "cwd": "/tmp",
+          "title": "owner stamp",
+          "status": "starting",
+          "origin": "web",
+          "agent_session_id": null,
+          "paused": false,
+          "system": false,
+          "context_used": 0,
+          "context_size": 0
+        }
+      ]
+    }
+  },
+  {
     "name": "session_updated",
     "value": {
       "type": "session_updated",

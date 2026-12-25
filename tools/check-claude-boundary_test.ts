@@ -104,6 +104,26 @@ test("prompt sites count production senders and name automatic origins", () => {
   });
 });
 
+test("prompt sites count whoever sends a side question or passes one on", () => {
+  const senders = [
+    "runtime.btw(session, command)",
+    "runtime\n.btw(session, command)",
+    "btw::handle(state, caller, cmd)",
+    "side_question(state, caller, cmd)",
+    "tx.try_send(CoreCommand::BtwAsk { session_id, question })",
+    "hub.send(id, AgentCommand::BtwAsk { question })",
+  ];
+  for (const sender of senders) {
+    assert.deepEqual(promptSites(`fn send() { ${sender}; }`), { "side question": 1 }, sender);
+  }
+  const others = `
+    fn stop() { runtime.send(AgentCommand::BtwCancel { request_id }); btw::offered(shared, worker); }
+    #[cfg(test)]
+    fn test_only() { runtime.btw(session, AgentCommand::BtwAsk { question }); }
+  `;
+  assert.deepEqual(promptSites(others), {});
+});
+
 test("usage sites count collector starts, and defaults keep the pace", () => {
   const source = `
     async fn poll(state: &State) {

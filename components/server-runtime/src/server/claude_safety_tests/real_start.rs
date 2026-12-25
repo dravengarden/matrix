@@ -38,6 +38,9 @@ mod sessions;
 mod unmoved;
 mod watches;
 
+/// Which releases the host lets in. Without this file no session moves.
+const SESSIONS_FLOOR: &str = "sessions-floor.json";
+
 /// What `serve` stops at its end.
 pub(super) struct Served {
     lifetime: PersistenceLifetime,
@@ -114,7 +117,8 @@ async fn serve_as(dir: &Path, machine: &Machine, moves: bool, actors: bool) -> H
     store.connect_incidents(&ledger).await.unwrap();
     lifetime.connect_ledger(Some(&home), &fixture.state).await;
     if let Some(sessions) = &home.service.sessions {
-        let effects = sessions.begin(&fixture.state, EffectHandlers::default());
+        let gate = transcript_gate(dir);
+        let effects = sessions.begin(&fixture.state, EffectHandlers::default(), gate);
         let effects = effects.await;
         home.service.start_actors(effects, shutdown.clone()).await;
         let (state, gate) = (
@@ -126,6 +130,9 @@ async fn serve_as(dir: &Path, machine: &Machine, moves: bool, actors: bool) -> H
         let absent = crate::server::startup_tasks::RUNTIME_RECONCILIATION_MACHINE_ABSENCE_LIMIT;
         let returns = Returns::begin_after(state, Arc::clone(sessions), gate, absent).await;
         returns.unwrap();
+        let gate = crate::session_rows::Gate::new(dir.join(SESSIONS_FLOOR));
+        let births = &state.session_maintenance.births;
+        births.install(Arc::clone(sessions), gate, transcript_gate(dir));
     }
     let stops = (stop, shutdown, watch::channel(false).0);
     let writer = tokio::spawn(async {});
@@ -156,7 +163,7 @@ pub(super) fn gone(dir: &Path) {
     panic!("the Controller before still runs");
 }
 
-async fn taken(machine: &Machine, id: &str) {
+pub(super) async fn taken(machine: &Machine, id: &str) {
     until("its events are taken", async || machine.unread(id) == 0).await;
 }
 

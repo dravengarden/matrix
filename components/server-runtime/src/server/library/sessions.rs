@@ -47,11 +47,9 @@ impl Sessions<'_> {
         let Some(actor) = self.actor(session)? else {
             return transfers::take(self.hub, self.store, session, transfer, draft).await;
         };
-        // The same for a repeat, and never that of another draft.
-        let hash = crate::admin::hex_sha256(format!("{session}/{transfer}").as_bytes());
         let ask = Ask::Take {
             new: New {
-                id: format!("i{}", &hash[..24]),
+                id: taken_item(session, transfer),
                 cmid: Some(draft.cmid),
                 kind: if draft.is_recovery {
                     Kind::Recovery
@@ -143,7 +141,7 @@ impl Sessions<'_> {
         self.let_go(open).await
     }
 
-    /// The same for one session of the Hub. The caller has its lock, so none of
+    /// The same for one session. The caller has its lock, so none of
     /// its moves runs.
     ///
     /// # Errors
@@ -153,6 +151,9 @@ impl Sessions<'_> {
         left.retain(|transfer| transfer.session == session);
         self.follow(left, |end| home.command(end)).await?;
         let mut open = transfers::open_ids(self.store).await?;
+        if let Some(actors) = self.actors.actors() {
+            open.extend(actors.open_transfers()?);
+        }
         open.retain(|(of, _)| of == session);
         self.let_go(open).await
     }
@@ -197,6 +198,13 @@ impl Sessions<'_> {
         }
         Ok(())
     }
+}
+
+/// The item that an actor makes of a draft: the same for a repeat, and never that
+/// of another draft.
+pub fn taken_item(session: &str, transfer: &str) -> String {
+    let hash = crate::admin::hex_sha256(format!("{session}/{transfer}").as_bytes());
+    format!("i{}", &hash[..24])
 }
 
 fn asked(

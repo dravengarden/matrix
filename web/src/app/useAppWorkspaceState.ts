@@ -37,6 +37,7 @@ import type { SessionMeta } from "../protocol";
 import { useSessionFocusLifecycle } from "../sessionFocusLifecycle";
 import { PICK_SESSION_EVENT, pickSessionDetail, type PickSessionDetail } from "../sessionPickRequest";
 import { admitSuccessor } from "../successorHandoff";
+import { useSettledState } from "../settledState";
 import type { ProviderSettingsTarget, SettingsTab } from "../SettingsShell";
 import { openSession, releaseInactiveHistory, seedCreatedSession, trashItems, useStoreSelector, currentSessions, currentSessionFolders } from "../store";
 import { sidebarDescendantCount } from "../sessions/sessionChildGroups";
@@ -44,6 +45,7 @@ export { canApplyUpdateNow } from "../store";
 import type { Mode as ThemeMode } from "../theme";
 import { retainTranscriptViewportSessions } from "../transcriptViewportStore";
 import { movedToTrash } from "../trashFeedback";
+import { noteNavigation } from "../uiContinuity/marks";
 import { sessionForPermanentDeleteFallback, sessionIsWorking } from "../trashModel";
 import { useBootPresentation } from "../useBootPresentation";
 import { useReliableTouchTap } from "../useReliableTouchTap";
@@ -81,9 +83,8 @@ export function useAppDialogAndSplitterState(args: {
     settleMobileDrawerRef,
     settingsControllerRef,
   } = args;
-  const [exploreComposeIntent, setExploreComposeIntent] = useState<ExploreComposeIntent | null>(
-    null,
-  );
+  const [exploreComposeIntent, setExploreComposeIntent] =
+    useSettledState<ExploreComposeIntent | null>(null);
   const openSettings = useCallback(
     (
       tab: SettingsTab,
@@ -155,6 +156,7 @@ function createWorkspaceItemPicker(args: {
   >;
   setDrawerOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setActiveId: (id: string | null) => void;
+  arriveAtSession: (id: string) => void;
 }) {
   const {
     mobile,
@@ -166,6 +168,7 @@ function createWorkspaceItemPicker(args: {
     settleMobileDrawerRef,
     setDrawerOpen,
     setActiveId,
+    arriveAtSession,
   } = args;
   function pick(id: string, mode?: ReadingMode): void {
     const measurement = pinnedDocId(id) || isEvalsTabKey(id) || browserIdOf(id) ? undefined : beginSwitch(id);
@@ -193,6 +196,8 @@ function createWorkspaceItemPicker(args: {
     // at once after the motion had finished.
     const pinned = pinnedDocId(id);
     const browser = browserIdOf(id);
+    const elsewhere = pinned || browser || isEvalsTabKey(id) || id.startsWith("draft:");
+    noteNavigation(elsewhere ? "workspace" : "session");
     if (isEvalsTabKey(id)) openEvalsWorkspace();
     else if (browser) openBrowserWorkspace(browser);
     else if (pinned) {
@@ -202,6 +207,7 @@ function createWorkspaceItemPicker(args: {
     else {
       openSession(id);
       setActiveId(id);
+      arriveAtSession(id);
     }
     if (mobile) {
       // Close before React can rebind the drawer. A session switch used
@@ -268,6 +274,7 @@ export function useAppSessionEffects(args: {
   >;
   setDrawerOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setActiveId: (id: string | null) => void;
+  arriveAtSession: (id: string) => void;
   setExploreComposeIntent: React.Dispatch<React.SetStateAction<ExploreComposeIntent | null>>;
 }) {
   const {
@@ -289,6 +296,7 @@ export function useAppSessionEffects(args: {
     settleMobileDrawerRef,
     setDrawerOpen,
     setActiveId,
+    arriveAtSession,
     setExploreComposeIntent,
   } = args;
   const activePainted = useStoreSelector(
@@ -374,6 +382,7 @@ export function useAppSessionEffects(args: {
     settleMobileDrawerRef,
     setDrawerOpen,
     setActiveId,
+    arriveAtSession,
   });
   return {
     exploreState,

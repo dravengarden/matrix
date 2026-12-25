@@ -407,6 +407,7 @@ fn default_config_preferences(
 }
 
 /// Immutable attributes assigned when a Cowboy session is registered.
+#[derive(Clone)]
 pub struct SessionRegistration {
     pub id: String,
     pub provider: String,
@@ -3088,6 +3089,7 @@ impl Hub {
             provider_update_available: None,
             resource_wait: None,
             resource_wait_kind: None,
+            resource_wait_action: None,
             next_schedule_ms: None,
             owner_user_id,
             owner_username,
@@ -3205,6 +3207,7 @@ impl Hub {
                 if config_preferences
                     .as_object()
                     .is_some_and(|preferences| !preferences.is_empty())
+                    && !self.is_actor_session(&id)
                 {
                     let _ = tx.send(StoreWrite::UpdateConfigPreferences {
                         session_id: id.clone(),

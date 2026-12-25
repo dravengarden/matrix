@@ -324,6 +324,20 @@ export const MAIN_THREAD_STALL_CAPABILITY = "main_thread_stall_v1";
 // live pilot principal and its admitted surface before recording.
 let mainThreadStallCapabilityUser: string | null = null;
 let uiResponseCapabilityUser: string | null = null;
+// The Controller admits histogram points above 16 observations and the
+// milestones marked aggregatedOnly in services/performanceMonitor.ts.
+export const PERFORMANCE_AGGREGATION_CAPABILITY = "performance_aggregation_v1";
+let performanceAggregationUser: string | null = null;
+export function hasPerformanceAggregationCapability(user: string | null): boolean {
+  return user !== null && user === performanceAggregationUser;
+}
+/** A refused aggregated request means that the Controller was rolled back
+ * under this page. Return to the older form until a live status grants it. */
+export function forgetPerformanceAggregationCapability(): void {
+  if (performanceAggregationUser === null) return;
+  performanceAggregationUser = null;
+  notifyPerformanceCapabilities();
+}
 export function hasUiResponseCapability(user: string | null): boolean { return user !== null && user === uiResponseCapabilityUser; }
 const performanceCapabilityListeners = new Set<() => void>();
 
@@ -336,19 +350,28 @@ export function subscribePerformanceCapabilities(listener: () => void): () => vo
   return () => { performanceCapabilityListeners.delete(listener); };
 }
 
+function notifyPerformanceCapabilities(): void {
+  for (const listener of performanceCapabilityListeners) {
+    try { listener(); } catch { /* Optional diagnostics cannot break authentication. */ }
+  }
+}
+
 export function authStatusFromJson(value: unknown): AuthStatus | undefined {
   const status = parseAuthStatus(value);
-  const user = status?.frontend_performance_scope && status.frontend_performance_scope !== "off" &&
-    status.frontend_performance_capabilities?.includes(MAIN_THREAD_STALL_CAPABILITY)
-    ? status.me?.user_id ?? null
-    : null;
-  const uiUser = status?.frontend_performance_scope && status.frontend_performance_scope !== "off" && status.frontend_performance_capabilities?.includes("ui_response_v1") ? status.me?.user_id ?? null : null;
-  if (mainThreadStallCapabilityUser !== user || uiResponseCapabilityUser !== uiUser) {
+  const userWith = (capability: string): string | null =>
+    status?.frontend_performance_scope && status.frontend_performance_scope !== "off" &&
+      status.frontend_performance_capabilities?.includes(capability)
+      ? status.me?.user_id ?? null
+      : null;
+  const user = userWith(MAIN_THREAD_STALL_CAPABILITY);
+  const uiUser = userWith("ui_response_v1");
+  const aggregationUser = userWith(PERFORMANCE_AGGREGATION_CAPABILITY);
+  if (mainThreadStallCapabilityUser !== user || uiResponseCapabilityUser !== uiUser ||
+    performanceAggregationUser !== aggregationUser) {
     uiResponseCapabilityUser = uiUser;
     mainThreadStallCapabilityUser = user;
-    for (const listener of performanceCapabilityListeners) {
-      try { listener(); } catch { /* Optional diagnostics cannot break authentication. */ }
-    }
+    performanceAggregationUser = aggregationUser;
+    notifyPerformanceCapabilities();
   }
   return status;
 }

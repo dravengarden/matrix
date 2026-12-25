@@ -37,7 +37,7 @@ export function AgentsNavigation({ compact = false }: { compact?: boolean }) {
 }
 
 export function AgentChangeNotice({ session }: { session: SessionMeta }) {
-  const { agents } = useAgents(!session.system);
+  const { agents } = useAgents(!session.system, true);
   const binding = useSessionAgent(session, agents);
   const [state, setState] = useState<"idle" | "pending" | "saved">("idle");
   const [error, setError] = useState("");

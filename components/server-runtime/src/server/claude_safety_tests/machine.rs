@@ -11,8 +11,8 @@ use tokio::net::UnixStream;
 use tokio::sync::mpsc;
 
 use crate::runtime_wire::{
-    CoreCommand, Frame, FrameReader, PROTOCOL_VERSION, RuntimeEvent, StartSession, WorkerSnapshot,
-    WorkerState, write_frame,
+    BtwEventPayload, CoreCommand, Frame, FrameReader, PROTOCOL_VERSION, RuntimeEvent, StartSession,
+    WorkerSnapshot, WorkerState, write_frame,
 };
 
 /// Two rounds of the 2 s retry of held prompts, the slowest path to a send.
@@ -21,6 +21,9 @@ const QUIET: Duration = Duration::from_secs(5);
 /// The broker's own words, which the Controller reads.
 const CRASHED_REFUSAL: &str =
     "unhanded: crashed worker is draining for rollout; retry on replacement";
+
+/// The same, for a worker that is still there on another release.
+const RELEASE_REFUSAL: &str = "session subscription cannot change through worker adoption";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Delivered {
@@ -112,12 +115,22 @@ struct State {
     overlapping: usize,
     /// Workers started or replaced.
     launches: usize,
+    /// Starts refused because the session still had a worker of another release.
+    refused_for_release: usize,
     /// Messages for a turn that was running.
     steered: usize,
     /// Turns the Controller asked to cancel.
     cancelled: usize,
     /// Questions beside a running turn.
     asked_aside: usize,
+    /// What the Machine answers a stop or Clear of one: accepted by default.
+    stops_aside: AsideStop,
+    /// Those it did not answer: session and command.
+    late_stops: Vec<(String, String)>,
+    /// Receive a question and answer nothing.
+    silent_aside: bool,
+    /// How many of those it received.
+    stopped_aside: usize,
     refused_starts: BTreeMap<String, (Reported, String)>,
     frames: Vec<String>,
     /// The kind of each command and its session.
@@ -541,6 +554,17 @@ impl Machine {
         self.0.lock().launches
     }
 
+    /// The worker of `session` was started on another release than the session's.
+    pub(super) fn started_on(&self, session: &str, version: &str) {
+        let mut state = self.0.lock();
+        let worker = state.workers.get_mut(session).unwrap();
+        worker.launch.as_mut().unwrap().provider_version = version.into();
+    }
+
+    pub(super) fn refused_for_release(&self) -> usize {
+        self.0.lock().refused_for_release
+    }
+
     pub(super) fn steered(&self) -> usize {
         self.0.lock().steered
     }
@@ -551,6 +575,38 @@ impl Machine {
 
     pub(super) fn asked_aside(&self) -> usize {
         self.0.lock().asked_aside
+    }
+
+    pub(super) fn stop_aside(&self, answer: AsideStop) {
+        self.0.lock().stops_aside = answer;
+    }
+
+    /// The Machine accepts every stop or Clear that it has not answered.
+    pub(super) fn answer_late_stops(&self) {
+        let mut state = self.0.lock();
+        for (session, command) in std::mem::take(&mut state.late_stops) {
+            acknowledge(&state, session, command);
+        }
+    }
+
+    pub(super) fn silence_aside(&self) {
+        self.0.lock().silent_aside = true;
+    }
+
+    pub(super) fn stopped_aside(&self) -> usize {
+        self.0.lock().stopped_aside
+    }
+
+    /// The worker of `session` says this about a question beside its turn.
+    pub(super) fn tell_aside(&self, session: &str, ids: (&str, &str), event: BtwEventPayload) {
+        let state = self.0.lock();
+        state.send(Frame::BtwEvent {
+            session_id: session.into(),
+            worker_epoch: epoch(&state.workers[session]),
+            request_id: ids.0.into(),
+            conversation_id: ids.1.into(),
+            event,
+        });
     }
 
     /// Whether the Machine receives `count` prompts within a minute.
@@ -754,6 +810,15 @@ fn fail_start(state: &mut State, id: String, command: String, how: Reported, det
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum AsideStop {
+    #[default]
+    Accepted,
+    Refused,
+    /// The Controller hears nothing.
+    Lost,
+}
+
 fn acknowledge(state: &State, session_id: String, command_id: String) {
     if state.holds_events && !state.answers {
         return;
@@ -780,6 +845,19 @@ fn command_received(state: &mut State, command: CoreCommand) {
                     return;
                 }
                 let gone = |worker: &Worker| worker.crashed || worker.asleep;
+                let other =
+                    |launch: &StartSession| launch.provider_version != session.provider_version;
+                let old = state.workers.get(&id).filter(|worker| !gone(worker));
+                if old.is_some_and(|old| old.launch.as_ref().is_some_and(other)) {
+                    state.refused_for_release += 1;
+                    return state.send(Frame::CommandAck {
+                        busy: None,
+                        session_id: id.clone(),
+                        command_id: format!("ensure:{id}"),
+                        accepted: false,
+                        reason: Some(RELEASE_REFUSAL.into()),
+                    });
+                }
                 if state.workers.get(&id).is_none_or(gone) {
                     state.start(&id, session);
                     if fails_to_start(state, &id, format!("ensure:{id}")) {
@@ -856,7 +934,40 @@ fn command_received(state: &mut State, command: CoreCommand) {
                 state.event(&session_id, RuntimeEvent::Update { update, cmid: None });
             }
         }
-        CoreCommand::BtwAsk { .. } => state.asked_aside += 1,
+        CoreCommand::BtwAsk {
+            session_id,
+            command_id,
+            ..
+        } => {
+            state.asked_aside += 1;
+            if state.silent_aside {
+                return;
+            }
+            acknowledge(state, session_id, command_id);
+        }
+        CoreCommand::BtwCancel {
+            session_id,
+            command_id,
+            ..
+        }
+        | CoreCommand::BtwDiscard {
+            session_id,
+            command_id,
+            ..
+        } => {
+            state.stopped_aside += 1;
+            if state.stops_aside == AsideStop::Lost {
+                state.late_stops.push((session_id, command_id));
+            } else {
+                state.send(Frame::CommandAck {
+                    busy: None,
+                    session_id,
+                    command_id,
+                    accepted: state.stops_aside == AsideStop::Accepted,
+                    reason: None,
+                });
+            }
+        }
         CoreCommand::Prompt { command_id, .. } if state.loses_prompts => {
             state.lost_prompt = Some(command_id);
         }
