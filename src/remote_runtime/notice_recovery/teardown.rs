@@ -6,6 +6,7 @@ use super::{
     UndeliveredRequeue, WorkerSnapshot, WorkerState, canonical_notice_payload,
     is_runtime_ledger_notice_cmid,
 };
+use crate::core::{ActorPromptEnd, Of};
 
 struct UnsentDisconnectNotice {
     session_id: String,
@@ -141,7 +142,18 @@ async fn commit_or_retry_teardown_requeue(
 /// `call-notice:` prompts that were queued in `RemoteRuntime` but PROVABLY
 /// NEVER handed off to `native_admission::send`.
 pub(in crate::remote_runtime) fn requeue_unsent_notices_on_disconnect(shared: &Arc<Shared>) {
-    let unsent = extract_unsent_notices_on_disconnect(shared);
+    let mut unsent = extract_unsent_notices_on_disconnect(shared);
+    unsent.retain(|item| {
+        let (session, command) = (item.session_id.as_str(), item.command_id.as_str());
+        let of_actor = notice_returns_to_actor(shared, session, command);
+        if of_actor {
+            super::super::prompt_tracking::retire_command(shared, session, command);
+            if item.was_optimistic_revival && shared.hub.status(session) == Some(Status::Starting) {
+                shared.hub.set_status(session, Status::Exited, None);
+            }
+        }
+        !of_actor
+    });
     if unsent.is_empty() {
         return;
     }
@@ -220,6 +232,18 @@ pub(in crate::remote_runtime) fn requeue_unsent_notices_on_disconnect(shared: &A
             }
         }
     }
+}
+
+/// The actor of a session took its notice itself, so the Hub has no claim to release
+/// and no queue for it: it hears that the notice never left, as of its other prompts.
+/// False when no actor sent this command.
+fn notice_returns_to_actor(shared: &Shared, session_id: &str, command_id: &str) -> bool {
+    let end = ActorPromptEnd::Returned {
+        reason: "the notice came back before it reached the agent".to_owned(),
+        keeps_request: false,
+        passes: false,
+    };
+    (shared.hub).end_actor_prompt(session_id, Of::Command(command_id), end)
 }
 
 fn requeue_rejected_without_cid(
@@ -306,6 +330,10 @@ pub(in crate::remote_runtime) fn requeue_rejected_command(
     }
     super::super::prompt_tracking::retire_command(shared, session_id, &command_id);
     let reason = reason.unwrap_or_else(|| "runtime rejected command".to_owned());
+    if notice_returns_to_actor(shared, session_id, &command_id) {
+        (shared.hub).broadcast_error(Some(session_id.to_owned()), reason);
+        return;
+    }
     let fallback_text = content
         .iter()
         .filter_map(|value| value.get("text").and_then(serde_json::Value::as_str))

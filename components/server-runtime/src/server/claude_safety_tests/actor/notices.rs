@@ -200,6 +200,40 @@ async fn an_unknown_end_of_an_old_prompt_holds_nothing() {
     actors.end(End::Release).await;
 }
 
+/// The connection ends while a notice waits in it for the worker. It certainly did not
+/// leave, so it is the head of the actor's queue again at once, as any other prompt.
+#[tokio::test]
+async fn a_notice_that_never_left_a_lost_connection_waits_again() {
+    for (id, command) in [(NOTICE, tell(NOTICE)), ("a", submit("a"))] {
+        let directory = tempfile::tempdir().unwrap();
+        let machine = Machine::default();
+        let actors = Actors::start(directory.path(), &machine).await;
+        actors.add_session("s").await;
+        machine.lose_launches(true);
+        give(&actors.host, "s", "work", &command).await;
+        give(&actors.host, "s", "drain", &drain()).await;
+        actors.stage("s", Some(Stage::Leaving)).await;
+        let asked = async {
+            while machine.asked_to_start().is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        let limit = Duration::from_secs(60);
+        tokio::time::timeout(limit, asked).await.unwrap();
+        actors.hub.disconnect();
+        actors.stage("s", None).await;
+        let queue = state(&actors.host, "s").queue;
+        let waits: Vec<_> = queue.iter().map(|item| item.cmid.as_deref()).collect();
+        assert_eq!(waits, [Some(id)]);
+        assert!(machine.settled().await.is_empty());
+        if id == NOTICE {
+            let waiting = NoticeState::Waiting.name();
+            assert_eq!(Some(row(&actors.host, "s", NOTICE).state.as_str()), waiting);
+        }
+        actors.end(End::Release).await;
+    }
+}
+
 /// A start that moves the notices into the ledger holds those of actors too.
 #[tokio::test]
 async fn a_notice_waits_while_the_notices_move() {
