@@ -310,41 +310,64 @@ except the one immediate second try of a client's command.
 
 ### The alarm
 
-An alarm is a row of its own, written in the commit that stores the hold and never
-changed by a release. A task outside the actor runtime reads the rows that are not told
-each 5 s. It
+An alarm is a row of its own, written in the commit that stores the hold. A thread outside
+the actor runtime reads the rows that are not told each 5 s. It
 
 1. logs the signal;
-2. hands the alarm to **Hermes**, with a priority and a key that is the same at every
-   try. All alarms take this one way: Matrix sends no web push for them. The task uses no
-   actor, no effect and no notification place, and does not care whether a client is open;
+2. hands the alarm to a **receiver**, with a priority and an ID that is the same at every
+   try. It uses no actor, no effect and no notification place, sends no web push, and does
+   not care whether a client is open;
 3. writes the incident as a best effort with a 2 s limit, so it cannot delay the alarm.
 
-It marks the row told when Hermes has **accepted** it, else it tries again with delays up
-to 5 minutes. A crash between accepting and marking repeats the alarm with the same key.
-Target 30 s from the hold until Hermes has it. From there on Hermes decides: which device,
-what waits for the morning, and what is told as one.
+Core knows only the interface of a receiver. The first one is a file for a program of the
+host, because that way exists already:
+
+```text
+Matrix ── owed/list.json ──▶ reporter, each minute ──▶ control plane ──▶ Hermes
+       ◀── stored/list.json ──┘         (its signed report)   (its outbox)
+```
+
+Matrix marks the row told when the control plane says that it has **stored** the alarm. From
+then on the control plane owes it to Hermes and tries until Hermes accepts it. So Hermes has
+it at most 90 s after the hold, while the cloud is reachable: 5 s to the file, 60 s to the
+next report, the rest for the requests. After a start of the host it is one minute more.
+Each step may be repeated, and `(incident, state)` keeps it one message. A confirmation
+of something that Matrix does not offer means nothing, and none ever releases a hold.
+
+The host makes both directories. Each side reads the file of the other and cannot write
+it. Without them Matrix runs as always. A missing or old file is reported as "could not be
+read", never as "no alarms", and is an alarm of the control plane after 10 minutes. The list
+has at most 100 alarms and a report 8 KiB; the most urgent go first.
 
 | Alarm | Priority |
 |---|---|
-| Work waits for the owner, or the writer stands still | High |
-| A lane or the Home is only slowed; a try or turn gave up; the hourly report | Normal |
-| Only counted, because the format is not marked | Low |
+| The whole Home is slowed, or the writer stands still | P1 |
+| Work waits for the owner; a try or turn gave up | P2 |
+| A lane is only slowed; only counted, because the format is not marked | P3 |
 
-The names and fields follow the contract of Hermes. While Hermes cannot be reached, the
-hold stays in force and its row stays untold. It is offered again, with the delays above,
-until Hermes accepts it, also after the owner has released the hold. An untold row is
-never removed. The operator command lists the holds and, apart from them, every alarm
-that is still untold. Nobody is reached in that time; the signal says so. A display in
-the client is not part of this change.
+Whether work waits for the owner is copied from the hold into the row.
 
-A second, independent task watches the writer in memory only: work that waits or runs,
-and the last successful commit. After 30 s without one it tells Hermes without the
-ledger. If the whole process is dead, only a monitor outside it can tell; that is the
-host's task, not this design's.
+**The end.** The commit that removes a hold also writes the end of its alarms: of the note
+and of the hold. That is a release by the owner, the next use of a lane that has half of its
+balance back, or the thread, which looks for such lanes that nobody uses. It never ends a
+hold that waits for the owner. The end is told after the beginning was, with the same
+incident, and closes the episode in Hermes. Alarms without a hold (`attempts`,
+`failed_turns`) are never ended by a program, and their text says that a person closes them.
 
-Text: "Matrix stopped a loop between `notices:X` and `session:X`. The session still
-works. Its automatic notices wait." No message text.
+While nobody confirms an alarm, the hold stays in force and the row stays untold, also after
+a release. An untold row is never removed, nor one whose end is still to come. The operator
+command lists the holds and, apart from them, every alarm that is still untold. Nobody is
+reached in that time; the log says so. A display in the client is not part of this change.
+
+A second, independent task watches the writer in memory only: work that waits or runs, and
+the last successful commit. After 30 s without one its alarm is in the same file, also while
+the ledger cannot be read. It ends after an hour without another stop. A restart of Matrix
+forgets it, and then a person closes the episode. If the whole process is dead, the
+missing health check is the alarm of the control plane.
+
+An alarm has closed words, numbers and times only: no session, account, title or message.
+The control plane has the sentences. They say that the work waits until the owner releases it
+on the host of the Home, that there is no button yet, and that his own prompts still go through.
 
 **Slow storms.** Once an hour the same task lists each open item (notice, lease, call,
 effect) that is older than 24 h and has been tried in the last hour, and each lane that
@@ -498,7 +521,7 @@ Each protection has a test that fails when only that protection is taken out:
 | Limit on new actors | A chain that makes a new actor in each turn is held; an existing session is served as before |
 | Attempts | An effect whose answer is always "try again" is held after 300, outcome unknown |
 | Limit on prompts | Lanes switched off, a storm that asks for prompts: the fake Machine gets 41 in the first 5 minutes at most, also with a restart after each. A person's prompt still leaves |
-| Alarm outside the actors | All places busy, `principal:` held: Hermes has it within 30 s. Hermes gone: the hold stays, the row stays untold, and it is handed over once when Hermes is back |
+| Alarm outside the actors | All places busy, `principal:` held: the receiver has it. Nobody confirms: the hold stays, the row stays untold, and it is told once when somebody does |
 | Format 14 | A release that reads 13 refuses a ledger in which a session has moved |
 
 ### Not covered
@@ -557,9 +580,11 @@ are counted too, or before every lane that can cause them waits for the owner.
 ### ADDED req-st0rm4: The owner hears of a hold
 
 Every hold MUST be handed to Hermes in at most 90 s while the cloud is reachable, without
-an actor, an effect or the notification domain, and MUST count as told only when Hermes accepted it. While Hermes
-cannot be reached, the hold MUST stay in force, and the alarm MUST be kept, tried again with
-growing delays until it is accepted, and listed by the operator command. The alarm
+an actor, an effect or the notification domain. It MUST count as told only when the control
+plane has stored it, which then owes it to Hermes until Hermes accepts it. While neither
+can be reached, the hold MUST stay in force, and the alarm MUST be kept, tried again with
+delays until it is accepted, and listed by the operator command. The end
+of a hold MUST be told too, and only a release or a balance that recovered ends one. The alarm
 contains no message text.
 
 - Verified-by: manual:Slice 1 names the alarm test here.
