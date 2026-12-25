@@ -45,7 +45,8 @@ Provider.
 One question runs at a time per session, whatever the Provider, and per Claude
 account. A person rarely needs two, and one rules out a burst. Its turn ends
 with its answer, a confirmed stop, an error, or once the worker accepted Clear.
-A stop or Clear that is refused or not answered leaves it the turn. When its
+A stop or Clear that is refused or not answered leaves it the turn, and a late
+answer to Clear frees only the question that was cleared. When its
 worker is gone, or no ending arrives within six minutes, it counts as unclear.
 
 A Claude account also has a time limit, however its questions ended:
@@ -60,9 +61,12 @@ A person who reads the answers stays below this. Other Providers have no time
 limit.
 
 A question can wait in the Controller until the connection writes it. Right
-before that, the worker, the session's account and its checks above are looked
-at again. A question that fails there, or whose connection ends first, is
-dropped with a visible error. It is never sent later.
+before that, the worker, the uninstall fence, the session's account and its
+checks above are looked at again. A question that fails there, or whose connection ends first, is
+dropped with a visible error. It is never sent later. When the connection ends
+during the write, or before the Machine answered, the client hears that the
+delivery is uncertain. The question may run, so it keeps its turn and is not
+sent again.
 
 The ending also says something about the account:
 

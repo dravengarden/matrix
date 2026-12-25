@@ -113,6 +113,10 @@ struct State {
     asked_aside: usize,
     /// What the Machine answers a stop or Clear of one: accepted by default.
     stops_aside: AsideStop,
+    /// Those it did not answer: session and command.
+    late_stops: Vec<(String, String)>,
+    /// Receive a question and answer nothing.
+    silent_aside: bool,
     /// How many of those it received.
     stopped_aside: usize,
     refused_starts: BTreeMap<String, (Reported, String)>,
@@ -514,6 +518,18 @@ impl Machine {
         self.0.lock().stops_aside = answer;
     }
 
+    /// The Machine accepts every stop or Clear that it has not answered.
+    pub(super) fn answer_late_stops(&self) {
+        let mut state = self.0.lock();
+        for (session, command) in std::mem::take(&mut state.late_stops) {
+            acknowledge(&state, session, command);
+        }
+    }
+
+    pub(super) fn silence_aside(&self) {
+        self.0.lock().silent_aside = true;
+    }
+
     pub(super) fn stopped_aside(&self) -> usize {
         self.0.lock().stopped_aside
     }
@@ -847,6 +863,9 @@ fn command_received(state: &mut State, command: CoreCommand) {
             ..
         } => {
             state.asked_aside += 1;
+            if state.silent_aside {
+                return;
+            }
             acknowledge(state, session_id, command_id);
         }
         CoreCommand::BtwCancel {
@@ -860,7 +879,9 @@ fn command_received(state: &mut State, command: CoreCommand) {
             ..
         } => {
             state.stopped_aside += 1;
-            if state.stops_aside != AsideStop::Lost {
+            if state.stops_aside == AsideStop::Lost {
+                state.late_stops.push((session_id, command_id));
+            } else {
                 state.send(Frame::CommandAck {
                     busy: None,
                     session_id,

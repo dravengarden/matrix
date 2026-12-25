@@ -211,6 +211,9 @@ runs on the single Machine that host policy pins.
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/aside.rs::a_question_that_waited_is_checked_again_and_never_sent_later`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/aside.rs::clearing_a_question_frees_its_turn_once_the_worker_confirmed_it`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/aside.rs::a_refused_stop_leaves_the_question_its_turn`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/aside.rs::a_late_confirmation_frees_only_the_question_that_was_cleared`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/aside.rs::a_fenced_plugin_is_sent_no_question_that_waited`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/aside.rs::an_uncertain_question_is_told_and_keeps_its_turn`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/aside.rs::no_question_passes_between_an_ending_and_what_it_says`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/aside.rs::a_question_keeps_its_turn_until_the_hold_is_stored`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/aside.rs::an_account_is_asked_at_a_limited_rate`

@@ -1,8 +1,12 @@
 use super::{AgentCommand, AppState, Inbound};
+use crate::core::Hub;
 use crate::prompt_origin::RequestCaller;
+use crate::remote_runtime::btw::Gate;
 use crate::runtime_wire::BtwEventPayload;
 use crate::server::provider_accounts::controls::side_question;
-use crate::server::{provider_fence_key_for_session, provider_fence_refusal};
+use crate::server::{PluginFenceState, provider_fence_key_for_session, provider_fence_refusal};
+use std::collections::HashMap;
+use std::sync::Arc;
 
 pub(in crate::server) fn handle(
     state: &AppState,
@@ -92,6 +96,30 @@ pub(in crate::server) fn handle(
     Ok(())
 }
 
+/// Why the plugin of `session` takes no work now.
+fn fenced(
+    hub: &Hub,
+    fences: &HashMap<(String, String), PluginFenceState>,
+    session: &str,
+) -> Option<&'static str> {
+    let fence = fences.get(&provider_fence_key_for_session(hub, session)?)?;
+    provider_fence_refusal(*fence)
+}
+
+/// The last look before a question goes to the Machine, for every Provider.
+pub(in crate::server) fn send_gate(state: &Arc<AppState>) -> Gate {
+    let weak = Arc::downgrade(state);
+    let account = side_question::send_gate(&state.accounts);
+    Arc::new(move |session, request, conversation| {
+        let state = weak.upgrade().ok_or("Matrix is stopping")?;
+        let refusal = fenced(&state.hub, &state.plugin_lifecycle_fences.read(), session);
+        if let Some(refusal) = refusal {
+            return Err(refusal.into());
+        }
+        account(session, request, conversation)
+    })
+}
+
 /// A side question reaches a live worker without the gates of the queue and of
 /// a launch, so what they refuse is refused here.
 fn send(
@@ -105,11 +133,7 @@ fn send(
     match command {
         AgentCommand::BtwAsk { .. } => {
             let fences = state.plugin_lifecycle_fences.read();
-            if let Some(refusal) = provider_fence_key_for_session(&state.hub, session)
-                .as_ref()
-                .and_then(|key| fences.get(key))
-                .and_then(|fence| provider_fence_refusal(*fence))
-            {
+            if let Some(refusal) = fenced(&state.hub, &fences, session) {
                 return Err(refusal.into());
             }
             side_question::begin(accounts, session, request, conversation)?;
@@ -119,8 +143,8 @@ fn send(
             }
             sent
         }
-        AgentCommand::BtwDiscard { .. } => {
-            side_question::cleared(accounts, session, conversation);
+        AgentCommand::BtwDiscard { ref command_id, .. } => {
+            side_question::cleared(accounts, session, conversation, command_id);
             state.supervisor.send(session, command)
         }
         _ => state.supervisor.send(session, command),

@@ -371,6 +371,91 @@ async fn clearing_a_question_frees_its_turn_once_the_worker_confirmed_it() {
     asked(&machine, 4).await;
 }
 
+/// The answer to a Clear comes after the next question of the same name.
+#[tokio::test]
+async fn a_late_confirmation_frees_only_the_question_that_was_cleared() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let controller = two_used(&machine, directory.path()).await;
+    let state = controller.state();
+    let has_turn = || side_question::has_turn_for_test(&state.accounts, FIRST);
+    machine.stop_aside(AsideStop::Lost);
+    assert!(clear(state, PERSON, FIRST, "one"), "nothing to clear yet");
+    assert_eq!(ask(state, FIRST, "one"), None);
+    asked(&machine, 1).await;
+    assert!(clear(state, PERSON, FIRST, "one"));
+    settles(|| machine.stopped_aside() == 2).await;
+    ends(
+        &controller,
+        &machine,
+        FIRST,
+        "one",
+        BtwEventPayload::Cancelled,
+    )
+    .await;
+    assert_eq!(ask(state, FIRST, "one"), None);
+    asked(&machine, 2).await;
+    machine.answer_late_stops();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(has_turn(), "freed by an earlier Clear");
+    assert!(ask(state, SECOND, "two").is_some());
+    // Its own Clear frees it.
+    assert!(clear(state, PERSON, FIRST, "one"));
+    settles(|| machine.stopped_aside() == 3).await;
+    machine.answer_late_stops();
+    settles(|| !has_turn()).await;
+}
+
+/// The plugin is uninstalled while a question waits for the connection.
+#[tokio::test]
+async fn a_fenced_plugin_is_sent_no_question_that_waited() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let controller = two_used(&machine, directory.path()).await;
+    let state = controller.state();
+    controller.add_session_of("codex", "other").await;
+    machine.run_idle("other", Vec::new());
+    settles(|| state.hub.status("other") == Some(crate::agent_model::Status::Running)).await;
+    let mut events = state.hub.subscribe();
+    let fences = &state.plugin_lifecycle_fences;
+    for (session, provider) in [(FIRST, "claude-code"), ("other", "codex")] {
+        let key = (MACHINE.to_owned(), provider.to_owned());
+        for (fence, reason) in [
+            (PluginFenceState::Uninstalling, "uninstalling"),
+            (PluginFenceState::NeedsReconcile, "reconcile"),
+        ] {
+            assert_eq!(ask(state, session, "one"), None);
+            fences.write().insert(key.clone(), fence);
+            let refused = hears(&mut events, "one").await;
+            assert!(refused.contains(reason), "{provider}: {refused}");
+            assert!(!side_question::has_turn_for_test(&state.accounts, session));
+            fences.write().remove(&key);
+        }
+    }
+    machine.settled().await;
+    assert_eq!(machine.asked_aside(), 0);
+}
+
+/// The question was written, and the connection ends without an answer.
+#[tokio::test]
+async fn an_uncertain_question_is_told_and_keeps_its_turn() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let mut controller = two_used(&machine, directory.path()).await;
+    let mut events = controller.state().hub.subscribe();
+    machine.silence_aside();
+    assert_eq!(ask(controller.state(), FIRST, "one"), None);
+    asked(&machine, 1).await;
+    controller.reconnect(&machine).await;
+    let told = hears(&mut events, "one").await;
+    assert!(told.contains("uncertain"), "{told}");
+    let accounts = &controller.state().accounts;
+    assert!(side_question::has_turn_for_test(accounts, FIRST));
+    assert!(ask(controller.state(), SECOND, "two").is_some());
+    machine.settled().await;
+    assert_eq!(machine.asked_aside(), 1, "sent again");
+}
+
 #[tokio::test]
 async fn a_refused_stop_leaves_the_question_its_turn() {
     let directory = tempfile::tempdir().unwrap();

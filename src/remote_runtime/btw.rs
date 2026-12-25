@@ -10,6 +10,8 @@ const NOT_RUNNING: &str = "This session is not running now.";
 const STOP_UNCONFIRMED: &str = "The provider did not confirm the stop.";
 const CONNECTION_LOST: &str =
     "This side question was not sent, because the connection to the Machine was lost.";
+const UNCERTAIN: &str = "It is uncertain whether this side question was sent, because the \
+     connection to the Machine was lost. It is not sent again.";
 const NOT_ADMITTED: &str = "Side questions cannot be checked now.";
 
 /// How a side question ended, as far as its worker says.
@@ -20,7 +22,7 @@ pub enum Ending {
     /// An error whose reason has nothing to do with a refusal of the account.
     Failed,
     /// The worker accepted that a person cleared the conversation. It says no
-    /// more about it, unless the stop fails. `request_id` is empty.
+    /// more about it, unless the stop fails. `request_id` is the command.
     Cleared,
     SignInRejected,
     /// Anything else. A refusal of the account may hide behind it.
@@ -150,7 +152,7 @@ impl Channel {
             (Kind::Ask | Kind::Written, false) => self.unsent(hub, command, NOT_RUNNING.into()),
             (Kind::Discard, true) => self.ended(Ended {
                 session_id: command.session,
-                request_id: command.request,
+                request_id: id.to_owned(),
                 conversation_id: command.conversation,
                 ending: Ending::Cleared,
                 auth_generation: None,
@@ -171,7 +173,9 @@ impl Channel {
 }
 
 /// The side questions of one connection. What it did not write when it ends is
-/// dropped, and the person hears so: another connection never sends it.
+/// dropped, and the person hears so: another connection never sends it. What it
+/// wrote, or failed to write, without an answer may still run and keeps its
+/// turn; the person hears that this is uncertain.
 pub(super) struct Attached {
     shared: Arc<Shared>,
     commands: mpsc::Receiver<CoreCommand>,
@@ -195,8 +199,18 @@ impl Drop for Attached {
         let channel = &self.shared.btw;
         let live = std::mem::take(&mut *channel.live.lock());
         for command in live.pending.into_values() {
-            if command.kind == Kind::Ask {
-                channel.unsent(&self.shared.hub, command, CONNECTION_LOST.into());
+            let hub = &self.shared.hub;
+            match command.kind {
+                Kind::Ask => channel.unsent(hub, command, CONNECTION_LOST.into()),
+                Kind::Written => hub.btw_event(
+                    &command.session,
+                    command.request,
+                    command.conversation,
+                    BtwEventPayload::Error {
+                        message: UNCERTAIN.into(),
+                    },
+                ),
+                Kind::Cancel | Kind::Discard => {}
             }
         }
     }
@@ -579,7 +593,9 @@ mod tests {
         // The connection ends: only what was not written is over.
         ask("3");
         drop(btw);
-        assert_eq!(told().as_deref(), Some(CONNECTION_LOST));
+        let mut last = [told().unwrap(), told().unwrap()];
+        last.sort_unstable();
+        assert_eq!(last, [UNCERTAIN, CONNECTION_LOST]);
         assert!(told().is_none());
         assert_eq!(*endings.lock(), [Ending::Settled; 2]);
         assert!(shared.btw.attach().try_recv().is_err());

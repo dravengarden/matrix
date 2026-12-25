@@ -97,6 +97,9 @@ struct Question {
     conversation: String,
     since_ms: i64,
     account: Option<Account>,
+    /// The commands of a person who cleared it. Another question may use the
+    /// same conversation before the worker answers them.
+    clears: Vec<String>,
     /// It is over, and the hold that it caused is being stored.
     storing: bool,
 }
@@ -195,7 +198,7 @@ impl SideQuestions {
         let (session, conversation) = (ended.session_id, ended.conversation_id);
         if ended.ending == Ending::Cleared {
             let cleared = |one: &mut Question| {
-                !one.storing && one.session == session && one.conversation == conversation
+                !one.storing && one.session == session && one.clears.contains(&ended.request_id)
             };
             let cleared: Vec<_> = state.running.extract_if(.., cleared).collect();
             let until = now + state.limits.between_ms;
@@ -258,8 +261,16 @@ impl SideQuestions {
         admits()
     }
 
-    /// A person cleared `conversation`. What it still runs keeps its turn until
-    /// the worker has confirmed that.
+    /// A person clears `conversation` with `command`. What it still runs keeps
+    /// its turn until the worker has confirmed that command.
+    fn clears(&self, session: &str, conversation: &str, command: &str) {
+        for one in &mut self.0.lock().running {
+            if one.session == session && one.conversation == conversation {
+                one.clears.push(command.to_owned());
+            }
+        }
+    }
+
     fn seen(&self, account: &Account, conversation: &str) {
         let mut state = self.0.lock();
         if (state.unclear.get(account)).is_some_and(|shown| shown.contains(conversation)) {
@@ -306,6 +317,7 @@ pub fn begin(
         conversation: conversation.into(),
         since_ms: super::super::browser::now_ms(),
         account: claude_account(&meta),
+        clears: Vec::new(),
         storing: false,
     };
     let gone = |session: &str| {
@@ -331,11 +343,13 @@ pub fn unsent(state: &Arc<AppState>, session: &str, request: &str, conversation:
     questions.end(ended, None, 0, || None::<()>);
 }
 
-/// A person cleared a conversation, and has seen what it showed.
-pub fn cleared(state: &Arc<AppState>, session: &str, conversation: &str) {
+/// A person clears a conversation with `command`, which goes to the worker
+/// next, and has seen what it showed.
+pub fn cleared(state: &Arc<AppState>, session: &str, conversation: &str, command: &str) {
+    let questions = &state.account_controls.side_questions;
+    questions.clears(session, conversation, command);
     let account = session_meta(state, session).and_then(|meta| claude_account(&meta));
     if let Some(account) = account {
-        let questions = &state.account_controls.side_questions;
         questions.seen(&account, conversation);
     }
 }
@@ -420,6 +434,7 @@ mod tests {
             conversation: format!("of {request}"),
             since_ms,
             account: (!on.is_empty()).then(|| account(on)),
+            clears: Vec::new(),
             storing: false,
         }
     }
@@ -500,7 +515,13 @@ mod tests {
         assert!(ask("a", HOUR_MS - 1).is_err());
         assert_eq!(ask("a", HOUR_MS), Ok(()));
         // The stop of a cleared one may still fail.
-        end("a", Ending::Cleared, HOUR_MS + minute);
+        questions.clears("a", "of 1", "clear");
+        questions.end(
+            ended("a", "clear", Ending::Cleared),
+            None,
+            HOUR_MS + minute,
+            || None::<()>,
+        );
         assert!(ask("a", HOUR_MS + minute + 30 * second - 1).is_err());
         assert_eq!(ask("a", HOUR_MS + minute + 30 * second), Ok(()));
     }
@@ -535,7 +556,8 @@ mod tests {
         // The turn itself is free only once the hold is stored.
         let ask = || questions.begin(question("b", "s", "3", 0), OPEN, |_| false);
         assert_eq!(ask(), Err(RUNNING.to_owned()));
-        questions.end(ended("s", "1", Ending::Cleared), None, 0, || None::<()>);
+        questions.clears("s", "of 1", "clear");
+        questions.end(ended("s", "clear", Ending::Cleared), None, 0, || None::<()>);
         assert_eq!(ask(), Err(RUNNING.to_owned()));
         questions.stored("s");
         assert_eq!(ask(), Ok(()));

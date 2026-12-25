@@ -457,7 +457,7 @@ impl HubController {
             provider_accounts::controls::refusal_recorder(&state.accounts),
         );
         runtime.set_btw_controls(
-            provider_accounts::controls::side_question::send_gate(&state.accounts),
+            client_ws::side_question_gate(state),
             provider_accounts::controls::side_question::listener(&state.accounts),
         );
         provider_accounts::controls::machine_connects(&state.accounts, MACHINE);

@@ -1217,7 +1217,7 @@ fn install_machine_runtime(
         super::provider_accounts::controls::refusal_recorder(&state.accounts),
     );
     runtime.set_btw_controls(
-        super::provider_accounts::controls::side_question::send_gate(&state.accounts),
+        super::client_ws::side_question_gate(state),
         super::provider_accounts::controls::side_question::listener(&state.accounts),
     );
     // Finding 11: if this runtime's teardown requeue finishes after a replacement
