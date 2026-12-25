@@ -7,6 +7,7 @@ use crate::machine_control::ConnectionToken;
 use crate::machine_protocol::execution::{Action, Refusal, Request, Response};
 
 pub mod environment;
+pub mod pause;
 pub mod reconciler;
 pub mod recovery;
 pub mod sessions;
