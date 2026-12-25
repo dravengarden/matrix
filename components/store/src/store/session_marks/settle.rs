@@ -18,7 +18,8 @@ use super::{
 use crate::{
     actor_ledger::{Ledger, WriteClass},
     model::settings_keys::{
-        SESSION_HELD_SENDS_PREFIX, SESSION_QUEUE_PAUSED_PREFIX, SESSION_RESOURCE_WAIT_PREFIX,
+        SESSION_HELD_SENDS_PREFIX, SESSION_PAUSE_REASON_PREFIX, SESSION_QUEUE_PAUSED_PREFIX,
+        SESSION_RESOURCE_WAIT_PREFIX,
     },
     session_rows::{self, SessionTables},
     store::{
@@ -333,6 +334,11 @@ impl Store {
             // The actor may have sent what waits here, so a person looks first.
             let paused = format!("{SESSION_QUEUE_PAUSED_PREFIX}{session}");
             settings.push((paused, "true".to_owned()));
+            let reason = format!("{SESSION_PAUSE_REASON_PREFIX}{session}");
+            settings.push((
+                reason,
+                json!(crate::model::PAUSE_MAY_HAVE_BEEN_SENT).to_string(),
+            ));
             end_requests(&mut tx, session, at_ms).await?;
         } else {
             settings.push((format!("{PAUSE}{session}"), at_ms.to_string()));

@@ -1225,6 +1225,29 @@ Slice 4 exists and Slice 5 does not:
   decision removes nothing. The setting also goes with the mark, so a session
   that went back or was purged does not start paused after a later move. A return that
   fails keeps it.
+- After either decision the pause carries a reason, because prompts may already have been
+  sent: the setting `session_pause_reason:<session>` in the Hub, and `pause_reason` in the
+  state of an actor. Only a person ends that pause or sends past it. An agent, an
+  automation, a timer, a notice and the superagent are refused, also when they force a
+  prompt, retry the turn, interrupt or steer, move a draft to another session or
+  continue in a new one. A move of a draft that was stored earlier is checked again when
+  it goes on: one of a program ends, and the draft stays. A value that this release does
+  not know is kept as it is and counts as a reason. A session with one does not move, in
+  either direction, before a person has resumed it. The reason moves with the session and
+  comes back with it. When a person resumes, it goes. An ordinary pause has no reason and stays as it
+  was, also one that was set by an older release for a settled session.
+- Whoever sends without the queue meets this pause at `Supervisor::send`: the turns of a
+  workflow, the runs of an automation, the first prompts of new sessions and of the
+  intake, and `Prompt` where there is no dispatcher. The step fails with that reason and
+  is not repeated. Only the dispatcher goes past that check, because the queue has decided
+  about its prompts. A child session of a workflow, a swarm or a subagent takes one command
+  from a person, the resume of this pause. All others stay refused.
+- An older release does not read the reason. For it the pause is an ordinary one: it
+  holds the queue, and an agent can resume it or send past it. In the Hub the setting
+  stays, so the session is paused again when this release starts. That release does not move
+  such a session (`unknown_setting`). An actor loses the reason when an older release
+  writes its state, and has an ordinary pause from then on. See the condition in
+  [Switching the first session](domains.md#switching-the-first-session).
 - That pause is a rule of its own, `after_hold`, because what the ledger has may be old.
   It also ends the request of the first prompt in the queue, since a request passes a
   pause. A prompt that was on its way becomes unconfirmed: the lane does not send a
@@ -1646,6 +1669,7 @@ Where the actor checks it:
 | H7 | A native fork is being prepared | `gate`, `dispatch_interrupt_once` | Rules | `Gate::fork_staging`; for an actor it cannot happen, see "Fork and copy" | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner` |
 | H8 | The stored history cannot be read | `gate` | Rules | `Facts::unread` | `nothing_leaves_while_the_history_cannot_be_read`, `random_commands_decide_the_same_as_in_the_hub` |
 | H9 | Paused | `queue::drain` | Rules | The same rule | `random_commands_decide_the_same_as_in_the_hub` |
+| H47 | Paused because its prompts may already have been sent: a request of a person passes it, one of an agent, an automation or the Controller does not | `queue::drain`, `submit::placement`, `dispatch_interrupt_once` | Rules | `State::pause_reason`, `Refusal::NeedsPerson` | `only_a_person_goes_past_the_pause_of_a_settled_session_alike_in_the_hub`, `only_a_person_sends_past_the_pause_of_a_settled_session`, `a_wakeup_of_a_settled_session_waits_for_a_person`, `a_notice_to_a_settled_session_waits_for_a_person`, `the_superagent_does_not_reach_a_settled_session`, `nothing_goes_to_the_worker_of_a_settled_session_without_its_queue`, `a_wakeup_of_a_settled_actor_waits_for_a_person`, `a_notice_to_a_settled_actor_waits_for_a_person`, `the_superagent_does_not_reach_a_settled_actor` |
 | H10 | Somebody edits the head or a row | `queue::drain` | Rules | The same rule | `random_commands_decide_the_same_as_in_the_hub` |
 | H11 | The head was requested and waits for its retry, or for its Machine | `queue::drain` | Rules | The same rule. The reason that sent the prompt back sets `awaits_target`; an arrival, a lasting refusal or an empty queue ends it | `random_commands_decide_the_same_as_in_the_hub`, `a_prompt_that_waits_for_its_machine_leaves_by_a_retry_only`, `the_wait_for_the_machine_lasts_until_an_arrival`, `an_actor_shows_what_it_waits_for` |
 | H12 | The row is being withdrawn or steered | `head_decision` | Rules | `State::steered` holds the row for its operation. A withdrawal is one turn, so no row is held for it. A cancel of a steered prompt, or of one on its way, is remembered: it is dropped if it was certainly not delivered | `random_commands_decide_the_same_as_in_the_hub`, `a_row_that_is_steered_or_withdrawn_does_not_leave`, `a_cancelled_prompt_that_was_not_delivered_does_not_leave_again` |

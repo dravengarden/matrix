@@ -5,6 +5,7 @@ mod evidence;
 mod notices;
 mod refusals;
 mod renamed;
+mod settled_pause;
 mod supervised;
 
 use std::{

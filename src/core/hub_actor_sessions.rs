@@ -37,6 +37,8 @@ pub struct ActorView {
     /// When its scheduled drafts are due.
     pub schedules: Vec<i64>,
     pub paused: bool,
+    /// Only a person may resume it or send past the pause.
+    pub needs_person: bool,
     /// A prompt left the queue, and no worker is known to have it.
     pub leaving: bool,
     /// The message ID of that prompt.

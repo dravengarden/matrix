@@ -98,8 +98,8 @@ mod hub_queue;
 pub use context_rollover::{KeepaliveInactiveProof, status_allows_sleep};
 pub use hub_queue::{
     HELD_SEND_CLOCK_SKEW_MS, HELD_SEND_REPLAY_HORIZON_MS, HoldOutcome, MAX_HELD_COMMAND_BYTES,
-    PROMPT_CANCEL_UNCERTAIN, PROMPT_CANCELLED, Retry, SteerSource, SteerSourceKind,
-    TARGET_RETRY_FIELD, TARGET_WAIT_REASON, next_wait, wait_awaits_target,
+    PAUSE_NEEDS_A_PERSON, PROMPT_CANCEL_UNCERTAIN, PROMPT_CANCELLED, Retry, SteerSource,
+    SteerSourceKind, TARGET_RETRY_FIELD, TARGET_WAIT_REASON, next_wait, wait_awaits_target,
 };
 mod hub_superagent;
 mod hub_sync;
@@ -665,6 +665,8 @@ struct Session {
     /// A durable interrupt/send admission owns automatic queue dispatch until
     /// its outcome is known. Unknown effects survive restart without replay.
     delivery_hold: Option<String>,
+    /// The pause ends only when a person says so. Then `meta.paused` is set.
+    pause_needs_person: bool,
     /// Held-send receipts and wait flags beside the rows' explicit intents
     /// (see [`QueuedMessage::explicit`]).
     explicit: hub_queue::ExplicitIntent,
@@ -2388,6 +2390,9 @@ impl Hub {
                     ))
                     .and_then(|value| value.as_bool())
                     .unwrap_or(false);
+                // An older release may have resumed without a person.
+                let pause_needs_person = self.restored_pause_reason(&id);
+                meta.paused |= pause_needs_person;
                 let cold = cold_projections.get(&id);
                 let startup_history_only = cold.map_or_else(
                     || {
@@ -2485,6 +2490,7 @@ impl Hub {
                             || runtime.is_some_and(WorkerSnapshot::owns_in_flight_turn),
                         in_flight_epoch: 0,
                         delivery_hold: self.restored_delivery_hold(&id),
+                        pause_needs_person,
                         explicit,
                         dispatch_pending: None,
                         durable_handoff_head: None,
@@ -3160,6 +3166,7 @@ impl Hub {
                     in_flight: false,
                     in_flight_epoch: 0,
                     delivery_hold: None,
+                    pause_needs_person: false,
                     explicit: hub_queue::ExplicitIntent::default(),
                     dispatch_pending: None,
                     durable_handoff_head: None,
@@ -3467,19 +3474,32 @@ impl Hub {
     /// message is held. Resuming kicks the drain (which still waits for any
     /// in-flight turn to end, then advances). Persisted and broadcast so every
     /// terminal and a restarted Controller retain the user's decision.
+    /// It does not end a pause that waits for a person.
     pub fn set_paused(&self, session_id: &str, paused: bool) {
+        self.pause_or_resume(session_id, paused, false);
+    }
+
+    fn pause_or_resume(&self, session_id: &str, paused: bool, by_person: bool) {
         if self.refuses_actor(session_id, None) {
             return;
         }
         let (changed, revive_hibernated) = {
             let mut sessions = self.inner.sessions.lock();
             match sessions.get_mut(session_id) {
+                Some(s) if s.pause_needs_person && !by_person => (false, false),
                 Some(s) if s.meta.paused != paused => {
                     s.meta.paused = paused;
                     self.set_setting(
                         format!("{}{session_id}", settings_keys::SESSION_QUEUE_PAUSED_PREFIX),
                         serde_json::Value::Bool(paused),
                     );
+                    // After the pause: what is stored in between still holds.
+                    if std::mem::take(&mut s.pause_needs_person) {
+                        self.set_setting(
+                            format!("{}{session_id}", settings_keys::SESSION_PAUSE_REASON_PREFIX),
+                            serde_json::Value::Null,
+                        );
+                    }
                     (
                         true,
                         s.exit_flags.may_revive() && s.meta.status == Status::Exited,
