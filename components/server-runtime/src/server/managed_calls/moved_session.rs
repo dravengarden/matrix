@@ -121,7 +121,13 @@ pub async fn keep(desk: &impl Desk, work: &Work, sessions: &[&str]) -> Result<bo
             .await?
         {
             Some(Answer::Kept) => true,
-            Some(Answer::Ended) => false,
+            // It has no lease, or never had one: that is an answer too.
+            Some(
+                Answer::Ended
+                | Answer::Refused {
+                    reason: Refusal::NoLease,
+                },
+            ) => false,
             None => match lease(desk, session, work).await? {
                 LeaseState::Kept => true,
                 LeaseState::Ended | LeaseState::Cleanup => false,

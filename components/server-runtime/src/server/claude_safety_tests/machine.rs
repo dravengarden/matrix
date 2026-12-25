@@ -80,6 +80,8 @@ struct State {
     silent: bool,
     /// Lose a prompt on the way to its worker.
     loses_prompts: bool,
+    /// It says that it asked the agent to end the turn.
+    confirms_cancels: bool,
     /// The command of the last one.
     lost_prompt: Option<String>,
     /// Keep every event of a worker from the Controller until it connects anew.
@@ -96,6 +98,8 @@ struct State {
     replays: Vec<String>,
     /// Receive a launch and do nothing, as a Machine that dies over it.
     loses_launches: bool,
+    /// The last one that it lost.
+    lost_launch: Option<StartSession>,
     /// The same for the replacement of a worker.
     loses_resets: bool,
     /// When each session was asked to start a worker, also a lost one.
@@ -249,6 +253,10 @@ impl Machine {
     }
 
     /// Lose (or stop losing) every prompt before a worker has it.
+    pub(super) fn confirm_cancels(&self) {
+        self.0.lock().confirms_cancels = true;
+    }
+
     pub(super) fn lose_prompts(&self, lose: bool) {
         self.0.lock().loses_prompts = lose;
     }
@@ -403,6 +411,14 @@ impl Machine {
     /// Lose (or stop losing) every launch: no worker, and no answer.
     pub(super) fn lose_launches(&self, lose: bool) {
         self.0.lock().loses_launches = lose;
+    }
+
+    /// The launch that was lost starts its worker after all, and nobody hears of it
+    /// before the next connection.
+    pub(super) fn launch_late(&self) {
+        let mut state = self.0.lock();
+        let launch = state.lost_launch.take().expect("a launch was lost");
+        state.start(&launch.session_id.clone(), launch);
     }
 
     /// Lose (or stop losing) every request to replace a worker.
@@ -723,6 +739,7 @@ fn command_received(state: &mut State, command: CoreCommand) {
                     state.asked_to_start.push((id.clone(), Instant::now()));
                 }
                 if state.loses_launches {
+                    state.lost_launch = Some(session);
                     return;
                 }
                 let gone = |worker: &Worker| worker.crashed || worker.asleep;
@@ -786,7 +803,22 @@ fn command_received(state: &mut State, command: CoreCommand) {
             });
         }
         CoreCommand::Steer { .. } => state.steered += 1,
-        CoreCommand::CancelTurn { .. } => state.cancelled += 1,
+        CoreCommand::CancelTurn {
+            session_id,
+            command_id,
+            cmid,
+            ..
+        } => {
+            state.cancelled += 1;
+            if state.confirms_cancels {
+                acknowledge(state, session_id.clone(), command_id);
+                let update = json!({
+                    "sessionUpdate": crate::runtime_wire::STEERING_RESULT_UPDATE,
+                    "cmid": cmid, "outcome": "cancel_requested",
+                });
+                state.event(&session_id, RuntimeEvent::Update { update, cmid: None });
+            }
+        }
         CoreCommand::BtwAsk { .. } => state.asked_aside += 1,
         CoreCommand::Prompt { command_id, .. } if state.loses_prompts => {
             state.lost_prompt = Some(command_id);

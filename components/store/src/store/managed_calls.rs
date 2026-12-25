@@ -12,12 +12,13 @@ use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
 use crate::managed_calls::Request;
 use crate::managed_calls::lifecycle::{Record, State};
 use crate::store::observed_sql as sql;
-use crate::store::session_fence::{HAS_LEFT, HAS_MOVED};
+use crate::store::session_fence::{HAS_MOVED, Pass};
 use anyhow::{Result, ensure};
 pub use approvals::{
     ApprovalDecision, ApprovalDecisionInput, ApprovalLookup, ApprovalNoticeInput,
     ApprovalScopeKind, ApprovalState, DecideApprovalOutcome, DeferredDispatchState,
     DeferredSettlement, ManagedCallApproval, NewApproval, PolicyApplyState, RecordApprovalOutcome,
+    WITHDRAWN,
 };
 pub(in crate::store) use approvals::{
     expire_approvals_for_locked_pg, expire_approvals_for_locked_sqlite,
@@ -95,6 +96,16 @@ fn matches_request(record: &Record, request: &Request) -> bool {
                 child_session_id == &record.child_session_id
             }
         }
+}
+
+/// What the sessions of a new call have granted to it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Leased<'a> {
+    /// Then its lease counts, and not the old row.
+    pub parent: bool,
+    pub child: bool,
+    /// The approval that this call is the launch of. Without it there is no call.
+    pub approval: Option<&'a str>,
 }
 
 macro_rules! dispatch {
@@ -190,6 +201,12 @@ macro_rules! implementation {
             async fn managed_call(&self, parent: &str, id: &str) -> Result<Option<Record>> {
                 sql::query_as::<_, Row>("SELECT call_id, parent_session_id, request_id, request_document, child_session_id, state, revision, document, document_sha256 FROM managed_agent_calls WHERE parent_session_id = $1 AND call_id = $2")
                     .bind(parent).bind(id).fetch_optional(&self.pool).await?
+                    .map(|row| row.decode().map(|(record, _)| record)).transpose()
+            }
+
+            async fn managed_call_of(&self, session: &str, id: &str) -> Result<Option<Record>> {
+                sql::query_as::<_, Row>("SELECT call_id, parent_session_id, request_id, request_document, child_session_id, state, revision, document, document_sha256 FROM managed_agent_calls WHERE call_id = $2 AND (parent_session_id = $1 OR child_session_id = $1)")
+                    .bind(session).bind(id).fetch_optional(&self.pool).await?
                     .map(|row| row.decode().map(|(record, _)| record)).transpose()
             }
 
@@ -292,7 +309,7 @@ macro_rules! implementation {
                 Ok(row.and_then(|(owner,)| owner))
             }
 
-            async fn admit_managed_call(&self, record: &Record, request: &Request, owner_turn: Option<i64>, leased: bool) -> Result<Record> {
+            async fn admit_managed_call(&self, record: &Record, request: &Request, owner_turn: Option<i64>, leased: Leased<'_>) -> Result<Record> {
                 let document = serde_json::to_string(record)?;
                 let request_document = serde_json::to_string(request)?;
                 Request::parse(request_document.as_bytes())?;
@@ -307,13 +324,21 @@ macro_rules! implementation {
                 let state: Option<Option<i64>> = sql::query_scalar(concat!(
                     "SELECT trashed_at_ms FROM sessions WHERE id = $1", $for_share,
                 )).bind(&record.placement.parent_session_id).fetch_optional(&mut *tx).await?;
-                ensure!(leased || state.flatten().is_none(), "parent session is in Trash");
-                for (session, refusal) in [
-                    (&record.placement.parent_session_id, HAS_MOVED),
-                    (&record.child_session_id, "managed child unavailable or incompatible"),
+                ensure!(leased.parent || state.flatten().is_none(), "parent session is in Trash");
+                let mut fences = Vec::with_capacity(2);
+                for (session, leased, refusal) in [
+                    (&record.placement.parent_session_id, leased.parent, HAS_MOVED),
+                    (&record.child_session_id, leased.child, "managed child unavailable or incompatible"),
                 ] {
-                    let left: bool = sql::query_scalar(HAS_LEFT).bind(session).fetch_one(&mut *tx).await?;
-                    ensure!(!left, refusal);
+                    let pass = Self::pass_fence(&mut tx, session, leased).await?;
+                    ensure!(!matches!(pass, Pass::Refused), refusal);
+                    fences.push((session, pass));
+                }
+                if let Some(approval) = leased.approval {
+                    let stands: bool = sql::query_scalar(approvals::STANDS)
+                        .bind(approval).bind(&record.placement.parent_session_id).bind(&record.request_id)
+                        .fetch_one(&mut *tx).await?;
+                    ensure!(stands, approvals::WITHDRAWN);
                 }
                 sql::query("INSERT INTO managed_agent_calls (call_id, parent_session_id, request_id, revision, document, document_sha256, request_document, child_session_id, state, owner_turn, request_notify_parent) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) ON CONFLICT DO NOTHING")
                     .bind(&record.call_id).bind(&record.placement.parent_session_id).bind(&record.request_id)
@@ -322,6 +347,9 @@ macro_rules! implementation {
                     .bind(owner_turn)
                     .bind(request_notify_parent)
                     .execute(&mut *tx).await?;
+                for (session, pass) in fences {
+                    Self::fence_again(&mut tx, session, pass).await?;
+                }
                 sql::commit(tx).await?;
                 let existing = self.managed_call_request(&record.placement.parent_session_id, &record.request_id)
                     .await?.ok_or_else(|| anyhow::anyhow!("managed call admission missing"))?;

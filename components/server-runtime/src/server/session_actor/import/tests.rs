@@ -33,15 +33,20 @@ use crate::{
     prompt_origin::{DeliveryOrigin, PromptDispatchRecord, RequestCaller},
     remote_runtime::RemoteRuntime,
     runtime_router::RuntimeRouter,
+    serve_args::ServeArgs,
     server::{
         background_jobs,
         peer_notices::tests::worker,
         principal::tests::store,
         restore_hub_from_store,
         session_actor::{Command, SessionActor, reports::Reports, sought},
+        startup_restore::{locate_domains, locate_moved, locate_records},
     },
     session_import::StoredSession,
-    store::Store,
+    store::{
+        ApprovalDecision, ApprovalDecisionInput, ApprovalNoticeInput, ApprovalScopeKind,
+        ApprovalState, NewApproval, RecordApprovalOutcome, Store,
+    },
     transcript::sqlite::TranscriptTables,
 };
 
@@ -74,6 +79,24 @@ pub(super) struct Desk {
 fn ledger_in(copy: &Path) -> Option<PathBuf> {
     let home = copy.join("ledger");
     home.join("home.sqlite3").exists().then_some(home)
+}
+
+/// Tell the Store of a copy what is in the ledger beside it, with every step of a
+/// start that does so. The restore refuses a Store whose folders have moved to a
+/// ledger that it does not know. Not here: the marks of sessions, which are in the
+/// ledger of the test, and the sign-ins, which are in a file that nobody copies.
+async fn locate(store: &Store, copy: &Path) {
+    let mut args = ServeArgs::test_plugin_check(copy);
+    if let Some(home) = ledger_in(copy) {
+        store.locate_transcripts(home.clone()).await.unwrap();
+        store.settle_transcript_marks().await.unwrap();
+        let config = copy.join("home.json");
+        std::fs::write(&config, json!({"state_dir": home}).to_string()).unwrap();
+        args.home_admission_config = Some(config);
+    }
+    locate_moved(&args, store).await.unwrap();
+    locate_records(&args, store).await.unwrap();
+    locate_domains(&args, Some(store)).await.unwrap();
 }
 
 /// A Hub whose changes are stored.
@@ -136,13 +159,10 @@ impl Desk {
     /// The Hub of a real start, without any Machine.
     pub async fn on_copy(copy: &Path) -> Self {
         let dir = tempfile::tempdir_in(copy).unwrap();
-        let ledger = ledger_in(copy);
         let store = store(copy).await;
-        if let Some(home) = &ledger {
-            store.locate_transcripts(home.clone()).await.unwrap();
-        }
+        locate(&store, copy).await;
         let mut desk = Self::open(store, dir).await;
-        desk.ledger_copy = ledger;
+        desk.ledger_copy = ledger_in(copy);
         restore_hub_from_store(&desk.store, &desk.hub)
             .await
             .unwrap();
@@ -157,11 +177,9 @@ impl Desk {
         let clock = Instant::now();
         let store = store(copy).await;
         store.runs_session_actors();
-        if let Some(home) = &self.ledger_copy {
-            store.locate_transcripts(home.clone()).await.unwrap();
-        }
         let home = self.dir.path().join("home");
         store.settle_session_marks(Some(home), None).await.unwrap();
+        locate(&store, copy).await;
         let (stop, stopped) = watch::channel(false);
         let (hub, writer) = hub_of(&store, stopped);
         restore_hub_from_store(&store, &hub).await.unwrap();
@@ -922,6 +940,91 @@ async fn what_the_actor_changed_comes_back() {
     for cmid in ["head", "overdue"] {
         assert_eq!(desk.submit(cmid), PromptAdmission::Duplicate, "{cmid}");
     }
+    desk.nothing_left();
+    desk.end().await;
+}
+
+/// A person has to answer first. The move says so, and it changes nothing about the
+/// approval; one that comes during the export stops the last step too.
+#[tokio::test]
+async fn a_session_with_a_pending_approval_stays_on_either_side() {
+    let mut desk = Desk::new(full()).await;
+    let ask = |id: &str| NewApproval {
+        approval_id: id.into(),
+        parent_session_id: S.into(),
+        request_id: id.into(),
+        scope_kind: ApprovalScopeKind::Preset,
+        scope_value: "astra-max".into(),
+        request_fingerprint: "fp".into(),
+        agent: "codex".into(),
+        purpose_json: "\"review\"".into(),
+        summary: "check".into(),
+        reason: "preset_approval_required".into(),
+        preset: Some("astra-max".into()),
+        deferred_call_json: Some("{}".into()),
+        expires_at_ms: DUE,
+        now_ms: 1,
+    };
+    let answered = async |store: &Store, id: &str| {
+        let decline = ApprovalDecisionInput {
+            approval_id: id.into(),
+            decision: ApprovalDecision::Decline,
+            decline_notice: Some(ApprovalNoticeInput {
+                notice_text: "declined".into(),
+                clear_generation: 0,
+            }),
+        };
+        let done = store.decide_approval_batch(S, &[decline], 1, 2).await;
+        done.unwrap();
+        store
+            .execute_for_test("DELETE FROM approval_notices")
+            .await
+            .unwrap();
+    };
+    let store = desk.store.clone();
+    let waiting = async |id: &str| {
+        let row = store.managed_call_approval(S, id).await.unwrap().unwrap();
+        row.state == ApprovalState::Waiting
+    };
+
+    store
+        .record_pending_approval(&ask("apr-in-the-hub"))
+        .await
+        .unwrap();
+    let error = desk.moves().to_actor(S).await.unwrap_err();
+    assert!(
+        format!("{error:#}").contains("pending_approval"),
+        "{error:#}"
+    );
+    assert!(waiting("apr-in-the-hub").await);
+    answered(&store, "apr-in-the-hub").await;
+    desk.moves().to_actor(S).await.unwrap();
+
+    let asked = store
+        .record_approval_of_actor(&ask("apr-of-the-actor"))
+        .await;
+    assert!(matches!(
+        asked.unwrap(),
+        RecordApprovalOutcome::Recorded { .. }
+    ));
+    let error = desk.moves().to_hub(S).await.unwrap_err();
+    assert_eq!(reasons(&error), ["pending_approval"]);
+    assert!(waiting("apr-of-the-actor").await);
+    answered(&store, "apr-of-the-actor").await;
+
+    let (state, _) = desk.moves().export(S).await.unwrap();
+    let asked = store.record_approval_of_actor(&ask("apr-too-late")).await;
+    assert!(matches!(
+        asked.unwrap(),
+        RecordApprovalOutcome::Recorded { .. }
+    ));
+    let error = desk.moves().hand_over(S, &state).await.unwrap_err();
+    assert_eq!(reasons(&error), ["pending_approval"]);
+    assert_eq!(desk.owned(), Some(1));
+    assert!(waiting("apr-too-late").await);
+    answered(&store, "apr-too-late").await;
+    desk.moves().to_hub(S).await.unwrap();
+    assert_eq!(desk.owned(), None);
     desk.nothing_left();
     desk.end().await;
 }

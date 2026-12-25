@@ -136,7 +136,12 @@ pub(in crate::server) async fn back(
         let said = |error: anyhow::Error| format!("{error:#}");
         let mut reasons = returns.give_back(state, member).await.map_err(said)?;
         // Only when nothing else keeps it, so that a refused deletion stops nothing.
-        let work = |reason: &String| matches!(reason.as_str(), "work" | "watch" | "notice");
+        let work = |reason: &String| {
+            matches!(
+                reason.as_str(),
+                "work" | "watch" | "notice" | "pending_approval"
+            )
+        };
         if !reasons.is_empty() && reasons.iter().all(work) {
             // The return can take a while, and the owner may want to keep it now.
             if !is_still_there(state, root, at) {

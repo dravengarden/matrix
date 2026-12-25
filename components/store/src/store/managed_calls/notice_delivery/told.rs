@@ -4,7 +4,7 @@
 
 use anyhow::ensure;
 
-use super::super::{Record, Request, State, matches_request};
+use super::super::{Leased, Record, Request, State, matches_request};
 use super::projection::{Kinds, notice_tables};
 use super::{NoticeDeliveryState, Result, notice_kind_or_call, notice_table};
 use crate::store::notices::{
@@ -45,15 +45,22 @@ impl Store {
         Ok(())
     }
 
-    /// [`Self::admit_managed_call_in_turn`] for a parent that has granted a lease.
+    /// [`Self::admit_managed_call_in_turn`] for sessions that have granted a lease.
     pub async fn admit_leased_managed_call(
         &self,
         record: &Record,
         request: &Request,
         owner_turn: Option<i64>,
+        leased: Leased<'_>,
     ) -> Result<Record> {
         Self::check_call_admission(record, request)?;
-        on_pool!(self, db => db.admit_managed_call(record, request, owner_turn, true).await)
+        on_pool!(self, db => db.admit_managed_call(record, request, owner_turn, leased).await)
+    }
+
+    /// A call that this session is an end of. For its lease, so the call is still in
+    /// the main Store.
+    pub async fn managed_call_of(&self, session: &str, call: &str) -> Result<Option<Record>> {
+        on_pool!(self, db => db.managed_call_of(session, call).await)
     }
 
     /// The notices of a moved session that neither its answer nor its transcript

@@ -249,13 +249,18 @@ impl<B: PoolBackend, E: ActorPackExecutor> Moves<'_, B, E> {
     }
 
     /// The Hub would send a notice that has no end yet, also one that the session
-    /// has sent or taken back. A watch that the session has may have no lease.
+    /// has sent or taken back. It would also start a call that a person approves. A
+    /// watch that the session has may have no lease.
     async fn waits_in_the_store(&self, session: &str) -> Result<Option<Refusal>> {
         let waiting = self.store.waiting_notices(session).await?;
         if self.store.waits_in_a_watch(session).await? {
             return Ok(Some(Refusal::Hub("watch")));
         }
-        Ok((!waiting.is_empty()).then_some(Refusal::Hub("notice")))
+        if !waiting.is_empty() {
+            return Ok(Some(Refusal::Hub("notice")));
+        }
+        let asked = self.store.has_open_approval(session).await?;
+        Ok(asked.then_some(Refusal::Hub("pending_approval")))
     }
 
     /// Write what the actor has into the main Store. The actor still decides.
@@ -295,6 +300,8 @@ impl<B: PoolBackend, E: ActorPackExecutor> Moves<'_, B, E> {
     /// # Errors
     /// When it does, or when the ledger did not take it.
     pub async fn hand_over(&self, session: &str, state: &State) -> Result<()> {
+        // No new one is recorded any more, but one may have come during the export.
+        Stays::check(self.waits_in_the_store(session).await?)?;
         let version = uuid::Uuid::new_v4().simple();
         let state = Box::new(state.clone());
         let step = Command::Move(Box::new(Move::Hub { state }));

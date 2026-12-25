@@ -223,6 +223,12 @@ async fn next_step(
         return Step::Done;
     }
     let parent = record.placement.parent_session_id.as_str();
+    if record.cancel_requested_at_ms.is_none()
+        && matches!(record.state, State::Queued | State::Starting)
+        && super::leased::waits(state, record)
+    {
+        return Step::Wait(POLL);
+    }
     if !ensure_call_tails(state, parent, &record.child_session_id).await {
         return Step::Wait(POLL);
     }
@@ -414,7 +420,7 @@ async fn claim(state: &Arc<AppState>, store: &Store, record: &Record) -> Step {
             return Step::Again;
         }
     }
-    match store.managed_call_may_start(record).await {
+    match super::leased::may_start(state, store, record).await {
         Ok(true) => {}
         Ok(false) => {
             advance(state, store, record, fail("parent_unavailable", None)).await;

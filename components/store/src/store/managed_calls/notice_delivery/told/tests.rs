@@ -204,11 +204,15 @@ async fn rows_of_a_moved_session(url: &str) {
     // Admission counts on the lease, not on the old row.
     let (record, request) = make_notify_call("s", "c", "r", true);
     assert!(store.admit_managed_call(&record, &request).await.is_err());
-    let admitted = store.admit_leased_managed_call(&record, &request, Some(4));
+    let leased = Leased {
+        parent: true,
+        ..Leased::default()
+    };
+    let admitted = store.admit_leased_managed_call(&record, &request, Some(4), leased);
     assert!(admitted.await.unwrap() == record);
     let mut started = record.clone();
     started.state = State::Running;
-    let refused = store.admit_leased_managed_call(&started, &request, None);
+    let refused = store.admit_leased_managed_call(&started, &request, None, leased);
     assert!(refused.await.is_err());
 
     admitted_commands(&store).await;
