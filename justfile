@@ -1131,6 +1131,12 @@ legacy-inventory-check:
     bun test --timeout 60000 ./tools/check-legacy-inventory_test.ts
     bun tools/check-legacy-inventory.ts
 
+# Tests the script that could tell a gate for client changes from a full one. No
+# gate asks it yet.
+gate-scope-check:
+    bun x --no-install biome format tools/gate-scope.ts tools/gate-scope_test.ts
+    bun test --timeout 60000 ./tools/gate-scope_test.ts
+
 perf-antipattern-check:
     bun tools/check-perf-antipatterns.ts
 
