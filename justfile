@@ -1365,6 +1365,7 @@ check-gate: toolchain-check
         kill -- "-${job%%:*}" 2>/dev/null || kill "${job%%:*}" 2>/dev/null || true
       done
       { exec 9>&-; } 2>/dev/null || true
+      if [[ ${serial:-0} == 1 ]]; then echo "gate: serialized build lanes at $gate_memory_mib MiB ($tokens tokens)"; fi
       rm -rf -- "$logs"
     }
     trap cleanup EXIT
@@ -1375,10 +1376,10 @@ check-gate: toolchain-check
     exec 9<>"$js_fifo"
     # Coordinate the 6 concurrent Cargo lanes through one POSIX FIFO jobserver
     # so they share the CPU quota instead of spawning 6 * nproc rustc jobs.
-    cores="$(bash tools/gate-cores.sh)"
-    tokens=$((cores > 4 ? cores - 4 : 2))
+    source tools/gate-memory.sh
+    gate_budget
     printf "%${tokens}s" "" | tr ' ' '+' >&9
-    echo "gate: $cores CPUs, $tokens shared compile jobs"
+    bash tools/gate-memory.test.sh > /dev/null
     cargo_js="MAKEFLAGS=--jobserver-auth=fifo:$js_fifo"
     export MATRIX_CHECK_DEDUPE=1
     rm -f target/test-graph/artifacts.json
@@ -1390,6 +1391,7 @@ check-gate: toolchain-check
       setsid bash -c 'SECONDS=0; env "${@:3}" just "$2"; status=$?; echo "($2 took ${SECONDS}s)"; echo "$status" >"$1.status"; exit "$status"' \
         background "$logs/$name" "$name" "$@" >"$logs/$name.log" 2>&1 &
       pending+=("$!:$name")
+      if ((serial)) && [[ "$name" != test-rust-clock ]]; then collect_named "$name"; fi
     }
     collect() {
       local job="$1" status=0
@@ -1586,8 +1588,8 @@ warm-lanes:
     js_fifo="$js_dir/jobserver.fifo"
     mkfifo "$js_fifo"
     exec 9<>"$js_fifo"
-    cores="$(bash tools/gate-cores.sh)"
-    tokens=$((cores > 4 ? cores - 4 : 2))
+    source tools/gate-memory.sh
+    gate_budget
     printf "%${tokens}s" "" | tr ' ' '+' >&9
     export MAKEFLAGS="--jobserver-auth=fifo:$js_fifo"
     lane() {
@@ -1597,13 +1599,9 @@ warm-lanes:
       echo "warm: $1 exit $status after ${SECONDS}s"
       if ((status != 0)); then tail -n 20 "$log"; fi
     }
-    lane test-graph-build &
-    lane clippy &
-    lane test-rust-slices-build &
-    lane release-sources-check &
-    lane zed-check &
-    lane claude-remote-relay &
-    lane antigravity-remote-relay &
+    for name in test-graph-build clippy test-rust-slices-build release-sources-check zed-check claude-remote-relay antigravity-remote-relay; do
+      if ((serial)); then lane "$name"; else lane "$name" & fi
+    done
     wait
 
 # Run RECIPE through the private compiler cache described above.
