@@ -253,6 +253,27 @@ account. **Nothing is held**, because no normal value was ever measured, and a d
 a Machine that comes back legitimately starts many workers. A limit follows later on the
 measured numbers. The brake for a Controller that crashes in a loop is separate work.
 
+### What a host caller does after a refusal
+
+A refused direct call wrote nothing. Checked in the code: no caller drops input that it
+would keep after another error of the ledger, and none repeats faster than each 2 s,
+except the one immediate second try of a client's command.
+
+| Caller | After a refusal |
+|---|---|
+| Client command to a session | Tried once more, then the ledger is asked: "not stored". The client may repeat it with its ID |
+| Queue maintenance of a session | Error. The next look, 2 s later, decides anew from the state |
+| Reports of the Hub and the Machine | Kept in memory in their order, tried each 2 s. A stop loses them as it does today |
+| Leases and notices from rows of the main Store | Error. Before the row exists the lease is given up or ends at its deadline; after it the follower repeats |
+| Prompt of the superagent | Error, nothing sent. Its next round decides anew |
+| Pause and view at the start; settling of moved drafts | Noted in the Store or the ledger, and repeated at the next start or round |
+| Move of a session | The ledger is asked who has it, as after any failed commit |
+| Catalog, library, preferences, calls, tasks, workflows | Error to the caller. Recorded removals and transfers are resumed |
+| Notifications | The row stays due, and the next round takes it |
+| Automations, swarms | Error to the caller. Only "stale revision" is repeated at once |
+| Session supervisor, quota | Error. The next observation carries the whole state again |
+| Admission of a session | Error to the caller, who repeats it with its ID |
+
 ### The alarm
 
 An alarm is a row of its own, written in the commit that stores the hold and never
