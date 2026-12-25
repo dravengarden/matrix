@@ -15,7 +15,7 @@ text is this file at `3a2b409fd`. No product code exists.
 | Risk | Decided for each review by hand | **Derived** from what a component may do: high, medium, low. Unknown is high | Owner |
 | Line to TypeScript | About 92,000 lines of Rust [M] | About **142,000** [M]: also notices, agents, superagent, review choice, folder views | Owner: Rust only where it is worth it |
 | Limit of 40,000 lines a crate, order of 12 splits | Planned | **Dropped** | They bring almost no speed (section 12) |
-| This text | One file | Three: this one, [contracts.md](contracts.md) (sections 2 to 11, decisions unchanged, figures of the trial shortened) and [risk.md](risk.md) (sections 13 and 14, new) | Shorter to read |
+| This text | One file | Four: this one, [contracts.md](contracts.md) (sections 2 to 11, decisions unchanged, figures of the trial shortened) and [risk.md](risk.md) (sections 13 and 14, new); briefs for the first steps in [steps-now.md](steps-now.md) | Shorter to read |
 | Work before the old server is gone | None | Four small steps that touch no file of the running batches | Speed first |
 
 The three crates replace `pack-host`, `session`, `transcript`, `accounts`, `auth`,
@@ -45,6 +45,14 @@ Crates that exist today stay as they are: merging them back would cost work and 
 9. The first domain that moves is the views of Signals, then preferences.
 10. The cloud control plane shares the contracts for messages and samples. Its settings
     schema stays in Rust.
+
+11. The coordinator approves ordinary high-risk changes, with a review by a model of a third
+    party, Astra or Neon. **Loosening a protection or lowering a level stays with the
+    owner.**
+12. Two families review prompts, accounts, credentials, approvals, deletion and deployment
+    as soon as the actor in question has its own directory. The scope is that directory, its
+    contract and the contracts it uses.
+13. What is not high risk gets the light checks only. Every release has the full gate.
 
 **Open for the owner** are the questions at the end of "Migration".
 
@@ -256,7 +264,7 @@ API does **not** save the rebuild. The incremental cache makes it cheaper, nothi
 **What does help**, in this order: business code that is not Rust; the end of the old server
 (55,000 lines in `src/core` and the tables of the main store); tests in crates of their own,
 because 156 of 427 commits with Rust changed only tests [M]; building only the tests of
-named packages (`just test-rust-focus`, ready on its branch).
+named packages (`just test-rust-focus`, in batch 49).
 
 **What the split never speeds up:** a change of the store or the session, the run time of
 the gate, a release build, and anything that touches the root manifest. The root manifest
@@ -269,6 +277,9 @@ These are in [risk.md](risk.md). In short:
 
 - Everything of an actor or critical part is in one directory with one manifest. Others see
   only its contract.
+- A small gate alone may send, start, delete or approve; the rest asks it. With gates
+  everywhere 35% of the lines are high instead of 99%, and before the migration 63% of the
+  commits with production code would have been. During the migration it is 85%.
 - The level (high, medium, low) follows from what the component may do. The host refuses
   what is not declared. No manifest means high.
 - `just risk` says what a change touches, why, and what it needs. The gate fails if that is
@@ -342,7 +353,7 @@ what a running Controller, Machine or worker does. Hours are of agents [A].
 
 | Step | Gain | Risk | Hours, releases |
 | --- | --- | --- | --- |
-| **N1.** Everybody uses `just test-rust-focus` (ready on its branch, goes with batch 48) | Edit in the store 63 → 41 s, in the runtime 42 → 18 s [M] | None: the gate builds everything as before | 0, 0 |
+| **N1.** Everybody uses `just test-rust-focus` (in batch 49) | Edit in the store 63 → 41 s, in the runtime 42 → 18 s [M] | None: the gate builds everything as before | 0, 0 |
 | **N2.** `just risk`, the capability list and manifests with lists of present paths. It only reports | Agents know before they start. Needed for the light lane | None; new files only | 6, 0 |
 | **N3.** Light lane for changes without Rust | 10 → 3 min for 73 of the last 500 commits, **if they come alone**. In a batch with Rust: nothing | A wrong level. Unknown is high, and a release has the full gate | 3, 0 |
 | **N4.** Test shell for the ledger, new directory only. After the storm guard is merged | Edit and test in 1 to 2 s instead of 16 or more. Only 5 of 500 commits, but these are the delicate ones | None; the sources stay in place | 2, 0 |
@@ -407,15 +418,11 @@ Rust actor's effect ID or send it a message, is done [C].
 
 ### Questions for the owner
 
-1. May the coordinator approve ordinary high changes on the evidence, so that only
-   loosening needs you? Recommended.
-2. Two model families for the six areas of the table in section 14? Recommended. It about
-   doubles their review cost.
-3. Start N2 to N4 now? Recommended. N5 as a trial after batch 49.
-4. May a change without high parts enter the integration branch with the light lane, while
-   every release has the full gate? Recommended.
-5. A crate only after 30 quiet days: the ledger then becomes one at the end of January at
+1. A crate only after 30 quiet days: the ledger then becomes one at the end of January at
    the earliest. Its test shell gives the speed before that. Agreed?
+2. The first table of levels in [risk.md](risk.md) needs one approval.
+3. The limit for the mechanism: at most 40% of the commits with production code are high
+   three months after the split, else it is simplified. Agreed?
 
 ### Biggest risks
 
