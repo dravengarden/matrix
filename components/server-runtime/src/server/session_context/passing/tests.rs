@@ -50,8 +50,8 @@ async fn give(host: &Arc<Host>, n: usize) {
     commands.give("s", &tell(n, 0)).await.unwrap();
 }
 
-/// The session was asked and did not take the notice. That comes again later, so
-/// [`settle`], which waits for no time, would never end.
+/// The session was asked and did not take the notice. That comes again later, and
+/// [`settle`] would bring it forward.
 async fn offered(host: &Host) {
     while host.deliver_due().await.unwrap() > 0 {}
 }
