@@ -394,7 +394,7 @@ impl BrowserManager {
         status: &unit::UnitStatus,
     ) -> Result<Arc<Instance>> {
         ensure!(
-            browser_floor_permits(record.policy_variant),
+            browser_floor_permits(record.policy_variant, record.network),
             "browser floor refused"
         );
         let providers = Arc::clone(&self.providers);

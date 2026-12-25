@@ -71,18 +71,15 @@ impl BrowserManager {
             return true;
         }
         // A latch another path set (a stop that was then abandoned, or a
-        // waiter that counted the last denial) is enforced here.
-        let latched = instance.latched_reason();
-        if let Some(reason) = latched {
+        // waiter that counted the last denial), an expired deadline, or loss
+        // of Machine floor authorization is enforced immediately on this tick.
+        if let Some(reason) = instance
+            .latched_reason()
+            .or_else(|| (now >= instance.deadline()).then_some(Reason::Deadline))
+            .or_else(|| require_live_floor(instance).err())
+        {
             let event = self
                 .stop_instance(instance, reason, StopMode::Forced, None)
-                .await;
-            self.send_state(event);
-            return true;
-        }
-        if now >= instance.deadline() {
-            let event = self
-                .stop_instance(instance, Reason::Deadline, StopMode::Forced, None)
                 .await;
             self.send_state(event);
             return true;
@@ -302,7 +299,7 @@ impl BrowserManager {
 
     /// The socket scan and runtime directory checks.
     fn recheck_unlatched(&self, instance: &Arc<Instance>) -> Result<(), Recheck> {
-        if !browser_floor_permits(instance.policy_variant) {
+        if !browser_floor_permits(instance.policy_variant, instance.network) {
             return Err(Recheck::Stop(Reason::ConfinementUnverified));
         }
         let denied = match verify::scan_sockets_periodic(&instance.cgroup_dir) {
@@ -465,7 +462,7 @@ pub(super) fn require_live_floor(instance: &Instance) -> Result<(), Reason> {
     if let Some(reason) = instance.latched_reason() {
         return Err(reason);
     }
-    if !browser_floor_permits(instance.policy_variant) {
+    if !browser_floor_permits(instance.policy_variant, instance.network) {
         latch_forced(instance, Reason::ConfinementUnverified);
         return Err(Reason::ConfinementUnverified);
     }

@@ -12,8 +12,12 @@ pub(super) enum StopMode {
     Replacement,
 }
 
-fn p10_browser_open_allowed(instance_id: &str, variant: PolicyVariant) -> bool {
-    browser_floor_permits(Some(variant))
+fn p10_browser_open_allowed(
+    instance_id: &str,
+    variant: PolicyVariant,
+    network: Option<BrowserNetwork>,
+) -> bool {
+    browser_floor_permits(Some(variant), network)
         && crate::machine_floor::p10_runtime::check_browser_admission(
             instance_id,
             crate::machine_floor::configured() && variant != PolicyVariant::Guarded,
@@ -52,14 +56,19 @@ impl BrowserManager {
         if existing.network == network
             && existing.policy_variant.unwrap_or(PolicyVariant::Default) == variant
         {
-            if crate::machine_floor::p10_runtime::check_browser_admission(
-                &existing.instance_id,
-                crate::machine_floor::configured() && variant != PolicyVariant::Guarded,
-                true,
-            )
-            .is_err()
+            if !browser_floor_permits(Some(variant), network)
+                || crate::machine_floor::p10_runtime::check_browser_admission(
+                    &existing.instance_id,
+                    crate::machine_floor::configured() && variant != PolicyVariant::Guarded,
+                    true,
+                )
+                .is_err()
             {
-                tracing::warn!(?variant, "browser reuse denied by Machine admission policy");
+                tracing::warn!(
+                    ?variant,
+                    ?network,
+                    "browser reuse denied by Machine admission policy"
+                );
                 return refuse(Reason::ConfinementUnverified);
             }
             // A positive capability may predate a host policy change.
@@ -116,8 +125,12 @@ impl BrowserManager {
         // runs this one with it whatever the open names; an existing unit
         // was started (or kept at adoption) only with it.
         let network = self.enforced_network.or(network);
-        if !p10_browser_open_allowed(&instance_id, variant) {
-            tracing::warn!(?variant, "browser open denied by Machine admission policy");
+        if !p10_browser_open_allowed(&instance_id, variant, network) {
+            tracing::warn!(
+                ?variant,
+                ?network,
+                "browser open denied by Machine admission policy"
+            );
             return hibernated(Reason::ConfinementUnverified);
         }
         // Browser instances are plain per-account tabs, independent of any

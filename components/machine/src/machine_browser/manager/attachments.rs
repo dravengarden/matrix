@@ -15,10 +15,8 @@ impl BrowserManager {
             Ok(instance) => instance,
             Err(event) => return (*event).with_request(request_id),
         };
-        if !browser_floor_permits(instance.policy_variant) {
-            return instance
-                .state(Some(request_id.into()))
-                .with_reason(Reason::ConfinementUnverified);
+        if let Err(reason) = supervision::require_live_floor(&instance) {
+            return instance.state(Some(request_id.into())).with_reason(reason);
         }
         if !matches!(
             instance.live.lock().phase,
@@ -389,7 +387,7 @@ impl BrowserManager {
         url: &str,
         attachment_id: Option<&str>,
     ) -> Result<(), Navigation> {
-        if !browser_floor_permits(instance.policy_variant) {
+        if !browser_floor_permits(instance.policy_variant, instance.network) {
             return Err(Navigation::Violation(Reason::ConfinementUnverified));
         }
         let held = |instance: &Instance| {
