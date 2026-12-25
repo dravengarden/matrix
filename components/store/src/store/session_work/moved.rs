@@ -27,7 +27,7 @@ macro_rules! work_here {
     () => {
         " AND NOT EXISTS (SELECT 1 FROM agent_api_operations AS moved \
          WHERE moved.owner_user_id = 'matrix.moved' AND moved.parent_session_id = '' \
-           AND moved.request_hash = 'moved' AND moved.operation_id = CASE work.work_kind \
+           AND moved.request_hash LIKE 'moved%' AND moved.operation_id = CASE work.work_kind \
              WHEN 'managed_call' THEN 'calls' \
              WHEN 'pending_approval' THEN 'calls' \
              WHEN 'background_command' THEN 'tasks' \
@@ -47,7 +47,7 @@ pub(in crate::store) use work_here;
 /// here in a transaction. If a move came between the two, this is another number, and
 /// nobody saw all of the work.
 pub(in crate::store) const MOVED: &str = "(SELECT COUNT(*) FROM agent_api_operations \
-    WHERE owner_user_id = 'matrix.moved' AND parent_session_id = '' AND request_hash = 'moved' \
+    WHERE owner_user_id = 'matrix.moved' AND parent_session_id = '' AND request_hash LIKE 'moved%' \
       AND operation_id IN ('calls', 'tasks', 'workflows', 'watches', 'notices'))";
 
 /// The work that the ledger has.

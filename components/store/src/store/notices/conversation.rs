@@ -38,7 +38,7 @@ struct Cleared {
 async fn all_moved(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<bool> {
     let moved: i64 = sql::query_scalar(
         "SELECT COUNT(*) FROM agent_api_operations \
-         WHERE owner_user_id = ?1 AND parent_session_id = '' AND request_hash = 'moved' \
+         WHERE owner_user_id = ?1 AND parent_session_id = '' AND request_hash LIKE 'moved%' \
            AND operation_id IN ('calls', 'tasks', 'workflows', 'watches', 'notices')",
     )
     .bind(MARKS)

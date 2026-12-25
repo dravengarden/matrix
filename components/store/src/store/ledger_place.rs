@@ -403,7 +403,8 @@ fn generation(db: &Connection, name: &str) -> Result<String> {
     Ok(db.query_row(&query, [], |row| row.get(0))?)
 }
 
-/// A mark with the generation of its move.
+/// A mark with the generation of its move. A query over the marks has to compare only
+/// what is before the colon.
 fn move_mark(step: &str, generation: &str) -> String {
     format!("{step}:{generation}")
 }
