@@ -2460,6 +2460,47 @@ mod tests {
         assert!(runtime.pending_for_test().is_empty());
     }
 
+    /// A prompt that leaves while the recovery waits for its turn keeps the worker.
+    #[tokio::test]
+    async fn an_idle_recovery_yields_to_a_prompt_that_was_first() {
+        for prompt_first in [true, false] {
+            let root = TestDir::new();
+            let (hub, intent) = recovered_session_fixture(&root);
+            let runtime = RemoteRuntime::for_test(hub.clone(), vec![]);
+            let supervisor = remote_supervisor(hub.clone(), Arc::clone(&runtime), root.0.clone());
+            let (tx, mut left) = tokio::sync::mpsc::channel(4);
+            hub.set_dispatch_tx(tx);
+            hub.set_status("s", Status::Running, None);
+            let handoff = RecoveryHandoff {
+                key: crate::session_agent_key::SessionAgentKey::new("s", 1),
+                intent,
+            };
+            let recovered = std::thread::scope(|scope| {
+                let delivery = supervisor.lifecycle.lock();
+                let recovery = scope.spawn(|| {
+                    let idle = || !hub.session_has_in_flight_prompt("s");
+                    supervisor.recover_idle_execution("s", handoff, idle)
+                });
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                if prompt_first {
+                    let person = crate::prompt_origin::RequestCaller::Person;
+                    hub.submit("s", "text".into(), vec![], Some("a".into()), &person);
+                    assert!(left.try_recv().is_ok());
+                }
+                drop(delivery);
+                recovery.join().unwrap()
+            });
+            assert_eq!(recovered.is_none(), prompt_first);
+            assert_eq!(runtime.pending_for_test().is_empty(), prompt_first);
+            let status = if prompt_first {
+                Status::Running
+            } else {
+                Status::Starting
+            };
+            assert_eq!(hub.status("s"), Some(status));
+        }
+    }
+
     #[tokio::test]
     async fn recovered_prompt_uses_one_admission_before_any_worker_launch() {
         let root = TestDir::new();
