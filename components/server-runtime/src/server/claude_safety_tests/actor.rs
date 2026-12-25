@@ -9,6 +9,7 @@ mod refusals;
 mod renamed;
 mod repeated;
 mod settled_pause;
+mod storms;
 mod supervised;
 
 use std::{
@@ -39,6 +40,7 @@ use crate::{
     actor_ledger::{CoreMessage, CoreTx, EffectOutcome, WriteClass},
     actor_runtime::{
         ACCOUNT_REFUSED, EffectHandler, EffectHandlers, EffectReply, EffectRequest, PASSES, Turn,
+        UNSTARTED,
         tests::{Backend, Executor, Host, open, request},
     },
     machine_protocol::MachineCapacity,
@@ -290,12 +292,13 @@ async fn packs_that_hang_neither_hold_nor_repeat_a_prompt() {
     let mut actors = Actors::start(directory.path(), &machine).await;
     let hang = |tx: &CoreTx<'_, SessionTables>| {
         for n in 0..40 {
-            tx.send(&CoreMessage {
+            let sent = tx.send(&CoreMessage {
                 owner_scope: "owner/session",
                 component: "default",
                 recipient: &format!("pack-{n}"),
                 payload: b"\"pause\"",
             })?;
+            assert_eq!(sent, crate::actor_ledger::CoreSent::Queued);
         }
         Ok(())
     };
