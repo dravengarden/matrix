@@ -972,6 +972,58 @@ impl Hub {
         Some((rollback, restored))
     }
 
+    /// Sessions of `machine` that still start because of a reload, and whether
+    /// the stop of their old worker may have left.
+    pub(crate) fn starting_provider_reloads(&self, machine: Option<&str>) -> Vec<(String, bool)> {
+        let starting: Vec<String> = {
+            let sessions = self.inner.sessions.lock();
+            let here = |s: &&Session| {
+                s.meta.status == Status::Starting
+                    && s.cold_tail.is_none()
+                    && machine.is_none_or(|machine| s.meta.machine_id == machine)
+            };
+            let sessions = sessions.values().filter(here);
+            sessions.map(|s| s.meta.id.clone()).collect()
+        };
+        let reloads = starting.into_iter().filter_map(|id| {
+            let (rollback, ..) = self.load_provider_reload_rollback(&id)?;
+            Some((id, rollback.phase == reload::Phase::StopAttempted))
+        });
+        reloads.collect()
+    }
+
+    /// The connection that would bring the stop is gone. From now on the record
+    /// is that of an interrupted reload, as after a Controller restart: it gives
+    /// a worker that is still there its release back. False while the stop, or
+    /// the reload's own write, may still arrive.
+    pub(crate) async fn give_up_reload_stop(&self, session_id: &str, waited: bool) -> bool {
+        let Some((mut rollback, undo, _)) = self.load_provider_reload_rollback(session_id) else {
+            return false;
+        };
+        if !reload::stop_is_lost(rollback.phase, undo, waited) {
+            return false;
+        }
+        let target = (
+            rollback.target_version.as_str(),
+            rollback.target_digest.as_str(),
+        );
+        let timeout = std::time::Duration::from_secs(1);
+        let committed =
+            self.confirm_provider_reload_committed_with_wake(session_id, target, timeout, None);
+        if !matches!(committed.await, ReloadCommitOutcome::Confirmed) {
+            return false;
+        }
+        rollback.phase = reload::Phase::BeforeStopAttempt;
+        rollback.stop_command_id = None;
+        let mut rollbacks = self.inner.provider_reload_rollbacks.lock();
+        let slot = ProviderReloadRollbackSlot {
+            restored: true,
+            ..ProviderReloadRollbackSlot::new(rollback, Commit::Confirmed, None)
+        };
+        rollbacks.insert(session_id.to_owned(), slot);
+        true
+    }
+
     /// Commit a restart-recovered rollback into Hub ONLY after SQL confirmed
     /// `rollback_provider_reload` for `(rollback.target_version, rollback.target_digest)`.
     pub(crate) fn commit_restarted_provider_reload_rollback(

@@ -3,6 +3,7 @@
 //! Claude do not leave through the lane, so their cases ask the handler itself.
 mod after_restarts;
 mod evidence;
+mod interrupted_update;
 mod lost_connections;
 mod notices;
 mod refusals;

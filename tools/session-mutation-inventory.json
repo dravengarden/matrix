@@ -2900,7 +2900,7 @@
     "call:record_local_stop_attempt_without_store": 1,
     "call:record_stop_attempt_ack_outcome": 2,
     "call:set_setting": 1,
-    "ordering:sessions": 9,
+    "ordering:sessions": 10,
     "ordering:settings": 3,
     "setting:SESSION_PROVIDER_RELOAD_ROLLBACK_PREFIX": 1,
     "store_write:MarkReloadStopAttempted": 1,
@@ -3428,6 +3428,9 @@
     "call:begin_output": 1,
     "call:finish_output": 1,
     "ordering:runtime_projection_guard": 1
+  },
+  "src/remote_runtime/interrupted_reload.rs": {
+    "call:set_status_if_revision": 1
   },
   "src/remote_runtime/inventory.rs": {
     "ordering:runtime_projection_guard": 1

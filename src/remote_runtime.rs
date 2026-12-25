@@ -49,6 +49,7 @@ mod cache_events;
 mod departing_cleanup;
 mod hibernation;
 mod highwaters;
+mod interrupted_reload;
 mod subagent_delivery;
 #[cfg(test)]
 mod undelivered_replay_tests;
@@ -257,6 +258,7 @@ pub struct Shared {
     /// sequence whose admission or call-notice settlement was retryable/unresolved.
     unresolved_highwater_floors: Mutex<HashMap<(String, String), u64>>,
     snapshot_admission: native_admission::SnapshotAdmission,
+    interrupted_reloads: interrupted_reload::Interrupted,
     notify: mpsc::UnboundedSender<()>,
     pump_observation: pump_observation::PumpObservation,
     command_counter: AtomicU64,
@@ -416,6 +418,7 @@ impl RemoteRuntime {
                 highwaters: Mutex::new(Arc::new(RuntimeHighwaters::new())),
                 unresolved_highwater_floors: Mutex::new(HashMap::new()),
                 snapshot_admission: native_admission::SnapshotAdmission::default(),
+                interrupted_reloads: interrupted_reload::Interrupted::default(),
                 notify,
                 pump_observation: pump_observation::PumpObservation::default(),
                 command_counter: AtomicU64::new(seed_counter()),
@@ -527,6 +530,7 @@ impl RemoteRuntime {
                 highwaters: Mutex::new(Arc::new(RuntimeHighwaters::new())),
                 unresolved_highwater_floors: Mutex::new(HashMap::new()),
                 snapshot_admission: native_admission::SnapshotAdmission::default(),
+                interrupted_reloads: interrupted_reload::Interrupted::default(),
                 notify,
                 pump_observation: pump_observation::PumpObservation::default(),
                 command_counter: AtomicU64::new(seed_counter()),
@@ -665,10 +669,18 @@ impl RemoteRuntime {
                     return;
                 }
                 runtime.recover_stalled_startups(&mut watch, tokio::time::Instant::now());
+                runtime.settle_interrupted_reloads(Duration::ZERO).await;
                 runtime.refresh_pending_delivery();
                 runtime.refresh_wrap_up_steering();
             }
         });
+    }
+
+    /// See [`interrupted_reload`], as if `later` had passed already.
+    pub async fn settle_interrupted_reloads(&self, later: Duration) {
+        if self.inventory_settled() {
+            interrupted_reload::settle(&self.shared, tokio::time::Instant::now() + later).await;
+        }
     }
 
     /// Content-free reader-stage evidence when the local runtime tunnel stalls.
