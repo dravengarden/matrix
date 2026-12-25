@@ -4,6 +4,7 @@ import { send } from "../store";
 import { rt } from "../store/state";
 import { type BtwState, forgetBtw, getBtw, patchBtw, showBtw } from "./btwStore";
 
+export const BTW_UNSUPPORTED = "Side questions do not work in this session.";
 export const BTW_OPEN = "cowboy:open-btw";
 
 export function openBtw(id: string, focusInput = false) {
@@ -30,7 +31,13 @@ export function askBtw(id: string, text: string) {
 /** Sends a failed question again. Only a person's tap calls this. */
 export function retryBtw(id: string) {
   const state = getBtw(id);
-  if (!state?.failed || state.activeRequest || state.promoting) return;
+  if (
+    !state?.failed ||
+    state.failed.message === BTW_UNSUPPORTED ||
+    state.activeRequest ||
+    state.promoting
+  )
+    return;
   if (rt.state.sessionsById.get(id)?.btw?.supported !== true) return;
   deliverBtw(id, state, state.failed.question);
 }

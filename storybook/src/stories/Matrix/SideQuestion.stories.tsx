@@ -136,8 +136,12 @@ const LONG = {
 const FAILED = {
   failed: {
     question: "Where does the file name come from?",
-    message: "The usage limit of this account is reached.",
+    message: "The usage limit is reached. Try again later.",
   },
+};
+const UNSUPPORTED = {
+  draft: "Which setting controls it?",
+  failed: { ...FAILED.failed, message: "Side question failed" },
 };
 const FOLLOW_UP_FAILED = { ...ANSWERED, ...FAILED };
 
@@ -151,8 +155,14 @@ export const KeyboardOpen = meta.story({
   ...phone,
   args: { state: { draft: "Where does the file name come from?" }, keyboard: true },
 });
-export const NotSupported = meta.story({ ...phone, args: { state: FAILED, unsupported: true } });
+export const NotSupported = meta.story({
+  ...phone,
+  args: { state: UNSUPPORTED, unsupported: true },
+});
 export const DesktopEmpty = meta.story({ args: { state: EMPTY, desktop: true } });
 export const DesktopPending = meta.story({ args: { state: PENDING, desktop: true } });
 export const DesktopAnswer = meta.story({ args: { state: LONG, desktop: true } });
-export const DesktopFailed = meta.story({ args: { state: FOLLOW_UP_FAILED, desktop: true } });
+export const DesktopFailed = meta.story({ args: { state: FAILED, desktop: true } });
+export const DesktopNotSupported = meta.story({
+  args: { state: UNSUPPORTED, desktop: true, unsupported: true },
+});

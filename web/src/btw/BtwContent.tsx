@@ -13,8 +13,16 @@ import { SendDeliveryIcon } from "../SendDeliveryIcon";
 import { appendDraftText } from "../draftStore";
 import { messageBubbleLayoutSx, messageBubbleSurfaceSx } from "../messageBubble";
 import { TranscriptMarkdown, transcriptUserBubbleInlineSx } from "../transcript/TranscriptMarkdown";
-import { Action, LoadingMark, Notice, UI_TOUCH_TARGET, UI_TYPE, uiSize } from "../ui";
-import { askBtw, cancelBtw, discardBtw, promoteBtw, retryBtw } from "./btwActions";
+import {
+  Action,
+  LoadingMark,
+  Notice,
+  UI_TOUCH_TARGET,
+  UI_TYPE,
+  uiFocusControlSx,
+  uiSize,
+} from "../ui";
+import { BTW_UNSUPPORTED, askBtw, cancelBtw, discardBtw, promoteBtw, retryBtw } from "./btwActions";
 import { type BtwState, minimizeBtw, patchBtw } from "./btwStore";
 import { copyAnswer, useBtwCaps, useBtwFork } from "./useBtwSession";
 
@@ -77,7 +85,7 @@ export function BtwClear({ id, state, mobile = false }: BtwProps) {
   );
 }
 
-function Question({ text, failed = false }: { text: string; failed?: boolean }) {
+function Question({ text }: { text: string }) {
   return (
     <Paper
       elevation={0}
@@ -86,7 +94,7 @@ function Question({ text, failed = false }: { text: string; failed?: boolean }) 
         py: { xs: 1, sm: 0.875 },
         ...transcriptUserBubbleInlineSx(theme),
         ...messageBubbleLayoutSx("user"),
-        ...messageBubbleSurfaceSx("user", theme, failed),
+        ...messageBubbleSurfaceSx("user", theme),
       })}
     >
       <TranscriptMarkdown text={text} shrink invert={false} />
@@ -171,7 +179,7 @@ export function BtwBody({
     observer.observe(node);
     for (const child of node.children) observer.observe(child);
     return () => observer.disconnect();
-  }, [active, failed, state.exchanges, state.error, scroll]);
+  }, [active, failed, state.exchanges, state.error, supported, scroll]);
   const empty = !state.exchanges.length && !active && !failed;
   return (
     <Stack
@@ -197,7 +205,7 @@ export function BtwBody({
         follow.current = node.scrollHeight - node.scrollTop - node.clientHeight < 24;
       }}
     >
-      {empty && <BtwEmpty />}
+      {supported && empty && <BtwEmpty />}
       {state.exchanges.map(({ question, answer }, index) => (
         <Stack key={index} sx={{ gap: "inherit" }}>
           <Question text={question} />
@@ -208,7 +216,7 @@ export function BtwBody({
               answer={answer}
               mobile={mobile}
               fork={
-                canFork && index === state.exchanges.length - 1
+                supported && canFork && index === state.exchanges.length - 1
                   ? { busy: state.promoting || !!active }
                   : undefined
               }
@@ -231,22 +239,24 @@ export function BtwBody({
           </Stack>
         </>
       )}
-      {failed && (
-        <>
-          <Question text={failed.question} failed />
+      {failed && <Question text={failed.question} />}
+      {!supported || failed?.message === BTW_UNSUPPORTED ? (
+        <Notice compact tone="neutral">
+          {BTW_UNSUPPORTED}
+        </Notice>
+      ) : (
+        failed && (
           <Notice
             tone="error"
             action={
-              supported && (
-                <Action
-                  density={mobile ? "touch" : "compact"}
-                  disabled={!!active || state.promoting}
-                  onClick={() => retryBtw(id)}
-                  sx={mobile ? { "&&": { minHeight: TOUCH, fontSize: "0.9375rem" } } : undefined}
-                >
-                  Retry
-                </Action>
-              )
+              <Action
+                density={mobile ? "touch" : "compact"}
+                disabled={!!active || state.promoting}
+                onClick={() => retryBtw(id)}
+                sx={mobile ? { "&&": { minHeight: TOUCH, fontSize: "0.9375rem" } } : undefined}
+              >
+                Retry
+              </Action>
             }
             compact
           >
@@ -254,9 +264,9 @@ export function BtwBody({
               {failed.message}
             </Box>
           </Notice>
-        </>
+        )
       )}
-      {state.error && <Notice tone="warning">{state.error}</Notice>}
+      {supported && state.error && <Notice tone="warning">{state.error}</Notice>}
       <ScrollEdges />
     </Stack>
   );
@@ -279,10 +289,11 @@ export function BtwInput({
   const running = !!state.activeRequest;
   const single = !!state.exchanges.length && !caps?.multi_turn;
   const closed = !supported || single || state.promoting;
-  const stop = running && caps?.cancel === true;
+  const stop = supported && running && caps?.cancel === true;
   const size = mobile ? TOUCH : uiSize(30);
   return (
     <Box
+      data-ui-field=""
       sx={(theme) => ({
         display: "flex",
         alignItems: "end",
@@ -292,7 +303,7 @@ export function BtwInput({
         border: `1px solid ${theme.palette.divider}`,
         borderRadius: mobile ? "12px" : "8px",
         bgcolor: "background.default",
-        "&:focus-within": { borderColor: "primary.main" },
+        "&:focus-within": { borderColor: "transparent", ...uiFocusControlSx() },
       })}
     >
       <InputBase
