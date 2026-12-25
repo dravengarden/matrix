@@ -34,6 +34,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 mod claude;
 mod claude_pace;
 mod claude_restore;
+mod crash_brake;
 mod dispatch;
 pub mod http;
 mod logout;
@@ -47,6 +48,9 @@ pub use claude::{
     send_gate, start_wait,
 };
 pub use claude_restore::files_observed;
+pub use crash_brake::{
+    Starts, Uptime, braked, opened_by_hand, start_brake, start_held, waited_until_ms,
+};
 pub use dispatch::{before_dispatch, handoff};
 pub use quota::{
     ConfirmedQuotaHold, QuotaHoldCheck, account_has_active_issue, account_is_stopped,
@@ -440,6 +444,8 @@ pub struct Cache {
     /// account's dispatches and revivals wait for them (fail closed).
     pending_signals: parking_lot::Mutex<HashMap<String, usize>>,
     claude_paces: claude::Paces,
+    /// Set when this process is one of a crash loop.
+    crash_brake: std::sync::OnceLock<crash_brake::Brake>,
     restore: claude_restore::Restore,
     /// Serializes this process's control writers (state, admission, logout)
     /// with every dispatch's eligibility check and handoff.
@@ -698,7 +704,8 @@ pub fn parked_reason(state: &Arc<AppState>, meta: &SessionMeta) -> Option<String
 /// The final, synchronous recheck of a governed session's dispatch at the
 /// prompt handoff (after any asynchronous recovery since
 /// [`before_dispatch`]): the session's visible wait when it must park now.
-pub fn handoff_refusal(state: &Arc<AppState>, session: &str) -> Option<String> {
+/// `cmid` names the prompt.
+pub fn handoff_refusal(state: &Arc<AppState>, session: &str, cmid: Option<&str>) -> Option<String> {
     let meta = state.hub.session_info(session)?.meta;
     let reason = parked_reason(state, &meta)
         .or_else(|| {
@@ -707,7 +714,10 @@ pub fn handoff_refusal(state: &Arc<AppState>, session: &str) -> Option<String> {
                 .flatten()
                 .and_then(|controls| controls.handoff_reason(&meta))
         })
-        .or_else(|| start_wait(state, &meta, true).map(str::to_owned));
+        .or_else(|| {
+            let asked = state.hub.asked_dispatch(session, cmid);
+            start_wait(state, &meta, true, &asked).map(str::to_owned)
+        });
     reason.map(|reason| wait(&reason))
 }
 

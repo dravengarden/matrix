@@ -55,7 +55,7 @@ macro_rules! case {
 
 #[rustfmt::skip]
 const CASES: &[Case] = &[
-    case!("set_paused", |hub| hub.set_paused(S, true)),
+    case!("pause_or_resume", |hub| hub.set_paused(S, true)),
     case!("publish_delivery_hold", |hub| hub.publish_delivery_hold(S, Some("op".into()))),
     Case { name: "dispatch_interrupt_once", act: |hub, turn| {
         hub.publish_delivery_hold(S, Some("op".into()));
@@ -88,7 +88,7 @@ const CASES: &[Case] = &[
         turn();
         show(hub.release_queue_editing_if_epoch(S, "q1", epoch))
     } },
-    case!("reorder_queue", |hub| hub.reorder_queue(S, &order(["q2", "q1"]))),
+    case!("reorder_queue_by", |hub| hub.reorder_queue(S, &order(["q2", "q1"]))),
     case!("reorder_drafts", |hub| hub.reorder_drafts(S, &order(["d2", "d1"]))),
     case!("with_restored_draft", |hub| hub.hold_restored_draft(S, "d2-c")),
     case!("reserve_draft_for_transfer", |hub| hub.reserve_draft_for_transfer(S, "d2").map(|row| row.is_some())),

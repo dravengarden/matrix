@@ -23,7 +23,7 @@ use std::sync::Arc;
 
 use super::super::{
     folder_defaults,
-    session_api::{apply_creation_settings, finalize_creation},
+    session_api::{apply_creation_settings, finalize_creation, new_session_id},
 };
 #[cfg(test)]
 use cowboy_provider_sdk::ExecutionBehavior;
@@ -600,9 +600,12 @@ async fn create_checked(
     if !accepts(&generation.behavior, &executor) {
         return Err("This installed Provider cannot run tools in the selected environment".into());
     }
-    let session_id = request
-        .reserved_id
-        .unwrap_or_else(|| crate::server::session_create_replay::session_id(state));
+    let session_id = new_session_id(
+        state,
+        authenticated,
+        request.reserved_id,
+        request.initial_prompt.as_deref(),
+    );
     let mut registration = state.supervisor.prepare_session_on_with_id(
         &session_id,
         &request.provider,

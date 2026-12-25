@@ -407,6 +407,14 @@ impl AuthenticatedProductRequest {
                 .is_some_and(crate::client_auth::DeviceAccessIdentity::is_automation)
     }
 
+    /// A person at a browser or an app. An unattended program could have a
+    /// device credential of that person, or use a Controller without accounts.
+    pub fn is_signed_in_person(&self) -> bool {
+        self.is_person()
+            && (self.cookie_session.as_ref())
+                .is_some_and(|session| session.principal_class == "human")
+    }
+
     pub fn account_write_refusal(&self) -> Option<Response> {
         (!self.is_person()).then(|| {
             (

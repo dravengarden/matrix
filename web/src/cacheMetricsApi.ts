@@ -1,3 +1,4 @@
+import type { Envelope } from "./protocol";
 import { apiFetch, apiFetchJson } from "./api/httpClient";
 import { expectHttpOk } from "./httpResponse";
 import type { MetricSegment } from "./InfoMetricVisuals";
@@ -163,6 +164,8 @@ export interface SessionCacheMetricsResponse {
   strategy: SessionCacheStrategyView;
   idle_ms?: number | null;
   model_idle_ms?: number | null;
+  /** Client evidence at fetch time. The server clock can span turns. */
+  modelActivityInTurn?: boolean;
   context_used?: number | null;
   context_stale?: boolean;
   active_turn?: boolean;
@@ -370,4 +373,62 @@ export function formatColdResumeAdvisory(
     return null;
   }
   return `Idle ${formatIdleGap(idleMs)} with ~${formatCompactTokens(contextUsed)} context · automatic renewal is disabled by host policy; consider Clear or a fresh session before starting a new task.`;
+}
+
+export interface ProviderSevenDayCacheSummary {
+  cachedShare: number | null;
+  observedTurns: number;
+}
+
+/** Aggregate 7-day observed cached-input share across one Provider's account responses. */
+export function aggregateProviderCacheShare(
+  responses: readonly {
+    totals: {
+      cached_read_tokens: number | null;
+      observed_cache_input_tokens: number | null;
+      observed_cache_turns: number;
+    };
+  }[],
+): ProviderSevenDayCacheSummary | null {
+  let cachedRead = 0;
+  let observedInput = 0;
+  let observedTurns = 0;
+  for (const response of responses) {
+    const read = response.totals.cached_read_tokens;
+    const input = response.totals.observed_cache_input_tokens;
+    if (typeof read === "number" && typeof input === "number" && input > 0) {
+      cachedRead += Math.max(0, read);
+      observedInput += Math.max(0, input);
+      observedTurns += Math.max(0, response.totals.observed_cache_turns);
+    }
+  }
+  if (observedTurns <= 0 || observedInput <= 0) return null;
+  return {
+    cachedShare: Math.min(1, Math.max(0, cachedRead / observedInput)),
+    observedTurns,
+  };
+}
+
+// Mirror the Controller's model activity events. Only the first observation
+// changes the selector, so streaming cannot keep restarting the debounce.
+export function hasTurnModelActivity(
+  timeline: readonly Envelope[] | undefined,
+  watermark: number,
+): boolean {
+  if (!timeline) return false;
+  for (let i = timeline.length - 1; i >= 0; i--) {
+    const event = timeline[i]!;
+    if (event.seq <= watermark || event.kind === "turn_end") break;
+    if (event.kind !== "update") continue;
+    const kind = event.update.sessionUpdate;
+    if (kind === "user_message_chunk") break;
+    if (
+      kind === "agent_message_chunk" ||
+      kind === "agent_thought_chunk" ||
+      kind === "usage_update" ||
+      kind === "cowboy_cache_request_observed"
+    )
+      return true;
+  }
+  return false;
 }

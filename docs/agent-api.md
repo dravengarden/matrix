@@ -2355,7 +2355,11 @@ or an operation belongs to an explicit host/native/identity boundary.
 ## Send delivery
 
 `queue.submit` uses `delivery: "next_turn"` by default: idle sessions dispatch,
-busy sessions queue, and a manually paused queue remains held. `front: true`
+busy sessions queue, and a manually paused queue remains held. When a person
+settled a session whose prompts may already have been sent, only a person resumes it or
+sends past its pause: `sessions.pause`, `sessions.retry`, `queue.send`,
+`queue.force_send` and forced or steering `queue.submit` are rejected, and an
+ordinary `queue.submit` waits. `front: true`
 changes queue position without interrupting. `delivery: "interrupt"` explicitly
 cancels current work and places this message first. Legacy `force: true` remains
 supported; contradictory choices are rejected.

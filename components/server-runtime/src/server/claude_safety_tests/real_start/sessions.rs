@@ -27,6 +27,7 @@ use crate::store::preferences::faults::{KILL_AT, failing_at};
 
 mod held;
 mod prompts;
+mod settled;
 mod widgets;
 
 /// The only Provider whose sessions may move.
@@ -44,7 +45,7 @@ pub(super) async fn runs(dir: &Path, machine: &Machine) -> HubController {
 /// the format.
 pub(super) fn moves(controller: &HubController, dir: &Path) -> Arc<SessionMoves> {
     let floor = dir.join("sessions-floor.json");
-    let reader = crate::ledger_format::SESSIONS;
+    let reader = crate::ledger_format::GUARD;
     let text = json!({"schema": 1, "readerSchema": reader}).to_string();
     std::fs::write(&floor, text).unwrap();
     let home = &controller.served.as_ref().unwrap().home;
@@ -863,7 +864,7 @@ fn an_actor_pauses_before_anything_else_and_once_for_each_request() {
     // main Store had the answer.
     process(async {
         let controller = runs(dir, &machine).await;
-        give(&controller, Rule::Pause { on: false }).await;
+        give(&controller, Rule::PersonResumes).await;
         controller.end(End::Crash).await;
     });
     gone(dir);

@@ -6,8 +6,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
 use super::{
-    Attempt, Authority, Effect, EffectClass, ExecutionState, HomeWriter, ResourceBinding,
-    core_rows, effects,
+    Attempt, Authority, Effect, EffectClass, ExecutionState, HoldReason, HomeWriter, Lane,
+    ResourceBinding, Source, core_rows, effects, guard,
     ledger::{check_epoch, now_ms},
     resources,
 };
@@ -17,12 +17,14 @@ const STEP: usize = 256;
 const STEP_BYTES: usize = 1024 * 1024;
 
 /// What the host adds to a transition that it runs as a turn.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 pub struct TurnMeta<'a> {
     /// The Pack component that evaluated the turn. An actor keeps its first.
     pub component: Option<&'a str>,
     /// The queue entry this turn takes.
     pub delivery: Option<i64>,
+    /// Who asks, if it takes none.
+    pub source: Source,
     /// The input and what the actor made of it, for its history. The ledger
     /// keeps the whole state instead if there is none.
     pub record: Option<&'a [u8]>,
@@ -70,6 +72,15 @@ pub struct Delivery {
 pub struct ParkedDelivery {
     pub id: i64,
     pub kind: String,
+    pub actor: String,
+    pub attempts: i64,
+    pub error: Option<String>,
+}
+
+/// An effect that nobody tries again before [`HomeWriter::release_effect`].
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+pub struct HeldEffect {
+    pub effect: String,
     pub actor: String,
     pub attempts: i64,
     pub error: Option<String>,
@@ -255,7 +266,7 @@ pub fn component_of(db: &Connection, actor: &str) -> Result<Option<String>> {
 }
 
 /// Call after the actor's row and before the commit.
-pub(super) fn record_turn(tx: &Connection, actor: &str, meta: TurnMeta<'_>) -> Result<()> {
+pub(super) fn record_turn(tx: &Connection, actor: &str, meta: &TurnMeta<'_>) -> Result<()> {
     if let Some(component) = meta.component {
         tx.execute(
             "INSERT OR IGNORE INTO actor_components VALUES(?,?)",
@@ -291,7 +302,11 @@ pub(super) fn report(tx: &Connection, effect_id: &str, payload: &[u8]) -> Result
          ON CONFLICT(effect_id) DO UPDATE SET reported=1",
         [effect_id],
     )?;
-    Ok(())
+    let actor = tx
+        .prepare_cached("SELECT actor FROM effects JOIN log USING(receipt) WHERE effect_id=?")?
+        .query_row([effect_id], |row| row.get(0))?;
+    let source = Source::Effects;
+    guard::pay(tx, &Lane { actor, source }, guard::cost(payload), now_ms())
 }
 
 /// The actors a query is about, by how their names start.
@@ -332,7 +347,8 @@ pub trait LedgerReads {
         now: i64,
         limit: usize,
     ) -> Result<Vec<Delivery>> {
-        let mut query = self.db().prepare_cached(
+        let eligible = guard::eligible();
+        let mut query = self.db().prepare_cached(&format!(
             "SELECT d.id,d.epoch,d.kind,d.recipient,l.actor,sender.owner_scope,
                 coalesce(rc.component,CASE WHEN recipient.actor IS NULL THEN sc.component END),
                 d.payload,d.at_ms,d.attempts,d.undelivered
@@ -348,9 +364,10 @@ pub trait LedgerReads {
                 WHERE first.recipient=d.recipient AND first.parked=0 AND first.due_at_ms<=?1
                     AND NOT EXISTS(SELECT 1 FROM log s JOIN deleted USING(actor)
                         WHERE s.receipt=first.receipt)
+                    AND {eligible}
                 ORDER BY first.due_at_ms,first.id LIMIT 1)
-             ORDER BY d.id LIMIT ?2",
-        )?;
+             ORDER BY d.id LIMIT ?2"
+        ))?;
         let (prefixes, wanted) = to.parameters()?;
         let limit = i64::try_from(limit)?;
         let rows = query.query_map(params![now, limit, prefixes, wanted], |row| {
@@ -389,7 +406,9 @@ pub trait LedgerReads {
         let (prefixes, wanted) = to.parameters()?;
         let mut query = self.db().prepare_cached(&sql)?;
         let next = query.query_row(params![now, prefixes, wanted], |row| row.get(0));
-        Ok(next.optional()?)
+        // What is due in a slowed lane comes with the next point of that lane.
+        let slowed = guard::next_after(self.db(), now)?;
+        Ok(next.optional()?.into_iter().chain(slowed).min())
     }
 
     fn delivery_counts(&self) -> Result<DeliveryCounts> {
@@ -417,6 +436,26 @@ pub trait LedgerReads {
                 actor: row.get(2)?,
                 attempts: row.get(3)?,
                 error: row.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Unsettled effects that failed [`MOST_TRIES`] times.
+    fn held_effects(&self, limit: usize) -> Result<Vec<HeldEffect>> {
+        let mut query = self.db().prepare(
+            "SELECT s.effect_id,l.actor,s.attempts,s.error FROM effect_schedule s
+                JOIN effects e USING(effect_id) JOIN log l USING(receipt)
+             WHERE s.attempts>=? AND e.charged IS NULL
+                AND l.actor NOT IN (SELECT actor FROM deleted)
+             ORDER BY e.receipt,s.effect_id LIMIT ?",
+        )?;
+        let rows = query.query_map(params![MOST_TRIES, i64::try_from(limit)?], |row| {
+            Ok(HeldEffect {
+                effect: row.get(0)?,
+                actor: row.get(1)?,
+                attempts: row.get(2)?,
+                error: row.get(3)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -495,6 +534,36 @@ impl LedgerReads for HomeWriter {
     }
 }
 
+/// Whether the entry is parked, or gone.
+fn is_parked(tx: &Connection, id: i64) -> Result<bool> {
+    let parked = tx
+        .query_row("SELECT parked FROM deliveries WHERE id=?", [id], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    Ok(parked.unwrap_or(true))
+}
+
+const fn tried_out(reason: HoldReason, points: i64) -> guard::Zero {
+    guard::Zero {
+        reason,
+        points,
+        until_ms: None,
+        enforced: true,
+    }
+}
+
+/// Owe the owner a word about an entry that is parked.
+fn entry_alarm(tx: &Connection, id: i64, reason: HoldReason, tries: i64) -> Result<()> {
+    let actor: String =
+        tx.query_row("SELECT recipient FROM deliveries WHERE id=?", [id], |row| {
+            row.get(0)
+        })?;
+    let source = guard::lane_of(tx, id, &actor)?.map(|lane| lane.source.key());
+    let lane = (actor.as_str(), source.as_deref().unwrap_or_default());
+    guard::alarm(tx, lane, tried_out(reason, tries), now_ms())
+}
+
 impl HomeWriter {
     /// Try `id` again at `due_at_ms`. Only a failure `attempts` counts
     /// towards parking; an entry a turn has taken meanwhile is gone.
@@ -506,11 +575,54 @@ impl HomeWriter {
         park: bool,
         error: &str,
     ) -> Result<()> {
-        self.db.execute(
+        let tx = self.immediate()?;
+        let parks = park && !is_parked(&tx, id)?;
+        tx.execute(
             "UPDATE deliveries SET attempts=?2,due_at_ms=?3,parked=?4,error=?5 WHERE id=?1",
             params![id, attempts, due_at_ms, park, bounded(error)],
         )?;
+        if parks {
+            entry_alarm(&tx, id, HoldReason::FailedTurns, attempts)?;
+        }
+        tx.commit()?;
         Ok(())
+    }
+
+    /// `id` could not be tried, through no fault of its own. The first time it waits
+    /// `delay_ms`, then twice as long each time, up to `most_ms`. After [`MOST_TRIES`] it
+    /// is parked. True if this call parked it.
+    pub fn delivery_unavailable(
+        &mut self,
+        id: i64,
+        (delay_ms, most_ms): (i64, i64),
+        error: &str,
+    ) -> Result<bool> {
+        let tx = self.immediate()?;
+        if is_parked(&tx, id)? {
+            return Ok(false);
+        }
+        let tries: i64 = tx.query_row(
+            "INSERT INTO guard_tries VALUES(?,1)
+             ON CONFLICT(delivery) DO UPDATE SET unavailable=unavailable+1 RETURNING unavailable",
+            [id],
+            |row| row.get(0),
+        )?;
+        let delay = delay_ms.saturating_mul(1 << (tries - 1).clamp(0, 30));
+        let park = tries >= MOST_TRIES;
+        let error = if park {
+            format!("not tried after {tries} attempts: {error}")
+        } else {
+            error.into()
+        };
+        tx.execute(
+            "UPDATE deliveries SET due_at_ms=?2,parked=?3,error=?4 WHERE id=?1",
+            params![id, now_ms() + delay.min(most_ms), park, bounded(&error)],
+        )?;
+        if park {
+            entry_alarm(&tx, id, HoldReason::Attempts, tries)?;
+        }
+        tx.commit()?;
+        Ok(park)
     }
 
     /// The turn for `id` had already committed.
@@ -526,7 +638,12 @@ impl HomeWriter {
         } else {
             "DELETE FROM deliveries WHERE id=? AND parked=1"
         };
-        let resolved = self.db.execute(sql, [id])? == 1;
+        let tx = self.immediate()?;
+        let resolved = tx.execute(sql, [id])? == 1;
+        if resolved {
+            tx.execute("DELETE FROM guard_tries WHERE delivery=?", [id])?;
+        }
+        tx.commit()?;
         self.work_queued |= resolved && retry;
         Ok(resolved)
     }
@@ -534,11 +651,26 @@ impl HomeWriter {
     /// After [`MOST_TRIES`] nobody looks at it again until [`Self::release_effect`].
     /// Its outcome stays what it was: a limit proves nothing.
     pub fn effect_failed(&mut self, id: &str, due_at_ms: i64, error: &str) -> Result<()> {
-        self.db.execute(
+        let tx = self.immediate()?;
+        let attempts: i64 = tx.query_row(
             "INSERT INTO effect_schedule(effect_id,attempts,due_at_ms,error) VALUES(?1,1,?2,?3)
-             ON CONFLICT(effect_id) DO UPDATE SET attempts=attempts+1,due_at_ms=?2,error=?3",
+             ON CONFLICT(effect_id) DO UPDATE SET attempts=attempts+1,due_at_ms=?2,error=?3
+             RETURNING attempts",
             params![id, due_at_ms, bounded(error)],
+            |row| row.get(0),
         )?;
+        // Exactly once: nobody tries it again after this.
+        if attempts == MOST_TRIES {
+            let actor: String = tx.query_row(
+                "SELECT l.actor FROM effects JOIN log l USING(receipt) WHERE effect_id=?",
+                [id],
+                |row| row.get(0),
+            )?;
+            let source = Source::Effects.key();
+            let zero = tried_out(HoldReason::Attempts, attempts);
+            guard::alarm(&tx, (&actor, &source), zero, now_ms())?;
+        }
+        tx.commit()?;
         Ok(())
     }
 

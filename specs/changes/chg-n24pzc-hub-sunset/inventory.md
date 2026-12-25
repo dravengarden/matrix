@@ -102,7 +102,7 @@ The in-memory request ledger of `external_intake` becomes `seen_ops` (Stage 10).
 
 | Keys | Target | Stage |
 | --- | --- | --- |
-| `session_in_flight_prompts`, `session_steer_reservations`, `session_delivery_hold`, `session_delivery_policy`, `session_held_sends`, `session_queue_paused`, `session_failure_hold`, `session_stop_asked`, `session_timer_restart`, `session_cancelled_prompts`, `session_removed_prompts`, `session_resource_wait`, `session_uncertain_effect_ack`, `session_owner_turn_lost`, `session_turn_budget`, `session_turn_grants`, `session_pending_undelivered_notices`, `session_output_pause`, `session_waiting_moves`, `session_waiting_deletion` | `session` turn state | 7 |
+| `session_in_flight_prompts`, `session_steer_reservations`, `session_delivery_hold`, `session_delivery_policy`, `session_held_sends`, `session_queue_paused`, `session_pause_reason`, `session_failure_hold`, `session_stop_asked`, `session_timer_restart`, `session_cancelled_prompts`, `session_removed_prompts`, `session_resource_wait`, `session_uncertain_effect_ack`, `session_owner_turn_lost`, `session_turn_budget`, `session_turn_grants`, `session_pending_undelivered_notices`, `session_output_pause`, `session_waiting_moves`, `session_waiting_deletion` | `session` turn state | 7 |
 | `session_tools`, `session_capabilities`, `session_review_effort`, `session_mcp_default`, `session_mcp_bindings`, `session_config_revert`, `session_subagent_policy`, `session_swarm_policy`, `session_workflow_agent_policy`, `session_context_rollover` | `session` configuration | 7 |
 | `session_context`, `session_context_carrier`, `session_context_paid_consent`, `session_cleared_native`, `session_cleared_worker`, `session_fork`, `session_continued_from`, `session_spawned_from`, `session_created_by`, `session_handoff_resumed`, `session_subagent_parent`, `session_swarm_identity`, `session_workflow_agent_identity`, `session_trigger` | `session` lineage | 7 |
 | `session_hibernated`, `session_dormant_since`, `session_startup_history`, `session_startup_cleanup` | `session` state while the worker is stopped or its start failed | 7 |
@@ -133,8 +133,9 @@ Not constants, but keys of the same table:
 | --- | --- |
 | `queue`, `drafts`, `deferred_scheduled_drafts`, `steer_reservations`, `reserved_recovery_cmids`, `committed_parked_cmids`, `activating_recovery_drafts` | `session` state |
 | `editing`, `editing_token`, `editing_epoch` | `session` state with a wake as time limit |
-| `in_flight`, `in_flight_epoch`, `in_flight_dispatch_cmids`, `dispatch_pending`, `durable_handoff_head`, `delivery_hold`, `explicit`, `pending_retired_dispatches`, `active_turn_id`, `active_turn_compacting`, `turn_completion_latched`, `owner_turn_seq`, `owner_turn_absent` | `session` turn state and effect |
+| `in_flight`, `in_flight_epoch`, `in_flight_dispatch_cmids`, `dispatch_pending`, `durable_handoff_head`, `delivery_hold`, `pause_needs_person`, `explicit`, `pending_retired_dispatches`, `active_turn_id`, `active_turn_compacting`, `turn_completion_latched`, `owner_turn_seq`, `owner_turn_absent` | `session` turn state and effect |
 | `dispatched_cmids`, `dispatched_origins`, `dispatched_origin_order` | `seen_ops` |
+| `sent_by_hand` | Memory of this process for the crash-loop brake: which rows a signed-in person sent. The `session` actor keeps it with the item |
 | `pending_echoes`, `pending_echo_order`, `active_echo` | Core ingest lane; matched by effect ID |
 | `log`, `cold_tail`, `history_unavailable`, `output_pause`, `log_bytes`, `event_count`, `reached_start`, `next_seq`, `unpersisted_min_seq`, `history_boundary`, `restored_last_event_at_ms`, `startup_history_only` | Transcript and K3 live buffer |
 | `last_activity`, `last_model_activity`, `usage_evidence`, `compaction_usage`, `restored_context_has_user_message` | `session` state |

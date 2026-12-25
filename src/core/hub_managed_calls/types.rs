@@ -363,6 +363,8 @@ pub(in crate::core) struct NoticeClaims {
     pub(in crate::core) in_flight_pending_commits: HashMap<String, DeferredPendingFlush>,
     /// Sessions whose last pending snapshot the full write queue refused.
     pub(in crate::core) refused_pending_saves: HashSet<String>,
+    /// Notices that wait after a refusal, by session and message ID.
+    pub(in crate::core) refused: HashMap<(String, String), hub_queue::Refused>,
     pub(super) commit_locks: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
     pub(super) teardown_tasks: Vec<tokio::task::JoinHandle<()>>,
     /// Bounded per-session parked recovery cmids (in-lifetime idempotency & non-delivery suppression).

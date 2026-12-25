@@ -964,9 +964,6 @@ pub async fn wake_notices_for_machine(hub: &Hub, store: Option<&Store>, machine_
         .await;
     }
     for meta in hub.session_list() {
-        if meta.status != Status::Exited {
-            continue;
-        }
         let target_matches = meta.machine_id == machine_id
             || meta
                 .execution_binding
@@ -974,6 +971,14 @@ pub async fn wake_notices_for_machine(hub: &Hub, store: Option<&Store>, machine_
                 .and_then(|binding| binding.decode().ok())
                 .is_some_and(|binding| binding.environment.machine_id == machine_id);
         if !target_matches {
+            continue;
+        }
+        hub.machine_returned_for_notices(&meta.id);
+        if meta.status != Status::Exited {
+            continue;
+        }
+        if hub.is_actor_session(&meta.id) {
+            hub.wake_notice_of_actor(&meta.id);
             continue;
         }
         let Some(completion_id) = hub.queue_head_call_notice(&meta.id) else {

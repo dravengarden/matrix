@@ -1,6 +1,8 @@
 //! Rust actors beside a Pack, over a real ledger.
 use super::*;
-use crate::actor_ledger::{Connection, CoreMessage, CoreTables, DeliveryCounts, EffectClass};
+use crate::actor_ledger::{
+    Connection, CoreMessage, CoreSent, CoreTables, DeliveryCounts, EffectClass,
+};
 use futures::future::BoxFuture;
 use serde::Deserialize;
 use tokio::sync::watch;
@@ -282,7 +284,7 @@ async fn say(host: &Host, recipient: &'static str, text: &'static str) -> Result
             payload: json!(text).to_string().as_bytes(),
         })
     });
-    assert!(send.await?);
+    assert_eq!(send.await?, CoreSent::Queued);
     Ok(())
 }
 

@@ -15,6 +15,7 @@ type Decided = Result<Outcome<State, Event, Effect>, Refusal>;
 
 fn open() -> Facts {
     Facts {
+        prompts_held: false,
         open: true,
         context: Context::Open,
         unread: false,
@@ -454,6 +455,7 @@ fn an_edited_timer_stays_a_timer() {
 #[test]
 fn nothing_leaves_while_the_controller_sees_no_way() {
     let facts = Facts {
+        prompts_held: false,
         open: false,
         ..open()
     };
@@ -472,6 +474,7 @@ fn nothing_leaves_while_the_controller_sees_no_way() {
 #[test]
 fn nothing_leaves_while_the_history_cannot_be_read() {
     let facts = Facts {
+        prompts_held: false,
         unread: true,
         ..open()
     };
@@ -487,6 +490,7 @@ fn nothing_leaves_while_the_history_cannot_be_read() {
         command: None,
     };
     let facts = Facts {
+        prompts_held: false,
         unread: true,
         ..open()
     };

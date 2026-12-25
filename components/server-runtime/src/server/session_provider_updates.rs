@@ -13,6 +13,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
+use super::provider_accounts::controls::braked;
 use super::*;
 use crate::core::ProviderUpdateOffer;
 
@@ -462,8 +463,8 @@ pub(super) async fn pass(
         if meta.status == Status::Starting || meta.closing || meta.trashed_at_ms.is_some() {
             continue;
         }
-        // A managed child serves one call and is retired after it; no Update.
-        if state.hub.is_managed_child(&meta.id) {
+        // A managed child is retired after its one call. A crash loop starts no worker.
+        if state.hub.is_managed_child(&meta.id) || braked(&state.accounts, &meta) {
             continue;
         }
         if !state.runtime_router.connected(&meta.machine_id)
@@ -717,6 +718,16 @@ mod tests {
             retention_minimum: 0,
         };
         assert!(state.hub.session_is_cold(&meta.id));
+        assert!(!repin_dormant(state, &before, &target).await, "no Machine");
+        let (runtime, _peer) =
+            super::super::send_delivery::tests::connect_workers(&fixture, Vec::new()).await;
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !runtime.reports_no_worker(&meta.id) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
         assert!(repin_dormant(state, &before, &target).await);
         let after = state.hub.session_info(&meta.id).unwrap().meta;
         assert_eq!(after.provider_generation_digest, "new-digest");

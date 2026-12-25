@@ -225,6 +225,7 @@ fn a_session_that_was_taken_over_keeps_its_notices_as_in_the_hub() {
         let ActorFacts { context, .. } = hub.actor_facts(S);
         let decide = |state: &State, open: bool, command: Command| {
             let facts = Facts {
+                prompts_held: false,
                 open,
                 unread: false,
                 context: context.clone(),

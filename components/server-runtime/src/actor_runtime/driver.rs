@@ -14,8 +14,8 @@ use tokio::{sync::watch, task::spawn_blocking};
 
 use super::{ActorPackExecutor, ActorRuntimeHost, Turn, names, now_ms};
 use crate::actor_ledger::{
-    BackgroundWritesPaused, Delivery, DeliveryKind, LedgerBusy, LedgerReads, ParkedDelivery,
-    Recipients, TransitionPriority, WriteClass,
+    self, BackgroundWritesPaused, Delivery, DeliveryKind, GuardRefused, LedgerBusy, LedgerReads,
+    ParkedDelivery, Recipients, Source, TransitionPriority, WriteClass,
 };
 use crate::home_admission::{AdmissionError, AdmissionOrigin};
 
@@ -61,8 +61,13 @@ fn message_is(error: &anyhow::Error, known: &[&str]) -> bool {
     known.contains(&text.as_str())
 }
 
-/// The delay after a failure that no other input would have avoided.
-fn unavailable(error: &anyhow::Error) -> Option<i64> {
+/// Backups and a full disk hold everything back, for a time that others know.
+pub(super) fn paused(error: &anyhow::Error) -> bool {
+    error.is::<BackgroundWritesPaused>() || error.is::<LedgerBusy>()
+}
+
+/// The first delay after a failure that no other input would have avoided.
+pub(super) fn unavailable(error: &anyhow::Error) -> Option<i64> {
     if message_is(error, &["stale revision"]) {
         return Some(1_000);
     }
@@ -79,8 +84,6 @@ fn unavailable(error: &anyhow::Error) -> Option<i64> {
     (worker_gone
         || error.is::<PoolError>()
         || error.is::<AdmissionError>()
-        || error.is::<BackgroundWritesPaused>()
-        || error.is::<LedgerBusy>()
         || error.is::<tokio::task::JoinError>()
         || message_is(error, &["daily budget exhausted", "stale Home epoch"]))
     .then_some(UNAVAILABLE_MS)
@@ -110,6 +113,8 @@ impl<B: PoolBackend, E: ActorPackExecutor + 'static> ActorRuntimeHost<B, E> {
                 actor: &delivery.actor,
                 component: delivery.component.as_deref(),
                 delivery: Some(delivery.id),
+                // The entry itself says it.
+                source: Source::Host,
                 owner_scope: &delivery.owner_scope,
                 origin: AdmissionOrigin::LocalLoopback,
                 home_epoch,
@@ -137,9 +142,17 @@ impl<B: PoolBackend, E: ActorPackExecutor + 'static> ActorRuntimeHost<B, E> {
         else {
             return Ok(());
         };
-        let (attempts, delay) = match unavailable(&error) {
-            Some(delay) => (delivery.attempts, delay),
-            None => (delivery.attempts + 1, backoff_ms(delivery.attempts)),
+        if error.is::<GuardRefused>() {
+            // No failure: it keeps its place, and the next look leaves it out.
+            return Ok(());
+        }
+        if let Some(delay) = unavailable(&error) {
+            return self.unavailable(delivery, delay, &error).await;
+        }
+        let (attempts, delay) = if paused(&error) {
+            (delivery.attempts, UNAVAILABLE_MS)
+        } else {
+            (delivery.attempts + 1, backoff_ms(delivery.attempts))
         };
         let park = attempts >= MAX_ATTEMPTS;
         if park {
@@ -155,6 +168,30 @@ impl<B: PoolBackend, E: ActorPackExecutor + 'static> ActorRuntimeHost<B, E> {
                 home.delivery_failed(id, attempts, now_ms() + delay, park, &error)
             })
             .await
+    }
+
+    /// Not the entry's own failure, but it is not tried for ever.
+    async fn unavailable(
+        &self,
+        delivery: &Delivery,
+        delay: i64,
+        error: &anyhow::Error,
+    ) -> Result<()> {
+        let (id, text) = (delivery.id, error.to_string());
+        let parked = self
+            .ledger
+            .write_async(WriteClass::Control, move |home| {
+                home.delivery_unavailable(id, (delay, MAX_BACKOFF_MS), &text)
+            })
+            .await?;
+        if parked {
+            tracing::error!(op_id = delivery.op_id, actor = delivery.actor, %error,
+                "Parked an actor delivery that was never possible");
+        } else {
+            tracing::debug!(op_id = delivery.op_id, actor = delivery.actor, %error,
+                "Actor delivery will be retried");
+        }
+        Ok(())
     }
 
     /// Up to `PLACES` due entries of `group`, at most one per actor, and when
@@ -263,6 +300,43 @@ impl<B, E> ActorRuntimeHost<B, E> {
     pub fn resolve_parked(&self, id: i64, retry: bool) -> Result<bool> {
         self.ledger.write(WriteClass::Control, move |home| {
             home.resolve_parked(id, retry)
+        })
+    }
+
+    /// Effects that were tried too often. Their outcome is unknown. Blocking.
+    pub fn held_effects(&self, limit: usize) -> Result<Vec<actor_ledger::HeldEffect>> {
+        self.ledger.read(|db| db.held_effects(limit))
+    }
+
+    /// Try such an effect again. Only for the operator. False if it is not held.
+    /// Blocking.
+    pub fn release_effect(&self, id: String) -> Result<bool> {
+        self.ledger
+            .write(WriteClass::Control, move |home| home.release_effect(&id))
+    }
+
+    /// What the storm guard holds or slows, and how many entries wait there.
+    pub fn held(&self) -> Result<Vec<(actor_ledger::Hold, i64)>> {
+        self.ledger.read(|db| {
+            let held = actor_ledger::holds(db)?.into_iter();
+            held.map(|hold| {
+                let waiting = actor_ledger::waiting(db, &hold.actor, &hold.source)?;
+                Ok((hold, waiting))
+            })
+            .collect()
+        })
+    }
+
+    /// The alarms of the storm guard that nobody has accepted yet.
+    pub fn untold(&self) -> Result<Vec<actor_ledger::Untold>> {
+        self.ledger.read(actor_ledger::untold)
+    }
+
+    /// Let a hold go on, with a full balance. Only for the operator. False if it
+    /// is gone.
+    pub fn release_hold(&self, id: i64) -> Result<bool> {
+        self.ledger.write(WriteClass::Control, move |home| {
+            Ok(home.release_hold(id)?.is_some())
         })
     }
 }

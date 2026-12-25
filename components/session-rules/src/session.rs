@@ -8,10 +8,13 @@
 mod clearing;
 mod configuring;
 mod delivery;
+mod facts;
+mod holding;
 mod items;
 mod leases;
 mod lists;
 mod notices;
+mod pausing;
 mod sending;
 mod transfers;
 mod trashing;
@@ -26,9 +29,11 @@ use super::{
     transfer, trash,
 };
 pub use configuring::{Correction, Settings, corrections};
+pub use facts::{Context, Facts};
 pub use items::{CameBack, Delivery, Editor, Item, Kind, Origin, Schedule, Steered, Text};
 pub use leases::{Ask as LeaseAsk, Lease, Stage as LeaseStage};
 pub use notices::{Row as NoticeRow, Told};
+pub use pausing::PauseReason;
 pub use transfers::{Ask, HeldDraft};
 pub use wakeups::Wakeup;
 pub use wrapping::Refusal as WrapUpRefusal;
@@ -100,6 +105,13 @@ pub struct State {
     pub restart: Option<stop::Restart>,
     pub requests: request::State,
     pub paused: bool,
+    /// Why only a person may resume, or send anything past the pause.
+    #[serde(
+        default,
+        deserialize_with = "pausing::read",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub pause_reason: Option<PauseReason>,
     pub trash: trash::State,
     /// It left the Trash, and what came due there is not settled yet. See
     /// [`Command::KeepMissed`].
@@ -176,6 +188,7 @@ impl State {
             restart: None,
             requests: request::State::default(),
             paused: false,
+            pause_reason: None,
             trash: trash::State::default(),
             restored: false,
             reserved_by: None,
@@ -202,54 +215,6 @@ impl State {
             unattended: 0,
             supervisor: None,
         }
-    }
-}
-
-/// What the caller observed for this command.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Facts {
-    /// A prompt can leave now: the worker can be reached or started, the
-    /// account admits it and there is memory.
-    pub open: bool,
-    /// The stored conversation cannot be read now.
-    pub unread: bool,
-    /// Which prompts the conversation takes.
-    pub context: Context,
-    /// Those of the message IDs in question that were used before.
-    pub known: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum Context {
-    Open,
-    /// Only the prompt with this message ID, if any.
-    Held {
-        except: Option<String>,
-    },
-    /// Another session took over. Completion notices that wait here belong to
-    /// it, and everything else leaves as before.
-    TakenOver,
-}
-
-impl Facts {
-    fn knows(&self, cmid: &str) -> bool {
-        self.known.iter().any(|known| known == cmid)
-    }
-}
-
-impl Context {
-    fn allows(&self, cmid: Option<&str>) -> bool {
-        match self {
-            Self::Open | Self::TakenOver => true,
-            Self::Held { except } => cmid.is_some() && except.as_deref() == cmid,
-        }
-    }
-
-    /// The same for one that waits in the queue.
-    fn lets_go(&self, item: &Item) -> bool {
-        let elsewhere = *self == Self::TakenOver && item.kind == Kind::Notice;
-        !elsewhere && self.allows(item.cmid.as_deref())
     }
 }
 
@@ -378,6 +343,9 @@ pub enum Command {
     Pause {
         on: bool,
     },
+    /// A person lets the queue go on, whatever paused it. See
+    /// [`State::pause_reason`].
+    PersonResumes,
     /// The Hub and the ledger disagreed about this session, and a person left it
     /// to its actor. What the actor knows may be old, so nothing of it leaves
     /// before a person resumes.
@@ -774,6 +742,8 @@ pub enum Refusal {
     /// After a failure a program starts the session once, and only a person after
     /// that.
     StartsFail,
+    /// Prompts may already have been sent, so only a person goes on.
+    NeedsPerson,
     /// The prompt is still on its way.
     NotUnconfirmed,
     /// The prompt may have left under a message ID that nobody looked for.
@@ -827,6 +797,7 @@ impl Rules for Session {
             effects: Vec::new(),
             left: notices::Left::default(),
         };
+        turn.let_persons_pass();
         turn.run(command)?;
         turn.drop_unwanted();
         turn.settle_requests();
@@ -896,8 +867,9 @@ impl Turn<'_> {
             command @ Command::WrapUp { .. } => self.wraps_up(command),
             Command::Edit { id, token } => self.edit(id, token),
             Command::AbandonEdit { id, epoch } => self.abandon_edit(&id, epoch),
-            Command::Pause { on } => {
-                self.pause(on);
+            Command::Pause { on } => self.pause(on),
+            Command::PersonResumes => {
+                self.resume();
                 Ok(())
             }
             Command::AfterHold => {
