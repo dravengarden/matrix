@@ -1715,6 +1715,11 @@
     "call:push_documents": 1,
     "call:record_audit": 1
   },
+  "components/store/src/store/auth/switch.rs": {
+    "call:move_asked_sign_ins": 1,
+    "call:note_sign_ins": 4,
+    "call:set_mark": 1
+  },
   "components/store/src/store/background_commands/queries.rs": {
     "call:enqueue_notice_tx": 1,
     "call:insert_admitted_tx": 1,

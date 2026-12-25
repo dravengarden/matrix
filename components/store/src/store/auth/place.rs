@@ -173,6 +173,10 @@ impl Store {
         matches!(self.moved_sign_ins(), Some(At::Lost(_)))
     }
 
+    pub(super) fn sign_ins_moved(&self) -> bool {
+        self.moved_sign_ins().is_some()
+    }
+
     /// Before a sign-in ends in the file: wait for the confirmations that rely on
     /// one, however long it takes. In the main Store its write lock does this.
     pub(super) async fn ending_sign_ins(&self) -> Option<tokio::sync::RwLockWriteGuard<'_, ()>> {

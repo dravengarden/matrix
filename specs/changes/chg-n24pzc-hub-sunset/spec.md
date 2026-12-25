@@ -5541,7 +5541,7 @@ Before a release can move them:
 
 #### Moving auth
 
-Agreed by the owner on 2026-12-24, see the answers below. There is no switch yet. The rows go
+Agreed by the owner on 2026-12-24, see the answers below. The rows go
 to `auth.sqlite3`, as decided, and not into the ledger. What is said here about a
 source that does not answer holds for either.
 
@@ -5664,6 +5664,35 @@ asked for a sign-in before that and so got the rows left behind.
 
 While the mark is there, the main Store refuses new and changed rows in the tables
 left behind. Only the row of a user can still be added and deleted.
+
+**The switch** (`store/auth/switch.rs`) works like that of the library:
+
+    matrix operator home-domains --domain sign_ins --to home
+
+It only leaves a note, `auth.asked`. The next start moves the sign-ins after the
+migrations and before it looks for them, off the runtime's thread, before any
+background work. `--to main` takes the request back while they are still there.
+
+- No release can do it yet. `ledger_format::AUTH` is provisional, so the request gets
+  `rollback_release_unverified`. The release that may do it needs the number in
+  `WRITES`, and the host's floor has to rule out every release that reads the old rows.
+- One request is one try. After a refusal, or a start that ended during it, the note
+  says why, and no later start tries again until somebody asks again.
+- A request from a backup does not count: the note names the last restore of the main
+  Store. If it is not known whether that was restored, nothing moves.
+- The note has the number of rows of each table and the time it took, and no name.
+
+Who has to sign in again:
+
+| Step | Who |
+| --- | --- |
+| The request, the move, a refused or interrupted move | Nobody. As at any restart, a sign-in that is just going on starts over |
+| The restart after the move | Nobody |
+| The main Store is locked at a start after the move | Nobody. That start ends with the reason |
+| `auth.sqlite3` is missing, damaged or of another move | Nobody, but every request with a sign-in gets 503 until the file is back |
+| The main Store is restored from a backup after the move | Administrators. Invitations are void |
+| The main Store is restored from a backup before the move, the file is not | Every request with a sign-in gets 503: the file does not belong to it. Both have to come from the same backup |
+| `auth.sqlite3` is restored, or its origin counts as restored because the record in the Home is gone | Everybody, also devices, API tokens and push subscriptions. Invitations are void |
 
 **The way back** is the release from step 4, which reads the file. An older release is
 refused by the host's floor. The rows are not copied back, and the mark is not

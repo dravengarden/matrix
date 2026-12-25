@@ -70,6 +70,9 @@ pub const WIDGETS: u32 = 1003;
 /// The enrolled Machines and the tokens to enrol one are in the ledger, no longer in
 /// the main Store.
 pub const MACHINES: u32 = 1014;
+/// Not in the ledger: the sign-ins are in `auth.sqlite3`. It has a number here
+/// because the host's floor has to rule out every release that reads the old rows.
+pub const AUTH: u32 = 1015;
 /// The holds of the accounts are in the ledger, with the fences owed to Machines and
 /// the restores dealt with.
 pub const HOLDS: u32 = 1016;
@@ -94,6 +97,7 @@ const KINDS: &[u32] = &[
     WORK,
     WIDGETS,
     MACHINES,
+    AUTH,
     HOLDS,
 ];
 
