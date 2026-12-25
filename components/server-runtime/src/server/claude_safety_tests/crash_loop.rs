@@ -80,6 +80,17 @@ async fn until_shown(controller: &HubController, session: &str) {
     panic!("{session}: {}", controller.explain().await);
 }
 
+/// The message that a person typed is in the queue again, once.
+async fn until_kept(controller: &HubController, text: &str) {
+    for _ in 0..900 {
+        match controller.seen(text, text).0 {
+            0 => tokio::time::sleep(Duration::from_millis(100)).await,
+            count => return assert_eq!(count, 1, "it is kept once"),
+        }
+    }
+    panic!("{text} is gone: {}", controller.explain().await);
+}
+
 /// Without the brake each of these processes starts one more session.
 #[tokio::test]
 async fn a_loop_of_five_crashes_starts_no_more_than_the_first_one_may() {
@@ -551,12 +562,16 @@ async fn what_waited_during_a_loop_leaves_once_and_in_turn_afterwards() {
     for session in ["typed", "woken", "older"] {
         until_shown(&controller, session).await;
     }
-    assert_eq!(controller.seen("typed", "typed").0, 1, "it is kept");
+    // The wait shows before the prompt is back in the queue.
+    until_kept(&controller, "typed").await;
     let left = (from + run).saturating_duration_since(Instant::now());
     tokio::time::sleep(left).await;
     assert!(machine.delivered().is_empty() && machine.launches() == 0);
 
-    assert!(machine.wait_for(3).await, "{}", controller.explain().await);
+    // Each may leave later than its turn when the disk of a busy host is slow, and
+    // the next one with it. It must not leave earlier.
+    let all = machine.wait_within(3, Duration::from_secs(300)).await;
+    assert!(all, "{}", controller.explain().await);
     let starts = machine.asked_to_start();
     let first = starts[0].1.duration_since(from);
     assert!(first >= run + APART, "{first:?}");
