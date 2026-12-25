@@ -2,8 +2,8 @@
 
 ## Context
 
-Status: **proposed**. No code exists. Work starts after the legacy Hub is gone
-(chg-n24pzc, Stage 11). Points marked **decided** were confirmed by the owner on
+Status: **proposed**. Only a [prototype for presence](#prototype) exists, not deployed.
+Work on the stages starts after the legacy Hub is gone (chg-n24pzc, Stage 11). Points marked **decided** were confirmed by the owner on
 2026-12-25. All others are open until this change has been reviewed.
 
 Today one Controller, a "Home", has all state, and Machines run the workers. Each
@@ -594,6 +594,32 @@ no longer part of this change.
   one, so the change stops no session.
 - Design, message formats, test vectors and the model can be done before the Hub is
   gone. They touch no running code.
+
+### Prototype
+
+The owner decided on 2026-12-25 to build a prototype before G1 and to refactor it later.
+It is `apps/matrix-control-plane`; its README is the runbook. It is not deployed. The first
+deployment opens a path from outside, so the owner approves it first (req-ca5302).
+
+**What exists.** A Worker and the `Fleet` object, for presence only. A small program on
+each Home, outside Matrix, sends one signed report a minute and says separately whether
+Matrix answers its health check. After 15 minutes of silence the object raises a P1, and
+after 3 minutes without a good health check another one. Each incident is told once when it
+opens and once when it ends. Alarms go through a general interface; Hermes is one adapter.
+There is no configuration, directory, account, limit or bundle in it, and it can send
+nothing to a node. An outage of Cloudflare is not noticed.
+
+| Interim | Must become | When |
+| --- | --- | --- |
+| A key for each node (P-256, as Node Keys), pinned in a variable of the Worker | Node Key, role and generation from the netmap. Only the lookup of the key changes | When Cardea publishes the netmap, and before any other function trusts the identity |
+| One HTTPS report a minute, and the last one is stored each time | The WebSocket of the Home, with hibernation; presence is stored only when it changes. The separate reporter stays, as it must outlive Matrix | G1a |
+| Hermes token as a secret of the Worker | A token of Hermes that can only post events. Its present token can do more and must not be used | Before the first deployment |
+| Tables without a version | Versioned schema | Before the object holds anything that a report cannot build again (G1b) |
+| Own lockfile, own check `just control-plane-check` | Part of the common gate | G1a |
+| Open alarms of the monitoring on the host are not passed on | A new closed field in the report | With that monitoring |
+
+The prototype is evidence for none of the requirements below. It keeps to req-gc7a06: a
+report has a closed list of fields, and an unknown one refuses it.
 
 ### What this replaces
 

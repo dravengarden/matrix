@@ -1,0 +1,67 @@
+import { hasExactly, isCount, isFields, isOneOf, parseJson } from "./values";
+
+export const REPORT_PATH = "/v1/report";
+export const SIGNATURE_HEADER = "x-matrix-signature";
+export const MAX_REPORT_BYTES = 1024;
+
+/** What the health check of Matrix said, separate from the Home being alive. */
+export const MATRIX_ANSWERS = ["ok", "failing", "unreachable"] as const;
+export type MatrixAnswer = (typeof MATRIX_ANSWERS)[number];
+
+/** The closed list of health numbers. */
+export const HEALTH_KEYS = ["uptime_s", "load1_milli", "mem_free_mib", "disk_free_mib"] as const;
+export type Health = Readonly<Record<(typeof HEALTH_KEYS)[number], number>>;
+
+export interface Report {
+  readonly v: 1;
+  /** An alias such as "home-1", never a host name. */
+  readonly node: string;
+  readonly seq: number;
+  readonly sent_at_ms: number;
+  /** Commit of the running Matrix release, or null if the host does not know it. */
+  readonly release: string | null;
+  readonly matrix: MatrixAnswer;
+  readonly health: Health;
+}
+
+export type ReportAnswer =
+  | { readonly accepted: true; readonly state: NodeState }
+  | { readonly accepted: false; readonly reason: "clock"; readonly now_ms: number }
+  | { readonly accepted: false; readonly reason: "replay"; readonly last_seq: number };
+
+export const NODE_STATES = ["healthy", "late", "silent", "back"] as const;
+export type NodeState = (typeof NODE_STATES)[number];
+
+const REPORT_KEYS = ["v", "node", "seq", "sent_at_ms", "release", "matrix", "health"];
+
+export function isNodeId(value: unknown): value is string {
+  return typeof value === "string" && /^[a-z][a-z0-9-]{0,31}$/.test(value);
+}
+
+function isHealth(value: unknown): value is Health {
+  return isFields(value) && hasExactly(value, HEALTH_KEYS) && Object.values(value).every(isCount);
+}
+
+export function isRelease(value: unknown): value is string {
+  return typeof value === "string" && /^[0-9a-f]{7,40}$/.test(value);
+}
+
+/** An unknown field refuses the whole report, so nothing else can be sent. */
+export function parseReport(text: string): Report | null {
+  const value = parseJson(text);
+  if (!isFields(value) || !hasExactly(value, REPORT_KEYS)) return null;
+  const { v, node, seq, sent_at_ms, release, matrix, health } = value;
+  if (v !== 1 || !isNodeId(node) || !isCount(seq) || !isCount(sent_at_ms)) return null;
+  if (release !== null && !isRelease(release)) return null;
+  if (!isOneOf(matrix, MATRIX_ANSWERS) || !isHealth(health)) return null;
+  return { v, node, seq, sent_at_ms, release, matrix, health };
+}
+
+/** The label keeps a signature from being valid for any other message of the same key. */
+export function signedBytes(body: Uint8Array): Uint8Array<ArrayBuffer> {
+  const label = new TextEncoder().encode(`matrix.control-plane.report.v1\n${REPORT_PATH}\n`);
+  const joined = new Uint8Array(label.length + body.length);
+  joined.set(label);
+  joined.set(body, label.length);
+  return joined;
+}
