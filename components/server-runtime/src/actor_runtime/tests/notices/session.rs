@@ -379,6 +379,62 @@ async fn a_session_in_the_hub_takes_no_notice_and_loses_none() -> Result<()> {
     Ok(())
 }
 
+/// The Hub may keep a session for ever. Its notices ask less and less often, and the
+/// notice still arrives once as soon as the actor has the session.
+#[tokio::test]
+async fn a_notice_that_nobody_takes_asks_less_and_less_often() -> Result<()> {
+    const DAY_MS: i64 = 24 * 60 * 60 * 1_000;
+    const AGAIN: &str = "kind='wake' AND CAST(payload AS TEXT) LIKE '%\"again\"%'";
+    let dir = tempdir()?;
+    let host = begun(dir.path()).await?;
+    host.ledger().write(WriteClass::Control, |home| {
+        home.core::<SessionTables, _>(|tx| session_rows::give_back(tx, "s"))
+    })?;
+    // Time passes until the next question comes.
+    let pass = |by_ms: i64| {
+        host.ledger().write(WriteClass::Control, move |home| {
+            home.db().execute(
+                "UPDATE core_notices_rows SET updated_at_ms=updated_at_ms-?",
+                [by_ms],
+            )?;
+            let due = format!("UPDATE deliveries SET due_at_ms=0 WHERE {AGAIN}");
+            home.db().execute(&due, [])?;
+            Ok(())
+        })
+    };
+    give(&host, "tell", &tell(0, 0)).await?;
+    let (mut waits, mut turns) = (Vec::new(), 0);
+    while waits.iter().sum::<i64>() < DAY_MS {
+        loop {
+            let done = host.deliver_due().await?;
+            turns += done;
+            if done == 0 {
+                break;
+            }
+        }
+        assert!(turns < 1_000, "after {} ms", waits.iter().sum::<i64>());
+        let next = format!("SELECT at_ms FROM deliveries WHERE {AGAIN}");
+        let wait = host.scalar(&next) - now_ms();
+        pass(wait)?;
+        waits.push(wait);
+    }
+    assert!(waits[0] <= 2_000, "a short hold ends soon: {}", waits[0]);
+    assert!(waits.iter().all(|wait| *wait <= 300_000));
+    assert!(host.parked_deliveries(10)?.is_empty());
+    assert_eq!(row(&host, 0), None);
+
+    host.ledger().write(WriteClass::Control, |home| {
+        home.core::<SessionTables, _>(|tx| session_rows::take(tx, "s"))
+    })?;
+    settle(&host).await?;
+    settle(&host).await?;
+    assert_eq!(row(&host, 0).unwrap().state, "waiting");
+    let session = held(&host);
+    assert_eq!(session.queue.len() + usize::from(session.sent.is_some()), 1);
+    assert_eq!(host.scalar("SELECT count(*) FROM deliveries"), 0);
+    Ok(())
+}
+
 /// The one prompt of a call, given and read as the Controller does it.
 #[tokio::test]
 async fn a_call_gives_its_prompt_once_and_finds_its_turn() -> Result<()> {
