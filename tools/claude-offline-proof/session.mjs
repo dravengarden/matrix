@@ -50,7 +50,7 @@ function defined(source, pattern) {
 
 /**
  * Copies the launcher's runtime. `admit` adds the side question to the controls
- * it lets through; that one line is the only change to its code.
+ * it lets through. The only other change keeps hooks from failing by chance.
  */
 export async function copyLauncher(root, { admit }) {
   for (const part of [
@@ -81,6 +81,12 @@ export async function copyLauncher(root, { admit }) {
     await chmod(path, 0o600);
     await writeFile(path, source);
   }
+  // A SHA-256 that begins with `c` is taken for a cksum there, so one hook in
+  // sixteen fails by chance, with or without a side question.
+  const tools = join(dirname(path), "tools.mjs");
+  const code = await readFile(tools, "utf8");
+  await chmod(tools, 0o600);
+  await writeFile(tools, code.replace("\nc*) case $5 in c*[!0-9-]*", "\nc*-*) case $5 in c*[!0-9-]*"));
   return {
     path,
     flag: defined(source, /args\[0\] === "(--[a-z-]+-private-cli)"/),

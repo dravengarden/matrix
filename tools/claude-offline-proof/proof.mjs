@@ -3,7 +3,7 @@
 //   node proof.mjs --claude PATH --out DIR
 //
 // Every scenario runs twice: through the launcher (a copy that admits the side
-// question, nothing else) and with the plain CLI, whose results are recorded as
+// question) and with the plain CLI, whose results are recorded as
 // its normal behaviour and never judged.
 import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
