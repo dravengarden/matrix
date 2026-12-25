@@ -3772,6 +3772,18 @@ work before the first session that uses calls moves:
 | 7 | Admission locks the parent's old row (`managed_calls.rs:486`, `queries.rs:144`, `peer_watches.rs:83`), which no longer knows about Trash | First take the lease from the session, then insert. A lease without a call ends at its deadline |
 | 7 | `submit_managed_prompt`, `managed_turn`, `discard_managed_prompt` reach into the Hub | The same three as commands of the session, with `round` as above |
 
+Places that still tell the end of something only to the Hub, found by reading. For a
+session with an actor each of them is safe: nothing is sent twice. But the actor learns
+the end late or never. They are decided in Stage 9, each with a test that has the Hub
+and an actor side by side:
+
+| Where | What happens for a session with an actor | Effect |
+| --- | --- | --- |
+| `recover_pending_prompts_on_disconnect` in `src/remote_runtime/notice_recovery/teardown.rs` | It skips a notice that was already written | The actor calls the notice unconfirmed only when its effect gives up, after 240 seconds |
+| `settle_event_undelivered` in `src/remote_runtime/notice_recovery.rs` | A worker that was replaced returns a notice it did not deliver. The report is dropped | The actor never learns it. The notice stays unconfirmed and needs a person |
+| `server/subagents.rs`, `server/background_commands.rs` and `managed_calls/runner/outcome.rs`, where a result was read | They end the claim and the queued copy in the Hub only | The actor may still send the notice once, though its result was read. It has to be told to drop it, as part of the commands and calls of such sessions |
+| `graceful_shutdown` in `src/remote_runtime.rs` | It may call a written prompt "returned" when the Machine is away. Only tests run it | Nobody in production. It goes with the Hub's path |
+
 The inbox has no entry for the echo of a prompt. The Hub therefore settles
 notices from the rows themselves: `project_moved_notices(session, next_seq)`
 after the ledger commit and before the commit of the main Store that advances
