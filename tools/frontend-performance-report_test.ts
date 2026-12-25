@@ -1,7 +1,16 @@
 import { test } from "bun:test";
-import { assertEquals } from "./test-assert.ts";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { assert, assertEquals } from "./test-assert.ts";
 import { performanceBounds } from "../web/src/services/performanceMonitor.ts";
-import { performanceReport } from "./frontend-performance-report.ts";
+import {
+  buildComparisonPolicy,
+  type BuildSamples,
+  compareBuilds,
+  performanceReport,
+  readHistory,
+} from "./frontend-performance-report.ts";
 
 const bounds = performanceBounds;
 const SWITCH_METRIC = "cowboy.client.performance.session_switch.duration";
@@ -139,4 +148,164 @@ test("bounds continuation and reports missing sources instead of claiming an emp
   );
   assertEquals(unavailable.length, 1);
   assertEquals(unavailable[0].fields.issues, "source_unavailable");
+});
+
+interface ComparisonCase {
+  name: string;
+  labels: Record<string, string>;
+  days: { day: string; build: string; bucket_counts: string }[];
+  expected: {
+    day: string;
+    counts: Record<string, number>;
+    regressions: { build: string; over_ms: number[] }[];
+  }[];
+}
+
+const DAY_MS = 86_400_000;
+const comparisonCases = async (): Promise<ComparisonCase[]> =>
+  (
+    await Bun.file(
+      new URL("../contracts/frontend-performance-report.fixture.json", import.meta.url),
+    ).json()
+  ).build_comparison;
+
+/** The fixture days of one comparison window as one record per build. */
+function windowBuilds(entry: ComparisonCase, day: string): BuildSamples[] {
+  const builds = new Map<string, BuildSamples>();
+  for (const row of entry.days) {
+    const age = (Date.parse(day) - Date.parse(row.day)) / DAY_MS;
+    if (age < 0 || age >= buildComparisonPolicy.window_days) continue;
+    const counts = row.bucket_counts.split(",").map(Number);
+    const previous = builds.get(row.build);
+    builds.set(row.build, {
+      build: row.build,
+      buckets: counts.map((count, index) => count + (previous?.buckets[index] ?? 0)),
+      current: age === 0 || previous?.current === true,
+    });
+  }
+  return [...builds.values()];
+}
+
+test("flags the 24 December builds and keeps ordinary neighbouring builds quiet", async () => {
+  for (const entry of await comparisonCases()) {
+    for (const { day, counts, regressions } of entry.expected) {
+      const found = compareBuilds(windowBuilds(entry, day));
+      const count = (status: string) => found.filter((row) => row.status === status).length;
+      assertEquals(
+        {
+          regression: count("regression"),
+          no_change_detected: count("no_change_detected"),
+          insufficient_evidence: count("insufficient_evidence"),
+        },
+        counts,
+        `${entry.name} ${day}`,
+      );
+      assertEquals(
+        found
+          .filter((row) => row.status === "regression")
+          .map((row) => ({
+            build: row.build,
+            over_ms: row.shares.filter((share) => share.regressed).map((share) => share.overMs),
+          })),
+        regressions,
+        `${entry.name} ${day}`,
+      );
+    }
+  }
+});
+
+test("small samples and thin baselines are insufficient evidence", () => {
+  const samples = (fast: number, slow: number) =>
+    performanceBounds.map((_, i) => (i === 5 ? fast : i === 14 ? slow : 0)).concat(0);
+  const build = (rank: number, fast: number, slow: number, current = false): BuildSamples => ({
+    build: `cowboy-v${rank}`,
+    buckets: samples(fast, slow),
+    current,
+  });
+  const earlier = [build(1, 40, 0), build(2, 40, 0), build(3, 40, 0)];
+  const status = (builds: BuildSamples[]) => compareBuilds(builds).map((row) => row.status);
+  assertEquals(status([...earlier, build(4, 10, 10, true)]), ["regression"]);
+  // 19 samples, two earlier builds, or fewer than 100 earlier samples.
+  assertEquals(status([...earlier, build(4, 9, 10, true)]), ["insufficient_evidence"]);
+  assertEquals(status([build(1, 80, 0), build(2, 80, 0), build(4, 10, 10, true)]), [
+    "insufficient_evidence",
+  ]);
+  assertEquals(
+    status([...earlier.map((b) => ({ ...b, buckets: samples(30, 0) })), build(4, 10, 10, true)]),
+    ["insufficient_evidence"],
+  );
+  // Four slow samples are too few to name a build.
+  assertEquals(status([...earlier, build(4, 16, 4, true)]), ["no_change_detected"]);
+  // A second slow build is not measured against the first one.
+  assertEquals(status([...earlier, build(4, 10, 10, true), build(5, 10, 10, true)]), [
+    "regression",
+    "regression",
+  ]);
+});
+
+test("the daily report compares its day with the archived ones and keeps low delivery visible", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "performance-history-"));
+  try {
+    const from = Date.parse("2026-12-24");
+    const day = 13; // The seventh daily report before it is outside the window.
+    const archived = (build: number, milestone: string) =>
+      JSON.stringify({
+        code: "session_switch.histogram",
+        fields: {
+          platform: "web",
+          surface: "desktop",
+          engine: "blink",
+          build: `cowboy-v${build}`,
+          source: "network",
+          milestone,
+          outcome: "completed",
+          observed_begun: 100,
+          delivered_ends: 100,
+          bucket_counts: bounds
+            .map((_, i) => (i === 5 ? 100 : 0))
+            .concat(0)
+            .join(","),
+          bucket_upper_bounds_ms: bounds.map((bound) => bound * 1000).join(","),
+        },
+      });
+    const write = (date: number, lines: string[]) =>
+      Bun.write(join(directory, `2026-12-${date}.jsonl`), `${lines.join("\n")}\n`);
+    await write(day + 4, [archived(9, "end")]);
+    await write(day + 5, [archived(1, "end"), archived(1, "a_later_milestone")]);
+    await write(day + 9, [archived(2, "end"), archived(3, "end")]);
+    const history = await readHistory(directory, from);
+    assertEquals([history.days, history.rows.length], [2, 4]);
+    assertEquals([...history.issues], ["history_day_unavailable"]);
+    // 16 of 24 begun samples arrived in the first batch, all of them slow.
+    const items = [record(16, 14), record(8, 14, 3, 40)];
+    const rows = await performanceReport(
+      async () => report(items),
+      from,
+      from + DAY_MS,
+      "session.switch",
+      history,
+    );
+    const summary = rows.find((row) => row.code === "session_switch.build_comparison_summary");
+    assertEquals(
+      [summary?.fields.regressions, summary?.fields.history_days, summary?.fields.history_issues],
+      [1, 2, "history_day_unavailable"],
+    );
+    const [regression] = rows.filter((row) => row.code === "session_switch.build_comparison");
+    assert(regression);
+    assertEquals(regression.level, "warn");
+    assertEquals(regression.fields.status, "regression");
+    assertEquals(regression.fields.evidence, "incomplete");
+    assertEquals(regression.fields.client_coverage, 0.5);
+    assertEquals(regression.fields.regressed_over_ms, "200,250,500");
+    assertEquals(regression.fields.samples_over, "24,24,24");
+    assertEquals(regression.fields.previous_samples_over, "0,0,0");
+    assertEquals([regression.fields.previous_builds, regression.fields.previous_samples], [3, 300]);
+    // Unreadable rows are named, not silently dropped.
+    await write(day + 10, ["{", archived(4, "end").replace("blink", "Blink!")]);
+    const damaged = await readHistory(directory, from);
+    assert(damaged.issues.has("history_row_incompatible"));
+    assertEquals([...(await readHistory(undefined, from)).issues], ["history_not_configured"]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });
