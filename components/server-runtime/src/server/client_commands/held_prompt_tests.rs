@@ -193,7 +193,7 @@ async fn seen(desk: &Desk) -> Value {
 
 #[tokio::test]
 async fn only_the_signed_in_owner_lets_the_prompts_go_on() {
-    let mut desk = Desk::new("codex").await;
+    let desk = Desk::new("codex").await;
     assert_eq!(seen(&desk).await, Value::Null);
     use_up(&desk).await;
     let hold = desk.host.held().unwrap().pop().unwrap().0;
