@@ -157,7 +157,8 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Reports<B, E> {
         let (id, epoch) = (open.id.clone(), state.editing_epoch);
         tokio::spawn(async move {
             tokio::time::sleep(QUEUE_EDIT_RECONNECT_GRACE).await;
-            hub.release_actor_edit(&session, id, epoch);
+            // The session may be back in the Hub by then.
+            hub.release_edit(&session, id, epoch);
         });
     }
 

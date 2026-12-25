@@ -22,14 +22,6 @@ impl Gate {
         Self { floor, writes }
     }
 
-    /// The gate of a later release, which puts the format in use.
-    #[cfg(any(test, feature = "test-support"))]
-    #[must_use]
-    pub const fn switched(floor: PathBuf) -> Self {
-        let writes = &[SESSIONS];
-        Self { floor, writes }
-    }
-
     /// # Errors
     /// Says why this release, or this host, moves no session.
     pub fn check(&self) -> Result<()> {
@@ -50,5 +42,27 @@ impl Gate {
     /// As [`Self::check`], or when the ledger does not take it.
     pub fn open(&self, tx: &Tx<'_>) -> Result<()> {
         ledger_format::mark_as(tx, &self.floor, SESSIONS, self.writes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Not while a rollback may still select a release that cannot read them.
+    #[test]
+    fn sessions_move_only_when_the_host_refuses_older_releases() {
+        let floor = tempfile::NamedTempFile::new().unwrap();
+        let gate = Gate::new(floor.path().to_owned());
+        let refused = || format!("{:#}", gate.check().unwrap_err());
+        assert_eq!(refused(), "rollback_release_unverified");
+        let reads = |reader: u32| {
+            let floor_text = format!(r#"{{"schema":1,"readerSchema":{reader}}}"#);
+            std::fs::write(floor.path(), floor_text).unwrap();
+        };
+        reads(SESSIONS - 1);
+        assert_eq!(refused(), "rollback_release_unverified");
+        reads(SESSIONS);
+        gate.check().unwrap();
     }
 }
