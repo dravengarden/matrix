@@ -161,6 +161,12 @@ pub(super) fn show_failed_again(hub: &Hub, sessions: &[SessionMeta], heads: &Hea
     }
 }
 
+/// One that is not known here may be of Claude.
+fn retries_slowly(sessions: &[SessionMeta], id: &str) -> bool {
+    let meta = sessions.iter().find(|meta| meta.id == id);
+    meta.is_some_and(|meta| meta.provider != "claude-code")
+}
+
 /// Where the queues of actors come from, once there are any.
 #[derive(Default)]
 pub struct Source {
@@ -193,7 +199,8 @@ impl Source {
         };
         let heads = match queues.heads().await {
             Ok(mut heads) => {
-                self.slow.begin_round(&mut heads, Instant::now());
+                let may_retry = |id: &str| retries_slowly(&sessions, id);
+                self.slow.begin_round(&mut heads, Instant::now(), may_retry);
                 let asked = |head: &Option<ActorHead>| head.as_ref().map(|head| head.requested);
                 let known = heads.iter().map(|(id, head)| (id.clone(), asked(head)));
                 *self.known.lock() = Some(known.collect());

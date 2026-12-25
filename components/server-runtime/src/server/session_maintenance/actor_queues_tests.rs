@@ -461,7 +461,7 @@ async fn the_gates_of_maintenance_hold_a_slow_retry() {
             ..head("call-notice:n")
         };
         let mut heads = Heads::from([("actor".to_owned(), Some(refused))]);
-        slow.begin_round(&mut heads, now);
+        slow.begin_round(&mut heads, now, |_| true);
         let drains = retry_waiting_sessions(state, &hub.session_list(), &heads);
         drains.iter().for_each(|drain| slow.offered(drain, now));
         drains.len()

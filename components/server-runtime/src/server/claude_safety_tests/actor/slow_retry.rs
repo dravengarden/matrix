@@ -92,3 +92,36 @@ async fn an_unclear_refusal_gets_no_slow_try() {
     assert_eq!(machine.settled().await.len(), 1, "sent again");
     actors.end(End::Release).await;
 }
+
+/// The Hub does not repeat a refusal of the dispatcher for a session of Claude, however
+/// long it waits. So its actor is not asked either, and no worker starts for it.
+#[tokio::test]
+async fn a_refused_notice_to_claude_gets_no_slow_try() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let actors = Actors::start(directory.path(), &machine).await;
+    actors.hub.add_session("s").await;
+    begin(&actors.host, "s").await;
+    maintain(&actors);
+    give(&actors.host, "s", "tell", &tell(NOTICE)).await;
+    give(&actors.host, "s", "drain", &drain()).await;
+    // The lane sends nothing for Claude yet, so the test says how it ended.
+    let epoch = offers(&actors);
+    let returned = Rule::Returned {
+        epoch,
+        keeps_request: false,
+        passes: false,
+        reason: Some("P10 admission frozen for deliver".into()),
+    };
+    give(&actors.host, "s", "refused", &decide(returned, None)).await;
+    let kept = state(&actors.host, "s");
+    assert!(!kept.returned_head().unwrap().passes);
+    tokio::time::sleep(ROUNDS).await;
+    for _ in 0..3 {
+        hour(&actors).await;
+    }
+    assert_eq!(offers(&actors), epoch, "offered again");
+    assert!(machine.settled().await.is_empty());
+    assert!(machine.asked_to_start().is_empty(), "a worker was started");
+    actors.end(End::Release).await;
+}

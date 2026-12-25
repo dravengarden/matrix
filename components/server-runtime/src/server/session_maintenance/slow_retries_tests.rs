@@ -26,7 +26,7 @@ fn refused(row: &str) -> Option<ActorHead> {
 /// Whether the head of `s` takes part in a round at `now`; it is offered if `leaves`.
 fn round(slow: &SlowRetries, head: Option<ActorHead>, now: Instant, leaves: bool) -> bool {
     let mut heads = Heads::from([("s".to_owned(), head)]);
-    slow.begin_round(&mut heads, now);
+    slow.begin_round(&mut heads, now, |_| true);
     let head = heads.remove("s").flatten().unwrap();
     if leaves && head.slow {
         slow.offered(&head.drain("s", false), now);
@@ -69,7 +69,7 @@ fn the_count_outlasts_an_offer_and_another_head() {
     for hour in 1..=100 {
         let now = begun + EVERY * hour;
         tries += u32::from(round(&slow, refused(NOTICE), now, true));
-        slow.begin_round(&mut Heads::from([("s".to_owned(), None)]), now);
+        slow.begin_round(&mut Heads::from([("s".to_owned(), None)]), now, |_| true);
         let mut other = refused("a").unwrap();
         other.refused = false;
         round(&slow, Some(other), now, true);
