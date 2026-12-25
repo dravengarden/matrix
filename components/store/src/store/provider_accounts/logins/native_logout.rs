@@ -1,6 +1,7 @@
 //! Historical native command outcome, not account-wide completion or authority.
-use super::{Receipt, Registry, Result, StorageBackend, Store};
+use super::{Receipt, Result, StorageBackend, Store};
 use crate::store::observed_sql as sql;
+use crate::store::provider_accounts::registry_rows::{RegistryRow, RegistryRows as _};
 use anyhow::ensure;
 use serde::{Deserialize, Serialize};
 
@@ -99,9 +100,8 @@ impl Store {
         );
         macro_rules! record { ($db:expr, $revoked:literal, $satisfied:path) => {{
             let mut tx = sql::begin(&$db.pool).await?;
-            let locked = sqlite_observe::query_origin("provider_accounts::native_logout", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
-                .bind(owner).execute(&mut *tx)).await?;
-            ensure!(locked.rows_affected() == 1, "account_unavailable");
+            let locked = sqlite_observe::query_origin("provider_accounts::native_logout", tx.lock_registry(owner)).await?;
+            ensure!(locked, "account_unavailable");
             let value: String = sql::query_scalar("SELECT value FROM provider_login_operations WHERE owner_user_id=$1 AND operation_id=$2")
                 .bind(owner).bind(login_operation).fetch_one(&mut *tx).await?;
             let mut login: Receipt = serde_json::from_str(&value)?;
@@ -137,9 +137,7 @@ impl Store {
             ensure!(revocation.account_id == scope.account_id && plan.logins.iter().any(|target|
                 target.operation_id == login_operation && target.machine_id == completion.machine_id), "native_logout_not_planned");
             ensure!($satisfied(&mut tx, owner, &completion.revocation_operation, &revocation, plan).await?, "session_tree_exit_unconfirmed");
-            let value: String = sql::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
-                .bind(owner).fetch_one(&mut *tx).await?;
-            let registry: Registry = serde_json::from_str(&value)?;
+            let registry = RegistryRow::found(tx.registry_row(owner).await?)?.registry()?;
             ensure!(registry.accounts.iter().any(|account| account.id == scope.account_id
                 && account.provider_id == scope.provider_id && account.revoking && !account.enabled), "account_not_revoking");
             let machine = sql::query(concat!("UPDATE machines SET encryption_public_key=encryption_public_key WHERE id=$1 AND ", $revoked, " IS NULL"))

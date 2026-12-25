@@ -4,6 +4,7 @@ use crate::store::native_conversation_purges::writers::{
     track_agent_session_id_change_pg as track_pg, track_agent_session_id_change_sqlite as track_sq,
 };
 use crate::store::observed_sql as sql;
+use crate::store::provider_accounts::registry_rows::{RegistryRow, RegistryRows as _};
 
 enum BindingUse<'a> {
     Latest,
@@ -798,9 +799,8 @@ impl Store {
         }
         macro_rules! admit { ($db:expr, $generation_expr:literal, $revoked:literal, $track_root_release:path, $enroll_fn:path, $created_column:literal, $created_expr:literal, $mirror:path) => {{
             let mut tx = sql::begin(&$db.pool).await?;
-            let locked = sqlite_observe::query_origin("provider_accounts::native_admission", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
-                .bind(owner).execute(&mut *tx)).await?;
-            anyhow::ensure!(locked.rows_affected() == 1, "account_unavailable");
+            let locked = sqlite_observe::query_origin("provider_accounts::native_admission", tx.lock_registry(owner)).await?;
+            anyhow::ensure!(locked, "account_unavailable");
             if let BindingUse::TransitionCommit(operation, _, commit) = usage {
                 let old: Option<String> = sql::query_scalar("SELECT value FROM provider_session_transition_commits WHERE owner_user_id=$1 AND operation_id=$2")
                     .bind(owner).bind(operation).fetch_optional(&mut *tx).await?;
@@ -838,9 +838,7 @@ impl Store {
             let recipient: Option<String> = sql::query_scalar("SELECT encryption_public_key FROM machines WHERE id=$1")
                 .bind(&completion.machine_id).fetch_one(&mut *tx).await?;
             anyhow::ensure!(recipient.as_ref().is_some_and(|key| crate::digest::hex_sha256(key.as_bytes()) == completion.recipient_fingerprint), "machine_enrollment_changed");
-            let value: String = sql::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
-                .bind(owner).fetch_one(&mut *tx).await?;
-            let registry: Registry = serde_json::from_str(&value)?;
+            let registry = RegistryRow::found(tx.registry_row(owner).await?)?.registry()?;
             anyhow::ensure!(registry.accounts.iter().any(|account|
                 account.admits_binding(revision, registry.revision) &&
                 account.id == profile.account_id && account.provider_id == profile.provider_id && account.available()

@@ -3,6 +3,7 @@
 //! after an uncertain commit or process loss, replay observes and never resends.
 use super::{ProviderAccountId, Registry, StorageBackend, Store};
 use crate::store::observed_sql as sql;
+use crate::store::provider_accounts::registry_rows::{RegistryRow, RegistryRows as _};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
@@ -158,9 +159,8 @@ impl Store {
             .map_err(anyhow::Error::msg)?;
         macro_rules! record { ($db:expr, $revoked:literal) => {{
             let mut tx = sql::begin(&$db.pool).await?;
-            let locked = sqlite_observe::query_origin("provider_accounts::logins", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
-                .bind(owner).execute(&mut *tx)).await?;
-            anyhow::ensure!(locked.rows_affected() == 1, "account_unavailable");
+            let locked = sqlite_observe::query_origin("provider_accounts::logins", tx.lock_registry(owner)).await?;
+            anyhow::ensure!(locked, "account_unavailable");
             let value: String = sql::query_scalar("SELECT value FROM provider_login_operations WHERE owner_user_id=$1 AND operation_id=$2")
                 .bind(owner).bind(operation).fetch_one(&mut *tx).await?;
             let mut receipt: Receipt = serde_json::from_str(&value)?;
@@ -185,9 +185,7 @@ impl Store {
             let recipient: Option<String> = sql::query_scalar("SELECT encryption_public_key FROM machines WHERE id=$1")
                 .bind(&completion.machine_id).fetch_one(&mut *tx).await?;
             anyhow::ensure!(recipient.as_ref().is_some_and(|key| crate::digest::hex_sha256(key.as_bytes()) == completion.recipient_fingerprint), "machine_enrollment_changed");
-            let value: String = sql::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
-                .bind(owner).fetch_one(&mut *tx).await?;
-            let registry: Registry = serde_json::from_str(&value)?;
+            let registry = RegistryRow::found(tx.registry_row(owner).await?)?.registry()?;
             anyhow::ensure!(registry.accounts.iter().any(|account| account.id == profile.account_id
                 && account.provider_id == profile.provider_id && account.available()), "account_unavailable");
             receipt.native_completion = Some(completion.clone());
@@ -212,8 +210,7 @@ impl Store {
         anyhow::ensure!(claim.fresh, "fresh_login_claim_required");
         macro_rules! reject { ($db:expr) => {{
             let mut tx = sql::begin(&$db.pool).await?;
-            sqlite_observe::query_origin("provider_accounts::logins", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
-                .bind(owner).execute(&mut *tx)).await?;
+            sqlite_observe::query_origin("provider_accounts::logins", tx.lock_registry(owner)).await?;
             let value: String = sql::query_scalar("SELECT value FROM provider_login_operations WHERE owner_user_id=$1 AND operation_id=$2")
                 .bind(owner).bind(operation).fetch_one(&mut *tx).await?;
             let mut receipt: Receipt = serde_json::from_str(&value)?;
@@ -242,8 +239,7 @@ impl Store {
             let mut tx = sql::begin(&$db.pool).await?;
             // Same lock order as claim; cancellation cannot create a receipt
             // or mutate the request identity, input hash, or dispatch authority.
-            sqlite_observe::query_origin("provider_accounts::logins", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
-                .bind(owner).execute(&mut *tx)).await?;
+            sqlite_observe::query_origin("provider_accounts::logins", tx.lock_registry(owner)).await?;
             let value: Option<String> = sql::query_scalar("SELECT value FROM provider_login_operations WHERE owner_user_id=$1 AND operation_id=$2")
                 .bind(owner).bind(operation).fetch_optional(&mut *tx).await?;
             let receipt = if let Some(value) = value {
@@ -406,9 +402,8 @@ impl Store {
         let hash = crate::digest::hex_sha256(&serde_json::to_vec(input)?);
         macro_rules! claim { ($db:expr) => {{
             let mut tx = sql::begin(&$db.pool).await?;
-            let locked = sqlite_observe::query_origin("provider_accounts::logins", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
-                .bind(owner).execute(&mut *tx)).await?;
-            anyhow::ensure!(locked.rows_affected() == 1, "account_unavailable");
+            let locked = sqlite_observe::query_origin("provider_accounts::logins", tx.lock_registry(owner)).await?;
+            anyhow::ensure!(locked, "account_unavailable");
             let old: Option<(String,String)> = sql::query_as("SELECT request_hash,value FROM provider_login_operations WHERE owner_user_id=$1 AND operation_id=$2")
                 .bind(owner).bind(operation).fetch_optional(&mut *tx).await?;
             if let Some((old_hash,value)) = old {
@@ -418,9 +413,7 @@ impl Store {
                 sql::commit(tx).await?;
                 return Ok(Claim { receipt, fresh:false });
             }
-            let value: String = sql::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
-                .bind(owner).fetch_one(&mut *tx).await?;
-            let registry: Registry = serde_json::from_str(&value)?;
+            let registry = RegistryRow::found(tx.registry_row(owner).await?)?.registry()?;
             let account = registry.accounts.iter().find(|account| account.id == input.account_id && account.available())
                 .ok_or_else(|| anyhow::anyhow!("account_unavailable"))?;
             // A native-only Provider (Claude) signs in inside a per-Machine native

@@ -40,6 +40,13 @@ macro_rules! in_one_transaction {
 
         // One owner has one registry.
         let mut tx = sql::begin(&$db.pool).await.unwrap();
+        tx.open_registry(OWNER).await.unwrap();
+        let same = tx.registry_row(OWNER).await.unwrap().unwrap();
+        assert_eq!((same.revision, same.registry().unwrap()), (4, registry(4)));
+        tx.open_registry("new").await.unwrap();
+        let empty = tx.registry_row("new").await.unwrap().unwrap();
+        assert_eq!(empty.registry().unwrap(), registry(0));
+        assert_eq!(empty.revision, 0);
         assert!(tx.create_registry(OWNER, &registry(0)).await.is_err());
         tx.rollback().await.unwrap();
     }};
@@ -89,10 +96,11 @@ async fn postgres_registry_rows() {
     let StorageBackend::Postgres(db) = &store.backend else {
         panic!("not PostgreSQL");
     };
-    for how in ["lock", "lock at", "read for change", "read"] {
+    for how in ["lock", "open", "lock at", "read for change", "read"] {
         let mut first = sql::begin(&db.pool).await.unwrap();
         match how {
             "lock" => assert!(first.lock_registry(OWNER).await.unwrap()),
+            "open" => first.open_registry(OWNER).await.unwrap(),
             "lock at" => assert!(first.lock_registry_at(OWNER, 4).await.unwrap().is_some()),
             "read for change" => {
                 assert!(

@@ -7,6 +7,7 @@
 use super::super::super::{StorageBackend, Store};
 use super::{Member, PendingReset, Registry, ShareRow, decode, family_of};
 use crate::store::observed_sql as sql;
+use crate::store::provider_accounts::registry_rows::RegistryRows as _;
 use anyhow::Result;
 
 impl Store {
@@ -25,8 +26,7 @@ impl Store {
             .saturating_sub(super::super::browser_pending_navigations::PENDING_NAVIGATION_TTL_MS);
         macro_rules! begin { ($db:expr, $revoked:literal) => {{
             let mut tx = sql::begin(&$db.pool).await?;
-            sqlite_observe::query_origin("provider_accounts::browser_share_resets", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
-                .bind(owner).execute(&mut *tx)).await?;
+            sqlite_observe::query_origin("provider_accounts::browser_share_resets", tx.lock_registry(owner)).await?;
             let shares = decode(owner, load_shares!(&mut *tx, owner), load_members!(&mut *tx, owner), load_bindings!(&mut *tx, owner));
             let Some(share) = shares.share(share_id).filter(|share| share.deleting_ms.is_none()) else {
                 return Ok(Err("browser_share_changed"));
@@ -85,8 +85,7 @@ impl Store {
         let key = super::share_key(owner, share_id);
         macro_rules! finish { ($db:expr) => {{
             let mut tx = sql::begin(&$db.pool).await?;
-            sqlite_observe::query_origin("provider_accounts::browser_share_resets", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
-                .bind(owner).execute(&mut *tx)).await?;
+            sqlite_observe::query_origin("provider_accounts::browser_share_resets", tx.lock_registry(owner)).await?;
             let mut shares = decode(owner, load_shares!(&mut *tx, owner), load_members!(&mut *tx, owner), load_bindings!(&mut *tx, owner));
             let Some(pending) = shares.share(share_id).and_then(|share| share.pending_reset.clone())
                 .filter(|pending| pending.operation_id == operation_id) else {
@@ -94,9 +93,8 @@ impl Store {
             };
             let elsewhere: i64 = sql::query_scalar("SELECT COUNT(*) FROM browser_placements WHERE owner_user_id=$1 AND account_id=$2 AND machine_id<>$3")
                 .bind(owner).bind(key.as_str()).bind(&pending.machine_id).fetch_one(&mut *tx).await?;
-            let value: Option<String> = sql::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
-                .bind(owner).fetch_optional(&mut *tx).await?;
-            let mut registry: Registry = value.map(|value| serde_json::from_str(&value)).transpose()?.unwrap_or_default();
+            let row = tx.registry_row(owner).await?;
+            let mut registry: Registry = row.map(|row| row.registry()).transpose()?.unwrap_or_default();
             let released: Vec<Member> = pending.released.iter().filter_map(|member| Member::decode(member)).collect();
             let renewed = fresh && elsewhere == 0
                 && shares.renew_current(share_id, &released, |member| family_of(member, &registry));
@@ -111,8 +109,7 @@ impl Store {
                 }
                 write_bindings!(tx, owner, shares);
                 registry.revision = registry.revision.checked_add(1).ok_or_else(|| anyhow::anyhow!("revision_exhausted"))?;
-                sql::query("UPDATE provider_account_registries SET revision=$1,value=$2 WHERE owner_user_id=$3")
-                    .bind(registry.revision).bind(serde_json::to_string(&registry)?).bind(owner).execute(&mut *tx).await?;
+                tx.save_registry(owner, &registry).await?;
             }
             sql::commit(tx).await?;
             renewed.then_some(registry.revision)

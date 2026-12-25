@@ -2,7 +2,8 @@
 //! account's browser hibernated and its profile deleted for this revocation.
 //! Never dispatch authority, and never proof about native credentials.
 use crate::store::observed_sql as sql;
-use crate::store::provider_accounts::{Receipt, Registry};
+use crate::store::provider_accounts::Receipt;
+use crate::store::provider_accounts::registry_rows::{RegistryRow, RegistryRows as _};
 use crate::store::{StorageBackend, Store};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -45,9 +46,8 @@ impl Store {
     ) -> Result<Evidence> {
         macro_rules! record { ($db:expr, $revoked:literal) => {{
             let mut tx = sql::begin(&$db.pool).await?;
-            let locked = sqlite_observe::query_origin("provider_accounts::browser_revocations", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
-                .bind(owner).execute(&mut *tx)).await?;
-            ensure!(locked.rows_affected() == 1, "account_unavailable");
+            let locked = sqlite_observe::query_origin("provider_accounts::browser_revocations", tx.lock_registry(owner)).await?;
+            ensure!(locked, "account_unavailable");
             let value: String = sql::query_scalar("SELECT result FROM provider_account_operations WHERE owner_user_id=$1 AND operation_id=$2")
                 .bind(owner).bind(operation).fetch_one(&mut *tx).await?;
             let mut receipt: Receipt = serde_json::from_str(&value)?;
@@ -59,9 +59,7 @@ impl Store {
             ensure!(!receipt.account_id.is_default() && receipt.revocation.as_ref().is_some_and(|plan|
                 plan.browsers.iter().any(|target| target.machine_id == evidence.machine_id
                     && target.instance_id == evidence.instance_id)), "browser_revocation_scope_mismatch");
-            let value: String = sql::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
-                .bind(owner).fetch_one(&mut *tx).await?;
-            let registry: Registry = serde_json::from_str(&value)?;
+            let registry = RegistryRow::found(tx.registry_row(owner).await?)?.registry()?;
             ensure!(registry.accounts.iter().any(|account| account.id == receipt.account_id
                 && account.revoking && !account.enabled), "account_not_revoking");
             let machine = sql::query(concat!("UPDATE machines SET encryption_public_key=encryption_public_key WHERE id=$1 AND ", $revoked, " IS NULL"))

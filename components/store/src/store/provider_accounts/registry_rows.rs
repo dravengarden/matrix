@@ -66,6 +66,11 @@ pub(in crate::store) trait RegistryRows {
         registry: &Registry,
     ) -> impl Future<Output = Result<()>> + Send;
 
+    /// Lock the registry like [`RegistryRows::lock_registry`]. An owner without one gets
+    /// an empty one, of revision 0.
+    #[track_caller]
+    fn open_registry(&mut self, owner: &str) -> impl Future<Output = Result<()>> + Send;
+
     /// The first registry of an owner. An error if there is one already.
     #[track_caller]
     fn create_registry(
@@ -143,6 +148,21 @@ macro_rules! rows {
                 let (value, owner) = (serde_json::to_string(registry), owner.to_owned());
                 async move {
                     save.bind(value?).bind(owner).execute(self).await?;
+                    Ok(())
+                }
+            }
+
+            #[track_caller]
+            fn open_registry(&mut self, owner: &str) -> impl Future<Output = Result<()>> + Send {
+                let open = sql::query(
+                    "INSERT INTO provider_account_registries (owner_user_id,revision,value) \
+                     VALUES ($1,0,$2) ON CONFLICT (owner_user_id) DO UPDATE \
+                     SET revision=provider_account_registries.revision",
+                )
+                .bind(owner.to_owned());
+                let value = serde_json::to_string(&Registry::default());
+                async move {
+                    open.bind(value?).execute(self).await?;
                     Ok(())
                 }
             }

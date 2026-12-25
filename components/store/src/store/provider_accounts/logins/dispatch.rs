@@ -1,6 +1,7 @@
 //! Serialize fresh login enqueue with account revocation and cancellation.
-use super::{Claim, Receipt, Registry, Result, StorageBackend, Store};
+use super::{Claim, Receipt, Result, StorageBackend, Store};
 use crate::store::observed_sql as sql;
+use crate::store::provider_accounts::registry_rows::{RegistryRow, RegistryRows as _};
 
 pub struct DispatchScope {
     pub registry_revision: i64,
@@ -41,17 +42,14 @@ impl Store {
         anyhow::ensure!(claim.fresh, "login_dispatch_not_fresh");
         macro_rules! dispatch { ($db:expr, $revoked:literal) => {{
             let mut tx = sql::begin(&$db.pool).await?;
-            let locked = sqlite_observe::query_origin("provider_accounts::dispatch", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
-                .bind(owner).execute(&mut *tx)).await?;
-            anyhow::ensure!(locked.rows_affected() == 1, "account_unavailable");
+            let locked = sqlite_observe::query_origin("provider_accounts::dispatch", tx.lock_registry(owner)).await?;
+            anyhow::ensure!(locked, "account_unavailable");
             let value: String = sql::query_scalar("SELECT value FROM provider_login_operations WHERE owner_user_id=$1 AND operation_id=$2")
                 .bind(owner).bind(operation).fetch_one(&mut *tx).await?;
             let mut current: Receipt = serde_json::from_str(&value)?;
             anyhow::ensure!(current == claim.receipt && !current.cancel_requested
                 && current.dispatch_rejection.is_none() && current.native_completion.is_none(), "login_not_admitted");
-            let value: String = sql::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
-                .bind(owner).fetch_one(&mut *tx).await?;
-            let registry: Registry = serde_json::from_str(&value)?;
+            let registry = RegistryRow::found(tx.registry_row(owner).await?)?.registry()?;
             anyhow::ensure!(registry.revision == scope.registry_revision && registry.accounts.iter().any(|account|
                 account.id == current.input.account_id && account.provider_id == current.provider_id && account.available()), "account_admission_changed");
             if let Some(generation) = current.native_generation {

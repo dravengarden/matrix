@@ -2122,87 +2122,61 @@
     "call:set_default": 1,
     "call:set_enabled": 1,
     "sql:insert_into:provider_account_operations": 1,
-    "sql:insert_into:provider_account_registries": 1,
     "sql:update:provider_account_grants": 2
   },
   "components/store/src/store/provider_accounts/browser_placements.rs": {
     "sql:delete_from:provider_account_operations": 1,
-    "sql:insert_into:provider_account_operations": 1,
-    "sql:update:provider_account_registries": 1
-  },
-  "components/store/src/store/provider_accounts/browser_share_resets.rs": {
-    "sql:update:provider_account_registries": 3
+    "sql:insert_into:provider_account_operations": 1
   },
   "components/store/src/store/provider_accounts/browser_shares.rs": {
     "call:record_browser_share_revocation_inner": 1,
     "sql:delete_from:provider_account_operations": 1,
-    "sql:insert_into:provider_account_operations": 1,
-    "sql:insert_into:provider_account_registries": 1,
-    "sql:update:provider_account_registries": 3
+    "sql:insert_into:provider_account_operations": 1
   },
   "components/store/src/store/provider_accounts/grants.rs": {
     "call:finish_provider_grant": 1,
     "sql:insert_into:provider_account_grants": 1,
-    "sql:update:provider_account_grants": 1,
-    "sql:update:provider_account_registries": 4
+    "sql:update:provider_account_grants": 1
   },
   "components/store/src/store/provider_accounts/identities/mod.rs": {
     "sql:insert_into:provider_accounts": 1,
     "sql:update:provider_accounts": 1
   },
   "components/store/src/store/provider_accounts/legacy_cleanup.rs": {
-    "sql:update:provider_account_registries": 2,
     "sql:update:sessions": 1
   },
   "components/store/src/store/provider_accounts/logins.rs": {
-    "call:claim_login": 3,
-    "sql:update:provider_account_registries": 4
-  },
-  "components/store/src/store/provider_accounts/logins/control_logout.rs": {
-    "sql:update:provider_account_registries": 1
-  },
-  "components/store/src/store/provider_accounts/logins/dispatch.rs": {
-    "sql:update:provider_account_registries": 1
+    "call:claim_login": 3
   },
   "components/store/src/store/provider_accounts/logins/native_admission.rs": {
     "call:commit_native_session_transition_checked": 1,
     "call:insert_native_session_with_enrollment": 2,
     "sql:insert_into:sessions": 1,
-    "sql:update:provider_account_registries": 1,
     "sql:update:sessions": 3
   },
-  "components/store/src/store/provider_accounts/logins/native_binding.rs": {
-    "sql:update:provider_account_registries": 2
-  },
-  "components/store/src/store/provider_accounts/logins/native_logout.rs": {
-    "sql:update:provider_account_registries": 1
-  },
   "components/store/src/store/provider_accounts/logins/renewals.rs": {
-    "call:mark_native_login_finalized": 1,
-    "sql:update:provider_account_registries": 1
+    "call:mark_native_login_finalized": 1
   },
   "components/store/src/store/provider_accounts/portable.rs": {
     "call:mark_portable": 2,
     "call:record_portable_remote_wipe_inner": 1,
     "sql:insert_into:sessions": 1,
     "sql:update:provider_account_operations": 2,
-    "sql:update:provider_account_registries": 2,
+    "sql:update:provider_account_registries": 1,
     "sql:update:sessions": 1
   },
   "components/store/src/store/provider_accounts/portable/sign_in.rs": {
     "call:commit_sign_in_with_source": 2,
     "call:commit_subscription_sign_in_inner": 1,
-    "call:mark_portable": 1,
-    "sql:update:provider_account_registries": 3
+    "call:mark_portable": 1
   },
   "components/store/src/store/provider_accounts/registry_rows.rs": {
-    "sql:insert_into:provider_account_registries": 1,
+    "sql:insert_into:provider_account_registries": 2,
     "sql:update:provider_account_registries": 3
   },
   "components/store/src/store/provider_accounts/revocation/account_removals.rs": {
     "call:record_provider_account_removal_inner": 1,
-    "sql:update:provider_account_operations": 1,
-    "sql:update:provider_account_registries": 1
+    "sql:update:provider_account_operations": 1
   },
   "components/store/src/store/provider_accounts/revocation/agent_stops.rs": {
     "sql:insert_into:provider_account_agent_stops": 2,
@@ -2212,26 +2186,21 @@
   "components/store/src/store/provider_accounts/revocation/browser_revocations.rs": {
     "call:record_provider_browser_revocation_inner": 1,
     "sql:delete_from:provider_account_operations": 1,
-    "sql:update:provider_account_operations": 1,
-    "sql:update:provider_account_registries": 1
+    "sql:update:provider_account_operations": 1
   },
   "components/store/src/store/provider_accounts/revocation/completion.rs": {
-    "sql:update:provider_account_operations": 1,
-    "sql:update:provider_account_registries": 1
+    "sql:update:provider_account_operations": 1
   },
   "components/store/src/store/provider_accounts/revocation/grant_admission.rs": {
-    "sql:update:provider_account_operations": 1,
-    "sql:update:provider_account_registries": 1
+    "sql:update:provider_account_operations": 1
   },
   "components/store/src/store/provider_accounts/revocation/login_stops.rs": {
     "call:record_provider_login_stop_inner": 1,
-    "sql:update:provider_account_operations": 1,
-    "sql:update:provider_account_registries": 1
+    "sql:update:provider_account_operations": 1
   },
   "components/store/src/store/provider_accounts/revocation/remote_wipes.rs": {
     "call:record_provider_remote_wipe_inner": 1,
-    "sql:update:provider_account_operations": 1,
-    "sql:update:provider_account_registries": 1
+    "sql:update:provider_account_operations": 1
   },
   "components/store/src/store/provider_accounts/revocation/stops.rs": {
     "call:record_provider_account_agent_stop": 1,

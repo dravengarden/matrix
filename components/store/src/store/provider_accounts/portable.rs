@@ -4,12 +4,10 @@
 use super::{Account, Receipt, Registry};
 use crate::provider_account::ProviderAccountId;
 use crate::store::observed_sql as sql;
+use crate::store::provider_accounts::registry_rows::{RegistryRow, RegistryRows as _};
 use crate::store::{StorageBackend, Store};
 use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, Serialize};
-
-const LOCK_OWNER: &str =
-    "UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1";
 
 /// Promote a WAL snapshot only at the action boundary. A zero-row
 /// statement obtains the writer reservation without changing a row or
@@ -95,17 +93,14 @@ async fn sqlite_existing(
 
 /// Lock the owner and load a portable revocation still in progress.
 macro_rules! locked_revocation { ($tx:expr, $owner:expr, $operation:expr) => {{
-    let locked = sqlite_observe::query_origin("provider_accounts::portable::revocation", sql::query(LOCK_OWNER)
-        .bind($owner).execute(&mut *$tx)).await?;
-    ensure!(locked.rows_affected() == 1, "account_unavailable");
+    let locked = sqlite_observe::query_origin("provider_accounts::portable::revocation", $tx.lock_registry($owner)).await?;
+    ensure!(locked, "account_unavailable");
     let value: String = sql::query_scalar("SELECT result FROM provider_account_operations WHERE owner_user_id=$1 AND operation_id=$2")
         .bind($owner).bind($operation).fetch_one(&mut *$tx).await?;
     let receipt: Receipt = serde_json::from_str(&value)?;
     ensure!(!receipt.account_id.is_default() && !receipt.revocation_completed
         && receipt.revocation.as_ref().is_some_and(|plan| plan.portable_credentials), "portable_revocation_scope_mismatch");
-    let value: String = sql::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
-        .bind($owner).fetch_one(&mut *$tx).await?;
-    let registry: Registry = serde_json::from_str(&value)?;
+    let registry = RegistryRow::found($tx.registry_row($owner).await?)?.registry()?;
     ensure!(registry.accounts.iter().any(|account| account.id == receipt.account_id && account.revoking && !account.enabled),
         "account_not_revoking");
     receipt
@@ -367,12 +362,9 @@ impl Store {
         };
         macro_rules! admit { ($db:expr, $enroll_fn:path, $created_column:literal, $created_expr:literal, $backend:ident, $mirror:path) => {{
             let mut tx = sql::begin(&$db.pool).await?;
-            let locked = sqlite_observe::query_origin(origin, sql::query(LOCK_OWNER)
-                .bind(owner).execute(&mut *tx)).await?;
-            ensure!(locked.rows_affected() == 1, "account_unavailable");
-            let value: String = sql::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
-                .bind(owner).fetch_one(&mut *tx).await?;
-            let registry: Registry = serde_json::from_str(&value)?;
+            let locked = sqlite_observe::query_origin(origin, tx.lock_registry(owner)).await?;
+            ensure!(locked, "account_unavailable");
+            let registry = RegistryRow::found(tx.registry_row(owner).await?)?.registry()?;
             let index = registry.accounts.iter().position(|a| &a.id == account && a.available() && serves(a));
             let index = index.ok_or_else(|| anyhow::anyhow!("account_unavailable"))?;
             match usage {
@@ -629,14 +621,8 @@ mod tests {
         .await
         .account_id;
         let mut tx = sql::begin(&db.pool).await.unwrap();
-        let value: String = sql::query_scalar(
-            "SELECT value FROM provider_account_registries WHERE owner_user_id=$1",
-        )
-        .bind(OWNER)
-        .fetch_one(&mut *tx)
-        .await
-        .unwrap();
-        let registry: Registry = serde_json::from_str(&value).unwrap();
+        let row = tx.registry_row(OWNER).await.unwrap().unwrap();
+        let registry = row.registry().unwrap();
         assert!(
             registry
                 .accounts

@@ -4,8 +4,9 @@
 //! the Machine's evidence of one signed-in generation's logout is recorded
 //! on that generation's login receipt, which then admits no session.
 use super::native_logout::Completion;
-use super::{Receipt, Registry, Result, StorageBackend, Store};
+use super::{Receipt, Result, StorageBackend, Store};
 use crate::store::observed_sql as sql;
+use crate::store::provider_accounts::registry_rows::{RegistryRow, RegistryRows as _};
 use anyhow::ensure;
 
 /// One Machine's sign-in a control logout targets.
@@ -99,12 +100,8 @@ impl Store {
         macro_rules! record {
             ($db:expr) => {{
                 let mut tx = sql::begin(&$db.pool).await?;
-                let locked = sqlite_observe::query_origin("provider_accounts::control_logout", sql::query(
-                    "UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1",
-                )
-                .bind(owner)
-                .execute(&mut *tx)).await?;
-                ensure!(locked.rows_affected() == 1, "account_unavailable");
+                let locked = sqlite_observe::query_origin("provider_accounts::control_logout", tx.lock_registry(owner)).await?;
+                ensure!(locked, "account_unavailable");
                 let value: String = sql::query_scalar(
                     "SELECT value FROM provider_login_operations WHERE owner_user_id=$1 AND operation_id=$2",
                 )
@@ -142,13 +139,7 @@ impl Store {
                         && signed_in,
                     "native_logout_scope_mismatch"
                 );
-                let value: String = sql::query_scalar(
-                    "SELECT value FROM provider_account_registries WHERE owner_user_id=$1",
-                )
-                .bind(owner)
-                .fetch_one(&mut *tx)
-                .await?;
-                let registry: Registry = serde_json::from_str(&value)?;
+                let registry = RegistryRow::found(tx.registry_row(owner).await?)?.registry()?;
                 ensure!(
                     registry.accounts.iter().any(|account| account.id == scope.account_id
                         && account.provider_id == scope.provider_id),

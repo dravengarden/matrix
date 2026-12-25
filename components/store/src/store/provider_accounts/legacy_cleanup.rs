@@ -14,8 +14,8 @@
 //! against the earlier membership fails its compare. Family bindings a card
 //! left stay: they keep its family out of the profile until a confirmed reset.
 use super::super::{StorageBackend, Store};
-use super::Registry;
 use crate::store::observed_sql as sql;
+use crate::store::provider_accounts::registry_rows::RegistryRows as _;
 use anyhow::{Context as _, Result};
 
 /// The rows `settle_retired_intake_registrations` settles (one retired
@@ -52,30 +52,15 @@ macro_rules! retire_rows {
             // The account writer's owner lock (`locked_replay`): a write to
             // the registry row first, so a concurrent mutation either
             // commits before this read or waits for this transaction.
-            sqlite_observe::query_origin("provider_accounts::legacy_cleanup", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
-                .bind(owner)
-                .execute(&mut *tx)).await?;
-            let value: Option<String> = sql::query_scalar(
-                "SELECT value FROM provider_account_registries WHERE owner_user_id=$1",
-            )
-            .bind(owner)
-            .fetch_optional(&mut *tx)
-            .await?;
-            if let Some(value) = value {
-                let mut registry: Registry =
-                    serde_json::from_str(&value).context("decoding an account registry")?;
+            sqlite_observe::query_origin("provider_accounts::legacy_cleanup", tx.lock_registry(owner)).await?;
+            let row = tx.registry_row(owner).await?;
+            if let Some(row) = row {
+                let mut registry = row.registry().context("decoding an account registry")?;
                 registry.revision = registry
                     .revision
                     .checked_add(1)
                     .context("account registry revision exhausted")?;
-                sql::query(
-                    "UPDATE provider_account_registries SET revision=$1,value=$2 WHERE owner_user_id=$3",
-                )
-                .bind(registry.revision)
-                .bind(serde_json::to_string(&registry)?)
-                .bind(owner)
-                .execute(&mut *tx)
-                .await?;
+                tx.save_registry(owner, &registry).await?;
             }
             sql::query(
                 "UPDATE provider_browser_shares SET revision=revision+1 WHERE owner_user_id=$1 \

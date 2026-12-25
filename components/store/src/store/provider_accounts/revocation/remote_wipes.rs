@@ -1,6 +1,7 @@
 //! Historical authenticated Machine wipe evidence; never a dispatch grant.
 use crate::store::observed_sql as sql;
-use crate::store::provider_accounts::{Receipt, Registry, grants};
+use crate::store::provider_accounts::registry_rows::{RegistryRow, RegistryRows as _};
+use crate::store::provider_accounts::{Receipt, grants};
 use crate::store::{StorageBackend, Store};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -47,9 +48,8 @@ impl Store {
         );
         macro_rules! record { ($db:expr, $revoked:literal) => {{
             let mut tx = sql::begin(&$db.pool).await?;
-            let locked = sqlite_observe::query_origin("provider_accounts::remote_wipes", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
-                .bind(owner).execute(&mut *tx)).await?;
-            ensure!(locked.rows_affected() == 1, "account_unavailable");
+            let locked = sqlite_observe::query_origin("provider_accounts::remote_wipes", tx.lock_registry(owner)).await?;
+            ensure!(locked, "account_unavailable");
             let value: String = sql::query_scalar("SELECT result FROM provider_account_operations WHERE owner_user_id=$1 AND operation_id=$2")
                 .bind(owner).bind(operation).fetch_one(&mut *tx).await?;
             let mut receipt: Receipt = serde_json::from_str(&value)?;
@@ -70,9 +70,7 @@ impl Store {
             ensure!(matches!(grant.phase, grants::Phase::Committed { generation }
                 if grant.expected_generation.checked_add(1) == Some(generation) && evidence.generation > generation),
                 "remote_wipe_generation_mismatch");
-            let value: String = sql::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
-                .bind(owner).fetch_one(&mut *tx).await?;
-            let registry: Registry = serde_json::from_str(&value)?;
+            let registry = RegistryRow::found(tx.registry_row(owner).await?)?.registry()?;
             ensure!(registry.accounts.iter().any(|account| account.id == grant.account_id
                 && account.provider_id == grant.provider_id && account.revoking && !account.enabled), "account_not_revoking");
             let machine = sql::query(concat!("UPDATE machines SET encryption_public_key=encryption_public_key WHERE id=$1 AND ", $revoked, " IS NULL"))

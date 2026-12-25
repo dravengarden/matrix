@@ -3,7 +3,7 @@ use super::{StorageBackend, Store};
 use crate::provider_account::{NativeIdentity, ProviderAccountId};
 use crate::store::observed_sql as sql;
 use anyhow::Result;
-use registry_rows::RegistryRows as _;
+use registry_rows::{RegistryRow, RegistryRows as _};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -516,17 +516,14 @@ impl Store {
         macro_rules! write { ($db:expr, $cancel:literal, $cancel_grants:literal, $login_account:literal, $grant_account:literal, $capture:path) => {{
             let mut tx = sql::begin(&$db.pool).await?;
             // This write acquires the owner lock before any reads, on both DBs.
-            sql::query("INSERT INTO provider_account_registries (owner_user_id,revision,value) VALUES ($1,0,$2) ON CONFLICT (owner_user_id) DO UPDATE SET revision=provider_account_registries.revision")
-                .bind(owner).bind(serde_json::to_string(&Registry::default())?).execute(&mut *tx).await?;
+            tx.open_registry(owner).await?;
             let old: Option<(String,String)> = sql::query_as("SELECT request_hash,result FROM provider_account_operations WHERE owner_user_id=$1 AND operation_id=$2")
                 .bind(owner).bind(operation).fetch_optional(&mut *tx).await?;
             if let Some((old_hash, result)) = old {
                 return Ok(if old_hash == hash { MutationResult::Applied(serde_json::from_str(&result)?) }
                     else { MutationResult::Invalid("operation_reused") });
             }
-            let value: String = sql::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
-                .bind(owner).fetch_one(&mut *tx).await?;
-            let mut registry: Registry = serde_json::from_str(&value)?;
+            let mut registry = RegistryRow::found(tx.registry_row(owner).await?)?.registry()?;
             if registry.revision != input.expected_revision { return Ok(MutationResult::Conflict(registry)); }
             // Replay of the original operation returned above. A new ID must
             // not capture another plan or compete for native logout ownership.

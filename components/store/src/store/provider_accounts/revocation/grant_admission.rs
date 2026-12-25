@@ -1,7 +1,8 @@
 //! Admission for local vault cleanup, not remote credential delivery.
 use super::LocalWipe;
 use crate::store::observed_sql as sql;
-use crate::store::provider_accounts::{Receipt, Registry, grants};
+use crate::store::provider_accounts::registry_rows::{RegistryRow, RegistryRows as _};
+use crate::store::provider_accounts::{Receipt, grants};
 use crate::store::{StorageBackend, Store};
 use anyhow::{Result, ensure};
 
@@ -94,9 +95,8 @@ impl Store {
     ) -> Result<()> {
         macro_rules! revoke { ($db:expr, $satisfied:path) => {{
             let mut tx = sql::begin(&$db.pool).await?;
-            let locked = sqlite_observe::query_origin("provider_accounts::grant_admission", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
-                .bind(owner).execute(&mut *tx)).await?;
-            ensure!(locked.rows_affected() == 1, "account_unavailable");
+            let locked = sqlite_observe::query_origin("provider_accounts::grant_admission", tx.lock_registry(owner)).await?;
+            ensure!(locked, "account_unavailable");
             let value: String = sql::query_scalar("SELECT result FROM provider_account_operations WHERE owner_user_id=$1 AND operation_id=$2")
                 .bind(owner).bind(operation).fetch_one(&mut *tx).await?;
             let mut revocation: Receipt = serde_json::from_str(&value)?;
@@ -107,9 +107,7 @@ impl Store {
             let grant: grants::Receipt = serde_json::from_str(&value)?;
             ensure!(grant.operation_id == grant_operation && grant.account_id == revocation.account_id
                 && grant.machine_id == target.machine_id && !grant.account_id.is_default(), "grant_revocation_scope_mismatch");
-            let value: String = sql::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
-                .bind(owner).fetch_one(&mut *tx).await?;
-            let registry: Registry = serde_json::from_str(&value)?;
+            let registry = RegistryRow::found(tx.registry_row(owner).await?)?.registry()?;
             ensure!(registry.accounts.iter().any(|account| account.id == grant.account_id
                 && account.provider_id == grant.provider_id && account.revoking && !account.enabled), "account_not_revoking");
             ensure!(!matches!(grant.phase, grants::Phase::Prepared), "grant_cancellation_required");
