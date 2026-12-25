@@ -1470,10 +1470,14 @@ but a person, so waiting does not help, and the session has to be able to move a
 **Open, for the second release: a held session without a worker.** The endpoint releases
 a hold only while the session is Running with an idle worker. That is the same for a
 session of the Hub today. The hold keeps back every prompt that would start a worker, so
-an exited session may stay held. Proposal: with the mark, a person may also release the
-hold of a session that has no worker and no turn. This is safe, because such a release
-sends nothing and the queue stays paused. The endpoint must then say why it refuses an
-agent; today it only says that the release was not possible.
+an exited session may stay held. Proposal, not decided: a
+hold may also be released when all of this is true: the mark is there, a person asks, the
+session has no worker, and it has no turn. Holds without the mark and sessions of the Hub
+stay as they are. The message never leaves by this. The rest of the queue leaves only
+after two acts of a person, the release and the resume, in either order: a resume is
+accepted under the hold and sends nothing, and the release after it sends the rest. The
+endpoint must then say why it refuses an agent; today it only says that the release was
+not possible.
 
 Claude sessions follow the same rules, when they may move at all.
 

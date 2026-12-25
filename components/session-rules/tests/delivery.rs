@@ -323,6 +323,20 @@ fn a_state_keeps_its_mark_and_an_older_one_has_none() {
     assert_eq!(old.unresolved, None);
 }
 
+/// A resume is accepted under the hold, so the release after it sends the rest.
+#[test]
+fn a_release_after_a_resume_sends_the_rest_and_never_the_row() {
+    for (row, first) in [("i-a", "i-b"), ("i-d", "i-a")] {
+        let resumed = decide(&unresolved(row), Command::Pause { on: false });
+        assert_eq!(sent(&resumed), None);
+        let free = decide(&resumed.unwrap().state, release("stop"));
+        assert_eq!(sent(&free), Some(first));
+        let state = free.unwrap().state;
+        let parked = state.drafts.iter().find(|draft| draft.id == row).unwrap();
+        assert_eq!(parked.kind, Kind::Recovery);
+    }
+}
+
 #[test]
 fn a_program_does_not_end_the_hold_of_an_unresolved_message() {
     let held = unresolved("i-a");
