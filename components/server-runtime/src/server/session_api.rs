@@ -1168,7 +1168,7 @@ async fn creation_generation(
     req: &NewSessionRequest,
     machine: &crate::store::MachineRecord,
     account: &crate::provider_account::ProviderAccountId,
-) -> Result<(ResolvedProviderGeneration, u64), Response> {
+) -> Result<(ResolvedProviderGeneration, Option<u64>), Response> {
     let providers = runtime_inventory(machine);
     let mut provider_generation = match provider_accounts::registration::generation(
         &state.accounts,
