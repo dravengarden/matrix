@@ -440,6 +440,10 @@ async fn run_prompts(class: &str, fail: bool) -> Result<(String, Vec<Duration>, 
     effects.await?;
     driver.await?;
     let reports = state(&host, "actor").as_array().unwrap()[1..].to_vec();
+    if !fail {
+        let tries = host.scalar("SELECT coalesce(sum(attempts),0) FROM effect_schedule");
+        assert_eq!(tries, 0, "a prompt that is not ready was not tried");
+    }
     host.shutdown().await?;
     let first = sent.lock().first().map(|(id, _)| id.clone());
     let times: Vec<_> = sent.lock().iter().map(|(_, at)| *at - started).collect();
