@@ -5,7 +5,7 @@ use matrix_session_rules::session::{
     Command, Context, Delivery, Effect, Event, Facts, Identity, Input, Kind, New, Origin, Refusal,
     Schedule, Session, State, Text, Unresolved,
 };
-use matrix_session_rules::{Now, Outcome, Rules, Status, stop};
+use matrix_session_rules::{Now, Outcome, Rules, Status, stop, trash};
 
 type Decided = Result<Outcome<State, Event, Effect>, Refusal>;
 
@@ -51,6 +51,15 @@ fn hold(operation: &str) -> Command {
 fn release(operation: &str) -> Command {
     Command::ReleaseDelivery {
         operation: operation.into(),
+        by_person: true,
+    }
+}
+
+/// The running send gives its hold back by itself.
+fn given_back(operation: &str) -> Command {
+    Command::ReleaseDelivery {
+        operation: operation.into(),
+        by_person: false,
     }
 }
 
@@ -227,6 +236,11 @@ fn a_message_that_may_have_arrived_never_leaves_again() {
     assert_eq!(decide(&held, hold("stop")), Err(Refusal::Steered));
     assert_eq!(decide(&held, hold("other")), Err(Refusal::Steered));
     assert_eq!(decide(&held, release("other")), Err(Refusal::NotCurrent));
+    // Nobody works on it: its row is not offered again, and a cancel is too late.
+    let again = steer(Some("i-a"), "consumed-by:stop");
+    assert_eq!(decide(&held, again), Err(Refusal::Steered));
+    let cancel = Command::CancelQueued { cmid: "a".into() };
+    assert_eq!(decide(&held, cancel), Err(Refusal::TooLate));
     for delivered in [true, false] {
         let operation = "consumed-by:stop".to_owned();
         let command = Command::Steered {
@@ -307,4 +321,47 @@ fn a_state_keeps_its_mark_and_an_older_one_has_none() {
     json.as_object_mut().unwrap().remove("unresolved");
     let old: State = serde_json::from_value(json).unwrap();
     assert_eq!(old.unresolved, None);
+}
+
+#[test]
+fn a_program_does_not_end_the_hold_of_an_unresolved_message() {
+    let held = unresolved("i-a");
+    let mut trashed = held.clone();
+    trashed.trash.trashed = Some(trash::Trashed {
+        at_ms: 900,
+        with: None,
+    });
+    for state in [&held, &trashed] {
+        assert!(decide(state, hold("stop")).is_err());
+        assert_eq!(decide(state, given_back("stop")), Err(Refusal::NotCurrent));
+    }
+    // A command that was stored without the word is a program's.
+    let mut old = serde_json::to_value(release("stop")).unwrap();
+    let fields = old.as_object_mut().unwrap();
+    if fields.remove("by_person").is_none() {
+        let inner = fields.values_mut().find_map(|value| value.as_object_mut());
+        inner.unwrap().remove("by_person").unwrap();
+    }
+    let old: Command = serde_json::from_value(old).unwrap();
+    assert_eq!(old, given_back("stop"));
+    // Any other hold goes back as before.
+    let mut known = held;
+    known.unresolved = None;
+    assert_eq!(
+        decide(&known, given_back("stop"))
+            .unwrap()
+            .state
+            .delivery_hold,
+        None
+    );
+}
+
+#[test]
+fn a_cancel_from_before_is_answered_when_the_row_becomes_a_draft() {
+    let mut held = unresolved("i-a");
+    held.steered[0].cancelled = true;
+    let free = decide(&held, release("stop")).unwrap();
+    let uncertain = Event::CancelUncertain { cmid: "a".into() };
+    assert!(free.events.contains(&uncertain));
+    assert!(free.state.drafts.iter().any(|draft| draft.id == "i-a"));
 }

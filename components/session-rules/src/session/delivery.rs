@@ -11,7 +11,10 @@ impl Turn<'_> {
     pub(super) fn joins_the_turn(&mut self, command: Command) -> Done {
         match command {
             Command::HoldDelivery { operation } => self.hold_delivery(operation),
-            Command::ReleaseDelivery { operation } => self.release_delivery(&operation),
+            Command::ReleaseDelivery {
+                operation,
+                by_person,
+            } => self.release_delivery(&operation, by_person),
             Command::ReplaceTurn { new, by } => self.replace_turn(new, by),
             Command::Steer {
                 id: Some(id),
@@ -73,8 +76,11 @@ impl Turn<'_> {
     }
 
     /// Only the operation that holds the queue releases it.
-    fn release_delivery(&mut self, operation: &str) -> Done {
+    fn release_delivery(&mut self, operation: &str, by_person: bool) -> Done {
         if (self.s.delivery_hold.as_deref()).is_some_and(|held| held != operation) {
+            return Err(Refusal::NotCurrent);
+        }
+        if self.s.unresolved.is_some() && !by_person {
             return Err(Refusal::NotCurrent);
         }
         self.s.delivery_hold = None;

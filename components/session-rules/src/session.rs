@@ -409,6 +409,9 @@ pub enum Command {
     /// The turn goes on, or a person decided so.
     ReleaseDelivery {
         operation: String,
+        /// Only a person ends the hold of a message whose end nobody knows.
+        #[serde(default)]
+        by_person: bool,
     },
     /// The turn is over: the message that ended it takes the next one.
     ReplaceTurn {

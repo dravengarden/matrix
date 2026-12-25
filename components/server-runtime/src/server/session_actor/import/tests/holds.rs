@@ -47,9 +47,15 @@ async fn a_hold_whose_message_is_over_goes_both_ways() {
     // A person releases it in the actor, and the Hub gets none back.
     desk.give(Rule::Pause { on: true }, None).await.unwrap();
     let operation = OPERATION.to_owned();
-    desk.give(Rule::ReleaseDelivery { operation }, None)
-        .await
-        .unwrap();
+    desk.give(
+        Rule::ReleaseDelivery {
+            operation,
+            by_person: true,
+        },
+        None,
+    )
+    .await
+    .unwrap();
     desk.moves().to_hub(S).await.unwrap();
     assert_eq!(desk.hub.delivery_hold(S), None);
     let stored = desk.main().await;

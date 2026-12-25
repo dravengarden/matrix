@@ -1447,6 +1447,10 @@ but a person, so waiting does not help, and the session has to be able to move a
 2. **The hold moves as it is**, with the ID of its operation and marked as unresolved.
    With that mark the actor refuses `ReplaceTurn`, so the message itself can never leave
    again. Only `ReleaseDelivery` of the same operation, given by a person, ends the hold.
+   The rule asks for this and does not rest on its callers: a release by a running send,
+   an agent or an automation is refused. The release endpoint, which agents reach too,
+   takes this from the verified caller. A cancel of the reserved row is too late, and
+   the row cannot be steered again.
 3. **The queue is paused by the import** if it was not. So a release alone sends nothing:
    the person first releases the hold and then resumes the queue. The owner sees why:
    "A message that was to end the turn may have arrived. Look at the conversation, then
@@ -1462,6 +1466,14 @@ but a person, so waiting does not help, and the session has to be able to move a
    does.
 6. **Nothing else changes.** No timer, retry, restart, upgrade or return ends the hold.
    The way back writes the hold, the reservation and the pause as the actor has them.
+
+**Open, for the second release: a held session without a worker.** The endpoint releases
+a hold only while the session is Running with an idle worker. That is the same for a
+session of the Hub today. The hold keeps back every prompt that would start a worker, so
+an exited session may stay held. Proposal: with the mark, a person may also release the
+hold of a session that has no worker and no turn. This is safe, because such a release
+sends nothing and the queue stays paused. The endpoint must then say why it refuses an
+agent; today it only says that the release was not possible.
 
 Claude sessions follow the same rules, when they may move at all.
 
