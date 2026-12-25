@@ -166,7 +166,9 @@ impl Store {
         let schema = if route.overlay.is_some() { 2_i64 } else { 1 };
         let next = route.revision.checked_add(1).context("agent_conflict")?;
         both!(self, db, {
-            let mut tx = sql::begin(&db.pool).await?;
+            // A previous edit may still be rolling back. SQLite can wait for
+            // its writer here, but not when upgrading a snapshot after reads.
+            let mut tx = db.policy_write_tx("portolan::save_agent_route").await?;
             let operation = format!("route-{id}-{next}");
             let digest = super::authorization::request().map_or_default(|req| req.digest.clone());
             db.confirm_agent_edit(&mut tx, owner, &operation, &digest)
