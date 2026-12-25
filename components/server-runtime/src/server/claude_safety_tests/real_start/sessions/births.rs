@@ -253,8 +253,12 @@ fn a_session_that_began_at_its_actor_goes_to_the_hub_and_can_be_deleted() {
         let before = items_of(&controller, BORN);
         let moves = moves(&controller, dir);
         hub.set_status(BORN, crate::agent_model::Status::Exited, None);
-        let done = run(&moves, json!({"to": "main", "sessions": [BORN]})).await;
-        assert_eq!(done["moved"], json!([BORN]), "{done}");
+        // The actor may hear of the status in the middle of a run, which then ends.
+        until("it went to the Hub", async || {
+            let done = run(&moves, json!({"to": "main", "sessions": [BORN]})).await;
+            done["moved"] == json!([BORN])
+        })
+        .await;
         moves.shutdown().await;
         assert!(!hub.is_actor_session(BORN));
         assert_eq!(items_of(&controller, BORN), before);

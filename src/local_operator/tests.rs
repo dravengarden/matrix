@@ -204,18 +204,8 @@ fn transcripts_move_only_with_a_place() {
     );
     let stop = (post.clone(), "transcript-moves/stop".into(), None);
     assert_eq!(request(&["--stop"]), Some(stop));
-    let begin = |on: bool| {
-        let body = json!({"provider": "codex", "on": on});
-        Some((post.clone(), "session-moves/begin".into(), Some(body)))
-    };
-    assert_eq!(request(&["--begin", "codex", "on"]), begin(true));
-    assert_eq!(request(&["--begin", "codex", "off"]), begin(false));
     for wrong in [
-        &["--begin", "codex"][..],
-        &["--begin", "codex", "maybe"],
-        &["--begin", "codex", "on", "--stop"],
-        &["--begin", "codex", "on", "--to", "home", "--count", "1"],
-        &["--count", "3"],
+        &["--count", "3"][..],
         &["--session", "a"],
         &["--to", "home", "--stop"],
         &["--to", "home", "--session", "a", "--count", "1"],
@@ -299,8 +289,18 @@ fn sessions_move_only_with_a_place() {
     );
     let stop = (post.clone(), "session-moves/stop".into(), None);
     assert_eq!(request(&["--stop"]), Some(stop));
+    let begin = |on: bool| {
+        let body = json!({"provider": "codex", "on": on});
+        Some((post.clone(), "session-moves/begin".into(), Some(body)))
+    };
+    assert_eq!(request(&["--begin", "codex", "on"]), begin(true));
+    assert_eq!(request(&["--begin", "codex", "off"]), begin(false));
     for wrong in [
-        &["--count", "3"][..],
+        &["--begin", "codex"][..],
+        &["--begin", "codex", "maybe"],
+        &["--begin", "codex", "on", "--stop"],
+        &["--begin", "codex", "on", "--to", "home", "--count", "1"],
+        &["--count", "3"],
         &["--session", "a"],
         &["--to", "home", "--stop"],
         &["--to", "home", "--session", "a", "--count", "1"],

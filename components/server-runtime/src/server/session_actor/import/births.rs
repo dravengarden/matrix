@@ -4,6 +4,7 @@
 use anyhow::{Context as _, Result, ensure};
 use matrix_codeact_runtime::bluegreen_pool::PoolBackend;
 use serde_json::Value;
+use tokio::task::spawn_blocking;
 
 use super::{Import, Move, build, moves::Moves};
 use crate::{
@@ -13,7 +14,10 @@ use crate::{
     server::session_actor::{Command, give, queue::now_ms},
     session_import::{self, StoredSession},
     store::session_marks::births::Plan,
-    transcript::import::{Gate, Handover, finish},
+    transcript::{
+        import::{Gate, Handover, finish},
+        sqlite::TranscriptTables,
+    },
 };
 
 /// What the main Store would have if the session were the Hub's, so that a new
@@ -61,6 +65,10 @@ impl<B: PoolBackend, E: ActorPackExecutor> Moves<'_, B, E> {
         let commit = async |generation| {
             // A start may have written rows of its own.
             self.flushed(session).await?;
+            // Perhaps no transcript has moved here before.
+            transcripts.check()?;
+            let tables = ledger.clone();
+            spawn_blocking(move || tables.install_core::<TranscriptTables>()).await??;
             // It never had a worker, so there is nothing to hand over.
             finish(
                 transcripts,

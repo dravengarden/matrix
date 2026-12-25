@@ -11,7 +11,8 @@ use tower::ServiceExt as _;
 
 use super::*;
 use crate::machine_protocol::{MACHINE_PROTOCOL_VERSION, MachineCommand, MachineEvent};
-use crate::server::agents::tests_support::changed_package;
+use crate::server::agents::tests_support::{changed_package, seed};
+use crate::server::capability_exposure::test_support::OWNER_ID;
 use crate::server::claude_safety_tests::hub::registration;
 use crate::server::claude_safety_tests::login::MACHINE;
 use crate::server::session_births::{Successor, successor};
@@ -26,6 +27,9 @@ const FAILS: &str = "MATRIX_TEST_WORKSPACE_FAILS";
 /// The Machine has Codex and one project. With `prepares` it makes the workspace.
 async fn can_create(controller: &HubController, prepares: bool) {
     let (state, store) = (controller.state(), controller.store());
+    if account(controller).await.is_none() {
+        seed(state, CODEX).await.unwrap();
+    }
     let package = changed_package("codex", &[("/authentication/required", json!(false))]);
     let contract = package.contract_fingerprint.clone();
     let (version, digest) = state.provider_catalog.install_fixture_package(package);
@@ -38,7 +42,13 @@ async fn can_create(controller: &HubController, prepares: bool) {
     });
     let key = store.machine_public_key(MACHINE).await.unwrap().unwrap();
     let connected = store.machine_connected(
-        MACHINE, &key, "epoch", "linux", "x86_64", "remote", &inventory,
+        MACHINE,
+        &key,
+        "epoch",
+        "linux",
+        "x86_64",
+        "outbound_wss",
+        &inventory,
     );
     connected.await.unwrap();
     let (tx, mut commands) = tokio::sync::mpsc::unbounded_channel();
@@ -110,10 +120,17 @@ async fn create(controller: &HubController, key: &str, request: Value) -> (Statu
     (status, serde_json::from_slice(&body).unwrap_or(json!(text)))
 }
 
-fn wanted(provider: &str) -> Value {
+async fn account(controller: &HubController) -> Option<String> {
+    let registry = controller.store().provider_accounts(OWNER_ID).await;
+    let mut accounts = registry.unwrap().accounts.into_iter();
+    let account = accounts.find(|account| account.provider_id == CODEX)?;
+    Some(account.id.as_str().to_owned())
+}
+
+async fn wanted(controller: &HubController) -> Value {
     json!({
-        "provider": provider, "provider_account_id": "default", "machine_id": MACHINE,
-        "cwd": SOURCE, "origin": "web", "initial_prompt": "the first prompt",
+        "provider": CODEX, "provider_account_id": account(controller).await.unwrap(), "machine_id": MACHINE,
+        "cwd": "matrix", "origin": "web", "initial_prompt": "the first prompt",
     })
 }
 
@@ -164,7 +181,7 @@ fn a_new_session_begins_at_its_actor_and_sends_its_first_prompt_once() {
         let controller = runs(dir, &machine).await;
         can_create(&controller, true).await;
         switch(&controller, dir, true).await;
-        let (status, answer) = create(&controller, "one", wanted(CODEX)).await;
+        let (status, answer) = create(&controller, "one", wanted(&controller).await).await;
         assert_eq!(status, StatusCode::CREATED, "{answer}");
         let id = answer["session_id"].as_str().unwrap().to_owned();
         assert_eq!(answer["initial_prompt_id"], format!("initial:{id}"));
@@ -178,7 +195,7 @@ fn a_new_session_begins_at_its_actor_and_sends_its_first_prompt_once() {
         })
         .await;
         // The same request again is the same session.
-        let again = create(&controller, "one", wanted(CODEX)).await;
+        let again = create(&controller, "one", wanted(&controller).await).await;
         assert_eq!(again, (StatusCode::CREATED, answer));
         assert_eq!(created(dir), std::slice::from_ref(&id));
         controller.end(End::Crash).await;
@@ -193,7 +210,7 @@ fn a_new_session_begins_at_its_actor_and_sends_its_first_prompt_once() {
         // Off again: what is there stays, and the next one begins in the Hub.
         can_create(&controller, true).await;
         switch(&controller, dir, false).await;
-        let (status, answer) = create(&controller, "two", wanted(CODEX)).await;
+        let (status, answer) = create(&controller, "two", wanted(&controller).await).await;
         assert_eq!(status, StatusCode::CREATED, "{answer}");
         let next = answer["session_id"].as_str().unwrap();
         assert!(!controller.hub().is_actor_session(next));
@@ -215,7 +232,7 @@ fn creates() {
         switch(&controller, &dir, true).await;
         let answer = match std::env::var(ACTION) {
             Ok(action) => begins_as(&controller, &action).await,
-            Err(_) => create(&controller, "one", wanted(CODEX)).await,
+            Err(_) => create(&controller, "one", wanted(&controller).await).await,
         };
         unreachable!("the kill comes first: {answer:?}");
     });
@@ -225,7 +242,7 @@ fn creates() {
 async fn a_source(controller: &HubController, machine: &Machine, dir: &Path) {
     can_create(controller, true).await;
     switch(controller, dir, false).await;
-    let (status, answer) = create(controller, "source", wanted(CODEX)).await;
+    let (status, answer) = create(controller, "source", wanted(controller).await).await;
     assert_eq!(status, StatusCode::CREATED, "{answer}");
     let id = answer["session_id"].as_str().unwrap();
     until("the first prompt arrives", async || sent(machine, id) == 1).await;
@@ -256,7 +273,7 @@ async fn begins_as(controller: &HubController, action: &str) -> (StatusCode, Val
         fork::fork(state, auth, path, Json(request)).await
     } else {
         let request = json!({
-            "operation": "again", "provider": CODEX, "provider_account_id": "default",
+            "operation": "again", "provider": CODEX, "provider_account_id": account(controller).await.unwrap(),
             "copy_workspace": false,
         });
         let request = serde_json::from_value(request).unwrap();
@@ -368,7 +385,7 @@ fn a_successor_begins_once_at_its_actor_or_not_at_all() {
     process(seeded(dir, &machine));
     gone(dir);
     let asks = async |controller: &HubController| {
-        let mut request = wanted(CODEX);
+        let mut request = wanted(controller).await;
         request.as_object_mut().unwrap().remove("initial_prompt");
         let mut request: crate::server::NewSessionRequest =
             serde_json::from_value(request).unwrap();
@@ -474,10 +491,10 @@ fn a_creation_that_takes_long_is_one_session_and_refuses_every_command() {
         switch(&controller, dir, true).await;
         let (state, hub) = (controller.state(), controller.hub());
         let silent = state.session_maintenance.births.silence().await;
-        let (status, answer) = create(&controller, "one", wanted(CODEX)).await;
+        let (status, answer) = create(&controller, "one", wanted(&controller).await).await;
         assert_eq!(status, StatusCode::CREATED, "{answer}");
         let id = answer["session_id"].as_str().unwrap().to_owned();
-        let again = create(&controller, "one", wanted(CODEX)).await;
+        let again = create(&controller, "one", wanted(&controller).await).await;
         assert_eq!(again, (StatusCode::CREATED, answer));
         assert_eq!(created(dir), std::slice::from_ref(&id));
 
@@ -540,7 +557,7 @@ fn a_workspace_that_cannot_be_prepared_keeps_the_first_prompt() {
             let controller = runs(dir, &machine).await;
             can_create(&controller, false).await;
             switch(&controller, dir, at_its_actor).await;
-            let (status, answer) = create(&controller, "one", wanted(CODEX)).await;
+            let (status, answer) = create(&controller, "one", wanted(&controller).await).await;
             assert_eq!(status, StatusCode::CREATED, "{answer}");
             let id = answer["session_id"].as_str().unwrap().to_owned();
             let hub = controller.hub();
@@ -606,7 +623,7 @@ fn the_switch_needs_the_host_and_never_takes_claude_or_antigravity() {
         // The host was changed afterwards: today's way, and no error.
         std::fs::remove_file(dir.join(SESSIONS_FLOOR)).unwrap();
         can_create(&controller, true).await;
-        let (status, answer) = create(&controller, "one", wanted(CODEX)).await;
+        let (status, answer) = create(&controller, "one", wanted(&controller).await).await;
         assert_eq!(status, StatusCode::CREATED, "{answer}");
         let id = answer["session_id"].as_str().unwrap();
         assert!(!controller.hub().is_actor_session(id));
