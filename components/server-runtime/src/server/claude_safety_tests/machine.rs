@@ -873,21 +873,6 @@ fn command_received(state: &mut State, command: CoreCommand) {
                 .filter_map(|block| block["text"].as_str())
                 .collect::<Vec<_>>()
                 .join("\n");
-            if let Some(reason) = state.refuses {
-                state.refusals += 1;
-                let id = cmid.unwrap_or_default();
-                state.refused_at.push((id, Instant::now()));
-                for _ in 0..2 {
-                    state.send(Frame::CommandAck {
-                        busy: None,
-                        session_id: session_id.clone(),
-                        command_id: command_id.clone(),
-                        accepted: false,
-                        reason: Some(reason.into()),
-                    });
-                }
-                return;
-            }
             // The broker hands no prompt to a worker that has crashed.
             if state.workers.get(&session_id).is_some_and(|w| w.crashed) {
                 return state.send(Frame::CommandAck {
@@ -909,6 +894,8 @@ fn command_received(state: &mut State, command: CoreCommand) {
             }
             if let Some(reason) = refuses {
                 state.refusals += 1;
+                let id = cmid.unwrap_or_default();
+                state.refused_at.push((id, Instant::now()));
                 for _ in 0..2 {
                     state.send(Frame::CommandAck {
                         busy: None,
