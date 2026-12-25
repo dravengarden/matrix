@@ -7,6 +7,7 @@
 //! Nothing here starts a Provider or opens a network connection.
 
 mod actor;
+mod aside;
 mod automation;
 mod broken;
 mod cases;

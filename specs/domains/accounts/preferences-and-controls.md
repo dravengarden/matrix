@@ -159,6 +159,15 @@ The Controller acknowledges the worker event that carries a refusal only once
 the hold is stored. If it cannot be stored in time, or the Controller stops
 first, the Machine reports the event again.
 
+A side question has no turn ending. The worker's fixed sentence that the
+provider needs a new sign-in holds the account as a rejected sign-in, at once.
+After an ending that may hide a refusal, the account takes no further side
+question until a person has cleared one that showed it. Only a person asks one,
+one at a time per session and account, at a limited rate per account. The account
+is checked again where the question is written to the Machine, and one that
+cannot be written is dropped with an error, never sent later
+([side questions](../../../docs/side-questions.md)).
+
 A Machine that reads one of these signals from a failed worker start does not
 start another worker generation: that would ask the refused account again.
 Every other failed start falls back as before.
@@ -193,6 +202,21 @@ runs on the single Machine that host policy pins.
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::steering_waits_for_the_hold_in_the_queue`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_command_past_the_account_gate_still_waits_for_the_hold`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_live_worker_is_not_interrupted_or_asked_aside_while_held`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/aside.rs::a_sign_in_rejected_beside_a_turn_holds_the_account`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/aside.rs::an_unclear_ending_stops_side_questions_until_a_person_cleared_it`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/aside.rs::only_a_person_asks_beside_a_turn`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/aside.rs::one_side_question_runs_per_session_and_account`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/aside.rs::side_questions_pass_the_checks_of_other_sends`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/aside.rs::a_side_question_is_never_repeated_and_starts_no_worker`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/aside.rs::a_question_that_waited_is_checked_again_and_never_sent_later`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/aside.rs::clearing_a_question_frees_its_turn_once_the_worker_confirmed_it`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/aside.rs::a_refused_stop_leaves_the_question_its_turn`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/aside.rs::a_late_confirmation_frees_only_the_question_that_was_cleared`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/aside.rs::a_fenced_plugin_is_sent_no_question_that_waited`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/aside.rs::an_uncertain_question_is_told_and_keeps_its_turn`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/aside.rs::no_question_passes_between_an_ending_and_what_it_says`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/aside.rs::a_question_keeps_its_turn_until_the_hold_is_stored`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/aside.rs::an_account_is_asked_at_a_limited_rate`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_refusal_found_on_reconnect_comes_before_waiting_work`
 - Verified-by: `test:src/remote_runtime/account_gate.rs::options_wait_with_the_launch_of_a_held_account`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_crash_before_the_hold_is_stored_loses_no_refusal`
