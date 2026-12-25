@@ -1,0 +1,685 @@
+# Cloud control plane for equal Homes
+
+## Context
+
+Status: **proposed**. No code exists. Work starts after the legacy Hub is gone
+(chg-n24pzc, Stage 11). Points marked **decided** were confirmed by the owner on
+2026-12-25. All others are open until this change has been reviewed.
+
+Today one Controller, a "Home", has all state, and Machines run the workers. Each
+process reads its own TOML file. There will be more Homes. Then nobody should have
+to edit files on each host, and a client has to find the right Home.
+
+**Decided:**
+
+1. The cloud manages the configuration of all of Matrix: every Home and every
+   Machine. It is the only source of it, and the nodes synchronise from it.
+2. There is no main node. Homes are equal, and each keeps its own sessions.
+3. The cloud records which Home has which session. It runs no session.
+4. If a Home is down, its sessions wait until it is back. No other Home takes over
+   by itself. A Home that looks dead may still run behind a network fault. Then a
+   prompt could be sent twice and an account be used in two places.
+5. A Claude account belongs to one fixed Home and is never lent automatically.
+   Nothing here may raise the risk of a ban: no extra prompts, probes, bursts of
+   restarts or concurrency.
+6. After the move to actors one host is still the only Home. The global version
+   comes after that.
+
+**Before sessions move to the ledger (`SESSIONS`, the next format).** Nothing in the
+ledger has to change for this design. Three facts to keep in mind:
+
+- **The `home_id` in the Home admission configuration must be the final one before
+  the move.** It is the `owner_scope` of actors and of `seen_ops`, and a Home
+  refuses to start with another one (`home-epoch.json`). It is unique, and is never
+  given to another Home. This is a check, not a code change.
+- Actor names stay local (`session:<id>`). The global address is the pair (Home,
+  name). chg-n24pzc says "Actor IDs carry the Home". That sentence is wrong and is
+  corrected; the code stays.
+- A session ID has 40 random bits and is checked in one Home only. So every record
+  outside a Home uses the pair (Home, session ID), and an import refuses an ID that
+  the Home already knows. A move between Homes later needs a new table, "who has it
+  now", with a format number of its own.
+
+**What exists and can be used:**
+
+- The configuration schema with bounds, defaults and reload class
+  (`src/config/schema.rs`), and an atomic writer that validates and keeps history
+  (`src/config.rs::install`).
+- A registry of all settings with an authority class: neutral, bounded, sovereign
+  (`src/portolan/registry.rs`, req-v2c010).
+- The check of the owner's passkey against keys pinned on the host
+  (`components/server-auth/src/netmap/verify.rs`, req-ca5301).
+- An edge Worker that forwards to Homes (`apps/matrix-edge-worker`). It knows
+  exactly two of them, written into its code.
+
+Cardea does not publish the signed netmap yet; only the receiving side in Matrix
+exists. That is work in Cardea and is needed for stage G1.
+
+## Options & Trade-offs
+
+| Question | Decision | Rejected, and why |
+| --- | --- | --- |
+| Platform | One Cloudflare Worker and SQLite Durable Objects (DO) | **A Home as control plane**: it would be a main node. **Raft between Homes**: with two of them, neither may go on when the link breaks |
+| D1 beside the DOs | No | Two stores need a hand-over between them for each change. One owner has little data. A revision, its rollout state and its audit row belong in one transaction. D1 can be added later as a copy for reports |
+| Number of DOs | One `Fleet` object, and one `Account` object for each account | **All in one**: a restore of the configuration to an earlier time would also turn back who may use an account |
+| Who decides on a session | The ledger of its Home. The cloud has an index that can be built again | **The cloud decides**: then no session starts while the cloud is away |
+| Claude account | Fixed assignment without an end time | **A lease of ten minutes**: a running turn does not stop because a lease ends. Each cloud outage would stop Claude, and the restart after it is a burst |
+| Path to Machines | Through the link to their Home, signed by the cloud | **Own connection of each Machine**: a second outgoing connection from the host that runs Claude, and more moving parts |
+| Trust in the cloud's signature | Enough only inside limits that the owner signed | **Enough for everything**: who can deploy the Worker has its key, and so all nodes |
+| Applying on the node | Write the known TOML file with the existing writer | **A new store in the node**: an older release could not read it |
+
+## Decision & Invariants
+
+### Parts
+
+```text
+ phone / desktop --- directory, app shell ---> Worker --- Fleet DO
+      |                                          |          config, nodes,
+      |                                          |          directory, audit
+      +--- sessions, by LAN, overlay or edge     +------ Account DO, one per account
+      v                                                     ^
+   Home A                    Home B  --- one WebSocket -----+
+      |                         |        from each Home
+   its Machines             its Machines
+```
+
+| Part | Holds | Never holds |
+| --- | --- | --- |
+| `Fleet` object | Configuration, limits, rollouts, nodes and presence, session directory, audit | Prompts, transcripts, titles, credentials |
+| `Account` object | Account key, its Home, generation, state, open loan | Email, plan, usage, tokens |
+| Home | Its sessions, transcripts, prompts and credentials, and the last configuration | Authority over another Home |
+| Cardea | Identity of nodes, clients and the owner | Matrix configuration |
+
+A Machine serves **exactly one Home** at first. Reclaim of memory, spacing of starts
+and account checks sit in the Controller today. Two Controllers on one Machine would
+each count alone. This rule goes only after those checks are in the Machine.
+
+### 1. Configuration
+
+#### Classes
+
+The classes of the registry decide who may change a value.
+
+| Class | Who can change it | What the node checks |
+| --- | --- | --- |
+| **Neutral** | Owner, or an agent for the owner | Signature of the cloud, schema |
+| **Bounded** | The same, inside the owner's **limits** | Also: value is inside the limits |
+| **Sovereign, cloud** | Only the owner, by a new limits document with a passkey | Also: the owner's passkey signature |
+| **Floor** | Only the host's administrator, in a root-owned file | The cloud can make it stricter, never looser |
+
+The **limits** are one document for the whole fleet, with a counter. For each key and
+node it says which values are allowed. The owner signs its digest with a passkey. The
+node checks that itself, against the keys pinned in its root-owned machine floor, as
+it does for the netmap. It never accepts a lower counter. So:
+
+`effective value = cloud value, if inside the limits and inside the floor`
+
+A value outside is refused; it is never cut to fit. "Stricter" is defined per key in
+the schema: for a list, fewer entries; for a rate, fewer; for an interval, longer.
+Where no direction exists, every change counts as wider.
+
+**Settings that reach Claude are sovereign**, whatever the registry says today: all of
+`usage.*`, `accounts.native_claude_*`, `accounts.hold_after_restore`,
+`plugins.repin_*`, `plugins.auto_update_*`, `sessions.*reclaim*`,
+`sessions.supervisor_enabled`, `automations.*` for starts and runs, and
+`capacity.max_sessions` of a Machine that runs Claude. They decide how often workers
+start and how often the Provider is asked. Both ends of the allowed range are in the
+limits, since a shorter idle time and a longer one can both cause restarts.
+
+#### Inventory
+
+From the schema: 78 Service and 45 Device settings. "Cloud" means the cloud has the
+value and the node keeps a copy.
+
+| Service group | Keys | Goes to | Class |
+| --- | --- | --- | --- |
+| `capabilities.*` | 8 | Cloud | Bounded |
+| `projects`, `notifications` | 2 | Cloud | Neutral |
+| `telemetry`, `evals` | 4 | Cloud | Bounded |
+| `diagnostics` | 3 | Cloud, except `signal_source_catalog`: a path on the host, **local** | Neutral |
+| `memory.home_machines`, `browsers.default_machine` | 2 | Cloud | Bounded |
+| `browsers.standalone`, `accounts.machine_browser` | 2 | Cloud | Sovereign |
+| `usage.*` | 4 | Cloud | Sovereign |
+| Other `accounts.*` | 8 | Cloud | Sovereign. The deprecated `antigravity_admission` is not imported |
+| `plugins.*` | 9 | Cloud | Bounded; `repin_*` and `auto_update_*` sovereign; `disabled` can grow freely, shrinking is wider |
+| `sessions.*` | 9 | Cloud | Reclaim and supervisor sovereign; the two cache lists bounded |
+| `providers.antigravity` | 1 | Cloud | Bounded |
+| `automations.*` | 14 | Cloud | Sizes, retention and counts of revisions bounded; the others sovereign |
+| `experiments.*` | 7 | Cloud | Sovereign, as "operator only" today |
+| `doc_translation.*` | 3 | Cloud | Bounded |
+| `delegation.*` | 2 | Not moved. Deprecated; removed first | — |
+
+| Device group | Keys | Goes to | Class |
+| --- | --- | --- | --- |
+| `auth.pinned_custody_allowed` | 1 | **Local floor.** Who can deliver a credential must not allow its storage. Removing an entry deletes data for good, so the cloud cannot do that either | Floor |
+| `browser.ipv4_only`, `browser.ipv4_per_unit` | 2 | **Local floor**, they depend on the host's sandbox profile | Floor |
+| Other `browser.*` | 16 | Cloud | Bounded |
+| `execution.user_mcp`, `user_mcp_allowlist` | 2 | Cloud | Sovereign: they start programs |
+| `execution.mcp_idle_stop_sec` | 1 | Cloud | Bounded |
+| `capacity.*` | 2 | Cloud | Bounded; `max_sessions` sovereign where Claude runs |
+| `code`, `disk`, `retention`, `connection`, `diagnostics` | 7 | Cloud | Bounded |
+| `file_buffers.*` | 6 | Cloud | Bounded; fewer entries in `excluded` is sovereign |
+| `automations.*` | 8 | Cloud | Bounded |
+
+Outside the two files:
+
+| Today | Examples | Goes to |
+| --- | --- | --- |
+| Start-up address and identity | `--data-dir`, `--state-dir`, `--machine-id`, `--service-id`, `--controller-url`, `--bind`, `--public-origin`, sockets, `--home-admission-config`, new: address and keys of the cloud | **Local.** Needed before the first contact |
+| Secrets and paths to them | Database URL, tokens, enrollment token, intake token file, vaults, signing keys | **Local, always.** The cloud never sees the value. It shows "present" or "missing" |
+| Sign-in and trust | `--auth-config`, `--core-security-config`, `--cardea-oidc-config`, artifact public key, plugin host policy, owner passkey pins | **Local floor.** A cloud that could change its own trust would have no limit (req-kymd01) |
+| Rollback floors | Reader floors for ledger and environments, writer policy | **Local.** Written by the activator |
+| Provider placement | `--provider-runtime-machine`, `--placement-policy`, `--colocated-machine`, `--allow-colocated-trusted-unattended`, egress and isolation files | **Local floor.** The cloud can remove a choice, never add one. The Claude pin is here |
+| Preference in placement | `--provider-preferred-runtime-machine`, `--execution-runtime-machine`, project placement | Cloud, bounded, chosen from what the floor allows |
+| Behaviour set as a flag | `--code-cache-bytes`, `--code-navigation-admission`, retention and size of telemetry, `--intake-provider`, `--intake-machine` | Cloud, bounded. They first become schema fields; the flag stays for one release |
+| Files and programs on the host | Workspaces and storage roots, web root, plugin catalog, components manifest, `--vela-*`, execution environment | **Local.** They name paths that the host's configuration creates |
+| NixOS units | cgroup limits, users, mounts, firewall, sudo | **Local.** The cloud gets no way to change a host |
+| Settings in the main Store | Machine maintenance switches | Cloud, as values of that node |
+| | Roles, registration, administrators, session limits of people | Each Home's auth file, until G6 |
+| Preferences, agents, skills, routes, automations, overlays | Registry rows of bucket B, req-v2c010 to req-v2c012 | Cloud in stage G6. Their texts are prompts, so they are **sealed** to the Homes: the cloud has the ciphertext and its digest |
+| Settings of one session | Tools, budget, model options | **Home.** Part of the session, not configuration of a node |
+
+For everything that stays local each node reports name, class and "set" or "not set",
+without paths or secrets. So the cloud's view of a node is complete, and shows what it
+does not control. A test fails if a flag, field or file has no line in the registry.
+
+#### Data and revisions
+
+- There are three layers: fleet, role (`home`, `machine`, `runtime-only`) and node. The
+  narrower one wins, key by key; a list replaces the whole list.
+- A change creates one new **revision** of the whole set. Revisions are never edited. A
+  rollback is a new revision with old content.
+- A node gets a **bundle**: its node ID, a number that only grows for that node, the
+  revision, the values that concern it with their layer, the limits document with the
+  owner's signature, and the cloud's Ed25519 signature over the canonical JSON
+  (RFC 8785).
+- A bundle for another node, with a number that is not higher, or with an unknown
+  signature is refused. The highest number and limits counter are stored outside the
+  backup, as the revocation floors are.
+- A node pins two public keys of the cloud, the current and the next, so the key can be
+  changed without a visit to each host.
+
+#### Synchronising
+
+1. A Home holds one WebSocket to `Fleet`. The cloud sends only a hint, "revision 41
+   exists". The Home then pulls its bundle and those of its Machines, and passes each
+   on. The Machine checks the signature itself, so the Home cannot change it.
+2. Without the socket, the Home asks every 15 minutes, with up to 5 minutes of random
+   delay, and at each start.
+3. The node checks signature, number, schema, order of related values, limits and
+   floor. One wrong value refuses the whole bundle.
+4. It stores the bundle, marks it "on trial" and writes the TOML file with the existing
+   writer. The process sees the change as it sees a hand edit today.
+5. It reports: number, applied, waiting for a restart, or refused with the key and
+   reason. The cloud shows a node as done only after this report.
+
+**A configuration change never restarts anything.** A value of class `restart` waits
+for the next release or maintenance and is shown as waiting. The cloud has no command
+for restart, stop, prompt or sign-in.
+
+**Automatic return.** The trial lasts 10 minutes, on the clock that counts since boot.
+It ends well if the process still runs, answers, can write its ledger, and has again
+each Machine that it had before. Otherwise, or if the process starts twice during a
+trial, the node puts the last good file back, remembers the bad number and reports it.
+The way back may not cause a wave of worker starts, so it follows the normal spacing.
+No check sends anything to a Provider.
+
+**Staged rollout.** One chosen node gets a revision first. After its good report and 30
+minutes, the others follow one at a time. The first bad report stops the rollout and
+returns the changed nodes. The node that runs Claude is always the last. While only one
+Home exists there is no smaller step for `home` values. There the comparison before the
+change and the automatic return are the protection.
+
+#### Special cases
+
+| Case | Behaviour |
+| --- | --- |
+| First start, cloud reachable | Node proves its identity, gets its bundle, then opens |
+| First start, no contact | Starts with the file it has, or the built-in defaults. It is shown as "never synchronised". Anthropic accounts stay closed |
+| Days without the cloud | The last good bundle has no end time. The node goes on. Later it applies only the newest revision, not each one between |
+| Wrong clock | No decision on configuration uses the time of day, only numbers. A clock so wrong that TLS fails is the same as "no contact" |
+| Older release after a rollback | A key that the rollback release does not know is held back until that release is no longer the target, as ledger formats are. So the written file can always be read |
+| Cloud restored to an earlier time | It asks each node for its highest number and continues above it |
+| Cloud taken over | It can move values inside the signed limits, hold back changes and show wrong states. It cannot widen a limit, move a Claude account, read a transcript or start a turn. The way out: change the authority switch on each node to `file`, and change the key |
+| Urgent and the cloud is away | `matrix config override` on the host, as administrator. It lasts at most 24 hours, stays inside the floor, and is reported at the next contact |
+
+#### Editing
+
+- **Owner:** the settings page of any client, or `matrix config` with the target fleet,
+  role or node. The page shows the old value, the new value and the nodes concerned. A
+  change that needs new limits asks for the passkey in Cardea.
+- **Agent:** the known MCP actions `configuration.schema`, `configuration.get` and
+  `configuration.service_set`, with an added target. The Home adds the session and the
+  operation ID and passes it on. An agent can apply neutral values and bounded values
+  inside the limits. Anything else becomes a proposal that waits for the owner. All
+  refusals of req-cf3w93 stay.
+- Every change names the revision it was made on. If another one came first, it is
+  refused and shown again; it is never merged silently.
+- **Audit:** who (person, agent, session), when, from which revision, old and new value,
+  approval, and the report of each node. Rows are kept for a year. One Home fetches a
+  signed export each day, so the history does not depend on one company.
+
+#### From the files to the cloud
+
+There is no fixed day. A switch in the local start-up file, `config_authority`, is
+`file` or `cloud` for each node.
+
+1. **Report.** The node sends its effective values and where each came from. Nothing
+   depends on it.
+2. **Import.** The cloud makes them the values of that node. The owner looks at them
+   and signs the first limits. They are drawn around the values of today.
+3. **Compare.** The cloud sends bundles. The node calculates what it would write and
+   compares, for at least one release. Any difference stops the move.
+4. **Switch.** The file is now written by the node. Its content is the same, so nothing
+   changes for the running process. A hand edit is reported and replaced.
+5. **Tidy up.** Equal values move from the nodes up to role and fleet. The effective
+   values must stay the same, and the cloud checks it.
+
+The way back is `config_authority = file`. The last file is complete and in the known
+format, so an older release starts with it.
+
+### 2. Sessions and accounts
+
+#### Session directory
+
+`Fleet` has one row for each session: Home, session ID, creation time, and later the
+Home it moved to. No title, project, account or activity.
+
+- The Home's ledger decides. The Home reports created and deleted sessions in batches,
+  after its own commit. A session starts without waiting for the cloud.
+- After each connection Home and cloud compare count and digest. On a difference the
+  Home sends its whole list. So the directory can always be built again.
+- A link to a session carries the Home. The directory answers for links without one
+  and, later, for sessions that moved.
+- Nobody takes a decision with an effect from the directory.
+
+#### Which account is meant
+
+The cloud must recognise one Claude account under two local IDs. Each Home makes its
+own account IDs, and `identity_fingerprint` contains the Provider, so two Providers of
+one vendor give two fingerprints. The **account key** is a SHA-256 over a fixed label,
+the vendor, and the vendor's own account ID as verified at sign-in. Neither Home,
+Provider nor local ID is part of it.
+
+It is not keyed with a secret of the fleet. If two Homes had different secrets, they
+would get different keys, and the protection would fail without a sign. The vendor's ID
+is random, so the key does not reveal who it is. For a vendor whose ID can be guessed,
+such as an email address, the cloud could test a guess. This is accepted.
+
+An Anthropic account without a verified identity can be used only on the Home where the
+floor already allows it.
+
+#### Claude: a fixed assignment
+
+Three locks are independent of each other. Each alone prevents use by a second Home.
+
+| Lock | Where | Rule |
+| --- | --- | --- |
+| 1. Floor | Root-owned file of each Home | Lists the Anthropic accounts it may use. The default is none. So a new Home cannot even begin such a sign-in |
+| 2. Assignment | `Account` object, and a signed receipt in the Home | One Home and one generation for each account key. **No end time.** The Home needs its receipt, not the cloud |
+| 3. Machine | The Machine that has the credential | Obeys only the Home and generation it has stored, for starts, prompts, sign-in and usage reads. A higher one needs the owner's signature |
+
+- A cloud outage changes nothing for the assigned Home, however long it lasts.
+- No code path in the cloud or in a Home moves an assignment by itself. There are no
+  loans for Anthropic accounts.
+- A second Home that asks for an assigned account gets "belongs to another Home". It
+  sends nothing to the Provider.
+- All use goes through the one account gate that exists: start, prompt, usage read,
+  renewal, sign-in, automation, reset. The receipt is one more check there. It adds no
+  request.
+- The receipt is kept outside the backup. After a restore the existing hold
+  (`accounts.hold_after_restore`) applies too. A Home that lost its receipt keeps
+  Claude closed until the cloud returns the same one.
+
+**Moving an account to another Home** happens only by the owner's order, with a
+passkey that names account, old Home, new Home and new generation:
+
+1. The object changes to "releasing". Nobody may start anything new.
+2. The old Home closes its gate. A running turn ends normally; only the owner can stop
+   it early. Then it stores "given up" and confirms.
+3. The Machine with the credential checks the owner's signature, waits until no process
+   of the old Home is left, stores the new Home and generation, and confirms.
+4. After both, the object assigns the account to the new Home. There it starts
+   **held**. The owner releases it, and the known spacing applies.
+
+If the old Home is dead, step 3 alone is enough only if the credential was never
+anywhere but on that Machine. Otherwise the account stays closed until the Home is
+back or the owner has revoked the credential at the vendor. Time never counts as proof.
+Before lock 3 exists, an account can move only if the old Home confirms.
+
+#### Other accounts: loans (stage G4)
+
+Such an account also has one Home. Another Home can borrow it, and the loan is
+exclusive:
+
+1. The owning Home is connected, has no open turn on the account, stores "lent, number
+   n" outside its backup and confirms. Without this there is no loan. So a Home that is
+   cut off is never overruled.
+2. The borrower gets 10 minutes and renews every 3. It counts from the moment it
+   **sent** the request, on the clock that runs since boot, less 2 minutes. A reboot
+   ends the loan.
+3. The object calls a loan over only when the borrower returned it, or 2 minutes after
+   the 10 minutes. Each grant is written to storage before the answer. A stale copy of
+   a Durable Object fails when it touches storage, so it cannot grant.
+4. The owning Home uses the account again only after the cloud says that the loan is
+   over. If it cannot reach the cloud, it waits.
+
+**A running turn when a loan ends:** 2 minutes before its own end the borrower starts
+no new prompt. At the end it stops the processes of that account. The turn is shown as
+interrupted, its last prompt as unconfirmed, and nothing is sent again.
+
+This relies on clocks that run at almost the same speed. That is good enough to avoid
+clashes between quota and token renewal, not good enough for Claude.
+
+#### Moving a session (stage G5)
+
+This happens on the owner's order, between two Homes that are both connected. It has
+the steps of "Moving a session" in chg-n24pzc with a second ledger as the target. No
+turn may be open, and each unconfirmed prompt must be settled first. The source stores
+"handed over, number n + 1" and closes the session. Then the target opens it, and the
+directory follows. A crash in between leaves the session closed at both, never open at
+both. Its account must be assigned to the target, so Claude sessions move only with
+their account. The move has a design of its own before G5.
+
+### 3. Clients
+
+- **One address.** The Worker serves the app, the list of Homes and the directory. The
+  phone signs in once with Cardea.
+- **Data goes to the Homes.** The client has one connection, one local data set and one
+  outbox for each Home. It takes LAN, overlay or edge as in req-ca5303. The Worker
+  forwards as today and stores nothing. The list of Homes comes from the netmap, no
+  longer from code.
+- **One list.** The client joins the lists by (Home, session ID) and sorts them by last
+  activity. Folders stay with their Home. A folder of the same name can be shown as
+  one, but moving a session into the other Home's folder is a session move. A new
+  session names its Home; the default is the last one used.
+- **An action goes to one Home**, with its own operation ID. An action over two Homes
+  is two actions with two results.
+
+| Down | What the phone does |
+| --- | --- |
+| Cloud | The installed app starts from its cache with the last list of Homes and connects by LAN or overlay. Each Home also still serves the whole app at its own address. Only through the edge nothing works |
+| One Home | Its sessions stay in the list, grey, with "waiting for this Home". Cached text can be read. New messages stay in the outbox of that Home and are sent only to it |
+| Cardea | Existing sign-ins work until their end. No new device and no approval |
+
+A browser binds its key to one address. So a phone registers a key for the common
+address and one for each Home's address, in one procedure. Otherwise the way back is
+closed when it is needed. The native app has one key for all.
+
+Notifications come from each Home directly. A browser accepts one sender key for each
+subscription, so the Homes share one push key pair, sealed from Home to Home. The cloud
+does not have it.
+
+### 4. Security and privacy
+
+**Identity.** Cardea stays the only place for identity. A node signs a fresh challenge
+with its Node Key. The Worker checks key, role and generation against the current
+netmap. A Home can speak for itself and its Machines only. The cloud issues no
+identities, and its database has no list of keys of its own.
+
+**What the cloud sees:** names and roles of nodes, settings, project patterns in
+settings, session IDs with creation time, account keys, times of connection, versions
+and results. **What it never gets:** prompts, transcripts, titles, file names, code,
+credentials, emails, usage and texts of agents or skills. The report format has a closed
+list of fields, and a test checks it with planted secrets. Traffic forwarded for a
+browser passes through Cloudflare in the clear for a moment, as already accepted in
+req-ca5304.
+
+**A stolen deploy token** lets someone replace the Worker, read its data, sign bundles
+and serve changed web code.
+
+| He can | He cannot, because |
+| --- | --- |
+| Change values inside the limits; stop updates | Widen a limit: the owner's passkey is checked on the node |
+| Say that an account is free | Get Claude used by a second Home: locks 1 and 3 are on hosts |
+| See the metadata above | Read prompts or credentials that were stored: they are not there |
+| **Serve changed code to a browser that opens the common address, and act there as the user while it is open** | Do the same in the native app, which carries its own signed code, or at a Home's own address by LAN or overlay |
+
+The last line is the largest risk and is not new; it exists for the edge path today.
+Measures: the token can deploy this one Worker only, lives outside the reach of agents,
+and each deployment needs a Cardea approval (req-ca5302). An independent job on a Home
+compares the served files with the approved digest and warns. The passkey approval of
+limits is confirmed in the Cardea app and shows the values, not only a digest. The Worker
+is separate from Cardea's, with a token of its own.
+
+### 5. Cost, failures, tests
+
+**Cost.** Prices and included amounts were read on 2026-12-25 in the public Cloudflare
+documentation. The calculation is for 10 Homes, 200 session changes a day and 100 app
+starts a day.
+
+| Item | Per month | Included in the paid plan |
+| --- | --- | --- |
+| Requests to DOs (app starts, bundles, reports) | under 50,000 | 1 million |
+| Heartbeats every 30 s | about 860,000, answered by the platform without waking the object, not charged | — |
+| Active time, 128 MB, 10 s each time | under 65,000 GB-s | 400,000 GB-s |
+| Rows written | under 100,000 | 50 million |
+| Storage | under 100 MB | 5 GB |
+
+So there is no cost beyond the plan itself. Three rules keep it that way: sockets use
+hibernation and the automatic answer, no DO has a repeating alarm, and presence is
+written only when it changes. A Home without its socket polls the Worker, which answers
+"nothing new" with one read. A daily limit on requests per node protects against a loop.
+
+**Failures.**
+
+| Failure | Effect | Way out |
+| --- | --- | --- |
+| Cloud or its region away | No edits, no directory, no loans. Homes go on | Nothing to do. A DO does not change its region |
+| Home cut off from the cloud | Goes on; its loans end; its sessions stay its own | Compares after reconnecting |
+| Home away | Its sessions and accounts wait | No takeover (decided) |
+| Bad configuration | First node returns by itself, rollout stops | New revision |
+| Home and its Machine cut off from each other | As today; the Machine keeps the last bundle | Reconnect |
+| `Fleet` damaged | Homes go on | Restore to a time within 30 days, or from the daily export; numbers continue above the nodes |
+| `Account` lost | The Home's receipt and the Machine's lock still hold | Built again only from both, by the owner |
+| Two hosts claim one Home ID | The Node Key of the netmap decides; the other gets no connection | Owner removes one |
+| New Worker with an error | Nodes refuse what they cannot check | Previous Worker version; the message format of the release before is always read |
+| Cardea away | Running connections go on until the netmap ends | See open question 1 |
+
+**Tests.**
+
+- A model of account object, two Homes and a Machine, with lost, late and repeated
+  messages, crashes, reboots, clocks that jump or run up to 1 % wrong, and a restore of
+  each part. The property: never two Homes with a process on one account. For Claude it
+  must also hold with clocks that are wrong by any amount.
+- The Worker and its DOs run locally in `workerd`; no test needs a Cloudflare account.
+- The same test vectors for bundles, limits and receipts in Rust and TypeScript, with
+  each field changed once.
+- Every key of the schema passes import, bundle and written file with the same
+  effective value. The previous release then starts with that file.
+- The Claude check of chg-n24pzc, Stage 4: old and new release with a fake Claude
+  Machine, for start, bundle, return, cloud outage and reconnect. The new one may not
+  send more. No test uses a live account.
+- Client: both Homes, one Home, no cloud, wrong Home for an outbox entry.
+
+### Open questions for the owner
+
+1. **How long may a Home work with its own remote Machines while Cardea is away?**
+   req-ca5301 says at most 24 hours. After that, sessions on remote Machines stop,
+   which contradicts "a Home goes on for days". Recommended: 7 days between a Home and
+   its own Machines, and 24 hours as today for clients and other Homes. The price: a
+   Machine that was removed could be used for up to 7 days by someone who also blocks
+   the contact to Cardea.
+2. **May the cloud have names of Machines and projects and the values of settings in
+   the clear?** Recommended: yes. Texts of agents, skills and automations only sealed.
+3. **Is the common web address acceptable, although changed code there could act for
+   the user?** Recommended: yes for daily use, with the comparison job; the native app
+   for approvals.
+4. **Lock 3 needs one host release on the Machine that runs Claude.** Recommended: yes,
+   alone and as the last step. Until then a Claude account cannot move away from a dead
+   Home.
+
+## Migration / Compatibility
+
+Each stage is a few small releases. Each has a switch and a way back.
+
+| Stage | Result | Way back |
+| --- | --- | --- |
+| **G0. Prepare** (now, no code in the way of the Hub's end) | `home_id` checked as final; sentences in chg-n24pzc corrected | — |
+| **G1. Cloud configuration** | a) Worker and `Fleet`, Homes connect and report, read only. b) Import, limits, comparison. c) A Machine without Claude switches. d) The Home switches. e) Editing in client and MCP | `config_authority = file` |
+| **G2. Directory and one address** | a) Homes report sessions. b) App from the common address with one Home. c) Client that can hold several Homes, tested with a second one that is empty | The Home's own address |
+| **G3. Second Home** | **First** the account key, the `Account` object, floor and receipts, observed and then enforced. Then the second Home with sessions and accounts of its own | Switch off the second Home; the first is not affected |
+| **G4. Loans** for accounts that are not Anthropic | Only if they are really needed | Return all loans, switch off |
+| **G5. Sessions move between Homes** | Own design and ledger format | Move back |
+| **G6. Sealed documents** | Preferences, agents, skills, routes and automations equal on all Homes | Each Home keeps its copy |
+| **G7. Machine that runs Claude** | Its file from the cloud, and lock 3. One release, alone, with its own approval and a passed comparison | Previous release; the lock keeps its last state |
+
+**One change to the order** shown to the owner: the *assignment* of accounts comes at
+the start of step 3, not in step 4. Without it nothing in software would stop a second
+Home from signing in to the same Claude account. Only the *loans* stay in step 4.
+
+- Until G7 the settings of the Machine that runs Claude stay in its file. The cloud
+  shows them as reported. Its host, worker, Plugin and outgoing connections do not
+  change in G0 to G6.
+- G1 needs from Cardea: the published netmap, and a passkey approval over a limits
+  document. Until the netmap exists, a) can run with a pinned Node Key for each Home.
+- In G3 the Home claims the accounts it has. The claim sends nothing to a Provider. The
+  receipt is enforced only when each account has one, so the change stops no session.
+- Design, message formats, test vectors and the model can be done before the Hub is
+  gone. They touch no running code.
+
+### What this replaces
+
+Each row takes effect with its stage, not with this text.
+
+| Where | Now | Then | Stage |
+| --- | --- | --- | --- |
+| chg-24jrxg, Decision | "No Matrix D1, custom Durable Objects" | Durable Objects for the control plane. Still no D1 | G1 |
+| req-4p2k7d | Each process owns an independent file | Cloud is the source, the file is the node's copy. See Delta | G1 |
+| req-4p2k7e | Writes are serialised on the file | Writes are serialised in the cloud. See Delta | G1 |
+| req-cf3w93 | Refusals at the Home | Unchanged, and also in the cloud and by the limits | G1 |
+| req-v2c010 | Sovereign values never leave the host | Sovereign values with a floor stay; the others need signed limits | G1 |
+| req-v2c011 | The Controller's database is the source of Blueprints | The cloud is; the mirror gets its daily export | G6 |
+| req-v2c012 | Compiled in the Controller | Same gates, in the Home before it seals | G6 |
+| req-4p2k7a in chg-24jrxg | Two named Homes | Every node with the role Home in the netmap | G3 |
+| req-ca5301 | Remote access ends after 24 hours | Depends on open question 1 | G1 |
+| req-ca5302 | List of approved actions | Adds limits and account moves | G1, G3 |
+| req-ca5304 | Two fixed names; one address per Home | Names from the netmap; adds the common address | G2 |
+| req-a8k2pb | One subscription can sign in on two Machines | Only inside one Home | G3 |
+| chg-n24pzc, section on the second Home | Actor IDs carry the Home; ten-minute leases for all but Claude | Address is (Home, name); assignment, then loans | G0, G3 |
+| chg-n24pzc, Stage 12 | Second Home | G2 to G4 of this change | G3 |
+| `docs/configuration.md`, `AGENTS.md` | "Where a setting belongs": file, never a database | Cloud by default; local only for the groups above | G1 |
+
+Unchanged: Cardea as the only identity, root-owned floors, the two permission levels,
+the three routes of req-ca5303, one writer per Home (req-ab5302), and all Claude rules
+of chg-n24pzc.
+
+## Delta
+
+### ADDED req-gc7a01: The cloud is the source of node configuration
+
+Every setting of a Home or Machine is in the cloud or on a closed list of local groups
+with a reason. A node applies only a bundle for its own ID with a higher number, a
+valid signature, a valid schema, and values inside the owner's signed limits and the
+host's floor. It applies all of it or nothing, reports the result, and returns to the
+last good one if the trial fails. Missing contact never expires a configuration, and no
+configuration change restarts a process.
+
+- Verified-by: manual:Change each field of a bundle once, replay an older one, stop the process during a trial, and keep a node offline for a week. Require the last good values each time.
+
+### ADDED req-gc7a02: Only the owner widens a limit
+
+The node verifies the owner's passkey signature over the limits against locally pinned
+keys, and never accepts a lower counter. The signature of the cloud is not enough to
+widen a limit, change a floor, or cause more starts, prompts or usage reads for an
+Anthropic account.
+
+- Verified-by: manual:With the cloud's signing key, send values outside the limits, old limits and unsigned limits. Require a refusal on the node.
+
+### ADDED req-gc7a03: A Home needs no cloud for its own sessions
+
+A Home creates, runs and stops its sessions and uses its assigned accounts without the
+cloud, for as long as an outage lasts. The directory is an index built from the Homes'
+ledgers. No Home takes over a session of another one that is not reachable.
+
+- Verified-by: manual:Cut the cloud off, restart the Home, run and create sessions, then reconnect and compare the directory. Stop one Home and require that the other starts none of its sessions.
+
+### ADDED req-gc7a04: An Anthropic account belongs to one Home
+
+The assignment has no end time and is never lent or moved automatically. A Home without
+the entry in its floor and a valid receipt sends nothing for that account, a sign-in and
+usage read included. A move needs the owner's signed order and proof that no process of
+the old Home is left. An elapsed time is no proof. Assigning, checking and moving send
+nothing to the Provider, and the account starts held after a move.
+
+- Verified-by: manual:Run the model with partitions, crashes, restores and arbitrary clocks. Then try both Homes against a fake Claude Machine and require at most one with a process.
+
+### ADDED req-gc7a05: A loan never overlaps its owner's use
+
+Another account may be lent only after its own Home has stored and confirmed the loan.
+The borrower ends all use before the cloud can call the loan over. The own Home resumes
+only after that. A turn cut off by the end is not sent again.
+
+- Verified-by: manual:Stop renewals during a turn, delay answers, reboot the borrower and restart the object. Require no overlap in the process records.
+
+### ADDED req-gc7a06: The cloud holds no content and no credentials
+
+Reports and records use a closed list of fields. Prompts, transcripts, titles, paths,
+emails and secrets are not among them. Documents with free text are stored only sealed
+to the Homes.
+
+- Verified-by: manual:Plant marked values in each source on a node and search all messages and stored rows for them.
+
+### ADDED req-gc7a07: A client works with each Home on its own
+
+A client keeps data set, connection and outbox for each Home and identifies a session by
+Home and session ID. A Home or cloud that is down does not block the other Homes. A
+queued action is sent only to the Home it was made for.
+
+- Verified-by: manual:Use two Homes with equal session IDs, stop the cloud and then each Home, and check list, reading and outbox.
+
+### MODIFIED req-4p2k7d @ sha256:4a174c3f9ab2: One schema per enforcing process
+
+Service and Device each have one schema and one effective document (schema 1). The
+cloud is the source of its values where `config_authority` is `cloud`; the node then
+writes the TOML document itself, as its last applied copy. Where it is `file`, the
+document is edited on the host as before. Identity, wiring, secrets and floors remain
+inputs of the host. Settings of a session belong to its Home.
+
+- Under the Service data directory or Machine state directory, prefer
+  `config/matrix-service.toml` or `config/matrix-device.toml`, with the
+  earlier filenames retained for compatibility.
+- Each schema declaration supplies the kind, bounds, default, reload class, authority
+  class, the direction that is stricter, and description. Typed keys, CLI
+  schema/explain output and checked-in examples derive from the same declarations.
+- Missing files yield defaults. Invalid schema, syntax, names, bounds or
+  units produce diagnostics instead of silently accepting the candidate.
+
+Source: `src/config.rs`, `src/config/schema.rs`, `src/config/compat.rs`.
+
+- Verified-by: `test:src/config/tests.rs::every_typed_key_matches_a_declared_field_of_its_kind`
+- Verified-by: `test:src/config/tests.rs::checked_in_examples_match_the_schema`
+- Verified-by: `test:src/config/tests.rs::missing_file_yields_defaults_and_valid_values_override_them`
+- Verified-by: `test:src/config/tests.rs::ranges_units_schema_and_syntax_are_enforced`
+
+### MODIFIED req-4p2k7e @ sha256:5e2dcca72d4f: Validated reload and serialized writes
+
+A running process applies only valid live-class changes; restart-class
+values stay effective at their startup values until restart.
+
+- Poll interval is five seconds. Validate a candidate with
+  `matrix config check` before installation; preserve the previous valid
+  document and bounded history.
+- With `config_authority = cloud`, changes are made against a cloud revision and refused
+  if another one came first. The node replaces a hand edit, except for a local override
+  by the administrator, which ends after at most 24 hours.
+- With `config_authority = file`, typed agent patches compare the observed persisted
+  revision, serialize competing writers and recheck original authority after waiting.
+- New settings expose scoped discovery/control through the existing typed
+  API, or document a concrete exception; a writable policy is not implied
+  by its discoverability.
+
+Source: `src/config/handle.rs`, `src/config/cli.rs`.
+
+- Verified-by: `test:src/config/tests.rs::reload_applies_live_fields_and_holds_restart_fields`
+- Verified-by: `test:src/config/tests.rs::install_validates_keeps_history_and_rejects_unsafe_files`
+- Verified-by: `test:src/config/tests.rs::agent_patch_compares_persisted_revision_and_serializes_competing_writers`
+- Verified-by: `test:src/config/tests.rs::patch_rechecks_original_authority_after_waiting_for_the_shared_writer`
+
+## Verification
+
+This text changes no behaviour. Before G1 is built it needs a design review with risk
+`high`, because it touches account handling and access. Each stage replaces its
+`manual:` anchors with tests before its switch is used.
+
+- Verified-by: manual:Before each switch compare the effective configuration, the commands sent to a fake Claude Machine and the way back with the release before.
