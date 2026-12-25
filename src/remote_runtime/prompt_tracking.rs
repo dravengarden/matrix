@@ -439,6 +439,13 @@ pub(super) fn retire_command(shared: &Shared, session_id: &str, command_id: &str
     );
 }
 
+/// The worker of the session is gone, with every prompt that it had accepted.
+/// Call it before anything hears of the end: a later prompt is not among them.
+pub(super) fn worker_left(shared: &Shared, session_id: &str) {
+    let waits = |command_id: &str| shared.pending.lock().contains_key(command_id);
+    shared.hub.worker_left(session_id, waits);
+}
+
 /// Retire tracked in-flight prompts once the worker confirms delivery via a
 /// matching `user_message_chunk` echo or finishes the turn via `TurnEnded`.
 ///

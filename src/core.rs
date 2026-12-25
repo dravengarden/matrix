@@ -1786,6 +1786,8 @@ struct HubInner {
     /// remainder as genuine interruptions.
     runtime_reconciliation: Mutex<HashSet<String>>,
     lost_drafts: lost_handoffs::Drafts,
+    /// Prompts of this process whose worker is gone.
+    left_handoffs: lost_handoffs::Left,
     /// Sessions marked Interrupted because their restored turn was absent
     /// from the reconnecting worker's snapshot.
     restart_interrupted: Mutex<HashMap<String, u64>>,
@@ -1979,6 +1981,7 @@ impl Hub {
                 product_permissions: Mutex::new(product_permissions::Observations::default()),
                 runtime_reconciliation: Mutex::new(HashSet::new()),
                 lost_drafts: Default::default(),
+                left_handoffs: Default::default(),
                 restart_interrupted: Mutex::new(HashMap::new()),
                 config_in_flight: Mutex::new(HashMap::new()),
                 config_option_filter: Mutex::new(None),

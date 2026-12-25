@@ -1389,6 +1389,11 @@ pub(super) fn project_snapshot_with_protocol(
         raw_wrap = preserved_raw;
         worker = merged;
     }
+    if matches!(worker.state, WorkerState::Exited | WorkerState::Crashed)
+        && admits_worker(shared, &worker)
+    {
+        super::prompt_tracking::worker_left(shared, &worker.session_id);
+    }
     let applied = apply_snapshot(shared, &worker);
     let repaired = update_declaration(shared, &worker);
     shared.install_worker_with_raw_wrap_up(worker.clone(), raw_wrap);

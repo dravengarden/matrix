@@ -144,6 +144,9 @@ pub struct State {
     pub sent: Option<Sent>,
     #[serde(default)]
     pub came_back: Option<CameBack>,
+    /// Recovery drafts that nobody has changed. See [`Command::Shown`].
+    #[serde(default)]
+    pub untouched: Vec<String>,
     /// How the session came to be interrupted, while it is.
     #[serde(default)]
     pub interrupted: Option<restart::Interruption>,
@@ -205,6 +208,7 @@ impl State {
             editing_epoch: 0,
             sent: None,
             came_back: None,
+            untouched: Vec::new(),
             interrupted: None,
             stop_asked: false,
             leases: Vec::new(),
@@ -550,6 +554,12 @@ pub enum Command {
     Inherited {
         new: New,
         origin: Option<Origin>,
+    },
+    /// The agent shows the prompt with this message ID, which left as one of
+    /// `origin`. Its recovery draft goes, unless somebody changed it or holds it.
+    Shown {
+        cmid: String,
+        origin: Origin,
     },
     TurnStarted {
         turn: String,
@@ -989,6 +999,10 @@ impl Turn<'_> {
             }
             Command::Inherited { new, origin } => {
                 self.inherited(new, origin);
+                Ok(())
+            }
+            Command::Shown { cmid, origin } => {
+                self.shown(&cmid, &origin);
                 Ok(())
             }
             Command::TurnStarted { turn } => self.turn_started(turn),
