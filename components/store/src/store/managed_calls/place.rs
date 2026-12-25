@@ -8,7 +8,7 @@ use std::sync::{
 use anyhow::{Context as _, Result, ensure};
 
 use super::{
-    Record, Request, StorageBackend, Store,
+    Leased, Record, Request, StorageBackend, Store,
     approvals::steps::{Command, Reply},
     ledger::{CallTables, Entry, reads},
 };
@@ -301,7 +301,10 @@ impl Store {
         // Kept until the commit, so that no call is left behind by a move.
         let stay = self.stay::<CallTables>().await?;
         if stay.home().is_none() {
-            return dispatch!(self, admit_managed_call(record, request, owner_turn, false));
+            return dispatch!(
+                self,
+                admit_managed_call(record, request, owner_turn, Leased::default())
+            );
         }
         drop(stay);
         let parent = &record.placement.parent_session_id;

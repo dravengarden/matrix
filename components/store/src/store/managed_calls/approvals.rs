@@ -16,10 +16,12 @@ use super::peer_approval_notices::{ApprovalNoticeOutcome, approval_notice_comple
 use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
 use crate::store::ledger_place::from_place;
 use crate::store::observed_sql as sql;
-use crate::store::session_fence::HAS_LEFT;
+use crate::store::session_fence::Pass;
 use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
+#[cfg(test)]
+mod launch_tests;
 mod moved;
 pub mod steps;
 #[cfg(test)]
@@ -293,7 +295,20 @@ impl Store {
             return self.ask_moved(approval).await;
         }
         let _here = self.change_in_main::<CallTables>().await?;
-        dispatch!(self, record_pending_approval(approval))
+        dispatch!(self, record_pending_approval(approval, false))
+    }
+
+    /// [`Self::record_pending_approval`] for a parent that its actor has. An approval
+    /// has no lease, but it keeps the session where it is.
+    pub async fn record_approval_of_actor(
+        &self,
+        approval: &NewApproval,
+    ) -> Result<RecordApprovalOutcome> {
+        if self.approvals_moved().await? {
+            return self.record_pending_approval(approval).await;
+        }
+        let _here = self.change_in_main::<CallTables>().await?;
+        dispatch!(self, record_pending_approval(approval, true))
     }
 
     /// The live (`waiting`/`decided`, not elapsed) instance for a key,
@@ -480,10 +495,59 @@ impl Store {
             return self.fail_moved(parent, approval_id, notice, now_ms).await;
         }
         let _here = self.change_in_main::<CallTables>().await?;
+        let outcome = ApprovalNoticeOutcome::Failed;
         dispatch!(
             self,
-            settle_deferred_failed(parent, approval_id, notice, now_ms)
+            settle_deferred(parent, approval_id, outcome, notice, now_ms)
         )
+    }
+
+    /// A person takes back an approval whose call was not admitted yet. It counts as
+    /// declined then.
+    ///
+    /// # Errors
+    /// Also when the approvals are in the ledger. There it is not built.
+    pub async fn withdraw_deferred_approval(
+        &self,
+        parent: &str,
+        approval_id: &str,
+        notice: &ApprovalNoticeInput,
+        now_ms: i64,
+    ) -> Result<DeferredSettlement> {
+        ensure!(
+            !self.approvals_moved().await?,
+            "a launch in the ledger cannot be taken back yet"
+        );
+        let _here = self.change_in_main::<CallTables>().await?;
+        let outcome = ApprovalNoticeOutcome::Declined;
+        dispatch!(
+            self,
+            settle_deferred(parent, approval_id, outcome, notice, now_ms)
+        )
+    }
+
+    /// Whether an approval of the main Store waits for a person or for its launch.
+    pub async fn has_open_approval(&self, session: &str) -> Result<bool> {
+        const OPEN: &str = "SELECT EXISTS(SELECT 1 FROM managed_call_approvals \
+             WHERE parent_session_id = $1 AND (state = 'waiting' \
+               OR (state = 'decided' AND deferred_dispatch_state = 'pending')))";
+        if self.approvals_moved().await? {
+            return Ok(false);
+        }
+        Ok(match &self.backend {
+            StorageBackend::Postgres(db) => {
+                sql::query_scalar(OPEN)
+                    .bind(session)
+                    .fetch_one(&db.pool)
+                    .await?
+            }
+            StorageBackend::Sqlite(db) => {
+                sql::query_scalar(OPEN)
+                    .bind(session)
+                    .fetch_one(&db.pool)
+                    .await?
+            }
+        })
     }
 
     /// Drop a pending deferred launch whose parent is gone, closing or
@@ -538,6 +602,14 @@ impl Store {
         dispatch!(self, prune_terminal_approvals(before_ms))
     }
 }
+
+/// `$1` still allows the launch of the call `$3` of the parent `$2`.
+pub(super) const STANDS: &str = "SELECT EXISTS(SELECT 1 FROM managed_call_approvals \
+     WHERE approval_id = $1 AND parent_session_id = $2 AND request_id = $3 \
+       AND state = 'decided' AND decision <> 'decline' AND deferred_dispatch_state = 'pending')";
+
+/// The refusal of a launch whose approval does not stand any more.
+pub const WITHDRAWN: &str = "approval_withdrawn";
 
 macro_rules! approvals_impl {
     (
@@ -711,6 +783,7 @@ macro_rules! approvals_impl {
             async fn record_pending_approval(
                 &self,
                 approval: &NewApproval,
+                of_actor: bool,
             ) -> Result<RecordApprovalOutcome> {
                 let mut tx = sql::labeled_begin(&self.pool, $begin, "approvals::record").await?;
                 let parent = &approval.parent_session_id;
@@ -727,11 +800,8 @@ macro_rules! approvals_impl {
                         RecordApprovalOutcome::Conflict(existing)
                     });
                 }
-                let left: bool = sql::query_scalar(HAS_LEFT)
-                    .bind(parent)
-                    .fetch_one(&mut *tx)
-                    .await?;
-                if left {
+                let pass = Self::pass_fence(&mut tx, parent, of_actor).await?;
+                if matches!(pass, Pass::Refused) {
                     sql::commit(tx).await?;
                     return Ok(RecordApprovalOutcome::ParentHasMoved);
                 }
@@ -761,6 +831,7 @@ macro_rules! approvals_impl {
                     .fetch_one(&mut *tx)
                     .await?
                     .decode()?;
+                Self::fence_again(&mut tx, parent, pass).await?;
                 let prompt_revision = Self::bump_revision(&mut tx, parent).await?;
                 sql::commit(tx).await?;
                 Ok(RecordApprovalOutcome::Recorded {
@@ -1028,10 +1099,11 @@ macro_rules! approvals_impl {
                 .await
             }
 
-            async fn settle_deferred_failed(
+            async fn settle_deferred(
                 &self,
                 parent: &str,
                 approval_id: &str,
+                outcome: ApprovalNoticeOutcome,
                 notice: &ApprovalNoticeInput,
                 now_ms: i64,
             ) -> Result<DeferredSettlement> {
@@ -1041,12 +1113,21 @@ macro_rules! approvals_impl {
                     sql::rollback(tx).await?;
                     return Ok(DeferredSettlement::ParentUnavailable);
                 }
+                let (set, unless) = match outcome {
+                    ApprovalNoticeOutcome::Failed => ("state = 'admitted'", ""),
+                    ApprovalNoticeOutcome::Declined => (
+                        "decision = 'decline'",
+                        " AND NOT EXISTS (SELECT 1 FROM managed_agent_calls AS c \
+                          WHERE c.parent_session_id = $1 \
+                            AND c.request_id = managed_call_approvals.request_id)",
+                    ),
+                };
                 let sql = format!(
                     "UPDATE managed_call_approvals \
-                     SET state = 'admitted', deferred_dispatch_state = 'notified', \
+                     SET {set}, deferred_dispatch_state = 'notified', \
                          updated_at_ms = {}(updated_at_ms + 1, $3) \
                      WHERE parent_session_id = $1 AND approval_id = $2 \
-                       AND state = 'decided' AND deferred_dispatch_state = 'pending' \
+                       AND state = 'decided' AND deferred_dispatch_state = 'pending'{unless} \
                      RETURNING {COLS}",
                     $max_fn
                 );
@@ -1064,7 +1145,7 @@ macro_rules! approvals_impl {
                 Self::insert_approval_notice(
                     &mut tx,
                     &row,
-                    ApprovalNoticeOutcome::Failed,
+                    outcome,
                     notice,
                     now_ms,
                 )
