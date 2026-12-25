@@ -275,14 +275,8 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> ActorCommands for
     ) -> BoxFuture<'a, Result<()>> {
         let payer = self.payer(session);
         let host = Arc::clone(&self.host);
-        let release = move || {
-            let here = host.ledger().read(|db| prompt_holds(db, &payer))?;
-            // An ID is never used again, so a second release ends no later hold.
-            for hold in here.iter().filter(|hold| holds.contains(&hold.id)) {
-                host.release_hold(hold.id)?;
-            }
-            Ok(())
-        };
+        // An ID is never used again, so a second release ends no later hold.
+        let release = move || host.release_prompts(payer, holds);
         Box::pin(async move { tokio::task::spawn_blocking(release).await? })
     }
 }

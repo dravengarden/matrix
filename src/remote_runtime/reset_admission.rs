@@ -1399,7 +1399,9 @@ mod tests {
 
     async fn wire(runtime: &RemoteRuntime) -> Vec<CoreCommand> {
         let mut bytes = Vec::new();
-        send_pending(&runtime.shared, &mut bytes).await.unwrap();
+        Box::pin(send_pending(&runtime.shared, &mut bytes))
+            .await
+            .unwrap();
         let mut input = bytes.as_slice();
         let mut commands = Vec::new();
         while let Some(Frame::CoreCommand { command }) = read_frame(&mut input).await.unwrap() {

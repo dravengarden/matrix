@@ -289,11 +289,19 @@ impl<B, E> ActorRuntimeHost<B, E> {
         self.ledger.read(actor_ledger::untold)
     }
 
-    /// Let a hold go on, with a full balance. Only for the operator. False if it
-    /// is gone.
+    /// Let a hold go on, with a full balance. Only for the operator, who cannot
+    /// release prompts. False if it is gone.
     pub fn release_hold(&self, id: i64) -> Result<bool> {
         self.ledger.write(WriteClass::Control, move |home| {
             Ok(home.release_hold(id)?.is_some())
+        })
+    }
+
+    /// Let the automatic prompts of a session go on. Only for its owner.
+    pub fn release_prompts(&self, payer: actor_ledger::PromptPayer, holds: Vec<i64>) -> Result<()> {
+        self.ledger.write(WriteClass::Control, move |home| {
+            home.release_prompts(&payer, &holds)?;
+            Ok(())
         })
     }
 }

@@ -46,9 +46,9 @@ export function HeldPromptsStatus({
 }): React.JSX.Element | null {
   const session = useSessionByIdFromList(sessionId);
   const rows = useComposerQueue(sessionId);
-  // A hold of the account comes without any change of this queue, at the end of
-  // a turn at the latest.
-  const when = `${session?.status ?? ""} ${rows.map((row) => row.id).join(" ")}`;
+  // A hold of the account comes without any change of this queue. The session says so.
+  const held_since = session?.prompts_held_since_ms ?? "";
+  const when = `${session?.status ?? ""} ${held_since} ${rows.map((row) => row.id).join(" ")}`;
   const { options } = useDeliveryOptions(sessionId, rows.length > 0, when);
   const held = rows.length > 0 ? options?.automatic_prompts : null;
   if (!session || !held?.holds.length) return null;

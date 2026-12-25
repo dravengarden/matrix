@@ -575,16 +575,14 @@ impl ActorQueues for Failing {
         self.queues.heads()
     }
 
-    fn go_on(&self, drain: ActorDrain) -> BoxFuture<'_, anyhow::Result<()>> {
+    fn go_on(&self, drain: ActorDrain) -> BoxFuture<'_, anyhow::Result<bool>> {
         Box::pin(async move {
             let round = self.round.load(Ordering::SeqCst);
             self.asked.lock().push((round, drain.session.clone()));
             let fails = self.fails.lock().pop_front();
-            if fails != Some(Fails::Before) {
-                self.queues.go_on(drain).await?;
-            }
+            let sent = fails != Some(Fails::Before) && self.queues.go_on(drain).await?;
             anyhow::ensure!(fails.is_none(), "the ledger failed: {fails:?}");
-            Ok(())
+            Ok(sent)
         })
     }
 }

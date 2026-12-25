@@ -15,17 +15,21 @@ use futures::future::BoxFuture;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
-use super::{Alarm, Answer, Look, Receiver};
+use super::{Alarm, Answer, Look, Receiver, alarm::Left};
 use crate::actor_runtime::now_ms;
 
 /// More than one report can carry.
 const SHOWN: usize = 100;
 const LONGEST: u64 = 64 * 1024;
+/// Of our own list.
+const OWN: u64 = 1024 * 1024;
 
 pub(super) struct List {
     owed: PathBuf,
     stored: PathBuf,
     state: Mutex<State>,
+    /// See [`Receiver::left`].
+    left: Option<Alarm>,
 }
 
 #[derive(Default)]
@@ -70,10 +74,21 @@ struct StoredAlarm {
 
 impl List {
     pub(super) fn new(directory: &Path) -> Self {
+        let owed = directory.join("owed/list.json");
+        let left = left(&owed).unwrap_or_else(|error| {
+            let error = format!("{error:#}");
+            tracing::warn!(error, "the last list of alarms cannot be read");
+            None
+        });
         Self {
-            owed: directory.join("owed/list.json"),
+            owed,
             stored: directory.join("stored/list.json"),
-            state: Mutex::default(),
+            // The first list of this process has it as well.
+            state: Mutex::new(State {
+                owed: left.iter().cloned().collect(),
+                ..State::default()
+            }),
+            left,
         }
     }
 
@@ -99,16 +114,31 @@ impl List {
     }
 }
 
-fn read_stored(path: &Path) -> Result<BTreeSet<(String, String)>> {
+/// None if there is no file.
+fn read<T: serde::de::DeserializeOwned>(path: &Path, longest: u64) -> Result<Option<T>> {
     let file = match File::open(path) {
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(BTreeSet::new()),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         file => file?,
     };
     let mut text = Vec::new();
-    file.take(LONGEST + 1).read_to_end(&mut text)?;
-    ensure!(text.len() as u64 <= LONGEST, "the file is too long");
-    let stored: Stored = serde_json::from_slice(&text).context("reading the list")?;
-    let pairs = stored.stored.into_iter();
+    file.take(longest + 1).read_to_end(&mut text)?;
+    ensure!(text.len() as u64 <= longest, "the file is too long");
+    serde_json::from_slice(&text).context("reading the list")
+}
+
+/// The alarm about the writer in the list of an earlier process.
+fn left(owed: &Path) -> Result<Option<Alarm>> {
+    #[derive(Deserialize)]
+    struct Before {
+        alarms: Vec<Left>,
+    }
+    let before: Option<Before> = read(owed, OWN)?;
+    Ok(before.and_then(|it| it.alarms.iter().find_map(Alarm::read)))
+}
+
+fn read_stored(path: &Path) -> Result<BTreeSet<(String, String)>> {
+    let stored: Option<Stored> = read(path, LONGEST)?;
+    let pairs = stored.into_iter().flat_map(|it| it.stored);
     Ok(pairs.map(|it| (it.incident, it.state)).collect())
 }
 
@@ -127,6 +157,10 @@ impl Receiver for List {
             Answer::Ready
         };
         Box::pin(std::future::ready(answer))
+    }
+
+    fn left(&self) -> Option<Alarm> {
+        self.left.clone()
     }
 
     fn looked(&self, look: Look) {

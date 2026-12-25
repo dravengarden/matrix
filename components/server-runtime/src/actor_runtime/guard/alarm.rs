@@ -3,7 +3,7 @@
 //! sentences.
 use chrono::{DateTime, SecondsFormat};
 use futures::future::BoxFuture;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::actor_ledger::OwedAlarm;
 
@@ -103,6 +103,16 @@ pub struct Alarm {
     pub at: String,
 }
 
+/// What it takes to know an alarm about the writer again.
+#[derive(Deserialize)]
+pub(super) struct Left {
+    id: String,
+    home: String,
+    state: String,
+    opened_at: String,
+    at: String,
+}
+
 impl Alarm {
     pub(super) fn of(row: &OwedAlarm, home: &str) -> Self {
         let reason = Reason::read(&row.reason);
@@ -158,6 +168,19 @@ impl Alarm {
 
     pub(super) fn writer_stuck(home: &str, since_ms: i64) -> Self {
         Self::opened(Kind::WriterStuck, home, 0, since_ms)
+    }
+
+    /// One that was written down before. None if it is about something else, or not from
+    /// here: every word of it must come from this program.
+    pub(super) fn read(left: &Left) -> Option<Self> {
+        let ms = |at: &str| Some(DateTime::parse_from_rfc3339(at).ok()?.timestamp_millis());
+        let alarm = Self::writer_stuck(&left.home, ms(&left.opened_at)?);
+        let alarm = if left.state == RESOLVED {
+            alarm.ended(ms(&left.at)?)
+        } else {
+            alarm
+        };
+        (alarm.id == left.id).then_some(alarm)
     }
 
     fn opened(kind: Kind, home: &str, number: i64, at_ms: i64) -> Self {
@@ -243,6 +266,12 @@ pub enum Look {
 /// be asked for the same alarm again after it has accepted it.
 pub trait Receiver: Send + Sync + 'static {
     fn deliver<'a>(&'a self, alarm: &'a Alarm) -> BoxFuture<'a, Answer>;
+
+    /// The alarm about the writer that an earlier process left with it. No ledger has
+    /// that one.
+    fn left(&self) -> Option<Alarm> {
+        None
+    }
 
     /// After each look for alarms, also when there are none. For a receiver that others
     /// read.

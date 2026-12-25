@@ -7,9 +7,9 @@ use anyhow::Result;
 use futures::future::BoxFuture;
 use matrix_codeact_runtime::bluegreen_pool::PoolBackend;
 
-use super::{Command, PREFIX, give, load};
+use super::{Command, PREFIX, Reply, give, load};
 use crate::{
-    actor_ledger::{PromptPayer, prompts_held},
+    actor_ledger::{PromptPayer, prompt_holds, prompts_held},
     actor_runtime::{ActorPackExecutor, ActorRuntimeHost},
     core::Hub,
     matrix_session_rules::{
@@ -63,20 +63,22 @@ pub(super) fn now_ms() -> i64 {
 }
 
 fn head(state: &State, facts: (&Context, bool)) -> Option<ActorHead> {
-    let first = state.queue.first()?;
+    // As it leaves, which is not always the order that the owner sees.
+    let view = state.leaving(facts.1);
+    let first = view.queue.first()?;
     let requested = first.request.is_some();
     let after = if requested {
         Drain::RepeatedRequest
     } else {
         Drain::Retry
     };
-    let refused = state.returned_head().is_some_and(|back| !back.passes);
+    let refused = view.returned_head().is_some_and(|back| !back.passes);
     let by_itself = |revive| leaves(state, facts, Drain::Automatic, revive, &first.id);
     Some(ActorHead {
         row: first.id.clone(),
         cmid: first.cmid.clone(),
         requested,
-        came_back: state.returned_head().is_some_and(|back| back.passes),
+        came_back: view.returned_head().is_some_and(|back| back.passes),
         refused,
         slow: false,
         by_wake: refused && by_itself(true),
@@ -84,10 +86,11 @@ fn head(state: &State, facts: (&Context, bool)) -> Option<ActorHead> {
         after_wait: leaves(state, facts, after, true, &first.id),
         by_itself: by_itself(false),
         awaits_target: state.requests.awaits_target,
-        reason: state.returned_head().and_then(|back| back.reason.clone()),
+        reason: view.returned_head().and_then(|back| back.reason.clone()),
         cut_off: state.cut_off(),
         stop_asked: state.stop_asked,
-        failed_again: state.holds_unasked_head(),
+        failed_again: view.holds_unasked_head(),
+        prompts_held_since_ms: None,
     })
 }
 
@@ -115,14 +118,17 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Queues<B, E> {
             let state = host.actor_state(&actor, scope)?;
             // One session that cannot be read must not stop the others.
             let first = match load(state) {
-                Ok(mut state) => {
+                Ok(state) => {
                     let payer = PromptPayer::new(actor, hub.session_account(&session));
                     let held = host.ledger().read(|db| prompts_held(db, &payer))?;
-                    if held {
-                        // As the actor does before each command.
-                        state.persons_first();
-                    }
-                    head(&state, (&hub.actor_facts(&session).context, held))
+                    let holds = |db: &_| prompt_holds(db, &payer);
+                    let holds = held.then(|| host.ledger().read(holds)).transpose()?;
+                    let since = holds.iter().flatten().map(|hold| hold.held_at_ms).min();
+                    let head = head(&state, (&hub.actor_facts(&session).context, held));
+                    head.map(|head| ActorHead {
+                        prompts_held_since_ms: since,
+                        ..head
+                    })
                 }
                 Err(error) => {
                     tracing::error!(session, %error, "a session actor cannot be read");
@@ -144,7 +150,7 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> ActorQueues for Q
         })
     }
 
-    fn go_on(&self, drain: ActorDrain) -> BoxFuture<'_, Result<()>> {
+    fn go_on(&self, drain: ActorDrain) -> BoxFuture<'_, Result<bool>> {
         Box::pin(async move {
             let ActorDrain {
                 session,
@@ -164,8 +170,8 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> ActorQueues for Q
                 request: None,
                 again: false,
             };
-            give(&self.host, &self.scope, &session, (&op, at), &command).await?;
-            Ok(())
+            let reply = give(&self.host, &self.scope, &session, (&op, at), &command).await?;
+            Ok(matches!(reply, Some(Reply::Done { sent: Some(_), .. })))
         })
     }
 }

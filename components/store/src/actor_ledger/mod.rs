@@ -24,8 +24,8 @@ pub use effects::{
     Attempt, Effect, EffectClass, EffectIntent, EffectOutcome, ExecutionState, NegativeCharge,
 };
 pub use guard::{
-    GuardRefused, Hold, HoldReason, Lane, Limit, PromptPayer, Source, Untold, holds, prompt_holds,
-    prompts_held, recovered_holds, untold, waiting,
+    GuardRefused, Hold, HoldReason, Lane, Limit, OwnerReleases, PromptPayer, Source, Untold, holds,
+    prompt_holds, prompts_held, recovered_holds, untold, waiting,
 };
 pub use history::Pruned;
 pub use ledger::{

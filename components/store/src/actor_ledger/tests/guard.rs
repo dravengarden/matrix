@@ -622,9 +622,10 @@ fn automatic_prompts_wait_for_the_owner_by_session_and_account() -> Result<()> {
         assert_eq!(held.len(), 2);
         assert!(held.iter().all(|hold| hold.until_ms.is_none()));
         assert!(held.iter().all(|hold| hold.reason == HoldReason::Prompts));
-        for hold in held {
-            home.release_hold(hold.id)?.unwrap();
-        }
+        let ids: Vec<_> = held.iter().map(|hold| hold.id).collect();
+        assert_eq!(home.release_prompts(&other, &ids)?, 0, "of somebody else");
+        assert_eq!(home.release_prompts(&one[0], &ids)?, 2);
+        assert_eq!(home.release_prompts(&one[0], &ids)?, 0, "twice is once");
         // They go on one after another, and none is left behind.
         assert!(prompt_holds(&home.db, &one[0])?.is_empty());
         let mut went = 0;
@@ -660,7 +661,7 @@ fn released_sessions_of_an_account_do_not_send_together() -> Result<()> {
     // Without a release nothing is spaced.
     let other = [payer("four", "another"), payer("five", "another")];
     assert_eq!(leave(&mut home, &other, "b")?, 60);
-    home.release_hold(held[0].id)?.unwrap();
+    assert_eq!(home.release_prompts(&all[1], &[held[0].id])?, 1);
     let went = |home: &mut HomeWriter, name: &str| -> Result<usize> {
         let mut went = 0;
         for payer in &all {
@@ -709,5 +710,152 @@ fn a_prompt_that_was_not_sent_is_paid_back_once() -> Result<()> {
     home.core::<Prompts, _>(|tx| tx.prompt_ended("b", false))?;
     home.core::<Prompts, _>(|tx| tx.prompt_ended("b", true))?;
     assert_eq!(used(&home), 1);
+    Ok(())
+}
+
+/// How long ago the last prompt left, and what a clock that was put back shows.
+fn shift(home: &HomeWriter, ms: i64) -> Result<()> {
+    earlier(home, -ms)?;
+    let sql = "UPDATE guard_clock SET at_ms=at_ms+?";
+    home.db.execute(sql, [ms])?;
+    Ok(())
+}
+
+fn one_leaves(home: &mut HomeWriter, payer: &PromptPayer, effect: &str) -> Result<bool> {
+    match home.core::<Prompts, _>(|tx| tx.pay_prompt(effect, payer)) {
+        Err(error) if error.is::<GuardRefused>() => Ok(false),
+        paid => paid.map(|()| true),
+    }
+}
+
+/// The session was at its limit, its account was not. The others of the account leave
+/// one after another too, and a clock that is put back is no way around it.
+#[test]
+fn a_released_session_spaces_its_whole_account_whatever_the_clock_does() -> Result<()> {
+    let dir = tempdir()?;
+    let mut home = open(dir.path())?;
+    home.install_core::<Prompts>()?;
+    home.enforce_guard()?;
+    let (one, two) = (payer("one", "codex"), payer("two", "codex"));
+    assert_eq!(leave(&mut home, std::slice::from_ref(&one), "a")?, 40);
+    let held = prompt_holds(&home.db, &one)?;
+    assert!(prompt_holds(&home.db, &two)?.is_empty());
+    assert_eq!(home.release_prompts(&one, &[held[0].id])?, 1);
+    earlier(&home, 30_000)?;
+    assert!(one_leaves(&mut home, &one, "b")?);
+    assert!(!one_leaves(&mut home, &two, "c")?, "at once");
+    // The clock goes back by a little, and by more than the hour of the release.
+    for back in [31_000, 2 * HOUR] {
+        shift(&home, back)?;
+        assert!(!one_leaves(&mut home, &two, "d")?, "back by {back}");
+    }
+    shift(&home, -2 * HOUR - 31_000)?;
+    earlier(&home, 30_000)?;
+    assert!(one_leaves(&mut home, &two, "e")?);
+    // The account of the released session keeps what it has used.
+    let used = "SELECT (used+3599999)/3600000 FROM guard_balances
+        WHERE source='prompts' AND actor LIKE 'account:%'";
+    assert!(scalar(&home, used) > 40);
+    Ok(())
+}
+
+/// An hour that was paid out once is not paid out again when the clock goes back and
+/// returns, however often.
+#[test]
+fn a_clock_that_goes_back_and_returns_gives_nothing() -> Result<()> {
+    let dir = tempdir()?;
+    let home = open(dir.path())?;
+    let key = ("a", "host");
+    let limit = Limit {
+        points: 100,
+        per_hour: 10,
+    };
+    let at = 10 * HOUR;
+    guard::take(&home.db, key, limit, 50, at)?;
+    for n in 1..=5 {
+        guard::take(&home.db, key, limit, 1, at - HOUR)?;
+        assert_eq!(guard::left(&home.db, key, limit, at)?, 50 - n);
+    }
+    // Nor a balance that is new since the clock went back.
+    let new = ("b", "host");
+    guard::take(&home.db, new, limit, 50, at - HOUR)?;
+    assert_eq!(guard::left(&home.db, new, limit, at)?, 50);
+    assert_eq!(guard::left(&home.db, new, limit, at + HOUR)?, 60);
+    Ok(())
+}
+
+/// The owner released the account, and others use it since. What an old prompt paid is
+/// not theirs.
+#[test]
+fn a_late_refund_gives_a_new_balance_nothing() -> Result<()> {
+    let dir = tempdir()?;
+    let mut home = open(dir.path())?;
+    home.install_core::<Prompts>()?;
+    home.enforce_guard()?;
+    let all = ["one", "two"].map(|id| payer(id, "codex"));
+    assert_eq!(leave(&mut home, &all, "old")?, 60);
+    let held = prompt_holds(&home.db, &all[0])?;
+    assert_eq!(home.release_prompts(&all[0], &[held[0].id])?, 1);
+    let third = payer("three", "codex");
+    assert!(one_leaves(&mut home, &third, "new")?);
+    let used = |home: &HomeWriter, of: &str| {
+        let sql = format!(
+            "SELECT (used+3599999)/3600000 FROM guard_balances
+             WHERE source='prompts' AND actor LIKE '{of}'"
+        );
+        scalar(home, &sql)
+    };
+    let before = used(&home, "session:one");
+    for n in 0..10 {
+        home.core::<Prompts, _>(|tx| tx.prompt_ended(&format!("old{n}"), true))?;
+    }
+    assert_eq!(used(&home, "account:%"), 1);
+    // The session was not released, so its own point comes back.
+    assert_eq!(used(&home, "session:one"), before - 5);
+    Ok(())
+}
+
+/// The list of all holds ends somewhere. That hides none from its owner.
+#[test]
+fn a_thousand_other_holds_do_not_hide_that_of_a_session() -> Result<()> {
+    let dir = tempdir()?;
+    let mut home = open(dir.path())?;
+    home.install_core::<Prompts>()?;
+    home.enforce_guard()?;
+    home.db.execute(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000)
+         INSERT INTO guard_holds(actor,source,reason,points,held_at_ms,until_ms,enforced)
+         SELECT 'x'||i,'wakes','lane',1,1,NULL,1 FROM n",
+        [],
+    )?;
+    let one = payer("one", "codex");
+    assert_eq!(leave(&mut home, std::slice::from_ref(&one), "a")?, 40);
+    let held = prompt_holds(&home.db, &one)?;
+    assert_eq!(held.len(), 1);
+    // The operator has no way to release it.
+    let refused = home.release_hold(held[0].id).unwrap_err();
+    assert!(refused.is::<guard::OwnerReleases>());
+    assert_eq!(prompt_holds(&home.db, &one)?.len(), 1);
+    assert_eq!(home.release_prompts(&one, &[held[0].id])?, 1);
+    Ok(())
+}
+
+/// Held prompts come to a new session. They wait there until the owner releases them,
+/// and one hold is enough.
+#[test]
+fn a_hold_goes_along_to_another_session() -> Result<()> {
+    let dir = tempdir()?;
+    let mut home = open(dir.path())?;
+    home.install_core::<Prompts>()?;
+    home.enforce_guard()?;
+    let new = payer("new", "codex");
+    for _ in 0..2 {
+        home.core::<Prompts, _>(|tx| tx.keep_prompts_held(&new))?;
+    }
+    assert!(!one_leaves(&mut home, &new, "a")?);
+    let held = prompt_holds(&home.db, &new)?;
+    assert_eq!(held.len(), 1);
+    assert_eq!(home.release_prompts(&new, &[held[0].id])?, 1);
+    assert!(one_leaves(&mut home, &new, "b")?);
     Ok(())
 }

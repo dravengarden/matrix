@@ -1,12 +1,13 @@
 //! A session whose automatic prompts are held, from the client to the effect.
 use super::*;
 use crate::actor_ledger::{HoldReason, PromptPayer, WriteClass, holds};
+use crate::matrix_session_rules::queue::Drain;
 use crate::matrix_session_rules::session::{Kind, New, Origin, Text as Given};
 use crate::prompt_origin::RequestCaller;
 use crate::server::{
     AuthenticatedProductRequest, send_delivery,
     session_actor::{Text, queue::Queues},
-    session_maintenance::actor_queues::ActorQueues as _,
+    session_maintenance::actor_queues::{ActorDrain, ActorQueues as _},
 };
 use axum::{
     Extension, Json,
@@ -110,7 +111,15 @@ async fn only_a_person_gets_through_until_the_owner_releases() {
     let held = desk.host.held().unwrap();
     assert_eq!(held.len(), 1);
     assert_eq!(held[0].0.reason, HoldReason::Prompts);
-    assert!(desk.host.release_hold(held[0].0.id).unwrap());
+    // The operator only sees it.
+    let id = held[0].0.id;
+    let refused = desk.host.release_hold(id).unwrap_err();
+    assert!(refused.is::<crate::actor_ledger::OwnerReleases>());
+    let payer = PromptPayer::new(
+        format!("session:{ACTOR}"),
+        desk.hub().session_account(ACTOR),
+    );
+    desk.host.release_prompts(payer, vec![id]).unwrap();
     assert!(desk.host.ledger().read(holds).unwrap().is_empty());
     assert!(!head(queues.heads().await.unwrap()).0, "not at once");
     later(&desk).await;
@@ -134,6 +143,52 @@ async fn only_a_person_gets_through_until_the_owner_releases() {
     };
     desk.worker(returned).await;
     assert_eq!((desk.scalar(paid), desk.scalar(used)), (0, 1));
+    desk.host.shutdown().await.unwrap();
+}
+
+/// Maintenance hears of the prompt that really leaves, which is not the first one, and
+/// whether anything left.
+#[tokio::test]
+async fn a_person_behind_a_held_prompt_is_offered_and_the_order_stays() {
+    let mut desk = Desk::new("codex").await;
+    assert!(desk.ask(ACTOR, &submit("runs")).await);
+    desk.tell(&automatic("a")).await;
+    assert!(desk.ask(ACTOR, &submit("mine")).await);
+    use_up(&desk).await;
+    let epoch = desk.state().sent.unwrap().epoch;
+    let from_seq = None;
+    desk.worker(Rule::Delivered { epoch, from_seq }).await;
+    // Nothing can leave at the end of the turn.
+    let mut over = from_the_worker(Rule::Over { epoch: Some(epoch) });
+    if let Command::Decide { open, .. } = &mut over {
+        *open = false;
+    }
+    desk.tell(&over).await;
+    let waits = desk.state();
+    let cmids: Vec<_> = (waits.queue.iter())
+        .map(|item| item.cmid.as_deref().unwrap())
+        .collect();
+    assert_eq!((cmids, waits.sent), (vec!["a", "mine"], None));
+
+    let queues = Queues::new(Arc::clone(&desk.host), SCOPE.to_owned(), desk.hub().clone());
+    let mut heads = queues.heads().await.unwrap();
+    let head = heads.remove(ACTOR).unwrap().unwrap();
+    assert!(head.by_itself && head.prompts_held_since_ms.is_some());
+    let offer = |row: &str| ActorDrain {
+        session: ACTOR.to_owned(),
+        row: row.to_owned(),
+        by: Drain::Automatic,
+        revive: false,
+    };
+    let (held, mine) = (&waits.queue[0].id, &waits.queue[1].id);
+    assert_eq!(&head.row, mine);
+    assert!(!queues.go_on(offer(held)).await.unwrap());
+    assert!(queues.go_on(offer(mine)).await.unwrap());
+    assert_eq!(
+        desk.state().sent.unwrap().item.cmid.as_deref(),
+        Some("mine")
+    );
+    assert_eq!(&desk.state().queue[0].id, held);
     desk.host.shutdown().await.unwrap();
 }
 

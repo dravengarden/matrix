@@ -203,6 +203,11 @@ export function mountHeldPrompts() {
       session = { ...session, ...change };
       socket?.publish({ type: "sessions", sessions: [session] });
     },
+    heldSince(since_ms: number | null) {
+      const { prompts_held_since_ms: _, ...rest } = session;
+      session = since_ms === null ? rest : { ...rest, prompts_held_since_ms: since_ms };
+      socket?.publish({ type: "sessions", sessions: [session] });
+    },
     answer(next: () => Promise<Response>) {
       answer = next;
     },
@@ -299,18 +304,22 @@ async function runSurface(
   await until(() => !notice() && !confirm(), `${surface}: gone`);
   results.push("Pressing twice releases once, exactly the hold that was shown");
 
-  // Another session used up the account, and this queue has not changed.
-  const idle = page.reads();
-  page.session({ status: "busy" });
-  await until(() => page.reads() > idle, `${surface}: the turn runs`);
+  // Another session used up the account. Nothing else changes here.
   page.hold(heldBy([9], true, false));
-  page.session({ status: "running" });
+  page.heldSince(9);
   await until(notice, `${surface}: a hold of the account`);
+  // And the owner releases it there.
+  page.hold(null);
+  page.heldSince(null);
+  await until(() => !notice(), `${surface}: released in another session`);
+  page.hold(heldBy([9], true, false));
+  page.heldSince(10);
+  await until(notice, `${surface}: held again`);
   check(
     notice()!.textContent!.includes("The sessions on the account"),
     `${surface}: names the account: ${notice()!.textContent}`,
   );
-  results.push("A hold of the account appears when the turn ends");
+  results.push("A hold of the account comes and goes without a change of this session");
   page.session({ provider: "claude-code" });
   page.set(heldBy([3], true, true), [{ ...automatic, id: "next", cmid: "c-next" }]);
   await until(

@@ -55,7 +55,8 @@ impl State {
     #[must_use]
     pub fn returned_head(&self) -> Option<&CameBack> {
         let head = self.queue.first()?;
-        self.came_back.as_ref().filter(|back| back.id == head.id)
+        let mut known = self.came_back.iter().chain(&self.still_refused);
+        known.find(|back| back.id == head.id)
     }
 
     /// Whether only a restart ended the turn ([`restart::cut_off`]).
@@ -416,7 +417,9 @@ impl Turn<'_> {
                 let at = if front {
                     0
                 } else {
-                    let asked = queue.iter().rposition(|item| !passed.has(item));
+                    let asked = queue
+                        .iter()
+                        .rposition(|item| !(passes && Passed::Unasked.has(item)));
                     asked.map_or(0, |last| last + 1)
                 };
                 queue.insert(at, item);
@@ -424,8 +427,14 @@ impl Turn<'_> {
         }
     }
 
+    /// The next one comes back, or leaves. The refusal of another notice stays with it.
+    fn last_back(&mut self, next: Option<CameBack>) {
+        let before = std::mem::replace(&mut self.s.came_back, next);
+        (self.s.still_refused).extend(before.filter(|back| !back.passes));
+    }
+
     pub(super) fn send(&mut self, item: Item, by: Origin, requested: bool) {
-        self.s.came_back = None;
+        self.last_back(None);
         self.fly(flight::Command::Dispatch);
         let epoch = self.s.flight.epoch;
         self.effects.push(Effect::Send {
@@ -465,45 +474,49 @@ impl Turn<'_> {
         asked: Option<&Origin>,
         command: Option<String>,
     ) {
-        let Some(head) = self.s.queue.first() else {
+        let view = self.s.leaving(self.facts.prompts_held);
+        let Some(head) = view.queue.first() else {
             return;
         };
         if !self.facts.open || only.is_some_and(|id| head.id != id) {
             return;
         }
-        if self.s.head_is_unwanted() {
+        if view.head_is_unwanted() {
             return;
         }
         // Trying a lasting refusal again changes nothing.
-        let lasting = || self.s.returned_head().is_some_and(|back| !back.passes);
+        let lasting = || view.returned_head().is_some_and(|back| !back.passes);
         if by == queue::Drain::Retry && lasting() {
             return;
         }
         let revive = revive || (self.s.stop.may_revive() && self.s.status == Status::Exited);
         let context = || self.facts.context.lets_go(head);
         // An owner's withdrawal is one turn here, so only a steer holds a row.
-        let steered = || self.s.is_steered(&head.id);
+        let steered = || view.is_steered(&head.id);
         let person = asked.is_some_and(Origin::is_owner);
         // A repeated request is still the one of whoever asked.
         let by_owner = match asked {
             Some(asked) => asked.is_owner(),
             None => by.requested() && head.by.as_ref().is_some_and(Origin::is_owner),
         };
-        let (gate, facts) = (self.s.gate(self.facts.unread), self.s.queue_for(by_owner));
+        let (gate, facts) = (view.gate(self.facts.unread), view.queue_for(by_owner));
         if queue::drain(gate, facts, by, revive, context, steered) != queue::Decision::Dispatch {
             return;
         }
         if self.facts.holds(head, asked.or(head.by.as_ref())) {
             return;
         }
-        let (kind, cmid) = (head.kind, head.cmid.clone());
-        if !by.requested() && !person && self.s.waits_for_a_person() {
+        let (id, kind, cmid) = (head.id.clone(), head.kind, head.cmid.clone());
+        if !by.requested() && !person && view.waits_for_a_person() {
             return;
         }
         if !by_owner && !self.starts_unasked(kind, cmid.as_deref(), true) {
             return;
         }
-        let mut item = self.s.queue.remove(0);
+        let Some(at) = position(&self.s.queue, &id) else {
+            return;
+        };
+        let mut item = self.s.queue.remove(at);
         let request = item.request.take();
         let requested = by.requested() || request.is_some();
         let command = request.and_then(|request| request.command).or(command);
@@ -530,6 +543,9 @@ impl Turn<'_> {
         self.passes_pause(&by)?;
         self.refuse(queue::Edit::Promote, Some(id))?;
         let at = position(&self.s.queue, id).ok_or(Refusal::Missing)?;
+        if self.facts.prompts_held && !by.is_owner() {
+            return Err(Refusal::PromptsHeld);
+        }
         let mut item = self.s.queue.remove(at);
         item.by = Some(by.clone());
         self.s.queue.insert(0, item);
@@ -571,6 +587,14 @@ impl Turn<'_> {
         {
             self.s.came_back = None;
         }
+        let queue = &self.s.queue;
+        self.s.still_refused.retain(|back| {
+            let same = |item: &&Item| item.id == back.id && item.kind == Kind::Notice;
+            queue
+                .iter()
+                .find(same)
+                .is_some_and(|it| it.request.is_none())
+        });
         let displaced = (self.s.queue.iter_mut().skip(1))
             .chain(&mut self.s.drafts)
             .filter_map(|item| item.request.take()?.command)
@@ -755,11 +779,11 @@ impl Turn<'_> {
             request,
             ..sent.item
         };
-        self.s.came_back = Some(CameBack {
+        self.last_back(Some(CameBack {
             id: item.id.clone(),
             passes,
             reason: reason.filter(|_| passes),
-        });
+        }));
         self.s.queue.insert(at, item);
         Ok(())
     }
@@ -857,11 +881,11 @@ impl Turn<'_> {
             return Ok(());
         }
         let at = queue::return_position(self.s.queue_facts().head_requested);
-        self.s.came_back = Some(CameBack {
+        self.last_back(Some(CameBack {
             id: item.id.clone(),
             passes: false,
             reason: None,
-        });
+        }));
         self.s.queue.insert(at.min(self.s.queue.len()), item);
         Ok(())
     }

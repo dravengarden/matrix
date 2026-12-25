@@ -140,6 +140,7 @@ mod worker_background;
 pub use code_scope::{CodeReadScope, SessionCodeScope};
 pub use session_trash::{TRASHED_SESSION_REFUSAL, Trashed};
 mod product_permissions;
+mod prompts_held;
 pub use product_permissions::ProductPermissionObservation;
 mod persistence_queue;
 pub use persistence_queue::NORMAL_BYTES as STORE_BATCH_MAX_BYTES;
@@ -3090,6 +3091,7 @@ impl Hub {
             resource_wait: None,
             resource_wait_kind: None,
             resource_wait_action: None,
+            prompts_held_since_ms: None,
             next_schedule_ms: None,
             owner_user_id,
             owner_username,

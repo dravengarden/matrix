@@ -294,6 +294,9 @@ pub const fn reason(refusal: Refusal) -> &'static str {
         Refusal::StartsFail => {
             "The session failed, and this automatic prompt cannot start it again by itself. It is kept; send it yourself or retry the session."
         }
+        Refusal::PromptsHeld => {
+            "Automatic prompts of this session wait until its owner lets them go on. Nothing was changed."
+        }
         Refusal::Steered => {
             "this message is currently being delivered; try again once delivery settles"
         }

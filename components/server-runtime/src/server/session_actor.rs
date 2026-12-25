@@ -155,6 +155,8 @@ pub struct Known {
     texts: shown::Texts,
     /// See [`Facts::prompts_held`].
     prompts_held: bool,
+    /// A change of the agent brings prompts that are held where they come from.
+    brings_hold: bool,
     /// For [`Rule::CameBack`], see [`rows::ended`].
     ended: bool,
     work: inbox::Rows,
@@ -377,6 +379,7 @@ impl RustActor for SessionActor {
         let mut known = Known {
             generation: rows::generation(db, id)?,
             prompts_held: prompts_held(db, &self.payer(id))?,
+            brings_hold: false,
             messages: Vec::new(),
             request: None,
             texts: shown::Texts::new(),
@@ -388,7 +391,7 @@ impl RustActor for SessionActor {
             known.texts = shown::texts(db, &self.cas, id)?;
         }
         if let ActorInput::Command(Command::Change(brought)) = input {
-            brought.look(db, id, &mut known)?;
+            brought.look(db, id, &mut known, |from| self.payer(from))?;
         }
         if let ActorInput::Command(Command::Supervise { cmid, .. }) = input {
             let taken = rows::command(db, id, ClientId::Message(cmid))?.is_some()

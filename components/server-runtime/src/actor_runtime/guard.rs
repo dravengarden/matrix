@@ -405,7 +405,7 @@ impl Teller {
 }
 
 /// Watches the writer in memory only. It never asks the ledger, nor the task that
-/// does. What it has to say is lost if the process ends first.
+/// does. What it has to say outlives the process with a [`Receiver`] that keeps it.
 struct Watchdog {
     ledger: Ledger,
     receiver: Option<Arc<dyn Receiver>>,
@@ -430,6 +430,7 @@ impl Watchdog {
         home: &str,
         incidents: Incidents,
     ) -> Self {
+        let owed = receiver.as_ref().and_then(|receiver| receiver.left());
         Self {
             ledger,
             receiver,
@@ -437,7 +438,7 @@ impl Watchdog {
             incidents,
             stuck: STUCK,
             logged: false,
-            owed: None,
+            owed,
             open: None,
             stood_still: None,
             again: None,
@@ -477,7 +478,7 @@ impl Watchdog {
                 self.again = None;
                 let told = self.owed.take();
                 // An end is the last word.
-                self.open = told.filter(|_| self.open.is_none());
+                self.open = told.filter(|alarm| !alarm.is_end());
             }
             Answer::Ready => {}
             answer => {

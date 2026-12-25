@@ -4,6 +4,7 @@ use super::{
     notices::{NOTICE, tell},
     *,
 };
+use crate::actor_ledger::PromptPayer;
 
 /// Several rounds of maintenance.
 const ROUNDS: Duration = Duration::from_secs(5);
@@ -19,11 +20,15 @@ async fn refused(directory: &std::path::Path, machine: &Machine, why: &'static s
     let actors = Actors::start(directory, machine).await;
     actors.add_session("s").await;
     maintain(&actors);
+    refuse(&actors, machine, why).await;
+    actors
+}
+
+async fn refuse(actors: &Actors, machine: &Machine, why: &'static str) {
     machine.refuse_prompts(Some(why));
     give(&actors.host, "s", "tell", &tell(NOTICE)).await;
     give(&actors.host, "s", "drain", &drain()).await;
     tokio::time::sleep(ROUNDS).await;
-    actors
 }
 
 fn offers(actors: &Actors) -> u64 {
@@ -54,6 +59,59 @@ async fn a_refused_notice_gets_ten_slow_tries_and_leaves_once() {
     actors.stage("s", Some(Stage::Delivered)).await;
     hour(&actors).await;
     assert_eq!(machine.settled().await.len(), 1);
+    actors.end(End::Release).await;
+}
+
+/// Automatic prompts are held while the notice waits for its hour. No hour offers it or
+/// uses up a try, also not behind a person's prompt that passes. After the release it has
+/// its hour before it, as before, and leaves once.
+#[tokio::test]
+async fn a_refused_notice_waits_for_the_owner_and_keeps_its_tries() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let actors = storms::guarded(directory.path(), &machine).await;
+    refuse(&actors, &machine, "the worker takes no prompt").await;
+    // The refused one is paid as well.
+    storms::sent_before(&actors, storms::PROMPTS - 1).await;
+    let hold = storms::held(&actors).pop().unwrap();
+    let shown = || {
+        let info = actors.hub.hub().session_info("s").unwrap();
+        info.meta.prompts_held_since_ms
+    };
+    let held_since = || shown() == Some(hold.held_at_ms);
+    storms::until(&actors, "the clients hear of the hold", held_since).await;
+    machine.refuse_prompts(None);
+    storms::person_submits(&actors.host, "mine").await;
+    let mine = || machine.delivered().iter().any(|it| it.id == "mine");
+    storms::until(&actors, "the person's prompt arrives", mine).await;
+    machine.finish("s");
+    actors.stage("s", None).await;
+    let offered = offers(&actors);
+    for _ in 0..12 {
+        hour(&actors).await;
+    }
+    assert_eq!(offers(&actors), offered, "offered while it is held");
+    assert_eq!(machine.settled().await.len(), 1);
+
+    let account = actors.hub.hub().session_account("s");
+    let payer = PromptPayer::new("session:s".to_owned(), account);
+    (actors.host.release_prompts(payer, vec![hold.id])).unwrap();
+    // The last end of the waits is over: from now on the wait is a whole hour again.
+    let source = &actors.hub.state().session_maintenance.actors;
+    source.begin_slow_waits();
+    let sql = "UPDATE guard_balances SET at_ms=at_ms-30000 WHERE source='prompts'";
+    let ledger = actors.host.ledger();
+    let later =
+        ledger.core::<SessionTables, _>(WriteClass::Control, move |tx| Ok(tx.execute(sql, [])?));
+    later.await.unwrap();
+    tokio::time::sleep(ROUNDS).await;
+    assert_eq!(offers(&actors), offered, "before its hour");
+    assert_eq!(shown(), None, "the clients hear of the release");
+    hour(&actors).await;
+    assert!(machine.wait_for(2).await, "{}", actors.hub.explain().await);
+    actors.stage("s", Some(Stage::Delivered)).await;
+    hour(&actors).await;
+    assert_eq!(machine.settled().await.len(), 2);
     actors.end(End::Release).await;
 }
 

@@ -3,7 +3,7 @@
 //! zero is not served: messages from another actor wait until the owner releases
 //! them, everything else goes on slowly, with what the balance gets back.
 use anyhow::{Context as _, Result, ensure};
-use rusqlite::{Connection, OptionalExtension as _, params};
+use rusqlite::{Connection, OptionalExtension as _, Params, params};
 
 use super::{HomeWriter, Transition, TurnMeta, core_rows, ledger::now_ms};
 use crate::ledger_format;
@@ -239,42 +239,95 @@ pub(super) fn install(tx: &Connection) -> Result<()> {
     forget_full(tx, now_ms())
 }
 
-/// Points used of `limit` at `now`, in parts. A clock that went back gives
-/// nothing back.
-fn used(db: &Connection, (actor, source): (&str, &str), limit: Limit, now: i64) -> Result<i64> {
-    let stored = db
-        .prepare_cached("SELECT used,at_ms FROM guard_balances WHERE actor=? AND source=?")?
-        .query_row([actor, source], |row| {
-            Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
-        })
-        .optional()?;
-    Ok(stored.map_or(0, |(used, at_ms)| {
-        let back = now
-            .saturating_sub(at_ms)
-            .max(0)
-            .saturating_mul(limit.per_hour);
-        used.saturating_sub(back).max(0)
-    }))
+/// The time of the guard: never before the latest one that anything was paid at, so a
+/// clock that goes back gives nothing back, and neither does its return.
+const TIME: &str = "max(?1,(SELECT at_ms FROM guard_clock))";
+
+fn time(db: &Connection, now: i64) -> Result<i64> {
+    Ok(db
+        .prepare_cached(&format!("SELECT {TIME}"))?
+        .query_row([now], |row| row.get(0))?)
 }
 
-/// Take `points` from a balance, and say how much is used now, in parts. It can
-/// go below zero: whoever was let through is let through whole.
+/// Points used of `limit` at `now`, in parts, and the generation of the balance.
+fn stored(
+    db: &Connection,
+    (actor, source): (&str, &str),
+    limit: Limit,
+    now: i64,
+) -> Result<Option<(i64, i64)>> {
+    let row = db
+        .prepare_cached(
+            "SELECT used,at_ms,generation FROM guard_balances WHERE actor=? AND source=?",
+        )?
+        .query_row([actor, source], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .optional()?;
+    let Some((used, at_ms, generation)): Option<(i64, i64, i64)> = row else {
+        return Ok(None);
+    };
+    let back = time(db, now)?
+        .saturating_sub(at_ms)
+        .max(0)
+        .saturating_mul(limit.per_hour);
+    let used = used.saturating_sub(back);
+    Ok((used > 0).then_some((used, generation)))
+}
+
+fn used(db: &Connection, key: (&str, &str), limit: Limit, now: i64) -> Result<i64> {
+    Ok(stored(db, key, limit, now)?.map_or(0, |(used, _)| used))
+}
+
+/// What a balance is after a payment.
+pub(super) struct Taken {
+    /// In parts.
+    used: i64,
+    at_ms: i64,
+    generation: i64,
+}
+
+/// Take `points` from a balance. It can go below zero: whoever was let through is let
+/// through whole.
 pub(super) fn take(
     tx: &Connection,
     key: (&str, &str),
     limit: Limit,
     points: i64,
     now: i64,
-) -> Result<i64> {
-    let sum = used(tx, key, limit, now)?.saturating_add(points.saturating_mul(POINT));
-    // A point that is given back fills no balance above its size.
-    let sum = sum.max(0);
+) -> Result<Taken> {
+    let at_ms = time(tx, now)?;
+    let (before, generation) = match stored(tx, key, limit, at_ms)? {
+        Some(known) => known,
+        None => (0, next_generation(tx)?),
+    };
+    let used = before.saturating_add(points.saturating_mul(POINT));
+    tx.prepare_cached("UPDATE guard_clock SET at_ms=?1 WHERE at_ms<?1")?
+        .execute([at_ms])?;
+    tx.prepare_cached("INSERT OR REPLACE INTO guard_balances VALUES(?,?,?,?,?)")?
+        .execute(params![key.0, key.1, used, at_ms, generation])?;
+    Ok(Taken {
+        used,
+        at_ms,
+        generation,
+    })
+}
+
+/// A balance that begins full is another one than the one before it.
+fn next_generation(tx: &Connection) -> Result<i64> {
+    Ok(tx
+        .prepare_cached("UPDATE guard_clock SET generation=generation+1 RETURNING generation")?
+        .query_row([], |row| row.get(0))?)
+}
+
+/// Give a point back to the balance that it was taken from. If that was full since, or
+/// the owner has released it, the point is back already.
+fn give_back(tx: &Connection, key: (&str, &str), generation: i64) -> Result<()> {
     tx.prepare_cached(
-        "INSERT INTO guard_balances VALUES(?1,?2,?3,?4)
-         ON CONFLICT(actor,source) DO UPDATE SET used=?3,at_ms=?4",
+        "UPDATE guard_balances SET used=max(0,used-?) WHERE actor=? AND source=? AND generation=?",
     )?
-    .execute(params![key.0, key.1, sum, now])?;
-    Ok(sum)
+    .execute(params![POINT, key.0, key.1, generation])?;
+    Ok(())
 }
 
 /// Points of `limit` that are left at `now`. Zero or less: nothing goes on.
@@ -294,8 +347,12 @@ const HOLDS: &str = "SELECT id,reason,actor,source,points,held_at_ms,until_ms,en
     FROM guard_holds";
 
 fn select(db: &Connection, which: &str) -> Result<Vec<Hold>> {
+    select_with(db, which, [])
+}
+
+fn select_with(db: &Connection, which: &str, with: impl Params) -> Result<Vec<Hold>> {
     let mut query = db.prepare_cached(&format!("{HOLDS} {which}"))?;
-    let rows = query.query_map([], |row| {
+    let rows = query.query_map(with, |row| {
         let reason: String = row.get(1)?;
         // One of a later release stays unknown here, and stays held.
         let reason = HoldReason::ALL.into_iter().find(|it| it.as_str() == reason);
@@ -385,7 +442,8 @@ fn source_of(delivery: &str, log: &str) -> String {
 }
 
 /// True for a hold `g` that is in force at ?1.
-const WAITS: &str = "g.enforced=1 AND (g.until_ms IS NULL OR g.until_ms>?1)";
+const WAITS: &str = "g.enforced=1 AND (g.until_ms IS NULL
+    OR g.until_ms>max(?1,(SELECT at_ms FROM guard_clock)))";
 
 /// SQL that is true for a row `first` of `deliveries` that may be taken at ?1.
 /// It belongs inside the choice: an entry that waits must hide no other one.
@@ -406,7 +464,9 @@ pub(super) fn eligible() -> String {
 /// When the first slowed lane goes on, after `now`.
 pub(super) fn next_after(db: &Connection, now: i64) -> Result<Option<i64>> {
     Ok(db
-        .prepare_cached("SELECT min(until_ms) FROM guard_holds WHERE enforced=1 AND until_ms>?")?
+        .prepare_cached(&format!(
+            "SELECT min(until_ms) FROM guard_holds WHERE enforced=1 AND until_ms>{TIME}"
+        ))?
         .query_row([now], |row| row.get(0))?)
 }
 
@@ -422,6 +482,19 @@ impl std::fmt::Display for GuardRefused {
 }
 
 impl std::error::Error for GuardRefused {}
+
+/// The hold stops automatic prompts. Only the owner of the session ends it, with
+/// [`HomeWriter::release_prompts`].
+#[derive(Debug, PartialEq, Eq)]
+pub struct OwnerReleases;
+
+impl std::fmt::Display for OwnerReleases {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the owner of the session releases this hold")
+    }
+}
+
+impl std::error::Error for OwnerReleases {}
 
 /// The lane of a queued entry of `actor`.
 fn lane_of(tx: &Connection, delivery: i64, actor: &str) -> Result<Option<Lane>> {
@@ -581,7 +654,8 @@ pub(super) fn made_actor(tx: &Connection, now: i64) -> Result<()> {
         limit: NEW_ACTORS,
         until_owner: true,
     };
-    balance.charge(tx, 1, now)
+    balance.charge(tx, 1, now)?;
+    Ok(())
 }
 
 struct Balance<'a> {
@@ -592,9 +666,11 @@ struct Balance<'a> {
 }
 
 impl Balance<'_> {
-    fn charge(&self, tx: &Connection, points: i64, now: i64) -> Result<()> {
+    /// Returns the generation that paid.
+    fn charge(&self, tx: &Connection, points: i64, now: i64) -> Result<i64> {
         let limit = self.limit;
-        let used = take(tx, self.key, limit, points, now)?;
+        let taken = take(tx, self.key, limit, points, now)?;
+        let (used, now) = (taken.used, taken.at_ms);
         // At least one whole point must be left.
         let over = used - (limit.points - 1) * POINT;
         if over > 0 {
@@ -606,7 +682,8 @@ impl Balance<'_> {
                 until_ms: (!self.until_owner).then_some(ready),
                 enforced: enforced(tx)?,
             };
-            return hold(tx, self.key, zero, now);
+            hold(tx, self.key, zero, now)?;
+            return Ok(taken.generation);
         }
         if used < limit.points * POINT / 2 {
             // It recovered by itself. The next time is a new one.
@@ -623,7 +700,7 @@ impl Balance<'_> {
                 end_alarms(tx, id, now)?;
             }
         }
-        Ok(())
+        Ok(taken.generation)
     }
 }
 
@@ -645,6 +722,7 @@ fn end_alarms(tx: &Connection, hold: i64, now: i64) -> Result<()> {
 /// When the ledger cannot be read.
 pub fn recovered_holds(db: &Connection, now: i64) -> Result<Vec<i64>> {
     let mut ids = Vec::new();
+    let now = time(db, now)?;
     // The whole Home first, so that a long list does not keep it.
     for hold in select(
         db,
@@ -694,25 +772,22 @@ impl HomeWriter {
         Ok(ids.len())
     }
 
-    /// The owner lets it go on, with a full balance. `None` if it is gone.
-    /// Nothing but a command of the owner may call this.
+    /// The operator lets it go on, with a full balance. `None` if it is gone.
     ///
     /// # Errors
-    /// When the ledger cannot be written.
+    /// [`OwnerReleases`] if it holds prompts, or when the ledger cannot be written.
     pub fn release_hold(&mut self, id: i64) -> Result<Option<Hold>> {
         let tx = self.immediate()?;
         let held = select(&tx, &format!("WHERE id={id}"))?.pop();
         let Some(held) = held else {
             return Ok(None);
         };
+        ensure!(held.reason != HoldReason::Prompts, OwnerReleases);
         tx.execute("DELETE FROM guard_holds WHERE id=?", [id])?;
         tx.execute(
             "DELETE FROM guard_balances WHERE actor=? AND source=?",
             [&held.actor, &held.source],
         )?;
-        if held.enforced && held.reason == HoldReason::Prompts {
-            prompts::released(&tx, &held.actor, now_ms())?;
-        }
         end_alarms(&tx, id, now_ms())?;
         tx.commit()?;
         self.work_queued = true;

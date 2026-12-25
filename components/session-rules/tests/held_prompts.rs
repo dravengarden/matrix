@@ -3,7 +3,7 @@
 use matrix_session_rules::queue::Drain;
 use matrix_session_rules::session::{
     Command, Context, Effect, Event, Facts, Identity, Input, Kind, New, Origin, Refusal, Session,
-    State, Text,
+    State, Steered, Text,
 };
 use matrix_session_rules::{Now, Outcome, Rules, Status};
 
@@ -95,13 +95,107 @@ fn a_prompt_of_a_person_passes_those_that_wait() {
     }
     let out = decide(&state, true, submit("p", Origin::Owner));
     assert_eq!((sent(&out), queue(&out.state)), (Some("p"), vec!["a", "b"]));
-    // While it runs, the next one takes its place before them, and in order.
+    // While it runs, the next ones wait in the order of their coming.
     let out = decide(&out.state, true, submit("q", Origin::Owner));
     let out = decide(&out.state, true, submit("r", Origin::Owner));
     assert_eq!(
         (sent(&out), queue(&out.state)),
-        (None, vec!["q", "r", "a", "b"])
+        (None, vec!["a", "b", "q", "r"])
     );
+    let from_seq = None;
+    let state = decide(&out.state, true, Command::Delivered { epoch: 1, from_seq }).state;
+    let out = decide(&state, true, Command::Over { epoch: Some(1) });
+    assert_eq!(
+        (sent(&out), queue(&out.state)),
+        (Some("q"), vec!["a", "b", "r"])
+    );
+}
+
+/// A hold comes while a person's prompt waits behind an automatic one. The order is that
+/// of the owner, and only the prompt that leaves goes out of it.
+#[test]
+fn a_hold_changes_no_order_and_no_request() {
+    let waits = [("a", Origin::Automation), ("p", Origin::Owner)];
+    let mut state = idle();
+    state = decide(&state, false, Command::Pause { on: true }).state;
+    for (id, by) in waits {
+        state = decide(&state, false, submit(id, by)).state;
+    }
+    // Nothing leaves while it is paused.
+    for command in [
+        drain("a"),
+        drain("p"),
+        Command::AskStop { by: Origin::Owner },
+    ] {
+        let out = decide(&state, true, command);
+        assert_eq!((sent(&out), queue(&out.state)), (None, vec!["a", "p"]));
+    }
+    // The owner asked for the first one, and that still counts after the release.
+    let now = Command::SendNow {
+        id: "a".to_owned(),
+        by: Origin::Owner,
+        command: Some("asked".to_owned()),
+    };
+    let mut busy = decide(&idle(), false, submit("runs", Origin::Owner)).state;
+    for (id, by) in [("p", Origin::Owner), ("a", Origin::Automation)] {
+        busy = decide(&busy, false, submit(id, by)).state;
+    }
+    let order = Command::ReorderQueue {
+        order: vec!["a".to_owned(), "p".to_owned()],
+    };
+    let mut asked = decide(&busy, true, order).state;
+    assert_eq!(queue(&asked), ["a", "p"]);
+    asked = decide(&asked, true, now).state;
+    let request = asked.queue[0].request.clone();
+    let from_seq = None;
+    asked = decide(&asked, true, Command::Delivered { epoch: 1, from_seq }).state;
+    let out = decide(&asked, true, Command::Over { epoch: Some(1) });
+    assert_eq!((sent(&out), queue(&out.state)), (Some("p"), vec!["a"]));
+    assert_eq!(out.state.queue[0].request, request);
+}
+
+/// Persons do not pass each other. One that is being steered, or edited, or is in the
+/// Trash with its session, stays where it is.
+#[test]
+fn a_person_that_cannot_leave_is_not_brought_forward() {
+    let mut state = decide(&idle(), false, submit("runs", Origin::Owner)).state;
+    let waits = [
+        ("a", Origin::Automation),
+        ("p", Origin::Owner),
+        ("q", Origin::Owner),
+    ];
+    for (id, by) in waits {
+        state = decide(&state, false, submit(id, by)).state;
+    }
+    let from_seq = None;
+    state = decide(&state, false, Command::Delivered { epoch: 1, from_seq }).state;
+    let mut steered = state.clone();
+    steered.steered = vec![Steered {
+        id: "p".to_owned(),
+        operation: "steer".to_owned(),
+        cancelled: false,
+    }];
+    let over = Command::Over { epoch: Some(1) };
+    let out = decide(&steered, true, over.clone());
+    assert_eq!((sent(&out), queue(&out.state)), (None, vec!["a", "p", "q"]));
+    assert_eq!(sent(&decide(&state, true, over)), Some("p"));
+}
+
+/// It is refused before anything moves.
+#[test]
+fn a_program_sends_nothing_now_while_automatic_prompts_are_held() {
+    let mut state = decide(&idle(), false, submit("runs", Origin::Owner)).state;
+    for (id, by) in [("a", Origin::Automation), ("b", Origin::Automation)] {
+        state = decide(&state, false, submit(id, by)).state;
+    }
+    let now = Command::SendNow {
+        id: "b".to_owned(),
+        by: Origin::Automation,
+        command: Some("asked".to_owned()),
+    };
+    let refused = tried(&state, true, now.clone()).unwrap_err();
+    assert_eq!(refused, Refusal::PromptsHeld);
+    assert_eq!(queue(&decide(&state, false, now).state), ["b", "a"]);
 }
 
 #[test]
@@ -147,4 +241,54 @@ fn a_person_who_sends_the_text_of_a_program_does_not_open_the_hold() {
         Refusal::NotIdle
     );
     assert_eq!(sent(&decide(&idle(), false, supervise)), Some("s"));
+}
+
+/// Prompts of persons pass a refused notice, and one of them comes back itself. The
+/// notice is still one that maintenance tries only now and then.
+#[test]
+fn a_refused_notice_stays_refused_until_it_leaves() {
+    let notice = Command::Submit {
+        new: new("n", Kind::Notice),
+        origin: Some(Origin::controller("notices")),
+        by: Origin::controller("notices"),
+        front: false,
+        managed: false,
+    };
+    let came_back = |state: &State, held, passes| {
+        let epoch = state.sent.as_ref().unwrap().epoch;
+        let back = Command::Returned {
+            epoch,
+            keeps_request: false,
+            passes,
+            reason: None,
+        };
+        decide(state, held, back).state
+    };
+    let refused = |state: &State| {
+        let head = state.returned_head();
+        head.is_some_and(|back| back.id == "n" && !back.passes)
+    };
+    let mut state = came_back(&decide(&idle(), false, notice).state, true, false);
+    assert!(refused(&state));
+    state = decide(&state, true, submit("p", Origin::Owner)).state;
+    assert!(refused(&state));
+    state = came_back(&state, true, true);
+    assert_eq!(queue(&state), ["p", "n"]);
+    assert_eq!(state.returned_head().unwrap().id, "p");
+    state = decide(&state, true, drain("p")).state;
+    assert!(refused(&state));
+    // Also after a restart.
+    let stored = serde_json::to_string(&state).unwrap();
+    state = serde_json::from_str(&stored).unwrap();
+    let epoch = state.sent.as_ref().unwrap().epoch;
+    let from_seq = None;
+    state = decide(&state, true, Command::Delivered { epoch, from_seq }).state;
+    state = decide(&state, true, Command::Over { epoch: Some(epoch) }).state;
+    assert!(refused(&state) && state.sent.is_none());
+
+    let removed = Command::RemoveQueued { id: "n".to_owned() };
+    assert!(decide(&state, true, removed).state.still_refused.is_empty());
+    let left = decide(&state, false, drain("n"));
+    assert_eq!(sent(&left), Some("n"));
+    assert!(left.state.still_refused.is_empty() && left.state.came_back.is_none());
 }

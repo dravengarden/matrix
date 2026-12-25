@@ -570,6 +570,54 @@ async fn a_stuck_writer_is_in_the_list_while_the_ledger_is_not_read() {
     assert_eq!(files.owed()["writer_works"], false);
 }
 
+/// The process ends before anybody has the alarm. The next one has it from the list, and
+/// tells its end as well.
+#[tokio::test]
+async fn an_alarm_about_the_writer_outlives_its_process() {
+    let (home, files) = (Home::new(), Files::new());
+    let go = home.block();
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    let watches = |list: &Arc<list::List>| {
+        let receiver: Arc<dyn Receiver> = list.clone();
+        Watchdog::new(home.ledger.clone(), Some(receiver), "home-1", nowhere())
+    };
+    let mut before = Watchdog {
+        stuck: Duration::from_millis(50),
+        ..watches(&files.list)
+    };
+    before.pass(Instant::now()).await;
+    let told = files.incidents();
+    assert_eq!(told.len(), 1);
+    drop(go);
+    home.raise(&row());
+    // Twice: nobody took it from the second process either.
+    for _ in 0..2 {
+        list::List::new(files.directory.path()).looked(Look::Ledger);
+    }
+    assert_eq!(files.incidents(), told, "the first list of a process");
+    let list = Arc::new(list::List::new(files.directory.path()));
+    let mut after = watches(&list);
+    after.pass(Instant::now()).await;
+    assert_eq!(files.incidents(), told);
+    assert_eq!(files.owed()["writer_works"], false);
+    files.store(&told);
+    for _ in 0..3 {
+        after.pass(Instant::now()).await;
+    }
+    let ended = vec![(told[0].0.clone(), "resolved".to_owned())];
+    assert_eq!(files.incidents(), ended);
+    // An end is not lost either, and it is the last word.
+    let mut after = watches(&Arc::new(list::List::new(files.directory.path())));
+    after.pass(Instant::now()).await;
+    assert_eq!(files.incidents(), ended);
+    files.store(&ended);
+    for _ in 0..4 {
+        after.pass(Instant::now()).await;
+    }
+    assert!(files.incidents().is_empty());
+    assert_eq!(files.owed()["writer_works"], true);
+}
+
 /// The alarm of the process before may still be open outside.
 #[tokio::test]
 async fn a_new_process_says_that_the_writer_works_only_after_a_write() {

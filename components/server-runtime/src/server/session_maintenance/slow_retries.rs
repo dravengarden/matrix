@@ -18,6 +18,8 @@ use crate::agent_model::is_runtime_ledger_notice_cmid;
 
 pub(super) const EVERY: Duration = Duration::from_hours(1);
 pub(super) const TRIES: u32 = 10;
+/// After an offer that the actor kept.
+pub(super) const KEPT: Duration = Duration::from_mins(1);
 
 struct Slow {
     row: String,
@@ -74,15 +76,24 @@ impl SlowRetries {
         }
     }
 
-    /// This one is offered now.
-    pub(super) fn offered(&self, drain: &ActorDrain, now: Instant) {
+    /// This one was offered. Only one that was `sent` is a try; what the actor kept is
+    /// offered again soon.
+    pub(super) fn offered(&self, drain: &ActorDrain, sent: bool, now: Instant) {
         if let Some(slow) = self.0.lock().get_mut(&drain.session)
             && slow.due
             && slow.row == drain.row
         {
-            slow.tries += 1;
-            slow.next = now + EVERY;
+            slow.tries += u32::from(sent);
+            slow.next = now + if sent { EVERY } else { KEPT };
             slow.due = false;
+        }
+    }
+
+    /// As if the hour of each began now.
+    #[cfg(test)]
+    pub(super) fn begin_waits(&self) {
+        for slow in self.0.lock().values_mut() {
+            slow.next = Instant::now() + EVERY;
         }
     }
 

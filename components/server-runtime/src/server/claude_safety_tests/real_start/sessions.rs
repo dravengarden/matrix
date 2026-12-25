@@ -28,6 +28,7 @@ use crate::store::preferences::faults::{KILL_AT, failing_at};
 mod beginnings;
 mod births;
 mod held;
+mod held_change;
 mod prompts;
 mod settled;
 mod widgets;

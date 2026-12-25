@@ -147,6 +147,10 @@ pub struct State {
     pub sent: Option<Sent>,
     #[serde(default)]
     pub came_back: Option<CameBack>,
+    /// Notices in the queue with a lasting refusal, since another prompt left or came
+    /// back after them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub still_refused: Vec<CameBack>,
     /// How the session came to be interrupted, while it is.
     #[serde(default)]
     pub interrupted: Option<restart::Interruption>,
@@ -208,6 +212,7 @@ impl State {
             editing_epoch: 0,
             sent: None,
             came_back: None,
+            still_refused: Vec::new(),
             interrupted: None,
             stop_asked: false,
             leases: Vec::new(),
@@ -764,6 +769,8 @@ pub enum Refusal {
     /// After a failure a program starts the session once, and only a person after
     /// that.
     StartsFail,
+    /// Automatic prompts wait until the owner of the session lets them go on.
+    PromptsHeld,
     /// Prompts may already have been sent, so only a person goes on.
     NeedsPerson,
     /// The prompt is still on its way.
@@ -819,7 +826,6 @@ impl Rules for Session {
             effects: Vec::new(),
             left: notices::Left::default(),
         };
-        turn.let_persons_pass();
         turn.run(command)?;
         turn.drop_unwanted();
         turn.settle_requests();

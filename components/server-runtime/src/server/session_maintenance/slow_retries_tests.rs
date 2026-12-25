@@ -20,6 +20,7 @@ fn refused(row: &str) -> Option<ActorHead> {
         cut_off: false,
         stop_asked: false,
         failed_again: false,
+        prompts_held_since_ms: None,
     })
 }
 
@@ -29,7 +30,7 @@ fn round(slow: &SlowRetries, head: Option<ActorHead>, now: Instant, leaves: bool
     slow.begin_round(&mut heads, now, |_| true);
     let head = heads.remove("s").flatten().unwrap();
     if leaves && head.slow {
-        slow.offered(&head.drain("s", false), now);
+        slow.offered(&head.drain("s", false), true, now);
     }
     head.slow
 }
@@ -58,6 +59,25 @@ fn a_try_that_a_gate_holds_is_not_used_up() {
     let now = begun + EVERY * 50;
     assert!(round(&slow, refused(NOTICE), now, true));
     assert!(!round(&slow, refused(NOTICE), now, true), "at once");
+}
+
+/// The rules let it leave, and then the actor kept it, such as while its lane is slowed.
+#[test]
+fn an_offer_that_sent_nothing_is_no_try() {
+    let (slow, begun) = (SlowRetries::default(), Instant::now());
+    round(&slow, refused(NOTICE), begun, false);
+    let due = begun + EVERY;
+    for minute in 0..50 {
+        let now = due + KEPT * minute;
+        assert!(round(&slow, refused(NOTICE), now, false));
+        slow.offered(&refused(NOTICE).unwrap().drain("s", false), false, now);
+        assert!(!round(&slow, refused(NOTICE), now, false), "at once");
+    }
+    let mut tries = 0;
+    for hour in 2..50 {
+        tries += u32::from(round(&slow, refused(NOTICE), begun + EVERY * hour, true));
+    }
+    assert_eq!(tries, TRIES);
 }
 
 /// While it is on its way, or behind another prompt, its count stays.

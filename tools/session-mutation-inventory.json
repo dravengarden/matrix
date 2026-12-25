@@ -3222,6 +3222,9 @@
   "src/core/product_permissions.rs": {
     "ordering:settings": 1
   },
+  "src/core/prompts_held.rs": {
+    "ordering:sessions": 1
+  },
   "src/core/review_defaults.rs": {
     "call:create_folder_with_minter": 1,
     "call:observe_language_server_trust": 1,
