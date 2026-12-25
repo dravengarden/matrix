@@ -10,6 +10,14 @@ const SMALL: Limit = Limit {
 const HOUR: i64 = 3_600_000;
 
 #[test]
+fn the_lower_limit_covers_every_claude_provider() {
+    assert_eq!(
+        guard::prompts::CLAUDE,
+        crate::store::transcript_source::ANTHROPIC
+    );
+}
+
+#[test]
 fn a_balance_is_exact_and_no_clock_gives_more_than_it_holds() -> Result<()> {
     let dir = tempdir()?;
     let home = open(dir.path())?;

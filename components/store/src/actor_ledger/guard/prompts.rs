@@ -5,10 +5,7 @@ use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension as _, params};
 
 use super::{Balance, GuardRefused, HoldReason, Limit, WAITS, now_ms, take};
-use crate::{
-    actor_ledger::{CoreTables, CoreTx},
-    store::transcript_source::ANTHROPIC,
-};
+use crate::actor_ledger::{CoreTables, CoreTx};
 
 const SOURCE: &str = "prompts";
 const ACCOUNT: &str = "account:";
@@ -24,6 +21,12 @@ const CLAUDE_LIMIT: Limit = Limit {
     points: 50,
     per_hour: 35,
 };
+
+/// The Providers with the lower limit. A copy, so that the ledger does not
+/// depend on the store above it; a test keeps it equal to
+/// `transcript_source::ANTHROPIC`.
+pub(in crate::actor_ledger) const CLAUDE: &[&str] =
+    &["claude-code", "claude-deepseek", "matrix-pi-anthropic"];
 
 /// Whose automatic prompt it is.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,7 +58,7 @@ fn limit(key: &str) -> Limit {
         return SESSION_LIMIT;
     };
     let provider = account.split('/').next().unwrap_or(account);
-    if ANTHROPIC.contains(&provider) {
+    if CLAUDE.contains(&provider) {
         CLAUDE_LIMIT
     } else {
         ACCOUNT_LIMIT

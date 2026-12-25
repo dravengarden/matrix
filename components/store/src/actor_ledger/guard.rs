@@ -8,7 +8,7 @@ use rusqlite::{Connection, OptionalExtension as _, params};
 use super::{HomeWriter, Transition, TurnMeta, core_rows, ledger::now_ms};
 use crate::ledger_format;
 
-mod prompts;
+pub(super) mod prompts;
 pub use prompts::{PromptPayer, prompts_held};
 
 /// Balances are stored in parts of a point, so that a refill of a few points an
