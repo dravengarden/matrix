@@ -93,7 +93,7 @@ impl ActorPackExecutor for Executor {
             self.terminated.notified().await;
             anyhow::bail!("workerd terminated");
         }
-        if op.starts_with("pause") {
+        if op.starts_with("pause") || input["payload"] == "pause" {
             self.paused.notify_one();
             self.resume.notified().await;
         }

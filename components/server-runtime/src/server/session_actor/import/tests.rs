@@ -182,7 +182,10 @@ impl Desk {
         locate(&store, copy).await;
         let (stop, stopped) = watch::channel(false);
         let (hub, writer) = hub_of(&store, stopped);
+        let restoring = Instant::now();
         restore_hub_from_store(&store, &hub).await.unwrap();
+        let restore_ms = restoring.elapsed().as_millis();
+        let showing = Instant::now();
         let reports = Reports::new(Arc::clone(&self.host), SCOPE.to_owned(), hub.clone());
         reports.show_all().unwrap();
         let awaited = hub.awaited_actors();
@@ -190,6 +193,8 @@ impl Desk {
         hub.admit_left_out(there.clone().map(|(session, _)| session.as_str()));
         let start = Start {
             ms: clock.elapsed().as_millis(),
+            restore_ms,
+            actors_ms: showing.elapsed().as_millis(),
             with_actors: there.count(),
             unavailable: awaited.iter().filter(|(_, there)| !there).count(),
         };

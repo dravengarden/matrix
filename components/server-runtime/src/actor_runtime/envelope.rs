@@ -10,7 +10,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::{
-    CoreRows, Turn, admission::RevokedDevices, now_ms, resources::ResourceChange, turn::TurnContext,
+    CoreRows, Turn, admission::RevokedDevices, names, now_ms, resources::ResourceChange,
+    turn::TurnContext,
 };
 use crate::actor_ledger::{
     Authority, EffectClass, EffectIntent, HomeWriter, Ledger, LedgerReads, LocalCas, Message,
@@ -95,9 +96,22 @@ pub struct ActorSnapshot {
     pub state: Value,
 }
 
-/// What a Pack answered.
+/// What a Pack answered, if it keeps to names that are not Core's.
 pub(super) fn proposal(output: Value) -> Result<Proposal> {
-    Ok(serde_json::from_value(output)?)
+    let proposal: Proposal = serde_json::from_value(output)?;
+    for effect in &proposal.effects {
+        ensure!(
+            !names::is_own_effect(&effect.effect_id),
+            "effect ID not for a Pack"
+        );
+    }
+    for message in &proposal.messages {
+        ensure!(
+            !names::is_rust_actor(&message.recipient),
+            "recipient not for a Pack"
+        );
+    }
+    Ok(proposal)
 }
 
 pub(super) fn amount(n: i64) -> Result<()> {

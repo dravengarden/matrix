@@ -330,7 +330,7 @@ impl<B: PoolBackend, E: ActorPackExecutor> Moves<'_, B, E> {
             drafts: back.drafts,
             title: back.title,
             config_preferences: back.config_preferences,
-            paused: state.paused,
+            paused: state.is_paused(),
             stop: state.stop,
             settings: back.settings.into_iter().collect(),
             dispatches: back.dispatches.into_iter().map(record).collect(),

@@ -690,6 +690,12 @@ impl Hub {
             {
                 return;
             }
+            // Also for a move that was stored before the session was settled.
+            if !caller.is_person() && sessions.get(from).is_some_and(|s| s.pause_needs_person) {
+                drop(sessions);
+                self.broadcast_error(Some(from.to_owned()), PAUSE_NEEDS_A_PERSON.to_owned());
+                return;
+            }
             let Some(mut msg) = (if sessions.contains_key(to) {
                 sessions.get_mut(from).and_then(|s| {
                     if s.activating_recovery_drafts.contains(id)

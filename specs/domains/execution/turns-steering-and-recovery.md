@@ -336,7 +336,9 @@ rows. Explicit send of an admitted item may make progress while paused
 when idle and otherwise eligible; it neither resumes the queue nor jumps
 past an unresolved safety hold. Manual send and reconnect/resource waiting
 retain stable intent; a newer worker/turn must not replace a captured
-current-turn target.
+current-turn target. A pause that was set because prompts may already have
+been sent ends only when a person resumes, and only a person sends past it;
+its reason survives restarts and moves, and an unknown reason counts as one.
 
 Next turn (including Queue first) is durable queue admission; Steer and
 capability-gated Next checkpoint target the captured current turn.
@@ -356,6 +358,17 @@ Source: `src/core/hub_queue.rs`, `src/core/hub_queue/submit.rs`,
 - Verified-by: `test:src/core/core_tests.rs::queue_pause_survives_restore_and_is_removed_with_the_session`
 - Verified-by: `test:src/core/core_tests.rs::paused_empty_queue_holds_submit_but_explicit_send_once_does_not_resume`
 - Verified-by: `test:src/core/hub_queue/drain_policy_tests.rs::pause_holds_the_auto_drain_but_not_a_manual_send`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/settled.rs::only_a_person_goes_past_the_pause_of_a_settled_session_alike_in_the_hub`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/settled.rs::an_unknown_reason_waits_for_a_person_and_keeps_the_session_in_the_hub`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/settled_pause.rs::a_wakeup_of_a_settled_session_waits_for_a_person`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/settled_pause.rs::a_scheduled_draft_of_a_settled_session_waits_for_a_person`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/settled_pause.rs::a_notice_to_a_settled_session_waits_for_a_person`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/settled_pause.rs::the_superagent_does_not_reach_a_settled_session`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/settled_pause.rs::nothing_goes_to_the_worker_of_a_settled_session_without_its_queue`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/settled_pause.rs::a_person_resumes_a_settled_child_and_nothing_more`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/actor/settled_pause.rs::a_wakeup_of_a_settled_actor_waits_for_a_person`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/actor/settled_pause.rs::a_notice_to_a_settled_actor_waits_for_a_person`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/actor/settled_pause.rs::the_superagent_does_not_reach_a_settled_actor`
 - Verified-by: `test:components/server-runtime/src/server/send_delivery.rs::rollout_drain_current_turn_delivery_options_gate_retained_workers`
 - Verified-by: `test:components/server-runtime/src/server/send_delivery.rs::current_turn_options_keep_idle_capabilities_without_a_live_target`
 - Verified-by: `test:src/core/core_tests.rs::client_recovery_drafts_require_explicit_individual_delivery`

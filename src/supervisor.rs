@@ -654,12 +654,17 @@ impl Supervisor {
         })
     }
 
+    /// Every way to a worker but that of the dispatcher. No queue decided about
+    /// this prompt, so it cannot be one that a person sends past the pause.
     pub fn send_traced(
         &self,
         session_id: &str,
         command: AgentCommand,
         trace: Option<crate::runtime_trace::TraceCarrier>,
     ) -> Result<(), String> {
+        if matches!(command, AgentCommand::Prompt(..)) && self.hub.waits_for_person(session_id) {
+            return Err(crate::core::PAUSE_NEEDS_A_PERSON.to_owned());
+        }
         self.send_traced_after_execution_recovery(session_id, command, trace, None, None)
     }
 
@@ -713,6 +718,8 @@ impl Supervisor {
         admission.map(|admit| admit(session_id)).transpose()
     }
 
+    /// For the dispatcher alone: the queue has let this prompt go, and looked at
+    /// the pause then.
     #[allow(clippy::too_many_lines)]
     pub fn send_traced_after_execution_recovery(
         &self,

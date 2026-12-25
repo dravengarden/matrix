@@ -14,6 +14,7 @@ mod left_out;
 mod open;
 mod residency;
 mod retry;
+pub mod settled_pause;
 use clear::clear_conversation;
 
 /// Commands that are rejected at the client-command gateway when targeting an
@@ -55,6 +56,7 @@ pub use retry::retry_turn_command;
 pub fn refuse_command(
     state: &Arc<AppState>,
     principal: &ProductPrincipal,
+    caller: &crate::prompt_origin::RequestCaller,
     cmd: &Inbound,
     session_id_for_err: &Option<String>,
     authored_cmid: &Option<String>,
@@ -156,6 +158,7 @@ pub fn refuse_command(
     if let Some(sid) = &session_id_for_err
         && is_external_child_command_blocked(cmd)
         && state.hub.is_orchestrated_child(sid)
+        && !settled_pause::ends_by_person(state, caller, cmd)
     {
         let message = "Orchestrated child sessions do not accept direct external prompts or lifecycle mutations.";
         if let Some(cmid) = &authored_cmid {
@@ -209,7 +212,7 @@ pub fn command_authored_cmid(cmd: &Inbound) -> Option<String> {
     }
 }
 
-pub use residency::command_session_id;
+pub use residency::{command_session_id, is_submit};
 
 /// Take or release this connection's queue edit hold.
 #[allow(clippy::too_many_arguments)]
@@ -447,6 +450,13 @@ pub fn reset_session_command(
         provider_accounts::retirement::session_refusal(&state.accounts, &session_id)
     {
         return ControlFlow::Continue(Err(refusal.to_owned()));
+    }
+    // The worker keeps its context while no other one may start.
+    if let Some(info) = state.hub.session_info(&session_id)
+        && state.supervisor.has_live_worker(&session_id)
+        && provider_accounts::controls::braked(&state.accounts, &info.meta)
+    {
+        return ControlFlow::Continue(Err(crate::core::wait_reason::CRASH_LOOP.to_owned()));
     }
     {
         if state.hub.session_info(&session_id).is_some_and(|info| {
@@ -950,7 +960,11 @@ pub async fn prehandle_command(
     // user only ever sees an unaddressed toast.
     let authored_cmid: Option<String> = command_authored_cmid(cmd);
     let session_id_for_err = &command_session_id(cmd);
-    if refuse_command(state, principal, cmd, session_id_for_err, &authored_cmid) {
+    let refused = || {
+        let (session, cmid) = (session_id_for_err, &authored_cmid);
+        refuse_command(state, principal, caller, cmd, session, cmid)
+    };
+    if refused() {
         return Some(false);
     }
     if let Err(error) =
@@ -963,7 +977,7 @@ pub async fn prehandle_command(
         );
         return Some(false);
     }
-    if refuse_command(state, principal, cmd, session_id_for_err, &authored_cmid) {
+    if refused() {
         return Some(false);
     }
     if let Inbound::Submit {
@@ -972,6 +986,10 @@ pub async fn prehandle_command(
         && let Some(done) = settle_replayed_submit(state, session_id, cmid.as_deref()).await
     {
         return Some(done);
+    }
+    let (session, cmid) = (session_id_for_err.as_deref(), authored_cmid.as_deref());
+    if settled_pause::refuse(state, caller, cmd, session, cmid) {
+        return Some(false);
     }
     if let Some(session) = actor::concerned(state, cmd, session_id_for_err.as_deref()) {
         return actor::handle(state, principal, caller, command_trace, held, cmd, session).await;

@@ -149,7 +149,7 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
             Arc::clone(&plugin_catalog),
         )?);
         let provider_auth = provider_accounts::retirement::open_provider_auth(&args.data_dir)?;
-        let (shutdown_tx, shutdown_rx, stop) = stop_deadline::channel();
+        let (shutdown_tx, shutdown_rx, stop, starts) = begin_starts(&args.data_dir);
         let runtime_health = Arc::new(RuntimeHealth::default());
         // Durable admission fences are restored before any writer, sweeper,
         // Plugin host or runtime starts (see open_persistence).
@@ -353,8 +353,8 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
         capture_task = evals::install(&state, lifetime.store_shutdown(), url, vela)?;
         crate::register_active_app_state(&state);
         let web_push_task = spawn_notifications(&state);
+        let dispatcher_task = spawn_dispatcher(&state, dispatch_rx, &starts);
         let automations_task = automations::engine::spawn(&state);
-        let dispatcher_task = spawn_dispatcher(&state, dispatch_rx);
         let code_holdings_task = tokio::spawn(agent_api::maintain_holdings(Arc::clone(&state)));
 
         let (runtime_router, hub) = (Arc::clone(&state.runtime_router), state.hub.clone());
@@ -362,7 +362,7 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
             (args.bind, args.home_admission_config, home_work),
             args.data_dir.clone(),
             state,
-            shutdown_tx,
+            (shutdown_tx, starts),
             mirror,
             intake_config,
             &mut lifetime,
@@ -524,7 +524,6 @@ async fn home_transport(
     // the same transport policy as their canonical paths, including HTTPS.
     let canonical = match request.uri().path() {
         "/v1/home/diagnostics" => Some("/api/home-admission/v1/diagnostics"),
-        "/v1/home/actors/turn" => Some("/api/home-admission/v1/actors/turn"),
         "/v1/home/packs/deploy" => Some("/api/home-admission/v1/packs/deploy"),
         "/v1/home/status" => Some("/api/home-admission/v1/status"),
         "/v1/home/admit" => Some("/api/home-admission/v1/sessions"),
@@ -606,7 +605,7 @@ mod home_admission_tests {
     }
 
     #[tokio::test]
-    async fn runtime_routes_require_direct_loopback_and_an_active_pack_for_turns() {
+    async fn runtime_routes_require_direct_loopback() {
         let fixture = Fixture::new(Arc::new(agent_api::Bridge)).await;
         let state = &fixture.state;
         let client = reqwest::Client::new();
@@ -625,15 +624,10 @@ mod home_admission_tests {
                 }))
             };
             let diagnostics = || client.get(format!("{url}/diagnostics"));
-            let turn = || {
-                client.post(format!("{url}/actors/turn")).json(&json!({
-                    "actor":"first","owner_scope":"home","op_id":"test","input":{}
-                }))
-            };
             if enabled {
                 // Plain forwarded HTTP stops at the HTTPS policy. Claiming
                 // HTTPS still cannot manufacture a verified local origin.
-                for request in [diagnostics(), turn(), deploy()] {
+                for request in [diagnostics(), deploy()] {
                     assert_eq!(
                         request
                             .header("x-forwarded-for", "127.0.0.1")
@@ -644,7 +638,7 @@ mod home_admission_tests {
                         StatusCode::UPGRADE_REQUIRED
                     );
                 }
-                for request in [diagnostics(), turn(), deploy()] {
+                for request in [diagnostics(), deploy()] {
                     assert_eq!(
                         request
                             .header("x-forwarded-for", "127.0.0.1")
@@ -663,16 +657,14 @@ mod home_admission_tests {
                 assert!(body["wal_frames"].is_u64());
                 assert_eq!(body["in_flight"], 0);
                 assert_eq!(body["unsettled_effects"], 0);
-                for request in [turn(), deploy()] {
-                    let response = request.send().await.unwrap();
-                    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-                    assert_eq!(
-                        response.json::<serde_json::Value>().await.unwrap(),
-                        json!({"error":"pack_unavailable"})
-                    );
-                }
+                let response = deploy().send().await.unwrap();
+                assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+                assert_eq!(
+                    response.json::<serde_json::Value>().await.unwrap(),
+                    json!({"error":"pack_unavailable"})
+                );
             } else {
-                for request in [diagnostics(), turn(), deploy()] {
+                for request in [diagnostics(), deploy()] {
                     assert_eq!(
                         request.send().await.unwrap().status(),
                         StatusCode::SERVICE_UNAVAILABLE
@@ -683,6 +675,59 @@ mod home_admission_tests {
             server.abort();
             let _ = server.await;
         }
+    }
+
+    /// What startup, activation and health checks ask for answers as before.
+    #[tokio::test]
+    async fn no_route_takes_a_turn() {
+        let fixture = Fixture::new(Arc::new(agent_api::Bridge)).await;
+        let state = &fixture.state;
+        let bytes = settings(fixture._root.path());
+        let service = from_bytes(&bytes, home_disconnect(state)).await.unwrap();
+        let home = service.as_ref().unwrap().service.clone();
+        let (url, server) = listen(state, service).await;
+        let long = url.replace("/v1/home", "/api/home-admission/v1");
+        // The routes alone, as the transport refuses an unknown short path first.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let bare = format!("http://{}", listener.local_addr().unwrap());
+        let routes = home_admission_http::routes::<()>().into_make_service();
+        let alone = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+        let client = reqwest::Client::new();
+        let components = [
+            "automation",
+            "quota-hold",
+            "session-supervisor",
+            "swarm",
+            "session",
+            "library",
+            "principal",
+        ];
+        let bare = ["/v1/home", "/api/home-admission/v1"].map(|path| format!("{bare}{path}"));
+        for (path, refused) in [
+            (&url, StatusCode::UPGRADE_REQUIRED),
+            (&long, StatusCode::NOT_FOUND),
+            (&bare[0], StatusCode::NOT_FOUND),
+            (&bare[1], StatusCode::NOT_FOUND),
+        ] {
+            for component in components.map(Some).into_iter().chain([None]) {
+                let body = json!({
+                    "actor":"first","component_id":component,"op_id":"test","input":{}
+                });
+                let turn = client.post(format!("{path}/actors/turn")).json(&body);
+                let status = turn.send().await.unwrap().status();
+                assert_eq!(status, refused, "{path} {component:?}");
+            }
+        }
+        for path in [&url, &long] {
+            for read in ["status", "diagnostics"] {
+                let answer = client.get(format!("{path}/{read}")).send().await.unwrap();
+                assert_eq!(answer.status(), StatusCode::OK, "{path} {read}");
+            }
+        }
+        assert!(home.local_state("first").await.unwrap().is_none());
+        alone.abort();
+        server.abort();
+        let _ = server.await;
     }
 
     #[cfg(target_os = "linux")]
@@ -1045,7 +1090,7 @@ async fn serve_axum(
     (bind, home_config, home_work): (SocketAddr, Option<PathBuf>, HomeWork),
     data_dir: PathBuf,
     state: Arc<AppState>,
-    shutdown_tx: watch::Sender<bool>,
+    stopping: Stopping,
     mirror: Option<Mirror>,
     intake_config: external_intake::Config,
     lifetime: &mut PersistenceLifetime,
@@ -1157,7 +1202,7 @@ async fn serve_axum(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown_signal(shutdown_tx))
+    .with_graceful_shutdown(shutdown_signal(stopping))
     .await
     .context("axum serve");
     if home.is_some() {

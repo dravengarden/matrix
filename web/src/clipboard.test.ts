@@ -42,10 +42,9 @@ test("explicit dock paste uses the platform clipboard port", () => {
     true,
   );
   assertEquals(formatActionsSource.includes("contents.text.length > 0"), true);
-  assertEquals(
-    formatActionsSource.includes("setInterval(refreshVisible, 1000)"),
-    true,
-  );
+  // Only a press may ask the pasteboard: no timer, no effect.
+  assertEquals(formatActionsSource.includes("setInterval"), false);
+  assertEquals(formatActionsSource.includes("useEffect"), false);
   assertEquals(
     formatActionsSource.includes(
       "capturedSelectionRef.current ??\n      editorRef.current?.getSelection()",

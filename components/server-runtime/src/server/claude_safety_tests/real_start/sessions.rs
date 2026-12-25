@@ -27,6 +27,7 @@ use crate::store::preferences::faults::{KILL_AT, failing_at};
 
 mod held;
 mod prompts;
+mod settled;
 mod widgets;
 
 /// The only Provider whose sessions may move.
@@ -503,6 +504,8 @@ fn a_draft_waits_for_the_end_of_an_operation_and_then_moves_in_the_hub() {
         shifts(&controller, dir, "home").await;
         assert!(move_draft(&controller, OTHER, MOVED).await);
         assert!(!controller.hub().is_actor_session(MOVED));
+        // It is stored now. The Hub shows it when it has heard so.
+        until("the draft is shown", async || items(&controller) == here).await;
         assert_eq!(items(&controller), here);
         assert_eq!(items_of(&controller, OTHER), nothing);
         nothing_leaves(&machine, 0).await;
@@ -861,7 +864,7 @@ fn an_actor_pauses_before_anything_else_and_once_for_each_request() {
     // main Store had the answer.
     process(async {
         let controller = runs(dir, &machine).await;
-        give(&controller, Rule::Pause { on: false }).await;
+        give(&controller, Rule::PersonResumes).await;
         controller.end(End::Crash).await;
     });
     gone(dir);

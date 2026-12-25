@@ -6,6 +6,8 @@ use futures::future::BoxFuture;
 use std::sync::atomic::AtomicBool;
 use tokio::sync::watch;
 
+mod apart;
+
 pub(super) type Pack = fn(&Value, &Value) -> Result<Value>;
 
 pub(super) struct Scripted(Pack);

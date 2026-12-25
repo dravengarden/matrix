@@ -14,6 +14,141 @@ async fn survivor(network: Option<BrowserNetwork>) -> Fixture {
 }
 
 #[tokio::test]
+async fn missing_browser_authorization_reports_policy_denial_before_reuse() {
+    let f = survivor(IPV4).await;
+    let open = f.manager.open(
+        "open",
+        f.account.clone(),
+        "inst-1".into(),
+        Purpose::Tab,
+        VIEW,
+        (IPV4, PolicyVariant::Default),
+    );
+    let event = crate::machine_floor::MISSING_POLICY.scope((), open).await;
+    assert_eq!(event.state, State::Hibernated);
+    assert_eq!(event.reason, Some(Reason::ConfinementUnverified));
+    assert!(f.units.terminations().is_empty());
+}
+
+#[tokio::test]
+async fn authorized_anthropic_floor_permits_ipv4_default_and_refuses_dual_stack_or_unauthorized() {
+    let f = survivor(IPV4).await;
+    let root = tempfile::tempdir().unwrap();
+    host::tests::synthetic_host(
+        root.path(),
+        &format!(
+            "{}\n{}\n{}\n",
+            host::enforce_label(host::BOOTSTRAP_PROFILE),
+            host::enforce_label(host::SEALED_PROFILE),
+            host::enforce_label(host::SEALED_IPV4_PROFILE),
+        ),
+    );
+    let features = root.path().join("sys/kernel/security/apparmor/features");
+    for feature in &f.instance.plan.contract.host_requirements.apparmor_features {
+        std::fs::create_dir_all(features.join(feature)).unwrap();
+    }
+
+    // Authorized Anthropic floor + IPv4-only Default variant permits reuse.
+    let reused = crate::machine_floor::TEST_ADMITTED_VENDOR
+        .scope(
+            "claude-code",
+            f.manager.reopen(
+                &f.instance,
+                "reuse-ok",
+                (IPV4, PolicyVariant::Default),
+                root.path(),
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reused.state, State::Detached);
+    assert_eq!(reused.reason, None);
+
+    // Authorized Anthropic floor still refuses non-IPv4 Default opens.
+    let dual_stack = crate::machine_floor::TEST_ADMITTED_VENDOR
+        .scope(
+            "claude-code",
+            f.manager.open(
+                "open-dual",
+                f.account.clone(),
+                "inst-1".into(),
+                Purpose::Tab,
+                VIEW,
+                (None, PolicyVariant::Default),
+            ),
+        )
+        .await;
+    assert_eq!(dual_stack.state, State::Hibernated);
+    assert_eq!(dual_stack.reason, Some(Reason::ConfinementUnverified));
+
+    // A floor authorizing only another vendor refuses Default even with IPv4.
+    let wrong_vendor = crate::machine_floor::TEST_ADMITTED_VENDOR
+        .scope(
+            "antigravity",
+            f.manager.reopen(
+                &f.instance,
+                "reuse-denied",
+                (IPV4, PolicyVariant::Default),
+                root.path(),
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(wrong_vendor.state, State::Hibernated);
+    assert_eq!(wrong_vendor.reason, Some(Reason::ConfinementUnverified));
+    assert!(f.units.terminations().is_empty());
+}
+
+#[tokio::test]
+async fn active_p10_open_reuse_preserves_registered_browser_lease() {
+    use crate::machine_floor::p10_runtime::{
+        TEST_P10_MACHINE_MODE, check_browser_admission, register_browser_lease,
+        remove_browser_lease,
+    };
+    use crate::matrix_policy_floor::EnforcementMode;
+
+    let f = survivor(IPV4).await;
+    let instance_id = f.instance.instance_id.clone();
+    remove_browser_lease(&instance_id);
+
+    TEST_P10_MACHINE_MODE
+        .scope(
+            EnforcementMode::Active,
+            crate::machine_floor::TEST_ADMITTED_VENDOR.scope("claude-code", async {
+                register_browser_lease(&instance_id, &f.instance.unit, true);
+                assert!(check_browser_admission(&instance_id, true, true).is_ok());
+
+                // An Open for the matching running instance must not clear the
+                // active P10 lease before `reopen` validates reuse (even when
+                // the synthetic test host lacks real AppArmor profiles at `/`).
+                let event = f
+                    .manager
+                    .open(
+                        "open-reuse",
+                        f.account.clone(),
+                        instance_id.clone(),
+                        Purpose::Tab,
+                        VIEW,
+                        (IPV4, PolicyVariant::Default),
+                    )
+                    .await;
+                assert_ne!(
+                    event.reason,
+                    Some(Reason::ConfinementUnverified),
+                    "open reuse must not clear the active P10 lease before reopen"
+                );
+                assert!(
+                    check_browser_admission(&instance_id, true, true).is_ok(),
+                    "active P10 lease must remain intact after reuse check"
+                );
+            }),
+        )
+        .await;
+
+    remove_browser_lease(&instance_id);
+}
+
+#[tokio::test]
 async fn per_unit_support_requires_enforcement_without_disabling_regular_browsing() {
     let f = survivor(None).await;
     let restricted = survivor(IPV4).await;

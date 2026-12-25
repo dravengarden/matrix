@@ -617,3 +617,28 @@ fn a_retry_by_a_program_that_has_nothing_to_send_prepares_no_worker() {
     hub.retry_turn(S, program, None);
     assert!(rx.try_recv().is_err());
 }
+
+/// While the first prompt that somebody asked for passes a wakeup, a newer one
+/// is put in front. It stays there, whichever of the two comes first.
+#[test]
+fn a_prompt_that_passes_a_wakeup_does_not_pass_a_newer_first_one() {
+    for round in 0..500 {
+        let (hub, _rx) = session("claude-code");
+        hub.set_status(S, Status::Starting, None);
+        hub.set_status(S, Status::Busy, None);
+        assert!(wake(&hub, 1));
+        send(&hub, "older");
+        assert_eq!(queued(&hub), ["wake 1", "older"]);
+        let both = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                both.wait();
+                hub.pass_unasked(S);
+            });
+            both.wait();
+            let id = Some("newer".to_owned());
+            hub.force_submit_admission(S, "newer".into(), vec![], id, false, PERSON);
+        });
+        assert_eq!(queued(&hub)[0], "newer", "{round}: {:?}", queued(&hub));
+    }
+}

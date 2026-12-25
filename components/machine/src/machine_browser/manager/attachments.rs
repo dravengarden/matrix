@@ -15,10 +15,8 @@ impl BrowserManager {
             Ok(instance) => instance,
             Err(event) => return (*event).with_request(request_id),
         };
-        if !browser_floor_permits(instance.policy_variant) {
-            return instance
-                .state(Some(request_id.into()))
-                .with_reason(Reason::HostRequirements);
+        if let Err(reason) = supervision::require_live_floor(&instance) {
+            return instance.state(Some(request_id.into())).with_reason(reason);
         }
         if !matches!(
             instance.live.lock().phase,
@@ -55,38 +53,16 @@ impl BrowserManager {
                     .with_reason(Reason::Failed);
             }
         };
-        let current = instance.live.lock().geometry;
-        if (current.width, current.height) != (viewport.width, viewport.height) {
-            if !instance
-                .settings
-                .geometry_allowed(viewport.width, viewport.height)
-            {
-                self.send_result(
-                    request_id.to_owned(),
-                    false,
-                    Some("browser viewport exceeds this Device's bound".into()),
-                );
-                return instance
-                    .state(Some(request_id.to_owned()))
-                    .with_reason(Reason::Failed);
-            }
-            let resized = instance
-                .control
-                .lock()
-                .await
-                .resize(viewport.width, viewport.height, COMMAND_TIMEOUT)
-                .await;
-            match resized {
-                Ok(()) => {
-                    instance.live.lock().geometry = Geometry {
-                        width: viewport.width,
-                        height: viewport.height,
-                    };
-                }
-                Err(error) => {
-                    tracing::warn!(%error, "browser resize at attach failed");
-                }
-            }
+        if let Some(event) = self
+            .resize_for_attach(&instance, request_id, viewport)
+            .await
+        {
+            return event;
+        }
+        if let Err(reason) = supervision::require_live_floor(&instance) {
+            return instance
+                .state(Some(request_id.to_owned()))
+                .with_reason(reason);
         }
         let weak = Arc::downgrade(self);
         let end_instance = Arc::downgrade(&instance);
@@ -107,6 +83,13 @@ impl BrowserManager {
         // its attachment under this lock, so it completes before a takeover
         // replaces the attachment or sees the replacement and is refused.
         let mut control = instance.control.lock().await;
+        if let Err(reason) = supervision::require_live_floor(&instance) {
+            drop(control);
+            stream.cancel();
+            return instance
+                .state(Some(request_id.to_owned()))
+                .with_reason(reason);
+        }
         // The phase was read before the resize was awaited; a stop (reset,
         // revocation, hibernation) may have begun meanwhile. Every stop sets
         // `Stopping` and takes the attachment under this lock, so checking
@@ -150,6 +133,59 @@ impl BrowserManager {
             tracing::debug!(%error, "launcher attach bookkeeping failed");
         }
         instance.state(Some(request_id.to_owned()))
+    }
+
+    async fn resize_for_attach(
+        &self,
+        instance: &Arc<Instance>,
+        request_id: &str,
+        viewport: Viewport,
+    ) -> Option<StateEvent> {
+        let current = instance.live.lock().geometry;
+        if (current.width, current.height) == (viewport.width, viewport.height) {
+            return None;
+        }
+        if !instance
+            .settings
+            .geometry_allowed(viewport.width, viewport.height)
+        {
+            self.send_result(
+                request_id.to_owned(),
+                false,
+                Some("browser viewport exceeds this Device's bound".into()),
+            );
+            return Some(
+                instance
+                    .state(Some(request_id.to_owned()))
+                    .with_reason(Reason::Failed),
+            );
+        }
+        let resized = {
+            let mut control = instance.control.lock().await;
+            if let Err(reason) = supervision::require_live_floor(instance) {
+                drop(control);
+                return Some(
+                    instance
+                        .state(Some(request_id.to_owned()))
+                        .with_reason(reason),
+                );
+            }
+            control
+                .resize(viewport.width, viewport.height, COMMAND_TIMEOUT)
+                .await
+        };
+        match resized {
+            Ok(()) => {
+                instance.live.lock().geometry = Geometry {
+                    width: viewport.width,
+                    height: viewport.height,
+                };
+            }
+            Err(error) => {
+                tracing::warn!(%error, "browser resize at attach failed");
+            }
+        }
+        None
     }
 
     pub(super) fn stream_ended(
@@ -307,6 +343,12 @@ impl BrowserManager {
         }
         let resized = {
             let mut control = instance.control.lock().await;
+            if let Err(reason) = supervision::require_live_floor(&instance) {
+                drop(control);
+                return self
+                    .stop_instance(&instance, reason, StopMode::Forced, Some(request_id))
+                    .await;
+            }
             // The control connection may have been held by a snapshot or a
             // navigation meanwhile: a takeover, a detach, a stop or the
             // lease's expiry ends this attachment's authority over the
@@ -389,8 +431,8 @@ impl BrowserManager {
         url: &str,
         attachment_id: Option<&str>,
     ) -> Result<(), Navigation> {
-        if !browser_floor_permits(instance.policy_variant) {
-            return Err(Navigation::Violation(Reason::HostRequirements));
+        if !browser_floor_permits(instance.policy_variant, instance.network) {
+            return Err(Navigation::Violation(Reason::ConfinementUnverified));
         }
         let held = |instance: &Instance| {
             let live = instance.live.lock();
@@ -423,6 +465,9 @@ impl BrowserManager {
         }
         let navigated = {
             let mut control = instance.control.lock().await;
+            if let Err(reason) = supervision::require_live_floor(instance) {
+                return Err(Navigation::Violation(reason));
+            }
             if !held(instance) {
                 return Err(Navigation::Superseded);
             }

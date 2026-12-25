@@ -697,14 +697,17 @@ async fn browser_floor_loss_latches_periodic_stop_and_refuses_lease_renewal() {
                 if periodic {
                     assert_eq!(
                         f.manager.recheck_periodic_async(instance).await,
-                        Err(Reason::HostRequirements)
+                        Err(Reason::ConfinementUnverified)
                     );
                 } else {
-                    assert_eq!(renew().unwrap().reason, Some(Reason::HostRequirements));
+                    assert_eq!(renew().unwrap().reason, Some(Reason::ConfinementUnverified));
                 }
             })
             .await;
-        assert_eq!(instance.latched_reason(), Some(Reason::HostRequirements));
+        assert_eq!(
+            instance.latched_reason(),
+            Some(Reason::ConfinementUnverified)
+        );
         assert!(renew().is_some());
         assert_eq!(
             instance
@@ -717,4 +720,32 @@ async fn browser_floor_loss_latches_periodic_stop_and_refuses_lease_renewal() {
             expires
         );
     }
+}
+
+#[tokio::test]
+async fn supervise_stops_unguarded_browser_immediately_when_floor_is_lost() {
+    let f = fixture_network(
+        Some("schema = 1\n[browser]\nipv4_per_unit = true\n"),
+        Duration::from_secs(600),
+        Some(BrowserNetwork::Ipv4OnlyV1),
+    )
+    .await;
+    // Periodic socket scan is not due yet; floor loss must still stop on the
+    // very next supervision tick.
+    f.instance.live.lock().last_scan = Instant::now();
+    let stopped = crate::machine_floor::MISSING_POLICY
+        .scope((), f.manager.supervise(&f.instance))
+        .await;
+    assert!(stopped);
+    assert_eq!(
+        f.instance.latched_reason(),
+        Some(Reason::ConfinementUnverified)
+    );
+    assert_eq!(
+        f.units.terminations(),
+        vec![(
+            f.instance.unit.clone(),
+            Some(f.instance.invocation_id.clone())
+        )]
+    );
 }

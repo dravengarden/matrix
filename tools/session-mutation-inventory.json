@@ -604,6 +604,9 @@
     "call:unschedule_draft": 1,
     "call:withdraw_queued_by_cmid": 1
   },
+  "components/server-runtime/src/server/client_ws/resume.rs": {
+    "call:set_paused": 1
+  },
   "components/server-runtime/src/server/colocated_preparation.rs": {
     "call:clear_colocated_failure": 1,
     "call:publish_colocated_workspace": 1,
@@ -1025,6 +1028,7 @@
     "setting:SESSION_FAILURE_HOLD_PREFIX": 1,
     "setting:SESSION_HELD_SENDS_PREFIX": 1,
     "setting:SESSION_HIBERNATED_PREFIX": 1,
+    "setting:SESSION_PAUSE_REASON_PREFIX": 1,
     "setting:SESSION_QUEUE_PAUSED_PREFIX": 1,
     "setting:SESSION_RESOURCE_WAIT_PREFIX": 2,
     "setting:SESSION_STOP_ASKED_PREFIX": 1
@@ -1035,6 +1039,7 @@
     "setting:SESSION_FAILURE_HOLD_PREFIX": 1,
     "setting:SESSION_HELD_SENDS_PREFIX": 1,
     "setting:SESSION_HIBERNATED_PREFIX": 1,
+    "setting:SESSION_PAUSE_REASON_PREFIX": 1,
     "setting:SESSION_QUEUE_PAUSED_PREFIX": 1,
     "setting:SESSION_RESOURCE_WAIT_PREFIX": 1,
     "setting:SESSION_STOP_ASKED_PREFIX": 1
@@ -1452,6 +1457,7 @@
     "setting:SESSION_MCP_DEFAULT_PREFIX": 3,
     "setting:SESSION_OUTPUT_PAUSE_PREFIX": 3,
     "setting:SESSION_OWNER_TURN_LOST_PREFIX": 3,
+    "setting:SESSION_PAUSE_REASON_PREFIX": 3,
     "setting:SESSION_PENDING_UNDELIVERED_NOTICES_PREFIX": 3,
     "setting:SESSION_PROVIDER_AUTH_RECOVERY_PREFIX": 3,
     "setting:SESSION_PROVIDER_AUTO_UPDATE_PREFIX": 3,
@@ -1523,6 +1529,7 @@
     "setting:SESSION_MCP_DEFAULT_PREFIX": 1,
     "setting:SESSION_OUTPUT_PAUSE_PREFIX": 1,
     "setting:SESSION_OWNER_TURN_LOST_PREFIX": 1,
+    "setting:SESSION_PAUSE_REASON_PREFIX": 1,
     "setting:SESSION_PENDING_UNDELIVERED_NOTICES_PREFIX": 1,
     "setting:SESSION_PROVIDER_AUTH_RECOVERY_PREFIX": 1,
     "setting:SESSION_PROVIDER_AUTO_UPDATE_PREFIX": 1,
@@ -2349,6 +2356,7 @@
   },
   "components/store/src/store/session_marks/settle.rs": {
     "setting:SESSION_HELD_SENDS_PREFIX": 1,
+    "setting:SESSION_PAUSE_REASON_PREFIX": 1,
     "setting:SESSION_QUEUE_PAUSED_PREFIX": 1,
     "setting:SESSION_RESOURCE_WAIT_PREFIX": 1,
     "sql:delete_from:settings": 2,
@@ -2682,7 +2690,7 @@
     "call:restore_impl": 1,
     "call:restore_native_thread": 1,
     "call:set_provider_update_when_idle": 1,
-    "call:set_setting": 3,
+    "call:set_setting": 4,
     "call:set_status_if_revision": 1,
     "call:settle_flight": 2,
     "call:settle_restored_cancels": 1,
@@ -2696,6 +2704,7 @@
     "ordering:sessions": 39,
     "ordering:settings": 4,
     "setting:SESSION_DELIVERY_HOLD_PREFIX": 1,
+    "setting:SESSION_PAUSE_REASON_PREFIX": 1,
     "setting:SESSION_PROVIDER_UPDATE_WHEN_IDLE_PREFIX": 2,
     "setting:SESSION_QUEUE_PAUSED_PREFIX": 2,
     "store_write:AppendEvent": 1,
@@ -3001,6 +3010,10 @@
     "call:settle_timers": 1,
     "ordering:sessions": 1
   },
+  "src/core/hub_queue/refused_notices.rs": {
+    "call:begin_waits_again": 3,
+    "ordering:sessions": 1
+  },
   "src/core/hub_queue/retry.rs": {
     "call:drain_head": 2,
     "call:restore_externalized_images": 1,
@@ -3016,11 +3029,16 @@
     "ordering:sessions": 2,
     "setting:SESSION_CANCELLED_PROMPTS_PREFIX": 1
   },
+  "src/core/hub_queue/settled_pause.rs": {
+    "ordering:sessions": 1,
+    "setting:SESSION_PAUSE_REASON_PREFIX": 1
+  },
   "src/core/hub_queue/submit.rs": {
     "call:begin_direct_dispatch": 3,
     "call:drain_head": 1,
     "call:emit_pending": 1,
     "call:emit_pending_with_notice_ops": 1,
+    "call:note_by_hand": 2,
     "call:note_dispatched": 1,
     "call:note_removed": 1,
     "call:publish_pending_snapshot": 3,
@@ -3096,6 +3114,7 @@
     "call:cancel_draft_timer": 1,
     "call:edit_hold_allows_row": 3,
     "call:emit_pending": 2,
+    "call:note_by_hand": 1,
     "call:publish_pending_snapshot": 1,
     "call:settle_explicit_locked": 2,
     "call:stage_regular_draft_activation": 1,
@@ -3267,6 +3286,7 @@
     "setting:SESSION_FAILURE_HOLD_PREFIX": 1,
     "setting:SESSION_HELD_SENDS_PREFIX": 1,
     "setting:SESSION_HIBERNATED_PREFIX": 1,
+    "setting:SESSION_PAUSE_REASON_PREFIX": 1,
     "setting:SESSION_QUEUE_PAUSED_PREFIX": 1,
     "setting:SESSION_REMOVED_PROMPTS_PREFIX": 1,
     "setting:SESSION_RESOURCE_WAIT_PREFIX": 1,
@@ -3446,6 +3466,7 @@
     "call:commit_park_recovery_notices": 1,
     "call:commit_undelivered_notice_requeue": 3,
     "call:mark_undelivered_key_seen": 2,
+    "call:note_notice_refused": 1,
     "call:note_provider_generation_missing": 1,
     "call:park_recovery_draft": 2,
     "call:record_call_notice_dispatch_worker_epoch": 2,
@@ -3455,6 +3476,7 @@
   "src/remote_runtime/notice_recovery/teardown.rs": {
     "call:clear_call_notice_dispatching": 1,
     "call:commit_undelivered_notice_requeue": 2,
+    "call:note_notice_refused": 1,
     "call:park_recovery_draft": 1,
     "call:release_rejected_settled_notice_dispatch": 1,
     "call:set_status": 4,

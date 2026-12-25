@@ -186,6 +186,7 @@ impl Hub {
                 return PromptAdmission::Rejected;
             }
             let context_allows = self.context_allows_dispatch(session_id, cmid.as_deref());
+            let forced = initiator.is_owner() || !s.pause_needs_person;
             duplicate = cmid
                 .as_deref()
                 .filter(|c| Self::prompt_already_accepted(s, c) || self.was_removed(session_id, c))
@@ -205,10 +206,14 @@ impl Hub {
                 self.tell_prompt_kept(session_id, None);
                 return PromptAdmission::Rejected;
             }
+            if duplicate.is_none() {
+                Self::note_by_hand(s, &row);
+            }
             if duplicate.is_some() {
                 // fall through to the addressed confirmation below
-            } else if Self::placement(s, wired, true, true, false, || context_allows)
-                == queue::Placement::Direct
+            } else if Self::placement(s, wired, true, forced, self.only_refused_notices(s), || {
+                context_allows
+            }) == queue::Placement::Direct
             {
                 if !initiator.is_owner() {
                     self.start_unasked(s, row.cmid.as_deref(), true);
@@ -218,7 +223,7 @@ impl Hub {
             } else {
                 s.queue.insert(0, row);
                 self.save_pending_locked(session_id, s, PendingSave::default());
-                interrupt = interrupt_on_busy && context_allows;
+                interrupt = interrupt_on_busy && context_allows && forced;
             }
         }
         if let Some(cmid) = duplicate {
@@ -319,6 +324,7 @@ impl Hub {
     ) -> queue::Placement {
         let mut facts = Self::queue_facts(s);
         facts.empty |= passes_notices && Self::only_unasked_rows(s);
+        facts.held &= !forced;
         let admission = queue::Admission {
             wired,
             front,
@@ -416,7 +422,7 @@ impl Hub {
                 initiator: Some(initiator.clone()),
                 explicit: None,
             };
-            let passes = self.passes_notices(s, &dispatch_origin);
+            let passes = self.passes_notices(s, &dispatch_origin) || self.only_refused_notices(s);
             let mut placed = Self::placement(s, wired, front, false, passes, || {
                 duplicate.is_none() && self.context_allows_dispatch(session_id, row.cmid.as_deref())
             });
@@ -437,6 +443,9 @@ impl Hub {
                 consumed_wakeup: wakeup.map(|fired| fired.fire_at_ms),
                 ..PendingSave::default()
             };
+            if duplicate.is_none() {
+                Self::note_by_hand(s, &row);
+            }
             if duplicate.is_some() {
                 // fall through to the addressed confirmation below
             } else if placed == queue::Placement::Direct {
@@ -512,6 +521,7 @@ impl Hub {
                     head.cmid.as_deref() == Some(completion_id)
                         && !self.is_row_withdrawing(session_id, &head.id)
                 }) && !self.is_notice_withdrawing(session_id, completion_id)
+                    && !self.refused_notice_stays(s, completion_id)
                     && self.context_allows_dispatch(session_id, Some(completion_id))
             };
             let (gate, facts) = (Self::gate(s), Self::queue_facts(s));

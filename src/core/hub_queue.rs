@@ -5,6 +5,7 @@ use crate::matrix_session_rules::{queue, schedule};
 
 mod automatic_restart;
 use automatic_restart::Start;
+pub use automatic_restart::{Asked, signed_in};
 pub(in crate::core) use automatic_restart::{HELD_DETAIL, is_timer};
 mod draft_transfers;
 mod drain_metrics;
@@ -17,11 +18,15 @@ pub use drafts::{
 };
 mod explicit_intent;
 mod missed_timers;
+mod refused_notices;
+pub(in crate::core) use refused_notices::Refused;
 mod retry;
 pub use retry::Retry;
 mod returned_cancels;
 pub(in crate::core) use returned_cancels::LateCancel;
 pub use returned_cancels::{PROMPT_CANCEL_UNCERTAIN, PROMPT_CANCELLED};
+mod settled_pause;
+pub use settled_pause::PAUSE_NEEDS_A_PERSON;
 mod submit;
 pub use submit::{AutomationDispatchToken, PromptAdmission};
 mod turn_lifecycle;
@@ -229,6 +234,9 @@ impl Hub {
                 fork_staging: self.native_fork_staging(session_id),
                 ..Self::gate(s)
             };
+            if s.pause_needs_person && !caller.is_person() {
+                return false;
+            }
             let owns = s.delivery_hold.as_deref() == Some(operation);
             if !queue::interrupts(gate, owns, || {
                 self.context_allows_dispatch(session_id, Some(operation))
@@ -299,6 +307,7 @@ impl Hub {
         };
         queue::Queue {
             paused: s.meta.paused,
+            held: s.pause_needs_person,
             empty: head.is_none(),
             editing,
             awaits_target: s.explicit.awaits_target(),
@@ -312,14 +321,16 @@ impl Hub {
         s: &Session,
         by: queue::Drain,
         revive: bool,
+        person: bool,
     ) -> queue::Decision {
-        self.head_decision(session_id, s, s.queue.first(), by, revive)
+        self.head_decision(session_id, s, s.queue.first(), by, revive, person)
     }
 
     /// Whether `row` would go to a worker if it were first and asked for.
     fn leaves_if_asked(&self, session_id: &str, s: &Session, row: &QueuedMessage) -> bool {
         let asked = queue::Drain::Requested;
-        self.head_decision(session_id, s, Some(row), asked, true) == queue::Decision::Dispatch
+        self.head_decision(session_id, s, Some(row), asked, true, false)
+            == queue::Decision::Dispatch
     }
 
     fn head_decision(
@@ -329,11 +340,14 @@ impl Hub {
         head: Option<&QueuedMessage>,
         by: queue::Drain,
         revive: bool,
+        person: bool,
     ) -> queue::Decision {
         let cmid = head.and_then(|head| head.cmid.as_deref());
+        let mut facts = Self::queue_facts(s);
+        facts.held &= !person;
         queue::drain(
             Self::gate(s),
-            Self::queue_facts(s),
+            facts,
             by,
             revive,
             || {
@@ -365,7 +379,7 @@ impl Hub {
         };
         let sessions = self.inner.sessions.lock();
         let s = sessions.get(session_id)?;
-        Some(self.drain_decision(session_id, s, by, allow_revive))
+        Some(self.drain_decision(session_id, s, by, allow_revive, manual))
     }
 
     /// Dispatch the head of a session's queue if it can take a turn and the head
@@ -404,9 +418,15 @@ impl Hub {
             let Some(s) = sessions.get_mut(session_id) else {
                 return;
             };
+            let by_person = trigger.is_some_and(crate::prompt_origin::RequestCaller::is_person);
+            let asked = manual && by_person;
+            let Some(passed) = self.pass_refused_notices(s, asked) else {
+                return;
+            };
             if let Some(expected) = expected_head_id
                 && s.queue.first().is_none_or(|head| head.id != expected)
             {
+                refused_notices::undo_pass(s, passed);
                 return;
             }
             let by = match (manual, trigger, retry) {
@@ -418,9 +438,6 @@ impl Hub {
             };
             let revive =
                 allow_revive || (s.exit_flags.may_revive() && s.meta.status == Status::Exited);
-            if self.drain_decision(session_id, s, by, revive) != queue::Decision::Dispatch {
-                return;
-            }
             let head = s.queue.first();
             // A repeated request is still the one of whoever asked.
             let by_owner = match trigger {
@@ -429,8 +446,14 @@ impl Hub {
                     .is_some_and(crate::prompt_origin::DeliveryOrigin::is_owner),
                 None => false,
             };
+            let decided = self.drain_decision(session_id, s, by, revive, by_owner);
+            if decided != queue::Decision::Dispatch {
+                refused_notices::undo_pass(s, passed);
+                return;
+            }
             let cmid = head.and_then(|head| head.cmid.as_deref());
             if !by_owner && let Start::Waits { tell } = self.start_unasked(s, cmid, true) {
+                refused_notices::undo_pass(s, passed);
                 drop(sessions);
                 self.tell_automatic_hold(session_id, tell);
                 if manual && trigger.is_some() {
@@ -439,6 +462,9 @@ impl Hub {
                 return;
             }
             let mut head = s.queue.remove(0);
+            if asked && let Some(cmid) = head.cmid.as_deref() {
+                self.asked_notice_leaves(session_id, cmid);
+            }
             drain_metrics::record(session_id, &head, &s.queue);
             let effective_trigger = trigger
                 .map(crate::prompt_origin::DeliveryOrigin::from_caller)
@@ -1394,6 +1420,15 @@ impl Hub {
     /// stable sort), so a stale/partial order can't drop messages. Also re-tries
     /// the drain in case the new head is now dispatchable.
     pub fn reorder_queue(&self, session_id: &str, order: &[String]) {
+        self.reorder_queue_by(session_id, |_| Some(order.to_vec()));
+    }
+
+    /// `order` chooses from the queue as it is when its rows move, or nothing.
+    fn reorder_queue_by(
+        &self,
+        session_id: &str,
+        order: impl FnOnce(&[QueuedMessage]) -> Option<Vec<String>>,
+    ) {
         if self.refuses_actor(session_id, None) {
             return;
         }
@@ -1405,7 +1440,10 @@ impl Hub {
             if self.refuses_edit(s, queue::Edit::Reorder, None) {
                 return;
             }
-            sort_by_id_order(&mut s.queue, order, |m| &m.id);
+            let Some(order) = order(&s.queue) else {
+                return;
+            };
+            sort_by_id_order(&mut s.queue, &order, |m| &m.id);
             self.settle_explicit_locked(session_id, s);
         }
         // A held row moved off the head no longer carries its Send now.

@@ -71,3 +71,40 @@ with an older peer does not imply support for all commands.
 - Verified-by: `test:src/protocol_contract.rs::outbound_tags_match_typescript`
 - Verified-by: `test:src/protocol_contract.rs::session_meta_owner_fields_are_optional_on_the_wire`
 - Verified-by: `test:components/plugin-sdk/src/review_extension/tests.rs::schema_eight_requires_sdk_1_26_and_refuses_host_or_runtime_code`
+
+### req-b7m4rx: Owner-operated remote browsers
+
+Desktop and Mobile viewers send authenticated input and receive the display through the Controller. A
+viewer's location must never select the execution Machine. The browser
+process, profile, DNS resolution, redirects and site requests stay on the
+designated Machine. This includes pop-ups, verification and sign-in. Viewer
+transport is separate from Provider traffic.
+
+Controller and Machine must independently verify host and account
+authorization. The Machine must reject a Controller request that lacks
+local authorization. Claude and Anthropic sites remain blocked for all
+unauthorized browsers and on every non-designated Machine. Placement
+alone grants no site permission. The current Guarded policy blocks those
+sites and does not satisfy the authorized sign-in requirement.
+
+For authorized Claude access, the Rust core requires an agreed signed policy,
+sealed AppArmor and namespace isolation, managed browser restrictions,
+and verified kernel-enforced IPv4-only networking through the approved
+native egress with no inherited proxy. This applies to own, shared and
+standalone browsers regardless of Provider manifest defaults.
+
+Both sides enforce these conditions on launch, reuse, adoption after
+restart, attachment, reconnection, each driving command and throughout
+active viewing. Missing or incompatible policy requires a policy-specific
+refusal. Neither a viewer nor a Plugin can override a denial. On loss of
+placement, authorization, connectivity or confinement, terminate viewing
+and stop or hibernate noncompliant instances. Never fall back to the
+viewer, Controller or another Machine. Keep owner stop, hibernate, reset
+and revoke available under their existing authorization and identity checks.
+
+See [account isolation](../domains/accounts/provider-account-admission-and-acceptance.md#req-z3w7sn-owner-operated-browser-transit-is-not-credential-custody)
+and [standalone browsers](../domains/standalone-browsers.md#req-sbr4a3-standalone-browsers-run-on-the-unchanged-sealed-machine-runtime).
+
+- Verified-by: manual:Use an isolated test identity and an instrumented HTTPS fixture on Desktop and Mobile. Check input, reload, resume, DNS, pop-ups and redirects. Verify sealed isolation, approved egress, denied IPv6 and zero site requests from viewer or Controller.
+- Verified-by: manual:Reject unauthorized hosts, mismatched or missing policies and viewer or Plugin overrides. Revoke authorization during viewing and disconnect the Machine separately. Check command refusal, viewer termination, instance shutdown and owner cleanup. Restart Controller and Machine separately and reject incompatible survivors before reconnecting.
+- Verified-by: manual:Record authorized Claude acceptance separately. The owner must reach an interactive sign-in page from both clients with verified confinement and a dedicated authorized test identity. A blank tab, blocked page or successful fixture alone fails acceptance.

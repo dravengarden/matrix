@@ -1,7 +1,11 @@
 //! Leases in the ledger: what is stored, what a caller cannot claim, and the wake.
 use super::*;
-use crate::matrix_session_rules::work::{
-    Answer, Command as Ask, LeaseState, Refusal as NoWork, Role, Work, WorkKind,
+use crate::{
+    actor_ledger::{Message as Sent, Transition},
+    matrix_session_rules::work::{
+        Answer, Command as Ask, LeaseState, NoticeSource, Refusal as NoWork, Role, Work, WorkKind,
+    },
+    server::notice_actor::Message,
 };
 
 fn work(id: &str) -> Work {
@@ -157,5 +161,122 @@ async fn a_grant_that_nobody_kept_ends_by_its_wake_after_a_restart() -> Result<(
     assert_eq!(state(&host).leases.len(), 1);
     stop.send(true)?;
     driver.await?;
+    Ok(())
+}
+
+/// Deliver what the actor `from` sends to the session.
+async fn hears(host: &Host, from: &str, command: Ask) -> Result<()> {
+    let message = Message {
+        operation: command.operation_id(S),
+        command,
+    };
+    let (from, payload) = (from.to_owned(), serde_json::to_vec(&message)?);
+    host.ledger().write(WriteClass::Control, move |home| {
+        let revision = home
+            .db()
+            .query_row("SELECT revision FROM actors WHERE actor=?", [&from], |r| {
+                r.get(0)
+            })
+            .unwrap_or(0);
+        home.commit(&Transition {
+            priority: TransitionPriority::Background,
+            authority: AUTH,
+            actor: &from,
+            home_epoch: home.epoch()?,
+            expected_revision: revision,
+            op_id: &format!("{from}/{revision}"),
+            request_digest: [0; 32],
+            created_at_ms: now_ms(),
+            state: b"{\"state\":null}",
+            messages: &[Sent {
+                recipient: ACTOR,
+                payload: &payload,
+            }],
+            wakes: &[],
+            effects: &[],
+            objects: &[],
+        })
+    })?;
+    assert_eq!(host.deliver_due().await?, 1);
+    Ok(())
+}
+
+/// How many messages the session refused so far.
+fn refused(host: &Host) -> i64 {
+    host.scalar("SELECT count(*) FROM deliveries WHERE attempts>0")
+}
+
+/// Work speaks of itself only, and the notices of a session keep its watches.
+#[tokio::test]
+async fn only_the_work_itself_changes_its_lease() -> Result<()> {
+    let dir = tempdir()?;
+    let host = begun(dir.path()).await?;
+    let of = |kind| Work {
+        kind,
+        id: "a".into(),
+    };
+    let stored = |kind: WorkKind| {
+        let read = |db: &_| rows::lease(db, S, kind.name(), "a");
+        host.ledger().read(read).unwrap()
+    };
+    let own = format!("notices:{S}");
+    let mut wrong = 0;
+    for (kind, right) in [
+        (WorkKind::Call, "call:a"),
+        (WorkKind::Command, "task:a"),
+        (WorkKind::Workflow, "workflow:a"),
+        (WorkKind::Watch, "notices:other"),
+        // Only the Controller, or the notice that ends it.
+        (WorkKind::Swarm, own.as_str()),
+    ] {
+        let begin = Ask::Lease {
+            work: of(kind),
+            role: Role::Owner,
+            deadline_ms: now_ms() + 3_600_000,
+        };
+        let name = kind.name();
+        give(&host, &format!("lease/{name}"), &ask(begin)).await?;
+        let keep = ask(Ask::Keep { work: of(kind) });
+        give(&host, &format!("keep/{name}"), &keep).await?;
+        for from in [
+            "swarm:a",
+            "call:b",
+            "call:a",
+            "task:a",
+            "workflow:a",
+            "notices:other",
+        ] {
+            if from == right {
+                continue;
+            }
+            for command in [Ask::Cleanup { work: of(kind) }, Ask::End { work: of(kind) }] {
+                hears(&host, from, command).await?;
+                wrong += 1;
+                assert_eq!(refused(&host), wrong, "{from} {name}");
+            }
+        }
+        assert_eq!(stored(kind).as_deref(), Some("kept"), "{name}");
+        hears(&host, right, Ask::End { work: of(kind) }).await?;
+        assert_eq!(stored(kind).as_deref(), Some("ended"), "{name}");
+    }
+    let tell = Ask::Tell {
+        notice: "call-notice:n".into(),
+        text: "text".into(),
+        source: NoticeSource::ManagedCall,
+        clear_generation: None,
+        ends: None,
+    };
+    for from in ["swarm:a", "call:a", "notices:other"] {
+        hears(&host, from, tell.clone()).await?;
+        wrong += 1;
+        assert_eq!(refused(&host), wrong, "{from}");
+    }
+    hears(&host, &own, tell).await?;
+    assert_eq!(refused(&host), wrong);
+    assert_eq!(
+        state(&host).queue.len() + usize::from(state(&host).sent.is_some()),
+        1
+    );
+    host.shutdown().await?;
     Ok(())
 }

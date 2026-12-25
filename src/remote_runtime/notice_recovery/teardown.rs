@@ -138,6 +138,12 @@ async fn commit_or_retry_teardown_requeue(
     true
 }
 
+fn undo_revival(shared: &Shared, session: &str, was_optimistic: bool) {
+    if was_optimistic && shared.hub.status(session) == Some(Status::Starting) {
+        shared.hub.set_status(session, Status::Exited, None);
+    }
+}
+
 /// On runtime teardown (`disconnect`), durably requeue and release any
 /// `call-notice:` prompts that were queued in `RemoteRuntime` but PROVABLY
 /// NEVER handed off to `native_admission::send`.
@@ -145,12 +151,12 @@ pub(in crate::remote_runtime) fn requeue_unsent_notices_on_disconnect(shared: &A
     let mut unsent = extract_unsent_notices_on_disconnect(shared);
     unsent.retain(|item| {
         let (session, command) = (item.session_id.as_str(), item.command_id.as_str());
-        let of_actor = notice_returns_to_actor(shared, session, command);
+        // It goes again when the Machine is back, as the Hub's.
+        let end = never_left(crate::core::MACHINE_CONNECTION_WAIT, true);
+        let of_actor = ends_for_actor(shared, session, command, end);
         if of_actor {
             super::super::prompt_tracking::retire_command(shared, session, command);
-            if item.was_optimistic_revival && shared.hub.status(session) == Some(Status::Starting) {
-                shared.hub.set_status(session, Status::Exited, None);
-            }
+            undo_revival(shared, session, item.was_optimistic_revival);
         }
         !of_actor
     });
@@ -220,13 +226,7 @@ pub(in crate::remote_runtime) fn requeue_unsent_notices_on_disconnect(shared: &A
             } else {
                 let _ = shared.hub.preview_and_send_undelivered_notice_requeue(req);
             }
-            if item.was_optimistic_revival
-                && shared.hub.status(&item.session_id) == Some(Status::Starting)
-            {
-                shared
-                    .hub
-                    .set_status(&item.session_id, Status::Exited, None);
-            }
+            undo_revival(shared, &item.session_id, item.was_optimistic_revival);
             if let Some(wake) = wake_cb.as_ref() {
                 wake(&item.session_id, &item.cid);
             }
@@ -234,16 +234,38 @@ pub(in crate::remote_runtime) fn requeue_unsent_notices_on_disconnect(shared: &A
     }
 }
 
-/// The actor of a session took its notice itself, so the Hub has no claim to release
-/// and no queue for it: it hears that the notice never left, as of its other prompts.
-/// False when no actor sent this command.
-fn notice_returns_to_actor(shared: &Shared, session_id: &str, command_id: &str) -> bool {
-    let end = ActorPromptEnd::Returned {
-        reason: "the notice came back before it reached the agent".to_owned(),
+/// The actor of a session took its notice itself, so the Hub has no claim to release and
+/// no queue for it. The actor hears how the send under this very command ended. A report
+/// that comes twice or late finds none, and changes nothing. False: the notice is the Hub's.
+fn ends_for_actor(shared: &Shared, session: &str, command: &str, end: ActorPromptEnd) -> bool {
+    let hub = &shared.hub;
+    hub.end_actor_prompt(session, Of::Command(command), end) || hub.is_actor_session(session)
+}
+
+/// As for its other prompts: `passes` when it may go again by itself.
+fn never_left(reason: &str, passes: bool) -> ActorPromptEnd {
+    ActorPromptEnd::Returned {
+        reason: reason.to_owned(),
         keeps_request: false,
-        passes: false,
+        passes,
+    }
+}
+
+/// The recovery that this notice waited for was given up. True: its actor knows.
+pub(super) fn aborted_for_actor(
+    shared: &Shared,
+    session: &str,
+    command: &str,
+    written: bool,
+    reason: &str,
+) -> bool {
+    let end = if written {
+        let reason = reason.to_owned();
+        ActorPromptEnd::Unconfirmed { reason }
+    } else {
+        never_left(reason, false)
     };
-    (shared.hub).end_actor_prompt(session_id, Of::Command(command_id), end)
+    ends_for_actor(shared, session, command, end)
 }
 
 fn requeue_rejected_without_cid(
@@ -330,7 +352,7 @@ pub(in crate::remote_runtime) fn requeue_rejected_command(
     }
     super::super::prompt_tracking::retire_command(shared, session_id, &command_id);
     let reason = reason.unwrap_or_else(|| "runtime rejected command".to_owned());
-    if notice_returns_to_actor(shared, session_id, &command_id) {
+    if ends_for_actor(shared, session_id, &command_id, never_left(&reason, false)) {
         (shared.hub).broadcast_error(Some(session_id.to_owned()), reason);
         return;
     }
@@ -342,6 +364,7 @@ pub(in crate::remote_runtime) fn requeue_rejected_command(
     shared
         .hub
         .broadcast_error(Some(session_id.to_owned()), reason);
+    shared.hub.note_notice_refused(session_id, &cid);
     let store = shared
         .native_store
         .lock()
@@ -596,7 +619,11 @@ pub(in crate::remote_runtime) fn park_ambiguous_prompt_command(
     {
         super::super::prompt_tracking::retire_command(shared, session_id, &command_id);
         let is_call_notice = cmid.as_deref().is_some_and(is_runtime_ledger_notice_cmid);
-        if !is_call_notice {
+        if is_call_notice {
+            let reason = reason.to_owned();
+            let end = ActorPromptEnd::Unconfirmed { reason };
+            ends_for_actor(shared, session_id, &command_id, end);
+        } else {
             let (text, cleaned) =
                 strip_prompt_preamble_and_text(&shared.hub, session_id, cmid.as_deref(), content);
             shared
@@ -800,14 +827,19 @@ pub(in crate::remote_runtime) fn recover_pending_prompts_on_disconnect(shared: &
             if was_optimistic_revival && shared.hub.status(&session_id) == Some(Status::Starting) {
                 shared.hub.set_status(&session_id, Status::Exited, None);
             }
+            let reason = "Machine runtime disconnected before prompt handoff; returned to queue";
+            // Its actor keeps the same wait by itself.
+            let end = never_left(crate::core::MACHINE_CONNECTION_WAIT, true);
+            if (shared.hub).end_actor_prompt(&session_id, Of::Command(&key), end) {
+                super::super::prompt_tracking::retire_command(shared, &session_id, &key);
+                (shared.hub).broadcast_error(Some(session_id), reason.to_owned());
+                continue;
+            }
             requeue_rejected_command(
                 shared,
                 &session_id,
                 Some(removed_cmd),
-                Some(
-                    "Machine runtime disconnected before prompt handoff; returned to queue"
-                        .to_owned(),
-                ),
+                Some(reason.to_owned()),
             );
             // The handoff ended the prompt's wait. Without a new one nothing
             // sends it again while the session has no worker. The row comes
