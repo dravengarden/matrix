@@ -150,13 +150,19 @@ with at most one member of a given account family, each member's own enable
 and current identity checked. Revoking one member is not authority to remove a
 shared browser belonging to another valid member.
 
-The Controller requests `ipv4_only_v1` on every Open of a shared profile,
-including a share that never held a Google identity and one whose last
-Antigravity member left. Joining, leaving, revocation, binding release and
-reset cannot weaken this rule. An own account uses its installed Provider's
-signed runtime policy. Antigravity always requires IPv4. Other known
-unrestricted own accounts use the ordinary dual-stack profile unless the
-Device forces all browsers to IPv4.
+Opening a browser does not initiate or authorize login. Login does not
+require a paired browser. For pinned Providers, the login executor and
+any browser used for sign-in must each run on the single designated Machine
+under the [remote browser contract](../../architecture/platform-topology.md#req-b7m4rx-owner-operated-remote-browsers).
+Never open, export or copy verification links to the viewer device.
+The owner completes authorization. Tests and retries must not borrow
+another account's credentials or profile.
+
+Every shared Open requests `ipv4_only_v1` regardless of membership history,
+revocation, binding release or reset. Own accounts honor the installed
+Provider's signed policy. Antigravity and all browsers permitted to reach
+Claude require verified IPv4-only confinement even if the manifest omits it.
+Unrestricted accounts use dual-stack only if the Device permits it.
 
 Every restricted Open names the policy explicitly and requires evidence
 from the current Machine connection of either universal enforcement or

@@ -1228,24 +1228,54 @@ fn unix_ms() -> i64 {
         })
 }
 
-// RestrictAddressFamilies sets no_new_privs, preventing the launcher's
-// AppArmor transition. A sealed IPv4 label alone cannot replace the floor.
-// Guarded tabs cannot reach Anthropic. Refuse every other variant on a
-// floor-enabled Machine, including survivors from earlier releases.
-fn browser_floor_permits(variant: Option<PolicyVariant>) -> bool {
-    variant == Some(PolicyVariant::Guarded) || !crate::machine_floor::configured()
+// Guarded tabs cannot reach Claude/Anthropic. Every other variant on a
+// floor-enabled Machine requires both verified kernel-enforced IPv4-only
+// confinement (`host::SEALED_IPV4_PROFILE`) and live local Anthropic
+// floor authorization (root-owned `machine-floor.toml`, pinned IPv4 egress
+// and active Controller witness).
+fn browser_floor_permits(variant: Option<PolicyVariant>, network: Option<BrowserNetwork>) -> bool {
+    variant == Some(PolicyVariant::Guarded)
+        || !crate::machine_floor::configured()
+        || (ipv4_only(network) && crate::machine_floor::check("claude-code").is_ok())
 }
 #[cfg(test)]
 #[test]
-fn machine_floor_browser_requires_guard_even_with_anthropic_authorization() {
+fn machine_floor_browser_requires_guard_or_authorized_verified_ipv4() {
     crate::machine_floor::TEST_ADMITTED_VENDOR.sync_scope("claude-code", || {
         assert!(crate::machine_floor::check("claude-code").is_ok());
-        assert!(browser_floor_permits(Some(PolicyVariant::Guarded)));
-        assert!(!browser_floor_permits(None));
-        assert!(!browser_floor_permits(Some(PolicyVariant::Default)));
+        assert!(browser_floor_permits(Some(PolicyVariant::Guarded), None));
+        assert!(browser_floor_permits(
+            Some(PolicyVariant::Default),
+            Some(BrowserNetwork::Ipv4OnlyV1)
+        ));
+        assert!(browser_floor_permits(
+            None,
+            Some(BrowserNetwork::Ipv4OnlyV1)
+        ));
+        assert!(!browser_floor_permits(None, None));
+        assert!(!browser_floor_permits(Some(PolicyVariant::Default), None));
         assert_eq!(
             confinement_labels(Some(BrowserNetwork::Ipv4OnlyV1)).1,
             host::enforce_label(host::SEALED_IPV4_PROFILE)
         );
+    });
+    crate::machine_floor::TEST_ADMITTED_VENDOR.sync_scope("antigravity", || {
+        assert!(browser_floor_permits(Some(PolicyVariant::Guarded), None));
+        assert!(!browser_floor_permits(
+            Some(PolicyVariant::Default),
+            Some(BrowserNetwork::Ipv4OnlyV1)
+        ));
+        assert!(!browser_floor_permits(
+            None,
+            Some(BrowserNetwork::Ipv4OnlyV1)
+        ));
+    });
+    crate::machine_floor::MISSING_POLICY.sync_scope((), || {
+        assert!(browser_floor_permits(Some(PolicyVariant::Guarded), None));
+        assert!(!browser_floor_permits(
+            Some(PolicyVariant::Default),
+            Some(BrowserNetwork::Ipv4OnlyV1)
+        ));
+        assert!(!browser_floor_permits(None, None));
     });
 }
