@@ -1370,6 +1370,7 @@ check-gate: toolchain-check
     scratch="$(bash tools/gate-tmpdir.sh)"
     logs="$(mktemp -d -p "$scratch" cowboy-check.XXXXXX)"
     pending=()
+    monitor=""
     cleanup() {
       local job
       # Before setsid runs, the job is not yet a group of its own.
@@ -1377,7 +1378,15 @@ check-gate: toolchain-check
         kill -- "-${job%%:*}" 2>/dev/null || kill "${job%%:*}" 2>/dev/null || true
       done
       { exec 9>&-; } 2>/dev/null || true
-      if [[ ${serial:-0} == 1 ]]; then echo "gate: serialized build lanes at $gate_memory_mib MiB ($tokens tokens)"; fi
+      if [[ -n ${monitor:-} ]]; then
+        kill "$monitor" 2>/dev/null || true
+        wait "$monitor" 2>/dev/null || true
+      fi
+      if [[ ${serial:-0} == 1 ]]; then
+        echo "gate: serialized build lanes at $gate_memory_mib MiB ($tokens tokens)"
+        # Fleet retains only the tail of the job log.
+        if [[ -s "$logs/times" ]]; then sort -nr "$logs/times" | sed -n '1,5p'; fi
+      fi
       rm -rf -- "$logs"
     }
     trap cleanup EXIT
@@ -1392,6 +1401,18 @@ check-gate: toolchain-check
     gate_budget "$js_fifo"
     if ((tokens)); then printf "%${tokens}s" "" | tr ' ' '+' >&9; fi
     bash tools/gate-memory.test.sh > /dev/null
+    bash tools/gate-tmpdir.test.sh
+    if ((serial)); then
+      gate_memory_watch "$gate_memory_mib" "$logs/times" &
+      monitor=$!
+    fi
+    timed_lane() {
+      local name="$1" start=$SECONDS status=0
+      shift
+      "$@" || status=$?
+      echo "$((SECONDS - start))s $name (exit $status)" >>"$logs/times"
+      return "$status"
+    }
     export MATRIX_CHECK_DEDUPE=1
     rm -f target/test-graph/artifacts.json
     background() {
@@ -1399,15 +1420,13 @@ check-gate: toolchain-check
       shift
       # Stream a lone lane so the log identifies the active crate even on OOM.
       if ((serial)) && [[ "$name" != test-rust-clock ]]; then
-        local start=$SECONDS
         echo "==> $name (serial)"
-        env "$@" just "$name"
-        echo "($name took $((SECONDS - start))s)"
+        timed_lane "$name" env "$@" just "$name"
         return
       fi
       # A process group of its own, so an early failure stops the whole job.
       # The status file lets `reap` see the outcome before the job is collected.
-      setsid bash -c 'SECONDS=0; env "${@:3}" just "$2"; status=$?; echo "($2 took ${SECONDS}s)"; echo "$status" >"$1.status"; exit "$status"' \
+      setsid bash -c 'SECONDS=0; env "${@:3}" just "$2"; status=$?; echo "($2 took ${SECONDS}s)"; echo "${SECONDS}s $2 (exit $status)" >>"${1%/*}/times"; echo "$status" >"$1.status"; exit "$status"' \
         background "$logs/$name" "$name" "$@" >"$logs/$name.log" 2>&1 &
       pending+=("$!:$name")
     }
@@ -1496,13 +1515,13 @@ check-gate: toolchain-check
     # small post-suites (code-adapter, python, postgres, logs-conformance).
     # One gate names every failing test of both halves.
     main_status=0
-    just test-rust-main || main_status=$?
+    timed_lane test-rust-main just test-rust-main || main_status=$?
     if ((main_status != 0)); then
       collect_named test-rust-clock
       exit "$main_status"
     fi
     reap
-    {{rust_slice_env}} cargo nextest run --cargo-profile {{rust_slice_profile}} {{rust_machine_args}}
+    timed_lane test-rust-machine {{rust_slice_env}} cargo nextest run --cargo-profile {{rust_slice_profile}} {{rust_machine_args}}
     post_jobs=()
     run_post() {
       local name="$1"; shift
@@ -1511,6 +1530,7 @@ check-gate: toolchain-check
         "$@"
         status=$?
         echo "($name took ${SECONDS}s)"
+        echo "${SECONDS}s $name (exit $status)" >>"$logs/times"
         exit "$status"
       ) >"$logs/post-$name.log" 2>&1 &
       post_jobs+=("$!:$name")

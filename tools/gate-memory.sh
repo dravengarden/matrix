@@ -46,3 +46,33 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
   set -euo pipefail
   gate_memory
 fi
+
+# An oomd kill bypasses EXIT traps. Leave a snapshot in Fleet's bounded log
+# while close to the limit, without logging command lines or environment.
+gate_memory_watch() {
+  exec python3 - "$@" <<'PY'
+from collections import Counter
+from pathlib import Path
+import sys, time
+
+group = Path("/sys/fs/cgroup" + Path("/proc/self/cgroup").read_text().strip().split("::")[-1])
+processes = group / "cgroup.procs"
+while not (group / "memory.current").is_file() and group.parent != group:
+    group = group.parent
+times = Path(sys.argv[2])
+while (group / "memory.current").is_file():
+    time.sleep(5)
+    if int((group / "memory.current").read_text()) < int(sys.argv[1]) * 1048576 * 0.9:
+        continue
+    stats = dict(line.split() for line in (group / "memory.stat").read_text().splitlines())
+    names = Counter()
+    for pid in processes.read_text().split():
+        try:
+            names[Path(f"/proc/{pid}/comm").read_text().strip()] += 1
+        except OSError:
+            pass
+    if times.exists():
+        print(*sorted(times.read_text().splitlines(), key=lambda s: int(s.split("s")[0]), reverse=True)[:5], sep="\n")
+    print("gate MiB:", *(f"{k}={int(stats[k]) // 1048576}" for k in ("anon", "file", "shmem")), dict(names), flush=True)
+PY
+}
