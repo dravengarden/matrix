@@ -95,13 +95,24 @@ async fn ends(
     question: &str,
     event: BtwEventPayload,
 ) {
+    tells(controller, machine, session, (question, question), event).await;
+}
+
+/// The Machine reports something of this request and conversation, and clients hear it.
+async fn tells(
+    controller: &HubController,
+    machine: &Machine,
+    session: &str,
+    of: (&str, &str),
+    event: BtwEventPayload,
+) {
     let mut events = controller.state().hub.subscribe();
-    machine.tell_aside(session, (question, question), event);
+    machine.tell_aside(session, of, event);
     let heard = async {
         loop {
             let event = events.recv().await.unwrap();
             if let Outbound::BtwEvent { request_id, .. } = event.outbound()
-                && request_id == question
+                && request_id == of.0
             {
                 return;
             }
@@ -341,8 +352,8 @@ async fn clearing_a_question_frees_its_turn_once_the_worker_confirmed_it() {
     assert!(clear(state, PERSON, FIRST, "one"));
     settles(free).await;
     // The worker may still say that the provider did not stop.
-    machine.tell_aside(FIRST, ("", "one"), says("Side discard was not confirmed"));
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    let unconfirmed = says("Side discard was not confirmed");
+    tells(&controller, &machine, FIRST, ("", "one"), unconfirmed).await;
     let refused = ask(state, SECOND, "two").unwrap();
     assert!(refused.contains("without a clear answer"), "{refused}");
     assert!(clear(state, PERSON, SECOND, "two"));

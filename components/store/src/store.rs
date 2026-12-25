@@ -1100,6 +1100,10 @@ impl Store {
 
     pub async fn migrate(&self) -> Result<()> {
         dispatch_storage!(self, migrate())?;
+        #[cfg(any(test, feature = "test-support"))]
+        self.origins
+            .seeded_main
+            .store(false, std::sync::atomic::Ordering::Relaxed);
         self.keep_retired_ci_tables().await?;
         self.migrate_eval_ledger().await?;
         self.reconcile_session_agents().await?;

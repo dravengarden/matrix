@@ -84,7 +84,14 @@ function fixtureRenderer(root: ReturnType<typeof createRoot>) {
                       />
                     </div>
                     <div data-desktop-region="prompt.composer">
-                      <textarea aria-label="Composer fixture" defaultValue="Unsent text" />
+                      {/* The sink marks the editor as mounted. Without it the workspace
+                          keeps re-marking this region on every DOM change, which
+                          takes the focus mark off the queued region under test. */}
+                      <textarea
+                        aria-label="Composer fixture"
+                        data-vim-command-sink=""
+                        defaultValue="Unsent text"
+                      />
                     </div>
                   </Box>
                 </Box>

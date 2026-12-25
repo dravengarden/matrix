@@ -569,15 +569,18 @@ impl Store {
         let archive = edit.is_some_and(|(_, archive)| archive);
         let _hold = self.hold_automations(owner, id, archive, unbound).await?;
         let turn = self.change_catalog().await?;
+        let confirmed = blueprint
+            .as_ref()
+            .filter(|b| b.commit.confirmation.is_some());
         both!(self, db, {
-            let mut tx = sql::begin(&db.pool).await?;
+            // Confirmations write an approval before the archive checks.
+            // Without one, keep the folder and route scans outside the writer.
+            let reserve = confirmed.is_some() && self.confirmation_reads_main();
+            let mut tx = db.portolan_tx("agents::write_agent", reserve).await?;
             if let Some(request) = &approval {
                 db.confirm_agent_patch(&mut tx, owner, &operation, request, &definition.account_id)
                     .await?;
             }
-            let confirmed = blueprint
-                .as_ref()
-                .filter(|b| b.commit.confirmation.is_some());
             let privileged = approval.is_some() || confirmed.is_some();
             if let Some(b) = confirmed {
                 db.confirm_step_up(&mut tx, owner, b.operation, b.commit)

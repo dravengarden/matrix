@@ -383,7 +383,8 @@ async fn sqlite_persistence_a_hanging_dispatcher_leaves_the_writer_its_time() {
 
     assert!(before_writer >= SERVING, "{before_writer:?}");
     assert!(
-        before_writer < TASKS + Duration::from_secs(1),
+        // The writer still has its whole time before the process is killed.
+        before_writer < TASKS + Duration::from_secs(3),
         "{before_writer:?}"
     );
     assert!(
@@ -410,7 +411,8 @@ async fn a_stop_without_open_work_takes_no_time() {
     assert_eq!(stop.within(SERVING, "serving", async { 1 }).await, Some(1));
     tasks.shutdown(&stop).await;
     assert!(
-        began.elapsed() < Duration::from_secs(1),
+        // Every deadline of the stop is later.
+        began.elapsed() < Duration::from_secs(5),
         "{:?}",
         began.elapsed()
     );

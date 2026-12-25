@@ -415,7 +415,7 @@ async fn sqlite_no_effect_resolution_contract() {
         "sqlite://{}",
         root.path().join("resolution.sqlite").display()
     );
-    let store = Store::connect(&url, root.path().join("artifacts"))
+    let store = Store::connect_without_template(&url, root.path().join("artifacts"))
         .await
         .unwrap();
     contract(&store).await;
@@ -429,7 +429,7 @@ async fn sqlite_no_effect_resolution_contract() {
         unreachable!()
     };
     db.pool.close().await;
-    let reopened = Store::connect(&url, root.path().join("artifacts"))
+    let reopened = Store::connect_without_template(&url, root.path().join("artifacts"))
         .await
         .unwrap();
     reopened.migrate().await.unwrap();
@@ -470,7 +470,7 @@ async fn sqlite_no_effect_resolution_contract() {
 async fn postgres_no_effect_resolution_contract() {
     let root = tempfile::tempdir().unwrap();
     let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated PostgreSQL fixture");
-    let store = Store::connect(&url, root.path().join("artifacts"))
+    let store = Store::connect_without_template(&url, root.path().join("artifacts"))
         .await
         .unwrap();
     contract(&store).await;
@@ -479,7 +479,7 @@ async fn postgres_no_effect_resolution_contract() {
 #[tokio::test]
 async fn sqlite_resolution_rechecks_budget_after_waiting_for_the_write_lock() {
     let root = tempfile::tempdir().unwrap();
-    let store = Store::connect("sqlite::memory:", root.path().join("artifacts"))
+    let store = Store::connect_without_template("sqlite::memory:", root.path().join("artifacts"))
         .await
         .unwrap();
     store.migrate().await.unwrap();
