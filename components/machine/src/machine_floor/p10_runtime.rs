@@ -931,7 +931,7 @@ pub(crate) fn register_browser_lease(
             floor_digest: digest,
             pinned_ipv4: ip,
             route_signature: format!("ipv4:{ip}"),
-            vendor: LeaseVendor::Google,
+            vendor: LeaseVendor::Anthropic,
             option_2a_eligible: false,
         };
         if let Err(error) = resident_leases().register_fresh_lease(

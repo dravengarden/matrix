@@ -111,9 +111,13 @@ pub struct Launch<'a> {
     pub arguments: Vec<OsString>,
 }
 
-// Legacy hosts rely on the sealed profile. A floor host must additionally
-// support the bootstrap-to-sealed transition with no_new_privs. Failure
-// is terminal: never retry the browser without the unit restriction.
+// Every browser unit relies on the sealed AppArmor profile (and for
+// floor-confined browsers, `host::SEALED_IPV4_PROFILE`, which enforces
+// IPv4-only TCP-connect-only at the kernel LSM hook). Never pass systemd's
+// seccomp-backed `RestrictAddressFamilies` here: in a user unit it sets
+// `no_new_privs` before exec and prevents the bootstrap profile's
+// AppArmor transition to the sealed profile. Floor-confined units still
+// strip proxy and override environment variables at the unit boundary.
 /// The `systemd-run` argument vector for `launch`, without the program name.
 #[must_use]
 pub fn systemd_run_arguments(launch: &Launch<'_>) -> Vec<OsString> {
@@ -151,7 +155,6 @@ pub fn systemd_run_arguments(launch: &Launch<'_>) -> Vec<OsString> {
     .map(OsString::from)
     .collect();
     if launch.floor_confined {
-        arguments.push(crate::machine_floor::PROPERTY.into());
         arguments.push(crate::machine_floor::UNSET.into());
     }
     arguments.push(OsString::from("--"));
@@ -165,10 +168,15 @@ pub fn systemd_run_arguments(launch: &Launch<'_>) -> Vec<OsString> {
 /// # Errors
 /// Returns when a unit of that name still exists or `systemd-run` fails.
 pub async fn start(launch: &Launch<'_>) -> Result<()> {
-    ensure!(
-        !launch.floor_confined,
-        "browser floor incompatible with AppArmor transition"
-    );
+    if launch.floor_confined {
+        let sealed_ipv4 = launch.arguments.windows(2).any(|pair| {
+            pair[0] == "--sealed-profile" && pair[1] == super::host::SEALED_IPV4_PROFILE
+        });
+        ensure!(
+            sealed_ipv4,
+            "floor-confined browser unit requires sealed IPv4 AppArmor profile"
+        );
+    }
     prepare_start(&RuntimeUnit(launch.unit.to_owned())).await?;
     let output = run_bounded(
         Command::new("systemd-run").args(systemd_run_arguments(launch)),
@@ -891,7 +899,7 @@ mod tests {
         let restricted = crate::machine_floor::with_profile(|| systemd_run_arguments(&launch));
         assert!(!restricted.iter().any(|a| a == "--proxy-socket"));
         assert!(
-            restricted
+            !restricted
                 .iter()
                 .any(|a| a == crate::machine_floor::PROPERTY)
         );
@@ -901,7 +909,7 @@ mod tests {
                 .await
                 .unwrap_err()
                 .to_string()
-                .contains("AppArmor transition")
+                .contains("sealed IPv4 AppArmor profile")
         );
         launch.floor_confined = false;
         let arguments: Vec<String> = systemd_run_arguments(&launch)
