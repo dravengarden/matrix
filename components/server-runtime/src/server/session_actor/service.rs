@@ -29,7 +29,7 @@ use crate::{
         startup_tasks::controller_machine_settled,
     },
     session_rows::{self as rows, Gate, SessionTables},
-    store::Store,
+    store::{Store, session_marks::births::Plan},
     transcript::import::Gate as TranscriptGate,
 };
 
@@ -63,6 +63,24 @@ pub trait SessionActors: Send + Sync {
         session: &'a str,
         to: Target,
     ) -> BoxFuture<'a, Result<Shifted>>;
+
+    /// Put the format of sessions in use, before anything says that one has an actor.
+    ///
+    /// # Errors
+    /// When this release or host does not allow it, or the ledger does not take it.
+    fn open_format<'a>(&'a self, gate: &'a Gate) -> BoxFuture<'a, Result<()>>;
+
+    /// Give a new session to its actor, see [`Moves::give_birth`].
+    ///
+    /// # Errors
+    /// [`Stays`], when it never will. After any other error call it again.
+    fn give_birth<'a>(
+        &'a self,
+        state: &'a AppState,
+        session: &'a str,
+        plan: &'a Plan,
+        transcripts: &'a TranscriptGate,
+    ) -> BoxFuture<'a, Result<()>>;
 
     /// Every session that was with its actor at some time.
     ///
@@ -163,7 +181,7 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Service<B, E> {
                 moves.give_birth(&session, &plan, transcripts).await
             };
             match begun.await {
-                Ok(()) => tracing::warn!(session, "the creation of a session was interrupted"),
+                Ok(()) => crate::server::session_births::interrupted(&state.hub, &session),
                 Err(error) => {
                     let error = format!("{error:#}");
                     tracing::error!(session, error, "a new session has no actor yet");
@@ -301,15 +319,37 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> SessionActors for
             if to == Target::Main {
                 return shifted(moves.to_hub(session).await);
             }
-            gate.check()?;
-            let gate = gate.clone();
-            let mark = move |tx: &rows::Tx<'_>| gate.open(tx);
-            ledger
-                .core::<SessionTables, _>(WriteClass::Control, mark)
-                .await?;
+            self.open_format(gate).await?;
             // Its transcript has to be there for the look at both sides.
             hub.ensure_resident(session, "session_move").await?;
             shifted(moves.to_actor(session).await)
+        })
+    }
+
+    fn open_format<'a>(&'a self, gate: &'a Gate) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            gate.check()?;
+            let gate = gate.clone();
+            let mark = move |tx: &rows::Tx<'_>| gate.open(tx);
+            let ledger = self.host.ledger();
+            ledger
+                .core::<SessionTables, _>(WriteClass::Control, mark)
+                .await?;
+            Ok(())
+        })
+    }
+
+    fn give_birth<'a>(
+        &'a self,
+        state: &'a AppState,
+        session: &'a str,
+        plan: &'a Plan,
+        transcripts: &'a TranscriptGate,
+    ) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            let store = state.store.as_ref().context("there is no Store")?;
+            let moves = self.moves(&state.hub, store, &state.runtime_router);
+            moves.give_birth(session, plan, transcripts).await
         })
     }
 

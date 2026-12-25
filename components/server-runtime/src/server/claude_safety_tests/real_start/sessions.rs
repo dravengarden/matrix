@@ -23,6 +23,7 @@ use crate::session_rows::Gate as SessionGate;
 use crate::store::fixtures::leave_one_connection;
 use crate::store::preferences::faults::{KILL_AT, failing_at};
 
+mod beginnings;
 mod births;
 
 /// The only Provider whose sessions may move.
@@ -36,12 +37,18 @@ async fn runs(dir: &Path, machine: &Machine) -> HubController {
     serve_as(dir, machine, true, true).await
 }
 
-/// The operator's endpoint, in a release and on a host that move sessions.
-fn moves(controller: &HubController, dir: &Path) -> Arc<SessionMoves> {
-    let floor = dir.join("sessions-floor.json");
+/// The host refuses the releases that do not know the sessions of actors.
+fn let_sessions_move(dir: &Path) -> PathBuf {
+    let floor = dir.join(SESSIONS_FLOOR);
     let reader = crate::ledger_format::SESSIONS;
     let text = json!({"schema": 1, "readerSchema": reader}).to_string();
     std::fs::write(&floor, text).unwrap();
+    floor
+}
+
+/// The operator's endpoint, in a release and on a host that move sessions.
+fn moves(controller: &HubController, dir: &Path) -> Arc<SessionMoves> {
+    let floor = let_sessions_move(dir);
     let home = &controller.served.as_ref().unwrap().home;
     let actors = Arc::clone(home.service.sessions.as_ref().unwrap());
     let gate = SessionGate::switched(floor);

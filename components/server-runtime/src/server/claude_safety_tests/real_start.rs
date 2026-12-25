@@ -34,6 +34,9 @@ use crate::store::fixtures::transcript_gate;
 
 mod sessions;
 
+/// Which releases the host lets in. Without this file no session moves.
+const SESSIONS_FLOOR: &str = "sessions-floor.json";
+
 /// What `serve` stops at its end.
 pub(super) struct Served {
     lifetime: PersistenceLifetime,
@@ -125,6 +128,9 @@ async fn serve_as(dir: &Path, machine: &Machine, moves: bool, actors: bool) -> H
         let absent = crate::server::startup_tasks::RUNTIME_RECONCILIATION_MACHINE_ABSENCE_LIMIT;
         let returns = Returns::begin_after(state, Arc::clone(sessions), gate, absent).await;
         returns.unwrap();
+        let gate = crate::session_rows::Gate::switched(dir.join(SESSIONS_FLOOR));
+        let births = &state.session_maintenance.births;
+        births.install(Arc::clone(sessions), gate, transcript_gate(dir));
     }
     let stops = (stop, shutdown, watch::channel(false).0);
     let writer = tokio::spawn(async {});

@@ -97,6 +97,23 @@ impl Hub {
         views.entry(session_id.to_owned()).or_default();
     }
 
+    /// This session is about to be registered, and only its actor will have it.
+    /// Until [`Self::admit_left_out`] it takes nothing, for this reason.
+    pub fn await_birth(&self, session_id: &str, reason: &str) {
+        let reason = SessionMark::Unavailable(reason.to_owned());
+        self.leave_out(session_id, None, reason);
+        let views = &mut self.inner.actor_sessions.lock().views;
+        views.entry(session_id.to_owned()).or_default();
+    }
+
+    /// It was not registered after all.
+    pub fn forget_birth(&self, session_id: &str) {
+        let mut actors = self.inner.actor_sessions.lock();
+        actors.views.remove(session_id);
+        actors.moved.marks.remove(session_id);
+        actors.moved.left_out.remove(session_id);
+    }
+
     /// Any session may have an actor in a ledger that nobody can read. Until the
     /// next start all of them are only shown, like one whose actor is not there.
     pub fn hold_every_session(&self, reason: String) {

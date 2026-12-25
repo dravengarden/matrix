@@ -10,7 +10,9 @@ use self::admission::source_worktree_has_writers;
 use super::*;
 
 mod copy_creation;
+use crate::core::session_continuation::{COPY, FORK, marked_title};
 use crate::core::{ForkPoint, ForkRecord, ForkState, SessionMeta};
+use crate::server::session_births::{self, Place, Seed};
 use copy_creation::create_duplicate_destination;
 
 /// Providers whose pinned adapter fork was verified end to end.
@@ -398,6 +400,7 @@ async fn resume_native_fork(
             context_sources: vec![],
             reserved_id: Some(destination.to_owned()),
             retained_auth_generation: source.provider_auth_generation,
+            seed: native_seed(state, auth, &source, &selection, &request.config)?,
         };
         let response = crate::server::agents::policy::CONTINUATION
             .scope(
@@ -409,6 +412,7 @@ async fn resume_native_fork(
             return Err(creation_error(response).await.into());
         }
     }
+    session_births::begun(&state.hub, destination).await?;
     let created = owned(state, &auth.principal, destination)?.meta;
     if !destination_matches_native_source(&created, &source) {
         let _ = persist_fork_state(state, destination, &current, ForkState::Refused).await;
@@ -433,6 +437,24 @@ async fn resume_native_fork(
     )
     .await?;
     Ok((destination.to_owned(), false))
+}
+
+/// What the actor of a native fork begins with.
+fn native_seed(
+    state: &AppState,
+    auth: &AuthenticatedProductRequest,
+    source: &SessionMeta,
+    selection: &NextAgent,
+    config: &serde_json::Map<String, serde_json::Value>,
+) -> Result<Seed, String> {
+    Ok(Seed {
+        title: Some(marked_title(&source.title, FORK)),
+        inherit: Some(Box::new((source.clone(), selection.clone()))),
+        preferences: config.clone(),
+        by_owner: auth.caller.is_person(),
+        drafts: state.hub.drafts_for_fork(&source.id, &auth.caller)?,
+        place: Place::Switch,
+    })
 }
 
 async fn fork_agent(
@@ -702,6 +724,7 @@ async fn create_and_finish_native_fork(
         context_sources: vec![],
         reserved_id: Some(destination.clone()),
         retained_auth_generation: source.provider_auth_generation,
+        seed: native_seed(state, auth, source, selection, overrides)?,
     };
     let response = crate::server::agents::policy::CONTINUATION
         .scope(
@@ -713,6 +736,7 @@ async fn create_and_finish_native_fork(
         state.hub.unstage_fork(&destination);
         return Err(creation_error(response).await.into());
     }
+    session_births::begun(&state.hub, &destination).await?;
     let created = owned(state, &auth.principal, &destination)?.meta;
     if !destination_matches_native_source(&created, source) {
         let _ = persist_fork_state(state, &destination, record, ForkState::Refused).await;
@@ -768,11 +792,16 @@ async fn finish_native_fork(
             )
         })?;
     state.hub.open_fork(destination, record, &source.title);
-    inheritance::apply(state, source, created, selection)?;
-    apply_overrides(state, destination, overrides, caller.is_person())?;
+    // An actor that has a session before its setup is finished began with the rest.
+    if state.hub.is_actor_session(destination) {
+        inheritance::settle(state, source, created);
+    } else {
+        inheritance::apply(state, source, created, selection)?;
+        apply_overrides(state, destination, overrides, caller.is_person())?;
+        state.hub.copy_drafts_for_fork(id, destination, caller)?;
+    }
     super::super::sol_delegation::delivery::copy_for_native_fork(state, id, destination).await?;
     state.hub.place_fork(id, destination, actor)?;
-    state.hub.copy_drafts_for_fork(id, destination, caller)?;
     lineage::flush_store_barrier(state, &[id, destination]).await.map_err(|error| {
         format!(
             "The new session {destination} was created but durable persistence did not finish ({error}); retry with the same operation"
@@ -1197,12 +1226,14 @@ async fn duplicate_session(
 
     let target_lock = write_lock(&plan.destination);
     let _target_guard = target_lock.lock().await;
-    if state.hub.session_info(&plan.destination).is_none() {
+    let created = state.hub.session_info(&plan.destination).is_none();
+    if created {
         create_duplicate_destination(
             &state,
             &auth,
             &id,
-            &source.title,
+            &source,
+            &selection,
             &plan,
             &request,
             admitted,
@@ -1214,6 +1245,9 @@ async fn duplicate_session(
     } else {
         verify_duplicate_destination_binding(&state, &auth, &id, &plan.destination).await?;
     }
+    session_births::begun(&state.hub, &plan.destination).await?;
+    // Then it has the options and drafts, whatever the source did since.
+    let began_at_actor = created && state.hub.is_actor_session(&plan.destination);
     ensure_lineage_edge(&state, &plan.destination, &source, "linked_fork", plan.before_seq)
         .await
         .map_err(|error| {
@@ -1233,6 +1267,7 @@ async fn duplicate_session(
         &selection,
         &request.config,
         &actor,
+        began_at_actor,
     )
     .map_err(|error| {
         format!(
@@ -1390,6 +1425,7 @@ async fn preflight_duplicate_source(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(in crate::server) fn finish_duplicate_session(
     state: &AppState,
     auth: &AuthenticatedProductRequest,
@@ -1398,10 +1434,17 @@ pub(in crate::server) fn finish_duplicate_session(
     selection: &NextAgent,
     overrides: &serde_json::Map<String, serde_json::Value>,
     actor: &crate::session_folders::FolderActor,
+    began_at_actor: bool,
 ) -> Result<(), String> {
     current_authority(state, auth)?;
     let source = owned(state, &auth.principal, id)?.meta;
     let created = owned(state, &auth.principal, destination)?.meta;
+    if began_at_actor {
+        if selection.inherit_settings {
+            inheritance::settle(state, &source, &created);
+        }
+        return state.hub.place_copy(id, destination, actor);
+    }
     if selection.inherit_settings {
         inheritance::apply(state, &source, &created, selection)?;
     }

@@ -20,7 +20,10 @@ use crate::{
 
 /// Why such a session is held. A mark with other words is of another kind, and a
 /// person decides about it.
-const REASON: &str = "this session is being created";
+pub const REASON: &str = "this session is being created";
+
+/// The key in `settings` of the switch of one Provider, whose name follows.
+const BEGIN: &str = "session_ledger:begin:";
 
 /// The first time that this session is with an actor.
 const FIRST: u64 = 1;
@@ -67,6 +70,47 @@ pub(super) fn may_finish(mark: Option<&Mark>, owner: Option<Owner>) -> bool {
 }
 
 impl Store {
+    /// The Providers whose new sessions begin at their actors.
+    ///
+    /// # Errors
+    /// When the main Store cannot be read.
+    pub async fn beginning_at_actors(&self) -> Result<Vec<&'static str>> {
+        let StorageBackend::Sqlite(db) = &self.backend else {
+            return Ok(Vec::new());
+        };
+        let mut found = Vec::new();
+        for &provider in PROVIDERS {
+            let query = "SELECT EXISTS(SELECT 1 FROM settings WHERE key=$1 AND value='true')";
+            let on: bool = sql::query_scalar(query)
+                .bind(format!("{BEGIN}{provider}"))
+                .fetch_one(&db.pool)
+                .await?;
+            found.extend(on.then_some(provider));
+        }
+        Ok(found)
+    }
+
+    /// A person switches it. It decides only about sessions that are created from
+    /// now on.
+    ///
+    /// # Errors
+    /// For a Provider whose sessions do not move, or when nothing was stored.
+    pub async fn begin_at_actors(&self, provider: &str, on: bool) -> Result<()> {
+        ensure!(
+            !on || PROVIDERS.contains(&provider),
+            "a session of {provider} does not begin at an actor"
+        );
+        let query = "INSERT INTO settings (key, value) VALUES ($1, $2) \
+                     ON CONFLICT(key) DO UPDATE SET value=excluded.value";
+        sql::query(query)
+            .bind(format!("{BEGIN}{provider}"))
+            .bind(on.to_string())
+            .execute(&self.marks_in()?.pool)
+            .await
+            .context("store where new sessions begin")?;
+        Ok(())
+    }
+
     /// Store the plan of a session that is not registered yet. `provider` has to
     /// be one whose sessions may be with an actor.
     ///

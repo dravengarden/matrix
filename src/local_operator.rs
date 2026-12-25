@@ -295,6 +295,11 @@ enum OperatorCommand {
         /// End the run after the session that it is moving.
         #[arg(long, conflicts_with = "to")]
         stop: bool,
+        /// Say where new sessions of this Provider begin: `codex on` at their
+        /// actors, `codex off` in the Hub. It changes no session that exists.
+        #[arg(long, num_args = 2, value_names = ["PROVIDER", "on|off"],
+              conflicts_with_all = ["to", "stop"])]
+        begin: Vec<String>,
     },
     /// Delete a session whose history stays broken after a restart. A session
     /// that can go on, or be deleted as any other, is refused.
@@ -665,7 +670,11 @@ pub async fn run(args: OperatorArgs) -> Result<()> {
             sessions,
             count,
             stop,
-        } => moves("session-moves", to, sessions, count, stop),
+            begin,
+        } => match begins(&begin)? {
+            Some(request) => request,
+            None => moves("session-moves", to, sessions, count, stop),
+        },
         OperatorCommand::DeleteBrokenSession {
             session,
             lose_unstored_output,
@@ -968,6 +977,21 @@ fn moves(
             (reqwest::Method::GET, path, None, None)
         }
     }
+}
+
+/// `--begin codex on`, if it was given.
+fn begins(given: &[String]) -> Result<Option<Request>> {
+    let [provider, state] = given else {
+        return Ok(None);
+    };
+    let on = match state.as_str() {
+        "on" => true,
+        "off" => false,
+        _ => bail!("say on or off"),
+    };
+    let path = vec!["session-moves".into(), "begin".into()];
+    let body = json!({"provider": provider, "on": on});
+    Ok(Some((reqwest::Method::POST, path, Some(body), None)))
 }
 
 mod converge;

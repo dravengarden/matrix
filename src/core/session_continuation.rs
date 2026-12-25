@@ -15,6 +15,20 @@ use transfer_helpers::{
     take_live_drafts_by_ids, take_live_queue_by_ids, waits_as_notice,
 };
 
+/// The marks in the title of a session that was made from another one.
+pub const FORK: &str = "(fork)";
+pub const COPY: &str = "(copy)";
+
+/// The title of what is made from the session with this title.
+#[must_use]
+pub fn marked_title(source: &str, mark: &str) -> String {
+    if source.ends_with(&format!(" {mark}")) {
+        source.to_owned()
+    } else {
+        format!("{source} {mark}")
+    }
+}
+
 impl Hub {
     pub fn continuation_folder(
         &self,
@@ -832,17 +846,7 @@ impl Hub {
             if !sessions_accept_pending_transfer(&sessions, source, destination, false) {
                 return Ok(0);
             }
-            let drafts = if self.actor_has_rows(source) {
-                (self.actor_drafts_for_fork(source)).ok_or(DRAFTS_NOT_READ)?
-            } else {
-                let claims = self.inner.notice_claims.lock();
-                let Some(src) = sessions.get(source) else {
-                    return Ok(0);
-                };
-                let free = |it: &&QueuedMessage| !draft_is_reserved(src, &claims, source, &it.id);
-                src.drafts.iter().filter(free).cloned().collect()
-            };
-            let copies = plan_fork_draft_copies(drafts, source, &mover, || self.next_qid());
+            let copies = self.fork_drafts(&sessions, source, &mover)?;
             if copies.is_empty() {
                 return Ok(0);
             }
@@ -870,6 +874,41 @@ impl Hub {
         Ok(added)
     }
 
+    /// The drafts that a fork of `source` begins with, if its actor gets them right
+    /// away. [`Self::copy_drafts_for_fork`] then finds them there.
+    ///
+    /// # Errors
+    /// An actor has them, and they cannot be read.
+    pub fn drafts_for_fork(
+        &self,
+        source: &str,
+        caller: &crate::prompt_origin::RequestCaller,
+    ) -> Result<Vec<QueuedMessage>, String> {
+        let mover = crate::prompt_origin::DeliveryOrigin::from_caller(caller);
+        self.fork_drafts(&self.inner.sessions.lock(), source, &mover)
+    }
+
+    fn fork_drafts(
+        &self,
+        sessions: &std::collections::HashMap<String, super::Session>,
+        source: &str,
+        mover: &crate::prompt_origin::DeliveryOrigin,
+    ) -> Result<Vec<QueuedMessage>, String> {
+        let drafts = if self.actor_has_rows(source) {
+            (self.actor_drafts_for_fork(source)).ok_or(DRAFTS_NOT_READ)?
+        } else {
+            let claims = self.inner.notice_claims.lock();
+            let Some(src) = sessions.get(source) else {
+                return Ok(Vec::new());
+            };
+            let free = |it: &&QueuedMessage| !draft_is_reserved(src, &claims, source, &it.id);
+            src.drafts.iter().filter(free).cloned().collect()
+        };
+        Ok(plan_fork_draft_copies(drafts, source, mover, || {
+            self.next_qid()
+        }))
+    }
+
     /// Place an admitted fork beside its source, like a continuation, under
     /// the source title marked as a fork.
     pub fn place_fork(
@@ -879,12 +918,7 @@ impl Hub {
         actor: &FolderActor,
     ) -> Result<(), String> {
         let title = self.place_beside(source, destination, true, actor, Beside::Source)?;
-        let title = if title.ends_with(" (fork)") {
-            title
-        } else {
-            format!("{title} (fork)")
-        };
-        self.rename_session(destination, title);
+        self.rename_session(destination, marked_title(&title, FORK));
         Ok(())
     }
 
@@ -898,12 +932,7 @@ impl Hub {
         actor: &FolderActor,
     ) -> Result<(), String> {
         let title = self.place_beside(source, destination, true, actor, Beside::Source)?;
-        let title = if title.ends_with(" (copy)") {
-            title
-        } else {
-            format!("{title} (copy)")
-        };
-        self.rename_session(destination, title);
+        self.rename_session(destination, marked_title(&title, COPY));
         Ok(())
     }
 

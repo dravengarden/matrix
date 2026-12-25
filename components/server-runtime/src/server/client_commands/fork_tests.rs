@@ -80,8 +80,10 @@ async fn a_copy_of_an_actors_session_is_like_one_of_the_hubs() {
             let folder = folder_actor(&state, &owner);
             let none = serde_json::Map::new();
             for _ in 0..2 {
-                finish_duplicate_session(&state, &auth, source, &copy, &selection, &none, &folder)
-                    .unwrap();
+                finish_duplicate_session(
+                    &state, &auth, source, &copy, &selection, &none, &folder, false,
+                )
+                .unwrap();
             }
             assert_eq!(desk.seen(source), before);
             let (queue, drafts) = hub.queue_and_drafts(&copy, |_| true).unwrap();

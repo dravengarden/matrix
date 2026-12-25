@@ -1,6 +1,7 @@
 //! A session whose creation ends early. Whatever its Controller had done, one start
 //! later it is with its actor, or it was never there.
 use super::*;
+use crate::core::Hub;
 use crate::model::QueuedMessage;
 use crate::server::claude_safety_tests::hub::registration;
 use crate::store::session_marks::births::Plan;
@@ -9,11 +10,9 @@ const BORN: &str = "born";
 const FIRST: &str = "initial:born";
 
 fn plan() -> Plan {
-    let row = |id: &str, text: &str| QueuedMessage {
-        id: format!("row-{id}"),
-        text: text.to_owned(),
-        cmid: Some(id.to_owned()),
-        ..QueuedMessage::default()
+    let row = |id: &str, text: &str| -> QueuedMessage {
+        let row = json!({"id": format!("row-{id}"), "text": text, "cmid": id});
+        serde_json::from_value(row).unwrap()
     };
     Plan {
         title: "A new session".to_owned(),

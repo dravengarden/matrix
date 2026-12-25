@@ -1171,6 +1171,7 @@ async fn serve_axum(
     if let Some(moves) = &session_moves {
         moves.shutdown().await;
     }
+    state.session_maintenance.births.shutdown().await;
     if let Some(home) = home
         && let Err(error) = home.shutdown().await
     {
@@ -1200,7 +1201,11 @@ async fn session_moves(
 ) -> Option<Arc<session_actor::service::runs::SessionMoves>> {
     let actors = Arc::clone(home?.service.sessions.as_ref()?);
     let (_, floor) = domains?.ledger();
-    let gate = matrix_server_runtime::session_rows::Gate::new(floor.unwrap_or_default());
+    let floor = floor.unwrap_or_default();
+    let transcripts = matrix_server_runtime::transcript::import::Gate::new(floor.clone());
+    let gate = matrix_server_runtime::session_rows::Gate::new(floor);
+    let births = &state.session_maintenance.births;
+    births.install(Arc::clone(&actors), gate.clone(), transcripts);
     let returns = Arc::clone(&actors);
     if let Err(error) = session_actor::returning::Returns::begin(state, returns, gate.clone()).await
     {

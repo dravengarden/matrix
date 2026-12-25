@@ -496,6 +496,7 @@ async fn start_intake_session(
         context_sources: Vec::new(),
         reserved_id: Some(session_id.to_owned()),
         retained_auth_generation: None,
+        seed: Default::default(),
         provider: service.config.provider.clone(),
         provider_account_id: None,
         folder_id: None,

@@ -1300,9 +1300,8 @@ release reads it before another one writes it, and the floor excludes older ones
 
 #### Sessions that begin at an actor
 
-**Accepted on 2026-12-24.** The plan of a session and what a start does with it are
-built; the creation itself does not use them yet. Until this is switched on, "One way
-in" above holds. The Hub
+**Accepted on 2026-12-24, and built.** It is off; until a person switches it on, "One
+way in" above holds. The Hub
 must stop being where a session is born, or it can never be removed. This covers
 creation with or without a first prompt, the native fork, the linked copy, the
 successor of a context change ("Continue here"), and "Continue" of an automation.
@@ -1326,8 +1325,9 @@ Otherwise it takes today's path, without an error, and the log has the reason:
 **The birth.** Before anything is written, the plan is complete: everything that the
 actor gets, which is title, options, pause, the first prompt with its blocks, origin
 and message ID, and the copied drafts of a fork. Code that today sets options after
-the registration becomes a function of the plan. The plan is a row of
-`session_births` in the main Store, which no list of settings shows.
+the registration also runs on the plan: the same functions write to a Hub that exists only
+for that (`session_births.rs`), so both ways of a creation have one set of rules. The
+plan is a row of `session_births` in the main Store, which no list of settings shows.
 
 | Step | Where | What | Who has the session after it |
 | --- | --- | --- | --- |
@@ -1392,15 +1392,16 @@ ledger. It starts no worker and sends nothing.
   that stays.
 
 **What a client sees.** Nothing before step 6, then a session that starts, with its
-first prompt in the queue. If the ledger does not answer in time, the request ends
-with 202 and the session ID; the session is listed as unavailable ("is being
-created") until it is finished. A refusal before step 1b is the same error as today,
+first prompt in the queue. If the ledger does not answer within ten seconds, the
+request ends with the usual 201 and the session ID; the session is listed as
+unavailable ("is being created") until it is finished. A refusal before step 1b is the same error as today,
 and takes the plan away again. A failure in step 2 also ends in an actor, with the
 first prompt as a draft and the session shown as failed with the reason.
 
-- *202 is no failure.* The answer names the session, and the same request ID gets the
-  same session again, as 202 or, once it is finished, as 201. It never begins a second
-  one. A client that asks without an ID is told the session ID and not to repeat.
+- *Why 201 and not 202.* The registration is committed by then, so the session is
+  created. 202 already has another meaning: "the receipt of this creation is not known
+  yet". The web client asks again when it hears that, and a stored 202 would be repeated
+  to it for ever. The same request ID gets the same 201 and session again.
 - *Trash, delete and stop* during a birth are refused with the reason, like every
   command to a session that is not available, and change nothing. After step 6 they
   work as for any session. If a birth stays open for good, the owner's command for held
@@ -1408,21 +1409,30 @@ first prompt as a draft and the session shown as failed with the reason.
 - *The workspace cannot be prepared.* This happens after step 6 and is as today: the
   session shows the reason, and the prompt stays in the queue until a person retries.
 
-**Fork.** The capture of the source and the record `staging` come before step 1, as
-today. The birth has title, options and drafts. The record becomes `pending` after
-step 5. While it says `staging` the actor sends nothing (`Context::fork_staging`), so
-a crash in between needs only the repetition of the same operation, as today.
+**Fork and linked copy.** The capture of the source and the record `staging` (for a
+copy: its receipt) come before step 1, as today. The birth has title, inherited and
+chosen options, and the copied drafts, so what the source does meanwhile changes
+nothing. The record becomes `pending` after step 5. While it says `staging` the actor
+sends nothing (`Context::fork_staging`), so a crash in between needs only the
+repetition of the same operation, as today. The drafts are in the new session once.
+If its actor takes long, the operation ends with an error that asks to repeat it.
 
-**Successor.** The function answers one of three: *begun*, *not begun* (nothing was
-written), or *open* (a birth exists and will be finished). The source gives
+**"Continue" of an automation.** Title and draft are in the birth.
+
+**Successor.** The function (`session_births::successor`) takes the session ID and
+answers one of three: *begun*, *not begun* (nothing was written, also because the
+switch is off), or *open* (a birth exists and will be finished, or the session is
+unavailable). It never falls back to the Hub. The source gives
 nothing away before *begun*. It repeats the call with the same ID to learn that. What
 the source then gives, its queue and the message, goes from actor to actor like a
-draft. If the switch is off, the source returns to the Hub first, as today.
+draft. Until the source uses this function, it
+returns to the Hub first and its successor begins there, whatever the switch says.
 
 **Off again.** The switch decides only about the next creation. Sessions that began
 at an actor stay there and work. `matrix operator session-moves --to hub` brings them
 back like all others, with their prompts and drafts. The status shows the switch and
-the open births. `--begin codex on` is refused unless this release and the host let
+the open births. The switch is `session_ledger:begin:<provider>` in `settings`, and no
+client sees it. `--begin codex on` is refused unless this release and the host let
 sessions move. To turn it on is a live step of its own, after the first moved sessions
 have proven themselves.
 
