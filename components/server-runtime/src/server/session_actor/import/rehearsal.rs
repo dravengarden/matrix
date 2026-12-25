@@ -11,6 +11,8 @@ use crate::{
     actor_ledger::{Connection, CoreTx, WriteClass},
     model::{QueuedMessage, settings_keys as keys},
     remote_runtime::RemoteRuntime,
+    server::peer_notices::tests::worker,
+    session_folders::FolderActor,
     session_import::StoredSession,
     transcript::sqlite::TranscriptTables,
 };
@@ -18,6 +20,9 @@ use crate::{
 /// A directory with the copy, `main.sqlite`, and `ledger` with that of the Home.
 const COPY: &str = "MATRIX_REHEARSAL_DIR";
 const TRANSCRIPT: &str = "transcript_ledger:session:";
+
+/// Made up, and in the Trash.
+const TRASHED: &str = "sess-4";
 
 type Counts = BTreeMap<&'static str, usize>;
 
@@ -57,6 +62,8 @@ pub(super) struct Start {
 struct Provider {
     sessions: usize,
     moved_and_returned: usize,
+    /// Of these, the ones in the Trash.
+    moved_in_trash: usize,
     transcript_in_ledger: usize,
     /// Why sessions stay, as they are stored. One can have several reasons.
     /// Without the reason that the transcript has not moved.
@@ -331,6 +338,7 @@ async fn tried(
     }
 
     let before = desk.main_of(session).await;
+    let trash = desk.hub.trash_facts(session);
     let clock = Instant::now();
     if let Err(error) = desk.moves().to_actor(session).await {
         let stays = error.downcast_ref::<Stays>().ok_or("move")?;
@@ -358,6 +366,11 @@ async fn tried(
     desk.moves().to_hub(session).await.map_err(at("return"))?;
     report.took[1].push(clock.elapsed().as_micros());
     compare(&before, &desk.main_of(session).await, report);
+    if desk.hub.trash_facts(session) != trash {
+        *report.differ.entry("trash").or_default() += 1;
+    }
+    let trashed = trash.is_some_and(|trash| trash.trashed.is_some());
+    provider.moved_in_trash += usize::from(trashed);
     report.moved_and_returned += 1;
     provider.moved_and_returned += 1;
     report.movable.push(session.to_owned());
@@ -454,23 +467,35 @@ async fn every_session_of_a_store_goes_out_and_in_again() {
         rehearse_copy(Path::new(&dir)).await
     } else {
         let mut desk = Desk::new(full()).await;
-        for (id, provider) in [("sess-2", "claude-code"), ("sess-3", "codex")] {
+        for (id, provider) in [
+            ("sess-2", "claude-code"),
+            ("sess-3", "codex"),
+            (TRASHED, "codex"),
+        ] {
             desk.create(id, provider).await;
         }
         let staging = serde_json::json!({"state": "staging"});
         desk.setting_of("sess-3", keys::SESSION_FORK_PREFIX, &staging)
             .await;
+        let workers = ["sess-1", TRASHED].map(|id| worker(id, "running"));
+        let runtime = RemoteRuntime::for_test(desk.hub.clone(), workers.into());
+        desk.router.install("local".into(), runtime);
+        let gone = [TRASHED.to_owned()];
+        (desk.hub)
+            .trash_items(&FolderActor::local(), &[], &gone, 7)
+            .unwrap();
         // Its transcript is in the main Store.
         desk.forget_setting("sess-1", TRANSCRIPT).await;
         let dir = desk.directory();
         let report = rehearse(&mut desk, &dir).await;
         desk.end().await;
-        assert_eq!((report.sessions, report.moved_and_returned), (3, 1));
+        assert_eq!((report.sessions, report.moved_and_returned), (4, 2));
         assert_eq!(report.providers["claude_code"].stay["provider"], 1);
         assert_eq!(report.providers["codex"].stay["fork_staging"], 1);
-        assert_eq!(report.providers["codex"].moved_and_returned, 1);
+        assert_eq!(report.providers["codex"].moved_and_returned, 2);
+        assert_eq!(report.providers["codex"].moved_in_trash, 1);
         assert_eq!((report.queued, report.drafts, report.timers), (3, 5, 2));
-        assert_eq!(report.start_with_actors.with_actors, 1);
+        assert_eq!(report.start_with_actors.with_actors, 2);
         report
     };
     println!("{}", serde_json::to_string_pretty(&report).unwrap());
