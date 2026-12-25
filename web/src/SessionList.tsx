@@ -31,6 +31,7 @@ import {
 import { SessionListOverlays } from "./sessions/SessionListOverlays";
 import { useSidebarRows } from "./desktop/sidebar/useNavigatorState";
 import { renderSessionTreeRow, type SessionListRowsContext } from "./sessions/SessionListRows";
+import { SidebarUnavailableNotice } from "./sessions/SidebarUnavailableNotice";
 import { desktopSidebarListSx } from "./sessions/desktopSidebarListSx";
 import {
   buildSessionListRowStyles,
@@ -454,6 +455,7 @@ export function SessionList({
         sx={listSx}
       >
         {mobileDrawer && <SessionsSyncedCaption hold={mobileDrawerOpen} />}
+        {mobileDrawer && <SidebarUnavailableNotice />}
         {state.movePicking && (
           <MovePickRootRow
             label={state.moveLabelOf(null)}

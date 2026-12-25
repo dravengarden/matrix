@@ -275,6 +275,8 @@ fn expand_restored_sessions(
 pub(super) struct UntilRestart {
     /// Every change of a folder: nobody knows the folders.
     folders: std::sync::OnceLock<std::sync::Arc<str>>,
+    /// Every new order of the sidebar: nobody knows the old one.
+    orders: std::sync::OnceLock<std::sync::Arc<str>>,
     /// Every permanent deletion of a session in the Trash.
     trash: std::sync::OnceLock<std::sync::Arc<str>>,
 }
@@ -958,6 +960,34 @@ impl Hub {
             Some(reason) => Err(format!("Folders are unavailable: {reason}")),
             None => Ok(()),
         }
+    }
+
+    /// The sidebar shows its default order. A new one could not be stored, and would
+    /// be gone after a reload.
+    pub fn lose_orders(&self, reason: std::sync::Arc<str>) {
+        let _ = self.inner.until_restart.orders.set(reason);
+    }
+
+    #[must_use]
+    pub fn orders_are_lost(&self) -> bool {
+        self.inner.until_restart.orders.get().is_some()
+    }
+
+    pub(super) fn ensure_orders_known(&self) -> Result<(), String> {
+        match self.inner.until_restart.orders.get() {
+            Some(reason) => Err(format!(
+                "The sidebar order was not saved, because it cannot be read now: {reason}"
+            )),
+            None => Ok(()),
+        }
+    }
+
+    /// What the sidebar has to say in place of an empty list.
+    pub(super) fn sidebar_unavailable(&self) -> serde_json::Value {
+        serde_json::json!({
+            "folders": self.inner.until_restart.folders.get().is_some(),
+            "order": self.orders_are_lost(),
+        })
     }
 
     /// Install the Hub-wide folder-transaction fence before draining the store

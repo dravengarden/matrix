@@ -20,6 +20,7 @@ import { observePromptSuggestion } from "../promptSuggestions";
 import { type Envelope, type Outbound, type SessionMeta } from "../protocol";
 import { reconcileProviderCatalog } from "../providerCatalogRegistry";
 import { clearSessionRemoved } from "../removedSessionFence";
+import { decodeSidebarUnavailable } from "../sidebarUnavailable";
 import { envelopeCompletesPromptEcho, promptEchoReadyToReplaceOptimistic } from "../sendImagePreviews";
 import { evictSessionContext, pendingContextSend } from "../sessionContext";
 import { admitSuccessor } from "../successorHandoff";
@@ -249,10 +250,10 @@ function applySnapshot(msg: Extract<Outbound, { type: "snapshot" }>): void {
 function applyCommandResult(
   msg: Extract<Outbound, { type: "command_result" }>,
 ): void {
-  // Service-scoped title/folder renames share the existing addressed
-  // refusal envelope. A peer's refusal must never affect our own outbox.
+  // Service-scoped title/folder renames and sidebar orders share the existing
+  // addressed refusal envelope. A peer's refusal must never affect our own outbox.
   if (msg.session_id === "") {
-    for (const client of syncClients.values()) if (client.rejectRename(msg.cmid, msg.message)) break;
+    for (const client of syncClients.values()) if (client.reject(msg.cmid, msg.message)) break;
     return;
   }
   // A refusal only changes the outbox that owns its operation ID.
@@ -649,6 +650,7 @@ export function handle(msg: Outbound): void {
       // pending, rebases the rest). Per-session queue states route to the queue
       // path; title/order to their registered clients. Unknown → ignored.
       const resync = msg.resync === true;
+      if (msg.state === "sidebar-unavailable") setState({ ...rt.state, sidebarUnavailable: decodeSidebarUnavailable(msg.value) });
       if (msg.state.startsWith("queue:")) {
         telemetryOperations.acknowledge(msg.state.slice("queue:".length), msg.confirmed);
         applyQueuePatch(msg.state.slice("queue:".length), msg.version, msg.value, msg.confirmed, resync);
