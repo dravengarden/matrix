@@ -130,21 +130,11 @@ pub(super) async fn run_starts(host: &Arc<Host>, handler: impl EffectHandler) ->
     Ok(())
 }
 
-/// Everything arrives, also the wake after a refused start.
+/// Everything arrives, also the wake after a refused start. Each comes early once.
 async fn arrive(host: &Host) -> Result<()> {
-    loop {
-        due_now(host)?;
-        host.ledger().write(WriteClass::Control, |home| {
-            home.db().execute(
-                "UPDATE deliveries SET due_at_ms=0 WHERE CAST(payload AS TEXT) LIKE '%\"unheard\"%'",
-                [],
-            )?;
-            Ok(())
-        })?;
-        if host.deliver_due().await? == 0 {
-            return Ok(());
-        }
-    }
+    let which = format!("{COMES_AGAIN} OR CAST(payload AS TEXT) LIKE '%\"unheard\"%'");
+    let mut forward = Forward::default();
+    host.until_empty(|| forward.bring(host, &which)).await
 }
 
 /// Times of the clock differ between both sides.

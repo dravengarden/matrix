@@ -53,7 +53,7 @@ async fn give(host: &Arc<Host>, n: usize) {
 /// The session was asked and did not take the notice. That comes again later, and
 /// [`settle`] would bring it forward.
 async fn offered(host: &Host) {
-    while host.deliver_due().await.unwrap() > 0 {}
+    host.deliver_all().await.unwrap();
 }
 
 async fn told(state: &AppState, session: &str) -> Option<(Option<String>, u64)> {

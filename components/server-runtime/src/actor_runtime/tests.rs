@@ -5,6 +5,7 @@ mod regressions;
 mod rust_actor;
 mod session_actor;
 mod session_lane;
+mod until_empty;
 use crate::actor_ledger::{Attempt, Authority, Effect, EffectOutcome, ExecutionState, Startup};
 use matrix_codeact_runtime::bluegreen_pool::{
     MultithreadProbe, PoolColor, PoolError, WorkerdCommandSpec,
@@ -19,6 +20,7 @@ use std::{
 };
 use tempfile::tempdir;
 use tokio::sync::Notify;
+pub(crate) use until_empty::Forward;
 
 pub(crate) mod fixtures {
     include!("../home_admission/tests/fixtures.rs");

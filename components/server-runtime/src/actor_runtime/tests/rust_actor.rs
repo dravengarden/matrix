@@ -22,6 +22,8 @@ enum Command {
     Look,
     Tell(String),
     Send(String),
+    /// Whoever hears this says it back.
+    Echo(String),
     Remind(i64),
     Panic,
 }
@@ -80,6 +82,16 @@ impl RustActor for Tally {
                 decision.messages.push((recipient, json!("hello")));
                 decision
             }
+            ActorInput::Command(Command::Echo(recipient)) => {
+                let mut decision = Decision::keep(0);
+                decision.messages.push((recipient, json!("echo")));
+                decision
+            }
+            ActorInput::Delivered(Delivered::Message { from, payload }) if payload == "echo" => {
+                let mut decision = Decision::keep(0);
+                decision.messages.push((from, payload));
+                decision
+            }
             ActorInput::Command(Command::Send(kind)) => {
                 let mut decision = Decision::keep(0);
                 decision.effects.push(NewEffect {
@@ -111,7 +123,7 @@ impl RustActor for Tally {
     }
 }
 
-async fn tally(path: &Path) -> Result<Arc<Host>> {
+pub(super) async fn tally(path: &Path) -> Result<Arc<Host>> {
     let host = open(path).await?.with_rust_actor(Tally);
     host.ledger().install_core::<Rows>()?;
     Ok(Arc::new(host))
@@ -128,6 +140,12 @@ fn command<'a>(host: &Host, actor: &'a str, op_id: &'a str, input: Value) -> Tur
 async fn ask(host: &Host, actor: &str, op: &str, input: Value) -> Result<TurnOutcome> {
     host.turn_reply(&command(host, actor, op, input), None)
         .await
+}
+
+/// The two answer each other from now on, without an end.
+pub(super) async fn echoes(host: &Host, one: &str, other: &str) -> Result<()> {
+    ask(host, one, "echo", json!({"echo": other})).await?;
+    Ok(())
 }
 
 fn heard(host: &Host, actor: &str) -> Value {
@@ -313,7 +331,7 @@ async fn messages_wakes_and_undelivered_mail_reach_a_rust_actor() -> Result<()> 
     ask(&host, "tally:a", "1", json!({"tell":"tally:b"})).await?;
     ask(&host, "tally:a", "2", json!({"tell":"tally:gone"})).await?;
     ask(&host, "tally:a", "3", json!({"remind":0})).await?;
-    while host.deliver_due().await? > 0 {}
+    host.deliver_all().await?;
     assert_eq!(heard(&host, "tally:b"), json!(["tally:a: \"hello\""]));
     assert_eq!(
         heard(&host, "tally:a"),
