@@ -983,8 +983,7 @@ fn handle_synchronous_command(
         | Inbound::ResumeTurn { .. }
         | Inbound::SetSetting { .. } => Ok(()),
         Inbound::SetPaused { session_id, paused } => {
-            resume::end_stop_on_resume(state, caller, &session_id, paused);
-            state.hub.set_paused(&session_id, paused);
+            resume::set_paused(state, caller, &session_id, paused);
             Ok(())
         }
         Inbound::RetryTurn { session_id } => {

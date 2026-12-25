@@ -50,6 +50,8 @@ pub enum Setting {
 #[derive(Clone, Copy, Debug)]
 pub enum Shape {
     Flag,
+    /// Why only a person ends the pause.
+    PauseReason,
     /// Message IDs.
     Ids,
     /// `[{"cmid", "at_ms"}]`, or the bare IDs of an old release.
@@ -67,6 +69,7 @@ pub const SETTINGS: &[(&str, Setting)] = {
     use Setting::{Moves, Settled, Stays};
     &[
         (keys::SESSION_QUEUE_PAUSED_PREFIX, Moves(Shape::Flag)),
+        (keys::SESSION_PAUSE_REASON_PREFIX, Moves(Shape::PauseReason)),
         (keys::SESSION_HIBERNATED_PREFIX, Moves(Shape::Flag)),
         (keys::SESSION_FAILURE_HOLD_PREFIX, Moves(Shape::Flag)),
         (keys::SESSION_STOP_ASKED_PREFIX, Moves(Shape::Flag)),
@@ -292,6 +295,7 @@ impl Shape {
         };
         match self {
             Self::Flag => value.is_boolean(),
+            Self::PauseReason => value == crate::model::PAUSE_MAY_HAVE_BEEN_SENT,
             Self::Operation => value
                 .as_str()
                 .is_some_and(|operation| !operation.is_empty()),

@@ -2,7 +2,9 @@
 
 use super::super::{Rules, Status, flight, queue, request, restart, settled, stop};
 use super::items::{CameBack, has_cmid, position};
-use super::{Effect, Event, Item, Kind, New, Origin, Refusal, Sent, Stage, State, Turn};
+use super::{
+    Effect, Event, Item, Kind, New, Origin, PauseReason, Refusal, Sent, Stage, State, Turn,
+};
 
 type Done = Result<(), Refusal>;
 
@@ -86,7 +88,8 @@ impl State {
             Some(_) => queue::Editing::Row,
         };
         queue::Queue {
-            paused: self.paused,
+            paused: self.is_paused(),
+            held: self.pause_reason.is_some(),
             empty: head.is_none(),
             editing,
             awaits_target: self.requests.awaits_target,
@@ -161,6 +164,7 @@ impl Turn<'_> {
             self.events.push(Event::Duplicate { cmid });
             return Ok(());
         }
+        self.passes_pause(&by)?;
         // A program's retry of a prompt that nobody asked for is a start as well.
         if !by.is_owner() && !self.starts_unasked(new.kind, new.cmid.as_deref(), false) {
             return Err(Refusal::StartsFail);
@@ -183,7 +187,8 @@ impl Turn<'_> {
         };
         let cmid = item.cmid.as_deref();
         let allowed = self.facts.context.allows(cmid);
-        let (gate, queued) = (self.s.gate(self.facts.unread), self.s.queue_facts());
+        let queued = self.s.queue_for(by.is_owner());
+        let gate = self.s.gate(self.facts.unread);
         let placed = queue::place(gate, queued, admission, || allowed);
         if placed == queue::Placement::Direct {
             if !by.is_owner() {
@@ -448,20 +453,20 @@ impl Turn<'_> {
         let context = || self.facts.context.lets_go(head);
         // An owner's withdrawal is one turn here, so only a steer holds a row.
         let steered = || self.s.is_steered(&head.id);
-        let (gate, facts) = (self.s.gate(self.facts.unread), self.s.queue_facts());
-        if queue::drain(gate, facts, by, revive, context, steered) != queue::Decision::Dispatch {
-            return;
-        }
-        let (kind, cmid) = (head.kind, head.cmid.clone());
         let person = asked.is_some_and(Origin::is_owner);
-        if !by.requested() && !person && self.s.waits_for_a_person() {
-            return;
-        }
         // A repeated request is still the one of whoever asked.
         let by_owner = match asked {
             Some(asked) => asked.is_owner(),
             None => by.requested() && head.by.as_ref().is_some_and(Origin::is_owner),
         };
+        let (gate, facts) = (self.s.gate(self.facts.unread), self.s.queue_for(by_owner));
+        if queue::drain(gate, facts, by, revive, context, steered) != queue::Decision::Dispatch {
+            return;
+        }
+        let (kind, cmid) = (head.kind, head.cmid.clone());
+        if !by.requested() && !person && self.s.waits_for_a_person() {
+            return;
+        }
         if !by_owner && !self.starts_unasked(kind, cmid.as_deref(), true) {
             return;
         }
@@ -489,6 +494,7 @@ impl Turn<'_> {
         if self.s.identity.managed {
             return Err(Refusal::Controlled);
         }
+        self.passes_pause(&by)?;
         self.refuse(queue::Edit::Promote, Some(id))?;
         let at = position(&self.s.queue, id).ok_or(Refusal::Missing)?;
         let mut item = self.s.queue.remove(at);
@@ -542,19 +548,11 @@ impl Turn<'_> {
         self.request(request::Command::ReceiptsWritten);
     }
 
-    pub(super) fn pause(&mut self, on: bool) {
-        if self.s.paused != on {
-            self.s.paused = on;
-            if !on {
-                self.drain_automatic();
-            }
-        }
-    }
-
     /// A request passes a pause, so none may stay. A prompt on its way may have
     /// left before, and is not sent from here.
     pub(super) fn after_hold(&mut self) {
-        self.pause(true);
+        self.s.paused = true;
+        (self.s.pause_reason).get_or_insert(PauseReason::MayHaveBeenSent);
         if let Some(head) = self.s.queue.first_mut() {
             head.request = None;
         }
@@ -631,7 +629,7 @@ impl Turn<'_> {
         }
         let idle = pair
             && self.facts.open
-            && !self.s.paused
+            && !self.s.is_paused()
             && self.s.queue.is_empty()
             && self.s.gate(self.facts.unread).ready(false)
             && self.facts.context.allows(Some(&cmid));

@@ -6,7 +6,7 @@ use anyhow::Result;
 use futures::future::BoxFuture;
 
 use crate::{
-    core::ACTOR_REFUSAL,
+    core::{ACTOR_REFUSAL, PAUSE_NEEDS_A_PERSON},
     matrix_session_rules::{
         session::{Ask, Command, Event, Origin, Refusal},
         transfer::{Reason, Record},
@@ -154,6 +154,7 @@ pub const fn reason(refusal: Refusal) -> &'static str {
         }
         Refusal::Missing => "this message no longer exists",
         Refusal::IdInUse => "This message id is already in use, or it needs a new one.",
+        Refusal::NeedsPerson => PAUSE_NEEDS_A_PERSON,
         Refusal::StartsFail => {
             "The session failed, and this automatic prompt cannot start it again by itself. It is kept; send it yourself or retry the session."
         }

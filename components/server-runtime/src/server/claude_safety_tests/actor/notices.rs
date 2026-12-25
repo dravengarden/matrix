@@ -6,7 +6,7 @@ use crate::{
     session_rows as rows,
 };
 
-const NOTICE: &str = "call-notice:n";
+pub(super) const NOTICE: &str = "call-notice:n";
 
 fn work(command: ToSession) -> Command {
     Command::Work {
@@ -17,7 +17,7 @@ fn work(command: ToSession) -> Command {
     }
 }
 
-fn tell(notice: &str) -> Command {
+pub(super) fn tell(notice: &str) -> Command {
     work(ToSession::Tell {
         notice: notice.into(),
         text: format!("text of {notice}"),

@@ -20,6 +20,7 @@ const OPEN: Gate = Gate {
 
 const ONE: Queue = Queue {
     paused: false,
+    held: false,
     empty: false,
     editing: Editing::Nothing,
     awaits_target: false,
@@ -223,10 +224,11 @@ fn queue() -> impl Strategy<Value = Queue> {
         Just(Editing::Head),
         Just(Editing::Row),
     ];
-    (any::<[bool; 4]>(), editing).prop_map(|(flags, editing)| {
-        let [paused, empty, awaits_target, head_requested] = flags;
+    (any::<[bool; 5]>(), editing).prop_map(|(flags, editing)| {
+        let [paused, held, empty, awaits_target, head_requested] = flags;
         Queue {
-            paused,
+            paused: paused || held,
+            held,
             empty,
             editing,
             awaits_target,

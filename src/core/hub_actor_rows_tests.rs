@@ -55,7 +55,7 @@ macro_rules! case {
 
 #[rustfmt::skip]
 const CASES: &[Case] = &[
-    case!("set_paused", |hub| hub.set_paused(S, true)),
+    case!("pause_or_resume", |hub| hub.set_paused(S, true)),
     case!("publish_delivery_hold", |hub| hub.publish_delivery_hold(S, Some("op".into()))),
     Case { name: "dispatch_interrupt_once", act: |hub, turn| {
         hub.publish_delivery_hold(S, Some("op".into()));

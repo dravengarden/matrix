@@ -56,7 +56,7 @@ impl Turn<'_> {
             return Err(super::Refusal::Controlled);
         }
         self.refuse_trashed()?;
-        if self.s.paused {
+        if self.s.is_paused() {
             return refused(Refusal::Paused);
         }
         self.refuse_steered(id)?;

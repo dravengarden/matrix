@@ -111,6 +111,10 @@ pub enum Decision {
 #[allow(clippy::struct_excessive_bools)]
 pub struct Queue {
     pub paused: bool,
+    /// Prompts may already have been sent, and it is no person who asks now: the
+    /// pause holds a request as well.
+    #[serde(default)]
+    pub held: bool,
     pub empty: bool,
     pub editing: Editing,
     /// The session waits for its execution Machine.
@@ -136,7 +140,7 @@ pub fn drain(
     if !gate.ready(revive) {
         return Decision::NotReady;
     }
-    if queue.paused && !by.requested() {
+    if queue.held || queue.paused && !by.requested() {
         return Decision::Paused;
     }
     if queue.empty {
@@ -189,7 +193,7 @@ pub struct Admission {
     pub wired: bool,
     /// Goes ahead of what is queued.
     pub front: bool,
-    /// Sent past a Pause.
+    /// Sent past a Pause that is not [`Queue::held`].
     pub forced: bool,
 }
 
@@ -202,6 +206,7 @@ pub fn place(
     context_allows: impl FnOnce() -> bool,
 ) -> Placement {
     let direct = admission.wired
+        && !queue.held
         && (admission.forced || !queue.paused)
         && gate.ready(true)
         && queue.empty
