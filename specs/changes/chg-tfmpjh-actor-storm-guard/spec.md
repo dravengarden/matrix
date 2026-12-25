@@ -610,8 +610,8 @@ delays until it is accepted, and listed by the operator command. The end
 of a hold MUST be told too, and only a release or a balance that recovered ends one. The alarm
 contains no message text.
 
-- Verified-by: manual:Slice 1 names the alarm test here, and the test of the control plane
-  that a crash after "stored" still delivers the alarm, once.
+- Verified-by: manual:Slice 1 names the alarm test here, and the control plane has
+  `a confirmed alarm of Matrix survives a crash before Hermes has it, and comes once`.
 
 ### ADDED req-st0rm5: Loops are searched for before production
 
