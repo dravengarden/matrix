@@ -190,6 +190,18 @@ async fn packs_that_hang_delay_no_rust_actor() -> Result<()> {
     assert_eq!(pending, 2 * i64::try_from(packs.len())?);
     drop(host);
 
+    // Aborting the driver does not join a blocking look that still owns a
+    // ledger handle. Model process exit by waiting for the writer's lease.
+    let lease = std::fs::File::open(dir.path())?;
+    until("the old writer releases the Home", || {
+        match lease.try_lock() {
+            Ok(()) => true,
+            Err(std::fs::TryLockError::WouldBlock) => false,
+            Err(error) => panic!("cannot lock the Home: {error}"),
+        }
+    })
+    .await;
+    lease.unlock()?;
     let host = home(dir.path(), false).await?;
     let (stop, driver) = drive(&host);
     until("the queue is empty", || {
