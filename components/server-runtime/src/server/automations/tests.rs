@@ -30,7 +30,7 @@ use crate::store::Store;
 use crate::store::automations::{ChallengeAction, MarkSeenOutcome, RunState};
 use crate::store::task_notifications::StoredSubscription;
 
-fn make_cookie_session(
+pub(in crate::server) fn make_cookie_session(
     session_id: &str,
     user_id: &str,
     principal_class: &str,

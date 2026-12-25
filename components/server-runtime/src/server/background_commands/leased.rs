@@ -10,6 +10,7 @@ use crate::{
     core::WorkOwner,
     matrix_session_rules::work::{NoticeSource, Refusal, Role, Work, WorkKind},
     server::{
+        managed_calls::leased as leased_calls,
         managed_calls::moved_session::{
             Admitted, Recorded, admit as admit_with,
             follow::{Row, Waiting},
@@ -116,7 +117,8 @@ async fn never_started(store: &Store, record: &Record) -> Result<()> {
     store.settle_background_command(end).await.map(drop)
 }
 
-async fn stored(state: &AppState, session: &str) -> Result<()> {
+/// All output of the session that the Controller has is in the Store.
+pub(in crate::server) async fn stored(state: &AppState, session: &str) -> Result<()> {
     if !state.hub.has_store_writer() {
         return Ok(());
     }
@@ -252,8 +254,8 @@ pub(super) async fn withdraw(state: &Arc<AppState>, session: &str, command: &str
     follow_soon(state, session, command);
 }
 
-/// Somebody deletes the session for good, so its commands stop, and nobody reads what
-/// is still for it. Repeating it does the rest.
+/// Somebody deletes the session for good, so its commands and calls stop, no approval
+/// starts one any more, and nobody reads what is still for it. Repeating it does the rest.
 pub(in crate::server) async fn give_up(state: &Arc<AppState>, session: &str) -> Result<()> {
     if state.hub.work_owner(session) != WorkOwner::Actor {
         return Ok(());
@@ -261,10 +263,12 @@ pub(in crate::server) async fn give_up(state: &Arc<AppState>, session: &str) -> 
     let store = state.store.as_ref().context("there is no Store")?;
     let control = &state.machine_control;
     stop_for_session_delete(Some(store), control, &state.background_commands, session).await;
+    leased_calls::cancel_all(state, session).await?;
     for notice in store.waiting_notices(session).await? {
         let deleted = (NoticeDeliveryState::Consumed, "session_deleted");
         untell(&desk(state), store, session, &notice, deleted, now_ms()).await?;
     }
     follow_all(state).await;
+    leased_calls::follow_all(state).await;
     Ok(())
 }

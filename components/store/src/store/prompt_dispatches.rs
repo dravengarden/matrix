@@ -201,6 +201,19 @@ impl Store {
         Ok(map)
     }
 
+    /// Whether a prompt of a person was handed to this session after `at_ms`.
+    pub async fn person_wrote_after(&self, session_id: &str, at_ms: i64) -> Result<bool> {
+        let origins = dispatch!(self, prompt_origins_after(session_id, at_ms))?;
+        for origin in origins {
+            let origin: DeliveryOrigin =
+                serde_json::from_str(&origin).context("decode prompt_dispatches.origin")?;
+            if origin.is_owner() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Delete `prompt_dispatches` belonging to soft-deleted sessions about to
     /// be hard-purged, under the same `session_work.blocks_purge` and Plugin
     /// uninstall guards as the purge itself. Scoped strictly to expired rows
@@ -297,6 +310,23 @@ macro_rules! shared_impl {
                 .fetch_optional(&self.pool)
                 .await
                 .with_context(|| format!("SELECT prompt_dispatches ({session_id}, {cmid})"))
+            }
+
+            async fn prompt_origins_after(
+                &self,
+                session_id: &str,
+                at_ms: i64,
+            ) -> Result<Vec<String>> {
+                sql::query_scalar(
+                    "SELECT DISTINCT origin FROM prompt_dispatches \
+                     WHERE session_id = $1 AND dispatched_at_ms > $2 \
+                       AND CAST(undelivered_retired AS BIGINT) = 0",
+                )
+                .bind(session_id)
+                .bind(at_ms)
+                .fetch_all(&self.pool)
+                .await
+                .with_context(|| format!("SELECT prompt_dispatches origins ({session_id})"))
             }
 
             async fn purge_orphaned_prompt_dispatches_raw(&self, cutoff_ms: i64) -> Result<()> {
@@ -606,4 +636,52 @@ async fn postgres_expired_dispatch_purge_is_atomic_with_session_purge() {
         &std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap(),
     )
     .await;
+}
+
+#[cfg(test)]
+async fn only_a_later_prompt_of_a_person_counts_contract(url: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::connect(url, dir.path().join("artifacts"))
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    let write = async |session: &str, cmid: &str, origin: DeliveryOrigin, at: i64| {
+        let record = PromptDispatchRecord {
+            session_id: session.into(),
+            cmid: cmid.into(),
+            trigger: origin.clone(),
+            origin,
+            dispatched_at_ms: at,
+            undelivered_retired: false,
+            dispatch_seq: 0,
+        };
+        store.record_prompt_dispatch(&record).await.unwrap();
+    };
+    write("s", "before", DeliveryOrigin::Owner, 100).await;
+    write("s", "notice", DeliveryOrigin::peer("another"), 200).await;
+    write("other", "after", DeliveryOrigin::Owner, 200).await;
+    write("s", "retired", DeliveryOrigin::Owner, 200).await;
+    store
+        .execute_for_test(
+            "UPDATE prompt_dispatches SET undelivered_retired = 1 WHERE cmid = 'retired'",
+        )
+        .await
+        .unwrap();
+    assert!(!store.person_wrote_after("s", 100).await.unwrap());
+    write("s", "after", DeliveryOrigin::Owner, 101).await;
+    assert!(store.person_wrote_after("s", 100).await.unwrap());
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn only_a_later_prompt_of_a_person_counts() {
+    only_a_later_prompt_of_a_person_counts_contract("sqlite::memory:").await;
+}
+
+#[cfg(test)]
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
+async fn postgres_only_a_later_prompt_of_a_person_counts() {
+    let url = std::env::var("MATRIX_TEST_POSTGRES_URL").unwrap();
+    only_a_later_prompt_of_a_person_counts_contract(&url).await;
 }

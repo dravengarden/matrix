@@ -1,7 +1,7 @@
 //! Advisory input validation before the call ledger admits a worktree round.
 //! Never rely on it as authority for the later snapshot.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use serde_json::{Value, json};
 
@@ -11,8 +11,9 @@ use crate::machine_control::MachineControl;
 use crate::machine_protocol::{MANAGED_PREFLIGHT_PROTOCOL_VERSION, execution};
 use crate::managed_calls::lifecycle::{Placement, Record};
 use crate::managed_calls::notice::input_hint;
-use crate::managed_calls::service::{Choice, Ledger};
+use crate::managed_calls::service::{Choice, Ledger, NewCall};
 use crate::managed_calls::{Conversation, Request, review};
+use crate::server::managed_calls::leased;
 use crate::store::eval_facts::capture::{
     self,
     observations::{Delegation, SessionContext},
@@ -165,7 +166,7 @@ pub(super) async fn admission_fence<'a>(
 
 /// The final admission boundary: only a confirmed input refusal prevents the
 /// insert. Older, unavailable or slow Machines retain the original behavior.
-pub(super) async fn admit(
+async fn admit(
     control: &MachineControl,
     parent: &SessionMeta,
     ledger: &Ledger,
@@ -174,6 +175,70 @@ pub(super) async fn admit(
     (call_id, child_id): (&str, &str),
     choice: &Choice,
 ) -> Result<Record, AdmitError> {
+    check(
+        control,
+        parent,
+        ledger,
+        (provider, call_id),
+        request,
+        choice,
+    )
+    .await?;
+    ledger
+        .admit(provider, request, call_id, child_id, choice)
+        .await
+        .map_err(AdmitError::Ledger)
+}
+
+/// [`admit`], with the leases of the sessions that actors have.
+pub(super) async fn admit_in(
+    state: &Arc<AppState>,
+    parent: &SessionMeta,
+    ledger: &Ledger,
+    provider: &str,
+    request: &Request,
+    (call_id, child_id): (&str, &str),
+    choice: &Choice,
+) -> Result<Record, AdmitError> {
+    let control = &state.machine_control;
+    let ids = (call_id, child_id);
+    if !leased::concerns(state, &parent.id, request) {
+        return admit(control, parent, ledger, provider, request, ids, choice).await;
+    }
+    check(
+        control,
+        parent,
+        ledger,
+        (provider, call_id),
+        request,
+        choice,
+    )
+    .await?;
+    let admitted = async {
+        let new = ledger.new_call(provider, request, call_id, child_id, choice);
+        let new = match new.await? {
+            NewCall::Known(original) => return Ok(original),
+            NewCall::New(new) => new,
+        };
+        let turn = choice.owner_turn;
+        if let Some(record) = leased::admit(state, &new, request, turn).await? {
+            return Ok(record);
+        }
+        ledger
+            .admit(provider, request, call_id, child_id, choice)
+            .await
+    };
+    admitted.await.map_err(AdmitError::Ledger)
+}
+
+async fn check(
+    control: &MachineControl,
+    parent: &SessionMeta,
+    ledger: &Ledger,
+    (provider, call_id): (&str, &str),
+    request: &Request,
+    choice: &Choice,
+) -> Result<(), AdmitError> {
     let placement = ledger.placement();
     probe(control, placement, request)
         .await
@@ -185,11 +250,7 @@ pub(super) async fn admit(
             call_id,
             preset: choice.preset.as_deref(),
         })
-        .map_err(AdmitError::Preflight)?;
-    ledger
-        .admit(provider, request, call_id, child_id, choice)
-        .await
-        .map_err(AdmitError::Ledger)
+        .map_err(AdmitError::Preflight)
 }
 
 #[cfg(test)]

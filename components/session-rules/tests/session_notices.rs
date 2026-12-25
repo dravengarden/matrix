@@ -515,7 +515,9 @@ fn a_reserved_session_takes_no_notice_but_gives_one_back() {
             revive: true,
         })
         .unwrap();
-    assert_eq!(world.sent.len(), 1);
+    // The restore keeps it as a draft, and its sender hears that it was not sent.
+    assert!(world.sent.is_empty() && world.queued().is_empty());
+    assert_eq!(world.said("b").pop(), Some(said(NoticeState::Withdrawn, 2)));
 }
 
 #[test]

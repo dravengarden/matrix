@@ -11,7 +11,10 @@ impl Turn<'_> {
     pub(super) fn joins_the_turn(&mut self, command: Command) -> Done {
         match command {
             Command::HoldDelivery { operation } => self.hold_delivery(operation),
-            Command::ReleaseDelivery { operation } => self.release_delivery(&operation),
+            Command::ReleaseDelivery {
+                operation,
+                by_person,
+            } => self.release_delivery(&operation, by_person),
             Command::ReplaceTurn { new, by } => self.replace_turn(new, by),
             Command::Steer {
                 id: Some(id),
@@ -64,7 +67,7 @@ impl Turn<'_> {
             return Err(Refusal::Controlled);
         }
         match &self.s.delivery_hold {
-            Some(held) if *held == operation => return Ok(()),
+            Some(held) if *held == operation && self.s.unresolved.is_none() => return Ok(()),
             Some(_) => return Err(Refusal::Steered),
             None => self.unused(&operation)?,
         }
@@ -73,11 +76,17 @@ impl Turn<'_> {
     }
 
     /// Only the operation that holds the queue releases it.
-    fn release_delivery(&mut self, operation: &str) -> Done {
+    fn release_delivery(&mut self, operation: &str, by_person: bool) -> Done {
         if (self.s.delivery_hold.as_deref()).is_some_and(|held| held != operation) {
             return Err(Refusal::NotCurrent);
         }
+        if self.s.unresolved.is_some() && !by_person {
+            return Err(Refusal::NotCurrent);
+        }
         self.s.delivery_hold = None;
+        if let Some(row) = self.s.unresolved.take().and_then(|of| of.row) {
+            self.park(&row);
+        }
         self.drain_automatic();
         Ok(())
     }
@@ -87,7 +96,7 @@ impl Turn<'_> {
     /// has heard that the turn ended.
     fn replace_turn(&mut self, new: New, by: Origin) -> Done {
         let owns = self.s.delivery_hold.is_some() && self.s.delivery_hold == new.cmid;
-        if !owns {
+        if !owns || self.s.unresolved.is_some() {
             return Err(Refusal::NotCurrent);
         }
         self.refuse_trashed()?;

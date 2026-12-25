@@ -125,6 +125,15 @@ pub struct Steered {
     pub cancelled: bool,
 }
 
+/// A message that was to end a turn, and whose sender is gone. It may have
+/// arrived, so only a person ends its hold.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Unresolved {
+    /// The item that the message was made of. It is steered until then.
+    #[serde(default)]
+    pub row: Option<String>,
+}
+
 /// The item somebody holds open.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Editor {
