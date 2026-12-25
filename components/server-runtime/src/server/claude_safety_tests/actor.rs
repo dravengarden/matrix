@@ -244,19 +244,22 @@ impl Actors {
     }
 
     async fn end(self, how: End) {
-        match how {
-            End::Crash => self.tasks.iter().for_each(JoinHandle::abort),
-            End::Release | End::Cut => {
-                self.stop.send_replace(true);
-                self.hub.begin_stop();
+        if matches!(how, End::Crash) {
+            self.tasks.iter().for_each(JoinHandle::abort);
+            // At once: while this waited, the Hub could begin another attempt, and
+            // the crash would then hit a prompt that is on its way.
+            self.hub.end(how).await;
+            for task in self.tasks {
+                let _ = task.await;
             }
+            return;
         }
+        self.stop.send_replace(true);
+        self.hub.begin_stop();
         for task in self.tasks {
             let _ = task.await;
         }
-        if !matches!(how, End::Crash) {
-            self.host.shutdown().await.unwrap();
-        }
+        self.host.shutdown().await.unwrap();
         drop(self.host);
         self.hub.end(how).await;
     }
