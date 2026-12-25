@@ -1261,6 +1261,7 @@
     "call:take_held_notes": 1
   },
   "components/server-runtime/src/server/startup_restore/residency.rs": {
+    "call:note_runtime_incident": 1,
     "setting:SESSION_CANCELLED_PROMPTS_PREFIX": 1,
     "setting:SESSION_CONTEXT_PREFIX": 1,
     "setting:SESSION_DELIVERY_HOLD_PREFIX": 1,
@@ -3119,6 +3120,7 @@
     "call:arm_wakeup_timer": 4,
     "call:clear_persisted_wakeup_if_current": 1,
     "call:release_failed_pending_wakeup": 1,
+    "call:schedule_asked_wakeup": 1,
     "call:schedule_wakeup_at": 1,
     "call:submit_automatic_firing": 1,
     "ordering:sessions": 13,
@@ -3555,6 +3557,9 @@
   "src/remote_runtime/subagent_delivery.rs": {
     "call:record_subagent_cancel_outcome": 2,
     "call:record_subagent_turn_delivery": 1
+  },
+  "src/remote_runtime/wakeups.rs": {
+    "call:schedule_asked_wakeup": 1
   },
   "src/remote_runtime/worker_authority.rs": {
     "call:set_status": 1
