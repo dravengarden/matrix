@@ -53,7 +53,7 @@ impl BrowserManager {
                     .with_reason(Reason::Failed);
             }
         };
-        if let Err(event) = self
+        if let Some(event) = self
             .resize_for_attach(&instance, request_id, viewport)
             .await
         {
@@ -140,10 +140,10 @@ impl BrowserManager {
         instance: &Arc<Instance>,
         request_id: &str,
         viewport: Viewport,
-    ) -> Result<(), StateEvent> {
+    ) -> Option<StateEvent> {
         let current = instance.live.lock().geometry;
         if (current.width, current.height) == (viewport.width, viewport.height) {
-            return Ok(());
+            return None;
         }
         if !instance
             .settings
@@ -154,17 +154,21 @@ impl BrowserManager {
                 false,
                 Some("browser viewport exceeds this Device's bound".into()),
             );
-            return Err(instance
-                .state(Some(request_id.to_owned()))
-                .with_reason(Reason::Failed));
+            return Some(
+                instance
+                    .state(Some(request_id.to_owned()))
+                    .with_reason(Reason::Failed),
+            );
         }
         let resized = {
             let mut control = instance.control.lock().await;
             if let Err(reason) = supervision::require_live_floor(instance) {
                 drop(control);
-                return Err(instance
-                    .state(Some(request_id.to_owned()))
-                    .with_reason(reason));
+                return Some(
+                    instance
+                        .state(Some(request_id.to_owned()))
+                        .with_reason(reason),
+                );
             }
             control
                 .resize(viewport.width, viewport.height, COMMAND_TIMEOUT)
@@ -181,7 +185,7 @@ impl BrowserManager {
                 tracing::warn!(%error, "browser resize at attach failed");
             }
         }
-        Ok(())
+        None
     }
 
     pub(super) fn stream_ended(
