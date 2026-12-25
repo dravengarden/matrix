@@ -228,6 +228,7 @@ enum SessionCommand {
         revision: Option<u64>,
     },
     /// Release an unresolved interrupt hold on an idle worker; never resend.
+    /// Only a person may: look at the conversation first.
     ReleaseDeliveryHold { session: String, operation: String },
     /// Clear the conversation context (destructive, like the Web UI).
     Clear {

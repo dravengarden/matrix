@@ -11,6 +11,7 @@ use crate::{
     remote_runtime::RemoteRuntime,
     runtime_wire::{CoreCommand, Frame, RuntimeEvent, WorkerState, read_frame, write_frame},
     server::{
+        capability_exposure::test_support::OWNER_ID,
         client_commands::actor::tests::{ACTOR, Desk, HUB},
         peer_notices::tests::worker,
         session_actor::commands::Fault,
@@ -22,6 +23,20 @@ struct Turn {
     runtime: Arc<RemoteRuntime>,
     peer: UnixStream,
     seq: u64,
+}
+
+pub(super) fn as_caller(caller: RequestCaller) -> Extension<AuthenticatedProductRequest> {
+    Extension(AuthenticatedProductRequest {
+        principal: crate::product_auth::ProductPrincipal {
+            user_id: OWNER_ID.into(),
+            username: "owner".into(),
+            role: crate::admin::AdminRole::Owner,
+        },
+        caller,
+        cookie_session: None,
+        device_identity: None,
+        permissions: None,
+    })
 }
 
 /// What the worker says to the one command that it gets, if anything.
@@ -341,6 +356,15 @@ async fn an_interrupt_that_nobody_confirms_holds_the_queue_until_a_person_releas
             refused["error"],
             "another interrupt is unresolved; inspect its receipt"
         );
+        // Nor does the same one, when nobody has its receipt any more.
+        let store = turn.state().store.clone().unwrap();
+        let forget = "DELETE FROM agent_api_operations WHERE operation_id='send:stop'";
+        store.execute_for_test(forget).await.unwrap();
+        let again = json!({"text": "x", "delivery": "interrupt", "operation": "stop"});
+        let refused = turn.send(session, again, None, false).await;
+        assert_eq!(refused["status"], "not_delivered", "{refused}");
+        let hold = turn.desk.hub().delivery_hold(session);
+        assert_eq!(hold.as_deref(), Some("stop"), "{session}");
         turn.turn_ends(session).await;
     }
     turn.desk
@@ -351,11 +375,16 @@ async fn an_interrupt_that_nobody_confirms_holds_the_queue_until_a_person_releas
     assert_eq!(turn.desk.scalar("SELECT count(*) FROM effects"), 0);
 
     for session in [HUB, ACTOR] {
-        let ask = |operation: &str| {
+        let ask = |caller: RequestCaller, operation: &str| {
             let request = json!({"operation": operation});
             let request = Json(serde_json::from_value(request).unwrap());
             let path = Path(session.to_owned());
-            release(State(turn.state().clone()), path, request)
+            release(
+                State(turn.state().clone()),
+                as_caller(caller),
+                path,
+                request,
+            )
         };
         let idle = async {
             while (turn.state().supervisor.delivery_target(session)).is_some() {
@@ -365,8 +394,20 @@ async fn an_interrupt_that_nobody_confirms_holds_the_queue_until_a_person_releas
         tokio::time::timeout(Duration::from_secs(10), idle)
             .await
             .unwrap();
-        assert_eq!(ask("other").await.status(), StatusCode::CONFLICT);
-        assert_eq!(ask("stop").await.status(), StatusCode::NO_CONTENT);
+        for caller in [
+            RequestCaller::agent(session),
+            RequestCaller::agent("other"),
+            RequestCaller::Automation,
+        ] {
+            let refused = ask(caller, "stop").await;
+            assert_eq!(refused.status(), StatusCode::FORBIDDEN, "{session}");
+            let hold = turn.desk.hub().delivery_hold(session);
+            assert_eq!(hold.as_deref(), Some("stop"), "{session}");
+        }
+        let other = ask(RequestCaller::Person, "other").await;
+        assert_eq!(other.status(), StatusCode::CONFLICT);
+        let released = ask(RequestCaller::Person, "stop").await;
+        assert_eq!(released.status(), StatusCode::NO_CONTENT);
         assert_eq!(turn.desk.hub().delivery_hold(session), None);
     }
     assert_eq!(turn.desk.left.try_recv().unwrap().text, "text of a");

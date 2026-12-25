@@ -1560,7 +1560,8 @@ decides it, or that it stays with its present owner.
 | `set_paused`, `sessions.pause` | 1 | Always |
 | `cancel`, `permission`, `sessions.cancel` | 2 | Always |
 | `retry_turn`, `sessions.retry` | 2 | Always |
-| `force_push_queued`, `queue.force_send`, `queue.policy_set`, `queue.release_hold` | 2 | Always. Steering inside a turn only if the worker advertises it |
+| `force_push_queued`, `queue.force_send`, `queue.policy_set` | 2 | Always. Steering inside a turn only if the worker advertises it |
+| `queue.release_hold` | 2 | For a person. An agent or an automation is refused |
 | `cancel_subagent`, `sessions.cancel_subagent` | 2 | If the worker can stop one subagent |
 | `btw_ask`, `btw_cancel`, `btw_discard` | 2 | If the worker advertises side questions |
 | `open_session`, `sessions.wake`, `sessions.hibernate` | 2 | Always |

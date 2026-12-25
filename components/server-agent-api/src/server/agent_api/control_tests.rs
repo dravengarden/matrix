@@ -2204,6 +2204,22 @@ async fn denied_before_reservation(
     );
 }
 
+/// Its own session or another one: a person decides about a message that may have
+/// arrived.
+#[tokio::test]
+async fn an_agent_releases_no_delivery_hold() {
+    let (fixture, parent) = owner_fixture(&[]).await;
+    let state = &fixture.state;
+    fixture.add("claude", "claude-code", false).await;
+    for session in [parent.id.as_str(), "claude"] {
+        (state.hub).publish_delivery_hold(session, Some("stop".into()));
+        let input = json!({"session_id": session, "operation": "stop"});
+        denied_before_reservation(state, &parent, "queue.release_hold", &input).await;
+        let hold = state.hub.delivery_hold(session);
+        assert_eq!(hold.as_deref(), Some("stop"), "{session}");
+    }
+}
+
 #[tokio::test]
 async fn account_control_caller_matrix() {
     let (fixture, parent) = owner_fixture(&[]).await;
