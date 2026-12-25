@@ -70,13 +70,15 @@ A terminal call and its notice have separate lifecycle evidence. On restart,
 recover notices before send; fence uncertain post-send delivery instead of
 resending. Owner withdrawal is durable. Reading the terminal result
 consumes and withdraws a queued notice; result relay reservation and
-notice claim are mutually exclusive.
+notice claim are mutually exclusive. While a result may not have reached the
+agent and no person has written to the session since, the session says so.
 
 Source: `components/server-runtime/src/server/managed_calls/notice_delivery.rs`.
 
 - Verified-by: `test:components/server-runtime/src/server/managed_calls/notice_delivery/tests.rs::restart_recovery_replays_pre_send_fences_post_send_and_respects_owner_withdrawal`
 - Verified-by: `test:components/server-runtime/src/server/managed_calls/notice_delivery/tests.rs::reading_terminal_result_marks_consumed_and_withdraws_queued_notice`
 - Verified-by: `test:components/server-runtime/src/server/managed_calls/notice_delivery/tests.rs::result_relay_reservation_and_notice_claim_are_mutually_exclusive`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/notice_delivery/missing_results.rs::an_unconfirmed_result_is_missing_until_a_person_writes`
 
 ### req-e1000f: Background activity is reconcilable beyond transcript tails
 
