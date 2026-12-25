@@ -102,7 +102,7 @@ mod tests {
 
     async fn contract(url: &str) {
         let root = tempfile::tempdir().unwrap();
-        let store = Store::connect(url, root.path().join("artifacts"))
+        let store = Store::connect_without_template(url, root.path().join("artifacts"))
             .await
             .unwrap();
         store.migrate().await.unwrap();

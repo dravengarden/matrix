@@ -174,6 +174,7 @@ impl Supervisor {
         // Messages submitted while preparation was in progress already belong
         // to the durable queue. Empty, paused and edited queues stay dormant.
         self.hub.retry_resource_wait(session_id);
+        self.hub.wake_prepared_actor(session_id);
         Ok(())
     }
 

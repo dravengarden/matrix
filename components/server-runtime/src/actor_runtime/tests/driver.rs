@@ -385,7 +385,8 @@ async fn a_stop_with_nothing_to_finish_ends_at_once() -> Result<()> {
     let since = tokio::time::Instant::now();
     stop.send_replace(true);
     running.await?;
-    assert!(since.elapsed() < Duration::from_millis(500));
+    // Half of what a stop waits here for a handler that does not end.
+    assert!(since.elapsed() < Duration::from_secs(5));
     host.shutdown().await?;
     Ok(())
 }

@@ -48,7 +48,9 @@ impl Host {
 
     pub(in crate::store::auth) async fn open(root: &std::path::Path) -> Store {
         let url = format!("sqlite://{}", root.join("matrix.sqlite3").display());
-        Store::connect(&url, root.join("artifacts")).await.unwrap()
+        Store::connect_without_template(&url, root.join("artifacts"))
+            .await
+            .unwrap()
     }
 
     /// The next start.
