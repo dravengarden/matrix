@@ -28,7 +28,9 @@ fn generated_machine_id_matches_wire_rules() {
 
 async fn execution_binding_restore_contract(url: &str, root: &std::path::Path) {
     use crate::execution_environment::ExecutionBinding;
-    let store = Store::connect(url, root.join("artifacts")).await.unwrap();
+    let store = Store::connect_without_template(url, root.join("artifacts"))
+        .await
+        .unwrap();
     store.migrate().await.unwrap();
     let mut known = crate::execution_environment::fixture().record().clone();
     known["runtime"]["machine_id"] = "hawk".into();
@@ -77,7 +79,9 @@ async fn execution_binding_restore_contract(url: &str, root: &std::path::Path) {
     drop(store);
     // A second real database open exercises the persisted column, rather
     // than a cached Hub copy. Unknown records survive alongside local ones.
-    let reopened = Store::connect(url, root.join("artifacts")).await.unwrap();
+    let reopened = Store::connect_without_template(url, root.join("artifacts"))
+        .await
+        .unwrap();
     reopened.migrate().await.unwrap();
     let rows = reopened.load_all().await.unwrap();
     for (index, record) in records.iter().enumerate() {
@@ -183,7 +187,9 @@ async fn sqlite_purge_prunes_only_unreferenced_aged_artifacts() {
         root.path().join("sessions.sqlite3").display()
     );
     let artifacts = root.path().join("artifacts");
-    let store = Store::connect(&url, artifacts.clone()).await.unwrap();
+    let store = Store::connect_without_template(&url, artifacts.clone())
+        .await
+        .unwrap();
     store.migrate().await.unwrap();
     let session_id = "sess-artifacts";
     store.insert_session(&session(session_id)).await.unwrap();
@@ -248,7 +254,7 @@ async fn sqlite_purge_prunes_only_unreferenced_aged_artifacts() {
 async fn sqlite_update_session_order_preserves_updated_at_ms_for_unchanged_positions() {
     let root = tempfile::tempdir().unwrap();
     let url = format!("sqlite://{}", root.path().join("order.sqlite3").display());
-    let store = Store::connect(&url, root.path().join("artifacts"))
+    let store = Store::connect_without_template(&url, root.path().join("artifacts"))
         .await
         .unwrap();
     store.migrate().await.unwrap();
@@ -300,7 +306,7 @@ async fn sqlite_reclaims_free_pages_after_a_purge() {
         "sqlite://{}",
         root.path().join("sessions.sqlite3").display()
     );
-    let store = Store::connect(&url, root.path().join("artifacts"))
+    let store = Store::connect_without_template(&url, root.path().join("artifacts"))
         .await
         .unwrap();
     store.migrate().await.unwrap();
@@ -364,7 +370,9 @@ async fn postgres_execution_environment_binding_survives_restore() {
 /// Every key a Hub caller may set must come back on load; an unregistered
 /// key would otherwise fail the store writer in production.
 async fn hub_settings_round_trip_contract(url: &str, root: &std::path::Path) {
-    let store = Store::connect(url, root.join("artifacts")).await.unwrap();
+    let store = Store::connect_without_template(url, root.join("artifacts"))
+        .await
+        .unwrap();
     store.migrate().await.unwrap();
     let keys = crate::model::settings_keys::examples();
     for (index, key) in keys.iter().enumerate() {
@@ -379,7 +387,9 @@ async fn hub_settings_round_trip_contract(url: &str, root: &std::path::Path) {
             .await
             .is_err()
     );
-    let reopened = Store::connect(url, root.join("artifacts")).await.unwrap();
+    let reopened = Store::connect_without_template(url, root.join("artifacts"))
+        .await
+        .unwrap();
     let loaded: HashMap<String, serde_json::Value> = reopened
         .load_settings()
         .await
@@ -2231,7 +2241,7 @@ async fn assert_restore_hot_tail_is_byte_bounded(store: &Store, session_id: &str
 #[tokio::test]
 async fn sqlite_diagnostic_logs_lookahead_preserves_same_timestamp_cursor() {
     let root = tempfile::tempdir().unwrap();
-    let store = Store::connect("sqlite::memory:", root.path().join("artifacts"))
+    let store = Store::connect_without_template("sqlite::memory:", root.path().join("artifacts"))
         .await
         .unwrap();
     store.migrate().await.unwrap();
@@ -2292,7 +2302,9 @@ async fn sqlite_implements_storage_contract() {
     ));
     std::fs::create_dir_all(&root).unwrap();
     let url = format!("sqlite://{}", root.join("cowboy.sqlite3").display());
-    let store = Store::connect(&url, root.join("artifacts")).await.unwrap();
+    let store = Store::connect_without_template(&url, root.join("artifacts"))
+        .await
+        .unwrap();
     Box::pin(run_storage_contract(&store, "sess-900000001"))
         .await
         .unwrap();
@@ -2311,7 +2323,7 @@ async fn sqlite_memory_implements_storage_contract() {
         chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
     ));
     std::fs::create_dir_all(&root).unwrap();
-    let store = Store::connect("sqlite::memory:", root.join("artifacts"))
+    let store = Store::connect_without_template("sqlite::memory:", root.join("artifacts"))
         .await
         .unwrap();
     Box::pin(run_storage_contract(&store, "sess-900000003"))
@@ -2775,7 +2787,9 @@ async fn postgres_complete_legacy_ledger_is_marked_without_reapplying_schema() {
         "cowboy-postgres-baseline-compat-{}",
         std::process::id()
     ));
-    let store = Store::connect(&url, root.join("artifacts")).await.unwrap();
+    let store = Store::connect_without_template(&url, root.join("artifacts"))
+        .await
+        .unwrap();
     store.migrate().await.unwrap();
     let StorageBackend::Postgres(storage) = &store.backend else {
         panic!("expected PostgreSQL backend");
@@ -2824,7 +2838,9 @@ async fn postgres_implements_storage_contract() {
     let root =
         std::env::temp_dir().join(format!("cowboy-postgres-contract-{}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();
-    let store = Store::connect(&url, root.join("artifacts")).await.unwrap();
+    let store = Store::connect_without_template(&url, root.join("artifacts"))
+        .await
+        .unwrap();
     Box::pin(run_storage_contract(&store, "sess-900000002"))
         .await
         .unwrap();

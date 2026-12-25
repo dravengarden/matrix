@@ -13,6 +13,7 @@ import * as realDevice from "./browserDevice.ts";
 import * as observability from "./observability.ts";
 import { FakeIndexedDb } from "./idbPersistence.fixture.ts";
 import { bindProductSyncPrincipal, productSyncPrincipal } from "./productSyncIdentity.ts";
+import { runSplitReply } from "./streamFold.isolated.ts";
 import { FakeSocket, installVirtualClock, settle, until, virtualNow, withClock } from "./storeConnection.fixture.ts";
 
 const dataset: realDatabase.SyncDataset = {
@@ -776,6 +777,9 @@ test("an HTTP answer ends one backoff wait; a server that refuses sockets is not
   store.retrySyncNow();
   await until(() => FakeSocket.all.at(-1)!.readyState === FakeSocket.CONNECTING);
 }), 30_000);
+
+test("a reply split by a subagent row stays whole after reconnecting, and one late read settles a doubt",
+  () => runSplitReply(store, goLive, fireScheduledRetry), 15_000);
 
 // Last: an auth-required close pauses until the sign-in cookie changes.
 test("an auth-required close pauses reconnecting until sign-in changes", async () => {

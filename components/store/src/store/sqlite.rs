@@ -3,6 +3,8 @@
 pub(super) mod durability;
 mod session_metadata;
 mod startup;
+#[cfg(any(test, feature = "test-support"))]
+use super::fixtures::template;
 use crate::store::observed_sql as sql;
 use std::str::FromStr as _;
 use std::time::Duration;
@@ -17,7 +19,8 @@ use super::usage::sqlite::{
 };
 use super::*;
 
-const SQLITE_MIGRATIONS: sqlx::migrate::Migrator = sqlx::migrate!("../../migrations/sqlite");
+pub(super) const SQLITE_MIGRATIONS: sqlx::migrate::Migrator =
+    sqlx::migrate!("../../migrations/sqlite");
 
 #[derive(Clone)]
 pub(super) struct SqliteStorage {
@@ -25,6 +28,8 @@ pub(super) struct SqliteStorage {
     pub(super) pool: SqlitePool,
     pub(super) reservations: Option<std::sync::Arc<super::read_reservations::ReadReservations>>,
     pub(super) artifacts: crate::artifacts::ArtifactStore,
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) seeded: bool,
     pub(super) database_path: Option<std::path::PathBuf>,
     pub(super) _observe_lifeline: Option<std::sync::Arc<()>>,
     pub(super) auth: std::sync::Arc<super::auth::place::AuthPlace>,
@@ -558,6 +563,9 @@ impl SqliteStorage {
         // exhaust the main pool but cannot consume either reserve.
         let database_path = super::eval_facts::durable_sqlite_path(url, &options)?;
         let durable = database_path.is_some();
+        #[cfg(any(test, feature = "test-support"))]
+        let seeded =
+            template::seed_file(database_path.as_deref(), template::Database::Main).await?;
         if durable {
             durability::preflight(&options)
                 .await
@@ -588,6 +596,22 @@ impl SqliteStorage {
             .connect_with(options)
             .await
             .with_context(|| format!("connecting to SQLite {url}"))?;
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            // Deserializing detaches the connection from a named shared cache.
+            let name = url.split('?').next().unwrap_or_default();
+            let memory = !durable
+                && matches!(
+                    name,
+                    "sqlite::memory:" | "sqlite://:memory:" | "sqlite://" | "sqlite:"
+                )
+                && template::seed_memory(&pool, template::Database::Main).await?;
+            if seeded || memory {
+                // The baseline inserts one local machine with clock defaults.
+                sql::query("UPDATE machines SET created_at_ms = unixepoch() * 1000, updated_at_ms = unixepoch() * 1000")
+                    .execute(&pool).await?;
+            }
+        }
         let reservations = match &database_path {
             Some(path) => {
                 Some(super::read_reservations::ReadReservations::open(path, &namespace).await?)
@@ -602,6 +626,8 @@ impl SqliteStorage {
             runtime_policy: crate::store::automations::RuntimePolicy::default(),
             artifacts: crate::artifacts::ArtifactStore::new(artifact_dir)?
                 .with_timings(observer.artifact_timings()),
+            #[cfg(any(test, feature = "test-support"))]
+            seeded,
             database_path,
             auth: std::sync::Arc::default(),
         })
@@ -1661,9 +1687,12 @@ mod baseline_compatibility_tests {
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&root);
-        let storage = SqliteStorage::connect("sqlite::memory:", root.join("artifacts"))
-            .await
-            .unwrap();
+        let storage = template::without_template(SqliteStorage::connect(
+            "sqlite::memory:",
+            root.join("artifacts"),
+        ))
+        .await
+        .unwrap();
         storage.migrate().await.unwrap();
 
         sql::query("DELETE FROM _sqlx_migrations WHERE version = ?1")

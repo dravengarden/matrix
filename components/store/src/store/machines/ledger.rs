@@ -588,6 +588,10 @@ pub(super) async fn revoke(home: &Arc<Home>, id: &str) -> Result<()> {
     .await
 }
 
+/// The tables of the main Store that nobody changes once the Machines have left.
+#[cfg(test)]
+const FENCED: [&str; 2] = ["machines", "machine_enrollment_tokens"];
+
 /// Everything that a release needs to serve Machines from the ledger. No start
 /// calls it yet, and no release can move them: other domains still lock and read
 /// the rows of the main Store in their own transactions.
@@ -598,7 +602,8 @@ impl Store {
         home: Option<std::path::PathBuf>,
         floor: Option<&std::path::Path>,
     ) -> Result<()> {
-        self.locate_new_domain::<MachineTables>(home, floor).await
+        self.locate_new_domain::<MachineTables>(home, floor).await?;
+        self.guard_unless_main::<MachineTables>(&FENCED).await
     }
 
     pub(super) async fn connect_machines(
@@ -621,10 +626,11 @@ impl Store {
         ledger: &crate::actor_ledger::Ledger,
         floor: &std::path::Path,
     ) -> Result<()> {
-        const FENCED: [&str; 2] = ["machines", "machine_enrollment_tokens"];
+        const WRITES: &[u32] = &[ledger_format::MACHINES];
+        crate::store::ledger_place::may_move::<MachineTables>(floor, WRITES)?;
         self.fence_moved::<MachineTables>(&FENCED, &["INSERT", "UPDATE", "DELETE"])
             .await?;
-        self.move_domain::<MachineTables>(home, ledger, floor, &[ledger_format::MACHINES])
+        self.move_domain::<MachineTables>(home, ledger, floor, WRITES)
             .await
     }
 }

@@ -32,6 +32,10 @@ use crate::{
 pub(in crate::store) const MARKS: &str = "matrix.moved";
 /// The ledger tells whether the move, or the way back, has happened.
 pub(in crate::store) const MOVING: &str = "moving";
+/// Nobody knows of a move, but the ledger could not be read either. Only a domain
+/// that has to stay closed meanwhile leaves this mark, and any ledger that can be
+/// read takes it back. A ledger that is gone does not.
+pub(in crate::store) const UNREADABLE: &str = "unreadable";
 const MOVED: &str = "moved";
 
 /// Checked in the ledger. An error refuses the move.
@@ -321,7 +325,8 @@ impl Stay<'_> {
     }
 }
 
-fn open_read_only(home: &Path) -> Result<Option<Connection>> {
+/// `None` if there is no file. Creates nothing.
+pub(in crate::store) fn open_read_only(home: &Path) -> Result<Option<Connection>> {
     let path = home.join("home.sqlite3");
     if !path.try_exists()? {
         return Ok(None);
@@ -331,24 +336,59 @@ fn open_read_only(home: &Path) -> Result<Option<Connection>> {
     Ok(Some(db))
 }
 
-/// `has` for the ledger under `home`, through the open one if there is one.
-fn look<D: Domain>(home: &Path, ledger: Option<&Ledger>) -> Result<bool> {
+/// What the ledger under `home` says of the domain, through the open one if there is
+/// one: `None` without a file, else like `says`.
+fn look<D: Domain>(home: &Path, ledger: Option<&Ledger>) -> Result<Option<Option<bool>>> {
+    let table = moved_table::<D>();
     match ledger {
-        Some(ledger) => ledger.read(has::<D>),
-        None => open_read_only(home)?.map_or(Ok(false), |db| has::<D>(&db)),
+        Some(ledger) => ledger.read(|db| says(db, &table)).map(Some),
+        None => {
+            let db = open_read_only(home)?;
+            db.map(|db| says(&db, &table)).transpose()
+        }
     }
+}
+
+/// Whether `table`, in which a move leaves its row, has one. `None` if this ledger
+/// never had the table. A move installs it before it writes its mark, so a ledger
+/// without it is not the one of that move, and says nothing about how it ended.
+pub(in crate::store) fn says(db: &Connection, table: &str) -> Result<Option<bool>> {
+    let installed: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?)",
+        [table],
+        |row| row.get(0),
+    )?;
+    if !installed {
+        return Ok(None);
+    }
+    let query = format!("SELECT EXISTS(SELECT 1 FROM {table})");
+    Ok(Some(db.query_row(&query, [], |row| row.get(0))?))
+}
+
+/// Why rows are lost whose move began or ended, while `says` answers `None`.
+pub(in crate::store) const NO_WITNESS: &str =
+    "the Home ledger is gone, or another one is in its place";
+
+/// Before anything of a move happens, also before a guard of the old rows.
+///
+/// # Errors
+/// `rollback_release_unverified` until this release writes the format and the host
+/// refuses every release that cannot read it.
+pub(in crate::store) fn may_move<D: Domain>(floor: &Path, writes: &[u32]) -> Result<()> {
+    ensure!(
+        writes.contains(&D::FORMAT) && ledger_format::reader_floor(floor) >= D::FORMAT,
+        "rollback_release_unverified"
+    );
+    Ok(())
+}
+
+fn moved_table<D: Domain>() -> String {
+    format!("core_{}_moved", D::NAME)
 }
 
 /// Whether this ledger has the domain. False too if the tables are missing.
 pub(in crate::store) fn has<D: Domain>(db: &Connection) -> Result<bool> {
-    let table = format!("core_{}_moved", D::NAME);
-    let installed: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?)",
-        [&table],
-        |row| row.get(0),
-    )?;
-    let query = format!("SELECT EXISTS(SELECT 1 FROM {table})");
-    Ok(installed && db.query_row(&query, [], |row| row.get(0))?)
+    Ok(says(db, &moved_table::<D>())? == Some(true))
 }
 
 impl Home {
@@ -532,6 +572,29 @@ impl Store {
         Ok(())
     }
 
+    /// The same once a domain was located anywhere but here: the main Store can be a
+    /// copy from before the move, without the guard and its mark. The transactions of
+    /// other domains see only these. If nobody can tell now, the next look at a ledger
+    /// that can be read corrects the mark. `PostgreSQL` never had a move.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(in crate::store) async fn guard_unless_main<D: Domain>(
+        &self,
+        tables: &[&str],
+    ) -> Result<()> {
+        let place = self.place_of::<D>().await;
+        if place == DomainPlace::Main {
+            return Ok(());
+        }
+        if matches!(&self.backend, StorageBackend::Sqlite(_)) {
+            self.fence_moved::<D>(tables, &["INSERT", "UPDATE", "DELETE"])
+                .await?;
+        }
+        if place == DomainPlace::Unreadable && self.moved_mark::<D>().await?.is_none() {
+            self.set_moved_mark::<D>(Some(UNREADABLE)).await?;
+        }
+        Ok(())
+    }
+
     /// Find out where the domain is, before anything reads it. `home` is the
     /// state directory of the configured Home. What the ledger has can be
     /// read, and written once `connect_domain` has been called.
@@ -590,19 +653,24 @@ impl Store {
                 let ledger = ledger.get().cloned();
                 spawn_blocking(move || look::<D>(&home, ledger.as_ref())).await?
             }
-            None => Ok(false),
+            None => Ok(None),
         };
-        Ok(match (found, mark.as_deref(), home) {
-            (Ok(true), mark, Some(path)) => {
+        let any_ledger = matches!(&found, Ok(Some(_)));
+        Ok(match (found.map(Option::flatten), mark.as_deref(), home) {
+            (Ok(Some(true)), mark, Some(path)) => {
                 if mark != Some(MOVED) {
                     self.set_moved_mark::<D>(Some(MOVED)).await?;
                 }
                 let ledger = Arc::clone(ledger);
                 Source::Home(Arc::new(Home { path, ledger }))
             }
-            (Ok(false), None, _) => Source::Main,
-            (Ok(false), Some(MOVING), Some(_)) => {
-                // The move ended before its commit, or the way back after it.
+            // Also a new installation, which has no ledger yet.
+            (Ok(_), None, _) => Source::Main,
+            // The move ended before its commit, or the way back after it, and only the
+            // ledger of that move can say so. Without a move any ledger is enough.
+            (Ok(Some(false)), Some(MOVING), Some(_)) | (Ok(_), Some(UNREADABLE), Some(_))
+                if any_ledger =>
+            {
                 self.set_moved_mark::<D>(None).await?;
                 Source::Main
             }
@@ -611,6 +679,7 @@ impl Store {
                 home,
                 reason: format!("{error:#}").into(),
             },
+            (Ok(None), Some(_), Some(_)) => Source::Lost(NO_WITNESS.into()),
             _ => Source::Lost("no configured Home ledger has them".into()),
         })
     }
@@ -774,10 +843,7 @@ impl Store {
         floor: &Path,
         writes: &'static [u32],
     ) -> Result<()> {
-        ensure!(
-            writes.contains(&D::FORMAT) && ledger_format::reader_floor(floor) >= D::FORMAT,
-            "rollback_release_unverified"
-        );
+        may_move::<D>(floor, writes)?;
         match self.leave::<D>(ledger).await? {
             Some(leaving) => {
                 self.move_together(vec![leaving], home, ledger, floor, writes)
@@ -967,3 +1033,6 @@ impl Store {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod missing_tests;
