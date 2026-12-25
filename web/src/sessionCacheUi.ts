@@ -1,5 +1,7 @@
+import { useStoreSelector } from "./store";
 import { compactModelDisplayLabel } from "./modelPresentation";
 import {
+  hasTurnModelActivity,
   formatColdResumeAdvisory,
   formatCompactTokens,
   formatIdleGap,
@@ -445,8 +447,12 @@ export function deriveCacheWindowState(
   keepaliveOrOptions?: DeepseekCacheProtectionStatus | null | CacheWindowOptions,
   nowMsArg?: number,
 ): CacheWindowView {
+  if (data.active_turn && data.strategy.rollover.due) {
+    const strategy = { ...data.strategy, rollover: { ...data.strategy.rollover, due: false } };
+    data = { ...data, strategy };
+  }
   const idle = effectiveIdleMs(data, elapsedSinceLoadMs);
-  const stale = data.active_turn === true && (idle === null || idle >= ACTIVE_TURN_STALE_MODEL_MS);
+  const stale = data.active_turn === true && idle !== null && idle >= ACTIVE_TURN_STALE_MODEL_MS;
   const view = cacheWindowView(
     { ...data, idle_ms: idle, active_turn: data.active_turn === true && !stale },
     0,
@@ -454,8 +460,7 @@ export function deriveCacheWindowState(
     nowMsArg,
   );
   if (!stale) return view;
-  const activity =
-    idle === null ? "model activity unknown" : `no model output ${formatIdleGap(idle)}`;
+  const activity = `no model output ${formatIdleGap(idle)}`;
   return {
     ...view,
     timingLabel: [`Turn active · ${activity}`, view.timingLabel].filter(Boolean).join(" · "),
@@ -487,7 +492,7 @@ function cacheWindowView(
       stateLabel: "Turn active",
       tone: "info",
       progressPercent: null,
-      timingLabel: "Recent model activity",
+      timingLabel: data.idle_ms == null ? "Waiting for model activity" : "Recent model activity",
       thresholdSummary: rollover.enabled ? threshold.summary : null,
       thresholdMet: rollover.enabled ? threshold.met : null,
     };
@@ -619,8 +624,10 @@ function knownIdleMs(data: SessionCacheMetricsResponse, elapsedMs: number): numb
 }
 
 function effectiveIdleMs(data: SessionCacheMetricsResponse, elapsedMs: number): number | null {
-  if (data.active_turn && typeof data.model_idle_ms === "number")
-    return knownIdleMs({ ...data, idle_ms: data.model_idle_ms }, elapsedMs);
+  if (data.active_turn) {
+    if (data.modelActivityInTurn === false) return null;
+    return knownIdleMs({ ...data, idle_ms: data.model_idle_ms ?? null }, elapsedMs);
+  }
   return knownIdleMs(data, elapsedMs);
 }
 
@@ -710,6 +717,7 @@ export function deriveCacheGlanceCue(
   const cachedShare = shareKnown ? `${Math.round(share * 100)}%` : undefined;
   const unknown = { status: "Unknown", shortLabel: "Unknown", tone: "neutral" } as const;
   const warm = { status: "Warm", shortLabel: "Warm", tone: "success", cachedShare } as const;
+  if (data.active_turn && idleMs === null) return { ...details, ...unknown, shortLabel: "Active" };
   if (keepaliveUnknown)
     return {
       ...details,
@@ -737,8 +745,7 @@ export function deriveCacheGlanceCue(
       ...(keepaliveStatus.configuredEnabled === false && { tone: "warning" as const }),
     };
   }
-  if ((rollover.due && (!data.active_turn || hasWindow)) || advisory)
-    return { ...details, ...glanceCountdown(0) };
+  if ((rollover.due && !data.active_turn) || advisory) return { ...details, ...glanceCountdown(0) };
   if (hasWindow && idleMs !== null) {
     const remaining = rollover.idle_minutes! * 60_000 - idleMs;
     const reading = glanceCountdown(remaining);
@@ -764,36 +771,14 @@ export function deriveCacheGlanceCue(
   };
 }
 
-export interface ProviderSevenDayCacheSummary {
-  cachedShare: number | null;
-  observedTurns: number;
-}
+export { aggregateProviderCacheShare, type ProviderSevenDayCacheSummary } from "./cacheMetricsApi";
 
-/** Aggregate 7-day observed cached-input share across one Provider's account responses. */
-export function aggregateProviderCacheShare(
-  responses: readonly {
-    totals: {
-      cached_read_tokens: number | null;
-      observed_cache_input_tokens: number | null;
-      observed_cache_turns: number;
-    };
-  }[],
-): ProviderSevenDayCacheSummary | null {
-  let cachedRead = 0;
-  let observedInput = 0;
-  let observedTurns = 0;
-  for (const response of responses) {
-    const read = response.totals.cached_read_tokens;
-    const input = response.totals.observed_cache_input_tokens;
-    if (typeof read === "number" && typeof input === "number" && input > 0) {
-      cachedRead += Math.max(0, read);
-      observedInput += Math.max(0, input);
-      observedTurns += Math.max(0, response.totals.observed_cache_turns);
-    }
-  }
-  if (observedTurns <= 0 || observedInput <= 0) return null;
-  return {
-    cachedShare: Math.min(1, Math.max(0, cachedRead / observedInput)),
-    observedTurns,
-  };
+export function useTurnModelActivity(
+  sessionId: string,
+  watermark: number,
+  active: boolean,
+): boolean {
+  return useStoreSelector(
+    (state) => active && hasTurnModelActivity(state.timelines.get(sessionId), watermark),
+  );
 }

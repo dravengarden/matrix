@@ -15,6 +15,28 @@ impl From<&'static str> for Failure {
     }
 }
 
+/// Whether the worker of `child` may not start yet. The child shows why.
+pub(super) fn held(state: &AppState, child: &str) -> bool {
+    let reason = provider_accounts::controls::start_held(&state.accounts, child, true);
+    if let Some(reason) = reason {
+        session_maintenance::wait(&state.hub, child, reason);
+    }
+    reason.is_some()
+}
+
+/// The time by which the launch of `record` is judged. What it waited for does
+/// not count: the end of a crash loop, and then its turn to start.
+pub(super) fn launch_time(state: &AppState, record: &Record) -> i64 {
+    let (now, created) = (now_ms(), record.created_at_ms);
+    let held = provider_accounts::controls::waited_until_ms(
+        &state.accounts,
+        &record.child_session_id,
+        now,
+    )
+    .map_or(0, |end| (end - created).max(0));
+    now - held
+}
+
 pub(super) async fn check_resume(
     state: &AppState,
     store: &Store,
@@ -110,6 +132,9 @@ pub async fn ready(
             .config_preferences(child)
             .ok_or("configuration_unavailable")?,
     };
+    if held(state, child) {
+        return Err(RETRY.into());
+    }
     resume_child(state, record).await?;
     state
         .supervisor

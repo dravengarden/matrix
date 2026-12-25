@@ -325,6 +325,7 @@ pub(crate) async fn prepare_workflow_agent_session(
 
     super::super::execution::sessions::schedule(state, &agent.session_id);
     let binding = await_worker_binding(state, &agent.session_id).await?;
+    await_start(state, store, agent).await?;
 
     if explicit_model_requested && !agent.model.trim().is_empty() {
         state
@@ -341,6 +342,37 @@ pub(crate) async fn prepare_workflow_agent_session(
     }
 
     Ok(binding)
+}
+
+/// While the Controller crashes in a loop, and then until its turn, the worker
+/// waits. The child shows why.
+async fn await_start(
+    state: &Arc<AppState>,
+    store: &crate::store::Store,
+    agent: &WorkflowAgentRecord,
+) -> Result<(), WorkflowError> {
+    let child = agent.session_id.as_str();
+    while let Some(reason) =
+        super::super::provider_accounts::controls::start_held(&state.accounts, child, true)
+    {
+        super::super::session_maintenance::wait(&state.hub, child, reason);
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let record = store.workflow_agent_by_id(&agent.agent_id).await;
+        if let Ok(record) = record
+            && !record.is_some_and(|record| {
+                matches!(
+                    record.state,
+                    WorkflowAgentState::Starting | WorkflowAgentState::Running
+                )
+            })
+        {
+            return Err(WorkflowError::new(
+                "agent_aborted",
+                "workflow child agent was stopped before its worker started",
+            ));
+        }
+    }
+    Ok(())
 }
 
 async fn await_worker_binding(
@@ -457,6 +489,7 @@ pub(crate) async fn dispatch_agent_turn(
     text.push_str("</cowboy_workflow_turn>\n\n");
     text.push_str(prompt);
 
+    await_start(state, store, agent).await?;
     let command_id = format!("wf-turn-{}-{}", agent.agent_id, agent.active_turn_seq);
     let worker_epoch = state.supervisor.active_worker_epoch(&agent.session_id);
     let claimed = store

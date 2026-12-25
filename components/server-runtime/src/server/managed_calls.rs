@@ -21,7 +21,7 @@ mod notice_delivery;
 #[cfg(test)]
 pub(in crate::server) use notice_delivery::complete_and_notify;
 mod p10_gate;
-mod runner;
+pub(in crate::server) mod runner;
 mod selection;
 pub(super) use selection::skills::preset_matches;
 mod wait_observation;

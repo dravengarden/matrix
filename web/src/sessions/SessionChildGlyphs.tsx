@@ -103,6 +103,7 @@ export function ChildLeadingGlyph({ row }: { row: SessionChildRow }): React.JSX.
         providerUpdate={s.provider_update}
         resourceWait={s.resource_wait}
         resourceWaitKind={s.resource_wait_kind}
+        resourceWaitAction={s.resource_wait_action}
       />
     );
   }

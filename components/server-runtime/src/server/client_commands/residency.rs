@@ -1,5 +1,9 @@
 use super::{AppState, Inbound, ProductPrincipal, session_id_from_sync_state};
 
+pub fn is_submit(command: &serde_json::Result<Inbound>) -> bool {
+    matches!(command, Ok(Inbound::Submit { .. }))
+}
+
 /// The session a command addresses, for refusal and error attribution.
 pub fn command_session_id(cmd: &Inbound) -> Option<String> {
     match cmd {

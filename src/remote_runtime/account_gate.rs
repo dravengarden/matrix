@@ -31,6 +31,21 @@ pub enum Admission {
 /// Reads the account of a session. `true` takes the start it admits.
 pub type Gate = Arc<dyn Fn(&SessionMeta, bool) -> Admission + Send + Sync>;
 
+/// What a frame has to do with the start of a worker.
+#[derive(Clone, Copy, Debug)]
+pub enum Step<'a> {
+    /// It would start one.
+    Asks,
+    /// It starts one now.
+    Goes,
+    /// The prompt with this client message id, for a worker that is not there yet.
+    Prompt(Option<&'a str>),
+}
+
+/// Whether the session may not do that now, because the Controller crashes in a
+/// loop. Reads no Hub and no runtime.
+pub type Brake = Arc<dyn Fn(&SessionMeta, Step<'_>) -> bool + Send + Sync>;
+
 /// How a turn or a worker of a session failed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Failure {
@@ -49,6 +64,7 @@ pub type Recorder =
 pub(super) struct AccountGate {
     gate: parking_lot::Mutex<Option<Gate>>,
     recorder: parking_lot::Mutex<Option<Recorder>>,
+    brake: parking_lot::Mutex<Option<Brake>>,
     waking: Arc<AtomicBool>,
 }
 
@@ -56,6 +72,52 @@ impl RemoteRuntime {
     pub fn set_account_gate(&self, gate: Gate, recorder: Recorder) {
         *self.shared.account_gate.gate.lock() = Some(gate);
         *self.shared.account_gate.recorder.lock() = Some(recorder);
+    }
+
+    pub fn set_start_brake(&self, brake: Brake) {
+        *self.shared.account_gate.brake.lock() = Some(brake);
+    }
+
+    /// Whether a live process here owns the session.
+    #[must_use]
+    pub fn has_worker(&self, session_id: &str) -> bool {
+        has_worker(&self.shared, session_id)
+    }
+}
+
+fn has_worker(shared: &Shared, session: &str) -> bool {
+    shared.workers.lock().get(session).is_some_and(|worker| {
+        worker.has_connected_owner()
+            && !matches!(worker.state, WorkerState::Exited | WorkerState::Crashed)
+    })
+}
+
+/// Whether `command` would start a worker while that is not allowed. It stays
+/// pending, and the heartbeat asks again. Do not hold transport locks.
+pub(super) fn brakes(shared: &Shared, meta: &SessionMeta, command: &CoreCommand) -> bool {
+    let step = match command {
+        CoreCommand::Steer { .. } => return false,
+        // They replace the worker that is there.
+        CoreCommand::StopSession { .. } | CoreCommand::RecoverExecutionSession { .. } => Step::Asks,
+        _ if has_worker(shared, &meta.id) => return false,
+        CoreCommand::Prompt { cmid, .. } => Step::Prompt(cmid.as_deref()),
+        _ => Step::Asks,
+    };
+    let brake = shared.account_gate.brake.lock().clone();
+    brake.is_some_and(|brake| brake(meta, step))
+}
+
+/// `command` of `meta` is written next. [`brakes`] let it pass; a start that it
+/// was allowed is used up. Callers may hold transport locks.
+pub(super) fn goes(shared: &Shared, meta: &SessionMeta, command: &CoreCommand) {
+    let brake = shared.account_gate.brake.lock().clone();
+    if let Some(brake) = brake
+        && !matches!(
+            command,
+            CoreCommand::Steer { .. } | CoreCommand::Prompt { .. }
+        )
+    {
+        brake(meta, Step::Goes);
     }
 }
 

@@ -23,7 +23,7 @@ use std::sync::Arc;
 
 use super::super::{
     folder_defaults,
-    session_api::{apply_creation_settings, finalize_creation},
+    session_api::{apply_creation_settings, finalize_creation, new_session_id},
     session_births,
 };
 #[cfg(test)]
@@ -551,6 +551,19 @@ fn is_draining(machine: &crate::store::MachineRecord) -> bool {
         .draining
 }
 
+/// The preparation begins when `preparing` no longer holds its place.
+fn preparation(
+    state: &Arc<AppState>,
+    session_id: &str,
+    preparing: Option<InheritancePreparation>,
+) -> impl FnOnce() + Send + use<> {
+    let (state, session_id) = (Arc::clone(state), session_id.to_owned());
+    move || {
+        drop(preparing);
+        schedule(&state, &session_id);
+    }
+}
+
 async fn create_checked(
     state: &Arc<AppState>,
     authenticated: &AuthenticatedProductRequest,
@@ -613,9 +626,12 @@ async fn create_checked(
     if !accepts(&generation.behavior, &executor) {
         return Err("This installed Provider cannot run tools in the selected environment".into());
     }
-    let session_id = request
-        .reserved_id
-        .unwrap_or_else(|| crate::server::session_create_replay::session_id(state));
+    let session_id = new_session_id(
+        state,
+        authenticated,
+        request.reserved_id,
+        request.initial_prompt.as_deref(),
+    );
     let mut registration = state.supervisor.prepare_session_on_with_id(
         &session_id,
         &request.provider,
@@ -726,12 +742,7 @@ async fn create_checked(
         );
     }
     finalize_creation(state, &authenticated.principal, &session_id).await?;
-    let (held, session) = (Arc::clone(state), session_id.clone());
-    let prepare = move || {
-        drop(preparing);
-        schedule(&held, &session);
-    };
-    session_births::finish(birth, prepare).await;
+    session_births::finish(birth, preparation(state, &session_id, preparing)).await;
     state
         .hub
         .session_info(&session_id)

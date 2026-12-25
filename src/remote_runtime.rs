@@ -32,7 +32,7 @@ use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::core::{Event, Hub, Status, config_option_accepts};
+use crate::core::{Event, Hub, Status, config_option_accepts, wait_reason};
 
 pub mod account_gate;
 pub mod account_stop;
@@ -64,6 +64,7 @@ mod pending_commands;
 mod prompt_tracking;
 mod protocol_gate;
 pub mod pump_observation;
+mod refused_start;
 mod reset_admission;
 mod reset_lifecycle;
 pub mod session_agent_advance;
@@ -251,6 +252,8 @@ pub struct Shared {
     /// before the Machine reported its launch. A rejected declaration
     /// restores `Exited`; any worker snapshot replaces the projection.
     optimistic_revivals: Mutex<HashSet<String>>,
+    /// Workers the Machine reported on another release than their session's.
+    other_releases: refused_start::OtherReleases,
     highwaters: Mutex<Arc<RuntimeHighwaters>>,
     /// Per-connection earliest unresolved `runtime_seq` per `(session_id, worker_epoch)`.
     /// Withholds cumulative `Frame::Ack` and out-of-order projection past any
@@ -413,6 +416,7 @@ impl RemoteRuntime {
                 reset_terminated_epochs: Mutex::new(HashSet::new()),
                 reset_replacements: Mutex::new(HashMap::new()),
                 optimistic_revivals: Mutex::new(HashSet::new()),
+                other_releases: refused_start::OtherReleases::default(),
                 highwaters: Mutex::new(Arc::new(RuntimeHighwaters::new())),
                 unresolved_highwater_floors: Mutex::new(HashMap::new()),
                 snapshot_admission: native_admission::SnapshotAdmission::default(),
@@ -524,6 +528,7 @@ impl RemoteRuntime {
                 reset_terminated_epochs: Mutex::new(HashSet::new()),
                 reset_replacements: Mutex::new(HashMap::new()),
                 optimistic_revivals: Mutex::new(HashSet::new()),
+                other_releases: refused_start::OtherReleases::default(),
                 highwaters: Mutex::new(Arc::new(RuntimeHighwaters::new())),
                 unresolved_highwater_floors: Mutex::new(HashMap::new()),
                 snapshot_admission: native_admission::SnapshotAdmission::default(),
@@ -785,6 +790,33 @@ impl RemoteRuntime {
             && self.shared.pending_worker_events.lock().is_empty()
     }
 
+    /// Whether the Machine has said that it has no worker for this session.
+    /// Before its first inventory is read, after it connects, a missing worker
+    /// only means that nobody asked yet.
+    #[must_use]
+    pub fn reports_no_worker(&self, session_id: &str) -> bool {
+        self.connected()
+            && self.shared.inventory_seen.load(Ordering::Acquire)
+            && !self
+                .shared
+                .pending_inventory
+                .lock()
+                .contains_key(session_id)
+            && !self
+                .shared
+                .pending_worker_events
+                .lock()
+                .contains_key(session_id)
+            && !self.has_worker(session_id)
+    }
+
+    /// The state between a connection and the Machine's first inventory.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn await_inventory_for_test(&self, awaiting: bool) {
+        let seen = &self.shared.inventory_seen;
+        seen.store(!awaiting, Ordering::Release);
+    }
+
     /// Negotiated runtime broker protocol (zero before the first handshake).
     pub fn protocol(&self) -> u16 {
         self.shared.protocol.load(Ordering::Acquire)
@@ -802,18 +834,6 @@ impl RemoteRuntime {
     pub fn has_command_for(&self, session_id: &str) -> bool {
         let pending = self.shared.pending.lock();
         (pending.values()).any(|command| command.session_id() == Some(session_id))
-    }
-
-    #[must_use]
-    pub fn has_worker(&self, session_id: &str) -> bool {
-        self.shared
-            .workers
-            .lock()
-            .get(session_id)
-            .is_some_and(|worker| {
-                worker.has_connected_owner()
-                    && !matches!(worker.state, WorkerState::Exited | WorkerState::Crashed)
-            })
     }
 
     /// The connected worker's actual options, never the Hub's optimistic UI
@@ -2251,7 +2271,8 @@ async fn account_admits(
         return Ok(true);
     };
     if shared.attempted_sends.lock().contains(key)
-        || account_gate::admits(shared, &meta, command, false)
+        || (!account_gate::brakes(shared, &meta, command)
+            && account_gate::admits(shared, &meta, command, false))
     {
         return Ok(true);
     }
@@ -2462,6 +2483,7 @@ async fn apply_command_ack(
     command: Option<CoreCommand>,
     parked_ambiguous: bool,
 ) {
+    let reason = refused_start::explain(shared, &session_id, reason);
     snapshot::clear_departing_cleanup_on_ack(
         shared,
         &session_id,
@@ -2537,7 +2559,8 @@ async fn apply_command_ack(
         && shared.optimistic_revivals.lock().remove(&session_id)
         && shared.hub.status(&session_id) == Some(Status::Starting)
     {
-        shared.hub.set_status(&session_id, Status::Exited, None);
+        let why = reason.clone().filter(|why| wait_reason::refused_start(why));
+        shared.hub.set_status(&session_id, Status::Exited, why);
     }
     if accepted && matches!(&command, Some(CoreCommand::Prompt { .. })) {
         let of = crate::core::Of::Command(&command_id);

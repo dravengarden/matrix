@@ -240,6 +240,8 @@ impl Hub {
             (s.editing, s.editing_token) = (None, None);
             s.delivery_hold = None;
             s.committed_wakeup = None;
+            // A worker that an actor starts is never started by hand.
+            s.sent_by_hand.clear();
             // The timers of the actor find them again.
             s.deferred_scheduled_drafts.clear();
             let scheduled = |draft: QueuedMessage| draft.schedule.is_some().then_some(draft.id);
@@ -387,6 +389,10 @@ mod tests {
         ),
         ("an index of another field", "dispatched_origin_order"),
         (
+            "ends: neither the actor nor a session that comes back starts by hand",
+            "sent_by_hand",
+        ),
+        (
             "stays with the Hub, which still has the worker and the transcript",
             "worker_background startup_history_only pending_actions usage_evidence \
              compaction_usage history_boundary code_incarnation machine_lineage runtime_epochs \
@@ -439,6 +445,29 @@ mod tests {
         let leaving = hub.session_leaving("s").unwrap();
         assert_eq!(leaving.reasons, Vec::<&str>::new());
         assert!(hub.session_leaving("other").is_none());
+    }
+
+    #[tokio::test]
+    async fn what_a_person_sent_by_hand_starts_nothing_once_the_session_left() {
+        let hub = hub();
+        let session = "s";
+        hub.set_paused(session, true);
+        let person = crate::prompt_origin::RequestCaller::Person;
+        let id = Some("typed".to_owned());
+        let send = async { hub.submit(session, "go".to_owned(), Vec::new(), id, &person) };
+        assert!(crate::core::signed_in(true, send).await.admitted());
+        assert!(hub.sent_by_hand(session, "typed"));
+
+        let left = hub.fence_for_actor(session).unwrap();
+        hub.left_for_actor(session);
+        assert!(!hub.sent_by_hand(session, "typed"));
+        let back = Returning {
+            queue: left.queue,
+            ..Returning::default()
+        };
+        hub.returned_from_actor(session, back);
+        assert!(hub.has_queued_cmid(session, "typed"));
+        assert!(!hub.sent_by_hand(session, "typed"));
     }
 
     #[test]

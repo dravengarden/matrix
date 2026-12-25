@@ -95,9 +95,20 @@ pub fn hold_reason(state: &Arc<AppState>, session: &str) -> Option<String> {
 /// Why the session's queue waits although its account is open: another one
 /// started just now. `take` starts it. The Machine write asks its own pace
 /// again; what that would refuse stays in the queue, where a restart finds it.
-pub fn start_wait(state: &Arc<AppState>, meta: &SessionMeta, take: bool) -> Option<&'static str> {
+///
+/// In a crash loop only a person starts a worker, in a session made by hand
+/// (`crash_brake`).
+pub fn start_wait(
+    state: &Arc<AppState>,
+    meta: &SessionMeta,
+    take: bool,
+    asked: &crate::core::Asked,
+) -> Option<&'static str> {
     if !holds(meta) {
         return None;
+    }
+    if crash_brake::holds_back(state, meta, take, asked) {
+        return Some(wait_reason::CRASH_LOOP);
     }
     let controls = of(state)?;
     let paces = &controls.cache.claude_paces;
@@ -135,6 +146,9 @@ pub fn run_turn(
         return Ok(None);
     }
     let cache = &state.account_controls;
+    if let Some(rest) = cache.brake_rest() {
+        return Err(rest);
+    }
     let paces = &cache.claude_paces;
     let sessions = paces.both().map(|pace| pace.before_run(account.as_str()));
     let sessions = sessions.into_iter().max().flatten();

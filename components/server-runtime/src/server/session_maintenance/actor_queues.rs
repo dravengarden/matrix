@@ -69,6 +69,11 @@ impl ActorHead {
         }
     }
 
+    /// Who wants it to leave. The queue of an actor does not say who that was.
+    pub(super) fn asked(&self) -> crate::core::Asked {
+        crate::core::Asked::of(self.cmid.as_deref(), None)
+    }
+
     pub(super) fn drain(&self, session: &str, waits: bool) -> ActorDrain {
         ActorDrain {
             session: session.to_owned(),

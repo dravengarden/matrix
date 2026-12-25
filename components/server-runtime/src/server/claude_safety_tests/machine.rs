@@ -22,6 +22,9 @@ const QUIET: Duration = Duration::from_secs(5);
 const CRASHED_REFUSAL: &str =
     "unhanded: crashed worker is draining for rollout; retry on replacement";
 
+/// The same, for a worker that is still there on another release.
+const RELEASE_REFUSAL: &str = "session subscription cannot change through worker adoption";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Delivered {
     pub(super) session: String,
@@ -87,6 +90,8 @@ struct State {
     /// Every prompt is refused, for this reason.
     refuses: Option<&'static str>,
     refusals: usize,
+    /// When each of them was refused, with its message ID.
+    refused_at: Vec<(String, Instant)>,
     /// Keep every event of a worker from the Controller until it connects anew.
     holds_events: bool,
     /// Still answer commands while it does.
@@ -110,6 +115,8 @@ struct State {
     overlapping: usize,
     /// Workers started or replaced.
     launches: usize,
+    /// Starts refused because the session still had a worker of another release.
+    refused_for_release: usize,
     /// Messages for a turn that was running.
     steered: usize,
     /// Turns the Controller asked to cancel.
@@ -271,6 +278,18 @@ impl Machine {
 
     pub(super) fn refusals(&self) -> usize {
         self.0.lock().refusals
+    }
+
+    /// When the prompt `id` was refused.
+    pub(super) fn refused_at(&self, id: &str) -> Vec<Instant> {
+        let state = self.0.lock();
+        let of = state.refused_at.iter().filter(|(refused, _)| refused == id);
+        of.map(|(_, at)| *at).collect()
+    }
+
+    /// The agent of `session` has failed, and the Controller has not heard it.
+    pub(super) fn crash_unheard(&self, session: &str) {
+        self.0.lock().workers.get_mut(session).unwrap().crashed = true;
     }
 
     /// The Machine refuses this command only now.
@@ -527,6 +546,17 @@ impl Machine {
         self.0.lock().launches
     }
 
+    /// The worker of `session` was started on another release than the session's.
+    pub(super) fn started_on(&self, session: &str, version: &str) {
+        let mut state = self.0.lock();
+        let worker = state.workers.get_mut(session).unwrap();
+        worker.launch.as_mut().unwrap().provider_version = version.into();
+    }
+
+    pub(super) fn refused_for_release(&self) -> usize {
+        self.0.lock().refused_for_release
+    }
+
     pub(super) fn steered(&self) -> usize {
         self.0.lock().steered
     }
@@ -766,6 +796,19 @@ fn command_received(state: &mut State, command: CoreCommand) {
                     return;
                 }
                 let gone = |worker: &Worker| worker.crashed || worker.asleep;
+                let other =
+                    |launch: &StartSession| launch.provider_version != session.provider_version;
+                let old = state.workers.get(&id).filter(|worker| !gone(worker));
+                if old.is_some_and(|old| old.launch.as_ref().is_some_and(other)) {
+                    state.refused_for_release += 1;
+                    return state.send(Frame::CommandAck {
+                        busy: None,
+                        session_id: id.clone(),
+                        command_id: format!("ensure:{id}"),
+                        accepted: false,
+                        reason: Some(RELEASE_REFUSAL.into()),
+                    });
+                }
                 if state.workers.get(&id).is_none_or(gone) {
                     state.start(&id, session);
                     if fails_to_start(state, &id, format!("ensure:{id}")) {
@@ -880,6 +923,8 @@ fn command_received(state: &mut State, command: CoreCommand) {
             }
             if let Some(reason) = refuses {
                 state.refusals += 1;
+                let id = cmid.unwrap_or_default();
+                state.refused_at.push((id, Instant::now()));
                 for _ in 0..2 {
                     state.send(Frame::CommandAck {
                         busy: None,

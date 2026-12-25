@@ -212,7 +212,7 @@ pub fn command_authored_cmid(cmd: &Inbound) -> Option<String> {
     }
 }
 
-pub use residency::command_session_id;
+pub use residency::{command_session_id, is_submit};
 
 /// Take or release this connection's queue edit hold.
 #[allow(clippy::too_many_arguments)]
@@ -450,6 +450,13 @@ pub fn reset_session_command(
         provider_accounts::retirement::session_refusal(&state.accounts, &session_id)
     {
         return ControlFlow::Continue(Err(refusal.to_owned()));
+    }
+    // The worker keeps its context while no other one may start.
+    if let Some(info) = state.hub.session_info(&session_id)
+        && state.supervisor.has_live_worker(&session_id)
+        && provider_accounts::controls::braked(&state.accounts, &info.meta)
+    {
+        return ControlFlow::Continue(Err(crate::core::wait_reason::CRASH_LOOP.to_owned()));
     }
     {
         if state.hub.session_info(&session_id).is_some_and(|info| {

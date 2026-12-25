@@ -3,6 +3,7 @@
 //! the long-running scheduler, reconciliation and dispatcher tasks.
 
 use super::{
+    provider_accounts::controls::Starts,
     stop_deadline::{StopDeadline, TASKS},
     *,
 };
@@ -363,12 +364,46 @@ pub fn spawn_notifications(state: &Arc<AppState>) -> tokio::task::JoinHandle<()>
     ))
 }
 
+/// The signal to stop with its deadline, and the record of this start.
+#[must_use]
+pub fn begin_starts(
+    data_dir: &std::path::Path,
+) -> (
+    watch::Sender<bool>,
+    watch::Receiver<bool>,
+    StopDeadline,
+    Arc<Starts>,
+) {
+    // Before the record: from then on a stop has to be told from a crash.
+    let asked = super::stop_signal();
+    let starts = Starts::begin(data_dir);
+    tokio::spawn(stop_before_serving(asked, Arc::clone(&starts)));
+    let (signal, shutdown, stop) = super::stop_deadline::channel();
+    (signal, shutdown, stop, starts)
+}
+
+/// A stop during the start still ends the process at once, as it does without
+/// a handler. It is only recorded first, so that it does not look like a crash.
+async fn stop_before_serving(asked: impl Future<Output = ()>, starts: Arc<Starts>) {
+    tokio::select! {
+        biased;
+        () = asked => {}
+        () = starts.serving() => return,
+    }
+    starts.stopping();
+    tracing::info!("asked to stop before the start was over");
+    std::process::exit(0);
+}
+
 /// Starts the prompt dispatcher that drains the Hub's ready queue into
-/// agents, and records its liveness in runtime health.
+/// agents, and records its liveness in runtime health. Nothing may start a
+/// session before it: this is where a crash loop is told.
 pub fn spawn_dispatcher(
     state: &Arc<AppState>,
     dispatch_rx: mpsc::Receiver<DispatchReq>,
+    starts: &Starts,
 ) -> tokio::task::JoinHandle<()> {
+    starts.apply(&state.accounts);
     super::mcp_bindings::launch::start(state);
     // Account controls settle reservations and fences the dispatcher relies on.
     super::provider_accounts::controls::start(&state.accounts);
