@@ -826,14 +826,19 @@ pub(in crate::remote_runtime) fn recover_pending_prompts_on_disconnect(shared: &
             if was_optimistic_revival && shared.hub.status(&session_id) == Some(Status::Starting) {
                 shared.hub.set_status(&session_id, Status::Exited, None);
             }
+            let reason = "Machine runtime disconnected before prompt handoff; returned to queue";
+            // Its actor keeps the same wait by itself.
+            let end = never_left(crate::core::MACHINE_CONNECTION_WAIT, true);
+            if (shared.hub).end_actor_prompt(&session_id, Of::Command(&key), end) {
+                super::super::prompt_tracking::retire_command(shared, &session_id, &key);
+                (shared.hub).broadcast_error(Some(session_id), reason.to_owned());
+                continue;
+            }
             requeue_rejected_command(
                 shared,
                 &session_id,
                 Some(removed_cmd),
-                Some(
-                    "Machine runtime disconnected before prompt handoff; returned to queue"
-                        .to_owned(),
-                ),
+                Some(reason.to_owned()),
             );
             // The handoff ended the prompt's wait. Without a new one nothing
             // sends it again while the session has no worker. The row comes

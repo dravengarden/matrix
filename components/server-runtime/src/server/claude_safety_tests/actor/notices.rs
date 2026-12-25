@@ -21,7 +21,7 @@ fn work(command: ToSession) -> Command {
     }
 }
 
-fn tell(notice: &str) -> Command {
+pub(super) fn tell(notice: &str) -> Command {
     work(ToSession::Tell {
         notice: notice.into(),
         text: format!("text of {notice}"),
@@ -419,7 +419,7 @@ async fn a_notice_waits_while_the_notices_move() {
 }
 
 /// The prompt that leaves came back, for a reason that passes.
-fn returned(host: &Host) -> Command {
+pub(super) fn returned(host: &Host) -> Command {
     let epoch = state(host, "s").sent.unwrap().epoch;
     let rule = Rule::Returned {
         epoch,
