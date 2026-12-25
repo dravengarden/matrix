@@ -156,6 +156,13 @@ implements `RustActor` for it, and `with_rust_actor` adds it to the Home:
 - Only the Controller gives commands. The HTTP turn endpoint reaches Packs only.
 - Effects run through the same handlers and rules as those of a Pack. A prompt
   is Class 3, goes out once and spaced, and passes the account gates.
+- Delivery never waits for a Pack. Sessions, the other Rust actors and Packs have
+  16 places each, and a place is free again as soon as its own turn is over.
+- Packs keep to their own names. A proposal of a Pack with a message to a Rust
+  actor, or with an effect ID that Core builds, is refused before the commit
+  (`actor_runtime/names.rs`).
+- A session takes a message about work from the actor of that work only. The
+  notices of a session speak for it, and for its watches of other sessions.
 - Rust slots do not appear among the Pack components in the diagnostics, because
   they have no generations. They work while no Pack is deployed.
 
@@ -171,6 +178,11 @@ Source: `components/server-runtime/src/actor_runtime/rust_actor.rs`.
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/rust_actor.rs::a_message_that_panics_counts_as_failed_and_is_parked`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/rust_actor.rs::an_effect_of_a_rust_actor_runs_once_and_reports_back`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/rust_actor.rs::a_rust_actor_needs_no_pack`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/driver/apart.rs::packs_that_hang_delay_no_rust_actor`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/driver/apart.rs::a_crash_while_delivering_loses_and_repeats_nothing`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/rust_actor.rs::a_pack_cannot_take_the_effect_id_of_a_rust_actor`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/rust_actor.rs::a_pack_sends_nothing_to_a_rust_actor`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/session_actor/leases.rs::only_the_work_itself_changes_its_lease`
 
 Sessions therefore do not depend on workerd. Stop works in Core: it fences the
 worker generation, stops the process and then tells the actor.

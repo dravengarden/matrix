@@ -1,6 +1,6 @@
 //! Rust actors beside a Pack, over a real ledger.
 use super::*;
-use crate::actor_ledger::{Connection, CoreTables, DeliveryCounts, EffectClass};
+use crate::actor_ledger::{Connection, CoreMessage, CoreTables, DeliveryCounts, EffectClass};
 use futures::future::BoxFuture;
 use serde::Deserialize;
 use tokio::sync::watch;
@@ -245,13 +245,59 @@ async fn names_decide_who_evaluates_an_actor() -> Result<()> {
     let forged = json!({"type":"matrix.message","from":"x","payload":1});
     assert!(ask(&host, "tally:a", "op", forged).await.is_err());
 
-    // A Pack reaches a new Rust actor by its name, and gets answers.
-    let mut turn = request(epoch, "actor", "op", 0);
-    turn.input["messages"] = json!([{"recipient":"tally:new","payload":"hi"}]);
-    turn.input["wakes"] = json!([]);
-    host.turn(&turn).await?;
+    // Core reaches a new Rust actor by its name.
+    say(&host, "tally:new", "hi").await?;
     assert_eq!(host.deliver_due().await?, 1);
-    assert_eq!(heard(&host, "tally:new"), json!(["actor: \"hi\""]));
+    assert_eq!(heard(&host, "tally:new"), json!(["matrix.core: \"hi\""]));
+    host.shutdown().await?;
+    Ok(())
+}
+
+/// A message to the Rust actor `recipient`.
+async fn say(host: &Host, recipient: &'static str, text: &'static str) -> Result<()> {
+    let ledger = host.ledger();
+    let send = ledger.core::<Rows, _>(WriteClass::Control, move |tx| {
+        tx.send(&CoreMessage {
+            owner_scope: AUTH.owner_scope,
+            component: Tally::COMPONENT,
+            recipient,
+            payload: json!(text).to_string().as_bytes(),
+        })
+    });
+    assert!(send.await?);
+    Ok(())
+}
+
+/// Not even to one that this Home does not run.
+#[tokio::test]
+async fn a_pack_sends_nothing_to_a_rust_actor() -> Result<()> {
+    let dir = tempdir()?;
+    let host = tally(dir.path()).await?;
+    ask(&host, "tally:a", "1", json!({"add":1})).await?;
+    let before = host.scalar("SELECT count(*) FROM log");
+    let mut turn = request(host.ledger().epoch(), "actor", "op", 0);
+    for recipient in [
+        "tally:a",
+        "session:s",
+        "notices:s",
+        "call:c",
+        "approvals:s",
+        "task:t",
+        "workflow:w",
+        "library",
+        "catalog:c",
+        "principal:p",
+    ] {
+        turn.input["messages"] =
+            json!([{"recipient":"next","payload":1},{"recipient":recipient,"payload":1}]);
+        let error = host.turn(&turn).await.unwrap_err();
+        assert_eq!(error.to_string(), "recipient not for a Pack", "{recipient}");
+    }
+    assert_eq!(host.scalar("SELECT count(*) FROM log"), before);
+    assert_eq!(host.scalar("SELECT count(*) FROM deliveries"), 0);
+    // Packs still reach each other.
+    turn.input["messages"] = json!([{"recipient":"swarm:s","payload":1}]);
+    host.turn(&turn).await?;
     host.shutdown().await?;
     Ok(())
 }
@@ -281,10 +327,7 @@ async fn messages_wakes_and_undelivered_mail_reach_a_rust_actor() -> Result<()> 
 async fn a_message_that_panics_counts_as_failed_and_is_parked() -> Result<()> {
     let dir = tempdir()?;
     let host = tally(dir.path()).await?;
-    let mut turn = request(host.ledger().epoch(), "actor", "op", 0);
-    turn.input["messages"] = json!([{"recipient":"tally:a","payload":"poison"}]);
-    turn.input["wakes"] = json!([]);
-    host.turn(&turn).await?;
+    say(&host, "tally:a", "poison").await?;
     host.ledger().write(WriteClass::Control, |home| {
         home.delivery_failed(1, super::super::driver::MAX_ATTEMPTS - 1, 0, false, "again")
     })?;

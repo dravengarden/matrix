@@ -33,6 +33,10 @@ pub(super) fn is_own_effect(id: &str) -> bool {
     EFFECTS.iter().any(|prefix| id.starts_with(prefix))
 }
 
+pub(super) fn is_rust_actor(name: &str) -> bool {
+    ACTORS.iter().any(|prefix| name.starts_with(prefix))
+}
+
 pub(super) fn actors() -> &'static [&'static str] {
     ACTORS
 }

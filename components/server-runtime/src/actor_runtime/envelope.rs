@@ -105,6 +105,12 @@ pub(super) fn proposal(output: Value) -> Result<Proposal> {
             "effect ID not for a Pack"
         );
     }
+    for message in &proposal.messages {
+        ensure!(
+            !names::is_rust_actor(&message.recipient),
+            "recipient not for a Pack"
+        );
+    }
     Ok(proposal)
 }
 
