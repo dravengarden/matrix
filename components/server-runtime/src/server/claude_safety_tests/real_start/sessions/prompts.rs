@@ -304,8 +304,12 @@ struct InLedger {
     step: Option<String>,
 }
 
+pub(super) fn state_file(dir: &Path) -> PathBuf {
+    state(dir).join("home.sqlite3")
+}
+
 fn in_ledger(dir: &Path) -> InLedger {
-    let db = Connection::open(state(dir).join("home.sqlite3")).unwrap();
+    let db = Connection::open(state_file(dir)).unwrap();
     let query = "SELECT execution, outcome, may_have_sent, (SELECT state FROM actors
         WHERE actor=?) FROM effects WHERE class=3 ORDER BY receipt DESC LIMIT 1";
     let read = db.query_row(query, [format!("session:{MOVED}")], |row| {

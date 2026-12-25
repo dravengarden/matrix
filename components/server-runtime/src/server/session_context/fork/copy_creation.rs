@@ -39,7 +39,8 @@ pub(super) async fn create_duplicate_destination(
     state: &Arc<AppState>,
     auth: &AuthenticatedProductRequest,
     id: &str,
-    source_title: &str,
+    source: &SessionMeta,
+    selection: &NextAgent,
     plan: &DuplicatePlan,
     request: &DuplicateRequest,
     binding: Option<agents::Binding>,
@@ -47,6 +48,16 @@ pub(super) async fn create_duplicate_destination(
     runtime_machine_id: Option<String>,
     project: String,
 ) -> Result<(), String> {
+    let mut seed = Seed {
+        title: Some(marked_title(&source.title, COPY)),
+        preferences: request.config.clone(),
+        by_owner: auth.caller.is_person(),
+        ..Seed::default()
+    };
+    if selection.inherit_settings {
+        seed.inherit = Some(Box::new((source.clone(), selection.clone())));
+        seed.drafts = state.hub.drafts_for_fork(id, &auth.caller)?;
+    }
     if let Err(error) = save(
         state,
         &plan.destination,
@@ -57,7 +68,7 @@ pub(super) async fn create_duplicate_destination(
             waiting: vec![Link {
                 session_id: id.to_owned(),
                 before: plan.before_seq,
-                title: source_title.to_owned(),
+                title: source.title.clone(),
             }],
             workspace_base: plan.ws_base.clone(),
             workspace_include_uncommitted: plan.ws_include_uncommitted,
@@ -95,6 +106,7 @@ pub(super) async fn create_duplicate_destination(
         context_sources: vec![],
         reserved_id: Some(plan.destination.clone()),
         retained_auth_generation: None,
+        seed,
     };
     let response =
         api_new_session(State(state.clone()), Extension(auth.clone()), Json(create)).await;

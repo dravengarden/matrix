@@ -6,7 +6,10 @@ use super::{Command, Event, Kind, Refusal, Release, Turn};
 type Done = Result<(), Refusal>;
 
 impl Turn<'_> {
-    pub(super) const fn refuse_trashed(&self) -> Done {
+    pub(super) fn refuse_trashed(&self) -> Done {
+        if self.s.change().is_some() {
+            return Err(Refusal::Stays(trash::Refusal::Changing));
+        }
         if self.s.trash.refuses_work() || self.s.trash.closing {
             return Err(Refusal::Trashed);
         }
@@ -45,7 +48,7 @@ impl Turn<'_> {
     }
 
     /// The same operation may ask again, and hears the same.
-    fn reserve(&mut self, operation: String, standing: trash::Standing) -> Done {
+    pub(super) fn reserve(&mut self, operation: String, standing: trash::Standing) -> Done {
         match &self.s.reserved_by {
             Some(by) if *by == operation => return Ok(()),
             Some(_) => return Err(Refusal::Stays(trash::Refusal::Changing)),
@@ -60,7 +63,7 @@ impl Turn<'_> {
 
     /// Repeating it, or a word of an operation that has nothing reserved,
     /// changes nothing.
-    fn release(&mut self, operation: &str, to: Release) -> Done {
+    pub(super) fn release(&mut self, operation: &str, to: Release) -> Done {
         if self.s.reserved_by.as_deref() != Some(operation) {
             return Ok(());
         }

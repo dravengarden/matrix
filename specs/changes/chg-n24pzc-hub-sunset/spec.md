@@ -405,7 +405,8 @@ nothing was sent. If nobody knows, the receipt says `unknown`: only that message
 may still leave, and a person looks at it before anything else does.
 
 A message to a *new* agent brings the session back to the Hub first, and this is
-meant to stay so until new sessions are actors themselves. The new session is one
+meant to stay so until new sessions are actors themselves. "Changing the
+context at an actor" has what follows then. The new session is one
 of the Hub's, the old one ends as history or in the Trash, and it must be idle for
 that anyway. So the queue goes over in the one transaction of the main Store that
 exists today, and the way to take it back is the tested one. Moving the rows from
@@ -1087,7 +1088,8 @@ refuse the write if one is missed.
 **One way in.** A new session is created as today, in the main Store, together
 with its experiment assignment and the row that other tables refer to. It moves
 before its first prompt. So new and old sessions use the same import. If the
-Controller stops in between, it is an ordinary Hub session.
+Controller stops in between, it is an ordinary Hub session. What replaces this is
+under [Sessions that begin at an actor](#sessions-that-begin-at-an-actor).
 
 1. Its transcript is in the ledger already (`TRANSCRIPTS`).
 2. No turn, no open effect, no unconfirmed prompt, no open operation and no
@@ -1465,6 +1467,344 @@ release and resume by a person send the rest of the queue once, and never the me
 
 **Rollback of a release:** ledger format `SESSIONS` means "sessions are actors". A
 release reads it before another one writes it, and the floor excludes older ones.
+
+#### Sessions that begin at an actor
+
+**Accepted on 2026-12-24, and built.** It is off; until a person switches it on, "One
+way in" above holds. The Hub
+must stop being where a session is born, or it can never be removed. This covers
+creation with or without a first prompt, the native fork, the linked copy, the
+successor of a context change ("Continue here"), and "Continue" of an automation.
+All of them already go through one function (`create_new_session`), and only its last
+part changes. The rest of the creation stays as it is: account, placement, policy,
+Agent revision and experiment.
+
+**Who takes part.** The creation begins at an actor only if all of this is true.
+Otherwise it takes today's path, without an error, and the log has the reason:
+
+- The Provider is in the list of the import (`PROVIDERS`, only Codex). Claude is
+  refused by name in the function that writes the birth, not only by its caller.
+  Antigravity follows when its sessions move.
+- The switch of this Provider is on. It is a setting, off by default. Only
+  `matrix operator session-moves --begin codex on|off` changes it.
+- This release and the host let sessions and transcripts move (their `Gate`), the
+  actors of this Controller run, and no hold of all sessions is set.
+- It is a Machine session of a person or an agent. The kinds under "Still to close"
+  stay outside.
+
+**The birth.** Before anything is written, the plan is complete: everything that the
+actor gets, which is title, options, pause, the first prompt with its blocks, origin
+and message ID, and the copied drafts of a fork. Code that today sets options after
+the registration also runs on the plan: the same functions write to a Hub that exists only
+for that (`session_births.rs`), so both ways of a creation have one set of rules. The
+plan is a row of `session_births` in the main Store, which no list of settings shows.
+
+| Step | Where | What | Who has the session after it |
+| --- | --- | --- | --- |
+| 0 | Ledger | The formats of sessions and transcripts are put in use, as before a first move | - |
+| 1a | Main Store, one transaction | The plan, and the mark "held" ("this session is being created") for a session that does not exist yet | - |
+| 1b | Main Store | Today's registration, unchanged: row in `sessions`, policy, experiment. The fence of the mark is there before the row | Nobody. The Hub knows it as one whose actor was not read yet: paused and busy, in no list |
+| 2 | Main Store | What stays outside the actor: folder, Tools and MCP, delegation contract, lineage of a fork. Each write can be repeated | Nobody |
+| 3 | Ledger | Its transcript, empty, by the existing move | Nobody |
+| 4 | Ledger, one commit | State, first prompt in the queue, its message ID, owner "actor", generation 1. **This decides.** It is the commit of the import (`Move::Actor`), so there is one way in. `Command::Begin` stores no prompt and stays for tests | The actor, which takes no command yet |
+| 5 | Main Store, one transaction | The mark becomes "moved", and the birth goes | The actor |
+| 6 | Memory | The session appears, the client gets its answer, and the preparation of the workspace starts | The actor |
+
+The Hub never has the session, and its first prompt is never a row of the Hub's
+queue. The rows in `sessions` stay empty where the actor decides, so the way back
+works as for any session.
+
+**A crash.** The start reads the birth beside the mark, before the first row of a
+session. An open birth is finished by the start, whatever the switch says now.
+
+| Crash after step | The start finds | It does | The first prompt |
+| --- | --- | --- | --- |
+| 0, 1a | Perhaps a plan and a mark, and no session | Both go. Nothing was created, and the ID is free again | Only the client has it |
+| 1b, 2, 3 | "held", a birth, no owner | Steps 3 to 5 from the birth. The session says that its creation was interrupted | Never left. It becomes a **draft** |
+| 4 | "held", a birth, owner "actor" | Step 5 | Never left. It is in the queue, and leaves once when the worker is ready |
+| 5 | "moved" | An ordinary session of an actor. The preparation goes on as today | As the actor stored it. The lane gives back what certainly did not leave; the rest is never repeated |
+
+A birth that cannot be finished, because it cannot be read or does not fit the
+ledger, leaves its session held and visible, with the reason. The start goes on, and
+the Hub never gets the session by itself. Only the owner's command for held sessions
+decides that, and the text of the prompt stays in the birth until then.
+
+The draft has a reason: after a crash in step 2 nobody knows whether Tools and
+permissions are complete, and no prompt may leave with others than the owner chose.
+Today the prompt is lost in this window. If the ledger is an older copy and the
+prompt had left before, a draft does not send it twice either.
+
+If the ledger cannot be read, the session is shown as unavailable and the birth
+stays. If step 3 or 4 fails without a crash, the Controller asks the ledger who has
+the session and repeats the step every two seconds. Then the plan in memory still
+holds, so the prompt keeps its place in the queue. The repetition writes only to the
+ledger. It starts no worker and sends nothing.
+
+**One first prompt, exactly once.**
+
+- Its message ID is made from the session ID, as today (`initial:<session>`,
+  `execution-initial:<session>`). Step 4 stores it in `core_session_commands`
+  together with the row, so the same ID is refused for the life of the session.
+- Only step 4 puts it anywhere from where a prompt can leave. That commit refuses a
+  session that has an owner or was ever with an actor.
+- It leaves by the lane of the actors, with their rule for an uncertain outcome:
+  never repeated by itself.
+
+**A repeated request.** The session ID is chosen before step 1 and does not change.
+
+- With `Idempotency-Key`: as today, the second one waits for the first and gets the
+  same answer. The stored receipt names the session ID; after a restart it finds the
+  row and answers "created, recovered".
+- Fork, copy and successor give the ID themselves. The function first looks at mark
+  and ledger: a finished one answers "there", an open birth is finished, and a birth
+  with another plan is a conflict. It never makes a second session.
+- "Continue" of an automation has no such ID. Two clicks are two sessions today, and
+  that stays.
+
+**What a client sees.** Nothing before step 6, then a session that starts, with its
+first prompt in the queue. If the ledger does not answer within ten seconds, the
+request ends with the usual 201 and the session ID; the session is listed as
+unavailable ("is being created") until it is finished. A refusal before step 1b is the same error as today,
+and takes the plan away again. A failure in step 2 also ends in an actor, with the
+first prompt as a draft and the session shown as failed with the reason.
+
+- *Why 201 and not 202.* The registration is committed by then, so the session is
+  created. 202 already has another meaning: "the receipt of this creation is not known
+  yet". The web client asks again when it hears that, and a stored 202 would be repeated
+  to it for ever. The same request ID gets the same 201 and session again.
+- *Trash, delete and stop* during a birth are refused with the reason, like every
+  command to a session that is not available, and change nothing. After step 6 they
+  work as for any session. If a birth stays open for good, the owner's command for held
+  sessions gives it to the Hub, and then it can be deleted.
+- *The workspace cannot be prepared.* This happens after step 6 and is as today: the
+  session shows the reason, and the prompt stays in the queue until a person retries.
+
+**Fork and linked copy.** The capture of the source and the record `staging` (for a
+copy: its receipt) come before step 1, as today. The birth has title, inherited and
+chosen options, and the copied drafts, so what the source does meanwhile changes
+nothing. The record becomes `pending` after step 5. While it says `staging` the actor
+sends nothing (`Context::fork_staging`), so a crash in between needs only the
+repetition of the same operation, as today. The drafts are in the new session once.
+If its actor takes long, the operation ends with an error that asks to repeat it.
+
+**"Continue" of an automation.** Title and draft are in the birth.
+
+**Successor.** The function (`session_births::successor`) takes the session ID and
+answers one of three: *begun*, *not begun* (nothing was written, also because the
+switch is off), or *open* (a birth exists and will be finished, or the session is
+unavailable). It never falls back to the Hub. The source gives
+nothing away before *begun*. It repeats the call with the same ID to learn that. What
+the source then gives, its queue and the message, goes from actor to actor like a
+draft. Until the source uses this function, it
+returns to the Hub first and its successor begins there, whatever the switch says.
+
+**Off again.** The switch decides only about the next creation. Sessions that began
+at an actor stay there and work. `matrix operator session-moves --to hub` brings them
+back like all others, with their prompts and drafts. The status shows the switch and
+the open births. The switch is `session_ledger:begin:<provider>` in `settings`, and no
+client sees it. `--begin codex on` is refused unless this release and the host let
+sessions move. To turn it on is a live step of its own, after the first moved sessions
+have proven themselves.
+
+**Still to close.** These begin in the Hub for now. Each has to be closed before the Hub
+can go.
+
+| Creation | Closed with |
+| --- | --- |
+| Children of managed calls | Stage 9, after the calls: the call then makes its child at an actor |
+| Workers of experiments | Stage 11, before the Hub goes; the assignment stays in the registration |
+| System sessions | Stage 11, before the Hub goes. The import refuses them too, so both need the same rule |
+| `local` sessions, without a Machine | Stage 11: moved to a Machine, or ended |
+| Antigravity, then Claude | When the sessions of that Provider move |
+
+**An older release** needs no new ledger format for this. A mark "held" makes every
+release that knows it show the session as unavailable, with the reason, whatever the
+ledger says: it neither restores nor removes it, and sends nothing. That is why the
+mark is "held" and not "moving", which would be removed. The table is only one more,
+which that release does not read, and its start ignores newer migrations. The next
+release that knows plans finishes the session. Step 0 keeps out every release that does
+not know the marks.
+
+Rehearsed on 2026-12-25 with batch 46 (`9b0d020f0`) as the older release, over a real
+start with a fake Machine, for a birth that stopped after step 1a, 1b and 4. It started
+three times on each, with actors, without them, and with them again. The session was
+held with the reason, and visible if it was registered. Trash, delete, purge and
+retention left the plan, the mark and the row as they were, nothing was sent for it,
+and another session worked. The new release then finished the two registered births and removed
+the third.
+
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/births.rs::an_interrupted_creation_ends_at_the_actor_and_sends_nothing`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/births.rs::a_session_that_was_never_registered_leaves_nothing`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/births.rs::a_creation_that_cannot_be_finished_stays_held_and_visible`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/births.rs::a_release_without_actors_leaves_an_open_creation_alone`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/births.rs::a_session_that_began_at_its_actor_goes_to_the_hub_and_can_be_deleted`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/births.rs::only_codex_begins_at_an_actor`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/beginnings.rs::a_new_session_begins_at_its_actor_and_sends_its_first_prompt_once`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/beginnings.rs::a_kill_at_any_step_of_a_creation_makes_one_whole_session_or_none`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/beginnings.rs::a_creation_that_takes_long_is_one_session_and_refuses_every_command`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/beginnings.rs::a_workspace_that_cannot_be_prepared_keeps_the_first_prompt`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/beginnings.rs::a_fork_and_a_copy_begin_at_their_actor_with_what_the_source_had`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/beginnings.rs::a_kill_while_a_fork_or_a_copy_begins_needs_only_the_same_operation`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/beginnings.rs::a_successor_begins_once_at_its_actor_or_not_at_all`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/beginnings.rs::the_switch_needs_the_host_and_never_takes_claude_or_antigravity`
+
+**Not tested.** "Continue" of an automation has no test over a real start, and two
+equal requests that arrive at the same moment are covered only by the tests of the
+receipt that all creations share.
+
+#### Changing the context at an actor
+
+**Built on 2026-12-25, dark.** A message to a new agent, and taking it back,
+bring the session to the Hub first today ("Handoff"). When the new session also
+begins at an actor, neither session needs the Hub.
+
+**Who takes part.** Only a session whose actor has it, and only if its successor
+begins at an actor (`session_births::successor`, for now Codex with the switch on).
+All others stay on the present path, and so does every session of Claude: it has no
+actor, and its successor is refused one. A change from Codex to Claude, or the other
+way round, also stays there.
+
+**The parts.** Two commands of the rules, one for each session, and an answer that
+stays in the ledger:
+
+- `HandOver {change}` holds the source. It is the reservation that the Trash uses
+  (`reserved_by`), with the name `change/<operation>/<new session>`. From then on
+  nothing leaves, no row changes, and no other operation begins. It is refused during a
+  turn, for a prompt that is on its way or unconfirmed, for a draft that moves, for a
+  message that is steered or interrupts, during a Clear, and for a session whose work
+  has not ended.
+- `TakeOver {change, message, queue, drafts}` gives the destination everything in one
+  commit, with the texts: the message first, then the queue, then the drafts with their
+  times. **This decides.** The answer is stored under the name of the change, as for a
+  draft (`core_session_transfers`). Asking for an unknown change refuses it for ever, so
+  a late `TakeOver` does nothing.
+- `HandedOver {change, moved}` ends it at the source. If it moved, the rows go in this
+  commit. If not, the source is as it was.
+
+The rows are what the present path moves: a paused queue becomes drafts of the
+destination, a moved draft loses the ID of a foreign author, a request to send now
+ends, and the pause stays behind. The hold is not new for older releases. The held
+items are also marked as steered, so no release offers them to a client. The state has
+no new field and the ledger no new table, so no format number changes.
+
+**The way there.** Steps 1 to 5 take nothing from the source.
+
+| Step | Where | What |
+| --- | --- | --- |
+| 1 | Main Store | The receipt `preparing`, with the ID of the new session |
+| 2 | Actor of the source | `HandOver` |
+| 3 | - | `successor`, until it says *begun* |
+| 4 | Main Store | Settings, folder, links and the context of the new session. Its receipt is `preparing`, so only this message may leave there |
+| 5 | Main Store | The edge of the lineage |
+| 6 | Actor of the destination | `TakeOver`. The message is in its queue, once |
+| 7 | Actor of the source | `HandedOver`, moved |
+| 8 | Main Store | Both receipts say `accepted`, the original is settled and goes to the Trash as today |
+
+If a step before 6 fails, `HandedOver` says "not moved", the receipt says `failed`, and
+the text stays with the client. If the successor is *not begun*, the source goes back
+to the Hub and the present path runs. If it is *open*, the receipt says `failed` with
+the ID of the session that is still being created, which stays empty. If nobody knows
+whether 6 was stored, the Controller asks the destination until it knows. Meanwhile the
+source stays held and the receipt says `preparing`.
+
+**A crash.** The start does this after the drafts between two actors are settled, and
+before a session appears. No code of the dead process can give a command any more, so
+the ledger alone decides: did a session take this change? The start looks for the holds, for
+receipts that say `preparing`, and for every answer that has not ended in a session that
+could take something (`Changes::open`). An answer that stays open blocks the purge of its
+session, so none may be missed.
+
+| Crash after step | The start finds | It does | The message |
+| --- | --- | --- | --- |
+| 1 | `preparing`, no hold | The receipt says `failed` | Only the client has it |
+| 2 to 5 | A hold, and nobody took the change | `HandedOver`, not moved. The receipt says `failed` and names the new session if it exists | Only the client has it |
+| 6 | A hold, and the destination took it | Steps 7 and 8 | In the destination, once |
+| 7, before the destination hears of it | `preparing`, no hold, and an open answer | The answer ends, then step 8 | In the destination, once |
+| 7 | `preparing`, no hold, and the destination took it | Step 8 | In the destination, once |
+| 8 | `accepted` | Nothing. The settlement goes on as today | In the destination |
+
+The start never gives a `TakeOver`: it only finishes or gives up. So a crash can end a
+change, and a person sends the message again, but no start sends it by itself. If the
+ledger cannot say who took the change, the source stays held and shows the reason. If
+the destination is not readable, the hold also stays: its answer is a row of the ledger
+and not of the actor, so this happens only with a ledger that is broken.
+
+**Nothing is sent twice.**
+
+- The message has the ID `context-<operation>` and exists in one place only: with the
+  client until step 6, then in the destination. That commit uses up the ID.
+- A row leaves from the source only without the hold, and from the destination only
+  after 6. The hold begins before 6 and ends after its answer is known.
+- The same request again gets the receipt. Two at once: the second one waits for the
+  lock of the session, and a hold with another name refuses it.
+- A destination that took a change cannot be purged before the source has heard of it
+  (`transfer::Record::blocks_purge`).
+- No prompt starts a worker here. The destination starts its worker as for any first
+  prompt, under the holds and spacings of its account.
+
+**Taking it back** is the same way in the other direction, under the name
+`change/<operation>/back/<attempt>/<original>`, new for every attempt. The hold at the new session is refused unless
+exactly the message and rows that came with it wait and none has left; this is checked
+in the commit that holds. Then:
+
+| Step | Where | What | A crash after it |
+| --- | --- | --- | --- |
+| 1 | Main Store | The original leaves the Trash | The change stands, as today |
+| 2 | Actor of the new session | The hold, also in the Trash | Not moved; the change stands |
+| 3 | Actor of the original | `TakeOver`, without the message | The start goes on with 4 |
+| 4 | Main Store | The receipt `cancelled` with the text of the message, and no lineage any more, in one transaction | The start goes on with 5; the text is in the receipt |
+| 5 | Actor of the new session | `HandedOver`. The message goes too | The start finds the open answer and goes on with 6 |
+| 6 | Actor of the original | The answer ends | The start goes on with 7 |
+| 7 | Main Store | The receipt of the original says `cancelled` | The new session is retired as today |
+
+**A failure while the Controller runs.** After step 3 the change is certain, so it must
+be finished. Writing the receipt is tried nine times within about ten seconds. Whether
+it was written before is read in the same transaction. Then the person hears that the
+messages are back and that the same request finishes the rest. The hold stays until
+then. The end of a hold is tried 14 times within about five minutes, and each wait is
+twice as long as the one before. Nothing tries for ever. What is left is then a hold at
+the source, an answer that has not ended at the other session, or both. The next
+cancellation or change of the agent for one of the two sessions looks for both kinds at
+both of them and finishes them, without a restart (`changing::resume`). It has the lock
+of its own sessions, and refuses if another request has the lock of the other one. The
+start does the same for all sessions (`changing::finish`). A plain message or another
+command of a client to a session that is still held is refused as before, and starts the
+same work in the background (`changing::look_again`), at most every 30 seconds for one
+session. Nobody repeats the refused message, so it is there once when its author sends
+it again.
+
+**Two items with the same name.** Clients choose the message IDs, so an item can have
+the ID of the first message. It goes over all the same and loses that ID, because the
+source deletes what it gave. An item whose own ID is there already refuses the change.
+
+The message is never without a stored copy: until 5 it is in the new session, and from
+4 on in the receipt. A repeat gets the text from the receipt.
+
+If only one of the two sessions has an actor, both ways use the Hub as today: the one
+with the actor comes back first.
+
+**Off again.** With the switch off, the next change takes the present path. A change
+that is under way is finished by its process or by the next start. An older release
+that finds a hold sends nothing for this session and changes nothing in it; the next
+release that knows changes finishes it.
+
+**Tests.** `hub_queue/session_actor_tests/changes.rs` gives random rows to a new agent
+by the rules and by the present path of the Hub, and compares both sessions. It covers a
+paused queue, scheduled drafts and a consumed row that was edited.
+`real_start/sessions/changes.rs` uses the real start with a fake Machine: the same
+change in the Hub and at the actors, a kill after each step and between each commit and
+its answer, in both directions, with two starts after each, a ledger that fails before
+and after a commit, two requests at once, and a successor that is *not begun*. Every
+case counts the prompts that the Machine got, and after every start no session is held and
+no answer is open. The main Store refuses the receipt for a short and for a long time, and
+its answer is lost. `unfinished.rs` has a ledger that refuses the last steps for longer
+than all tries, in both directions, and then the same request, a cancellation or another
+change without a restart. It also has a draft with the ID of the first message, and a successor that stays *open*, with and without a crash:
+nothing goes there, and the next change works. `cancelling.rs` compares the way back for
+every place of the two sessions, also from the Trash. The session rules have the hold and the refusals.
+
+Not tested on the real start: a purge of the destination in the middle of a change, and
+a ledger that stays silent for more than a minute.
 
 #### Clear, fork, Trash and purge
 
@@ -1929,19 +2269,39 @@ Conditions for the tests and for the lane, decided on 2026-12-23:
     | `reserve_steer_source`, `commit_steer_reservation` | `Steer`, then `Steered` | The row is held under the ID of the operation until the worker has answered |
     | `publish_delivery_hold`, `dispatch_interrupt_once` | `HoldDelivery`, `ReplaceTurn`, `ReleaseDelivery` | The hold and the prompt that ends it are commits of the actor |
     | `move_draft` | `OfferDraft`, `Transfer`, `OfferEnded` | Two actors take part ("Moving a draft"). Between an actor and a session of the Hub it is refused |
-    | `with_restored_draft`, `reserve_draft_for_transfer`, `stage_atomic_draft_removal`, `stage_atomic_draft_restore`, `snapshot_for_staged_transfer`, `commit_durable_draft_transfer` | `Transfer` | `library::sessions` asks the actor or the Hub. Today's SQL transactions between a session and the Trash refuse an actor's session until `library` moves these drafts |
+    | `with_restored_draft`, `reserve_draft_for_transfer`, `stage_atomic_draft_removal`, `stage_atomic_draft_restore`, `snapshot_for_staged_transfer`, `commit_durable_draft_transfer` | `Transfer` | `library::sessions` asks the actor or the Hub. Today's SQL transactions between a session and the Trash refuse an actor's session; `library::actor_moves` takes its drafts there and back |
     | `rename_session`, `auto_title`, the title in `update_session_cwd` | `Rename` | A made title names the one that it replaces |
     | `set_owner_config_preference` | `Configure` | The Hub shows only what the actor has stored |
     | `set_config_options` | `Corrected` | Only for a choice that the worker no longer offers. Its snapshot stays in the Hub |
     | `apply_rename_sync` | `Rename` | The ID of the change is that of the operation, so a repeat only confirms |
-    | `remove_draft_if_unchanged` | Refused | It belongs to those SQL transactions |
+    | `remove_draft_if_unchanged` | `Transfer` that nobody takes | The actor compares the draft in the commit that lets it go |
     | `submit_context`, managed prompts, `submit_plain`, wakeups and notices through `submit_inner`, `remove_queued_by_cmid` | Refused | They move with the leases (Slice 5) |
     | `requeue_dispatch_inner`, `retry_held_for_editing`, `end_explicit_intent`, `explicit_head` | None | A returned prompt goes to the actor by `end_actor_prompt`; maintenance has the actor's own heads |
     | `queue_facts`, `drain_decision`, `drain_head_inner`, `only_unasked_rows`, `queue_row`, `head_command`, `restore_dispatch_intent`, `prompt_already_accepted_excluding_draft`, `settle_restored_cancels`, `drop` (two) | None | Parts of the functions above, or no rows are left to find |
 
-    A refusal has a plain reason and changes nothing. Widgets, the external intake
-    and automations that add a prompt or a draft themselves are refused as well
-    until Slice 5 gives them the actor.
+    A refusal has a plain reason and changes nothing. Automations that add a prompt
+    or a draft themselves are refused as well until Slice 5 gives them the actor.
+
+    **Prompts of programs that people do not type.** A widget and the external
+    intake give their prompt to the actor by the same command as a client. The
+    intake finds the session by the key of the alert. Its message ID follows from
+    the key of the request and the session, so a request whose answer was lost is
+    no second prompt, also after a restart. If the actor did not store the prompt,
+    the caller gets an error and can ask again. Tests:
+    `client_commands/intake_tests.rs`, `widget_interactions.rs`.
+
+    **Drafts between a session and the Trash.** Archiving a draft, taking it back
+    and undoing a copy work for an actor's session as for one of the Hub, with the
+    same answers. The library records the move, the actor decides it, the library
+    follows ("Moving a draft"). A crash or an error in between leaves the draft in
+    one place, and the next start ends the move. Without the domain `library` in
+    the ledger these are refused. Tests: `library/tests/actor_routes.rs`.
+
+    **Taking back a change of the agent.** This is one transaction of the main
+    Store over both sessions. The checks come first and read the actor's rows. Then
+    each of the two sessions that an actor has comes back to the Hub, and the
+    transaction runs there. A session that is busy does not come back, and nothing
+    changes. Tests: `real_start/sessions/cancelling.rs`.
 
     **What a client hears.** The answer comes after the commit. A command that the
     ledger could not store is refused, and the text stays in the composer. If the
@@ -1990,6 +2350,12 @@ Conditions for the tests and for the lane, decided on 2026-12-23:
     **Known differences from the Hub:**
 
     - A prompt that comes back keeps its item ID.
+    - A draft can have the message ID that the first message for a new agent gets
+      (`context-<operation>`). At an actor both stay, and the message leaves once.
+      The Hub keeps the draft, but the message is neither sent nor in any row, and
+      the receipt says `accepted`. The Hub is not changed. Clients choose random
+      IDs for drafts, so this needs an ID that somebody chose on purpose. Test:
+      `a_draft_with_the_name_of_the_first_message_is_not_lost`.
     - Somebody who changes a queued prompt of another author, or makes a draft of
       it, becomes its author, and it loses its message ID. Clients take another
       way in the Hub (`apply_or_preview_owner_notice_withdrawal`). There an edit

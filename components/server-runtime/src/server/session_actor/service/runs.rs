@@ -8,7 +8,7 @@
 
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -34,6 +34,14 @@ pub struct Request {
     pub sessions: Vec<String>,
     #[serde(default)]
     pub count: usize,
+}
+
+/// Whether new sessions of this Provider begin at their actors.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Begin {
+    pub provider: String,
+    pub on: bool,
 }
 
 /// What a run did so far.
@@ -100,6 +108,35 @@ impl SessionMoves {
             "running": run.as_ref().is_some_and(|run| run.ended.is_none()),
             "run": run,
         })
+    }
+
+    /// Where new sessions begin, and which of them are not finished.
+    ///
+    /// # Errors
+    /// When the main Store cannot be read.
+    pub async fn births(&self) -> Result<Value> {
+        let state = &self.shared.state;
+        let store = state.store.as_ref().context("there is no Store")?;
+        let refused = state.session_maintenance.births.check().err();
+        Ok(json!({
+            "at_actors": store.beginning_at_actors().await?,
+            "refused": refused.map(|error| format!("{error:#}")),
+            "open": store.births().await?.into_keys().collect::<Vec<_>>(),
+        }))
+    }
+
+    /// A person says where new sessions of a Provider begin. Those that exist stay
+    /// where they are.
+    ///
+    /// # Errors
+    /// To switch it on needs what a move to an actor needs. Off is always possible.
+    pub async fn begin_at_actors(&self, request: &Begin) -> Result<()> {
+        let state = &self.shared.state;
+        let store = state.store.as_ref().context("there is no Store")?;
+        if request.on {
+            state.session_maintenance.births.check()?;
+        }
+        store.begin_at_actors(&request.provider, request.on).await
     }
 
     /// Begin a run. It goes on when the caller is gone.
