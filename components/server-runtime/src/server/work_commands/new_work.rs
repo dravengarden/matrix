@@ -249,6 +249,7 @@ impl<D: Desk + Sync> Admissions<D> {
                 owner_turn: new.owner_turn,
                 owner: new.owner,
                 clear_generation: grants[0].clear_generation,
+                approval: new.approval.map(str::to_owned),
             }));
             Ok(match self.actors.call(call, command).await? {
                 call_actor::Reply::Call { call: first, .. } if first == *call => {

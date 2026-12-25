@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(test)]
 mod launch_tests;
 mod moved;
+pub(super) use moved::CALL_WAS_FASTER;
 pub mod steps;
 #[cfg(test)]
 mod tests;
@@ -513,7 +514,7 @@ impl Store {
     /// declined then.
     ///
     /// # Errors
-    /// Also when the approvals are in the ledger. There it is not built.
+    /// Nobody knows whether it was taken back. Asking again tells it.
     pub async fn withdraw_deferred_approval(
         &self,
         parent: &str,
@@ -521,10 +522,11 @@ impl Store {
         notice: &ApprovalNoticeInput,
         now_ms: i64,
     ) -> Result<DeferredSettlement> {
-        ensure!(
-            !self.approvals_moved().await?,
-            "a launch in the ledger cannot be taken back yet"
-        );
+        if self.approvals_moved().await? {
+            return self
+                .withdraw_moved(parent, approval_id, notice, now_ms)
+                .await;
+        }
         let _here = self.change_in_main::<CallTables>().await?;
         let outcome = ApprovalNoticeOutcome::Declined;
         dispatch!(
@@ -533,7 +535,7 @@ impl Store {
         )
     }
 
-    /// Whether an approval of the main Store waits for a person or for its launch.
+    /// Whether an approval waits for a person or for its launch.
     pub async fn has_open_approval(&self, session: &str) -> Result<bool> {
         const OPEN: &str = concat!(
             "SELECT EXISTS(SELECT 1 FROM managed_call_approvals \
@@ -541,8 +543,11 @@ impl Store {
             open_row!(),
             ")"
         );
-        if self.approvals_moved().await? {
-            return Ok(false);
+        let stay = self.stay::<CallTables>().await?;
+        if let Some(home) = stay.home() {
+            let session = session.to_owned();
+            let open = move |db: &_| rows::any_open(db, &session);
+            return home.read::<CallTables, _>(open).await;
         }
         Ok(match &self.backend {
             StorageBackend::Postgres(db) => {
@@ -564,16 +569,15 @@ impl Store {
     /// more, and none of them can start a call after this. Says which ones it took back.
     ///
     /// # Errors
-    /// Also when the approvals are in the ledger. There it is not built.
+    /// Nobody knows whether they were taken back. Asking again takes back what is left.
     pub async fn withdraw_approvals_of_deleted(
         &self,
         parent: &str,
         now_ms: i64,
     ) -> Result<Vec<String>> {
-        ensure!(
-            !self.approvals_moved().await?,
-            "an approval in the ledger cannot be taken back yet"
-        );
+        if self.approvals_moved().await? {
+            return self.withdraw_all_moved(parent, now_ms).await;
+        }
         let _here = self.change_in_main::<CallTables>().await?;
         dispatch!(self, withdraw_approvals_of_deleted(parent, now_ms))
     }

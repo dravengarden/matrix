@@ -57,6 +57,14 @@ pub enum Step {
     Discard {
         approval: String,
     },
+    /// A person takes the allowed call back before there is one. It counts as declined.
+    Withdraw {
+        approval: String,
+        notice: ApprovalNoticeInput,
+    },
+    /// The parent is about to be deleted for good. Nobody answers any more, and nothing
+    /// that was allowed starts.
+    WithdrawAll,
     Expire,
     /// Forget what is over and was last changed before this.
     Prune {
@@ -90,6 +98,10 @@ pub enum Reply {
     Pruned {
         count: u64,
     },
+    /// These are over.
+    Withdrawn {
+        approvals: Vec<String>,
+    },
     /// Nothing was changed: a declined call needs its notice.
     NoticeMissing,
 }
@@ -107,6 +119,8 @@ pub struct Asked {
 pub struct Around {
     /// The call of [`Step::Dispatched`] belongs to this request of the parent.
     pub request: Option<String>,
+    /// The request of [`Step::Withdraw`] has a call already.
+    pub called: bool,
     /// Approvals with a notice that is not settled.
     pub told: BTreeSet<String>,
 }
@@ -133,7 +147,15 @@ fn waits_for_launch(approval: &Approval) -> bool {
     approval.deferred_dispatch_state == Some(Dispatch::Pending)
 }
 
-fn launches(approval: &Approval) -> bool {
+/// A person or a launch still has to do something with it.
+#[must_use]
+pub fn open(approval: &Approval) -> bool {
+    approval.state == State::Waiting || launches(approval)
+}
+
+/// The allowed call may be recorded now.
+#[must_use]
+pub fn launches(approval: &Approval) -> bool {
     approval.state == State::Decided && waits_for_launch(approval)
 }
 
@@ -302,6 +324,19 @@ impl Asked {
         }
     }
 
+    fn take_all_back(&mut self, now_ms: i64) -> Vec<String> {
+        let mut withdrawn = Vec::new();
+        for one in self.approvals.iter_mut().filter(|one| open(one)) {
+            one.state = State::Discarded;
+            let deferred = one.deferred_call_json.is_some();
+            one.deferred_dispatch_state = deferred.then_some(Dispatch::Discarded);
+            touch(one, now_ms);
+            withdrawn.push(one.approval_id.clone());
+        }
+        self.revision += i64::from(!withdrawn.is_empty());
+        withdrawn
+    }
+
     /// Take the step. What it returns is to be told with the same commit.
     pub fn step(&mut self, now_ms: i64, step: Step, around: &Around) -> (Reply, Vec<Tell>) {
         let mut tell = Vec::new();
@@ -384,6 +419,25 @@ impl Asked {
                 one.deferred_dispatch_state = Some(Dispatch::Discarded);
                 touch(one, now_ms);
             })),
+            Step::Withdraw { approval, notice } => {
+                let fits = |one: &Approval| launches(one) && !around.called;
+                let withdrawn = self.change(&approval, true, fits, |one| {
+                    one.decision = Some(ApprovalDecision::Decline);
+                    one.deferred_dispatch_state = Some(Dispatch::Notified);
+                    touch(one, now_ms);
+                });
+                if withdrawn {
+                    tell.push(Tell {
+                        approval,
+                        outcome: ApprovalNoticeOutcome::Declined,
+                        notice,
+                    });
+                }
+                done(withdrawn)
+            }
+            Step::WithdrawAll => Reply::Withdrawn {
+                approvals: self.take_all_back(now_ms),
+            },
             Step::Expire => done(self.expire(now_ms)),
             Step::Prune { before_ms } => {
                 let before = self.approvals.len();

@@ -122,7 +122,7 @@ pub(super) fn concerns(state: &AppState, parent: &str, request: &Request) -> boo
 }
 
 /// Record a new call that its sessions have agreed to. `None`: the Hub has all of
-/// them, or the calls are in the ledger, so the ordinary way records it.
+/// them, or the calls are in the ledger and nobody was asked, so the ordinary way records it.
 ///
 /// # Errors
 /// Nothing is recorded, or nobody knows. The request ID tells it later.
@@ -134,7 +134,12 @@ pub(super) async fn admit(
 ) -> Result<Option<Record>> {
     let store = state.store.as_ref().context("there is no Store")?;
     if store.calls_tell_themselves().await? {
-        return Ok(None);
+        // The ordinary way does not know that a person was asked.
+        let Ok(approval) = LAUNCH.try_with(String::clone) else {
+            return Ok(None);
+        };
+        let launched = store.admit_launched_managed_call(new, request, owner_turn, &approval);
+        return launched.await.map(Some);
     }
     let parent = new.placement.parent_session_id.as_str();
     let holders = holders(state, parent, continued(request))?;

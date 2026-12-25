@@ -781,6 +781,7 @@
     "setting:SESSION_TURN_GRANTS_PREFIX": 1
   },
   "components/server-runtime/src/server/managed_calls/leased.rs": {
+    "call:admit_launched_managed_call": 1,
     "call:admit_leased_managed_call": 1
   },
   "components/server-runtime/src/server/managed_calls/moved_session.rs": {
@@ -1949,10 +1950,15 @@
     "call:bump_revision": 6,
     "call:insert_approval_notice": 2,
     "call:record_pending_approval": 1,
+    "call:withdraw_all_moved": 1,
+    "call:withdraw_moved": 1,
     "sql:delete_from:managed_call_approvals": 1,
     "sql:insert_into:managed_call_approval_revisions": 2,
     "sql:insert_into:managed_call_approvals": 1,
     "sql:update:managed_call_approvals": 9
+  },
+  "components/store/src/store/managed_calls/approvals/steps.rs": {
+    "call:take_all_back": 1
   },
   "components/store/src/store/managed_calls/notice_delivery.rs": {
     "call:update_pending": 2,
@@ -1977,6 +1983,7 @@
     "sql:update:sessions": 2
   },
   "components/store/src/store/managed_calls/place.rs": {
+    "call:admit_in_home": 2,
     "call:admit_managed_call_in_turn": 1
   },
   "components/store/src/store/memory_settings_migration.rs": {
