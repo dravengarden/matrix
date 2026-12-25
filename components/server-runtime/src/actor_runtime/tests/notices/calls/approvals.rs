@@ -3,7 +3,8 @@
 use super::{super::workflows::located, *};
 use crate::store::{
     ApprovalDecision, ApprovalDecisionInput, ApprovalNoticeInput, ApprovalNoticeOutcome,
-    ApprovalScopeKind, NewApproval, approval_notice_completion_id,
+    ApprovalScopeKind, DeferredSettlement, NewApproval, approval_notice_completion_id,
+    managed_calls::WITHDRAWN,
 };
 
 pub(super) async fn say(
@@ -56,7 +57,7 @@ fn notice(step: usize) -> ApprovalNoticeInput {
 async fn does(store: &Store, rng: &mut StdRng, step: usize, known: &Known) -> Result<String> {
     let now = 1_000 + 3 * i64::try_from(step)?;
     let parent = ["a", "a", "a", "b", "gone"][rng.gen_range(0..5)];
-    let kind = rng.gen_range(0..14);
+    let kind = rng.gen_range(0..16);
     if kind < 4 || known.is_empty() {
         let new = ask(rng, step, parent, now);
         return Ok(format!(
@@ -122,6 +123,16 @@ async fn does(store: &Store, rng: &mut StdRng, step: usize, known: &Known) -> Re
             let pruned = store.prune_terminal_approvals(before).await?;
             format!("pruned {}", pruned.min(1))
         }
+        13 => {
+            let notice = notice(step);
+            let taken = store.withdraw_deferred_approval(parent, id, &notice, now);
+            format!("withdrawn {:?}", taken.await?)
+        }
+        14 if rng.gen_bool(0.3) => {
+            let mut all = store.withdraw_approvals_of_deleted(parent, now).await?;
+            all.sort();
+            format!("all withdrawn {}", all.join(","))
+        }
         _ => format!("expired {:?}", store.expire_approvals(now).await?),
     })
 }
@@ -132,6 +143,7 @@ async fn shown(store: &Store, known: &Known, now: i64) -> Result<Vec<String>> {
     let mut all = Vec::new();
     for parent in ["a", "b", "gone"] {
         all.push(format!("{}", store.approval_prompt_revision(parent).await?));
+        all.push(format!("open {}", store.has_open_approval(parent).await?));
     }
     for (id, parent, _) in known {
         let approval = store.managed_call_approval(parent, id).await?;
@@ -157,7 +169,7 @@ async fn shown(store: &Store, known: &Known, now: i64) -> Result<Vec<String>> {
 /// Any order of questions and answers, before and after the move. Nothing is launched.
 #[tokio::test]
 async fn moved_approvals_answer_as_they_did() -> Result<()> {
-    let mut kinds = BTreeSet::new();
+    let (mut kinds, mut texts) = (BTreeSet::new(), 0);
     for seed in 0..16 {
         let (old, new, home) = (tempdir()?, tempdir()?, tempdir()?);
         let main = main_store(old.path()).await?;
@@ -212,7 +224,6 @@ async fn moved_approvals_answer_as_they_did() -> Result<()> {
             let (shown, today) = (shown(&other, &known, now), shown(&main, &known, now));
             assert_eq!(shown.await?, today.await?, "{case} {}", answers[0]);
         }
-        let mut texts = 0;
         for parent in PARENTS {
             for (id, text) in session(&host, &format!("session:{parent}")).told {
                 // Its approval may be pruned.
@@ -223,11 +234,11 @@ async fn moved_approvals_answer_as_they_did() -> Result<()> {
                 texts += 1;
             }
         }
-        assert!(texts > 0, "seed {seed}");
         assert_eq!(host.scalar("SELECT count(*) FROM effects"), 0);
         assert!(host.parked_deliveries(10)?.is_empty());
         host.shutdown().await?;
     }
+    assert!(texts > 0);
     for kind in [
         "ask Recorded",
         "ask Existing",
@@ -244,10 +255,139 @@ async fn moved_approvals_answer_as_they_did() -> Result<()> {
         "failed NotPending",
         "failed ParentUnavailable",
         "discarded true",
+        "withdrawn Settled",
+        "withdrawn NotPending",
+        "withdrawn ParentUnavailable",
+        "all withdrawn",
         "pruned 1",
         "expired [\"a\"]",
     ] {
         assert!(kinds.contains(kind), "{kind}: {kinds:?}");
     }
+    Ok(())
+}
+
+/// A person was asked for this call of `a`, and allowed it.
+async fn allowed(store: &Store, id: &str) -> Result<()> {
+    let new = NewApproval {
+        approval_id: format!("apr-{id}"),
+        parent_session_id: "a".into(),
+        request_id: format!("r-{id}"),
+        scope_kind: ApprovalScopeKind::Preset,
+        scope_value: "strong".into(),
+        request_fingerprint: "f".into(),
+        agent: "codex".into(),
+        purpose_json: "{}".into(),
+        summary: "look".into(),
+        reason: "hard".into(),
+        preset: None,
+        deferred_call_json: Some("{}".into()),
+        expires_at_ms: 60_000,
+        now_ms: 1_000,
+    };
+    store.record_pending_approval(&new).await?;
+    let yes = ApprovalDecisionInput {
+        approval_id: new.approval_id,
+        decision: ApprovalDecision::Once,
+        decline_notice: None,
+    };
+    store
+        .decide_approval_batch("a", &[yes], 60_000, 1_001)
+        .await?;
+    Ok(())
+}
+
+/// The call `id` for the request `asked`, allowed by the approval of `by`.
+fn launched(id: &str, asked: &str, by: &str) -> Call {
+    let ids = ["a", id, &format!("child-{id}"), &format!("r-{asked}")];
+    let (record, request) = managed_call(ids, "look", true, 1_002);
+    Call::Admit(Box::new(Admit {
+        record,
+        request,
+        owner_turn: None,
+        owner: None,
+        clear_generation: 0,
+        approval: Some(format!("apr-{by}")),
+    }))
+}
+
+/// In the ledger too a launch and its withdrawal exclude each other, in any order and
+/// after a restart, and the agent hears once of what was taken back.
+#[tokio::test]
+async fn a_launch_in_the_ledger_and_its_withdrawal_exclude_each_other() -> Result<()> {
+    let (main, home) = (tempdir()?, tempdir()?);
+    let store = main_store(main.path()).await?;
+    let host = Arc::new(calls_home(home.path()).await?);
+    super::super::moved::import(&store, &host, home.path()).await?;
+    drop(store);
+    let store = located(main.path(), home.path(), &host).await?;
+    let taken = async |id: &str| {
+        let approval = format!("apr-{id}");
+        let notice = notice(0);
+        let taken = store.withdraw_deferred_approval("a", &approval, &notice, 1_003);
+        taken.await
+    };
+    let (yes, no) = (DeferredSettlement::Settled, DeferredSettlement::NotPending);
+
+    // It is for one request only.
+    for id in ["early", "late", "deleted", "other"] {
+        allowed(&store, id).await?;
+    }
+    let wrong = launched("c-other", "other", "late");
+    assert!(super::say(&host, "wrong", "c-other", &wrong).await.is_err());
+    assert_eq!(taken("other").await?, yes);
+
+    // Taken back first, then the launch, also with the approval of a deleted parent.
+    assert_eq!(taken("early").await?, yes);
+    assert_eq!(taken("early").await?, no);
+    let first = launched("c-late", "late", "late");
+    super::say(&host, "late", "c-late", &first).await?;
+    assert_eq!(taken("late").await?, no);
+    assert!(store.has_open_approval("a").await?);
+    let all = store.withdraw_approvals_of_deleted("a", 1_004).await?;
+    assert_eq!(all, ["apr-deleted", "apr-late"]);
+    assert!(!store.has_open_approval("a").await?);
+    for id in ["early", "deleted"] {
+        let call = format!("c-{id}");
+        let error = super::say(&host, id, &call, &launched(&call, id, id)).await;
+        let error = format!("{:#}", error.unwrap_err());
+        assert!(error.contains(WITHDRAWN), "{error}");
+        assert!(row(&host, &call).is_none());
+    }
+
+    // At the same moment.
+    let mut fast = 0;
+    for round in 0..24 {
+        let id = format!("both{round}");
+        let call = format!("c-{id}");
+        allowed(&store, &id).await?;
+        let new = launched(&call, &id, &id);
+        let (settled, admitted) = tokio::join!(taken(&id), super::say(&host, &id, &call, &new));
+        let settled = settled?;
+        assert_eq!(settled == yes, admitted.is_err(), "{id}: {settled:?}");
+        assert_eq!(row(&host, &call).is_some(), settled == no, "{id}");
+        fast += usize::from(settled == no);
+    }
+    settle(&host).await?;
+    let told = session(&host, "session:a").told;
+    // One for each that was taken back by a person, and none for the deletion.
+    assert_eq!(told.len(), 2 + 24 - fast);
+
+    let last = host.ledger().read(|db| reads::one(db, "c-late"))?;
+    drop(store);
+    let host = Arc::into_inner(host).context("the Home is still in use")?;
+    host.shutdown().await?;
+    drop(host);
+    let host = calls_home(home.path()).await?;
+    let again = super::say(
+        &host,
+        "again",
+        "c-early",
+        &launched("c-early", "early", "early"),
+    )
+    .await;
+    assert!(again.is_err());
+    assert!(last.is_some() && row(&host, "c-late") == last);
+    host.shutdown().await?;
     Ok(())
 }

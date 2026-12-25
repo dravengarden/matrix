@@ -12,10 +12,10 @@ use crate::server::{
     session_actor::deleting,
 };
 
-const WAITS: &str = "waits";
+pub(super) const WAITS: &str = "waits";
 
 /// Why the session does not go there.
-async fn stays(controller: &HubController, dir: &Path, to: &str) -> Vec<String> {
+pub(super) async fn stays(controller: &HubController, dir: &Path, to: &str) -> Vec<String> {
     let moves = moves(controller, dir);
     let done = run(&moves, json!({"to": to, "sessions": [MOVED]})).await;
     moves.shutdown().await;
@@ -24,7 +24,7 @@ async fn stays(controller: &HubController, dir: &Path, to: &str) -> Vec<String> 
     stays.keys().cloned().collect()
 }
 
-async fn queue_is(controller: &HubController, expected: &[&str]) {
+pub(super) async fn queue_is(controller: &HubController, expected: &[&str]) {
     until("the queue is right", async || {
         items(controller)[0] == expected
     })

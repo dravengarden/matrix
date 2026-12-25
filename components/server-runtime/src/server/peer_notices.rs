@@ -29,6 +29,7 @@ pub(super) mod goal_creation;
 pub(in crate::server) mod handoff;
 pub(in crate::server) mod in_ledger;
 mod inline;
+pub(in crate::server) mod leased;
 pub(in crate::server) mod pending;
 mod recovery;
 mod registry;
@@ -378,6 +379,8 @@ enum Outcome {
     /// It ran, but its result left the bounded hot window.
     Ended,
     Withdrawn,
+    /// It waits there as a draft, and nobody but a person sends it.
+    Drafted,
     Gone,
 }
 
@@ -589,7 +592,7 @@ async fn start_new_watch(
     // Admit under the `[sender, target]` session locks first: a watch is
     // never started for a sender or target that Trash already took.
     if let Some(store) = &state.store {
-        let refusal = match recovery::persist(store, &watch.record).await {
+        let refusal = match recovery::persist(state, store, &watch.record).await {
             Some(PeerWatchAdmission::SenderUnavailable) => Some("sender_unavailable"),
             Some(PeerWatchAdmission::TargetUnavailable) => Some("target_unavailable"),
             Some(PeerWatchAdmission::Admitted) => None,
@@ -667,11 +670,11 @@ async fn watch_prompt(
     let mut crashed_since: Option<Instant> = None;
     let mut saved: Vec<SavedReminder> =
         serde_json::from_str(&watch.record.reminders).unwrap_or_default();
-    let mut reminders = Reminders::from_saved(&saved);
+    let mut reminders = leased::reminders(state, &saved);
     let mut offline = advisories::Offline::default();
     let mut goal = pending::GoalWatch::new(state, &watch.record);
     while handoff::poll(state, deadline, inline).await {
-        if state.hub.status(&watch.record.sender).is_none() {
+        if leased::is_over(state, &watch.record).await {
             return Terminal::Discard.into();
         }
         // An inline reply still belongs to the call that is waiting for it.
@@ -1181,6 +1184,7 @@ fn settle(progress: PromptProgress, ran: bool, status: Option<Status>) -> Result
             echo_seq,
         }),
         PromptProgress::Stopped(status) => Ok(Outcome::Stopped(status)),
+        PromptProgress::Drafted => Ok(Outcome::Drafted),
         // It ran, and its evidence left the hot window during a long turn:
         // the turn ends when the session stops being busy.
         PromptProgress::Unknown if ran => match status {
@@ -1265,6 +1269,7 @@ async fn completion(
         Outcome::Stopped(status) => ("stopped", Some(status_code(*status))),
         Outcome::Ended => ("ended", None),
         Outcome::Withdrawn => ("withdrawn", None),
+        Outcome::Drafted => ("held_as_draft", None),
         Outcome::Gone => ("gone", None),
     };
     let code = if detail.is_some() { "refused" } else { code };
@@ -1381,6 +1386,11 @@ fn notice_text(
         Outcome::Withdrawn => format!(
             "[Matrix] Your message {prompt} to session {target}{title} left its queue without \
              running (removed or moved to drafts). {read}"
+        ),
+        Outcome::Drafted => format!(
+            "[Matrix] Your message {prompt} to session {target}{title} did not run. It is held as \
+             a draft there, after a restore from the Trash or because a person moved it. Only a \
+             person can send it: do not send it again. {read}"
         ),
         Outcome::Gone => format!(
             "[Matrix] Session {target}{title} was deleted before your message {prompt} finished."
@@ -2563,6 +2573,12 @@ pub(super) mod tests {
         assert_eq!(
             settle(P::Unknown, false, Some(Status::Running)),
             Ok(Outcome::Withdrawn)
+        );
+        let drafted = settle(P::Drafted, false, Some(Status::Running));
+        assert_eq!(
+            drafted,
+            Ok(Outcome::Drafted),
+            "it neither waits nor repeats"
         );
         assert_eq!(settle(P::Gone, true, None), Ok(Outcome::Gone));
     }

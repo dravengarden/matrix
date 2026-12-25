@@ -13,6 +13,7 @@ use super::{
     finish_notice_claim_or_release, now_ms, reconcile_one_notice, transition_unknown_if,
 };
 use crate::agent_model::is_peer_reminder_cmid;
+use crate::core::WorkOwner;
 use crate::prompt_origin::DeliveryOrigin;
 use crate::server::AppState;
 use crate::store::in_flight_prompts::{parse_persisted_in_flight_state, persisted_in_flight_key};
@@ -354,6 +355,15 @@ pub(super) async fn recover_kind(hub: &Hub, store: &Store, kind: NoticeKind) -> 
             cursor = Some((last.created_at_ms, last.completion_id.clone()));
         }
         for ledger in page {
+            match hub.work_owner(&ledger.parent_session_id) {
+                WorkOwner::Hub => {}
+                // `peer_notices::leased` does it.
+                WorkOwner::Actor => continue,
+                WorkOwner::Nobody => {
+                    needs_retry = true;
+                    continue;
+                }
+            }
             let effective = ledger.effective_cmid().to_owned();
             match store
                 .call_notice_by_parent_completion_id(&ledger.parent_session_id, &effective)

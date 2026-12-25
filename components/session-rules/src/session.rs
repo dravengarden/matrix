@@ -29,7 +29,9 @@ use super::{
 };
 pub use changing::{Back, CHANGE, Consumed, Load, Message};
 pub use configuring::{Correction, Settings, corrections};
-pub use items::{CameBack, Delivery, Editor, Item, Kind, Origin, Schedule, Steered, Text};
+pub use items::{
+    CameBack, Delivery, Editor, Item, Kind, Origin, Schedule, Steered, Text, Unresolved,
+};
 pub use leases::{Ask as LeaseAsk, Lease, Stage as LeaseStage};
 pub use notices::{Row as NoticeRow, Told};
 pub use pausing::PauseReason;
@@ -126,6 +128,9 @@ pub struct State {
     pub fork_staging: bool,
     /// The interrupting message that owns the next turn.
     pub delivery_hold: Option<String>,
+    /// Nobody will ever know whether that message arrived. It never leaves.
+    #[serde(default)]
+    pub unresolved: Option<Unresolved>,
     pub queue: Vec<Item>,
     pub drafts: Vec<Item>,
     /// Scheduled drafts that came due while they were in use.
@@ -199,6 +204,7 @@ impl State {
             moving: false,
             fork_staging: false,
             delivery_hold: None,
+            unresolved: None,
             queue: Vec::new(),
             drafts: Vec::new(),
             deferred: Vec::new(),
@@ -410,6 +416,9 @@ pub enum Command {
     /// The turn goes on, or a person decided so.
     ReleaseDelivery {
         operation: String,
+        /// Only a person ends the hold of a message whose end nobody knows.
+        #[serde(default)]
+        by_person: bool,
     },
     /// The turn is over: the message that ended it takes the next one.
     ReplaceTurn {
@@ -710,6 +719,9 @@ pub enum Event {
     Parked { id: String },
     /// Scheduled drafts came due in the Trash. They are ordinary drafts now.
     TimersMissed,
+    /// Prompts that no person sent were in the queue of a restored session. They are
+    /// ordinary drafts now.
+    AutomaticKept,
     /// The answer to a `Tell` or an `Untell`. Its state is that of `row`.
     NoticeAnswered {
         notice: String,
@@ -871,6 +883,7 @@ impl Rules for Session {
             effects: Vec::new(),
             left: notices::Left::default(),
         };
+        turn.settle_unseen_restore(&command);
         turn.run(command)?;
         turn.drop_unwanted();
         turn.settle_requests();

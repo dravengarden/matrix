@@ -795,6 +795,7 @@ export function runMobileSessionSwitchBrowserConformance(): Promise<string[]> {
   return runDesktopViewportBrowserConformance(false, true);
 }
 
+export { runStreamedMessageBrowserConformance } from "./transcript/streamedMessageBrowserConformance";
 export { runContinuityFollowupsBrowserConformance } from "./continuityFollowupsBrowserConformance";
 export { runTranscriptRestoreDeadlineBrowserConformance, runTranscriptLongTouchBrowserConformance, runTranscriptExpansionHandoffBrowserConformance } from "./transcript/transcriptAnomalyBrowserConformance";
 export { runMobileSuccessorSwitchBrowserConformance, runSuccessorSwitchBrowserConformance } from "./successorSwitchBrowserConformance";

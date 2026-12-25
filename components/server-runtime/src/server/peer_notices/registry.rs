@@ -72,6 +72,7 @@ pub(in crate::server) struct Registry {
     publishing: parking_lot::Mutex<()>,
     waves: wave::Waves,
     handoffs: tokio::sync::Notify,
+    pub(super) leased: leased::Leases,
     pub(super) inline_handoffs: parking_lot::Mutex<HashMap<Key, tokio::sync::oneshot::Sender<()>>>,
 }
 

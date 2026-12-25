@@ -401,3 +401,62 @@ async fn replacements(store: &Store) -> Vec<String> {
     assert_eq!(everything(store).await, edited);
     edited
 }
+
+#[tokio::test]
+async fn confirmed_blueprint_behind_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store(dir.path(), true).await;
+    let session = login(OWNER);
+    let agent = store.agent(OWNER, "agt-old").await.unwrap().unwrap();
+    let base = i64::try_from(store.portolan_history().await.unwrap().len()).unwrap();
+    let change = AgentChange {
+        id: "agt-old",
+        expected: agent.current_revision,
+        operation: "rename",
+        session: None,
+        commit: commit(OWNER, &session, true, base),
+        fields: &json!({"name":"New name"}),
+        defaults: &agent.definition,
+    };
+    let edit = store.revise_agent_blueprint(OWNER, change);
+    let work = approved(Purpose::Blueprint, "plan", usize::MAX, edit);
+    crate::store::fixtures::behind_writer(&store, Box::pin(work))
+        .await
+        .0
+        .unwrap();
+    assert_eq!(
+        store.agent(OWNER, "agt-old").await.unwrap().unwrap().name,
+        "New name"
+    );
+}
+
+#[tokio::test]
+async fn confirmed_route_behind_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store(dir.path(), true).await;
+    let session = login(OWNER);
+    let route = store.agent_route(OWNER, "old").await.unwrap().unwrap();
+    let base = i64::try_from(store.portolan_history().await.unwrap().len()).unwrap();
+    let change = Change {
+        id: "old",
+        operation: "pin",
+        session: None,
+        expected: route.revision,
+        commit: commit(OWNER, &session, true, base),
+        selected: &route.agent_ids,
+        overlay: None,
+        privileged: true,
+        pin_heads: true,
+        pins: &BTreeMap::from([("agents/agt-old".to_owned(), 1)]),
+    };
+    let edit = store.revise_route(OWNER, change);
+    let work = approved(Purpose::Blueprint, "plan", usize::MAX, edit);
+    crate::store::fixtures::behind_writer(&store, Box::pin(work))
+        .await
+        .0
+        .unwrap();
+    assert_eq!(
+        store.route_revision(OWNER, "old").await.unwrap(),
+        route.revision + 1
+    );
+}

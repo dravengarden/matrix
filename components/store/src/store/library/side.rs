@@ -7,11 +7,10 @@
 use std::{
     path::{Path, PathBuf},
     sync::{Arc, OnceLock},
-    time::Duration,
 };
 
 use anyhow::{Context as _, Result, bail, ensure};
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::Connection;
 use tokio::task::spawn_blocking;
 
 use super::{
@@ -23,8 +22,13 @@ use super::{
     rows::{Command, LibraryTables, Reply},
 };
 use crate::{
-    actor_ledger::Ledger, ledger_format, session_folders::SessionFolder,
-    store::restore::RestoreIndexRow,
+    actor_ledger::Ledger,
+    ledger_format,
+    session_folders::SessionFolder,
+    store::{
+        ledger_place::{NO_WITNESS, open_read_only, says},
+        restore::RestoreIndexRow,
+    },
 };
 
 /// The name of the mark that a move has begun. It is there from before the
@@ -32,6 +36,7 @@ use crate::{
 /// ledger that is gone.
 const NAME: &str = "library";
 const MOVING: &str = "moving";
+const MOVED_TABLE: &str = "core_library_drafts_moved";
 
 /// The library in the ledger.
 pub struct HomeLibrary {
@@ -77,28 +82,7 @@ impl std::error::Error for LibraryUnavailable {}
 
 /// Whether this ledger has the library. False too if the tables are missing.
 fn has(db: &Connection) -> Result<bool> {
-    let installed: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_schema
-             WHERE type='table' AND name='core_library_drafts_moved')",
-        [],
-        |row| row.get(0),
-    )?;
-    Ok(installed
-        && db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM core_library_drafts_moved)",
-            [],
-            |row| row.get(0),
-        )?)
-}
-
-fn open_read_only(home: &Path) -> Result<Option<Connection>> {
-    let path = home.join("home.sqlite3");
-    if !path.try_exists()? {
-        return Ok(None);
-    }
-    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    db.busy_timeout(Duration::from_secs(5))?;
-    Ok(Some(db))
+    Ok(says(db, MOVED_TABLE)? == Some(true))
 }
 
 impl HomeLibrary {
@@ -232,33 +216,35 @@ impl Store {
         let fence = self.library_fence().await?;
         let found = match home.map(Path::to_owned) {
             Some(home) => {
-                spawn_blocking(move || open_read_only(&home)?.map_or(Ok(false), |db| has(&db)))
-                    .await?
+                let look =
+                    move || open_read_only(&home)?.map_or(Ok(None), |db| says(&db, MOVED_TABLE));
+                spawn_blocking(look).await?
             }
-            None => Ok(false),
+            None => Ok(None),
         };
         let side = match (fence, found, home) {
-            (Some(Fence::Moved), Ok(true), Some(home)) => {
+            (Some(Fence::Moved), Ok(Some(true)), Some(home)) => {
                 self.set_mark(NAME, None).await?;
                 Side::Home(Arc::new(HomeLibrary::new(home.to_owned())))
             }
-            (Some(Fence::Moved), Ok(_), Some(_))
+            (Some(Fence::Moved), Ok(Some(false)), Some(_))
                 if self.mark(NAME).await?.as_deref() == Some(MOVING) =>
             {
-                // The move ended before its commit.
+                // The move ended before its commit. Only its ledger can say so.
                 self.remove_fence().await?;
                 self.set_mark(NAME, None).await?;
                 Side::Main
             }
+            (Some(Fence::Moved), Ok(None), Some(_)) => Side::Lost(NO_WITNESS.into()),
             (Some(Fence::Moved), Ok(_), _) => {
                 Side::Lost("no configured Home ledger has them".into())
             }
             (Some(Fence::Moved), Err(error), _) => Side::Lost(format!("{error:#}").into()),
             (Some(Fence::Returned), ..) => Side::Returning,
-            (None, Ok(true), _) => Side::Lost(
+            (None, Ok(Some(true)), _) => Side::Lost(
                 "the Home ledger has them, and the main Store does not know of the move".into(),
             ),
-            (None, Ok(false), _) => Side::Main,
+            (None, Ok(_), _) => Side::Main,
             (None, Err(error), _) => {
                 tracing::warn!(
                     error = format!("{error:#}"),
@@ -352,6 +338,9 @@ impl Store {
             Side::Returning => bail!("the way back of the library has not ended"),
             Side::Lost(reason) => bail!(LibraryUnavailable(Arc::clone(reason))),
         }
+        // Before the mark: a start tells by the tables that this is its ledger.
+        let install = ledger.clone();
+        spawn_blocking(move || install.install_core::<LibraryTables>()).await??;
         self.set_mark(NAME, Some(MOVING)).await?;
         let failure = async {
             self.fence_library().await?;
