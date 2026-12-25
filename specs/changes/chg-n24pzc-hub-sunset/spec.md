@@ -159,6 +159,8 @@ implements `RustActor` for it, and `with_rust_actor` adds it to the Home:
   is Class 3, goes out once and spaced, and passes the account gates.
 - Delivery never waits for a Pack. Sessions, the other Rust actors and Packs have
   16 places each, and a place is free again as soon as its own turn is over.
+  A free place goes to the actor whose first due entry was queued first, so new
+  messages to others keep no wake and no retry out.
 - Packs keep to their own names. A proposal of a Pack with a message to a Rust
   actor, or with an effect ID that Core builds, is refused before the commit
   (`actor_runtime/names.rs`).
@@ -180,6 +182,7 @@ Source: `components/server-runtime/src/actor_runtime/rust_actor.rs`.
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/rust_actor.rs::an_effect_of_a_rust_actor_runs_once_and_reports_back`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/rust_actor.rs::a_rust_actor_needs_no_pack`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/driver/apart.rs::packs_that_hang_delay_no_rust_actor`
+- Verified-by: `test:components/store/src/actor_ledger/tests/delivery.rs::constant_messages_keep_no_wake_and_no_retry_out`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/driver/apart.rs::a_crash_while_delivering_loses_and_repeats_nothing`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/rust_actor.rs::a_pack_cannot_take_the_effect_id_of_a_rust_actor`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/rust_actor.rs::a_pack_sends_nothing_to_a_rust_actor`
