@@ -21,6 +21,8 @@ enum Accident {
     Unwritten,
     /// The Machine has it and did not answer.
     Written,
+    /// The Machine refused it, and the agent has ended since.
+    Refused,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -109,6 +111,7 @@ async fn outcome(of_actor: bool, work: Work, accident: Accident) -> Outcome {
     };
     machine.lose_launches(accident == Accident::Unwritten);
     machine.set_silent(accident == Accident::Written);
+    machine.refuse_prompts((accident == Accident::Refused).then_some("the worker takes no prompt"));
     side.give_work(work).await;
     match accident {
         Accident::Unwritten => {
@@ -116,6 +119,15 @@ async fn outcome(of_actor: bool, work: Work, accident: Accident) -> Outcome {
             side.until("a worker is asked for", asked).await;
         }
         Accident::Written => assert!(machine.wait_for(1).await),
+        Accident::Refused => {
+            side.until("it is refused", || side.machine.refusals() > 0)
+                .await;
+            side.until("it is back", || side.queued()).await;
+            machine.end_agent("s");
+            let hub = side.actors.hub.hub();
+            let exited = || hub.status("s") == Some(crate::core::Status::Exited);
+            side.until("the agent has ended", exited).await;
+        }
     }
     side.actors.hub.disconnect();
     // The end of a notice that was written shows only later, on both sides.
@@ -127,6 +139,7 @@ async fn outcome(of_actor: bool, work: Work, accident: Accident) -> Outcome {
     let before = machine.settled().await.len();
     machine.lose_launches(false);
     machine.set_silent(false);
+    machine.refuse_prompts(None);
     side.actors.hub.reconnect(&machine).await;
     let (hub, store) = (side.actors.hub.hub(), side.actors.hub.store());
     // As the real connection does it.
@@ -166,6 +179,11 @@ async fn a_prompt_that_never_left_goes_once_when_the_machine_is_back() {
 #[tokio::test]
 async fn a_notice_that_never_left_goes_once_when_the_machine_is_back() {
     alike(Work::Notice, Accident::Unwritten, ONCE_AFTER).await;
+}
+
+#[tokio::test]
+async fn a_refused_notice_goes_once_when_the_machine_is_back() {
+    alike(Work::Notice, Accident::Refused, ONCE_AFTER).await;
 }
 
 /// The agent may have it, so nothing sends it again.

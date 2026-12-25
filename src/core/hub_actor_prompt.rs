@@ -5,7 +5,10 @@
 use tokio::sync::oneshot;
 
 use super::*;
-use crate::{matrix_session_rules::queue, prompt_origin::DeliveryOrigin};
+use crate::{
+    matrix_session_rules::{queue, session::Command as Rule},
+    prompt_origin::DeliveryOrigin,
+};
 
 /// Follows [`hub_dispatch_origin::DISPATCH_CMID_PREFIX`] in the message ID of
 /// one attempt.
@@ -225,6 +228,22 @@ impl Hub {
             end,
         };
         Ok((request, wait))
+    }
+
+    /// The Machine is back. As [`Self::wake_queued_call_notice`] for the Hub's own: a
+    /// notice at the head of an actor's queue may start the worker again that ended as it
+    /// should, also when it was refused before. The actor decides.
+    pub fn wake_notice_of_actor(&self, session_id: &str) {
+        let view = self.actor_view(session_id);
+        let head = view.and_then(|view| view.queue.into_iter().next().flatten());
+        let Some(notice) = head.filter(|id| crate::agent_model::is_runtime_ledger_notice_cmid(id))
+        else {
+            return;
+        };
+        if self.status(session_id) == Some(Status::Exited) {
+            let (by, row, revive) = (queue::Drain::Automatic, Some(notice), true);
+            self.tell_actor(session_id, Rule::Drain { by, row, revive });
+        }
     }
 
     /// Whether a prompt of the session's actor is on its way.

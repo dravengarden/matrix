@@ -84,6 +84,7 @@ struct State {
     lost_prompt: Option<String>,
     /// Every prompt is refused, for this reason.
     refuses: Option<&'static str>,
+    refusals: usize,
     /// Keep every event of a worker from the Controller until it connects anew.
     holds_events: bool,
     /// Still answer commands while it does.
@@ -258,6 +259,10 @@ impl Machine {
     /// Refuse (or stop refusing) every prompt, and say so twice.
     pub(super) fn refuse_prompts(&self, reason: Option<&'static str>) {
         self.0.lock().refuses = reason;
+    }
+
+    pub(super) fn refusals(&self) -> usize {
+        self.0.lock().refusals
     }
 
     /// The Machine refuses this command only now.
@@ -842,6 +847,7 @@ fn command_received(state: &mut State, command: CoreCommand) {
                 });
             }
             if let Some(reason) = refuses {
+                state.refusals += 1;
                 for _ in 0..2 {
                     state.send(Frame::CommandAck {
                         busy: None,
