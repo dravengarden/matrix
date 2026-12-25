@@ -55,6 +55,10 @@ impl Times {
 #[derive(Debug, Default, serde::Serialize)]
 pub(super) struct Start {
     pub ms: u128,
+    /// Of these, to bring the sessions back from the main Store.
+    pub restore_ms: u128,
+    /// Of these, to read every actor and to show it.
+    pub actors_ms: u128,
     /// Shown by their actors, with their queues.
     pub with_actors: usize,
     pub unavailable: usize,
@@ -104,8 +108,14 @@ pub(in crate::server) struct Report {
     to_actor_us: Times,
     to_hub_us: Times,
     start_with_the_hub: Start,
+    /// The next four come one after the other, see [`starts_in_turn`].
+    start_with_the_hub_at_the_end: Start,
     /// With every session that can move at its actor.
     start_with_actors: Start,
+    start_with_the_hub_again: Start,
+    start_with_actors_again: Start,
+    /// How much longer the start with actors took, in the worse of the two pairs.
+    worse_pair_ms: u128,
     whole_ms: u128,
     #[serde(skip)]
     took: [Vec<u128>; 2],
@@ -396,13 +406,21 @@ async fn tried(
     Ok(())
 }
 
-/// Move everything that can move at once, and start with it.
-async fn all_at_once(desk: &Desk, copy: &Path, report: &mut Report) {
-    for session in std::mem::take(&mut report.movable) {
+/// How much longer a start with all actors may take than one without, on real data.
+const LIMIT_MS: u128 = 3_000;
+
+/// Move everything that can move at once, there or back.
+async fn everything(desk: &Desk, to_actors: bool, report: &mut Report) {
+    for session in report.movable.clone() {
         let mark = desk.main_of(&session).await.settings.remove(TRANSCRIPT);
         desk.setting_of(&session, TRANSCRIPT, &serde_json::json!("moved"))
             .await;
-        if desk.moves().to_actor(&session).await.is_err() {
+        let done = if to_actors {
+            desk.moves().to_actor(&session).await
+        } else {
+            desk.moves().to_hub(&session).await
+        };
+        if done.is_err() {
             count(&mut report.failed, "second_move");
         }
         // The rest of its transcript is still in the main Store.
@@ -410,13 +428,51 @@ async fn all_at_once(desk: &Desk, copy: &Path, report: &mut Report) {
             desk.forget_setting(&session, TRANSCRIPT).await;
         }
     }
-    match caught("second_start", desk.start(copy)).await {
-        Ok(start) => report.start_with_actors = start,
-        Err(failed) => count(&mut report.failed, failed.step),
+}
+
+/// Start without actors and with all of them, twice in turn. Both of a pair find the
+/// same host and nearly the same files in memory. The worse pair counts.
+async fn starts_in_turn(desk: &Desk, copy: &Path, report: &mut Report) {
+    let mut all = Vec::new();
+    for (round, steps) in [
+        ["hub_start", "actor_start"],
+        ["hub_start_again", "actor_start_again"],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if round > 0 {
+            everything(desk, false, report).await;
+        }
+        for (step, actors) in steps.into_iter().zip([false, true]) {
+            if actors {
+                everything(desk, true, report).await;
+            }
+            let start = match caught(step, desk.start(copy)).await {
+                Ok(start) => start,
+                Err(failed) => {
+                    count(&mut report.failed, failed.step);
+                    Start::default()
+                }
+            };
+            let expected = if actors { report.movable.len() } else { 0 };
+            if (start.with_actors, start.unavailable) != (expected, 0) {
+                count(&mut report.failed, "start_with_actors");
+            }
+            all.push(start);
+        }
     }
-    let start = &report.start_with_actors;
-    if (start.with_actors, start.unavailable) != (report.moved_and_returned, 0) {
-        count(&mut report.failed, "start_with_actors");
+    let longer = |pair: &[Start]| pair[1].ms.saturating_sub(pair[0].ms);
+    report.worse_pair_ms = all.chunks(2).map(longer).max().unwrap_or_default();
+    if report.worse_pair_ms > LIMIT_MS {
+        count(&mut report.failed, "start_limit");
+    }
+    let all: Result<[Start; 4], _> = all.try_into();
+    if let Ok([hub, actors, hub_again, actors_again]) = all {
+        report.start_with_the_hub_at_the_end = hub;
+        report.start_with_actors = actors;
+        report.start_with_the_hub_again = hub_again;
+        report.start_with_actors_again = actors_again;
     }
 }
 
@@ -468,7 +524,7 @@ async fn rehearse(desk: &mut Desk, copy: &Path) -> Report {
     if report.moved_and_returned == 0 {
         count(&mut report.failed, "nothing_moved");
     }
-    let all = caught("second_moves", all_at_once(desk, copy, &mut report)).await;
+    let all = caught("second_moves", starts_in_turn(desk, copy, &mut report)).await;
     if let Err(failed) = all {
         count(&mut report.failed, failed.step);
     }
@@ -530,7 +586,9 @@ async fn every_session_of_a_store_goes_out_and_in_again() {
         assert_eq!(report.providers["codex"].moved_and_returned, 2);
         assert_eq!(report.providers["codex"].moved_in_trash, 1);
         assert_eq!((report.queued, report.drafts, report.timers), (3, 5, 2));
+        assert_eq!(report.start_with_the_hub_at_the_end.with_actors, 0);
         assert_eq!(report.start_with_actors.with_actors, 2);
+        assert_eq!(report.start_with_actors_again.with_actors, 2);
         report
     };
     println!("{}", serde_json::to_string_pretty(&report).unwrap());

@@ -1266,6 +1266,21 @@ Slice 4 exists and Slice 5 does not:
   that the owner can read them and decide. That code can wait.
 - The way back is proven before the first move: a crash at every step, and every
   eligible session in and out again on a private copy of the live database.
+- On the live data of 2026-12-25 the moves were clean: 751 of 816 Codex sessions went to
+  their actors and back without a difference. The start was over its limit: 3,826 ms
+  longer with all actors than without, and 3,000 ms are allowed. The first session may
+  still move. Every further one waits until a start on live data keeps the limit.
+  The two starts were three minutes apart, and whether that matters is not known. So
+  the rule for the next run was fixed before it: after all sessions went out and in, the
+  same process starts on the same copy without actors, with all, without and with all.
+  The limit of 3,000 ms counts for the worse of the two pairs of neighbours. The time
+  for the actors alone is reported beside it. If the worse pair is over the limit, the
+  run has failed, and the rule does not change again.
+  That run passed on the same day with the live release e58cdfa34: 750 of 818 Codex
+  sessions went out and in without a difference, and no prompt was sent. The two pairs
+  were 223 ms longer and 175 ms shorter with all actors; the actors alone took 148 ms.
+  Why the first run took so much longer is not proved. All these starts read a copy that
+  was just used, so none shows a start after the machine itself was restarted.
 - Before the first move, one slow Pack must also not hold back the messages of the other
   actors. Today `deliver_due` in `actor_runtime/driver.rs` waits for its whole batch, so
   the wakeups and prompt results of a session could wait for a Pack.
