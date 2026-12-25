@@ -529,7 +529,7 @@ fn all_approvals(db: &Connection) -> Result<Vec<Approval>> {
 }
 
 impl Domain for CallTables {
-    const FORMAT: u32 = ledger_format::CALLS;
+    const FORMAT: u32 = ledger_format::WORK;
     type Rows = Rows;
 
     fn place(store: &Store) -> &Place<Self> {

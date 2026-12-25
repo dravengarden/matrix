@@ -176,6 +176,7 @@ async fn refused(dir: &Path) -> String {
     let auth = provider_accounts::retirement::open_provider_auth(&args.data_dir).unwrap();
     let health = Arc::new(RuntimeHealth::default());
     let mut lifetime = PersistenceLifetime::default();
+    lifetime.set_session_actors(false);
     let opened = open_persistence(
         &args,
         None,

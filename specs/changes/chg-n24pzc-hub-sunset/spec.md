@@ -489,19 +489,20 @@ another release writes it. The numbers are in `components/store/src/ledger_forma
 | 10 | `PINS` | Pinned documents and their snapshots | 7 |
 | 11 | `CATALOG` | Catalog | 10 |
 | 12 | `INCIDENTS` | Incidents | 10 |
+| 13 | `SESSIONS` | Sessions are actors | 7 |
 | Provisional | `ACKNOWLEDGEMENTS` | Task acknowledgements | 9 |
-| Provisional | `SESSIONS` | Sessions are actors | 7 |
-| Provisional | `NOTICES` | Notices of calls, commands, workflows, watches and approvals | 9 |
-| Provisional | `WATCHES` | Watches | 9 |
-| Provisional | `TASKS` | Background commands and browsers | 9 |
-| Provisional | `CALLS` | Calls and their approvals | 9 |
-| Provisional | `WORKFLOWS` | Workflows | 9 |
+| Provisional | `WORK` | Notices, watches, background commands, browsers, calls, approvals and workflows, in one move | 9 |
+| Provisional | `WIDGETS` | Widgets | 10 |
+
+13 has a reader first: the release that reads it runs the actors of sessions and moves
+no session.
 
 Reader N reads every format up to N, so a kind gets its number only when its reader
 ships: the one after `READER`, which rises with it. Until then it has a provisional
-number from `ledger_format::PROVISIONAL` up, which no release reads or writes. So no
-kind has to wait for another one. The compiler refuses a release with a provisional
-number or a gap.
+number from `ledger_format::PROVISIONAL` up, which no release reads or writes. No
+number is kept for a kind in advance: a format that can still change has only its name,
+and a release never claims to read it. So no kind has to wait for another one. The
+compiler refuses a release with a provisional number or a gap.
 
 | Situation | Way back |
 | --- | --- |
@@ -3001,8 +3002,7 @@ for the work of Stage 9). Their rows stay in the main Store until the last sessi
 moved, the Claude sessions included. Then one explicit command moves the whole domain.
 So a session takes no widget along when it moves or comes back, and no start moves
 them by itself. Nothing of that move is built before the first release that moves
-sessions is live. Its format is `WIDGETS`: 19 is kept for it, but it stays provisional
-until its reader ships.
+sessions is live. Its format is `WIDGETS`, provisional until its reader ships.
 
 Before the first session moves, tests cover a moved session that has a widget: a
 click, a Clear, the return and the purge.

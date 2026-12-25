@@ -858,7 +858,6 @@
     "call:submit_experiment": 1
   },
   "components/server-runtime/src/server/moved_rows.rs": {
-    "call:project_moved_notices": 1,
     "call:project_turn_end": 1,
     "call:settle_new_rows": 1,
     "call:settle_notices_by_rows": 1,
@@ -910,7 +909,7 @@
   },
   "components/server-runtime/src/server/peer_notices/recovery.rs": {
     "call:admit_peer_watch": 2,
-    "call:delete_peer_watch": 3,
+    "call:delete_peer_watch": 2,
     "call:drain_peer_notice": 1,
     "call:note_startup_failure_cleanup": 1,
     "ordering:pending_commit_lock": 1
