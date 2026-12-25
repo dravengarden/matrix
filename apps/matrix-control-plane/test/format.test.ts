@@ -87,7 +87,7 @@ test("Hermes gets its own event format, never held back for a model", () => {
   expect(hermesEvent(opened)).toEqual({
     version: 1,
     id: opened.id,
-    episode_key: `matrix/${opened.incident}/opened`,
+    episode_key: `matrix/${opened.incident}`,
     source: "matrix-control-plane",
     machine: "home-1",
     kind: "incident",
@@ -109,7 +109,8 @@ test("Hermes gets its own event format, never held back for a model", () => {
   expect(hermesEvent({ ...opened, state: "resolved" })).toMatchObject({
     tier: "L2",
     severity: "info",
-    episode_key: `matrix/${opened.incident}/resolved`,
+    episode_key: `matrix/${opened.incident}`,
+    labels: { state: "resolved" },
   });
 });
 
