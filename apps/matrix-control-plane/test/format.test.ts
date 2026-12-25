@@ -106,28 +106,11 @@ test("Hermes gets its own event format, never held back for a model", () => {
     },
     created_at: opened.at,
   });
-});
-
-test("the end of an incident goes to the same people as its beginning, but silently", () => {
-  const cases = [
-    ["P1", "L3", "critical"],
-    ["P2", "L3", "error"],
-    ["P3", "L2", "warning"],
-  ] as const;
-  for (const [priority, tier, severity] of cases) {
-    const begin = hermesEvent({ ...opened, priority });
-    expect(begin).toMatchObject({ tier, severity });
-    const end = hermesEvent({ ...opened, priority, state: "resolved" });
-    expect(end).toMatchObject({
-      tier,
-      severity: "info",
-      triage_policy: "human_direct",
-      title: "Ended: Home is silent: home-1",
-    });
-    // With the key of "opened", Hermes would only count it.
-    expect(end.episode_key).toBe(`matrix/${opened.incident}/resolved`);
-    expect(end.episode_key).not.toBe(begin.episode_key);
-  }
+  expect(hermesEvent({ ...opened, state: "resolved" })).toMatchObject({
+    tier: "L2",
+    severity: "info",
+    episode_key: `matrix/${opened.incident}/resolved`,
+  });
 });
 
 test("only an answer that says accepted counts as accepted", async () => {

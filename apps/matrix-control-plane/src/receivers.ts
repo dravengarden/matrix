@@ -55,10 +55,7 @@ export function hermesEvent(alarm: Alarm) {
     source: "matrix-control-plane",
     machine: alarm.home,
     kind: "incident",
-    // The end keeps the tier, because Hermes sends only L3 to the phone. Anything below
-    // "critical" arrives there without a sound.
-    ...PRIORITY[alarm.priority],
-    ...(resolved ? { severity: "info" } : {}),
+    ...(resolved ? { tier: "L2", severity: "info" } : PRIORITY[alarm.priority]),
     // Never held back for an opinion of a model.
     triage_policy: "human_direct",
     title: `${resolved ? "Ended: " : ""}${title}: ${alarm.home}`,
