@@ -201,11 +201,29 @@ fn hold_key(session: &str) -> String {
 /// Only for the send that took the hold, once it knows that its message did not
 /// leave, or that it did. Nobody else gets here: see [`super::release`].
 pub(super) async fn release(state: &AppState, session: &str, operation: &str) -> bool {
+    release_by(state, session, operation, false).await
+}
+
+/// [`super::release`] lets only a person get here with `by_person`. The actor asks
+/// for it as well, for the hold of a message that may have arrived.
+pub(super) async fn release_by(
+    state: &AppState,
+    session: &str,
+    operation: &str,
+    by_person: bool,
+) -> bool {
     if state.hub.is_actor_session(session) {
         let rule = Rule::ReleaseDelivery {
             operation: operation.to_owned(),
+            by_person,
         };
-        let released = tell(state, session, ("release", operation), rule, None).await;
+        // The answer to a program is no answer to a person.
+        let verb = if by_person {
+            "person-release"
+        } else {
+            "release"
+        };
+        let released = tell(state, session, (verb, operation), rule, None).await;
         return refusal(released).is_ok();
     }
     let Some(store) = state.store.as_ref() else {

@@ -230,7 +230,7 @@ fn a_new_session_begins_at_its_actor_and_sends_its_first_prompt_once() {
         machine.finish(&id);
         taken(&machine, &id).await;
         controller.end(End::Crash).await;
-        // The catalog of the next Controller does not have the release of the worker.
+        // The next Controller finds the session at its actor without its worker.
         machine.lose_workers();
         id
     });

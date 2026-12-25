@@ -39,7 +39,7 @@ const ENTRIES: Readonly<Record<string, [string, number]>> = {
   "draft-documents": ["runDraftDocumentsBrowserConformance", 12],
   "editor-plugin-sandbox": ["runEditorPluginSandboxBrowserConformance", 4],
   "managed-calls": ["runManagedCallsBrowserConformance", 16],
-  "child-resume": ["runChildResumeBrowserConformance", 4],
+  "child-resume": ["runChildResumeBrowserConformance", 8],
   "session-fold": ["runSessionFoldBrowserConformance", 9],
   "sidebar-peek": ["runDesktopSidebarPeekBrowserConformance", 4],
   "startup-failed": ["runStartupFailedChildRowsBrowserConformance", 2],

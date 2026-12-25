@@ -1428,7 +1428,14 @@ back at once.
 - Verified-by: `test:components/store/src/store/session_fence_tests.rs::everything_that_moves_is_fenced`
 
 **A session whose interrupting message has no known end.** Decided by the coordinator on
-2026-12-25, for batch 47. Until it is built, such a session stays with the Hub.
+2026-12-25. It comes in two releases, both after batch 47:
+
+- **First release:** its actors know the mark "unresolved", keep it and follow it. No
+  import sets it yet, and such a session still stays with the Hub.
+- **A later release:** the import and the way back carry the hold. It may go live only
+  when a rollback from it ends at a release that knows the mark, because an older one
+  drops the mark without a word. Even then the message does not leave: its ID is
+  recorded as used (4), and nothing but a running send asks for it.
 
 The Controller stopped between the hold of the queue (H4) and the result of the message.
 The receipt of its operation says "pending" for ever, or "submitted" without the release
@@ -1443,6 +1450,10 @@ but a person, so waiting does not help, and the session has to be able to move a
 2. **The hold moves as it is**, with the ID of its operation and marked as unresolved.
    With that mark the actor refuses `ReplaceTurn`, so the message itself can never leave
    again. Only `ReleaseDelivery` of the same operation, given by a person, ends the hold.
+   The rule asks for this and does not rest on its callers: a release by a running send,
+   an agent or an automation is refused. The release endpoint, which agents reach too,
+   takes this from the verified caller. A cancel of the reserved row is too late, and
+   the row cannot be steered again.
 3. **The queue is paused by the import** if it was not. So a release alone sends nothing:
    the person first releases the hold and then resumes the queue. The owner sees why:
    "A message that was to end the turn may have arrived. Look at the conversation, then
@@ -1453,10 +1464,23 @@ but a person, so waiting does not help, and the session has to be able to move a
    nor calls it lost.
 5. **The row that the message was made of** stays reserved, with the same operation. The
    import has to carry this reservation as an item being steered; today it refuses it
-   ("steer"). When a person releases the hold, the row becomes a draft, and only a
-   person sends it. Neither the release nor the resume does.
+   ("steer"). When a person releases the hold, the row becomes a recovery draft without
+   a schedule, and only a person sends it. Neither the release, the resume nor a timer
+   does.
 6. **Nothing else changes.** No timer, retry, restart, upgrade or return ends the hold.
    The way back writes the hold, the reservation and the pause as the actor has them.
+
+**Open, for the second release: a held session without a worker.** The endpoint releases
+a hold only while the session is Running with an idle worker. That is the same for a
+session of the Hub today. The hold keeps back every prompt that would start a worker, so
+an exited session may stay held. Proposal, not decided: a
+hold may also be released when all of this is true: the mark is there, a person asks, the
+session has no worker, and it has no turn. Holds without the mark and sessions of the Hub
+stay as they are. The message never leaves by this. The rest of the queue leaves only
+after two acts of a person, the release and the resume, in either order: a resume is
+accepted under the hold and sends nothing, and the release after it sends the rest. The
+endpoint must then say why it refuses an agent; today it only says that the release was
+not possible.
 
 Claude sessions follow the same rules, when they may move at all.
 

@@ -379,6 +379,8 @@ enum Outcome {
     /// It ran, but its result left the bounded hot window.
     Ended,
     Withdrawn,
+    /// It waits there as a draft, and nobody but a person sends it.
+    Drafted,
     Gone,
 }
 
@@ -1182,6 +1184,7 @@ fn settle(progress: PromptProgress, ran: bool, status: Option<Status>) -> Result
             echo_seq,
         }),
         PromptProgress::Stopped(status) => Ok(Outcome::Stopped(status)),
+        PromptProgress::Drafted => Ok(Outcome::Drafted),
         // It ran, and its evidence left the hot window during a long turn:
         // the turn ends when the session stops being busy.
         PromptProgress::Unknown if ran => match status {
@@ -1266,6 +1269,7 @@ async fn completion(
         Outcome::Stopped(status) => ("stopped", Some(status_code(*status))),
         Outcome::Ended => ("ended", None),
         Outcome::Withdrawn => ("withdrawn", None),
+        Outcome::Drafted => ("held_as_draft", None),
         Outcome::Gone => ("gone", None),
     };
     let code = if detail.is_some() { "refused" } else { code };
@@ -1382,6 +1386,11 @@ fn notice_text(
         Outcome::Withdrawn => format!(
             "[Matrix] Your message {prompt} to session {target}{title} left its queue without \
              running (removed or moved to drafts). {read}"
+        ),
+        Outcome::Drafted => format!(
+            "[Matrix] Your message {prompt} to session {target}{title} did not run. It is held as \
+             a draft there, after a restore from the Trash or because a person moved it. Only a \
+             person can send it: do not send it again. {read}"
         ),
         Outcome::Gone => format!(
             "[Matrix] Session {target}{title} was deleted before your message {prompt} finished."
@@ -2564,6 +2573,12 @@ pub(super) mod tests {
         assert_eq!(
             settle(P::Unknown, false, Some(Status::Running)),
             Ok(Outcome::Withdrawn)
+        );
+        let drafted = settle(P::Drafted, false, Some(Status::Running));
+        assert_eq!(
+            drafted,
+            Ok(Outcome::Drafted),
+            "it neither waits nor repeats"
         );
         assert_eq!(settle(P::Gone, true, None), Ok(Outcome::Gone));
     }

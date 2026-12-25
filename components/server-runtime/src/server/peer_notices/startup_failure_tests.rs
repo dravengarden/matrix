@@ -327,7 +327,7 @@ async fn startup_failure_superseding_creation_uses_reversible_trash_and_preserve
     assert!(!hub.session_is_trashed("unused"));
     assert_eq!(
         hub.prompt_progress("unused", "execution-initial:unused"),
-        PromptProgress::Queued
+        PromptProgress::Drafted
     );
     flush(hub).await;
     let rows = fixture
@@ -340,11 +340,20 @@ async fn startup_failure_superseding_creation_uses_reversible_trash_and_preserve
         .unwrap();
     let unused = rows.iter().find(|row| row.meta.id == "unused").unwrap();
     assert!(unused.meta.trashed_at_ms.is_none());
-    assert_eq!(
-        serde_json::to_value(&unused.events).unwrap(),
-        history_before
+    // The history is as it was, and one line more says why the prompt is a draft.
+    let history = serde_json::to_value(&unused.events).unwrap();
+    let (history, before) = (
+        history.as_array().unwrap(),
+        history_before.as_array().unwrap(),
     );
-    assert_eq!(unused.queue.len(), 1);
+    assert_eq!(history[..before.len()], before[..]);
+    assert_eq!(history.len(), before.len() + 1);
+    assert!(
+        history[before.len()]
+            .to_string()
+            .contains("Automatic message not sent")
+    );
+    assert_eq!((unused.queue.len(), unused.drafts.len()), (0, 1));
     assert!(
         rows.iter()
             .find(|row| row.meta.id == "empty")

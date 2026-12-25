@@ -376,6 +376,17 @@ impl Desk {
         self.commands.faults.lock().extend(faults);
     }
 
+    /// The sender of the message that holds the queue is gone, as an import says it.
+    pub(in crate::server) fn never_resolved(&self) {
+        let write = "UPDATE actors SET state=CAST(json_set(CAST(state AS TEXT),
+             '$.state.state.unresolved', json('{}')) AS BLOB) WHERE actor=?";
+        let actor = format!("session:{ACTOR}");
+        let path = self._ledger.path().join("home.sqlite3");
+        let db = crate::actor_ledger::Connection::open(path).unwrap();
+        assert_eq!(db.execute(write, [&actor]).unwrap(), 1);
+        assert!(state_of(&self.host, ACTOR).unresolved.is_some());
+    }
+
     pub(in crate::server) fn scalar(&self, sql: &str) -> i64 {
         let read = |db: &crate::actor_ledger::Connection| Ok(db.query_row(sql, [], |r| r.get(0))?);
         self.host.ledger().read(read).unwrap()

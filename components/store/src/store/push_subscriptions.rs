@@ -172,12 +172,14 @@ macro_rules! implementation {
                 change: &PushChange<'_>,
                 capture: bool,
             ) -> Result<i64> {
-                let mut tx = if matches!(change, PushChange::Settings(_)) {
-                    let label = "automations::upsert_automation_push_settings";
-                    sql::labeled_begin(&self.pool, $begin, label).await?
+                let label = if matches!(change, PushChange::Settings(_)) {
+                    "automations::upsert_automation_push_settings"
                 } else {
-                    sql::begin(&self.pool).await?
+                    "push_subscriptions::change_push"
                 };
+                // The journal reads the rows first, and SQLite does not let a
+                // transaction wait for another writer after it has read.
+                let mut tx = sql::labeled_begin(&self.pool, $begin, label).await?;
                 let (answer, edits) = Self::apply_push(&mut tx, change, capture).await?;
                 for edit in &edits {
                     self.append_portolan(&mut tx, edit.entry()).await?;

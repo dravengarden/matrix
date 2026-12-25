@@ -138,6 +138,7 @@ fn nobody_takes_the_session_of_an_actor_for_idle() {
             ActorView {
                 drafts: queue(),
                 schedules: vec![i64::MAX],
+                scheduled: vec![CMID.to_owned()],
                 ..view()
             },
         ),

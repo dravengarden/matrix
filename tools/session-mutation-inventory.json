@@ -2476,7 +2476,7 @@
     "sql:delete_from:settings": 2,
     "sql:insert_into:settings": 1,
     "sql:update:session_folders": 1,
-    "sql:update:sessions": 2
+    "sql:update:sessions": 3
   },
   "components/store/src/store/session_trash/marks.rs": {
     "call:write_trash_state": 1,
@@ -3057,6 +3057,7 @@
   "src/core/hub_queue/missed_timers.rs": {
     "call:arm_draft_timer": 1,
     "call:arm_wakeup_timer": 1,
+    "call:persist_steer_reservations": 1,
     "call:publish_pending_snapshot": 1,
     "call:settle_timers": 1,
     "ordering:sessions": 1
@@ -3385,6 +3386,7 @@
     "call:reserve_trash_items": 1,
     "call:reserve_trash_items_inner": 3,
     "call:restore_items_checked": 1,
+    "call:settle_restored": 1,
     "call:settle_timers": 1,
     "call:settle_trash": 4,
     "call:sync_broadcast": 3,

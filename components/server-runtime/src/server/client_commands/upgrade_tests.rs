@@ -237,7 +237,11 @@ async fn a_live_worker_is_replaced_after_its_turn_and_the_queue_goes_to_the_new_
             }
         })
         .await;
-        assert!(test.desk.ids(session, "queue").is_empty());
+        // An actor keeps it first and tells the Hub then.
+        until("the Hub hears that it left the queue", || {
+            test.desk.ids(session, "queue").is_empty()
+        })
+        .await;
         assert_eq!(
             test.desk.scalar("SELECT count(*) FROM effects"),
             i64::from(session == ACTOR)
