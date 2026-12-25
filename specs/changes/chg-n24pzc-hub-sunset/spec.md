@@ -3972,7 +3972,9 @@ of the table above, with these differences.
   a call: an answer comes too late, and a launch finds that its approval does not stand
   any more. A call that was faster has its lease and is cancelled next. After a crash
   between this step and the deletion, the session is still there without those approvals,
-  and the deletion can be asked for again. No move, and no way into the Trash, takes an
+  and the deletion can be asked for again. So a notice in the transcript comes before that
+  step, stored, which a person then finds. The agent is not told, and nothing is sent to
+  it: it can ask again. No move, and no way into the Trash, takes an
   approval back.
 - **Who may approve:** a person, through the request that the approval prompt sends. No
   message of an actor, a Pack or an agent decides one.

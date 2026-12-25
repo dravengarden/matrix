@@ -752,6 +752,7 @@
     "call:record_occurrence": 1
   },
   "components/server-runtime/src/server/managed_calls/approval/waiting_launch.rs": {
+    "call:push": 1,
     "call:withdraw_approvals_of_deleted": 1,
     "call:withdraw_deferred_approval": 1
   },
