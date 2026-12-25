@@ -23,6 +23,7 @@ use crate::{
     },
 };
 
+mod new_work;
 mod startup;
 
 const SESSIONS: [&str; 2] = ["a", "b"];
@@ -166,7 +167,7 @@ async fn start(dir: &Path) -> Moved {
 impl Moved {
     async fn move_all(&self, dir: &Path) {
         let floor = dir.join("floor.json");
-        let text = json!({"schema": 1, "readerSchema": ledger_format::WORKFLOWS});
+        let text = json!({"schema": 1, "readerSchema": ledger_format::WORK});
         std::fs::write(&floor, text.to_string()).unwrap();
         let ledger = self.home.service.ledger().await.unwrap();
         let hold = self.store.hold_notices().unwrap();
@@ -177,8 +178,12 @@ impl Moved {
     }
 
     async fn connect(&self) {
+        self.connect_to(Sessions(Arc::default())).await;
+    }
+
+    async fn connect_to(&self, desk: impl Desk + Send + Sync + 'static) {
         let ledger = self.home.service.ledger().await.unwrap();
-        let commands = commands(&self.home.service);
+        let commands = commands(&self.home.service, desk);
         self.store.connect_work(&ledger, commands).await.unwrap();
         let effects = crate::actor_runtime::EffectHandlers::default();
         self.home

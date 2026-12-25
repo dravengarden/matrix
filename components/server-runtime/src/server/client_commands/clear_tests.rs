@@ -16,13 +16,13 @@ struct Cleared {
     reports: JoinHandle<()>,
 }
 
-async fn soon<T>(what: &str, wait: impl Future<Output = T>) -> T {
+pub(super) async fn soon<T>(what: &str, wait: impl Future<Output = T>) -> T {
     let limit = std::time::Duration::from_secs(30);
     let ended = tokio::time::timeout(limit, wait).await;
     ended.unwrap_or_else(|_| panic!("{what}"))
 }
 
-async fn until(what: &str, done: impl Fn() -> bool) {
+pub(super) async fn until(what: &str, done: impl Fn() -> bool) {
     let wait = async {
         while !done() {
             tokio::time::sleep(std::time::Duration::from_millis(2)).await;
@@ -137,6 +137,11 @@ async fn a_clear_holds_the_queue_until_the_transcript_is_empty() {
     assert_eq!(first.unwrap().text, "text of a");
     let sent = || test.desk.state().sent.and_then(|sent| sent.item.cmid);
     until("the actor sends it", || sent().as_deref() == Some("a")).await;
+    // The Hub shows it only after the actor has it.
+    until("the Hub shows it", || {
+        test.desk.ids(ACTOR, "queue").len() == 2
+    })
+    .await;
     assert_eq!(test.desk.seen(HUB), test.desk.seen(ACTOR));
     assert_eq!(test.desk.scalar("SELECT count(*) FROM effects"), 1);
     test.end().await;
@@ -239,6 +244,11 @@ async fn a_reload_ends_the_turn_and_the_queue_goes_on_with_the_new_worker() {
     assert_eq!(first.unwrap().text, "text of a");
     let sent = || test.desk.state().sent.and_then(|sent| sent.item.cmid);
     until("the actor sends it", || sent().as_deref() == Some("a")).await;
+    // The Hub shows it only after the actor has it.
+    until("the Hub shows it", || {
+        test.desk.ids(ACTOR, "queue").len() == 2
+    })
+    .await;
     assert_eq!(test.desk.seen(HUB), test.desk.seen(ACTOR));
     test.end().await;
 }

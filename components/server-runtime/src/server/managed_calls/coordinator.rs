@@ -85,6 +85,8 @@ impl GrantEntry {
 
 #[cfg(test)]
 mod grant_tests;
+#[cfg(test)]
+mod left_out_tests;
 
 #[derive(Default)]
 pub struct Coordinator {
@@ -1381,6 +1383,9 @@ async fn reap_expired_children(state: &Arc<AppState>) {
     let Some(store) = state.store.clone() else {
         return;
     };
+    if state.hub.every_session_held().is_some() {
+        return;
+    }
     let now = chrono::Utc::now().timestamp_millis();
     let mut closed = 0;
     let mut attempted = 0;

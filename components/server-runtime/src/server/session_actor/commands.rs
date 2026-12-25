@@ -9,8 +9,14 @@ use super::{Command, Refused, Reply, Text, asked, give, queue::now_ms};
 use crate::{
     actor_runtime::{ActorPackExecutor, ActorRuntimeHost},
     core::{ActorFacts, Hub},
-    matrix_session_rules::transfer::{Reason, Record},
-    server::actor_commands::{ActorCommand, ActorCommands, Answer, Moved, Transfer},
+    matrix_session_rules::{
+        transfer::{Reason, Record},
+        work,
+    },
+    server::{
+        actor_commands::{ActorCommand, ActorCommands, Answer, Moved, Transfer},
+        managed_calls::moved_session::Desk,
+    },
 };
 
 /// What the ledger says when it knows the operation with another input.
@@ -192,6 +198,22 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> ActorCommands for
 
     fn settle_moves(&self) -> BoxFuture<'_, Result<()>> {
         Box::pin(self.settled())
+    }
+
+    fn work<'a>(
+        &'a self,
+        session: &'a str,
+        command: work::Command,
+    ) -> BoxFuture<'a, Result<Option<work::Answer>>> {
+        Box::pin(Desk::give(self, session, command))
+    }
+
+    fn look<'a>(
+        &'a self,
+        session: &'a str,
+        items: work::Look,
+    ) -> BoxFuture<'a, Result<work::Seen>> {
+        Box::pin(Desk::look(self, session, items))
     }
 
     fn open_transfers(&self) -> Result<Vec<(String, String)>> {

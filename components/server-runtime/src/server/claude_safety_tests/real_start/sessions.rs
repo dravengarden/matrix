@@ -8,12 +8,13 @@ use std::process::Stdio;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::core::NamedReleaseCarry;
+use crate::core::{NamedReleaseCarry, PromptAdmission};
 use crate::matrix_session_rules::session::{Command as Rule, Release};
 use crate::model::Delivery;
 use crate::prompt_origin::RequestCaller;
 use crate::server::actor_commands::{ActorCommand, Answer};
 use crate::server::claude_safety_tests::moved_session::owner;
+use crate::server::client_commands::actor::{Admission, Place, submit};
 use crate::server::session_actor::deleting;
 use crate::server::session_actor::import::rehearsal::rehearse_copy;
 use crate::server::session_actor::returning::Draft;
@@ -21,7 +22,9 @@ use crate::server::session_actor::service::runs::SessionMoves;
 use crate::server::session_trash;
 use crate::session_rows::Gate as SessionGate;
 use crate::store::fixtures::leave_one_connection;
-use crate::store::preferences::faults::KILL_AT;
+use crate::store::preferences::faults::{KILL_AT, failing_at};
+
+mod widgets;
 
 /// The only Provider whose sessions may move.
 const CODEX: &str = "codex";
@@ -173,6 +176,7 @@ async fn refused(dir: &Path) -> String {
     let auth = provider_accounts::retirement::open_provider_auth(&args.data_dir).unwrap();
     let health = Arc::new(RuntimeHealth::default());
     let mut lifetime = PersistenceLifetime::default();
+    lifetime.set_session_actors(false);
     let opened = open_persistence(
         &args,
         None,
@@ -253,6 +257,77 @@ fn a_session_stays_with_its_actor_over_restarts_and_comes_back() {
             (&already["already"], &already["ended"]),
             (&json!(1), &json!("done"))
         );
+        nothing_leaves(&machine, 0).await;
+        controller.end(End::Release).await;
+    });
+    gone(dir);
+}
+
+/// A widget gives a click again under the same message ID, after a restart or when
+/// the person clicks once more. No move may turn that into a second prompt.
+#[test]
+fn a_click_that_is_given_again_after_a_move_is_no_second_prompt() {
+    async fn at_the_actor(controller: &HubController, cmid: &str) -> Admission {
+        let text = (cmid.to_owned(), Vec::new());
+        let (caller, cmid) = (RequestCaller::Person, Some(cmid.to_owned()));
+        submit(controller.state(), &caller, MOVED, text, cmid, Place::Back).await
+    }
+    async fn repeats_at_the_actor(controller: &HubController) {
+        for cmid in ["waits", "click"] {
+            assert_eq!(at_the_actor(controller, cmid).await, Admission::Repeated);
+        }
+    }
+    fn repeats_in_the_hub(controller: &HubController) {
+        for cmid in ["waits", "click"] {
+            let (text, id) = (cmid.to_owned(), Some(cmid.to_owned()));
+            let caller = RequestCaller::Person;
+            let said = (controller.hub()).submit(MOVED, text, Vec::new(), id, &caller);
+            assert_eq!(said, PromptAdmission::Duplicate, "{cmid}");
+        }
+    }
+    let directory = tempfile::tempdir().unwrap();
+    let (dir, machine) = (directory.path(), Machine::default());
+    process(seeded(dir, &machine));
+    process(prepared(dir, &machine, true));
+    process(async {
+        let controller = runs(dir, &machine).await;
+        shifts(&controller, dir, "home").await;
+        assert_eq!(
+            at_the_actor(&controller, "click").await,
+            Admission::Accepted
+        );
+        repeats_at_the_actor(&controller).await;
+        assert_eq!(items(&controller)[0], ["waits", "click"]);
+        controller.end(End::Crash).await;
+    });
+    gone(dir);
+    process(async {
+        let controller = runs(dir, &machine).await;
+        repeats_at_the_actor(&controller).await;
+        // The person takes it out. It is still no new one.
+        let hub = controller.hub();
+        let (queue, _) = hub.queue_and_drafts(MOVED, |_| true).unwrap();
+        let id = hub.actor_item(MOVED, &queue[1].id);
+        give(&controller, Rule::RemoveQueued { id }).await;
+        repeats_at_the_actor(&controller).await;
+        shifts(&controller, dir, "main").await;
+        repeats_in_the_hub(&controller);
+        controller.end(End::Crash).await;
+    });
+    gone(dir);
+    process(async {
+        let controller = runs(dir, &machine).await;
+        assert!(
+            controller
+                .hub()
+                .ensure_resident(MOVED, "test")
+                .await
+                .unwrap()
+        );
+        repeats_in_the_hub(&controller);
+        shifts(&controller, dir, "home").await;
+        repeats_at_the_actor(&controller).await;
+        assert_eq!(items(&controller), waiting());
         nothing_leaves(&machine, 0).await;
         controller.end(End::Release).await;
     });
@@ -719,6 +794,115 @@ fn a_session_whose_actor_cannot_be_read_is_unavailable_and_the_others_work() {
         assert!(controller.hub().is_actor_session(MOVED));
         assert_eq!(items(&controller)[1], waiting()[1]);
         nothing_leaves(&machine, 1).await;
+        controller.end(End::Release).await;
+    });
+    gone(dir);
+}
+
+const ASKS_TO_PAUSE: &str = "session_ledger:pause_actor:";
+
+/// As `held-session --keep actor` leaves it behind. The numbers of these tests are
+/// times long ago, as of a session that was held for months.
+fn ask_to_pause(dir: &Path, request: &str) {
+    let db = Connection::open(dir.join("matrix.sqlite")).unwrap();
+    let write = "INSERT INTO settings(key,value) VALUES(?,?)
+         ON CONFLICT(key) DO UPDATE SET value=excluded.value";
+    let key = format!("{ASKS_TO_PAUSE}{MOVED}");
+    db.execute(write, (key, request)).unwrap();
+}
+
+fn asks_to_pause(dir: &Path) -> bool {
+    let db = Connection::open(dir.join("matrix.sqlite")).unwrap();
+    let query = "SELECT count(*) FROM settings WHERE key=?";
+    let key = format!("{ASKS_TO_PAUSE}{MOVED}");
+    let there: i64 = db.query_row(query, [key], |row| row.get(0)).unwrap();
+    there == 1
+}
+
+fn is_paused(controller: &HubController) -> bool {
+    controller.hub().actor_view(MOVED).unwrap().paused
+}
+
+/// A person left a held session to its actor. It pauses once for that, also when
+/// the Controller is killed before the main Store hears of it.
+#[test]
+fn an_actor_pauses_before_anything_else_and_once_for_each_request() {
+    let directory = tempfile::tempdir().unwrap();
+    let (dir, machine) = (directory.path(), Machine::default());
+    process(seeded(dir, &machine));
+    process(prepared(dir, &machine, true));
+    process(async {
+        let controller = runs(dir, &machine).await;
+        shifts(&controller, dir, "home").await;
+        give(&controller, Rule::Pause { on: false }).await;
+        assert!(!is_paused(&controller));
+        controller.end(End::Crash).await;
+    });
+    gone(dir);
+    let paused = |then: bool| {
+        process(async {
+            let controller = runs(dir, &machine).await;
+            assert_eq!(items(&controller), waiting());
+            assert_eq!(is_paused(&controller), then);
+            assert!(!controller.hub().is_left_out(MOVED));
+            assert!(!asks_to_pause(dir));
+            nothing_leaves(&machine, 0).await;
+            controller.end(End::Crash).await;
+        });
+        gone(dir);
+    };
+    ask_to_pause(dir, "7");
+    paused(true);
+    // A person resumed, and the request is still there: the kill came before the
+    // main Store had the answer.
+    process(async {
+        let controller = runs(dir, &machine).await;
+        give(&controller, Rule::Pause { on: false }).await;
+        controller.end(End::Crash).await;
+    });
+    gone(dir);
+    ask_to_pause(dir, "7");
+    paused(false);
+    ask_to_pause(dir, "8");
+    paused(true);
+}
+
+/// Without the pause in the ledger the session stays away from everybody, and
+/// without the list of requests every session of an actor does.
+#[test]
+fn a_session_whose_actor_cannot_pause_is_unavailable_and_asks_again() {
+    let directory = tempfile::tempdir().unwrap();
+    let (dir, machine) = (directory.path(), Machine::default());
+    process(seeded(dir, &machine));
+    process(prepared(dir, &machine, true));
+    process(async {
+        let controller = runs(dir, &machine).await;
+        shifts(&controller, dir, "home").await;
+        give(&controller, Rule::Pause { on: false }).await;
+        controller.end(End::Crash).await;
+    });
+    gone(dir);
+    ask_to_pause(dir, "7");
+    let unavailable = |why: &str, fails_at: &'static str| {
+        process(async {
+            let controller = failing_at(fails_at, runs(dir, &machine)).await;
+            let reason = controller.hub().left_out_reason(MOVED).unwrap();
+            assert!(reason.contains(why), "{reason}");
+            assert!(asks_to_pause(dir));
+            nothing_leaves(&machine, 0).await;
+            controller.end(End::Crash).await;
+        });
+        gone(dir);
+    };
+    let readable = change_actor(dir, b"{");
+    unavailable("could not pause", "");
+    change_actor(dir, &readable);
+    unavailable("not running", "before the pauses are read");
+    process(async {
+        let controller = runs(dir, &machine).await;
+        assert!(is_paused(&controller) && !asks_to_pause(dir));
+        assert_eq!(items(&controller), waiting());
+        nothing_leaves(&machine, 0).await;
         controller.end(End::Release).await;
     });
     gone(dir);

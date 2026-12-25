@@ -378,6 +378,10 @@ pub enum Command {
     Pause {
         on: bool,
     },
+    /// The Hub and the ledger disagreed about this session, and a person left it
+    /// to its actor. What the actor knows may be old, so nothing of it leaves
+    /// before a person resumes.
+    AfterHold,
     /// Nothing else leaves until the message of this operation, which ends the
     /// running turn, did. The operation is its message ID.
     HoldDelivery {
@@ -837,6 +841,15 @@ impl Rules for Session {
 }
 
 impl Turn<'_> {
+    fn stops(&mut self, command: Command) {
+        match command {
+            Command::AskStop { by } => self.ask_stop(&by),
+            Command::LiftHold => self.lift_hold(),
+            Command::StopOver => self.s.stop_asked = false,
+            _ => {}
+        }
+    }
+
     fn run(&mut self, command: Command) -> Result<(), Refusal> {
         match command {
             Command::Submit {
@@ -885,6 +898,10 @@ impl Turn<'_> {
             Command::AbandonEdit { id, epoch } => self.abandon_edit(&id, epoch),
             Command::Pause { on } => {
                 self.pause(on);
+                Ok(())
+            }
+            Command::AfterHold => {
+                self.after_hold();
                 Ok(())
             }
             command @ (Command::Clear { .. } | Command::ClearOver { .. }) => self.clears(command),
@@ -943,16 +960,8 @@ impl Turn<'_> {
                 self.status_changed(to, reason, by_restart);
                 Ok(())
             }
-            Command::AskStop { by } => {
-                self.ask_stop(&by);
-                Ok(())
-            }
-            Command::LiftHold => {
-                self.lift_hold();
-                Ok(())
-            }
-            Command::StopOver => {
-                self.s.stop_asked = false;
+            command @ (Command::AskStop { .. } | Command::LiftHold | Command::StopOver) => {
+                self.stops(command);
                 Ok(())
             }
             Command::WorkerIdle { epoch } => self.worker_idle(epoch),

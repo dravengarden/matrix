@@ -222,3 +222,40 @@ async fn a_fork_of_a_moved_session_shows_the_same_beginning() {
         .unwrap();
     assert_eq!(turn("g").await, None);
 }
+
+/// Claude sessions stay in the main Store, and many are forks of Antigravity
+/// sessions. Those can move below them.
+#[tokio::test]
+async fn a_claude_fork_shows_the_beginning_of_a_moved_antigravity_session() {
+    let old = Old::new().await;
+    let home = directory();
+    let ledger = Ledger::start(open_home(home.path()));
+    fill(&old).await;
+    let providers = "UPDATE sessions SET provider='claude-code';
+         UPDATE session_agents SET provider='claude-code';
+         UPDATE sessions SET provider='antigravity' WHERE id='parent';
+         UPDATE session_agents SET provider='antigravity' WHERE session_id='parent'";
+    old.db.execute_batch(providers).unwrap();
+    old.store
+        .locate_transcripts(home.path().to_owned())
+        .await
+        .unwrap();
+    let before = answers(&old.store).await;
+    assert!(before.iter().all(Result::is_ok), "{before:?}");
+    let forks = "SELECT group_concat(id || status || next_seq || coalesce(agent_session_id,'')
+         || updated_at_ms) FROM sessions WHERE provider='claude-code'";
+    let forks = || -> String { old.db.query_row(forks, [], |row| row.get(0)).unwrap() };
+    let unchanged = forks();
+
+    let gate = old.gate.clone().moving(&["antigravity"]);
+    let there = async |id| finish(&gate, &old.store, &ledger, id, Handover::default(), 5).await;
+    assert!(there(PARENT).await.unwrap().is_some());
+    for (fork, _) in FORKS {
+        assert!(!matches!(there(fork).await, Ok(Some(_))), "{fork} stays");
+    }
+    old.db
+        .execute("DELETE FROM events WHERE session_id='parent'", [])
+        .unwrap();
+    assert_eq!(answers(&old.store).await, before);
+    assert_eq!(forks(), unchanged);
+}

@@ -162,3 +162,22 @@ fn a_newer_schema_is_refused() {
         .unwrap();
     assert!(matches!(inspect(home.path()), LedgerState::TooNew(_)));
 }
+
+#[test]
+fn only_a_floor_with_sessions_says_that_sessions_moved() {
+    // Reader 8 and floor 8 are what every host has today.
+    for (floor, recorded, reader, moved) in [
+        (8, true, 8, false),
+        (0, false, 8, false),
+        (0, true, 8, false),
+        (SESSIONS - 1, true, SESSIONS, false),
+        (SESSIONS, true, 8, true),
+        (SESSIONS + 1, true, SESSIONS + 1, true),
+        // A damaged record, in a release that reads sessions.
+        (0, true, SESSIONS, true),
+        (0, false, SESSIONS, false),
+    ] {
+        let case = (floor, recorded, reader);
+        assert_eq!(moved_to(floor, recorded, reader), moved, "{case:?}");
+    }
+}

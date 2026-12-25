@@ -18,7 +18,7 @@ const SPEC: &str = "specs/changes/chg-n24pzc-hub-sunset/spec.md";
 /// one file count as one. Comments and formatting do not count.
 #[rustfmt::skip]
 const HOLDS: &[(&str, &str, &str, &str)] = &[
-    ("H14, H15", "src/core.rs", "context_allows_dispatch", "2bc12853408a"),
+    ("H14, H15, H46", "src/core.rs", "context_allows_dispatch", "fe1f8961da30"),
     ("H1 to H8", "src/core/hub_queue.rs", "gate", "8cfd121bcc6d"),
     ("H9 to H11", "src/core/hub_queue.rs", "queue_facts", "173c49db3365"),
     ("H9 to H15", "src/core/hub_queue.rs", "drain_decision", "7e68b358474e"),
@@ -51,7 +51,7 @@ const HOLDS: &[(&str, &str, &str, &str)] = &[
     ("H26", "components/server-runtime/src/server/workspace_preparation.rs", "resume", "d0e4e0a5432d"),
     ("H30", "components/server-runtime/src/server/mcp_bindings/defaults.rs", "verify_required", "095c64e51dd7"),
     ("H33", "components/server-runtime/src/server/session_context.rs", "claim_carrier_in", "68da95dee260"),
-    ("H34", "components/server-runtime/src/server/managed_calls/notice_delivery.rs", "before_notice_dispatch_in", "1c9be4e329aa"),
+    ("H34", "components/server-runtime/src/server/managed_calls/notice_delivery.rs", "before_notice_dispatch_in", "23df3fff77fc"),
     ("H23, H24", "components/server-runtime/src/server/session_maintenance.rs", "resource_block", "904f407ee2a4"),
     ("H24", "components/server-runtime/src/server/session_maintenance.rs", "memory_wait", "f18b5132d24f"),
     ("H24, H25, H31", "components/server-runtime/src/server/session_maintenance.rs", "admit", "0e7abb593bab"),
@@ -83,8 +83,8 @@ const HOLDS: &[(&str, &str, &str, &str)] = &[
     ("H26", "src/supervisor.rs", "refuse_unprepared_workspace", "af2c2cb2c808"),
     ("H3, H26", "src/supervisor/session_lifecycle.rs", "replace_cleared_worker", "c03d227adce7"),
     ("H3, H29, H32", "src/supervisor.rs", "start_session", "4b3deca884e1"),
-    ("H31", "src/supervisor/launch_gate.rs", "check_launch_gate", "b64db1117f08"),
-    ("H3, H15", "src/supervisor/launch_gate.rs", "refuse_trashed", "448d2e09833b"),
+    ("H31, H46", "src/supervisor/launch_gate.rs", "check_launch_gate", "fc16496bc264"),
+    ("H3, H15, H46", "src/supervisor/launch_gate.rs", "refuse_trashed", "dec52f841aed"),
     ("H39", "src/supervisor/session_lifecycle.rs", "should_hold_native_restore_failure", "466aa0b95089"),
     ("H21, H32", "src/remote_runtime.rs", "try_queue", "aaae8cd502ab"),
     ("H44", "src/remote_runtime/prompt_tracking.rs", "admit_and_track_prompt", "8abc579cf06d"),
@@ -232,7 +232,11 @@ fn every_hold_names_its_place_and_its_test() {
     }
     assert!(rows > 40, "{rows}");
     let mut files = Vec::new();
-    for place in ["src", "components/server-runtime/src"] {
+    for place in [
+        "src",
+        "components/server-runtime/src",
+        "components/server/src",
+    ] {
         sources(&Path::new(ROOT).join(place), &mut files);
     }
     sources(

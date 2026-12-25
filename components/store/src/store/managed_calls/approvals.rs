@@ -10,14 +10,18 @@
 //! same live `(parent, request_id, scope_kind, scope_value)` key is a
 //! conflict and never inherits the earlier decision.
 
+use self::steps::Step;
 use super::ledger::{CallTables, approval_reads as rows};
 use super::peer_approval_notices::{ApprovalNoticeOutcome, approval_notice_completion_id};
 use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
 use crate::store::ledger_place::from_place;
 use crate::store::observed_sql as sql;
+use crate::store::session_fence::HAS_LEFT;
 use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
+mod moved;
+pub mod steps;
 #[cfg(test)]
 mod tests;
 
@@ -87,7 +91,7 @@ pub struct ManagedCallApproval {
 }
 
 /// A new `waiting` approval instance.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewApproval {
     pub approval_id: String,
     pub parent_session_id: String,
@@ -120,6 +124,8 @@ pub enum RecordApprovalOutcome {
     Conflict(ManagedCallApproval),
     /// The parent is missing, trashed or soft-deleted.
     ParentUnavailable,
+    /// The parent's actor cannot ask for an approval yet.
+    ParentHasMoved,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,13 +136,13 @@ pub enum ApprovalLookup {
 }
 
 /// Text and transcript-clear generation of an outcome notice.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApprovalNoticeInput {
     pub notice_text: String,
     pub clear_generation: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApprovalDecisionInput {
     pub approval_id: String,
     pub decision: ApprovalDecision,
@@ -279,11 +285,14 @@ impl Store {
         &self,
         approval: &NewApproval,
     ) -> Result<RecordApprovalOutcome> {
-        let _here = self.change_in_main::<CallTables>().await?;
         ensure!(
             approval.approval_id.starts_with("apr-") && !approval.request_fingerprint.is_empty(),
             "invalid approval identity"
         );
+        if self.approvals_moved().await? {
+            return self.ask_moved(approval).await;
+        }
+        let _here = self.change_in_main::<CallTables>().await?;
         dispatch!(self, record_pending_approval(approval))
     }
 
@@ -358,6 +367,11 @@ impl Store {
         decided_ttl_ms: i64,
         now_ms: i64,
     ) -> Result<DecideApprovalOutcome> {
+        if self.approvals_moved().await? {
+            return self
+                .decide_moved(parent, decisions, decided_ttl_ms, now_ms)
+                .await;
+        }
         let _here = self.change_in_main::<CallTables>().await?;
         dispatch!(
             self,
@@ -372,6 +386,12 @@ impl Store {
         approval_id: &str,
         now_ms: i64,
     ) -> Result<bool> {
+        if self.approvals_moved().await? {
+            let step = Step::Seen {
+                approval: approval_id.into(),
+            };
+            return self.change_moved(parent, false, now_ms, step).await;
+        }
         let _here = self.change_in_main::<CallTables>().await?;
         dispatch!(self, mark_approval_seen(parent, approval_id, now_ms))
     }
@@ -386,6 +406,13 @@ impl Store {
         request_fingerprint: &str,
         now_ms: i64,
     ) -> Result<bool> {
+        if self.approvals_moved().await? {
+            let step = Step::Admitted {
+                approval: approval_id.into(),
+                fingerprint: request_fingerprint.into(),
+            };
+            return self.change_moved(parent, true, now_ms, step).await;
+        }
         let _here = self.change_in_main::<CallTables>().await?;
         dispatch!(
             self,
@@ -400,6 +427,12 @@ impl Store {
         approval_id: &str,
         now_ms: i64,
     ) -> Result<bool> {
+        if self.approvals_moved().await? {
+            let step = Step::PolicyApplied {
+                approval: approval_id.into(),
+            };
+            return self.change_moved(parent, false, now_ms, step).await;
+        }
         let _here = self.change_in_main::<CallTables>().await?;
         dispatch!(
             self,
@@ -419,6 +452,14 @@ impl Store {
         call_id: &str,
         now_ms: i64,
     ) -> Result<bool> {
+        if self.approvals_moved().await? {
+            let step = Step::Dispatched {
+                approval: approval_id.into(),
+                fingerprint: request_fingerprint.into(),
+                call: call_id.into(),
+            };
+            return self.change_moved(parent, false, now_ms, step).await;
+        }
         let _here = self.change_in_main::<CallTables>().await?;
         dispatch!(
             self,
@@ -435,6 +476,9 @@ impl Store {
         notice: &ApprovalNoticeInput,
         now_ms: i64,
     ) -> Result<DeferredSettlement> {
+        if self.approvals_moved().await? {
+            return self.fail_moved(parent, approval_id, notice, now_ms).await;
+        }
         let _here = self.change_in_main::<CallTables>().await?;
         dispatch!(
             self,
@@ -450,6 +494,12 @@ impl Store {
         approval_id: &str,
         now_ms: i64,
     ) -> Result<bool> {
+        if self.approvals_moved().await? {
+            let step = Step::Discard {
+                approval: approval_id.into(),
+            };
+            return self.change_moved(parent, false, now_ms, step).await;
+        }
         let _here = self.change_in_main::<CallTables>().await?;
         dispatch!(self, discard_deferred(parent, approval_id, now_ms))
     }
@@ -457,6 +507,9 @@ impl Store {
     /// Expire every elapsed approval under canonical sorted session locks.
     /// Returns the parents whose prompt revision advanced.
     pub async fn expire_approvals(&self, now_ms: i64) -> Result<Vec<String>> {
+        if self.approvals_moved().await? {
+            return self.expire_moved(now_ms).await;
+        }
         let _here = self.change_in_main::<CallTables>().await?;
         dispatch!(self, expire_approvals(now_ms))
     }
@@ -478,6 +531,9 @@ impl Store {
     /// Delete terminal rows last updated before `before_ms` that no longer
     /// pin recovery and have no unsettled outcome notice.
     pub async fn prune_terminal_approvals(&self, before_ms: i64) -> Result<u64> {
+        if self.approvals_moved().await? {
+            return self.prune_moved(before_ms).await;
+        }
         let _here = self.change_in_main::<CallTables>().await?;
         dispatch!(self, prune_terminal_approvals(before_ms))
     }
@@ -562,6 +618,18 @@ macro_rules! approvals_impl {
                     Self::lock_revision(tx, parent).await?;
                 }
                 Ok(admitted)
+            }
+
+            /// The same question about a parent whose approvals have moved.
+            async fn parent_takes(&self, parent: &str, new_work: bool) -> Result<bool> {
+                let live: Option<i64> = sql::query_scalar(concat!(
+                    "SELECT CAST(CASE WHEN trashed_at_ms IS NULL AND ", $deleted,
+                    " IS NULL THEN 1 ELSE 0 END AS BIGINT) FROM sessions WHERE id = $1"
+                ))
+                .bind(parent)
+                .fetch_optional(&self.pool)
+                .await?;
+                Ok(live.is_some_and(|live| live == 1 || !new_work))
             }
 
             async fn lock_revision(
@@ -658,6 +726,14 @@ macro_rules! approvals_impl {
                     } else {
                         RecordApprovalOutcome::Conflict(existing)
                     });
+                }
+                let left: bool = sql::query_scalar(HAS_LEFT)
+                    .bind(parent)
+                    .fetch_one(&mut *tx)
+                    .await?;
+                if left {
+                    sql::commit(tx).await?;
+                    return Ok(RecordApprovalOutcome::ParentHasMoved);
                 }
                 let sql = format!(
                     "INSERT INTO managed_call_approvals \

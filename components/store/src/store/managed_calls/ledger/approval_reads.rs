@@ -1,11 +1,14 @@
 //! The questions that the main Store answers about approvals, asked of the ledger.
+use std::collections::BTreeSet;
+
 use anyhow::Result;
 use rusqlite::{OptionalExtension as _, Params};
 
 use crate::{
     actor_ledger::Connection,
     store::managed_calls::approvals::{
-        ApprovalScopeKind, DeferredDispatchState, ManagedCallApproval as Approval, PolicyApplyState,
+        ApprovalScopeKind, ManagedCallApproval as Approval,
+        steps::{Asked, elapsed, over, pinned},
     },
 };
 
@@ -14,13 +17,6 @@ fn entries(db: &Connection, which: &str, values: impl Params) -> Result<Vec<Appr
     let mut query = db.prepare_cached(&sql)?;
     let rows = query.query_map(values, |row| row.get::<_, String>(0))?;
     rows.map(|row| Ok(serde_json::from_str(&row?)?)).collect()
-}
-
-/// Its launch, or the change of the settings that it allows, still has to happen.
-/// Such a one does not run out.
-fn pinned(approval: &Approval) -> bool {
-    approval.deferred_dispatch_state == Some(DeferredDispatchState::Pending)
-        || approval.policy_apply_state == Some(PolicyApplyState::Pending)
 }
 
 /// # Errors
@@ -67,4 +63,44 @@ pub fn recoverable(db: &Connection, now_ms: i64) -> Result<Vec<Approval>> {
     // They come by their ID.
     all.sort_by_key(|one| (one.parent_session_id.clone(), one.created_at_ms));
     Ok(all)
+}
+
+/// Everything that this parent was asked.
+///
+/// # Errors
+/// See [`one`].
+pub fn of_parent(db: &Connection, parent: &str) -> Result<Asked> {
+    Ok(Asked {
+        approvals: entries(db, "parent=?", [parent])?,
+        revision: revision(db, parent)?,
+    })
+}
+
+#[derive(Clone, Copy)]
+pub enum Which {
+    /// They run out at this time.
+    Elapsed(i64),
+    /// They are over, and were last changed before this time.
+    Over(i64),
+}
+
+/// The parents of these approvals, sorted.
+///
+/// # Errors
+/// See [`one`].
+pub fn parents(db: &Connection, which: Which) -> Result<Vec<String>> {
+    let found = match which {
+        Which::Elapsed(now_ms) => {
+            let mut found = entries(db, "live AND expires_at_ms<=?", [now_ms])?;
+            found.retain(|one| elapsed(one, now_ms));
+            found
+        }
+        Which::Over(before_ms) => {
+            let mut found = entries(db, "NOT live", [])?;
+            found.retain(|one| over(one, before_ms));
+            found
+        }
+    };
+    let parents = found.into_iter().map(|one| one.parent_session_id);
+    Ok(parents.collect::<BTreeSet<_>>().into_iter().collect())
 }

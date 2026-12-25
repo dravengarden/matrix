@@ -11,20 +11,30 @@ use tokio::sync::{mpsc, watch};
 
 const CMID: &str = "managed-call:call";
 
-struct Restarted {
-    fixture: Fixture,
-    record: Record,
-    dispatches: mpsc::Receiver<crate::core::DispatchReq>,
+pub(in super::super) struct Restarted {
+    pub fixture: Fixture,
+    pub record: Record,
+    pub dispatches: mpsc::Receiver<crate::core::DispatchReq>,
     _stop: watch::Sender<bool>,
 }
 
 /// A Controller that finds a running call. The one before recorded its prompt
 /// as handed over, and nothing shows that it arrived.
 async fn restarted() -> Restarted {
+    let running = running().await;
+    running.handed_over().await;
+    running
+}
+
+/// The same before its prompt was handed over.
+pub(in super::super) async fn running() -> Restarted {
+    running_with("codex").await
+}
+
+pub(in super::super) async fn running_with(child: &str) -> Restarted {
     let mut fixture = fixture().await;
-    for id in ["parent", "child"] {
-        fixture.add(id, "codex", false).await;
-    }
+    fixture.add("parent", "codex", false).await;
+    fixture.add("child", child, false).await;
     let (stop, _writer) = attach_store_hub(&mut fixture);
     let hub = &fixture.state.hub;
     let (tx, dispatches) = mpsc::channel(8);
@@ -32,18 +42,6 @@ async fn restarted() -> Restarted {
     hub.set_status("child", crate::core::Status::Exited, None);
     let store = fixture.state.store.as_ref().unwrap();
     let record = running_call(store).await;
-    let origin = DeliveryOrigin::cowboy("managed_call");
-    let dispatch = PromptDispatchRecord {
-        session_id: "child".into(),
-        cmid: CMID.into(),
-        origin: origin.clone(),
-        trigger: origin,
-        dispatched_at_ms: 1_003,
-        undelivered_retired: false,
-        dispatch_seq: 0,
-    };
-    store.record_prompt_dispatch(&dispatch).await.unwrap();
-    hub.hydrate_prompt_dispatches(vec![dispatch]);
     Restarted {
         fixture,
         record,
@@ -113,7 +111,7 @@ async fn running_call(store: &Store) -> Record {
 }
 
 /// Long after the restart: what its Machine shows by now is all there is.
-fn late() -> Follow {
+pub(in super::super) fn late() -> Follow {
     let ago = |by| Instant::now().checked_sub(by).unwrap();
     Follow {
         since: ago(RUNTIME_RECONCILIATION_MACHINE_ABSENCE_LIMIT),
@@ -123,8 +121,25 @@ fn late() -> Follow {
 }
 
 impl Restarted {
+    async fn handed_over(&self) {
+        let origin = DeliveryOrigin::cowboy("managed_call");
+        let dispatch = PromptDispatchRecord {
+            session_id: "child".into(),
+            cmid: CMID.into(),
+            origin: origin.clone(),
+            trigger: origin,
+            dispatched_at_ms: 1_003,
+            undelivered_retired: false,
+            dispatch_seq: 0,
+        };
+        let state = &self.fixture.state;
+        let store = state.store.as_ref().unwrap();
+        store.record_prompt_dispatch(&dispatch).await.unwrap();
+        state.hub.hydrate_prompt_dispatches(vec![dispatch]);
+    }
+
     /// Follow the call once, and say what became of it.
-    async fn look(&mut self, mut follow: Follow) -> (State, Option<String>) {
+    pub async fn look(&mut self, mut follow: Follow) -> (State, Option<String>) {
         let state = &self.fixture.state;
         let store = state.store.as_ref().unwrap();
         observe(state, store, &self.record, &mut follow).await;

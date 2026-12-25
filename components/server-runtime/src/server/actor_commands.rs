@@ -10,6 +10,7 @@ use crate::{
     matrix_session_rules::{
         session::{Ask, Command, Event, Origin, Refusal},
         transfer::{Reason, Record},
+        work,
     },
     prompt_origin::{DeliveryOrigin, RequestCaller},
 };
@@ -79,6 +80,18 @@ pub trait ActorCommands: Send + Sync {
 
     /// End the moves between actors that an earlier process left open.
     fn settle_moves(&self) -> BoxFuture<'_, Result<()>>;
+
+    /// Work for the session asks for something. None: the session took the same
+    /// command before.
+    fn work<'a>(
+        &'a self,
+        session: &'a str,
+        command: work::Command,
+    ) -> BoxFuture<'a, Result<Option<work::Answer>>>;
+
+    /// What the session knows of its work. Nothing changes.
+    fn look<'a>(&'a self, session: &'a str, items: work::Look)
+    -> BoxFuture<'a, Result<work::Seen>>;
 
     /// The transfers of the library that have not ended, by session.
     ///

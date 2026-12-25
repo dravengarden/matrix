@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use super::{
     StorageBackend, Store,
     rules::{Counts, Load, Run, over_limit},
+    steps::{Command, Reply},
     types::{
         WorkflowAgentRecord as Agent, WorkflowEventRecord as Event, WorkflowRecord as Record,
         WorkflowRpcReceiptRecord as Receipt, WorkflowRpcState as RpcState,
@@ -92,8 +93,8 @@ impl CoreTables for WorkflowTables {
 
 /// The actors `workflow:<id>` in the open Home.
 pub trait WorkflowCommands: Send + Sync {
-    /// The conversation of the parent was cleared.
-    fn cleared<'a>(&'a self, workflow: &'a str, at_ms: i64) -> Said<'a, ()>;
+    /// An error means that nobody knows whether the step was done.
+    fn step<'a>(&'a self, workflow: &'a str, command: Command) -> Said<'a, Reply>;
 }
 
 type Tx<'a> = CoreTx<'a, WorkflowTables>;
@@ -203,6 +204,39 @@ pub fn events(db: &Connection, workflow: &str, limit: i64) -> Result<Vec<Event>>
     all(db, sql, params![workflow, limit])
 }
 
+/// # Errors
+/// When the ledger cannot be read.
+pub fn event(db: &Connection, workflow: &str, seq: i64) -> Result<Option<Event>> {
+    let sql = "SELECT entry FROM core_workflows_events WHERE workflow=? AND seq=?";
+    Ok(all(db, sql, params![workflow, seq])?.pop())
+}
+
+fn names(db: &Connection, sql: &str) -> Result<Vec<String>> {
+    let mut query = db.prepare_cached(sql)?;
+    let rows = query.query_map([], |row| row.get(0))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// Those that are over, and whose caller may still take the result.
+///
+/// # Errors
+/// When the ledger cannot be read.
+pub fn awaited(db: &Connection) -> Result<Vec<String>> {
+    let sql = "SELECT workflow FROM core_workflows_runs
+         WHERE json_extract(entry,'$.run.held_notice') IS NOT NULL ORDER BY workflow";
+    names(db, sql)
+}
+
+/// Those with a request that is not answered.
+///
+/// # Errors
+/// When the ledger cannot be read.
+pub fn asking(db: &Connection) -> Result<Vec<String>> {
+    let sql = "SELECT DISTINCT workflow FROM core_workflows_receipts WHERE pending
+         ORDER BY workflow";
+    names(db, sql)
+}
+
 fn heads(db: &Connection, rest: &str, params: impl Params) -> Result<Vec<Record>> {
     let sql = format!("SELECT entry,trajectory,definitions FROM core_workflows_runs WHERE {rest}");
     let mut query = db.prepare_cached(&sql)?;
@@ -297,9 +331,7 @@ pub fn holds_account(db: &Connection, account: &str) -> Result<bool> {
 /// # Errors
 /// When the ledger cannot be read.
 pub fn agent_sessions(db: &Connection) -> Result<Vec<String>> {
-    let mut query = db.prepare_cached("SELECT session FROM core_workflows_agents")?;
-    let rows = query.query_map([], |row| row.get(0))?;
-    Ok(rows.collect::<Result<_, _>>()?)
+    names(db, "SELECT session FROM core_workflows_agents")
 }
 
 /// The agent whose session this is.
@@ -535,7 +567,7 @@ fn fits(whole: &Whole) -> Result<()> {
 }
 
 impl Domain for WorkflowTables {
-    const FORMAT: u32 = ledger_format::WORKFLOWS;
+    const FORMAT: u32 = ledger_format::WORK;
     type Rows = Vec<Whole>;
 
     fn place(store: &Store) -> &Place<Self> {

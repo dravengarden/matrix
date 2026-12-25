@@ -13,7 +13,7 @@
 use super::{
     StorageBackend, Store,
     ledger_place::from_place,
-    tasks::{TaskTables, browsers as rows},
+    tasks::{TaskTables, browsers as rows, steps::Change},
 };
 use crate::provider_account::ProviderAccountId;
 use crate::store::observed_sql as sql;
@@ -368,6 +368,10 @@ impl Store {
         new: &NewBrowser,
         now_ms: i64,
     ) -> Result<Mutated> {
+        let moved = self.create_moved_browser(owner, (operation_id, request_hash), new);
+        if let Some(answer) = moved.await? {
+            return Ok(answer);
+        }
         let _here = self.change_in_main::<TaskTables>().await?;
         let row = new.row(now_ms);
         let result = row_value(&row);
@@ -421,6 +425,15 @@ impl Store {
         update: &Update,
         now_ms: i64,
     ) -> Result<Mutated> {
+        let moved = self.update_moved_browser(
+            owner,
+            (operation_id, request_hash),
+            (browser_id, expected_revision),
+            update,
+        );
+        if let Some(answer) = moved.await? {
+            return Ok(answer);
+        }
         self.mutate_row(
             owner,
             (operation_id, request_hash),
@@ -440,6 +453,14 @@ impl Store {
         (browser_id, expected_revision): (&str, u64),
         now_ms: i64,
     ) -> Result<Mutated> {
+        let moved = self.delete_moved_browser(
+            owner,
+            (operation_id, request_hash),
+            (browser_id, expected_revision),
+        );
+        if let Some(answer) = moved.await? {
+            return Ok(answer);
+        }
         self.mutate_row(
             owner,
             (operation_id, request_hash),
@@ -517,6 +538,12 @@ impl Store {
         browser_id: &str,
         revoke_operation_id: &str,
     ) -> Result<bool> {
+        let change = Change::Deleted {
+            revoke_operation: revoke_operation_id.into(),
+        };
+        if let Some(this) = self.told_moved_browser(owner, browser_id, change).await? {
+            return Ok(this);
+        }
         let _here = self.change_in_main::<TaskTables>().await?;
         macro_rules! write { ($db:expr) => {
             sql::query("DELETE FROM standalone_browsers WHERE owner_user_id=$1 AND browser_id=$2 AND deleting_ms IS NOT NULL AND revoke_operation_id=$3")
@@ -539,6 +566,11 @@ impl Store {
         browser_id: &str,
         (request_id, expected_revision): (&str, u64),
     ) -> Result<std::result::Result<StandaloneBrowser, &'static str>> {
+        let request = (request_id, expected_revision);
+        let moved = self.reset_moved_browser(owner, browser_id, request);
+        if let Some(answer) = moved.await? {
+            return Ok(answer);
+        }
         let _here = self.change_in_main::<TaskTables>().await?;
         macro_rules! write { ($db:expr) => {
             sql::query("UPDATE standalone_browsers SET pending_reset_request_id=$3,pending_reset_expected_revision=$4 WHERE owner_user_id=$1 AND browser_id=$2 AND deleting_ms IS NULL AND pending_reset_request_id IS NULL")
@@ -574,6 +606,14 @@ impl Store {
         request_id: &str,
         profile_revision: Option<u64>,
     ) -> Result<()> {
+        let change = Change::ResetSettled {
+            request: request_id.into(),
+            profile_revision,
+        };
+        let moved = self.told_moved_browser(owner, browser_id, change);
+        if moved.await?.is_some() {
+            return Ok(());
+        }
         let _here = self.change_in_main::<TaskTables>().await?;
         macro_rules! write { ($db:expr) => {
             sql::query("UPDATE standalone_browsers SET pending_reset_request_id=NULL,pending_reset_expected_revision=NULL,profile_revision=COALESCE($4,profile_revision) WHERE owner_user_id=$1 AND browser_id=$2 AND pending_reset_request_id=$3")
@@ -597,6 +637,13 @@ impl Store {
         browser_id: &str,
         profile_revision: u64,
     ) -> Result<()> {
+        let change = Change::Profile {
+            revision: profile_revision,
+        };
+        let moved = self.told_moved_browser(owner, browser_id, change);
+        if moved.await?.is_some() {
+            return Ok(());
+        }
         let _here = self.change_in_main::<TaskTables>().await?;
         macro_rules! write { ($db:expr) => {
             sql::query("UPDATE standalone_browsers SET profile_revision=$3 WHERE owner_user_id=$1 AND browser_id=$2")
@@ -622,6 +669,10 @@ impl Store {
         browser_id: &str,
         now_ms: i64,
     ) -> Result<bool> {
+        let moved = self.told_moved_browser(owner, browser_id, Change::ClaimStart);
+        if let Some(first) = moved.await? {
+            return Ok(first);
+        }
         let _here = self.change_in_main::<TaskTables>().await?;
         macro_rules! write { ($db:expr) => {
             sql::query("UPDATE standalone_browsers SET start_navigation_ms=$3 WHERE owner_user_id=$1 AND browser_id=$2 AND start_url IS NOT NULL AND start_navigation_ms IS NULL AND deleting_ms IS NULL")

@@ -317,6 +317,9 @@ impl Supervisor {
         provider_generation: ProviderGeneration<'_>,
         owner: Option<SessionOwner<'_>>,
     ) -> Result<SessionRegistration, String> {
+        if let Some(reason) = self.hub.every_session_held() {
+            return Err(reason);
+        }
         let SessionPlacement {
             machine_id,
             workspace,
@@ -1234,8 +1237,8 @@ impl Supervisor {
         }
         let dormant = self.is_dormant_locked(session_id, Some(agent_session_id));
         if dormant {
-            // Marker first: if only it persists, the old context resumes
-            // with a harmless extra digest instead of a fresh one without.
+            // Marker first: alone it already keeps the old context from being
+            // resumed, and the next prompt carries the digest saved before it.
             let (before, idle_ms, context_used) = marker;
             self.hub
                 .mark_context_rolled_over(session_id, before, idle_ms, context_used);

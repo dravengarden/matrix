@@ -156,6 +156,17 @@ impl<'a, V: Handoffs<'a>> Continuations<'a, V> {
         Self { view, next }
     }
 
+    /// What replaced `source`, the newest first.
+    fn established(&self, source: &str) -> Vec<&'a str> {
+        let mut next = self.next.get(source).cloned().unwrap_or_default();
+        next.retain(|id| self.view.handoff(id) != Handoff::Open);
+        next.sort_unstable_by_key(|id| {
+            let created = self.view.row(id).and_then(|row| row.created_at_ms);
+            Reverse((created, *id))
+        });
+        next
+    }
+
     /// The live session that took over the work of `source`: its newest
     /// established continuation of the same owner, followed through retired,
     /// purged and again replaced hops. A hop its owner keeps working in ends
@@ -169,13 +180,7 @@ impl<'a, V: Handoffs<'a>> Continuations<'a, V> {
         if !seen.insert(source.to_owned()) {
             return None;
         }
-        let mut next = self.next.get(source).cloned().unwrap_or_default();
-        next.retain(|id| self.view.handoff(id) != Handoff::Open);
-        next.sort_unstable_by_key(|id| {
-            let created = self.view.row(id).and_then(|row| row.created_at_ms);
-            Reverse((created, *id))
-        });
-        next.into_iter().find_map(|id| {
+        self.established(source).into_iter().find_map(|id| {
             if let Some(hop) = self.view.row(id) {
                 if hop.owner != owner {
                     return None;
@@ -220,6 +225,57 @@ impl<'a, V: Handoffs<'a>> Continuations<'a, V> {
             return Some(source);
         }
         self.successor(source, row.owner, &mut seen)
+    }
+
+    /// The first live session on the way from `source` to the one that has its
+    /// work, as if none of `gone` were there any more. Each session on the way
+    /// passes on what it still has, so that it reaches the last one. Whether
+    /// `source` itself is in the Trash makes no difference.
+    #[must_use]
+    pub fn next_hop(&self, source: Row<'a>, gone: &[String]) -> Option<&'a str> {
+        if source.resumed {
+            return None;
+        }
+        let mut seen = HashSet::new();
+        if let Some(next) = self.hop(source.id, source.owner, gone, &mut seen) {
+            return Some(next);
+        }
+        let Handoff::Returned { source: original } = self.view.handoff(source.id) else {
+            return None;
+        };
+        let row = self.view.row(original)?;
+        if row.owner != source.owner {
+            return None;
+        }
+        if row.shown && !gone.contains(&original.to_owned()) {
+            return Some(original);
+        }
+        self.hop(original, source.owner, gone, &mut seen)
+    }
+
+    /// Like [`Self::successor`], but it stops at the first live session.
+    fn hop(
+        &self,
+        source: &str,
+        owner: Option<&str>,
+        gone: &[String],
+        seen: &mut HashSet<String>,
+    ) -> Option<&'a str> {
+        if !seen.insert(source.to_owned()) {
+            return None;
+        }
+        self.established(source).into_iter().find_map(|id| {
+            let hop = self.view.row(id);
+            let its = hop.map(|row| row.owner);
+            let its = its.or_else(|| self.view.purged(id).map(|edge| edge.owner.as_deref()));
+            if its.is_some_and(|its| its != owner) {
+                return None;
+            }
+            if hop.is_some_and(|row| row.shown) && !gone.iter().any(|gone| gone == id) {
+                return Some(id);
+            }
+            self.hop(id, owner, gone, seen)
+        })
     }
 
     /// The session a child follows instead of its original parent. A live

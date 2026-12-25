@@ -26,6 +26,7 @@ impl Supervisor {
     }
 
     pub(super) fn check_launch_gate(&self, session_id: &str) -> Result<(), String> {
+        refuse_left_out(&self.hub, session_id)?;
         let gate = self.launch_gate.lock().clone();
         gate.map_or(Ok(()), |gate| gate(session_id))
     }
@@ -34,6 +35,7 @@ impl Supervisor {
 /// A trashed session never launches, resumes or replaces a worker: every
 /// wake path (open, send, queue drain, schedule, wakeup, reload) passes here.
 pub(super) fn refuse_trashed(hub: &crate::core::Hub, session_id: &str) -> Result<(), String> {
+    refuse_left_out(hub, session_id)?;
     if hub.agent_advance_reserved(session_id) {
         return Err("session agent advance is pending".into());
     }
@@ -41,4 +43,10 @@ pub(super) fn refuse_trashed(hub: &crate::core::Hub, session_id: &str) -> Result
         return Err(crate::core::TRASHED_SESSION_REFUSAL.to_owned());
     }
     Ok(())
+}
+
+/// Neither does one that this Controller left out at its start: its actor is
+/// not there, or another ledger may have it.
+fn refuse_left_out(hub: &crate::core::Hub, session_id: &str) -> Result<(), String> {
+    hub.left_out_reason(session_id).map_or(Ok(()), Err)
 }

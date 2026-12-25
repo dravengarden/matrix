@@ -313,6 +313,7 @@ async fn repin_missing(state: &Arc<AppState>) {
         }
         // Keep the note while something transient blocks the move.
         if meta.closing
+            || state.hub.is_left_out(&meta.id)
             || !matches!(meta.status, Status::Exited | Status::Crashed)
             || !state.runtime_router.connected(&meta.machine_id)
             || state.hub.session_has_in_flight_prompt(&meta.id)
@@ -421,13 +422,13 @@ pub async fn run(state: Arc<AppState>) {
 
 type TargetKey = (String, String, String, String);
 
-async fn pass(
+pub(super) async fn pass(
     state: &Arc<AppState>,
     shutdown: &tokio::sync::watch::Receiver<bool>,
     starting_since: &mut HashMap<String, (Instant, bool)>,
 ) {
     repin_missing(state).await;
-    let sessions = state.hub.session_list();
+    let sessions = state.hub.sessions_to_look_after();
     let stalled = stalled_starts(
         starting_since,
         sessions.iter().map(|meta| (meta.id.as_str(), meta.status)),
@@ -655,7 +656,7 @@ async fn update_running(
 
 /// Move a dormant session's binding without starting it; the next open
 /// resumes the same native session on the new release.
-async fn repin_dormant(
+pub(super) async fn repin_dormant(
     state: &Arc<AppState>,
     meta: &crate::core::SessionMeta,
     target: &ResolvedProviderGeneration,

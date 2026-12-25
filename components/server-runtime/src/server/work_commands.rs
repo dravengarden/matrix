@@ -9,33 +9,56 @@ use anyhow::{Context as _, Result, bail, ensure};
 use serde::{Serialize, de::DeserializeOwned};
 
 use super::{
-    call_actor::{self, CallActor},
+    call_actor::{self, CallActor, approvals::ApprovalActor},
     home_admission_http::HomeAdmissionHttpService,
+    managed_calls::moved_session::Desk,
     notice_actor::{self, NoticeActor},
     task_actor::{self, TaskActor},
-    workflow_actor::{self, Step, WorkflowActor},
+    workflow_actor::{self, WorkflowActor},
 };
 use crate::{
     actor_runtime::RustActor,
-    managed_calls::lifecycle::Record,
+    managed_calls::lifecycle::Record as Call,
     store::{
-        managed_calls::{CallCommands, ledger as call_rows},
+        background_commands::BackgroundCommandRecord as Record,
+        managed_calls::{
+            CallCommands,
+            approvals::steps::{Command as Approval, Reply as Asked},
+            ledger as call_rows,
+        },
         notices::{
+            handoffs::Handoff,
             ledger::Open,
             moving::WorkCommands,
-            start::{NoticeCommands, Said, Verdict},
+            start::{Followed, NoticeCommands, Page, Said, Verdict},
+            watches,
         },
-        tasks::TaskCommands,
+        tasks::{
+            TaskCommands,
+            steps::{Answer, Command as Browser, Step as TaskStep},
+        },
         workflows::ledger::WorkflowCommands,
     },
 };
 
+mod new_work;
+
+pub use new_work::Sessions;
+
 struct Actors(Weak<HomeAdmissionHttpService>);
 
-/// Everything the Store has to say to them.
-pub fn commands(home: &Arc<HomeAdmissionHttpService>) -> WorkCommands {
+/// Everything the Store has to say to them. `desk` is the way to the sessions.
+pub fn commands(
+    home: &Arc<HomeAdmissionHttpService>,
+    desk: impl Desk + Send + Sync + 'static,
+) -> WorkCommands {
     let actors = Arc::new(Actors(Arc::downgrade(home)));
+    let new = new_work::Admissions {
+        actors: actors.clone(),
+        desk,
+    };
     WorkCommands {
+        new: Arc::new(new),
         calls: actors.clone(),
         tasks: actors.clone(),
         workflows: actors.clone(),
@@ -68,7 +91,7 @@ fn known(reply: &call_actor::Reply) -> bool {
 }
 
 impl CallCommands for Actors {
-    fn advance<'a>(&'a self, from: &'a Record, steps: &'a [Record]) -> Said<'a, bool> {
+    fn advance<'a>(&'a self, from: &'a Call, steps: &'a [Call]) -> Said<'a, bool> {
         Box::pin(async move {
             let command = call_actor::Command::Advance {
                 revision: from.revision,
@@ -119,26 +142,42 @@ impl CallCommands for Actors {
             self.call(call, command).await.map(drop)
         })
     }
+
+    fn approvals<'a>(&'a self, parent: &'a str, command: Approval) -> Said<'a, Asked> {
+        Box::pin(self.give::<ApprovalActor>(parent, command))
+    }
 }
 
 impl TaskCommands for Actors {
-    fn stop<'a>(&'a self, command: &'a str) -> Said<'a, ()> {
+    fn step<'a>(&'a self, command: &'a str, step: TaskStep) -> Said<'a, Option<(Record, bool)>> {
         Box::pin(async move {
-            let stop = task_actor::Command::Command(task_actor::commands::Command::Stop);
-            self.give::<TaskActor>(command, stop).await.map(drop)
+            let step = task_actor::Command::Command(step.into());
+            match self.give::<TaskActor>(command, step).await? {
+                task_actor::Reply::Command(seen) => Ok(Some((seen.record, seen.changed))),
+                task_actor::Reply::Unknown => Ok(None),
+                other => bail!("the command answered {other:?}"),
+            }
+        })
+    }
+
+    fn browser<'a>(&'a self, browser: &'a str, command: Browser) -> Said<'a, Answer> {
+        Box::pin(async move {
+            let command = task_actor::Command::Browser(command);
+            match self.give::<TaskActor>(browser, command).await? {
+                task_actor::Reply::Browser(answer) => Ok(answer),
+                other => bail!("the browser answered {other:?}"),
+            }
         })
     }
 }
 
 impl WorkflowCommands for Actors {
-    fn cleared<'a>(&'a self, workflow: &'a str, at_ms: i64) -> Said<'a, ()> {
-        Box::pin(async move {
-            let step = Step::Cleared;
-            let command = workflow_actor::Command { at_ms, step };
-            self.give::<WorkflowActor>(workflow, command)
-                .await
-                .map(drop)
-        })
+    fn step<'a>(
+        &'a self,
+        workflow: &'a str,
+        command: workflow_actor::Command,
+    ) -> Said<'a, workflow_actor::Reply> {
+        Box::pin(self.give::<WorkflowActor>(workflow, command))
     }
 }
 
@@ -166,6 +205,31 @@ impl NoticeCommands for Actors {
             let reply = self.give::<NoticeActor>(session, command).await?;
             ensure!(reply == notice_actor::Reply::Done, "not cleared: {reply:?}");
             Ok(())
+        })
+    }
+
+    fn follow<'a>(&'a self, session: &'a str, page: Page) -> Said<'a, Followed> {
+        let command = notice_actor::Command::from(page);
+        Box::pin(async move { self.give::<NoticeActor>(session, command).await?.followed() })
+    }
+
+    fn watch<'a>(&'a self, session: &'a str, command: watches::Command) -> Said<'a, ()> {
+        Box::pin(async move {
+            let command = notice_actor::Command::Watch(command);
+            let reply = self.give::<NoticeActor>(session, command).await?;
+            ensure!(reply == notice_actor::Reply::Done, "not heard: {reply:?}");
+            Ok(())
+        })
+    }
+
+    fn handoff<'a>(&'a self, session: &'a str, handoff: Handoff) -> Said<'a, bool> {
+        let command = notice_actor::Command::from(handoff);
+        Box::pin(async move {
+            match self.give::<NoticeActor>(session, command).await? {
+                notice_actor::Reply::Done => Ok(true),
+                notice_actor::Reply::Waiting => Ok(false),
+                other => bail!("a handoff does not lead to {other:?}"),
+            }
         })
     }
 }

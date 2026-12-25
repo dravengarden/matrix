@@ -27,6 +27,7 @@ use crate::{
         Status as RuleStatus,
         configuration::Selection,
         session::{Command as Rule, Context as Ctx, Event, Kind, New, Origin, Text as Given},
+        work::{Command as ToSession, NoticeSource},
     },
     model::{QueuedMessage, settings_keys as keys},
     prompt_origin::{DeliveryOrigin, PromptDispatchRecord, RequestCaller},
@@ -160,7 +161,7 @@ impl Desk {
             store.locate_transcripts(home.clone()).await.unwrap();
         }
         let home = self.dir.path().join("home");
-        store.settle_session_marks(Some(home)).await.unwrap();
+        store.settle_session_marks(Some(home), None).await.unwrap();
         let (stop, stopped) = watch::channel(false);
         let (hub, writer) = hub_of(&store, stopped);
         restore_hub_from_store(&store, &hub).await.unwrap();
@@ -347,9 +348,18 @@ impl Desk {
         ledger.read(|db| rows::generation(db, S)).unwrap()
     }
 
+    /// What work wants of the session.
+    async fn ask(&mut self, command: ToSession) {
+        let command = Command::Work {
+            command,
+            open: true,
+            unread: false,
+            context: Ctx::Open,
+        };
+        self.turn(command).await.unwrap();
+    }
+
     async fn give(&mut self, rule: Rule, text: Option<&str>) -> Result<Option<Reply>> {
-        self.ops += 1;
-        let op = format!("session/{S}/test/{}", self.ops);
         let command = Command::Decide {
             rule,
             open: true,
@@ -362,6 +372,12 @@ impl Desk {
             request: None,
             again: false,
         };
+        self.turn(command).await
+    }
+
+    async fn turn(&mut self, command: Command) -> Result<Option<Reply>> {
+        self.ops += 1;
+        let op = format!("session/{S}/test/{}", self.ops);
         let turn = Turn {
             component: Some("session"),
             input: serde_json::to_value(command)?,
@@ -794,6 +810,62 @@ async fn a_return_that_stops_half_way_leaves_the_actor_with_the_session() {
         desk.state(),
         State::new(state.identity, RuleStatus::Running)
     );
+    desk.nothing_left();
+    desk.end().await;
+}
+
+/// A turn that runs keeps the session at its actor, and its end lets it go.
+#[tokio::test]
+async fn a_session_with_a_running_turn_stays_until_that_is_over() {
+    let mut desk = Desk::new(Seed::default()).await;
+    desk.moves().to_actor(S).await.unwrap();
+    assert!(!desk.repeats("running").await);
+    let epoch = desk.state().sent.unwrap().epoch;
+    let delivered = Rule::Delivered {
+        epoch,
+        from_seq: None,
+    };
+    desk.give(delivered, None).await.unwrap();
+    let turn = "turn-1".to_owned();
+    let started = Rule::TurnStarted { turn: turn.clone() };
+    desk.give(started, None).await.unwrap();
+    let error = desk.moves().to_hub(S).await.unwrap_err();
+    assert!(reasons(&error).contains(&"turn"), "{error:?}");
+    assert_eq!(desk.owned(), Some(1));
+    let (turn, normal) = (Some(turn), true);
+    desk.give(Rule::TurnEnded { turn, normal }, None)
+        .await
+        .unwrap();
+    desk.moves().to_hub(S).await.unwrap();
+    assert_eq!(desk.owned(), None);
+    assert_eq!(desk.sent(), 1, "only the prompt that ran");
+    desk.end().await;
+}
+
+/// The Hub sends no notice of an actor. One that waits would be neither told nor
+/// taken back there, and the purge of its session would wait for ever.
+#[tokio::test]
+async fn a_session_with_a_waiting_notice_stays_until_that_is_taken_back() {
+    let mut desk = Desk::new(full()).await;
+    desk.moves().to_actor(S).await.unwrap();
+    let tell = ToSession::Tell {
+        notice: "a-notice".into(),
+        text: "it is done".into(),
+        source: NoticeSource::ManagedCall,
+        clear_generation: None,
+        ends: None,
+    };
+    desk.ask(tell).await;
+    assert_eq!(desk.state().notices.len(), 1);
+    let error = desk.moves().to_hub(S).await.unwrap_err();
+    assert_eq!(reasons(&error), ["notice"]);
+    assert_eq!(desk.owned(), Some(1));
+    let untell = ToSession::Untell {
+        notice: "a-notice".into(),
+    };
+    desk.ask(untell).await;
+    desk.moves().to_hub(S).await.unwrap();
+    assert_eq!(desk.owned(), None);
     desk.nothing_left();
     desk.end().await;
 }

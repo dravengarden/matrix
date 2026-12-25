@@ -19,9 +19,8 @@ fn peer() -> RequestCaller {
 
 async fn four(provider: &str) -> Desk {
     let desk = Desk::new(provider).await;
-    let account = "00000000-0000-4000-8000-000000000001";
     for id in [HUB_TOO, OTHER] {
-        add(&desk.fixture, id, provider, account).await;
+        add(&desk.fixture, id, provider, ACCOUNT).await;
     }
     tell_to(
         &desk.host,

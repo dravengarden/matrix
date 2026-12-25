@@ -1179,6 +1179,7 @@ mod tests {
                         let record = watch.record.clone();
                         open.push((watch, registration));
                         Command::Begin {
+                            work: format!("{seed}-{step}"),
                             target: record.target,
                             prompt: record.prompt,
                             owner: record.owner,

@@ -1,12 +1,17 @@
 //! `workflow:<id>` beside the notices and made-up sessions, compared with what the
 //! main Store does with the same steps, from the start or from an import on.
-use super::{moved::import, *};
+use super::{moved::import, new_work::NothingNew, *};
+use crate::server::task_actor;
 use crate::server::workflow_actor::{self, Command as Say, Reply as Said, Step, WorkflowActor};
 use crate::store::{
     Store,
+    background_commands::BackgroundCommandRecord as Record,
     fixtures::{workflow, workflow_agent},
+    notices::moving::WorkCommands,
+    subagents::{AdmitSubagentStart, AdmitSubagentStartOutcome, SubagentWorkspaceMode},
+    tasks::{TaskCommands, steps},
     workflows::{
-        ledger::{self as rows, Entry as Row, Touches, WorkflowTables},
+        ledger::{self as rows, Entry as Row, Touches, WorkflowCommands, WorkflowTables},
         rules::{Gone, Load},
         types::{
             AdmitWorkflowAgentOutcome as Added, AdmitWorkflowAgentTurn,
@@ -292,13 +297,65 @@ async fn agent_in_main(store: &Store, id: &str, at_ms: i64, step: Step) -> Resul
 /// Who does it besides the main Store: a second one until it moves, then the
 /// actors.
 enum Other {
-    Store(Store),
-    Host(Host),
+    Store(Box<Store>),
+    Host(Arc<Host>),
+}
+
+/// The way from the Store to the actors.
+struct Actors(Arc<Host>, AtomicUsize);
+
+type Sent<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
+
+impl WorkflowCommands for Actors {
+    fn step<'a>(&'a self, workflow: &'a str, command: Say) -> Sent<'a, Said> {
+        let op = format!("store/{}", self.1.fetch_add(1, Ordering::Relaxed));
+        Box::pin(async move { say(&self.0, &op, workflow, command.at_ms, &command.step).await })
+    }
+}
+
+impl TaskCommands for Actors {
+    fn step<'a>(&'a self, id: &'a str, step: steps::Step) -> Sent<'a, Option<(Record, bool)>> {
+        let op = format!("task/{}", self.1.fetch_add(1, Ordering::Relaxed));
+        Box::pin(async move {
+            match super::tasks::say(&self.0, &op, id, step.into()).await? {
+                task_actor::Reply::Command(seen) => Ok(Some((seen.record, seen.changed))),
+                task_actor::Reply::Unknown => Ok(None),
+                other => anyhow::bail!("{other:?}"),
+            }
+        })
+    }
+
+    fn browser<'a>(&'a self, id: &'a str, command: steps::Command) -> Sent<'a, steps::Answer> {
+        let op = format!("browser/{}", self.1.fetch_add(1, Ordering::Relaxed));
+        Box::pin(async move { super::tasks::browsers::ask(&self.0, &op, id, command).await })
+    }
+}
+
+/// The Store whose work is in this ledger, as after a start.
+pub(super) async fn located(dir: &Path, home: &Path, host: &Arc<Host>) -> Result<Store> {
+    let url = format!("sqlite://{}", dir.join("main.sqlite").display());
+    let store = Store::connect(&url, dir.join("artifacts")).await?;
+    let floor = home.join("floor.json");
+    store.locate_notices(Some(home), Some(&floor)).await?;
+    // After a restart the operations of this process are new ones.
+    let first = usize::from_str_radix(&uuid::Uuid::new_v4().simple().to_string()[..8], 16)?;
+    let commands = WorkCommands {
+        calls: Arc::new(calls::Commands::new(Arc::clone(host))),
+        tasks: Arc::new(Actors(Arc::clone(host), AtomicUsize::new(first))),
+        workflows: Arc::new(Actors(Arc::clone(host), AtomicUsize::new(first))),
+        notices: Arc::new(Decides(Arc::clone(host), AtomicUsize::new(first))),
+        new: Arc::new(NothingNew),
+    };
+    store.connect_work(host.ledger(), commands).await?;
+    Ok(store)
 }
 
 struct Pair {
     store: Store,
     other: Other,
+    /// The steps go through this Store, whose workflows have moved. Otherwise they go
+    /// to the actors at once.
+    through: Option<Store>,
     /// Workflow and parent.
     all: Vec<(String, &'static str)>,
     rng: StdRng,
@@ -316,7 +373,12 @@ impl Pair {
     async fn both(&mut self, id: &str, step: Step) -> Result<Said> {
         self.turns += 1;
         let main = in_main(&self.store, id, self.at_ms, &step).await?;
+        let begins = matches!(step, Step::Begin { .. });
+        let through = self.through.as_ref().filter(|_| !begins);
         let other = match &self.other {
+            Other::Host(_) if let Some(store) = through => {
+                in_main(store, id, self.at_ms, &step).await?
+            }
             Other::Store(store) => in_main(store, id, self.at_ms, &step).await?,
             Other::Host(host) => {
                 let op = format!("op/{}", self.turns);
@@ -604,7 +666,7 @@ impl Pair {
     }
 
     /// The workflows of the second Store go to the ledger, wherever they are.
-    async fn moves(&mut self, home: &Path) -> Result<()> {
+    async fn moves(&mut self, home: &Path, through: Option<&Path>) -> Result<()> {
         // A caller that waits keeps everything where it is.
         for (id, _) in self.all.clone() {
             let boot = "boot".into();
@@ -620,7 +682,7 @@ impl Pair {
                 self.over.insert(id.clone());
             }
         }
-        let host = open_home(home).await?;
+        let host = Arc::new(open_home(home).await?);
         let Other::Store(store) = std::mem::replace(&mut self.other, Other::Host(host)) else {
             anyhow::bail!("moved before")
         };
@@ -628,6 +690,10 @@ impl Pair {
             unreachable!()
         };
         import(&store, host, home).await?;
+        if let Some(dir) = through {
+            drop(store);
+            self.through = Some(located(dir, home, host).await?);
+        }
         for (id, _) in &self.all {
             // Nobody knows whether the last Controller asked the Machine.
             let said = say(host, &format!("ask/{id}"), id, self.at_ms, &Step::Ask).await?;
@@ -684,7 +750,8 @@ async fn a_workflow_does_what_it_does_today() -> Result<()> {
         let (main, second, home) = (tempdir()?, tempdir()?, tempdir()?);
         let mut pair = Pair {
             store: main_store(main.path()).await?,
-            other: Other::Store(main_store(second.path()).await?),
+            other: Other::Store(Box::new(main_store(second.path()).await?)),
+            through: None,
             all: Vec::new(),
             rng: StdRng::seed_from_u64(seed),
             turns: 1,
@@ -696,9 +763,10 @@ async fn a_workflow_does_what_it_does_today() -> Result<()> {
         };
         // Every other one begins with the actors.
         let moves_at = seed % 2 * pair.rng.gen_range(20..160);
+        let through = (seed % 4 < 2).then(|| second.path());
         for n in 0..300 {
             if n == moves_at {
-                pair.moves(home.path()).await?;
+                pair.moves(home.path(), through).await?;
             }
             pair.at_ms += pair.rng.gen_range(0..4);
             let held: Vec<_> = (0..pair.all.len()).rev().take(3).collect();
@@ -711,13 +779,18 @@ async fn a_workflow_does_what_it_does_today() -> Result<()> {
             match kind {
                 8 => pair.clear().await?,
                 9 if n > moves_at => {
-                    let closed = open_home(tempdir()?.path()).await?;
+                    let closed = Arc::new(open_home(tempdir()?.path()).await?);
+                    pair.through = None;
                     if let Other::Host(host) =
                         std::mem::replace(&mut pair.other, Other::Host(closed))
                     {
                         host.shutdown().await?;
                     }
-                    pair.other = Other::Host(open_home(home.path()).await?);
+                    let host = Arc::new(open_home(home.path()).await?);
+                    if let Some(dir) = through {
+                        pair.through = Some(located(dir, home.path(), &host).await?);
+                    }
+                    pair.other = Other::Host(host);
                 }
                 10..30 => pair.run_step(&id).await?,
                 30..45 => pair.new_agent(&id, parent).await?,
@@ -805,6 +878,93 @@ async fn others_take_room_too() -> Result<()> {
     let failed = say(&host, "lost", "w", 9, &lost).await?;
     assert_eq!(failed, Said::Failed { requests: 3 });
     host.shutdown().await?;
+    Ok(())
+}
+
+fn subagent(n: usize) -> AdmitSubagentStart {
+    AdmitSubagentStart {
+        subagent_id: format!("sub{n}"),
+        parent_session_id: PARENTS[n % 2].into(),
+        child_session_id: format!("k{n}"),
+        operation_id: format!("start{n}"),
+        args_hash: "h".into(),
+        owner_user_id: String::new(),
+        provider_account_id: String::new(),
+        runtime_machine_id: "host-a".into(),
+        target_machine_id: "host-a".into(),
+        type_name: "t".into(),
+        role: String::new(),
+        workspace_mode: SubagentWorkspaceMode::Share,
+        model: None,
+        enable_write_tools: false,
+        enable_mcp_tools: false,
+        clear_generation: 0,
+        prompt_preview: "look".into(),
+        now_ms: 5,
+    }
+}
+
+/// Agents of workflows are in the ledger and subagents in the main Store. However
+/// many ask at once, a Machine gets as many as today, and no more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn children_in_both_places_share_the_room() -> Result<()> {
+    for _ in 0..8 {
+        let (main, home) = (tempdir()?, tempdir()?);
+        let store = main_store(main.path()).await?;
+        for n in 0..8 {
+            let child = crate::store::fixtures::session(&format!("k{n}"));
+            store.insert_session(&child).await?;
+        }
+        let run = workflow("w", "a", 1);
+        store.admit_workflow(run.clone()).await?;
+        store
+            .mark_workflow_running("w", &run.run_incarnation, 2)
+            .await?;
+        // The old row of this one says for ever that it works.
+        let kind = WorkflowRpcKind::AgentRun;
+        store
+            .check_or_reserve_workflow_rpc("w", "old", kind, "h", 2)
+            .await?;
+        let old = workflow_agent("old", &run, "old", 2);
+        store.admit_workflow_agent_run(old).await?;
+        let host = Arc::new(open_home(home.path()).await?);
+        import(&store, &host, home.path()).await?;
+        drop(store);
+        let store = located(main.path(), home.path(), &host).await?;
+        store
+            .request_workflow_agent_close("w", "old", "close", "h", 3)
+            .await?;
+        let clean = store
+            .update_workflow_agent_cleanup_flags("old", true, true, true, None, 3)
+            .await?;
+        assert!(clean.is_some());
+        let mut tries = tokio::task::JoinSet::new();
+        for n in 0..8 {
+            let (store, subagent) = (store.clone(), subagent(n));
+            tries.spawn(async move {
+                let answer = store.admit_subagent_start(subagent).await?;
+                anyhow::Ok(matches!(answer, AdmitSubagentStartOutcome::Admitted(_)))
+            });
+        }
+        for n in 0..4 {
+            let (store, rpc) = (store.clone(), format!("r{n}"));
+            let new = workflow_agent(&format!("x{n}"), &run, &rpc, 5);
+            tries.spawn(async move {
+                store
+                    .check_or_reserve_workflow_rpc("w", &rpc, kind, "h", 5)
+                    .await?;
+                let answer = store.admit_workflow_agent_run(new).await?;
+                anyhow::Ok(matches!(answer, Added::Admitted(_)))
+            });
+        }
+        let mut admitted = 0;
+        while let Some(one) = tries.join_next().await {
+            admitted += usize::from(one??);
+        }
+        assert_eq!(admitted, 8, "all the room is used, and no more");
+        drop(store);
+        host.shutdown().await?;
+    }
     Ok(())
 }
 

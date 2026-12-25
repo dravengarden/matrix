@@ -82,10 +82,21 @@ impl Controller {
         assert_eq!(answers(&store).await, before);
         locate_domains(&args, Some(&store)).await.unwrap();
         let (placement, files) = home_domains::open_placement(&args).unwrap();
+        let hold = home_domains::hold_work(Some(&store), &files).await;
+        // This release must not move them, so nothing waits for the Home.
+        let held = store.notices_tell_themselves().await.unwrap();
+        assert_eq!(hold.is_some(), held);
+        assert_eq!(store.notices_go_on(), !held);
         let home = open(dir).await;
-        let told = Arc::<Deliveries>::default();
-        let domains =
-            home_domains::connect(Some(&store), &placement, files, &told, &home.service).await;
+        home_domains::move_work(Some(&store), hold.as_ref(), &files, &home.service).await;
+        let (told, sessions) = (Arc::<Deliveries>::default(), Arc::default());
+        let main = Some(&store);
+        let connected =
+            home_domains::connect(main, &placement, files, &told, &home.service, sessions);
+        let domains = connected.await;
+        drop(hold);
+        assert!(store.notices_go_on());
+        assert_eq!(store.notices_tell_themselves().await.unwrap(), held);
         assert_eq!(answers(&store).await, before);
         Self {
             hub,

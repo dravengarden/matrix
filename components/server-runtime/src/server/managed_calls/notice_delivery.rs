@@ -78,11 +78,22 @@ fn new_dispatch_command_id() -> String {
 /// Flushes any pending authoritative non-delivery release first, resolves any
 /// prior ambiguous claim commit (Finding 5), then stamps `dispatch_started_at_ms`
 /// and `dispatch_command_id` scoped to `(session_id, completion_id)`.
+///
+/// The actor of a session took its notice in the commit that sends it, so there is
+/// nothing to claim. It waits like all others while the notices move.
 pub async fn before_notice_dispatch(
     state: &AppState,
     session_id: &str,
     cmid: Option<&str>,
 ) -> DispatchGate {
+    if state.hub.sends_actor_prompt(session_id) && cmid.is_some_and(is_runtime_ledger_notice_cmid) {
+        let moving = (state.store.as_ref()).is_some_and(|store| !store.notices_go_on());
+        return if moving {
+            wait_for("completion notices are being moved")
+        } else {
+            DispatchGate::Proceed(None)
+        };
+    }
     before_notice_dispatch_in(&state.hub, state.store.as_ref(), session_id, cmid).await
 }
 
@@ -120,6 +131,9 @@ async fn before_notice_dispatch_in(
         }
         return DispatchGate::Proceed(None);
     };
+    if let Some(gate) = moved::gate(hub, store, session_id, completion_id).await {
+        return gate;
+    }
     if let Some(gate) =
         flush_pending_result_consumption_before_dispatch(hub, store, session_id, completion_id)
             .await

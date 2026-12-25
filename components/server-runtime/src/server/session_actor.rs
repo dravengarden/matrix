@@ -379,8 +379,7 @@ impl RustActor for SessionActor {
         }
         if let Some(command) = inbox::asked(input)? {
             known.work = inbox::Rows::read(db, id, &command)?;
-            let new = matches!(command, ToSession::Tell { .. } | ToSession::Round { .. });
-            if let Some(notice) = &inbox::told(&command).filter(|_| new) {
+            if let Some(notice) = &inbox::told(&command) {
                 let taken = rows::command(db, id, ClientId::Message(notice))?.is_some()
                     || rows::used(db, id, notice, Use::Ever)?;
                 known.messages.extend(taken.then(|| notice.clone()));
@@ -525,6 +524,13 @@ impl RustActor for SessionActor {
                 // The row says it, and not the caller.
                 match &mut rule {
                     Rule::CameBack { stored, .. } => *stored = known.work.notice,
+                    // A program's retry after the one automatic start is
+                    // another start, whatever the last prompt was.
+                    Rule::SubmitFirst { new, by, .. }
+                        if again && !by.is_owner() && turn.before.restart.is_some() =>
+                    {
+                        new.kind = Kind::Timer;
+                    }
                     Rule::Lease { .. }
                     | Rule::Tell { .. }
                     | Rule::Untell { .. }

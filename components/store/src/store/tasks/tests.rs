@@ -204,7 +204,7 @@ async fn open_tasks_move_as_they_are() {
     let store = store(dir.path()).await;
     let ledger = home(dir.path());
     let (path, floor) = (dir.path().join("home"), dir.path().join("floor"));
-    let reader = ledger_format::WORKFLOWS;
+    let reader = ledger_format::WORK;
     std::fs::write(&floor, format!(r#"{{"schema":1,"readerSchema":{reader}}}"#)).unwrap();
     let mut rng = StdRng::seed_from_u64(1);
     let id = |n: usize| format!("bg-{n:03}");

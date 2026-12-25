@@ -3429,6 +3429,7 @@ impl Hub {
 
     fn context_allows_dispatch(&self, id: &str, cmid: Option<&str>) -> bool {
         !self.agent_advance_reserved(id)
+            && !self.is_left_out(id)
             && !self.inner.context_edits.lock().contains(id)
             && crate::session_context::allows_dispatch(self, id, cmid)
     }
