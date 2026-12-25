@@ -12,16 +12,27 @@ use crate::{
     },
 };
 
-/// What the runner does last: the child exists, and its prompt goes to the Hub. This
-/// test has no Machine that prepares a workspace.
-async fn runs(hub: &HubController, parent: &str, call: &str) {
+/// What the runner does before it asks the Machine for a workspace.
+async fn asks_for_a_workspace(hub: &HubController, parent: &str, call: &str) {
     let store = hub.store();
     let queued = store.managed_call(parent, call).await.unwrap().unwrap();
     let may = may_start(hub.state(), &store, &queued).await;
     assert!(may.unwrap(), "{call}");
     hub.add_session(&queued.child_session_id).await;
-    let child = &queued.child_session_id;
-    hub.hub().submit_managed_prompt(child, call, call.into());
+}
+
+/// What the runner does once the workspace is there: it starts the worker itself, and
+/// then the prompt goes to the Hub. No Machine prepares a workspace here. That step only
+/// ends sooner or later, so it can delay these two and let many calls reach them
+/// together. It cannot let them pass the gate of the account, which is asked after it,
+/// right before the Machine gets the start. The test lets calls arrive on either side of
+/// the end of the hold, and together, which is the worst that the step can do.
+fn has_its_workspace(hub: &HubController, call: &str) {
+    let child = format!("child-{call}");
+    let supervisor = &hub.state().supervisor;
+    let started = supervisor.start_registered_session_requiring_resume(&child, None);
+    started.unwrap();
+    hub.hub().submit_managed_prompt(&child, call, call.into());
 }
 
 #[tokio::test]
@@ -66,13 +77,18 @@ async fn approved_calls_start_one_by_one_after_a_hold() {
         } else {
             "of-actor"
         };
-        runs(&hub, parent, call).await;
+        asks_for_a_workspace(&hub, parent, call).await;
     }
+    // Calls of both parents, on either side.
+    let (early, late): (Vec<_>, Vec<_>) = calls.iter().partition(|call| !call.ends_with("-2"));
+    early.iter().for_each(|call| has_its_workspace(&hub, call));
     assert!(machine.settled().await.is_empty(), "sent past the hold");
+    assert!(machine.asked_to_start().is_empty(), "started past the hold");
 
     let gap = Duration::from_millis(1_500);
     hub.pace_starts(gap);
     hub.release_account().await;
+    late.iter().for_each(|call| has_its_workspace(&hub, call));
     assert!(machine.wait_for(6).await, "{}", hub.explain().await);
     let started = machine.asked_to_start();
     assert_eq!(started.len(), 6);

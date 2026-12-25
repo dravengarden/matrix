@@ -3894,8 +3894,8 @@ of the table above, with these differences.
 - **Who may approve:** a person, through the request that the approval prompt sends. No
   message of an actor, a Pack or an agent decides one.
 
-Built for calls. After `WORK` a waiting launch cannot be cancelled yet: the actor of the
-approvals needs a step for it before that writer.
+Built for calls, while approvals are in the main Store. With approvals in the ledger a
+waiting launch cannot be cancelled yet; this is a condition of the writer of `WORK`, below.
 
 - Verified-by: `test:components/server-runtime/src/server/managed_calls/leased/tests.rs::a_call_starts_with_a_lease_and_its_end_is_told_once`
 - Verified-by: `test:components/server-runtime/src/server/managed_calls/leased/tests.rs::a_crash_at_any_step_of_an_admission_starts_a_call_at_most_once`
@@ -3928,6 +3928,10 @@ are changed, the code has five names for it, `NOTICES` to `WORKFLOWS`.
   new work asks the actor of its session for a lease, so a session of the Hub could
   begin nothing any more.
 - It refuses when only some of the five are in the ledger.
+- **Condition of this writer: a waiting launch can be cancelled with approvals in the
+  ledger.** The actor of the approvals needs a step for it. That step and the row of the
+  call exclude each other, also after a crash between them, and the agent hears of the
+  end once. It is not built, and no release writes `WORK` before it is built and tested.
 - **The way back is not built.** It is one for all five, an export into the main Store,
   and has to be decided before this format is written.
 
