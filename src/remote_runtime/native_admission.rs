@@ -273,8 +273,6 @@ pub(super) async fn snapshot(
     if awaiting_evidence {
         awaiting_evidence::hold(shared, worker);
     }
-    let declined = matches!(outcome, EventAdmission::DefinitiveDiscard);
-    super::interrupted_reload::note(shared, worker, declined);
     match outcome {
         EventAdmission::Admitted => {
             clear_transient_snapshot_failure(shared, &worker.session_id, &worker.worker_epoch);

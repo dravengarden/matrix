@@ -433,6 +433,13 @@ impl Machine {
         });
     }
 
+    /// The worker of `session` is of `release`, whoever started it.
+    pub(super) fn is_of_release(&self, session: &str, release: &str) {
+        let mut state = self.0.lock();
+        let worker = state.workers.get_mut(session).unwrap();
+        worker.launch.as_mut().unwrap().provider_version = release.into();
+    }
+
     /// Lose the last event of `session`, as a worker's damaged buffer would.
     pub(super) fn lose_last_event(&self, session: &str) {
         let mut state = self.0.lock();

@@ -135,7 +135,9 @@ impl Scene {
     async fn after(&self, later: Duration) {
         let router = &self.hub.state().runtime_router;
         let runtime = router.runtime(MACHINE).unwrap();
-        runtime.settle_interrupted_reloads(later).await;
+        runtime.settle_interrupted_reloads(later);
+        let looked = || !runtime.interrupted_reloads_asked();
+        self.until("the pump has looked", looked).await;
     }
 
     /// The release that the session and its next worker have.
@@ -271,6 +273,48 @@ async fn an_update_that_left_no_worker_stops_the_session() {
         assert_eq!(scene.hub.hub().status(S), Some(crate::core::Status::Exited));
         assert_eq!(scene.stops(), usize::from(stop_left));
         assert_eq!(scene.machine.launches(), 1, "nothing starts by itself");
+        scene.takes_a_prompt(NEW, 2).await;
+    }
+}
+
+/// The Machine has another worker than the one that the update left. The session
+/// waits and says so, starts nothing beside it, and a person ends that.
+#[tokio::test]
+async fn an_update_beside_an_unknown_worker_waits_for_a_reload() {
+    for (actor, stop_left) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut scene = Scene::new(actor).await;
+        if stop_left {
+            scene.update_unheard().await;
+        } else {
+            scene.update_unprepared().await;
+        }
+        scene.machine.is_of_release(S, "0.9.0");
+        scene.hub.reconnect(&scene.machine).await;
+        let wait = || {
+            let list = scene.hub.hub().session_list();
+            list.into_iter().find(|one| one.id == S).unwrap()
+        };
+        scene.after(Duration::ZERO).await;
+        assert_eq!(wait().resource_wait, None);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        for _ in 0..3 {
+            scene.after(3 * DONE).await;
+            assert!(scene.starting(), "a worker is there");
+            // The pump takes what the look gave it.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        let shown = wait().resource_wait;
+        assert_eq!(
+            shown.as_deref(),
+            Some(crate::core::wait_reason::OTHER_RELEASE)
+        );
+        assert!(wait().resource_wait_action.is_some());
+        assert_eq!(scene.sent().await, ["first"]);
+        assert_eq!(scene.machine.launches(), 1);
+        let reload = scene.hub.state().supervisor.reload_session(S, false);
+        reload.unwrap();
+        scene.becomes(crate::core::Status::Running).await;
+        assert_eq!(wait().resource_wait, None);
         scene.takes_a_prompt(NEW, 2).await;
     }
 }

@@ -1393,7 +1393,7 @@ fn finalize_cancelled_reset(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::{Frame, Hub, RemoteRuntime, read_frame, send_pending};
     use super::*;
 
@@ -1999,7 +1999,7 @@ mod tests {
         );
     }
 
-    fn named_reload_fixture(
+    pub(in crate::remote_runtime) fn named_reload_fixture(
         id: &str,
         store_sink: Option<crate::core::StoreSink>,
     ) -> (

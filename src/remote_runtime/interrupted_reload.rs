@@ -1,15 +1,21 @@
 //! A Provider reload whose connection ended before the Machine answered.
 //!
 //! Its commands went with the connection, and nobody sends them again. What the
-//! Machine has decides then: the new worker is taken like any other, the old one
-//! is kept, and without either the session is stopped. Nothing is started or
-//! replaced here.
+//! Machine has decides then. The new worker is taken like any other. The old one
+//! gets its release back once no stop can reach it any more. Any other live worker
+//! is waited for, and the session says so: a person can end that with a reload.
+//! Only when the Machine has no worker at all is the session stopped. Nothing is
+//! started or replaced here.
+//!
+//! The pump alone runs this, in one step and between two frames, so it sees what
+//! the Machine said on this connection and nothing older.
 use std::collections::HashMap;
 use std::time::Duration;
 
 use tokio::time::Instant;
 
 use super::{Arc, Mutex, Ordering, Shared, Status, WorkerSnapshot, WorkerState, startup_watch};
+use crate::core::wait_reason;
 
 /// How long a stop that may have arrived can still replace the old worker, or
 /// start the new one: the Machine drops what waits when the connection ends, and
@@ -18,64 +24,141 @@ const SETTLED: Duration = startup_watch::STALL;
 
 #[derive(Default)]
 pub(super) struct Interrupted {
-    /// Since when this connection leaves each of them alone.
-    since: Mutex<HashMap<String, Instant>>,
-    /// The worker whose release is not the one of its session any more. It is
-    /// not projected, so nothing else remembers it.
-    declined: Mutex<HashMap<String, WorkerSnapshot>>,
+    /// Asks the pump for a look, as if this time had passed already.
+    asked: Mutex<Option<Duration>>,
+    /// The worker the Machine last named for each session on this connection,
+    /// whether it was admitted or not. None that has ended.
+    live: Mutex<HashMap<String, WorkerSnapshot>>,
 }
 
-/// The last word of the Machine about a worker, and whether it was declined.
-pub(super) fn note(shared: &Shared, worker: &WorkerSnapshot, declined: bool) {
-    let id = &worker.session_id;
-    let keep = declined && shared.hub.has_provider_reload_rollback(id);
-    let mut declined = shared.interrupted_reloads.declined.lock();
-    if keep {
-        declined.insert(id.clone(), worker.clone());
-    } else {
-        declined.remove(id);
+impl Interrupted {
+    pub(super) fn ask(&self, later: Duration) {
+        let mut asked = self.asked.lock();
+        *asked = Some(asked.unwrap_or_default().max(later));
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn asked(&self) -> bool {
+        self.asked.lock().is_some()
+    }
+
+    /// What the Machine said ends with its connection.
+    pub(super) fn disconnected(&self) {
+        self.live.lock().clear();
     }
 }
 
-pub(super) async fn settle(shared: &Arc<Shared>, now: Instant) {
+fn is_live(worker: &WorkerSnapshot) -> bool {
+    worker.has_connected_owner()
+        && !matches!(worker.state, WorkerState::Exited | WorkerState::Crashed)
+}
+
+/// The Machine named this worker. Noted before anything judges it.
+pub(super) fn named(shared: &Shared, worker: &WorkerSnapshot) {
+    let id = &worker.session_id;
+    let mut live = shared.interrupted_reloads.live.lock();
+    if is_live(worker) {
+        live.insert(id.clone(), worker.clone());
+    } else {
+        live.remove(id);
+    }
+}
+
+/// The live worker of `id`. What was admitted also follows its events.
+fn live_worker(shared: &Shared, id: &str) -> Option<WorkerSnapshot> {
+    let admitted = shared.workers.lock().get(id).cloned();
+    let named = shared.interrupted_reloads.live.lock().get(id).cloned();
+    match (named, admitted) {
+        (Some(named), Some(admitted)) if named.worker_epoch != admitted.worker_epoch => Some(named),
+        (named, admitted) => admitted.or(named),
+    }
+    .filter(is_live)
+}
+
+/// Since when one connection leaves each session alone, and whether it did
+/// already what it can when the time was over.
+#[derive(Default)]
+pub(super) struct Waits(HashMap<String, (Instant, bool)>);
+
+/// Look at the interrupted reloads if somebody asked for it.
+pub(super) fn settle_when_asked(shared: &Arc<Shared>, waits: &mut Waits) {
+    let mut asked = shared.interrupted_reloads.asked.lock();
+    if let Some(later) = *asked {
+        // A later connection is newer than anything this one knows.
+        let fenced = shared.projection_fence.lock();
+        if !*fenced && !shared.shutdown.load(Ordering::Acquire) {
+            settle(shared, waits, Instant::now() + later);
+        }
+        *asked = None;
+    }
+}
+
+fn settle(shared: &Arc<Shared>, waits: &mut Waits, now: Instant) {
     let reloads = (shared.hub).starting_provider_reloads(shared.machine_id.as_deref());
-    let watch = &shared.interrupted_reloads;
-    (watch.since.lock()).retain(|id, _| reloads.iter().any(|(one, _)| one == id));
-    (watch.declined.lock()).retain(|id, _| reloads.iter().any(|(one, _)| one == id));
-    for (id, stop_left) in reloads {
-        // Whatever goes on meanwhile is newer than this look at it.
-        let seen = shared.hub.status_revision(&id);
-        if seen.is_none_or(|(status, _)| status != Status::Starting) {
+    (waits.0).retain(|id, _| reloads.iter().any(|reload| reload.session_id == *id));
+    for reload in reloads {
+        let id = &reload.session_id;
+        let seen = shared.hub.status_revision(id);
+        let worker = live_worker(shared, id);
+        let taken = |worker: &WorkerSnapshot| {
+            let admitted = shared.workers.lock().contains_key(id);
+            admitted && shared.hub.matches_runtime_snapshot_binding(worker)
+        };
+        if under_way(shared, id) || worker.as_ref().is_some_and(taken) {
+            waits.0.remove(id);
             continue;
         }
-        let cached = shared.workers.lock().get(&id).cloned();
-        let taken = |worker: &WorkerSnapshot| shared.hub.matches_runtime_snapshot_binding(worker);
-        let under_way = shared.resetting.lock().contains(&id)
-            || (shared.pending.lock().values()).any(|one| one.session_id() == Some(&id));
-        if under_way || cached.as_ref().is_some_and(taken) {
-            watch.since.lock().remove(&id);
-            continue;
-        }
-        let since = *watch.since.lock().entry(id.clone()).or_insert(now);
-        let waited = now.duration_since(since);
-        let old = watch.declined.lock().get(&id).cloned().or(cached);
-        let old = old.filter(|worker| {
-            worker.has_connected_owner()
-                && !matches!(worker.state, WorkerState::Exited | WorkerState::Crashed)
-        });
-        // An old worker that is refused all the same does not hold it forever.
-        if let Some(worker) = old.filter(|_| waited < 2 * SETTLED) {
-            if (shared.hub.give_up_reload_stop(&id, waited >= SETTLED)).await {
-                tracing::warn!(session = %id, stop_left, "keeping the worker of an interrupted Provider reload");
-                // The pump alone projects, with the complete admission.
+        let (since, tried) = waits.0.entry(id.clone()).or_insert((now, false));
+        let over = now.duration_since(*since) >= SETTLED;
+        let nothing_left = *tried;
+        *tried = over;
+        match worker {
+            None if !reload.undoing && (over || !reload.stop_left) => {
+                stop(shared, id, seen);
+                continue;
+            }
+            // It passes the complete admission again. That also reads back an
+            // undo whose answer never came.
+            Some(worker) if reload.undoing || shared.hub.give_up_reload_stop(&worker, over) => {
                 let protocol = shared.protocol.load(Ordering::Acquire);
-                let observed = (worker, protocol, true);
-                (shared.pending_inventory.lock()).insert(id, observed);
+                (shared.pending_inventory.lock())
+                    .entry(id.clone())
+                    .or_insert((worker, protocol, true));
                 let _ = shared.notify.send(());
             }
-        } else if !stop_left || waited >= SETTLED {
-            tracing::warn!(session = %id, stop_left, "an interrupted Provider reload left no worker");
-            (shared.hub).set_status_if_revision(&id, seen, Status::Exited, None);
+            _ => {}
+        }
+        if nothing_left {
+            let other =
+                live_worker(shared, id).is_some_and(|one| shared.hub.runs_other_release(&one));
+            let why = if other {
+                wait_reason::OTHER_RELEASE
+            } else {
+                wait_reason::UNCLEAR_RELOAD
+            };
+            shared.hub.say_start_waits(id, seen, why);
         }
     }
 }
+
+/// Whether something will still say how this session goes on.
+fn under_way(shared: &Shared, id: &str) -> bool {
+    shared.resetting.lock().contains(id)
+        || shared.pending_inventory.lock().contains_key(id)
+        || shared.pending_worker_events.lock().contains_key(id)
+        || (shared.pending.lock().values()).any(|one| one.session_id() == Some(id))
+}
+
+/// The Machine has no worker for `id`. A reset takes `resetting` before anything
+/// else, so none can begin between the last look and the new status.
+fn stop(shared: &Shared, id: &str, seen: Option<(Status, u64)>) {
+    let resetting = shared.resetting.lock();
+    let asked = (shared.pending.lock().values()).any(|one| one.session_id() == Some(id));
+    if !asked && !resetting.contains(id) {
+        tracing::warn!(session = %id, "an interrupted Provider reload left no worker");
+        (shared.hub).set_status_if_revision(id, seen, Status::Exited, None);
+    }
+}
+
+#[cfg(test)]
+mod tests;

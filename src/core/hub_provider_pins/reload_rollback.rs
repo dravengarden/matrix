@@ -2,6 +2,11 @@
 //! phase persistence, restart recovery, and uncertain-timeout reconciliation
 //! for [`Hub`] Provider reloads.
 
+use std::{
+    pin::Pin,
+    task::{Context, Poll, Waker},
+};
+
 use super::*;
 use crate::matrix_session_rules::reload::{Cancel, Reload, State, Uncertain, Undo};
 
@@ -85,6 +90,16 @@ pub(crate) enum ReloadCommitOutcome {
         rollback_key: String,
         reason: String,
     },
+}
+
+/// A session that still starts because of a Provider reload.
+#[derive(Debug)]
+pub(crate) struct StartingReload {
+    pub(crate) session_id: String,
+    /// The stop of its old worker may have left.
+    pub(crate) stop_left: bool,
+    /// The way back has begun, and storage has not said how it ended.
+    pub(crate) undoing: bool,
 }
 
 /// Outcome of reconciling an ambiguous reload commit write against live SQL
@@ -236,14 +251,14 @@ enum RollbackPreparePlan {
 
 impl Hub {
     pub(crate) fn clear_provider_reload_rollback(&self, session_id: &str) {
-        self.inner
-            .provider_reload_rollbacks
-            .lock()
-            .remove(session_id);
         let key = rollback_setting_key(session_id);
         if self.setting(&key).is_some() {
             self.set_setting(key, serde_json::Value::Null);
         }
+        self.inner
+            .provider_reload_rollbacks
+            .lock()
+            .remove(session_id);
     }
 
     pub(crate) fn has_active_or_uncertain_provider_reload_rollback(
@@ -796,10 +811,13 @@ impl Hub {
         {
             return Some((slot.rollback, slot.state.undo, slot.restored));
         }
+        let rollback = self.stored_provider_reload_rollback(session_id)?;
+        Some((rollback, Undo::Idle, true))
+    }
+
+    fn stored_provider_reload_rollback(&self, session_id: &str) -> Option<ProviderReloadRollback> {
         let value = self.setting(&rollback_setting_key(session_id))?;
-        serde_json::from_value::<ProviderReloadRollback>(value)
-            .ok()
-            .map(|rollback| (rollback, Undo::Idle, true))
+        serde_json::from_value(value).ok()
     }
 
     /// True while a cancelled Provider reload is actively awaiting FIFO store
@@ -972,9 +990,8 @@ impl Hub {
         Some((rollback, restored))
     }
 
-    /// Sessions of `machine` that still start because of a reload, and whether
-    /// the stop of their old worker may have left.
-    pub(crate) fn starting_provider_reloads(&self, machine: Option<&str>) -> Vec<(String, bool)> {
+    /// Sessions of `machine` that still start because of a reload.
+    pub(crate) fn starting_provider_reloads(&self, machine: Option<&str>) -> Vec<StartingReload> {
         let starting: Vec<String> = {
             let sessions = self.inner.sessions.lock();
             let here = |s: &&Session| {
@@ -985,43 +1002,91 @@ impl Hub {
             let sessions = sessions.values().filter(here);
             sessions.map(|s| s.meta.id.clone()).collect()
         };
-        let reloads = starting.into_iter().filter_map(|id| {
-            let (rollback, ..) = self.load_provider_reload_rollback(&id)?;
-            Some((id, rollback.phase == reload::Phase::StopAttempted))
+        let reloads = starting.into_iter().filter_map(|session_id| {
+            let (rollback, undo, _) = self.load_provider_reload_rollback(&session_id)?;
+            Some(StartingReload {
+                session_id,
+                stop_left: rollback.phase == reload::Phase::StopAttempted,
+                undoing: undo != Undo::Idle,
+            })
         });
         reloads.collect()
     }
 
     /// The connection that would bring the stop is gone. From now on the record
     /// is that of an interrupted reload, as after a Controller restart: it gives
-    /// a worker that is still there its release back. False while the stop, or
-    /// the reload's own write, may still arrive.
-    pub(crate) async fn give_up_reload_stop(&self, session_id: &str, waited: bool) -> bool {
-        let Some((mut rollback, undo, _)) = self.load_provider_reload_rollback(session_id) else {
+    /// `worker` its release back. False unless `worker` is exactly the one that
+    /// the reload left, and while the stop, or the reload's own write, may still
+    /// arrive. Changes this record where it is, never one that came after it.
+    pub(crate) fn give_up_reload_stop(&self, worker: &WorkerSnapshot, waited: bool) -> bool {
+        let id = &worker.session_id;
+        let Some((record, ..)) = self.load_provider_reload_rollback(id) else {
             return false;
         };
-        if !reload::stop_is_lost(rollback.phase, undo, waited) {
+        let matches = (self.inner.sessions.lock().get(id))
+            .is_some_and(|session| worker_matches_rollback(session, &record, worker));
+        if !matches || !self.reload_commit_answered(id, &record) {
             return false;
         }
-        let target = (
-            rollback.target_version.as_str(),
-            rollback.target_digest.as_str(),
-        );
-        let timeout = std::time::Duration::from_secs(1);
-        let committed =
-            self.confirm_provider_reload_committed_with_wake(session_id, target, timeout, None);
-        if !matches!(committed.await, ReloadCommitOutcome::Confirmed) {
-            return false;
-        }
-        rollback.phase = reload::Phase::BeforeStopAttempt;
-        rollback.stop_command_id = None;
         let mut rollbacks = self.inner.provider_reload_rollbacks.lock();
-        let slot = ProviderReloadRollbackSlot {
-            restored: true,
-            ..ProviderReloadRollbackSlot::new(rollback, Commit::Confirmed, None)
-        };
-        rollbacks.insert(session_id.to_owned(), slot);
+        if !rollbacks.contains_key(id) {
+            // Only stored: `clear_provider_reload_rollback` ends that first.
+            if self.stored_provider_reload_rollback(id).as_ref() != Some(&record) {
+                return false;
+            }
+            let slot = ProviderReloadRollbackSlot::new(record.clone(), Commit::Confirmed, None);
+            rollbacks.insert(id.clone(), slot);
+        }
+        let slot = rollbacks.get_mut(id).expect("just looked at");
+        if slot.rollback != record || !reload::stop_is_lost(record.phase, slot.state.undo, waited) {
+            return false;
+        }
+        slot.rollback.phase = reload::Phase::BeforeStopAttempt;
+        slot.rollback.stop_command_id = None;
+        slot.restored = true;
         true
+    }
+
+    /// Whether storage has confirmed this reload, without waiting for it.
+    fn reload_commit_answered(&self, id: &str, record: &ProviderReloadRollback) -> bool {
+        let answer = {
+            let rollbacks = self.inner.provider_reload_rollbacks.lock();
+            let Some(slot) = rollbacks.get(id) else {
+                return true;
+            };
+            if slot.state.commit != Commit::Waiting {
+                return slot.state.commit == Commit::Confirmed;
+            }
+            slot.commit_ack.clone()
+        };
+        let Some(answer) = answer else {
+            return true;
+        };
+        // Whoever else holds or took the answer records it.
+        let Ok(mut answer) = answer.try_lock() else {
+            return false;
+        };
+        let Some(receiver) = answer.as_mut() else {
+            return false;
+        };
+        let mut context = Context::from_waker(Waker::noop());
+        let Poll::Ready(outcome) = Pin::new(receiver).poll(&mut context) else {
+            return false;
+        };
+        *answer = None;
+        let target = (&record.target_version, &record.target_digest);
+        let outcome = self.record_commit_ack_outcome(id, target.0, target.1, outcome);
+        matches!(outcome, ReloadCommitOutcome::Confirmed)
+    }
+
+    /// Whether `worker` is of another release than its session.
+    pub(crate) fn runs_other_release(&self, worker: &WorkerSnapshot) -> bool {
+        let session = self.session_info(&worker.session_id);
+        (worker.launch.as_ref().zip(session)).is_some_and(|(launch, session)| {
+            let meta = &session.meta;
+            (&meta.provider_version, &meta.provider_generation_digest)
+                != (&launch.provider_version, &launch.provider_generation_digest)
+        })
     }
 
     /// Commit a restart-recovered rollback into Hub ONLY after SQL confirmed
