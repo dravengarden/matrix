@@ -3,7 +3,16 @@ import { startPerformanceDrain } from "./performanceDrain";
 // The same bounded memory-only monitor and delta encoder used by the
 // interaction pilot. Stall transport is independent so that a Controller
 // rolled back before main_thread_stall_v1 cannot refuse other operations.
-import type { PerformanceEngine, PerformancePlatform } from "./frontendPerformancePolicy";
+import {
+  forgetPerformanceAggregationCapability,
+  hasPerformanceAggregationCapability,
+  subscribePerformanceCapabilities,
+} from "./auth/authTypes";
+import {
+  frontendPerformancePilotUser,
+  type PerformanceEngine,
+  type PerformancePlatform,
+} from "./frontendPerformancePolicy";
 import { OtlpTransport } from "./otelTransport";
 import { PERFORMANCE_TRANSPORT_MAX_AGE_MS } from "./performanceIdle";
 import { newUuid } from "./uuid";
@@ -68,7 +77,7 @@ interface StallCaptureOptions {
   // Test fixture uses the ordinary monitor and a controlled idle check.
   monitor?: BufferedPerformanceMonitor;
   transport?: OtlpTransport;
-  scheduleCheck?: (check: () => void) => () => void;
+  scheduleCheck?: (check: () => boolean) => () => void;
 }
 
 export interface MainThreadStallCapture {
@@ -76,18 +85,23 @@ export interface MainThreadStallCapture {
   stop(): void;
 }
 
+type StallCollectorOptions = StallCaptureOptions & {
+  surface: PerformanceSurface;
+  monitor: BufferedPerformanceMonitor;
+};
+
 /** Checks off the interaction path. No extra observer, exit flush, poll when
  * the pilot is off, or capture before a live capability observation. */
-export function startMainThreadStallCapture({
-  surface = "desktop",
+function startStallCollector({
+  surface,
   platform,
   engine,
   admitted,
   onRefused,
-  monitor = createPerformanceMonitor(),
+  monitor,
   transport: suppliedTransport,
   scheduleCheck,
-}: StallCaptureOptions): MainThreadStallCapture {
+}: StallCollectorOptions): MainThreadStallCapture {
   // Keep the existing independent OTLP boundary and its rollback behavior.
   const transport =
     suppliedTransport ??
@@ -96,7 +110,11 @@ export function startMainThreadStallCapture({
         const response = await globalThis.fetch(url, init);
         if ((response.status === 400 || response.status === 403) && !init?.signal?.aborted) {
           drain.stop();
-          onRefused();
+          // Only the aggregated form may be too new for a rolled-back
+          // Controller. Its owner continues with the queued form.
+          if (response.status === 400 && monitor.aggregated)
+            forgetPerformanceAggregationCapability();
+          else onRefused();
         }
         return response;
       },
@@ -121,5 +139,38 @@ export function startMainThreadStallCapture({
         recordMainThreadStall(monitor, startedMs, durationMs, surface, context);
     },
     stop: drain.stop,
+  };
+}
+
+/** One collector at a time, in the form the live Controller admits. A
+ * supplied monitor fixes the form for its fixture. */
+export function startMainThreadStallCapture({
+  surface = "desktop",
+  monitor,
+  ...options
+}: StallCaptureOptions): MainThreadStallCapture {
+  if (monitor) return startStallCollector({ ...options, surface, monitor });
+  const admitsAggregation = () =>
+    hasPerformanceAggregationCapability(frontendPerformancePilotUser());
+  const start = () =>
+    startStallCollector({
+      ...options,
+      surface,
+      monitor: createPerformanceMonitor(undefined, { aggregated }),
+    });
+  let aggregated = admitsAggregation();
+  let collector = start();
+  const unsubscribe = subscribePerformanceCapabilities(() => {
+    if (admitsAggregation() === aggregated) return;
+    aggregated = !aggregated;
+    collector.stop();
+    collector = start();
+  });
+  return {
+    record: (startedMs, durationMs, context) => collector.record(startedMs, durationMs, context),
+    stop() {
+      unsubscribe();
+      collector.stop();
+    },
   };
 }

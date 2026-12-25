@@ -13,10 +13,10 @@ instrumenting it. Use the same semantics on Desktop and Mobile.
 | --- | --- | --- |
 | `main_thread_stall` | Observed Blink long task or WebKit visible heartbeat/frame gap; duration in `boot` (first 10s since navigation) or `active`, and `end`. WebKit adds closed `context` and >=500 ms `observed` histogram rows. Uses the local-only pilot only with the live `main_thread_stall_v1` capability. | `desktop-viewport` |
 | `ui.response` | Trusted key/pointer/touch timestamp to a presented UI response; paint opportunity after the committed result (two rAF callbacks), optional ready when the primitive confirms target focus. Closed kind (overlay/view/action) and trigger (key/pointer/touch). | `desktop-performance-ab` |
-| `session.switch` | Accepted selection through transcript shell and first usable history commit. Records `shell`, `first_screen` when rows commit, `history` and `end`. | `desktop-viewport`, `mobile-session-switch` |
+| `session.switch` | Accepted selection through transcript shell and first usable history commit. Records `shell`, `first_screen` when rows commit, `history` and `end`. `paint` is the second animation frame after the completing commit, recorded after `end` and only with `performance_aggregation_v1`. | `desktop-viewport`, `mobile-session-switch` |
 | `transcript.scrollback` | Accepted older-page load through existing DOM-progress wait. Records fetch/decode/apply as `page`, DOM progress after application as `mount_wait`, and total as `end`. | `desktop-viewport`, `mobile-session-switch` |
 | `prompt.input` | A sampled trusted edit until the next animation-frame callback. Marks `typing_frame` or `ime_frame` and retains total `end`. | `desktop-performance-ab` |
-| `prompt.long_input` | Browser Event Timing keydown events of at least 50 ms inside the Prompt. Records `event_timing` and `end`, plus `input_delay` (processingStart minus startTime) when available with the new capability. | `desktop-performance-ab` |
+| `prompt.long_input` | Browser Event Timing keydown events of at least 50 ms inside the Prompt. Records `event_timing` and `end`, plus `input_delay` (processingStart minus startTime) when available with the new capability. With `performance_aggregation_v1`: `handlers`, `presentation`, `input_delay_blocked` or `input_delay_unblocked` (observed stalls of at least 50 ms cover at least half of the delay, or not), and `keydown`, whose count is all trusted Prompt keydowns. iPhone software keyboards dispatch almost no keydown, so their typing is not covered. | `desktop-performance-ab` |
 | `transcript.stream` | Four-second windows opened by active live text chunks. Records Blink `peak_long_animation_frame` and `peak_attributed_script`, or `peak_webkit_frame_gap` on admitted WebKit, and window duration `end`. | `desktop-performance-ab` |
 
 Session switches distinguish history already in memory at selection, the
@@ -101,6 +101,14 @@ by trusted input, so attributing it to a recent unrelated event would be wrong.
 
 ### Capture, retention and authorized aggregates
 
+With `performance_aggregation_v1`, completed samples with the same labels
+share one in-memory histogram: at most 16 end and 96 total label sets per
+operation, beyond which a sample is dropped whole and counted. Collectors
+check every two minutes, or after 30 seconds when busy or retrying, and each
+turn delivers all completed ends in one request of at most 24 label sets (16
+on a WebKit quiet turn). Without the capability the queue below applies; the
+idle, yielding, retry and request-size rules hold for both forms.
+
 The stall and interaction collectors each use a memory-only buffer
 (32 active operations, 32 completed samples per operation). While admitted,
 each checks every 30 seconds and arms idle work only for buffered samples,
@@ -172,6 +180,17 @@ The `cowboy.observability.overview/v1` projection has these bounded fields:
   `[bucket_start_ms, sample_count, p95_upper_ms]` (max 12). Trend
   percentiles use the window population's coverage, not a separate
   per-bucket coverage claim.
+  `certain_breach: true` marks a breach that the delivered samples prove
+  although `coverage_status` is `incomplete`.
+- `build_comparison`: `from_ms` and the number of cohorts per result
+  (`regression`, `no_change_detected`, `insufficient_evidence`), and
+  `build_regressions` (max 6, newest build first) with
+  `omitted_build_regressions`. A regression has the closed labels,
+  `sample_count`, `previous_builds`, `previous_sample_count`,
+  `delivery_ratio`, `coverage_status` and `slower`: for each bound that got
+  worse `over_ms`, `samples`, `previous_samples` and `p_value`. The surface,
+  engine, operation, milestone and build filters apply; `budget_status` does
+  not.
 - `anomaly_rollups` (max 20), `ui_anomalies` (coverage/retention),
   `runtime_incidents` (max 10), `pilot: { enabled, scope }`, and
   `storage: { frontend_performance, ui_logs, controller_logs, runtime }`.
@@ -201,13 +220,68 @@ and source; pass bounds are inclusive, warning is above the pass bound,
 and escalation is strictly above the finite breach bound. A null
 warning/breach ceiling means the spec does not establish numerical
 escalation there. Lab initial hard-fail values remain subject to the
-documented clean-host calibration. Duration verdicts apply only to completed Desktop
-Blink cohorts with >=20 samples, a complete local query, and >=80%
-observed delivery. A percentile above all finite bounds is not a pass.
+documented clean-host calibration. Duration verdicts apply only to completed
+operations of a cohort with budgets: Desktop Blink (`duration_slos`) and
+Desktop, Mobile and Tablet WebKit (`webkit_cohorts`), each judged alone, with
+>=20 samples, a complete local query, and >=80% observed delivery.
+A percentile above all finite bounds is not a pass.
 Stall SLOs apply to `active` only; recurring observed >500ms stalls also
 escalate, but a visible-session-hours denominator is still unavailable.
+Below the coverage bar a row stays `incomplete` unless its breach is already
+certain: two recurring stalls, or a p95 over the limit even when every
+undelivered sample of the population counts as fast. The second needs a
+finished read, though it accepts a window that starts before the retained
+evidence and then speaks for the retained part only.
 Prompt long-input counts and viewport restore remain separate advisory
 signals, not invented duration SLOs.
+
+### WebKit thresholds
+
+The pass bounds are the product targets: the Blink ones for session switches
+and scrollback, and 50 ms for a stall and a UI response. Reality is slower, so
+ordinary WebKit rows read `warn`; the breach bound separates a bad build from
+that known debt. The breach bounds come from the closed daily reports of
+14–23 December 2026, before the 24 December regression, and are the p95
+bucket of the pooled samples of each cohort:
+
+- Desktop: 27,778 active stalls (300 ms), 3,347 memory switches (shell 250 ms,
+  first screen 150 ms), 133 replica switches (150 and 500 ms), 286 scrollbacks
+  (end 500 ms, mount wait 400 ms), 902 overlay paints (500 ms). The 3,353 view
+  paints had a p95 of 750 ms. A paint is a breach above 500 ms whatever is
+  usual, so that limit is 500 ms, and 10 of 26 ordinary build-days exceed it.
+- Mobile: 6,590 active stalls (200 ms), 1,207 memory switches (200 and 150 ms),
+  183 replica switches (75 and 200 ms), 274 overlay paints (400 ms) and 3,085
+  view paints (300 ms). Only 76 scrollbacks were available (500 and 200 ms);
+  treat those two as provisional.
+- Tablet had at most three build-days with 20 samples in a cohort, too few for
+  limits of its own. It starts with the Mobile numbers and is judged alone.
+
+Of the ordinary build-days with 20 samples, 8 of 30 Desktop and 1 of 26 Mobile
+ones were over their stall limit. Five Desktop build-days had recurring stalls
+over 500 ms and are breaches; no Mobile or Tablet one had. Derive the bounds
+again from the archive when a cohort has improved, and only downwards.
+
+### Build comparison
+
+The comparison catches a build that got slower without reaching a limit, and
+one whose cohort has too few samples for a p95. The rule and its numbers are
+in [the budget spec](../specs/ui/web/performance-budgets.md) and in
+`production.build_comparison`. The fixture
+`contracts/frontend-performance-report.fixture.json` has the daily bucket
+counts of 14–24 December for four cohorts, without any page or account data,
+and the expected result of every day from 20 December on.
+
+The rule separates a slow build from its neighbours, not a slow build from a
+slow computer. A share describes samples, and one page on a busy Mac can
+produce many. Look at the other surfaces and at the next builds before
+blaming the code. For example, the Mac app was slow with build
+`cowboy-v1797948139` on 23 December (session switches over 200 ms: 156 of 481,
+22 of 1,708 before), while the same build was ordinary on iPhone. The
+comparison flags it, and should.
+
+The overview compares only what the local store still has. A store that
+rotates within a day by its byte budget leaves too few earlier samples, and
+the result is `insufficient_evidence`. The daily report uses the archive.
 
 ### Local report
 
@@ -230,6 +304,22 @@ query, at least 20 samples per group and at least 80% observed delivery.
 Compare like-for-like stable operation, milestone, build, engine, platform,
 surface, outcome and source cohorts. Keep changes in workload, measurement
 semantics and sample coverage separate in the analysis.
+
+With `--history <directory>` a report also compares the builds of its window
+with the closed daily reports of the six days before it. The default is
+`STATE_DIRECTORY`, which systemd sets for a unit with a `StateDirectory`; the
+Workshop daily unit keeps its archive there, so it needs no new argument. For
+every operation one `*.build_comparison_summary` row has the number of cohorts
+per result, `history_days` and `history_issues`, and at most 64
+`*.build_comparison` rows follow, regressions first with level `warn`. Each has
+`status`, `evidence`, `client_coverage`, the sample counts, and per bound in
+`over_ms` the slow samples of the build (`samples_over`) and of the earlier
+builds (`previous_samples_over`) with `p_values`. A missing, incomplete or
+unreadable day makes the evidence `incomplete`. To find regressions:
+
+```sh
+jq -c 'select(.fields.status == "regression")' /var/lib/cowboy-frontend-performance/YYYY-MM-DD.jsonl
+```
 
 The Workshop daily timer writes closed days to
 `/var/lib/cowboy-frontend-performance/YYYY-MM-DD.jsonl`. The archive limits

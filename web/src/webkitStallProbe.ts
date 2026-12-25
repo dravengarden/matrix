@@ -2,6 +2,7 @@ import {
   isUiResponsePending,
   countBucket,
   installStallActivity,
+  noteObservedStall,
   mountedBucket,
   type StallContext,
   type StallInteraction,
@@ -142,7 +143,10 @@ export function startWebKitStallProbe(
       frame: (callback) => requestAnimationFrame(callback),
       cancelFrame: (id) => cancelAnimationFrame(id),
     },
-    record,
+    (start, duration, context) => {
+      noteObservedStall(start, duration);
+      record(start, duration, context);
+    },
   );
   const uninstall = installStallActivity(probe);
   const scroll = () => probe.activity("scroll");
