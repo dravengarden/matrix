@@ -5,6 +5,7 @@ use crate::matrix_session_rules::{queue, schedule};
 
 mod automatic_restart;
 use automatic_restart::Start;
+pub use automatic_restart::is_unasked;
 pub(in crate::core) use automatic_restart::{HELD_DETAIL, is_timer};
 mod draft_transfers;
 mod drain_metrics;

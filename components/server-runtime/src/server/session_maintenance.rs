@@ -376,8 +376,13 @@ fn cut_off(state: &AppState, meta: &crate::core::SessionMeta) -> bool {
 /// The sessions of a released or recovering Claude account start one after
 /// another: show that this one waits for its turn and skip it. `take` takes
 /// the turn.
-fn start_waits(state: &Arc<AppState>, meta: &crate::core::SessionMeta, take: bool) -> bool {
-    let reason = provider_accounts::controls::start_wait(&state.accounts, meta, take);
+fn start_waits(
+    state: &Arc<AppState>,
+    meta: &crate::core::SessionMeta,
+    take: bool,
+    unasked: bool,
+) -> bool {
+    let reason = provider_accounts::controls::start_wait(&state.accounts, meta, take, unasked);
     if let Some(reason) = reason {
         wait(&state.hub, &meta.id, reason);
     }
@@ -438,11 +443,14 @@ fn admit(state: &Arc<AppState>, session: &str) -> Result<Box<dyn Send>, String> 
         .session_info(session)
         .ok_or("Session no longer exists")?;
     provider_accounts::controls::revival_gate(&state.accounts, &info.meta)?;
+    let blocked = |reason: &str| format!("{WAIT_PREFIX}{reason}");
+    if provider_accounts::controls::braked(&state.accounts, &info.meta) {
+        return Err(blocked(wait_reason::CRASH_LOOP));
+    }
     let machine = &info.meta.machine_id;
     if machine == "local" {
         return Ok(Box::new(()));
     }
-    let blocked = |reason: &str| format!("{WAIT_PREFIX}{reason}");
     let guard = session_reclaim::decisions(machine)
         .try_lock_owned()
         .map_err(|_| blocked(wait_reason::MAINTENANCE))?;
@@ -534,6 +542,10 @@ fn retry_waiting_sessions(
             if cut_off(state, meta) {
                 provider_accounts::controls::cut_off(&state.accounts, meta);
             }
+            let unasked = match actor {
+                None => state.hub.unasked_head(&meta.id),
+                Some(_) => head.is_some_and(ActorHead::unasked),
+            };
             let stays = |head: &ActorHead| {
                 !head.goes(waits)
                     || colocated_preparation::pending(&state.hub, &meta.id).is_some()
@@ -541,7 +553,7 @@ fn retry_waiting_sessions(
             };
             if retry_blocked(state, meta, explicit)
                 || head.is_some_and(stays)
-                || start_waits(state, meta, false)
+                || start_waits(state, meta, false, unasked)
             {
                 continue;
             }
@@ -562,7 +574,7 @@ fn retry_waiting_sessions(
                     continue;
                 }
             }
-            if start_waits(state, meta, true) {
+            if start_waits(state, meta, true, unasked) {
                 continue;
             }
             if let Some(head) = head {

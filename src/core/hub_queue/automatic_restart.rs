@@ -21,7 +21,8 @@ pub(in crate::core) fn is_timer(cmid: &str) -> bool {
 }
 
 /// A wakeup, a scheduled draft or a completion notice.
-pub(super) fn is_unasked(cmid: &str) -> bool {
+#[must_use]
+pub fn is_unasked(cmid: &str) -> bool {
     is_timer(cmid) || crate::agent_model::is_tracked_notice_cmid(cmid)
 }
 
@@ -36,6 +37,16 @@ pub(in crate::core) enum Start {
 }
 
 impl Hub {
+    /// Whether nobody asked for the first prompt in the queue.
+    #[must_use]
+    pub fn unasked_head(&self, session: &str) -> bool {
+        self.inspect_session(session, |s| {
+            let head = s.queue.first().and_then(|head| head.cmid.as_deref());
+            head.is_some_and(is_unasked)
+        })
+        .unwrap_or_default()
+    }
+
     fn automatic_restart(&self, session_id: &str) -> Option<Restart> {
         let key = format!(
             "{}{session_id}",

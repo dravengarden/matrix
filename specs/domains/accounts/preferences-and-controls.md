@@ -176,6 +176,23 @@ start waits the full 15 seconds. The account has recovered once no session
 waited for a minute; from then on nothing is delayed. Sessions created after
 the outage are not delayed either. Other providers are not spaced here.
 
+This spacing is kept in memory, so by itself it sets no limit to what a
+Controller starts that crashes again and again. After two unplanned starts
+within 10 minutes, the sessions of named Claude accounts that existed start no
+worker until the process has run for 10 minutes. Wakeups, scheduled drafts and
+completion notices do not go to a running worker either, and no automation
+starts a run on Claude. What a person sends to a running worker goes out, and
+running turns go on. A prompt that has to wait stays in the queue and shows why.
+Afterwards all of it starts in turn, as after an outage.
+
+A start is planned if somebody asked the process before to stop (SIGTERM or
+SIGINT). That process writes this down as soon as it is asked. A machine that
+went down without that counts only if it happens twice. A planned start does not
+end a loop that has begun. The record, `controller-starts.json` in the data
+directory, is not in the Store, which may be what fails. It uses the time since
+boot and never the time of day. If it cannot be read or written, the process
+starts as one of a loop. Without a record no start has been counted yet.
+
 Used-up quota, a content refusal, HTTP
 429, an ambiguous 403 (`authentication_failed`) and unknown errors hold nothing
 here. A disabled account that Claude Code reports as `invalid_request` has no
@@ -204,6 +221,12 @@ runs on the single Machine that host policy pins.
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::after_an_outage_the_sessions_of_an_account_start_in_turn_crash`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::after_an_outage_the_sessions_of_an_account_start_in_turn_release`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::after_an_outage_the_sessions_of_an_account_start_in_turn_connection`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/crash_loop.rs::a_loop_of_five_crashes_starts_no_more_than_the_first_one_may`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/crash_loop.rs::what_waited_during_a_loop_leaves_once_and_in_turn_afterwards`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/crash_loop.rs::planned_restarts_hold_nothing_back`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/crash_loop.rs::a_clock_that_goes_back_does_not_release_the_brake`
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/controls/crash_brake.rs::a_record_that_cannot_be_used_brakes`
+- Verified-by: `test:components/server/tests/controller_lifecycle.rs::only_a_start_after_a_kill_is_unplanned`
 - Verified-by: `test:src/project_placement.rs::controller_rejects_repeated_anthropic_pins_before_rollback`
 - Verified-by: `test:src/supervisor.rs::claude_reader_floor_rollback_preserves_host_pin`
 

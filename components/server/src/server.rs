@@ -149,7 +149,7 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
             Arc::clone(&plugin_catalog),
         )?);
         let provider_auth = provider_accounts::retirement::open_provider_auth(&args.data_dir)?;
-        let (shutdown_tx, shutdown_rx, stop) = stop_deadline::channel();
+        let (shutdown_tx, shutdown_rx, stop, starts) = begin_starts(&args.data_dir);
         let runtime_health = Arc::new(RuntimeHealth::default());
         // Durable admission fences are restored before any writer, sweeper,
         // Plugin host or runtime starts (see open_persistence).
@@ -353,8 +353,8 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
         capture_task = evals::install(&state, lifetime.store_shutdown(), url, vela)?;
         crate::register_active_app_state(&state);
         let web_push_task = spawn_notifications(&state);
+        let dispatcher_task = spawn_dispatcher(&state, dispatch_rx, &starts);
         let automations_task = automations::engine::spawn(&state);
-        let dispatcher_task = spawn_dispatcher(&state, dispatch_rx);
         let code_holdings_task = tokio::spawn(agent_api::maintain_holdings(Arc::clone(&state)));
 
         let (runtime_router, hub) = (Arc::clone(&state.runtime_router), state.hub.clone());
@@ -362,7 +362,7 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
             (args.bind, args.home_admission_config, home_work),
             args.data_dir.clone(),
             state,
-            shutdown_tx,
+            (shutdown_tx, starts),
             mirror,
             intake_config,
             &mut lifetime,
@@ -1045,7 +1045,7 @@ async fn serve_axum(
     (bind, home_config, home_work): (SocketAddr, Option<PathBuf>, HomeWork),
     data_dir: PathBuf,
     state: Arc<AppState>,
-    shutdown_tx: watch::Sender<bool>,
+    stopping: Stopping,
     mirror: Option<Mirror>,
     intake_config: external_intake::Config,
     lifetime: &mut PersistenceLifetime,
@@ -1157,7 +1157,7 @@ async fn serve_axum(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown_signal(shutdown_tx))
+    .with_graceful_shutdown(shutdown_signal(stopping))
     .await
     .context("axum serve");
     if home.is_some() {

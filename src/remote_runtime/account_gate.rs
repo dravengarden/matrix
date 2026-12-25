@@ -31,6 +31,10 @@ pub enum Admission {
 /// Reads the account of a session. `true` takes the start it admits.
 pub type Gate = Arc<dyn Fn(&SessionMeta, bool) -> Admission + Send + Sync>;
 
+/// Whether the session may not start a worker now, because the Controller
+/// crashes in a loop. Reads no Hub and no runtime.
+pub type Brake = Arc<dyn Fn(&SessionMeta) -> bool + Send + Sync>;
+
 /// How a turn or a worker of a session failed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Failure {
@@ -49,6 +53,7 @@ pub type Recorder =
 pub(super) struct AccountGate {
     gate: parking_lot::Mutex<Option<Gate>>,
     recorder: parking_lot::Mutex<Option<Recorder>>,
+    brake: parking_lot::Mutex<Option<Brake>>,
     waking: Arc<AtomicBool>,
 }
 
@@ -57,6 +62,32 @@ impl RemoteRuntime {
         *self.shared.account_gate.gate.lock() = Some(gate);
         *self.shared.account_gate.recorder.lock() = Some(recorder);
     }
+
+    pub fn set_start_brake(&self, brake: Brake) {
+        *self.shared.account_gate.brake.lock() = Some(brake);
+    }
+
+    /// Whether a live process here owns the session.
+    #[must_use]
+    pub fn has_worker(&self, session_id: &str) -> bool {
+        has_worker(&self.shared, session_id)
+    }
+}
+
+fn has_worker(shared: &Shared, session: &str) -> bool {
+    shared.workers.lock().get(session).is_some_and(|worker| {
+        worker.has_connected_owner()
+            && !matches!(worker.state, WorkerState::Exited | WorkerState::Crashed)
+    })
+}
+
+/// Whether `command` would start a worker while that is not allowed. It stays
+/// pending, and the heartbeat asks again. Do not hold transport locks.
+pub(super) fn brakes(shared: &Shared, meta: &SessionMeta, command: &CoreCommand) -> bool {
+    let brake = shared.account_gate.brake.lock().clone();
+    !matches!(command, CoreCommand::Steer { .. })
+        && brake.is_some_and(|brake| brake(meta))
+        && !has_worker(shared, &meta.id)
 }
 
 /// The session `command` would make its account send for.

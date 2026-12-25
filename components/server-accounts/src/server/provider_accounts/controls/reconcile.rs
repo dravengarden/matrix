@@ -12,8 +12,12 @@ pub fn start(state: &Arc<AppState>) {
     // starts in turn.
     if let Some(controls) = of(state) {
         let now = controls.env.now_ms();
+        let brake = controls.cache.crash_brake.get();
+        if let Some(brake) = brake {
+            brake.begin(now, &state.hub.session_list());
+        }
         for pace in controls.cache.claude_paces.both() {
-            pace.begin(now);
+            pace.begin(now, brake.map(super::crash_brake::Brake::until));
         }
     }
     // Every launch, revive, reset, reload and replacement of a governed

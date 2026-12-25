@@ -41,6 +41,8 @@ pub(super) struct Pace(parking_lot::Mutex<State>);
 struct State {
     /// When this process started to serve.
     started: Option<(i64, Instant)>,
+    /// When `crash_brake` lets go of the sessions that it holds, all at once.
+    brake: Option<Instant>,
     accounts: HashMap<String, Account>,
     #[cfg(any(test, feature = "test-support"))]
     gap: Option<Duration>,
@@ -103,7 +105,24 @@ impl State {
         GAP
     }
 
+    /// The process begins to serve again when the brake is released: each
+    /// session has its first start in turn, whatever happened before.
+    fn release_brake(&mut self) {
+        let now = Instant::now();
+        let (Some((at_ms, _)), Some(end)) = (self.started, self.brake.take_if(|end| *end <= now))
+        else {
+            return;
+        };
+        self.started = Some((at_ms, end));
+        for account in self.accounts.values_mut() {
+            let cut_off = account.recovery.as_ref().map(|it| it.round.at_ms);
+            account.last = account.last.max(Some(end));
+            account.recovery = Some(Recovery::new(at_ms.max(cut_off.unwrap_or(at_ms)), end));
+        }
+    }
+
     fn account(&mut self, account: &str) -> &mut Account {
+        self.release_brake();
         let started = self.started;
         self.accounts
             .entry(account.to_owned())
@@ -117,9 +136,12 @@ impl State {
 }
 
 impl Pace {
-    /// This process starts to serve: every account recovers.
-    pub(super) fn begin(&self, now_ms: i64) {
-        self.0.lock().started = Some((now_ms, Instant::now()));
+    /// This process starts to serve: every account recovers, and does so again
+    /// when the `brake` ends.
+    pub(super) fn begin(&self, now_ms: i64, brake: Option<Instant>) {
+        let mut state = self.0.lock();
+        state.started = Some((now_ms, Instant::now()));
+        state.brake = brake;
     }
 
     /// The Machine of `account` connected: it recovers, from the beginning.
@@ -327,10 +349,34 @@ mod tests {
     const ACCOUNT: &str = "33333333-3333-4333-8333-333333333333";
 
     #[tokio::test(start_paused = true)]
+    async fn what_a_brake_held_back_starts_in_turn_when_it_ends() {
+        let (a, b) = (session("a", ACCOUNT), session("b", ACCOUNT));
+        let pace = Pace::default();
+        let brake = Duration::from_secs(600);
+        pace.begin(100, Some(Instant::now() + brake));
+        tokio::time::advance(GAP).await;
+        // A prompt that a person sent to its running worker.
+        assert_eq!(pace.wait(&a, None, 200, true), None);
+        tokio::time::advance(brake - GAP).await;
+        assert_eq!(pace.wait(&a, None, 200, true), Some(GAP));
+        assert_eq!(pace.wait(&b, None, 200, true), Some(GAP));
+        tokio::time::advance(GAP).await;
+        assert_eq!(pace.wait(&b, None, 200, true), None);
+        assert_eq!(pace.wait(&a, None, 200, true), Some(GAP));
+        tokio::time::advance(GAP).await;
+        assert_eq!(pace.wait(&a, None, 200, true), None);
+        tokio::time::advance(RECOVERED).await;
+        for id in ["c", "d"] {
+            let typed = session(id, ACCOUNT);
+            assert_eq!(pace.wait(&typed, None, 300, true), None, "{id} was delayed");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_new_process_starts_one_session_per_gap_and_then_delays_nothing() {
         let (a, b) = (session("a", ACCOUNT), session("b", ACCOUNT));
         let pace = Pace::default();
-        pace.begin(100);
+        pace.begin(100, None);
         // The process before may have sent something just now.
         assert_eq!(pace.wait(&a, None, 100, true), Some(GAP));
         tokio::time::advance(GAP).await;
@@ -450,7 +496,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_run_waits_after_the_controller_started() {
         let (pace, runs) = (Pace::default(), Runs::default());
-        pace.begin(100);
+        pace.begin(100, None);
         let take = || runs.take(ACCOUNT, GAP, pace.before_run(ACCOUNT));
         assert_eq!(take(), Some(GAP));
         tokio::time::advance(GAP).await;

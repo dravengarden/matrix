@@ -99,7 +99,7 @@ pub use context_rollover::{KeepaliveInactiveProof, status_allows_sleep};
 pub use hub_queue::{
     HELD_SEND_CLOCK_SKEW_MS, HELD_SEND_REPLAY_HORIZON_MS, HoldOutcome, MAX_HELD_COMMAND_BYTES,
     PROMPT_CANCEL_UNCERTAIN, PROMPT_CANCELLED, Retry, SteerSource, SteerSourceKind,
-    TARGET_RETRY_FIELD, TARGET_WAIT_REASON, next_wait, wait_awaits_target,
+    TARGET_RETRY_FIELD, TARGET_WAIT_REASON, is_unasked, next_wait, wait_awaits_target,
 };
 mod hub_superagent;
 mod hub_sync;

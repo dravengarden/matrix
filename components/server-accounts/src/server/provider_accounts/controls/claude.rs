@@ -9,6 +9,7 @@
 //! `clear`. The sessions of a released account start in turn, and so do those of
 //! an account whose Controller or Machine was away (`claude_pace`).
 use super::claude_pace::{Pace, Runs};
+use super::crash_brake::braked;
 use super::reconcile::TICK;
 use super::*;
 use crate::account_controls::claude_hold::{self, ClaudeRefusal};
@@ -95,9 +96,20 @@ pub fn hold_reason(state: &Arc<AppState>, session: &str) -> Option<String> {
 /// Why the session's queue waits although its account is open: another one
 /// started just now. `take` starts it. The Machine write asks its own pace
 /// again; what that would refuse stays in the queue, where a restart finds it.
-pub fn start_wait(state: &Arc<AppState>, meta: &SessionMeta, take: bool) -> Option<&'static str> {
+///
+/// In a crash loop nothing starts a worker, and a prompt that nobody asked for
+/// (`unasked`) does not go to a running one either (`crash_brake`).
+pub fn start_wait(
+    state: &Arc<AppState>,
+    meta: &SessionMeta,
+    take: bool,
+    unasked: bool,
+) -> Option<&'static str> {
     if !holds(meta) {
         return None;
+    }
+    if braked(state, meta) && (unasked || !state.supervisor.has_live_worker(&meta.id)) {
+        return Some(wait_reason::CRASH_LOOP);
     }
     let controls = of(state)?;
     let paces = &controls.cache.claude_paces;
@@ -135,6 +147,9 @@ pub fn run_turn(
         return Ok(None);
     }
     let cache = &state.account_controls;
+    if let Some(rest) = cache.brake_rest() {
+        return Err(rest);
+    }
     let paces = &cache.claude_paces;
     let sessions = paces.both().map(|pace| pace.before_run(account.as_str()));
     let sessions = sessions.into_iter().max().flatten();

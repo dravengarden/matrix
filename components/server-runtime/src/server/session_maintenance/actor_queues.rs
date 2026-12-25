@@ -69,6 +69,11 @@ impl ActorHead {
         }
     }
 
+    /// Nobody asked for it.
+    pub(super) fn unasked(&self) -> bool {
+        self.cmid.as_deref().is_some_and(crate::core::is_unasked)
+    }
+
     pub(super) fn drain(&self, session: &str, waits: bool) -> ActorDrain {
         ActorDrain {
             session: session.to_owned(),
