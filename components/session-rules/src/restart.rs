@@ -58,9 +58,11 @@ pub enum Command {
     GraceOver {
         settled: bool,
     },
-    /// A worker with a live owner reported.
+    /// A worker with a live owner reported. `wait`: it has no turn, but may
+    /// still repeat how the turn ended ([`Verdict::Wait`]).
     WorkerSeen {
         has_turn: bool,
+        wait: bool,
     },
     StatusChanged {
         to: Status,
@@ -135,8 +137,8 @@ impl Rules for Restart {
                     outcome.effect(Effect::EndWait)
                 }
             }
-            Command::WorkerSeen { has_turn } => {
-                if !state.awaiting {
+            Command::WorkerSeen { has_turn, wait } => {
+                if !state.awaiting || (busy && wait && !has_turn) {
                     return Ok(Outcome::new(next));
                 }
                 next.awaiting = false;
@@ -222,6 +224,31 @@ pub fn last_turn(history: impl DoubleEndedIterator<Item = Trace>) -> LastTurn {
         newest.get_or_insert(word);
     }
     LastTurn::Open
+}
+
+/// What becomes of the turn of a worker that no longer has it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Verdict {
+    /// Its end may still be repeated: nothing is decided yet.
+    Wait,
+    Finished,
+    /// It is over and did not finish.
+    Stopped,
+    /// It will never end by itself.
+    CutOff,
+}
+
+/// Whether the last turn is over. A recorded end counts at once. `repeats`:
+/// events of that worker, which can hold the end, may still arrive.
+#[must_use]
+pub const fn verdict(last: LastTurn, repeats: bool) -> Verdict {
+    match last {
+        LastTurn::Finished => Verdict::Finished,
+        LastTurn::Stopped => Verdict::Stopped,
+        LastTurn::Open if repeats => Verdict::Wait,
+        LastTurn::Open => Verdict::CutOff,
+    }
 }
 
 /// How a session came to be interrupted, by the newest status in its history.

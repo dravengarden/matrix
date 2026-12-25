@@ -207,6 +207,45 @@ async fn only_a_person_who_resumes_ends_a_stop() {
     assert_eq!(machine.settled().await.len(), 1);
 }
 
+/// The worker answers the stop only after the restart was blamed for the end of
+/// the turn. That answer ends the stop, and must not leave the restart as the
+/// only reason.
+#[tokio::test]
+async fn a_stop_that_is_answered_late_still_waits_for_a_person() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let controller = restarted(directory.path(), &machine, &["claude"]).await;
+    let hub = controller.hub();
+    hub.ensure_resident("claude", "session_prompt")
+        .await
+        .unwrap();
+    hub.set_status("claude", Status::Busy, None);
+    let supervisor = &controller.state().supervisor;
+    supervisor.send("claude", AgentCommand::Cancel).unwrap();
+    interrupted(&controller, "claude", RESTART).await;
+    wake(&controller, "claude");
+    let ended = crate::core::Event::TurnEnd {
+        stop_reason: "cancelled".into(),
+        usage: None,
+    };
+    hub.push("claude", ended);
+    hub.restored_turn_ended("claude", false);
+    hub.end_turn("claude", None, false);
+    assert!(!hub.is_stop_asked("claude"));
+    tokio::time::sleep(LONGER_THAN_A_TURN).await;
+    assert!(machine.delivered().is_empty());
+    assert!(machine.asked_to_start().is_empty());
+    assert_eq!(
+        waits(&controller, "claude"),
+        Some(Some(ResourceWaitKind::Stopped))
+    );
+    let (queue, _) = hub.queue_and_drafts("claude", |_| true).unwrap();
+    hub.request_send_queued("claude", &queue[0].id, &RequestCaller::Person);
+    assert!(machine.wait_for(1).await, "{}", controller.explain().await);
+    tokio::time::sleep(LONGER_THAN_A_TURN).await;
+    assert_eq!(sessions(&machine), ["claude"]);
+}
+
 /// The whole way: two running turns, a stop of one of them that its worker
 /// never answers, and a restart in which both workers are gone.
 #[tokio::test]

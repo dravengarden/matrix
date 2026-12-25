@@ -24,6 +24,10 @@ fn decide(state: &State, command: Command) -> Outcome<State, Event, Effect> {
     settled(Restart::decide(state, command, Now::from_unix_ms(0)))
 }
 
+const fn seen(has_turn: bool, wait: bool) -> Command {
+    Command::WorkerSeen { has_turn, wait }
+}
+
 #[test]
 fn a_missing_worker_never_restores_a_live_status() {
     for stored in STATUSES {
@@ -72,23 +76,44 @@ fn a_restored_turn_waits_for_its_machine() {
 
 #[test]
 fn a_worker_that_returns_voids_the_judgement_of_the_grace_period() {
-    let kept = decide(&waiting(), Command::WorkerSeen { has_turn: true });
+    let kept = decide(&waiting(), seen(true, false));
     assert_eq!(kept.events, [Event::TurnKept]);
     assert!(kept.effects.is_empty());
     assert_eq!(kept.state.revision, 4);
-    let missing = decide(&waiting(), Command::WorkerSeen { has_turn: false });
+    let missing = decide(&waiting(), seen(false, false));
     assert_eq!(missing.events, [Event::TurnMissing]);
     let then = Status::Running;
     assert_eq!(missing.effects, [Effect::Judge { then, revision: 4 }]);
-    for seen in [kept, missing] {
+    for settled in [kept, missing] {
         // Only the first report settles anything.
         for has_turn in [false, true] {
-            let again = decide(&seen.state, Command::WorkerSeen { has_turn });
-            assert_eq!(again, Outcome::new(seen.state));
+            let again = decide(&settled.state, seen(has_turn, false));
+            assert_eq!(again, Outcome::new(settled.state));
         }
-        let over = decide(&seen.state, Command::GraceOver { settled: true });
+        let over = decide(&settled.state, Command::GraceOver { settled: true });
         assert!(over.effects.is_empty());
     }
+}
+
+#[test]
+fn a_worker_that_may_repeat_the_end_changes_nothing_yet() {
+    let state = waiting();
+    assert_eq!(decide(&state, seen(false, true)), Outcome::new(state));
+    // It has the turn, or there is no turn to wait for.
+    assert!(!decide(&state, seen(true, true)).state.awaiting);
+    let status = Status::Running;
+    let state = State { status, ..state };
+    assert!(!decide(&state, seen(false, true)).state.awaiting);
+}
+
+#[test]
+fn only_an_open_turn_waits_for_its_end() {
+    for repeats in [false, true] {
+        assert_eq!(verdict(LastTurn::Finished, repeats), Verdict::Finished);
+        assert_eq!(verdict(LastTurn::Stopped, repeats), Verdict::Stopped);
+    }
+    assert_eq!(verdict(LastTurn::Open, true), Verdict::Wait);
+    assert_eq!(verdict(LastTurn::Open, false), Verdict::CutOff);
 }
 
 #[test]
@@ -131,7 +156,7 @@ fn status() -> impl Strategy<Value = Status> {
 fn command() -> impl Strategy<Value = Command> {
     prop_oneof![
         any::<bool>().prop_map(|settled| Command::GraceOver { settled }),
-        any::<bool>().prop_map(|has_turn| Command::WorkerSeen { has_turn }),
+        any::<(bool, bool)>().prop_map(|(has_turn, wait)| seen(has_turn, wait)),
         (status(), any::<bool>())
             .prop_map(|(to, by_restart)| Command::StatusChanged { to, by_restart }),
         Just(Command::TurnEndReplayed),

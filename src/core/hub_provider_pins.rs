@@ -751,7 +751,7 @@ impl Hub {
                 .inner
                 .runtime_reconciliation
                 .lock()
-                .contains(&worker.session_id)
+                .contains_key(&worker.session_id)
     }
 
     pub fn reconcile_provider_release(&self, worker: &WorkerSnapshot) {

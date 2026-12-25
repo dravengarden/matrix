@@ -293,7 +293,7 @@ fn a_late_timer_of_an_actor_waits_for_the_machine() {
     use crate::matrix_session_rules::schedule::Due;
     let hub = Hub::new();
     session(&hub, "a", "codex");
-    (hub.inner.runtime_reconciliation.lock()).insert("a".to_owned());
+    (hub.inner.runtime_reconciliation.lock()).insert("a".to_owned(), None);
     let ask = |at_ms| hub.actor_timer("a", at_ms, true, 10_000_000);
     let wait = |until_ms| Due::Wait { until_ms };
     assert_eq!(ask(9_999_000), wait(10_001_000));

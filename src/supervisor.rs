@@ -1566,7 +1566,7 @@ mod tests {
                     crate::project_placement::RuntimeRestrictions::parse(&bindings).unwrap(),
                 ));
             let allowed = pin == Some("hawk");
-            assert_eq!(hub.accept_runtime_snapshot(&worker), allowed);
+            assert_eq!(hub.accept_runtime_snapshot(&worker, false), allowed);
             assert!(hub.matches_stop_target(&worker));
             let steer = supervisor.start_steer("s", vec![], "cmid".into(), None, false);
             if allowed {

@@ -252,11 +252,13 @@ impl Hub {
     }
 
     /// Project a worker lifecycle into the Hub. An idle Running snapshot must
-    /// not hide a restart-interruption that just recorded the lost prompt.
+    /// not hide a restart-interruption that just recorded the lost prompt, nor
+    /// free the slot of a turn whose end may still be repeated.
     pub fn project_runtime_status(&self, session_id: &str, status: Status, detail: Option<String>) {
         let revision = self.status_revision(session_id);
         if status == Status::Running
-            && revision.is_some_and(|(status, _)| status == Status::Interrupted)
+            && (revision.is_some_and(|(status, _)| status == Status::Interrupted)
+                || self.awaits_repeats(session_id))
         {
             return;
         }
