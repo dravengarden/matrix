@@ -132,8 +132,6 @@ pub(crate) enum ReloadCommitOutcome {
 #[derive(Debug)]
 pub(crate) struct StartingReload {
     pub(crate) session_id: String,
-    /// The stop of its old worker may have left.
-    pub(crate) stop_left: bool,
     /// The way back has begun, and storage has not said how it ended.
     pub(crate) undoing: bool,
 }
@@ -1035,10 +1033,9 @@ impl Hub {
             sessions.map(|s| s.meta.id.clone()).collect()
         };
         let reloads = starting.into_iter().filter_map(|session_id| {
-            let (rollback, undo, _) = self.load_provider_reload_rollback(&session_id)?;
+            let (_, undo, _) = self.load_provider_reload_rollback(&session_id)?;
             Some(StartingReload {
                 session_id,
-                stop_left: rollback.phase == reload::Phase::StopAttempted,
                 undoing: undo != Undo::Idle,
             })
         });

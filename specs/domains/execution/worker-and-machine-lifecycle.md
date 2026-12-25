@@ -103,7 +103,8 @@ requires a newer stable release and must not interrupt active work.
   and nothing starts by itself. The new worker is taken. The old one gets its
   release back once no stop can reach it. With any other live worker, or while
   the way back has no answer, the session keeps waiting and says so until a
-  person reloads. Only without a worker does it stop.
+  person reloads. It stops only when no worker was named for longer than any
+  start or stop takes: one that is missing may still run and register again.
 - A failed unattended update holds that release on its Machine for 24 hours;
   explicit one-shot requests are not subject to that hold.
 - Read the individual session's opt-in setting without cloning unrelated

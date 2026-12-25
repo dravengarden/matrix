@@ -255,6 +255,39 @@ async fn an_update_that_was_done_unheard_takes_the_new_worker() {
     }
 }
 
+/// The broker of the Machine starts anew: it knows no worker at first, but the old
+/// one still runs and registers a little later. The session keeps it.
+#[tokio::test]
+async fn an_update_whose_worker_registers_later_keeps_it() {
+    for (actor, stop_left) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut scene = Scene::new(actor).await;
+        if stop_left {
+            scene.update_unheard().await;
+        } else {
+            scene.update_unprepared().await;
+        }
+        scene.machine.restart_broker();
+        scene.hub.reconnect(&scene.machine).await;
+        for seconds in [0, 5, 30] {
+            scene.after(Duration::from_secs(seconds)).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert!(
+                scene.starting(),
+                "{seconds}: a missing worker may still run"
+            );
+        }
+        assert_eq!(scene.machine.launches(), 1, "nothing starts beside it");
+        scene.machine.register_workers();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        scene
+            .after(if stop_left { DONE } else { Duration::ZERO })
+            .await;
+        scene.becomes(crate::core::Status::Running).await;
+        assert_eq!(scene.stops(), usize::from(stop_left));
+        scene.takes_a_prompt(OLD, 1).await;
+    }
+}
+
 /// Neither worker is there. The session is stopped, and starts for a prompt only.
 #[tokio::test]
 async fn an_update_that_left_no_worker_stops_the_session() {
@@ -268,8 +301,9 @@ async fn an_update_that_left_no_worker_stops_the_session() {
         scene.machine.lose_workers();
         scene.hub.reconnect(&scene.machine).await;
         scene.after(Duration::ZERO).await;
-        assert_eq!(scene.starting(), stop_left, "a new worker may still come");
-        scene.after(DONE).await;
+        scene.after(DONE / 2).await;
+        assert!(scene.starting(), "a worker may still register");
+        scene.after(2 * DONE).await;
         assert_eq!(scene.hub.hub().status(S), Some(crate::core::Status::Exited));
         assert_eq!(scene.stops(), usize::from(stop_left));
         assert_eq!(scene.machine.launches(), 1, "nothing starts by itself");

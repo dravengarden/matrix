@@ -93,13 +93,33 @@ impl Scene {
 }
 
 #[tokio::test]
-async fn without_a_worker_the_session_stops_once_no_stop_is_left() {
-    let mut scene = scene(true);
-    scene.look(Duration::ZERO);
-    assert_eq!(scene.status(), Status::Starting);
-    scene.look(LONG);
-    assert_eq!(scene.status(), Status::Exited);
-    assert_eq!(scene.wait(), None);
+async fn a_session_without_a_worker_stops_after_the_wait_only() {
+    for stop_left in [false, true] {
+        let mut scene = scene(stop_left);
+        for seconds in [0, 30, 300] {
+            scene.look(Duration::from_secs(seconds));
+            assert_eq!(scene.status(), Status::Starting, "{seconds}");
+        }
+        scene.look(LONG);
+        assert_eq!(scene.status(), Status::Exited);
+        assert_eq!(scene.wait(), None);
+    }
+}
+
+/// The last look finds the worker that registered since the one before.
+#[tokio::test]
+async fn a_worker_that_registers_late_is_no_missing_one() {
+    for stop_left in [false, true] {
+        let mut scene = scene(stop_left);
+        scene.stored();
+        scene.look(Duration::ZERO);
+        let old = scene.old.clone();
+        named(&scene.runtime.shared, &old);
+        scene.look(LONG);
+        assert_eq!(scene.status(), Status::Starting);
+        let inventory = scene.runtime.shared.pending_inventory.lock();
+        assert!(inventory.contains_key(S), "it is admitted again");
+    }
 }
 
 /// A live worker that cannot be taken: the session waits however long that is,
@@ -134,7 +154,10 @@ async fn a_live_worker_that_cannot_be_taken_is_waited_for_and_shown() {
             // The worker ends.
             other.state = WorkerState::Exited;
             named(&scene.runtime.shared, &other);
+            // Its process may have lost the broker only.
             scene.look(LONG);
+            assert_eq!(scene.status(), Status::Starting);
+            scene.look(2 * LONG);
             assert_eq!(scene.status(), Status::Exited);
         }
     }
@@ -207,6 +230,7 @@ async fn a_newer_observation_is_not_replaced() {
 #[tokio::test]
 async fn a_connection_that_was_replaced_changes_nothing() {
     let mut scene = scene(false);
+    scene.look(Duration::ZERO);
     scene.runtime.disconnect();
     scene.look(LONG);
     assert_eq!(scene.status(), Status::Starting);
@@ -237,6 +261,7 @@ fn reload_during_a_look(scene: &mut Scene, later: Duration) {
 #[tokio::test]
 async fn a_reload_that_begins_during_the_last_look_wins() {
     let mut scene = scene(false);
+    scene.look(Duration::ZERO);
     reload_during_a_look(&mut scene, LONG);
     assert_eq!(scene.status(), Status::Starting);
 }

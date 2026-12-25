@@ -4,8 +4,9 @@
 //! Machine has decides then. The new worker is taken like any other. The old one
 //! gets its release back once no stop can reach it any more. Any other live worker
 //! is waited for, and the session says so: a person can end that with a reload.
-//! Only when the Machine has no worker at all is the session stopped. Nothing is
-//! started or replaced here.
+//! Only when the Machine has named no worker for as long as anything can take is the
+//! session stopped: one that is missing may still run, as after a restart of the
+//! broker, and registers again by itself. Nothing is started or replaced here.
 //!
 //! The pump alone runs this, in one step and between two frames, so it sees what
 //! the Machine said on this connection and nothing older.
@@ -75,10 +76,17 @@ fn live_worker(shared: &Shared, id: &str) -> Option<WorkerSnapshot> {
     .filter(is_live)
 }
 
-/// Since when one connection leaves each session alone, and whether it did
-/// already what it can when the time was over.
+/// How long one connection leaves each session alone.
 #[derive(Default)]
-pub(super) struct Waits(HashMap<String, (Instant, bool)>);
+pub(super) struct Waits(HashMap<String, Wait>);
+
+struct Wait {
+    since: Instant,
+    /// It did already what it can when the time was over.
+    tried: bool,
+    /// Since when no look found a live worker.
+    gone: Option<Instant>,
+}
 
 /// Look at the interrupted reloads if somebody asked for it.
 pub(super) fn settle_when_asked(shared: &Arc<Shared>, waits: &mut Waits) {
@@ -108,12 +116,17 @@ fn settle(shared: &Arc<Shared>, waits: &mut Waits, now: Instant) {
             waits.0.remove(id);
             continue;
         }
-        let (since, tried) = waits.0.entry(id.clone()).or_insert((now, false));
-        let over = now.duration_since(*since) >= SETTLED;
-        let nothing_left = *tried;
-        *tried = over;
+        let wait = waits.0.entry(id.clone()).or_insert(Wait {
+            since: now,
+            tried: false,
+            gone: None,
+        });
+        let over = now.duration_since(wait.since) >= SETTLED;
+        let nothing_left = std::mem::replace(&mut wait.tried, over);
+        wait.gone = worker.is_none().then(|| wait.gone.unwrap_or(now));
+        let gone = (wait.gone).is_some_and(|since| now.duration_since(since) >= SETTLED);
         match worker {
-            None if !reload.undoing && (over || !reload.stop_left) => {
+            None if gone && !reload.undoing => {
                 stop(shared, id, seen);
                 continue;
             }
