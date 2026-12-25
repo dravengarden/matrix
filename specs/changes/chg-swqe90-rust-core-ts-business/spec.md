@@ -2,8 +2,8 @@
 
 ## Context
 
-Status: **revision of the accepted plan, waiting for reviews and the owner.** The accepted
-text is this file at `3a2b409fd`. No product code exists.
+Status: **approved by the owner on 2026-12-25.** The version accepted before is this file at
+`3a2b409fd`. No product code exists.
 
 **What changed against the accepted version**
 
@@ -49,6 +49,14 @@ The text is now in four files: this one; [contracts.md](contracts.md), sections 
     as soon as the actor has its own directory.
 13. What is not high gets light checks only. Every host and Web release has the full gate; a
     Pack release has its own gate, on a host that passed.
+14. `ledger` is the only crate for now. Others may follow, one at a time, only with a stable
+    API and a measured gain.
+15. The first table of levels in [risk.md](risk.md) is the start. What is not proved stays
+    high, and each lower level is a separate decision of the owner.
+16. The limit of 40% high commits is no target yet. The risk tool measures first; then the
+    owner keeps, changes or drops it.
+17. The split goes in small, steady steps. Each can be released alone, and the work goes on
+    after the migration.
 
 Evidence marks: **[M]** measured, **[C]** read in code, **[A]** assumed or estimated. New
 figures are from `764317c9b`. Paths without a crate are in
@@ -171,8 +179,7 @@ These are in [contracts.md](contracts.md). In short:
 4. It depends on no other crate of Matrix.
 5. For 30 days **and** 500 commits its API had no break and at most three additions, counted
    after its facade is in place.
-6. Its saving in build time is measured. If it is small, the owner decides whether the
-   border alone is worth a crate.
+6. Its gain is measured. `ledger` is accepted for its border, although it saves little time.
 
 | Candidate | Measured [M] | Verdict |
 | --- | --- | --- |
@@ -190,6 +197,7 @@ faster. So the reason for it is a clear border, not speed.
 typed API: an actor gets a transaction for its own tables only, and each queued message is
 checked. Calls that cross the border inside the store today, such as `CoreTx::of` and
 `LocalCas::reader`, get a public form or go. Only then the 30 days begin.
+This work waits until the storm guard has merged, because both change the same files.
 
 #### Stable, and enforced
 
@@ -365,18 +373,10 @@ actors as pure functions without `AppState`, in one directory; no new cast of
 `request.json()`. That Packs have their own share of the delivery queue, and cannot use a
 Rust actor's effect ID or send it a message, is done [C].
 
-### Questions for the owner
-
-1. `ledger` as the only crate, after its facade and 30 quiet days. Its reason is a clear
-   border; it saves time only in its own tests. Agreed?
-2. The first table of levels in [risk.md](risk.md) needs one approval.
-3. The limit of 40% high commits. By the estimate for the time before the migration it
-   would be 67%. Keep the limit as a test of the whole idea?
-
 ### Biggest risks
 
 - **The levels become noise.** If too much is high, nobody looks. So the count is
-  reported each month, and the limit of 40% ends the mechanism if it fails.
+  measured with the risk tool, and then the owner decides about a limit.
 - **Less gain than hoped.** T2 helps one small Pack and one set of views. Most
   domains gain only at T5 and T6, and prompts stay in Rust.
 - **The general APIs become a second framework.** So each starts small and grows only for a

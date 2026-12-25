@@ -171,14 +171,14 @@ count of high commits falls less, because one commit often touches a gate and it
 surroundings. 24 files of the approved Claude groups lie outside these gates; with them it
 is 646 instead of 602.
 
-**The limit:** three months after the last actor has moved, at most 40% of the commits with
-production code are high. If it is more, the mechanism is simplified or given up. The
-estimate above (67%) misses this limit. It can only be met if business code has really
-moved and gates and their surroundings change in separate commits.
+**A limit, not decided yet.** The idea was: three months after the last actor has moved, at
+most 40% of the commits with production code are high. The estimate above is 67%. So the
+risk tool measures first, and then the owner keeps, changes or drops the limit.
 
 #### First table
 
-Until a domain is split and its asker test passes, **all of it is high**.
+Approved by the owner as the start. Until a domain is split and its asker test passes,
+**all of it is high**. Each lower level is a separate decision of the owner.
 
 | Component | Now | After the split |
 | --- | --- | --- |
