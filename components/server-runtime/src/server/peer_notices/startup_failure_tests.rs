@@ -164,6 +164,20 @@ async fn fixture_add(fixture: &Fixture, id: &str, created: i64, parent: Option<(
     .await;
 }
 
+/// A store that is slow puts a cleanup off. The retention pass repeats it.
+async fn until_cleaned(fixture: &Fixture, ids: &[&str]) {
+    let hub = &fixture.state.hub;
+    let cleaned = async {
+        while !ids.iter().all(|id| hub.session_is_trashed(id)) {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            session_trash::reap_startup_failures(&fixture.state, None).await;
+        }
+    };
+    let long = std::time::Duration::from_secs(300);
+    let done = tokio::time::timeout(long, cleaned).await;
+    done.unwrap_or_else(|_| panic!("{ids:?} are not all in the Trash"));
+}
+
 async fn deliver_failure(fixture: &Fixture, target: &str) -> String {
     let state = &fixture.state;
     let watch = Watch::new(
@@ -277,8 +291,7 @@ async fn startup_failure_superseding_creation_uses_reversible_trash_and_preserve
     )
     .await;
     assert_eq!(receipt["http_status"], 200);
-    assert!(hub.session_is_trashed("unused"));
-    assert!(hub.session_is_trashed("empty"));
+    until_cleaned(&fixture, &["unused", "empty"]).await;
     for id in [
         "drafted",
         "queued",
@@ -354,6 +367,79 @@ async fn startup_failure_superseding_creation_uses_reversible_trash_and_preserve
             .is_some()
     );
     writer.finish().await;
+}
+
+/// What goes wrong in the store while a failed launch goes to the Trash.
+#[derive(Clone, Copy, Debug)]
+enum Trouble {
+    /// Another writer holds it for longer than the cleanup waits.
+    Slow,
+    /// It refuses the move.
+    Refuses,
+}
+
+/// The cleanup of the moment does not get through. The next retention pass moves the
+/// session, and no later one does it again.
+async fn a_cleanup_that_was_put_off(trouble: Trouble) {
+    let (fixture, writer) = fixture_writer().await;
+    let (state, hub) = (&fixture.state, &fixture.state.hub);
+    fixture_add(&fixture, "parent", 1, None).await;
+    fixture_add(&fixture, "unused", 2, Some(("parent", "task"))).await;
+    fail(hub, "unused", Some(DeliveryOrigin::peer("parent")));
+    fixture_add(&fixture, "replacement", 20, Some(("parent", "task"))).await;
+    flush(hub).await;
+    let path = fixture._root.path().join("capabilities.sqlite");
+    let other = crate::actor_ledger::Connection::open(path).unwrap();
+    other
+        .execute_batch(
+            "CREATE TABLE moves (id TEXT);
+             CREATE TRIGGER counts_moves AFTER UPDATE ON sessions
+             WHEN NEW.trashed_at_ms IS NOT NULL AND OLD.trashed_at_ms IS NOT NEW.trashed_at_ms
+             BEGIN INSERT INTO moves VALUES (NEW.id); END;",
+        )
+        .unwrap();
+    let (begin, end) = match trouble {
+        Trouble::Slow => ("BEGIN IMMEDIATE", "ROLLBACK"),
+        Trouble::Refuses => (
+            "CREATE TRIGGER no_moves BEFORE UPDATE ON sessions
+             WHEN NEW.trashed_at_ms IS NOT NULL
+             BEGIN SELECT RAISE(ABORT, 'no space'); END",
+            "DROP TRIGGER no_moves",
+        ),
+    };
+    other.execute_batch(begin).unwrap();
+    let receipt = json!({"http_status":200,"result":{"session_id":"replacement"}});
+    after_create(state, None, "parent", receipt, &mut Wait::default()).await;
+    other.execute_batch(end).unwrap();
+    assert!(!hub.session_is_trashed("unused"), "{trouble:?}");
+    assert_eq!(hub.startup_failure_cleanup_candidates(None).len(), 1);
+
+    flush(hub).await;
+    let mut at = None;
+    for _ in 0..3 {
+        session_trash::retention_pass(state, chrono::Utc::now().timestamp_millis()).await;
+        let now = hub.session_info("unused").unwrap().meta.trashed_at_ms;
+        assert!(now.is_some(), "{trouble:?}: the cleanup is lost");
+        assert_eq!(*at.get_or_insert(now), now);
+        assert!(hub.startup_failure_cleanup_candidates(None).is_empty());
+    }
+    flush(hub).await;
+    let count = "SELECT count(*), max(id) FROM moves";
+    let moved = other.query_row(count, [], |row| Ok((row.get(0)?, row.get(1)?)));
+    assert_eq!(moved.unwrap(), (1_i64, "unused".to_owned()));
+    assert!(!hub.session_is_trashed("replacement"));
+    drop(other);
+    writer.finish().await;
+}
+
+#[tokio::test]
+async fn a_cleanup_that_a_slow_store_puts_off_comes_once_later() {
+    a_cleanup_that_was_put_off(Trouble::Slow).await;
+}
+
+#[tokio::test]
+async fn a_cleanup_that_the_store_refuses_comes_once_later() {
+    a_cleanup_that_was_put_off(Trouble::Refuses).await;
 }
 
 #[tokio::test]
