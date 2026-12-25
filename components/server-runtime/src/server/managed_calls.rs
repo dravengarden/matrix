@@ -113,12 +113,16 @@ pub async fn list(
                 .call_notice_deliveries_for_parent(&parent, &ids)
                 .await
                 .unwrap_or_default();
+            let missing = notice_delivery::missing_results::of(store, &parent, &deliveries).await;
             let summaries: Vec<_> = calls
                 .iter()
                 .map(|call| {
                     let mut summary = json!(call.summary());
                     if let Some(delivery) = deliveries.get(&call.call_id) {
                         summary["notice_delivery"] = json!(delivery);
+                    }
+                    if missing.contains(&call.call_id) {
+                        summary["result_may_be_missing"] = json!(true);
                     }
                     summary
                 })
