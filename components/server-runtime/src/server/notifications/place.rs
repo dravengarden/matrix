@@ -206,12 +206,7 @@ async fn find(
         );
         return Ok(Place::Main);
     };
-    let tables = ledger.clone();
-    spawn_blocking(move || tables.install_core::<NotificationTables>()).await??;
-    let read = ledger.clone();
-    let moved = spawn_blocking(move || read.read(ledger::moved)).await??;
-    store.note_notifications_moved(moved).await?;
-    Ok(if moved {
+    Ok(if store.notifications_are_in(&ledger).await? {
         Place::Home(Home {
             ledger,
             service: Arc::downgrade(service),
