@@ -35,6 +35,8 @@ export interface Controls {
   runState(state: "idle" | "running" | "error" | "interrupted"): void;
   /** One streamed piece of a reply in the open session. */
   stream(text: string): void;
+  /** This many agents work for the open session and report their next step. */
+  agents(count: number, revision: number): void;
   endTurn(): void;
   /** Change a session as another device or its agent would. */
   session(id: string, patch: Record<string, unknown>): void;

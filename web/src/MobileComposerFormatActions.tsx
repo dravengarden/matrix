@@ -1,10 +1,4 @@
-import {
-  type RefObject,
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-} from "react";
+import { type RefObject, useRef, useState } from "react";
 import { ContentPaste, Tune } from "@mui/icons-material";
 import type {
   ComposerEditorHandle,
@@ -14,6 +8,7 @@ import type { NativeClipboardImagePasteRequest } from "./composer/nativeClipboar
 import {
   type ClipboardAvailability,
   createClipboardPort,
+  createPasteProbe,
 } from "./composer/clipboardPort";
 import {
   COMPOSER_COMMANDS_BY_ID,
@@ -43,56 +38,17 @@ function MobileClipboardPasteButton({
   MobileComposerFormatActionsProps,
   "editorRef" | "onPasteImages"
 >): React.JSX.Element {
-  const [availability, setAvailability] = useState<ClipboardAvailability>({
-    surface: clipboardPort.surface,
-    pasteAvailable: clipboardPort.surface === "web",
-    stageImagesFirst: false,
-    imageCount: 0,
-  });
-  const [reading, setReading] = useState(false);
-  const refreshGeneration = useRef(0);
+  // `images` keeps the button inert while their bytes arrive.
+  const [reading, setReading] = useState<"text" | "images" | null>(null);
   const readingRef = useRef(false);
   const capturedSelectionRef = useRef<ComposerEditorSelection | null>(null);
+  // This button mounts whenever the keyboard opens. Mounting, focus or a timer
+  // must never ask the native pasteboard anything (see clipboardPort.ts).
+  const probeRef = useRef<ReturnType<typeof createPasteProbe> | null>(null);
+  probeRef.current ??= createPasteProbe(clipboardPort);
+  const probe = probeRef.current;
 
-  const refresh = useCallback((): void => {
-    const generation = ++refreshGeneration.current;
-    void clipboardPort.status().then((status) => {
-      if (generation !== refreshGeneration.current) return;
-      setAvailability(status);
-    });
-  }, []);
-
-  useEffect(() => {
-    refresh();
-    const refreshVisible = (): void => {
-      if (typeof document === "undefined" || !document.hidden) refresh();
-    };
-    globalThis.addEventListener("focus", refresh);
-    globalThis.addEventListener("pageshow", refresh);
-    globalThis.addEventListener("cowboy:native-resume", refresh);
-    globalThis.addEventListener("cowboy:clipboard-change", refresh);
-    globalThis.document?.addEventListener("visibilitychange", refreshVisible);
-    // Native can see pasteboard metadata without reading payloads. Web
-    // cannot; polling would only burn the user-gesture budget. Payloads
-    // stay gated behind the explicit tap on both surfaces.
-    const poll = clipboardPort.surface === "native"
-      ? globalThis.setInterval(refreshVisible, 1000)
-      : 0;
-    return (): void => {
-      refreshGeneration.current += 1;
-      if (poll !== 0) globalThis.clearInterval(poll);
-      globalThis.removeEventListener("focus", refresh);
-      globalThis.removeEventListener("pageshow", refresh);
-      globalThis.removeEventListener("cowboy:native-resume", refresh);
-      globalThis.removeEventListener("cowboy:clipboard-change", refresh);
-      globalThis.document?.removeEventListener(
-        "visibilitychange",
-        refreshVisible,
-      );
-    };
-  }, [refresh]);
-
-  const paste = async (): Promise<void> => {
+  const press = (): void => {
     if (readingRef.current) return;
     const selection = capturedSelectionRef.current ??
       editorRef.current?.getSelection();
@@ -107,7 +63,27 @@ function MobileClipboardPasteButton({
       void flushObservability();
       return;
     }
+    readingRef.current = true;
+    // A known answer stages image placeholders inside the originating tap.
+    const answer = probe.take();
+    if (!(answer instanceof Promise)) {
+      void paste(answer, selection);
+      return;
+    }
+    answer.then(
+      (availability) => paste(availability, selection),
+      () => {
+        readingRef.current = false;
+      },
+    );
+  };
+
+  const paste = async (
+    availability: ClipboardAvailability,
+    selection: ComposerEditorSelection,
+  ): Promise<void> => {
     if (!availability.pasteAvailable) {
+      readingRef.current = false;
       reportClientLog(
         "warn",
         "mobile_paste_blocked",
@@ -130,7 +106,6 @@ function MobileClipboardPasteButton({
     );
     void flushObservability();
     haptic();
-    readingRef.current = true;
     try {
       if (availability.stageImagesFirst) {
         let fileCount = 0;
@@ -147,7 +122,7 @@ function MobileClipboardPasteButton({
         });
         // Staging must happen before this state update can disable a button that
         // WebKit briefly made the accessibility focus owner during the tap.
-        setReading(true);
+        setReading("images");
         await completion;
         reportClientLog(
           fileCount > 0 ? "info" : "warn",
@@ -168,7 +143,7 @@ function MobileClipboardPasteButton({
         const editor = editorRef.current;
         if (!editor) return;
         editor.focusSelection(selection);
-        setReading(true);
+        setReading("text");
         const contents = await clipboardPort.read();
         if (contents.files.length > 0) {
           await onPasteImages({
@@ -207,25 +182,21 @@ function MobileClipboardPasteButton({
       }
     } finally {
       readingRef.current = false;
-      setReading(false);
-      refresh();
+      setReading(null);
       void flushObservability();
     }
   };
 
   const pasteTap = useReliableTouchTap<HTMLButtonElement>(() => {
-    void paste();
+    press();
   });
-  const pasteAvailable = availability.pasteAvailable;
+  const pasteOffered = clipboardPort.offersPaste();
 
   return (
     <MobileComposerAccessoryButton
       title="Paste"
-      disabled={
-        !pasteAvailable ||
-        (reading && availability.stageImagesFirst)
-      }
-      color={pasteAvailable ? "primary" : "default"}
+      disabled={!pasteOffered || reading === "images"}
+      color={pasteOffered ? "primary" : "default"}
       onPointerDown={(event): void => {
         // Accessibility activation in iOS WebKit can focus the button even
         // though its pointer default is prevented. Preserve the textarea range
@@ -233,12 +204,14 @@ function MobileClipboardPasteButton({
         // the editor before WebKit's mis-targeted compatibility click.
         capturedSelectionRef.current = editorRef.current?.getSelection() ??
           null;
+        if (!readingRef.current) probe.start();
         pasteTap.onPointerDown(event);
       }}
       onPointerMove={pasteTap.onPointerMove}
       onPointerUp={pasteTap.onPointerUp}
       onPointerCancel={(event): void => {
         capturedSelectionRef.current = null;
+        probe.cancel();
         pasteTap.onPointerCancel(event);
       }}
       onClick={(event): void => {
