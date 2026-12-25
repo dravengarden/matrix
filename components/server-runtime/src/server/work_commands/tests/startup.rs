@@ -168,14 +168,23 @@ async fn change(store: &Store, home: &Arc<HomeAdmissionHttpService>, round: usiz
     let watch = notice_actor::Command::Watch(watch);
     let reply = actors.give::<NoticeActor>("a", watch).await.unwrap();
     assert_eq!(reply, notice_actor::Reply::Done);
-    // The turn that heard of the third command ends.
+    // The turn that heard of the third command ends. Then the agent of `a` hears of the
+    // second one.
+    let mut steps = vec![rules::Step::TurnEnd {
+        seq: 8,
+        completed: true,
+    }];
+    if round == 0 {
+        steps.push(rules::Step::Prompt {
+            seq: 9,
+            cmid: Some(NOTICE.into()),
+            proven: true,
+        });
+    }
     let follow = notice_actor::Command::Follow {
         from: 0,
-        next: 9,
-        steps: vec![rules::Step::TurnEnd {
-            seq: 8,
-            completed: true,
-        }],
+        next: 10,
+        steps,
         known: Vec::new(),
         over: Vec::new(),
     };
@@ -287,8 +296,7 @@ async fn finished(dir: &Path) -> Vec<String> {
     let over = [
         "UPDATE sessions SET queue='[]'",
         "DELETE FROM peer_watches",
-        "UPDATE managed_agent_calls SET state='failed', finished_at_ms=20
-             WHERE state NOT IN ('completed','failed','cancelled')",
+        "DELETE FROM managed_agent_calls WHERE state NOT IN ('completed','failed','cancelled')",
         "UPDATE background_commands SET state='completed', cleanup_state='confirmed',
              finished_at_ms=20 WHERE finished_at_ms IS NULL",
         "UPDATE workflows SET state='completed', cleanup_state='confirmed',
