@@ -150,6 +150,12 @@ pub trait Changes: Send + Sync {
     /// When the ledger cannot be read.
     fn open(&self) -> Result<Vec<(String, String)>>;
 
+    /// The changes among them that this session has answered.
+    ///
+    /// # Errors
+    /// When the ledger cannot be read.
+    fn open_in(&self, session: &str) -> Result<Vec<String>>;
+
     /// The text of a message that waits in the session.
     ///
     /// # Errors

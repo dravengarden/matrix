@@ -773,6 +773,25 @@ fn continuation_blocked(in_flight: bool, status: Status) -> bool {
     in_flight || matches!(status, Status::Busy | Status::Starting)
 }
 
+/// Whether a new agent may go on with what waits in the session now.
+fn may_change_agent(
+    state: &AppState,
+    caller: &crate::prompt_origin::RequestCaller,
+    id: &str,
+    status: Status,
+) -> Result<(), String> {
+    // The rows would be drafts of a session that nothing pauses.
+    if state.hub.needs_person(id, caller) {
+        return Err(crate::core::PAUSE_NEEDS_A_PERSON.into());
+    }
+    if continuation_blocked(state.hub.session_has_in_flight_prompt(id), status) {
+        return Err(
+            "Wait for this agent to finish, or stop it before starting the new agent".into(),
+        );
+    }
+    Ok(())
+}
+
 #[allow(clippy::type_complexity)]
 fn resolve_send_payload(
     state: &AppState,
@@ -938,7 +957,7 @@ pub(in crate::server) async fn deliver(
     let _guard = lock.lock().await;
     current_authority(&state, &auth)?;
     let mut info = owned(&state, &auth.principal, &id)?;
-    changing::resume(&state, &id).await?;
+    changing::resume(&state, &[&id]).await?;
     let mut context = crate::session_context::read(&state.hub, &id)?;
     if let Some(previous) = replay(&context, &request)? {
         return Ok(previous);
@@ -962,18 +981,7 @@ pub(in crate::server) async fn deliver(
     }
     let mut at_actors = false;
     if context.next_agent.is_some() {
-        // The rows would be drafts of a session that nothing pauses.
-        if state.hub.needs_person(&id, &auth.caller) {
-            return Err(crate::core::PAUSE_NEEDS_A_PERSON.into());
-        }
-        if continuation_blocked(
-            state.hub.session_has_in_flight_prompt(&id),
-            info.meta.status,
-        ) {
-            return Err(
-                "Wait for this agent to finish, or stop it before starting the new agent".into(),
-            );
-        }
+        may_change_agent(&state, &auth.caller, &id, info.meta.status)?;
         if state.hub.is_actor_session(&id) {
             at_actors = changing::can_go(&state, &id, &context).await?;
             info = owned(&state, &auth.principal, &id)?;

@@ -16,7 +16,8 @@ const PATIENCE: Duration = Duration::from_secs(10);
 
 /// How often the rest of a change is tried, after waits that double each time. For
 /// the hold of a session that takes minutes, and nobody waits for the end of it.
-const TRIES: u32 = 14;
+/// Tests go on after seconds.
+const TRIES: u32 = if cfg!(test) { 7 } else { 14 };
 /// The same for a receipt, which takes seconds. Whoever asked waits for it.
 const RECEIPT_TRIES: u32 = 9;
 
@@ -27,6 +28,7 @@ fn wait(tried: u32) -> Duration {
 const UNFINISHED: &str = "The messages are back in the original session, but this could not be recorded yet. Try again to finish it.";
 const INTERRUPTED: &str =
     "Matrix was interrupted before the new agent got this message. It was not sent.";
+const BUSY: &str = "Another request changes one of the two sessions. Try again.";
 const NOT_TAKEN: &str = "The new session did not take the message. It was not sent; try again.";
 
 /// The step after `point` may never happen.
@@ -365,33 +367,123 @@ pub(super) async fn take_back(
     Ok(words)
 }
 
-pub(super) fn is_held(state: &AppState, id: &str) -> bool {
-    let actors = state.session_maintenance.commands.actors();
-    let actors = actors.filter(|_| state.hub.is_actor_session(id));
-    // If nobody can tell, whoever asks finds out.
-    actors.is_some_and(|it| !matches!(Arc::clone(it).changes().change_of(id), Ok(None)))
+/// A change that has not ended in both sessions: the source is held for it, or the
+/// other session, which has answered, has not heard that it ended.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Left {
+    /// None if the source is gone, or continues with something else.
+    from: Option<String>,
+    to: String,
+    name: String,
 }
 
-/// Finish what an earlier request could not finish for the session, like the start
-/// does. The caller has its write lock, so no request works on the change.
-pub(super) async fn resume(state: &Arc<AppState>, id: &str) -> Result<(), String> {
-    if !state.hub.is_actor_session(id) {
-        return Ok(());
+impl Left {
+    /// `session` is held for it.
+    fn held(session: &str, name: String) -> Self {
+        let to = name.rsplit('/').next().unwrap_or_default().to_owned();
+        let from = Some(session.to_owned());
+        Self { from, to, name }
     }
-    let actors = state.session_maintenance.commands.actors();
-    let changes = Arc::clone(actors.ok_or(crate::core::ACTOR_REFUSAL)?).changes();
-    let finish = async {
-        let failed = |error: anyhow::Error| format!("{error:#}");
-        let Some(name) = changes.change_of(id).map_err(failed)? else {
-            return Ok(());
-        };
-        changes.decided(&name).await.map_err(failed)?;
-        settle_one(state, &*changes, id, &name).await
+
+    /// `session` has answered it.
+    fn answered(state: &AppState, session: &str, name: String) -> Self {
+        let from = source_of(state, session, &name);
+        let to = session.to_owned();
+        Self { from, to, name }
+    }
+
+    fn parts(&self) -> impl Iterator<Item = &str> {
+        self.from.as_deref().into_iter().chain([self.to.as_str()])
+    }
+}
+
+/// What earlier changes left open that one of `ours` took part in.
+fn left_in(state: &AppState, changes: &dyn Changes, ours: &[&str]) -> anyhow::Result<Vec<Left>> {
+    // The other part of a change is the session before or the one after.
+    let mut parts: Vec<String> = Vec::new();
+    for &id in ours {
+        parts.push(id.to_owned());
+        let context = crate::session_context::read(&state.hub, id).map_err(anyhow::Error::msg)?;
+        parts.extend(context.delivery.map(|delivery| delivery.session_id));
+        let info = state.hub.session_info(id);
+        parts.extend(info.and_then(|info| info.meta.continued_from));
+    }
+    parts.sort();
+    parts.dedup();
+    let mut left = Vec::new();
+    for id in parts.iter().filter(|id| state.hub.is_actor_session(id)) {
+        left.extend(changes.change_of(id)?.map(|name| Left::held(id, name)));
+        let answered = changes.open_in(id)?.into_iter();
+        left.extend(answered.map(|name| Left::answered(state, id, name)));
+    }
+    left.retain(|left| left.parts().any(|id| ours.contains(&id)));
+    Ok(left)
+}
+
+fn changes_of(state: &AppState) -> Option<Arc<dyn Changes>> {
+    let actors = state.session_maintenance.commands.actors()?;
+    Some(Arc::clone(actors).changes())
+}
+
+/// Whether [`resume`] has something to do. If nobody can tell, it finds out.
+pub(super) fn is_open(state: &AppState, ours: &[&str]) -> bool {
+    let changes = changes_of(state);
+    changes.is_some_and(|it| left_in(state, &*it, ours).map_or(true, |left| !left.is_empty()))
+}
+
+/// Finish what earlier requests could not finish, like the start does. The caller
+/// has the write lock of each of `ours`, so no request works on a change of
+/// theirs.
+pub(super) async fn resume(state: &Arc<AppState>, ours: &[&str]) -> Result<(), String> {
+    let Some(changes) = changes_of(state) else {
+        return Ok(());
     };
-    finish.await.map_err(|error: String| {
-        tracing::error!(session = id, error, "a change of the agent stays open");
+    let not_stored = |error: &dyn std::fmt::Display| {
+        tracing::error!(sessions = ?ours, %error, "a change of the agent stays open");
         actor_commands::NOT_STORED.to_owned()
-    })
+    };
+    let left = left_in(state, &*changes, ours).map_err(|error| not_stored(&error))?;
+    let mut locks = Vec::new();
+    for id in left.iter().flat_map(Left::parts) {
+        if ours.contains(&id) || locks.iter().any(|(locked, _)| locked == id) {
+            continue;
+        }
+        // Waiting could block both: the source is locked first, and this may be it.
+        let Ok(lock) = write_lock(id).try_lock_owned() else {
+            return Err(BUSY.to_owned());
+        };
+        locks.push((id.to_owned(), lock));
+    }
+    for left in left.iter().filter(|left| left.from.is_some()) {
+        let decided = changes.decided(&left.name).await;
+        decided.map_err(|error| not_stored(&error))?;
+    }
+    finish(state, &*changes, left)
+        .await
+        .map_err(|error| not_stored(&error))
+}
+
+/// Finish all of them, and say why one of them could not be. It is decided for each
+/// whether the other session took it.
+async fn finish(
+    state: &Arc<AppState>,
+    changes: &dyn Changes,
+    mut left: Vec<Left>,
+) -> Result<(), String> {
+    left.sort();
+    left.dedup();
+    let mut failed = Ok(());
+    for Left { from, to, name } in left {
+        let finished = match &from {
+            Some(from) => settle_one(state, changes, from, &name).await,
+            None => (changes.end(&name, &to, false).await).map_err(|error| format!("{error:#}")),
+        };
+        if let Err(error) = finished {
+            tracing::error!(from, to, name, error, "a change of the agent stays open");
+            failed = Err(error);
+        }
+    }
+    failed
 }
 
 /// The receipt of the new session keeps the message, before its actor lets it go.
@@ -452,20 +544,12 @@ pub async fn settle(state: &Arc<AppState>, changes: &dyn Changes) {
             return;
         }
     };
-    let mut open: Vec<(String, String)> = Vec::new();
-    // The source has let go, and the other session has not heard of it.
-    for (to, name) in answered {
-        match source_of(state, &to, &name) {
-            Some(from) => open.push((from, name)),
-            // It is gone, or continues with something else.
-            None => {
-                if let Err(error) = changes.end(&name, &to, false).await {
-                    let error = format!("{error:#}");
-                    tracing::error!(to, name, error, "a change of the agent stays open");
-                }
-            }
-        }
-    }
+    let mut left: Vec<_> = held
+        .into_iter()
+        .map(|(id, name)| Left::held(&id, name))
+        .collect();
+    let answered = answered.into_iter();
+    left.extend(answered.map(|(id, name)| Left::answered(state, &id, name)));
     // One that has no hold, or whose hold has ended.
     for (id, _) in state.hub.awaited_actors() {
         if let Err(error) = original_hears(state, &id).await {
@@ -473,20 +557,14 @@ pub async fn settle(state: &Arc<AppState>, changes: &dyn Changes) {
         }
         let context = crate::session_context::read(&state.hub, &id);
         let delivery = context.ok().and_then(|context| context.delivery);
-        let delivery = delivery.filter(|it| is_open(it) && it.session_id != id);
-        open.extend(delivery.map(|it| (id, there(&it.operation, &it.session_id))));
+        let delivery = delivery.filter(|it| is_undecided(it) && it.session_id != id);
+        left.extend(delivery.map(|it| Left::held(&id, there(&it.operation, &it.session_id))));
     }
-    open.extend(held);
-    open.sort();
-    open.dedup();
-    for (session, name) in open {
-        if let Err(error) = settle_one(state, changes, &session, &name).await {
-            tracing::error!(session, name, error, "a change of the agent stays open");
-        }
-    }
+    // Each failure is in the log, and the next request finishes that one.
+    let _ = finish(state, changes, left).await;
 }
 
-fn is_open(delivery: &Delivery) -> bool {
+fn is_undecided(delivery: &Delivery) -> bool {
     matches!(delivery.state.as_str(), "preparing" | "unknown")
 }
 
@@ -564,7 +642,7 @@ async fn settle_one(
     let taken = changes.taken(name, Some(&cmid)).map_err(failed)?;
     changes.end(name, from, taken).await.map_err(failed)?;
     let mut context = crate::session_context::read(&state.hub, from)?;
-    let this = |it: &Delivery| it.operation == operation && it.session_id == to && is_open(it);
+    let this = |it: &Delivery| it.operation == operation && it.session_id == to && is_undecided(it);
     let Some(mut delivery) = context.delivery.clone().filter(this) else {
         return Ok(());
     };

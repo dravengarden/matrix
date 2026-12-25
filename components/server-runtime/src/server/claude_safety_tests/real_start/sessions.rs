@@ -34,6 +34,7 @@ mod widgets;
 
 mod cancelling;
 mod changes;
+mod unfinished;
 
 /// The only Provider whose sessions may move.
 pub(super) const CODEX: &str = "codex";

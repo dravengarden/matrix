@@ -286,6 +286,12 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Changes for Comma
         self.open_of(|transfer| transfer.starts_with(CHANGE))
     }
 
+    fn open_in(&self, session: &str) -> Result<Vec<String>> {
+        let mut open = Self::open_in(self, session)?;
+        open.retain(|transfer| transfer.starts_with(CHANGE));
+        Ok(open)
+    }
+
     fn held(&self) -> Result<Vec<(String, String)>> {
         let mut held = Vec::new();
         for (session, _) in self.host.ledger().read(rows::owned)? {

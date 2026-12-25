@@ -1180,7 +1180,7 @@ async fn creation_generation(
     account: &crate::provider_account::ProviderAccountId,
 ) -> Result<(ResolvedProviderGeneration, Option<u64>), Response> {
     let providers = runtime_inventory(machine);
-    let mut provider_generation = match provider_accounts::registration::generation(
+    let mut provider_generation = provider_accounts::registration::generation(
         &state.accounts,
         &providers,
         &req.provider,
@@ -1189,10 +1189,7 @@ async fn creation_generation(
         &req.machine_id,
     )
     .await
-    {
-        Ok(generation) => generation,
-        Err(error) => return Err((StatusCode::CONFLICT, error).into_response()),
-    };
+    .map_err(|error| (StatusCode::CONFLICT, error).into_response())?;
     if super::colocated_preparation::requires_split(
         state,
         &req.provider,

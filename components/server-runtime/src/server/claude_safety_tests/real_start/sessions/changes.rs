@@ -12,10 +12,10 @@ use crate::server::session_context;
 use crate::session_context::{NextAgent, read};
 
 const ACTION: &str = "MATRIX_TEST_SESSION_CHANGE";
-const FIRST: &str = "context-op";
+pub(super) const FIRST: &str = "context-op";
 
 /// The work goes on with a new agent of Codex. A person has chosen that.
-async fn chosen(controller: &HubController, revision: u64) {
+pub(super) async fn chosen(controller: &HubController, revision: u64) {
     let next = json!({
         "provider": CODEX, "provider_account_id": account(controller).await.unwrap(),
         "machine_id": MACHINE, "cwd": "matrix",
@@ -31,7 +31,7 @@ async fn chosen(controller: &HubController, revision: u64) {
 }
 
 /// `POST /api/sessions/{id}/context/send`.
-async fn sends(controller: &HubController, operation: &str, more: Value) -> Value {
+pub(super) async fn sends(controller: &HubController, operation: &str, more: Value) -> Value {
     let revision = read(&controller.hub(), MOVED).unwrap().revision;
     let mut request = json!({"revision": revision, "operation": operation, "text": "go on"});
     let fields = request.as_object_mut().unwrap();
@@ -64,19 +64,19 @@ async fn sends_with(controller: &HubController, point: &'static str) -> Value {
     serde_json::to_value(receipt).unwrap()
 }
 
-fn first(machine: &Machine) -> usize {
+pub(super) fn first(machine: &Machine) -> usize {
     let delivered = machine.delivered();
     delivered.iter().filter(|prompt| prompt.id == FIRST).count()
 }
 
-fn state_of(controller: &HubController, id: &str) -> Option<String> {
+pub(super) fn state_of(controller: &HubController, id: &str) -> Option<String> {
     let context = read(&controller.hub(), id).unwrap();
     context.delivery.map(|delivery| delivery.state)
 }
 
 /// No session is held, and none waits for the end of a change. That would block its
 /// purge for ever.
-fn nothing_is_open(controller: &HubController, case: &str) {
+pub(super) fn nothing_is_open(controller: &HubController, case: &str) {
     let actors = controller.state().session_maintenance.commands.actors();
     let changes = Arc::clone(actors.unwrap()).changes();
     assert_eq!(changes.held().unwrap(), [], "{case}");
@@ -84,7 +84,7 @@ fn nothing_is_open(controller: &HubController, case: &str) {
 }
 
 /// Nothing holds the session, so a person can write there.
-async fn is_free(controller: &HubController, session: &str) {
+pub(super) async fn is_free(controller: &HubController, session: &str) {
     let (person, cmid) = (RequestCaller::Person, Some("later".to_owned()));
     let text = ("later".to_owned(), Vec::new());
     let given = submit(
@@ -99,7 +99,7 @@ async fn is_free(controller: &HubController, session: &str) {
 }
 
 /// One session with a paused prompt and a draft, at its actor if `there`.
-async fn begins(dir: &Path, machine: &Machine, there: bool) {
+pub(super) async fn begins(dir: &Path, machine: &Machine, there: bool) {
     let controller = runs(dir, machine).await;
     if there {
         shifts(&controller, dir, "home").await;
@@ -110,7 +110,7 @@ async fn begins(dir: &Path, machine: &Machine, there: bool) {
     controller.end(End::Release).await;
 }
 
-fn new_one() -> (tempfile::TempDir, Machine) {
+pub(super) fn new_one() -> (tempfile::TempDir, Machine) {
     let directory = tempfile::tempdir().unwrap();
     let machine = Machine::default();
     process(seeded(directory.path(), &machine));
@@ -419,7 +419,7 @@ fn a_kill_at_any_step_of_a_change_moves_everything_or_nothing() {
 }
 
 /// `MOVED` goes on with the work of `OTHER`, which is in the Trash.
-async fn goes_on(controller: &HubController, dir: &Path) {
+pub(super) async fn goes_on(controller: &HubController, dir: &Path) {
     shift_of(controller, dir, "home", OTHER).await;
     handed_over(controller).await;
     with_actors(controller, dir, &[MOVED, OTHER]).await;
@@ -428,19 +428,22 @@ async fn goes_on(controller: &HubController, dir: &Path) {
     trashed.await.unwrap();
 }
 
-/// The main Store refuses the receipt of the new session.
-fn refuses_the_receipt(dir: &Path, refuses: bool) {
-    let db = Connection::open(dir.join("matrix.sqlite")).unwrap();
+/// The database refuses what `when` says.
+pub(super) fn refuses_in(database: &Path, when: &str, refuses: bool) {
+    let db = Connection::open(database).unwrap();
     db.busy_timeout(Duration::from_secs(5)).unwrap();
-    let key = crate::session_context::key(MOVED);
     let sql = match refuses {
-        true => format!(
-            "CREATE TRIGGER refuses BEFORE UPDATE ON settings WHEN NEW.key='{key}'
-             BEGIN SELECT RAISE(ABORT, 'no space'); END"
-        ),
+        true => format!("CREATE TRIGGER refuses {when} BEGIN SELECT RAISE(ABORT, 'no space'); END"),
         false => "DROP TRIGGER refuses".to_owned(),
     };
     db.execute_batch(&sql).unwrap();
+}
+
+/// The main Store refuses the receipt of the new session.
+fn refuses_the_receipt(dir: &Path, refuses: bool) {
+    let key = crate::session_context::key(MOVED);
+    let when = format!("BEFORE UPDATE ON settings WHEN NEW.key='{key}'");
+    refuses_in(&dir.join("matrix.sqlite"), &when, refuses);
 }
 
 /// The messages are back, and only the receipt is not written. A short failure is

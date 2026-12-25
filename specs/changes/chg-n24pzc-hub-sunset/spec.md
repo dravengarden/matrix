@@ -1761,9 +1761,13 @@ be finished. Writing the receipt is tried nine times within about ten seconds. W
 it was written before is read in the same transaction. Then the person hears that the
 messages are back and that the same request finishes the rest. The hold stays until
 then. The end of a hold is tried 14 times within about five minutes, and each wait is
-twice as long as the one before. Nothing tries for ever. The next cancellation or change
-of the agent for this session finishes what is left (`changing::resume`), and so does
-the next start.
+twice as long as the one before. Nothing tries for ever. What is left is then a hold at
+the source, an answer that has not ended at the other session, or both. The next
+cancellation or change of the agent for one of the two sessions looks for both kinds at
+both of them and finishes them, without a restart (`changing::resume`). It has the lock
+of its own sessions, and refuses if another request has the lock of the other one. The
+start does the same for all sessions (`changing::finish`). A plain message to a session
+that is still held is refused and finishes nothing.
 
 **Two items with the same name.** Clients choose the message IDs, so an item can have
 the ID of the first message. It goes over all the same and loses that ID, because the
@@ -1789,12 +1793,14 @@ its answer, in both directions, with two starts after each, a ledger that fails 
 and after a commit, two requests at once, and a successor that is *not begun*. Every
 case counts the prompts that the Machine got, and after every start no session is held and
 no answer is open. The main Store refuses the receipt for a short and for a long time, and
-its answer is lost. `cancelling.rs` compares the way back for
+its answer is lost. `unfinished.rs` has a ledger that refuses the last steps for longer
+than all tries, in both directions, and then the same request, a cancellation or another
+change without a restart. It also has a draft with the ID of the first message, and a successor that stays *open*, with and without a crash:
+nothing goes there, and the next change works. `cancelling.rs` compares the way back for
 every place of the two sessions, also from the Trash. The session rules have the hold and the refusals.
 
-Not tested on the real start: a successor that stays *open*, a purge of the
-destination in the middle of a change, and a ledger that stays silent for more than a
-minute.
+Not tested on the real start: a purge of the destination in the middle of a change, and
+a ledger that stays silent for more than a minute.
 
 #### Clear, fork, Trash and purge
 
@@ -2339,6 +2345,12 @@ Conditions for the tests and for the lane, decided on 2026-12-23:
     **Known differences from the Hub:**
 
     - A prompt that comes back keeps its item ID.
+    - A draft can have the message ID that the first message for a new agent gets
+      (`context-<operation>`). At an actor both stay, and the message leaves once.
+      The Hub keeps the draft, but the message is neither sent nor in any row, and
+      the receipt says `accepted`. The Hub is not changed. Clients choose random
+      IDs for drafts, so this needs an ID that somebody chose on purpose. Test:
+      `a_draft_with_the_name_of_the_first_message_is_not_lost`.
     - Somebody who changes a queued prompt of another author, or makes a draft of
       it, becomes its author, and it loses its message ID. Clients take another
       way in the Hub (`apply_or_preview_owner_notice_withdrawal`). There an edit

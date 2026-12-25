@@ -75,13 +75,17 @@ pub(super) fn person_of(controller: &HubController) -> AuthenticatedProductReque
 }
 
 pub(super) async fn take_back(controller: &HubController) -> (StatusCode, Value) {
+    take_back_of(controller, MOVED).await
+}
+
+pub(super) async fn take_back_of(controller: &HubController, id: &str) -> (StatusCode, Value) {
     let auth = person_of(controller);
     let request = serde_json::from_value(json!({"operation": OP})).unwrap();
     let state = State(Arc::clone(controller.state()));
     let answer = cancel(
         state,
         Extension(auth),
-        Named(MOVED.into()),
+        Named(id.into()),
         axum::Json(request),
     );
     let answer = answer.await;

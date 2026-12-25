@@ -323,7 +323,7 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Commands<B, E> {
         Ok(())
     }
 
-    fn open_in(&self, session: &str) -> Result<Vec<String>> {
+    pub(super) fn open_in(&self, session: &str) -> Result<Vec<String>> {
         let read = |db: &_| rows::open_transfers(db, session);
         let open = self.host.ledger().read(read)?;
         Ok(open.into_iter().map(|(transfer, _)| transfer).collect())

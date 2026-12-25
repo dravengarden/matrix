@@ -158,16 +158,16 @@ async fn replay_cancelled_with_restore(
     operation: &str,
     cancelled: Cancelled,
 ) -> Result<Cancelled, String> {
-    if !state.hub.has_movable_drafts(id) && !changing::is_held(state, id) {
+    let source = cancelled.source_session_id.clone();
+    if !state.hub.has_movable_drafts(id) && !changing::is_open(state, &[&source, id]) {
         return Ok(cancelled);
     }
-    let source = cancelled.source_session_id.clone();
     let source_lock = write_lock(&source);
     let _source_guard = source_lock.lock().await;
     let lock = write_lock(id);
     let _guard = lock.lock().await;
     owned(state, &auth.principal, &source)?;
-    changing::resume(state, id).await?;
+    changing::resume(state, &[&source, id]).await?;
     finish_cancelled_draft_restore_if_needed(state, auth, id, &source).await?;
     let refreshed = crate::session_context::read(&state.hub, id)?;
     Ok(replay_cancelled(state, &refreshed, operation).unwrap_or(cancelled))
@@ -279,7 +279,7 @@ pub(in crate::server) async fn take_back(
     let lock = write_lock(&id);
     let _guard = lock.lock().await;
     owned(&state, &auth.principal, &source)?;
-    changing::resume(&state, &id).await?;
+    changing::resume(&state, &[&source, &id]).await?;
     let mut target = crate::session_context::read(&state.hub, &id)?;
     if let Some(cancelled) = replay_cancelled(&state, &target, &request.operation) {
         finish_cancelled_draft_restore_if_needed(&state, &auth, &id, &cancelled.source_session_id)
