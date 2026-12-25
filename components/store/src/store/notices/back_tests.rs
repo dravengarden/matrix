@@ -136,7 +136,7 @@ impl Host {
     }
 
     /// The ledger, as another process sees it.
-    fn ledger_file(&self) -> Connection {
+    pub(super) fn ledger_file(&self) -> Connection {
         Connection::open(self.dir.join("home/home.sqlite3")).unwrap()
     }
 

@@ -25,6 +25,15 @@ use crate::{
     },
 };
 
+/// The five domains of the work.
+pub(in crate::store) const WORK: [&str; 5] = [
+    CallTables::NAME,
+    TaskTables::NAME,
+    WorkflowTables::NAME,
+    WatchTables::NAME,
+    NoticeTables::NAME,
+];
+
 /// The actors that have the work of the sessions once it has moved.
 pub struct WorkCommands {
     pub calls: Arc<dyn CallCommands>,
@@ -59,6 +68,15 @@ impl Store {
     /// When the main Store cannot be read.
     pub async fn locate_notices(&self, home: Option<&Path>, floor: Option<&Path>) -> Result<()> {
         let home = home.map(Path::to_owned);
+        let ledger = self.moved.tasks.opened();
+        if let Some(reason) = self.fit_together(&WORK, home.clone(), ledger).await? {
+            self.close_domain::<CallTables>(reason).await;
+            self.close_domain::<TaskTables>(reason).await;
+            self.close_domain::<WorkflowTables>(reason).await;
+            self.close_domain::<WatchTables>(reason).await;
+            self.close_domain::<NoticeTables>(reason).await;
+            return Ok(());
+        }
         self.locate_new_domain::<CallTables>(home.clone(), floor)
             .await?;
         self.locate_new_domain::<TaskTables>(home.clone(), floor)

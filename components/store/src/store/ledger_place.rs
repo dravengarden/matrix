@@ -27,6 +27,7 @@ use crate::{
     ledger_format,
 };
 
+mod fits;
 mod together_back;
 pub(in crate::store) use together_back::{Back, Table, with};
 
@@ -55,6 +56,8 @@ pub(in crate::store) trait Domain: CoreTables + Sized {
     /// `core_<NAME>_moved` has it as `generation`, and the mark behind a colon. A
     /// ledger with another one than the mark is not the one of the last move.
     const REPEATS: bool = false;
+    /// Those that only move together with it, and itself. See `fit_together`.
+    const TOGETHER: &'static [&'static str] = &[];
     /// All rows that move.
     type Rows: Clone + PartialEq + Send + 'static;
 
@@ -286,6 +289,11 @@ impl<D: Domain> Place<D> {
     /// Where it is, unless it moves just now.
     pub(in crate::store) fn source(&self) -> Option<tokio::sync::RwLockReadGuard<'_, Source>> {
         self.source.try_read().ok()
+    }
+
+    /// The open Home, once there is one.
+    pub(in crate::store) fn opened(&self) -> Option<Ledger> {
+        self.ledger.get().cloned()
     }
 
     /// Store an Object in the open Home. It stays as long as its reference
@@ -886,6 +894,18 @@ impl Store {
             Source::Unreadable { home, .. } => home.clone(),
             _ => return Ok(()),
         };
+        if !D::TOGETHER.is_empty() {
+            let ledger = place.opened();
+            let fits = self.fit_together(D::TOGETHER, Some(home.clone()), ledger);
+            if let Some(reason) = fits.await? {
+                *next = Some(Instant::now() + LOOK_AGAIN);
+                // A file that is missing for a moment is not lost.
+                if reason != NO_WITNESS {
+                    self.close_domain::<D>(reason).await;
+                }
+                return Ok(());
+            }
+        }
         let found = self.find_domain::<D>(Some(home)).await;
         *next = Some(Instant::now() + LOOK_AGAIN);
         let found = found?;
