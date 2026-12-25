@@ -1713,6 +1713,15 @@ plugin-local-operator-conformance MATRIX RECEIPT:
 test-rust-filter *ARGS:
     {{rust_test_env}} cargo nextest run {{rust_test_args}} "$@"
 
+# The same for named packages only: `just test-rust-focus runtime admin_api`, or
+# `store,runtime`. It compiles the crates and test programs these packages
+# need and leaves the others; what it compiled is what the shared graph uses, so
+# neither compiles it again. It stops when a part of the filter selects nothing in
+# them. The gate always runs the whole graph.
+[positional-arguments]
+test-rust-focus PACKAGES *ARGS:
+    bash tools/test-rust-focus.sh "$@"
+
 [positional-arguments]
 test-fast *ARGS:
     {{rust_test_env}} cargo nextest run {{rust_test_args}} -E 'package(cowboy) | package(cowboy-store)' "$@"
