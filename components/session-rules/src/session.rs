@@ -5,6 +5,7 @@
 //! The state keeps no text. An item is named by its ID, and its text is a row
 //! that the caller stores in the same commit ([`Effect::Put`], [`Effect::Drop`]).
 
+mod changing;
 mod clearing;
 mod configuring;
 mod delivery;
@@ -28,6 +29,7 @@ use super::{
     Now, Outcome, Rules, Status, clear, configuration, flight, queue, request, restart, stop,
     transfer, trash,
 };
+pub use changing::{Back, CHANGE, Consumed, Load, Message};
 pub use configuring::{Correction, Settings, corrections};
 pub use facts::{Context, Facts};
 pub use items::{CameBack, Delivery, Editor, Item, Kind, Origin, Schedule, Steered, Text};
@@ -145,6 +147,10 @@ pub struct State {
     pub sent: Option<Sent>,
     #[serde(default)]
     pub came_back: Option<CameBack>,
+    /// Notices in the queue with a lasting refusal, since another prompt left or came
+    /// back after them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub still_refused: Vec<CameBack>,
     /// How the session came to be interrupted, while it is.
     #[serde(default)]
     pub interrupted: Option<restart::Interruption>,
@@ -206,6 +212,7 @@ impl State {
             editing_epoch: 0,
             sent: None,
             came_back: None,
+            still_refused: Vec::new(),
             interrupted: None,
             stop_asked: false,
             leases: Vec::new(),
@@ -392,6 +399,26 @@ pub enum Command {
     /// It took the draft, or certainly never will.
     OfferEnded {
         transfer: String,
+        moved: bool,
+    },
+    /// Hold everything that waits for the session that takes over.
+    HandOver {
+        /// Begins with [`CHANGE`] and is never used for a second attempt.
+        change: String,
+        /// Somebody takes an earlier change back.
+        back: Option<Back>,
+    },
+    /// Take what the other session held.
+    TakeOver {
+        change: String,
+        load: Box<Load>,
+        /// What the session answered before.
+        #[serde(default)]
+        known: transfer::State,
+    },
+    /// The other session took it, or certainly never will.
+    HandedOver {
+        change: String,
         moved: bool,
     },
     Rename {
@@ -742,6 +769,8 @@ pub enum Refusal {
     /// After a failure a program starts the session once, and only a person after
     /// that.
     StartsFail,
+    /// Automatic prompts wait until the owner of the session lets them go on.
+    PromptsHeld,
     /// Prompts may already have been sent, so only a person goes on.
     NeedsPerson,
     /// The prompt is still on its way.
@@ -797,7 +826,6 @@ impl Rules for Session {
             effects: Vec::new(),
             left: notices::Left::default(),
         };
-        turn.let_persons_pass();
         turn.run(command)?;
         turn.drop_unwanted();
         turn.settle_requests();
@@ -888,6 +916,9 @@ impl Turn<'_> {
             command @ (Command::Transfer { .. }
             | Command::OfferDraft { .. }
             | Command::OfferEnded { .. }) => self.draft_moves(command),
+            command @ (Command::HandOver { .. }
+            | Command::TakeOver { .. }
+            | Command::HandedOver { .. }) => self.changes_hands(command),
             Command::Drain { by, row, revive } => {
                 self.drain(by, revive, row.as_deref(), None, None);
                 Ok(())

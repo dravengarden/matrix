@@ -3,7 +3,7 @@ import { Box, CircularProgress, Tooltip } from "@mui/material";
 import type { SxProps, Theme } from "@mui/material";
 import { Circle, ErrorOutline, Schedule } from "@mui/icons-material";
 import type { ProviderUpdate, SessionAwaiting, Status } from "./protocol";
-import { type ResourceWaitKind, resourceWaitLabel } from "./resourceWait";
+import { type ResourceWaitAction, type ResourceWaitKind, resourceWaitLabel } from "./resourceWait";
 import {
   backgroundProviderUpdateLabel,
   backgroundTasksLabel,
@@ -112,6 +112,7 @@ export function StatusDot({
   providerUpdate,
   resourceWait,
   resourceWaitKind,
+  resourceWaitAction,
   sx,
   desktop = false,
 }: {
@@ -124,6 +125,7 @@ export function StatusDot({
   providerUpdate?: ProviderUpdate | undefined;
   resourceWait?: string | undefined;
   resourceWaitKind?: ResourceWaitKind | undefined;
+  resourceWaitAction?: ResourceWaitAction | undefined;
   sx?: SxProps<Theme>;
 }): React.JSX.Element {
   if (startupFailed) return <StartupFailureGlyph desktop={desktop} />;
@@ -135,6 +137,7 @@ export function StatusDot({
     const label = resourceWaitLabel({
       resource_wait: resourceWait,
       ...(resourceWaitKind ? { resource_wait_kind: resourceWaitKind } : {}),
+      ...(resourceWaitAction ? { resource_wait_action: resourceWaitAction } : {}),
     });
     const quiet = resourceWaitKind === "start_turn";
     return (

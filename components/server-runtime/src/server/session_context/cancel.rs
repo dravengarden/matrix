@@ -9,7 +9,7 @@ pub struct CancelRequest {
 }
 
 #[derive(Debug, Serialize)]
-struct Cancelled {
+pub(in crate::server) struct Cancelled {
     source_session_id: String,
     text: String,
     content: Vec<serde_json::Value>,
@@ -19,7 +19,7 @@ struct Cancelled {
     note: Option<String>,
 }
 
-const CANCELLED: &str = "cancelled";
+pub(super) const CANCELLED: &str = "cancelled";
 
 /// Shared eligibility predicate for whether `meta` (live OR in Trash!) can
 /// still invoke Cancel Switch to return its sole bootstrap prompt to `source_id`.
@@ -158,15 +158,16 @@ async fn replay_cancelled_with_restore(
     operation: &str,
     cancelled: Cancelled,
 ) -> Result<Cancelled, String> {
-    if !state.hub.has_movable_drafts(id) {
+    let source = cancelled.source_session_id.clone();
+    if !state.hub.has_movable_drafts(id) && !changing::is_open(state, &[&source, id]) {
         return Ok(cancelled);
     }
-    let source = cancelled.source_session_id.clone();
     let source_lock = write_lock(&source);
     let _source_guard = source_lock.lock().await;
     let lock = write_lock(id);
     let _guard = lock.lock().await;
     owned(state, &auth.principal, &source)?;
+    changing::resume(state, &[&source, id]).await?;
     finish_cancelled_draft_restore_if_needed(state, auth, id, &source).await?;
     let refreshed = crate::session_context::read(&state.hub, id)?;
     Ok(replay_cancelled(state, &refreshed, operation).unwrap_or(cancelled))
@@ -252,7 +253,7 @@ async fn begin_cancel_handoff_durably(
     Err("Pending draft or queue commit is still in progress; retry cancelling this switch".into())
 }
 
-async fn take_back(
+pub(in crate::server) async fn take_back(
     state: Arc<AppState>,
     auth: AuthenticatedProductRequest,
     id: String,
@@ -272,15 +273,13 @@ async fn take_back(
     let source = destination
         .continued_from
         .ok_or("This session did not continue another one")?;
-    if [&source, &id].map(|it| state.hub.is_actor_session(it)) != [false, false] {
-        return Err(crate::core::ACTOR_REFUSAL.into());
-    }
     // Same order as a send: source first, then its destination.
     let source_lock = write_lock(&source);
     let _source_guard = source_lock.lock().await;
     let lock = write_lock(&id);
     let _guard = lock.lock().await;
     owned(&state, &auth.principal, &source)?;
+    changing::resume(&state, &[&source, &id]).await?;
     let mut target = crate::session_context::read(&state.hub, &id)?;
     if let Some(cancelled) = replay_cancelled(&state, &target, &request.operation) {
         finish_cancelled_draft_restore_if_needed(&state, &auth, &id, &cancelled.source_session_id)
@@ -312,6 +311,24 @@ async fn take_back(
         .handoff_queue_cancellable(&id, &cmid, &target.carried_queue_ids)
     {
         return Err(refused.into());
+    }
+    let with_actor = [&id, &source].map(|session| state.hub.is_actor_session(session));
+    if with_actor == [true, true] {
+        restore_source_if_trashed(&state, &auth.principal, &source)?;
+        // Otherwise a crash could leave what comes back in a session in the Trash.
+        lineage::flush_store_barrier(&state, &[&source]).await?;
+        let names = (id.as_str(), source.as_str(), request.operation.as_str());
+        let words = changing::take_back(&state, &auth.caller, names, &cmid, &target);
+        let words = Box::pin(words).await?;
+        let note = finish_cancelled_retire_and_source(&state, &id, &source, &mut context).await;
+        return Ok(answer(&state, source, words, note));
+    }
+    // Otherwise the way back is one transaction of the main Store. A session that an
+    // actor has comes back to the Hub first, with all its messages.
+    for (session, with_actor) in [&id, &source].into_iter().zip(with_actor) {
+        if with_actor {
+            changing::bring_back(&state, session).await?;
+        }
     }
     restore_source_if_trashed(&state, &auth.principal, &source)?;
     let (plan, _pending_locks) = begin_cancel_handoff_durably(
@@ -366,16 +383,23 @@ async fn take_back(
     }
     drop(_pending_locks);
     let note = finish_cancelled_retire_and_source(&state, &id, &source, &mut context).await;
-    Ok(Cancelled {
-        session: state
-            .hub
-            .session_info(&source)
-            .map(|info| info.meta.for_client()),
+    Ok(answer(&state, source, (text, content), note))
+}
+
+fn answer(
+    state: &AppState,
+    source: String,
+    (text, content): (String, Vec<serde_json::Value>),
+    note: Option<String>,
+) -> Cancelled {
+    let info = state.hub.session_info(&source);
+    Cancelled {
+        session: info.map(|info| info.meta.for_client()),
         source_session_id: source,
         text,
         content,
         note,
-    })
+    }
 }
 
 /// Trash hibernates an idle worker, but this one may still be launching for

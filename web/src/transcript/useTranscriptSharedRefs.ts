@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import { hasPendingSessionReveal } from "../sessionReveal";
+import { useSettledState } from "../settledState";
 import { getTranscriptViewport } from "../transcriptViewportStore";
 import type { Envelope } from "../protocol";
 import { releaseFollowedHistory } from "../store";
@@ -139,7 +140,7 @@ function useTranscriptPagingAndRenderRefs() {
     { beforeSeq: number | null; reachedStart: boolean; loadingOlder: boolean } | undefined
   >(undefined);
   const viewportBackfillAllowanceRef = useRef(VIEWPORT_BACKFILL_PAGE_LIMIT);
-  const [viewportBackfillPaused, setViewportBackfillPaused] = useState(false);
+  const [viewportBackfillPaused, setViewportBackfillPaused] = useSettledState(false);
   const requestOlderPageRef = useRef<(restoreSeek?: boolean) => void>(() => undefined);
   const requestVisibleScrollbackBoundaryRef = useRef<() => void>(() => undefined);
   const requestViewportBackfillRef = useRef<(fromResize: boolean) => void>(() => undefined);

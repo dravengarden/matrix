@@ -90,6 +90,8 @@ impl SessionRow {
             provider_update_available: None,
             resource_wait: None,
             resource_wait_kind: None,
+            resource_wait_action: None,
+            prompts_held_since_ms: None,
             // Derived from restored drafts in `session_list`, not stored here.
             next_schedule_ms: None,
             owner_user_id: self.owner_user_id,

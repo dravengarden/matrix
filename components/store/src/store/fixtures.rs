@@ -1,5 +1,7 @@
 //! Fixtures shared by the store's tests and the base crate's Hub tests.
 
+pub(super) mod template;
+
 use sqlx::postgres::PgPool;
 
 use super::{StorageBackend, Store};
@@ -163,6 +165,8 @@ pub fn session(id: &str) -> SessionMeta {
         provider_update_available: None,
         resource_wait: None,
         resource_wait_kind: None,
+        resource_wait_action: None,
+        prompts_held_since_ms: None,
         next_schedule_ms: None,
         owner_user_id: None,
         owner_username: None,
@@ -784,4 +788,25 @@ pub fn workflow_agent(
         schema_json: None,
         now_ms,
     }
+}
+
+/// Model a previous request whose connection has not finished rolling back.
+/// Opening a new connection can itself wait for the writer, so warm the pool
+/// first. A deferred snapshot upgrade fails immediately during this interval.
+#[cfg(test)]
+pub(crate) async fn behind_writer<T>(store: &Store, work: impl Future<Output = T>) -> T {
+    use super::observed_sql as sql;
+    let TestPool::Sqlite(pool) = store.test_pool() else {
+        panic!("needs SQLite");
+    };
+    let held = leave_one_connection(store).await;
+    let tx = sql::immediate(pool, "fixture::behind_writer")
+        .await
+        .unwrap();
+    drop(held);
+    let release = async {
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        sql::rollback(tx).await.unwrap();
+    };
+    tokio::join!(work, release).0
 }

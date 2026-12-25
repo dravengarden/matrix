@@ -12,6 +12,8 @@ use native_machines::Skipped;
 mod passive;
 mod pools;
 pub(crate) mod portable;
+#[cfg(any(test, feature = "test-support"))]
+pub use portable::renewal::hold_launches_for_test;
 pub use portable::renewal::launch_hold;
 mod snapshot;
 use snapshot::{UsageReadSnapshot, observes_binding};

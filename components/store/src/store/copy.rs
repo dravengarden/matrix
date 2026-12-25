@@ -80,6 +80,7 @@ const TABLES: &[&str] = &[
     "external_passkey_ceremonies",
     "session_folders",
     "sessions",
+    "session_births",
     "session_purges",
     "session_agents",
     "session_reservations",
@@ -677,6 +678,7 @@ async fn check_source(snapshot: &mut PgConnection) -> Result<SourceEras> {
         (&["provider_account_restores"][..], 157_i64),
         (&["provider_account_unobserved_files"][..], 158_i64),
         (&["library_moved"][..], 159_i64),
+        (&["session_births"][..], 161_i64),
     ] {
         let missing = tables.iter().all(|name| !available.contains(*name));
         if missing
@@ -984,7 +986,7 @@ mod tests {
     #[tokio::test]
     async fn portolan_route_survives_new_head() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::connect(
+        let store = Store::connect_without_template(
             &format!("sqlite://{}", dir.path().join("state.sqlite").display()),
             dir.path().join("artifacts"),
         )
@@ -1007,7 +1009,7 @@ mod tests {
     async fn reader_floor_preserves_binding_rows() {
         let dir = tempfile::tempdir().unwrap();
         let url = format!("sqlite://{}", dir.path().join("state.sqlite").display());
-        let store = Store::connect(&url, dir.path().join("artifacts"))
+        let store = Store::connect_without_template(&url, dir.path().join("artifacts"))
             .await
             .unwrap();
         seed_readers(&store).await;
@@ -1456,7 +1458,7 @@ mod tests {
         async_url
             .query_pairs_mut()
             .append_pair("options", "-c synchronous_commit=off");
-        let source = Store::connect(async_url.as_str(), artifacts.clone())
+        let source = Store::connect_without_template(async_url.as_str(), artifacts.clone())
             .await
             .unwrap();
         seed_readers(&source).await;
@@ -1536,7 +1538,9 @@ mod tests {
         assert_eq!(report.tables["p10_management_profiles"], 2);
         assert_eq!(report.tables["p10_profile_bindings"], 1);
         assert_eq!(report.integrity_check, "ok");
-        let target = Store::connect(&target_url, artifacts).await.unwrap();
+        let target = Store::connect_without_template(&target_url, artifacts)
+            .await
+            .unwrap();
         check_dispatch_replay(&target).await;
         target.migrate().await.unwrap();
         check_readers(&target).await;
@@ -1631,7 +1635,7 @@ mod tests {
         use super::super::Store;
         let dir = tempfile::tempdir().unwrap();
         let url = format!("sqlite://{}", dir.path().join("state.sqlite").display());
-        let store = Store::connect(&url, dir.path().join("artifacts"))
+        let store = Store::connect_without_template(&url, dir.path().join("artifacts"))
             .await
             .unwrap();
         store.migrate().await.unwrap();
@@ -1652,7 +1656,7 @@ mod tests {
         let source_url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated database URL");
         let dir = tempfile::tempdir().unwrap();
         let artifact_dir = dir.path().join("artifacts");
-        let source = Store::connect(&source_url, artifact_dir.clone())
+        let source = Store::connect_without_template(&source_url, artifact_dir.clone())
             .await
             .unwrap();
         source.migrate().await.unwrap();
@@ -1721,7 +1725,9 @@ mod tests {
         assert_eq!(report.tables["eval_fact_sessions"], 1);
         assert_eq!(report.integrity_check, "ok");
 
-        let target = Store::connect(&url, artifact_dir).await.unwrap();
+        let target = Store::connect_without_template(&url, artifact_dir)
+            .await
+            .unwrap();
         target.migrate().await.unwrap();
         copy_schema_contract(&target, Some(&evals)).await;
         assert_eq!(

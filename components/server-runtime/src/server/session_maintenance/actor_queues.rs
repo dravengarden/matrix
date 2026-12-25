@@ -1,7 +1,7 @@
 //! The queues that session actors keep, as maintenance sees them (Stage 7 of
 //! `chg-n24pzc-hub-sunset`). The actor decides what leaves; maintenance only
 //! tells it when the way is free.
-use std::{borrow::Cow, collections::HashMap, sync::OnceLock};
+use std::{borrow::Cow, collections::HashMap, sync::OnceLock, time::Instant};
 
 use futures::future::BoxFuture;
 
@@ -21,8 +21,14 @@ pub struct ActorHead {
     /// It left once and came back unsent, for a reason that goes away by itself
     /// or without a refusal.
     pub came_back: bool,
-    /// It came back with a lasting refusal, so maintenance leaves it alone.
+    /// It came back with a lasting refusal, so maintenance leaves it alone, but for
+    /// [`slow_retries`].
     pub refused: bool,
+    /// Its hour is over, so it takes part in this round.
+    pub slow: bool,
+    /// The rules let a refused one leave if it may also wake its session, as when the
+    /// Machine of a notice returns.
+    pub by_wake: bool,
     /// The rules of the session let it leave when what it waits for is there.
     pub after_wait: bool,
     /// They let it leave without any wait on record.
@@ -38,6 +44,8 @@ pub struct ActorHead {
     /// It waits for a person, because the session failed again after an
     /// automatic restart.
     pub failed_again: bool,
+    /// Since when its automatic prompts wait for the owner.
+    pub prompts_held_since_ms: Option<i64>,
 }
 
 /// The session's actor may send its head now, if it is still this row.
@@ -46,6 +54,8 @@ pub struct ActorDrain {
     pub session: String,
     pub row: String,
     pub by: Drain,
+    /// It may start the session's worker again.
+    pub revive: bool,
 }
 
 /// The sessions that belong to an actor, with their first prompt.
@@ -53,7 +63,8 @@ pub type Heads = HashMap<String, Option<ActorHead>>;
 
 pub trait ActorQueues: Send + Sync {
     fn heads(&self) -> BoxFuture<'_, anyhow::Result<Heads>>;
-    fn go_on(&self, drain: ActorDrain) -> BoxFuture<'_, anyhow::Result<()>>;
+    /// Whether a prompt leaves with it.
+    fn go_on(&self, drain: ActorDrain) -> BoxFuture<'_, anyhow::Result<bool>>;
 }
 
 impl ActorHead {
@@ -61,7 +72,7 @@ impl ActorHead {
         if self.requested {
             self.after_wait
         } else if self.refused {
-            false
+            self.slow && self.by_wake
         } else if waits {
             self.after_wait
         } else {
@@ -80,9 +91,10 @@ impl ActorHead {
             row: self.row.clone(),
             by: match (self.requested, waits) {
                 (true, _) => Drain::RepeatedRequest,
-                (false, true) => Drain::Retry,
-                (false, false) => Drain::Automatic,
+                (false, true) if !self.refused => Drain::Retry,
+                (false, _) => Drain::Automatic,
             },
+            revive: self.requested || waits || self.refused,
         }
     }
 
@@ -157,6 +169,21 @@ pub(super) fn show_failed_again(hub: &Hub, sessions: &[SessionMeta], heads: &Hea
     }
 }
 
+/// Show that automatic prompts wait for the owner, and that they no longer do. A hold of
+/// the account comes to a session in which nothing else changes.
+pub(super) fn show_prompts_held(hub: &Hub, heads: &Heads) {
+    for (session, head) in heads {
+        let since_ms = head.as_ref().and_then(|head| head.prompts_held_since_ms);
+        hub.show_prompts_held(session, since_ms);
+    }
+}
+
+/// One that is not known here may be of Claude.
+fn retries_slowly(sessions: &[SessionMeta], id: &str) -> bool {
+    let meta = sessions.iter().find(|meta| meta.id == id);
+    meta.is_some_and(|meta| meta.provider != "claude-code")
+}
+
 /// Where the queues of actors come from, once there are any.
 #[derive(Default)]
 pub struct Source {
@@ -164,6 +191,7 @@ pub struct Source {
     /// The sessions that belonged to an actor when they were last read, and
     /// whether their first prompt, if they have one, was asked for by a person.
     known: parking_lot::Mutex<Option<HashMap<String, Option<bool>>>>,
+    slow: slow_retries::SlowRetries,
 }
 
 /// What one round decides about.
@@ -187,7 +215,9 @@ impl Source {
             return Some(Read { sessions, heads });
         };
         let heads = match queues.heads().await {
-            Ok(heads) => {
+            Ok(mut heads) => {
+                let may_retry = |id: &str| retries_slowly(&sessions, id);
+                self.slow.begin_round(&mut heads, Instant::now(), may_retry);
                 let asked = |head: &Option<ActorHead>| head.as_ref().map(|head| head.requested);
                 let known = heads.iter().map(|(id, head)| (id.clone(), asked(head)));
                 *self.known.lock() = Some(known.collect());
@@ -217,15 +247,29 @@ impl Source {
         }
     }
 
+    /// See [`slow_retries::SlowRetries::end_waits`].
+    #[cfg(test)]
+    pub fn end_slow_waits(&self) {
+        self.slow.end_waits();
+    }
+
+    /// See [`slow_retries::SlowRetries::begin_waits`].
+    #[cfg(test)]
+    pub fn begin_slow_waits(&self) {
+        self.slow.begin_waits();
+    }
+
     pub(super) async fn go_on(&self, drains: Vec<ActorDrain>) {
         let Some(queues) = self.queues.get() else {
             return;
         };
         for drain in drains {
-            let session = drain.session.clone();
-            if let Err(error) = queues.go_on(drain).await {
+            let sent = queues.go_on(drain.clone()).await;
+            let session = &drain.session;
+            if let Err(error) = &sent {
                 tracing::error!(session, %error, "the queue of a session actor did not go on");
             }
+            (self.slow).offered(&drain, sent.unwrap_or(false), Instant::now());
         }
     }
 }

@@ -4,6 +4,7 @@
 //! live in `cowboy-server-runtime` and are re-exported here so `routes.rs`,
 //! `serve()`, and `agent_api` compile in parallel via Cargo pipelining.
 
+use matrix_server_runtime::actor_runtime::guard;
 pub use matrix_server_runtime::server::*;
 mod blueprints;
 use cowboy::portolan::mirror::Mirror;
@@ -986,10 +987,11 @@ fn start_session_recovery(state: &Arc<AppState>) {
     }
 }
 
-/// The files of the Home, and the notices that wait for it.
+/// The files of the Home, the notices that wait for it, and where its alarms go.
 type HomeWork = (
     home_domains::Files,
     Option<crate::store::notices::start::NoticeHold>,
+    Option<PathBuf>,
 );
 
 /// From here on the notices wait, if they are to move into the Home.
@@ -999,13 +1001,23 @@ async fn open_home_files(
 ) -> anyhow::Result<(crate::project_placement::Store, HomeWork)> {
     let (placement, files) = home_domains::open_placement(args)?;
     let hold = home_domains::hold_work(store, &files).await;
-    Ok((placement, (files, hold)))
+    Ok((placement, (files, hold, args.alarm_directory.clone())))
+}
+
+/// Before the actors, so that it sees what stops them.
+async fn start_alarms(
+    home: Option<&home_admission_http::startup::OpenedHomeAdmission>,
+    state: &AppState,
+    directory: Option<PathBuf>,
+) -> Option<guard::AlarmThread> {
+    let ledger = home?.service.ledger().await?;
+    guard::start(state.store.clone(), ledger, directory)
 }
 
 async fn start_home_actors(
     home: Option<&home_admission_http::startup::OpenedHomeAdmission>,
     state: &Arc<AppState>,
-    (files, hold): HomeWork,
+    (files, hold, _): HomeWork,
 ) -> Option<Arc<home_domains::HomeDomains>> {
     startup_phases::done("home");
     let mut domains = None;
@@ -1041,7 +1053,10 @@ async fn start_home_actors(
     let mut effects =
         matrix_server_runtime::server::background_commands::start_effect::handlers(effects, state);
     if let Some(sessions) = &home.service.sessions {
-        effects = sessions.begin(state, effects).await;
+        let floor = domains.as_ref().and_then(|domains| domains.ledger().1);
+        let transcripts =
+            matrix_server_runtime::transcript::import::Gate::new(floor.unwrap_or_default());
+        effects = sessions.begin(state, effects, transcripts).await;
         if let Some(store) = &state.store {
             let actors = &state.session_maintenance.commands;
             library::settle_transfers(store, &home.service, &state.hub, actors).await;
@@ -1103,6 +1118,7 @@ async fn serve_axum(
     )
     .await?;
     lifetime.connect_ledger(home.as_deref(), &state).await;
+    let alarms = start_alarms(home.as_deref(), &state, home_work.2.clone()).await;
     let home_domains = start_home_actors(home.as_deref(), &state, home_work).await;
     let transcript_moves = home_domains.as_ref().and_then(|domains| {
         let (ledger, floor) = domains.ledger();
@@ -1208,13 +1224,13 @@ async fn serve_axum(
     if home.is_some() {
         library::settle(state.store.as_ref(), &state.hub).await;
     }
-    // It writes to the ledger.
-    if let Some(moves) = &transcript_moves {
-        moves.shutdown().await;
-    }
-    if let Some(moves) = &session_moves {
-        moves.shutdown().await;
-    }
+    stop_moves(
+        &state,
+        transcript_moves.as_deref(),
+        session_moves.as_deref(),
+    )
+    .await;
+    guard::stop(alarms).await;
     if let Some(home) = home
         && let Err(error) = home.shutdown().await
     {
@@ -1232,8 +1248,22 @@ async fn serve_axum(
         task.abort();
     }
     code_buffers.shutdown().await;
-    result?;
-    Ok(())
+    result
+}
+
+/// These write to the ledger, so they end before it.
+async fn stop_moves(
+    state: &AppState,
+    transcripts: Option<&transcript_moves::TranscriptMoves>,
+    sessions: Option<&session_actor::service::runs::SessionMoves>,
+) {
+    if let Some(moves) = transcripts {
+        moves.shutdown().await;
+    }
+    if let Some(moves) = sessions {
+        moves.shutdown().await;
+    }
+    state.session_maintenance.births.shutdown().await;
 }
 
 /// None without the actors of the sessions.
@@ -1244,7 +1274,11 @@ async fn session_moves(
 ) -> Option<Arc<session_actor::service::runs::SessionMoves>> {
     let actors = Arc::clone(home?.service.sessions.as_ref()?);
     let (_, floor) = domains?.ledger();
-    let gate = matrix_server_runtime::session_rows::Gate::new(floor.unwrap_or_default());
+    let floor = floor.unwrap_or_default();
+    let transcripts = matrix_server_runtime::transcript::import::Gate::new(floor.clone());
+    let gate = matrix_server_runtime::session_rows::Gate::new(floor);
+    let births = &state.session_maintenance.births;
+    births.install(Arc::clone(&actors), gate.clone(), transcripts);
     let returns = Arc::clone(&actors);
     if let Err(error) = session_actor::returning::Returns::begin(state, returns, gate.clone()).await
     {

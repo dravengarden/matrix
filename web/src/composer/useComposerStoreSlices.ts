@@ -32,7 +32,7 @@ export function useComposerStoreSlices(sessionId: string) {
   const plan = timelineState.plan;
   const pendingPermission = timelineState.pendingPermission;
   const callApproval = useCallApproval(sessionId);
-  const approvalDocked = useApprovalDockOwns(sessionId);
+  const approvalDocked = useApprovalDockOwns(pendingPermission || callApproval ? sessionId : null);
   const [dismissedPlanKey, setDismissedPlanKey] = useState<string | null>(null);
   const planKey = plan?.key ?? null;
   const dismissPlan = useCallback((): void => {

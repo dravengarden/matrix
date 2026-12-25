@@ -134,6 +134,15 @@ ui_domains = ["transcript", "richtext", "draft", "queue", "delivery", "network",
 "uncached_input_tokens" = "cowboy.usage.uncached_input_tokens"
 "unsaved" = "cowboy.unsaved"
 
+[codes."actor.work_held"]
+level = "error"
+channel = "tracing"
+owner = "components/server-runtime/src/actor_runtime/guard.rs"
+disposition = "fix"
+description = "work of an actor was stopped and waits for the owner"
+fingerprint = ["reason", "operation"]
+fields = { "reason" = "scalar", "operation" = "scalar", "session_id" = "scalar", "count" = "scalar", "pending" = "scalar", "age_ms" = "scalar" }
+
 [codes."browser.adopt.network_replaced"]
 level = "warning"
 channel = "tracing"
@@ -2902,3 +2911,43 @@ disposition = "fix"
 description = "execution workload limits unavailable"
 fingerprint = []
 fields = {  }
+
+[codes."signals.continuity.blank_page"]
+level = "warning"
+channel = "ui"
+owner = "web/src/uiContinuity/install.ts"
+disposition = "fix"
+description = "A boot or navigation showed neither a shell nor content after one second"
+locked_by = ["web/src/uiContinuity/install.test.ts::a blank page is reported once, a shell or content never"]
+fingerprint = ["phase"]
+fields = { phase = "string", elapsed_ms = "integer", count = "integer", breadcrumb = "scalar", incident = "scalar", queue_dropped = "scalar" }
+
+[codes."signals.continuity.layout_jump"]
+level = "warning"
+channel = "ui"
+owner = "web/src/uiContinuity/install.ts"
+disposition = "fix"
+description = "A fixed region changed place without a reader action, scroll or resize"
+locked_by = ["web/src/uiContinuity/install.test.ts::a region that moves by itself is reported, with where it came to rest"]
+fingerprint = ["region"]
+fields = { region = "string", shift_px = "integer", returned = "boolean", count = "integer", breadcrumb = "scalar", incident = "scalar", queue_dropped = "scalar" }
+
+[codes."signals.continuity.placeholder_flash"]
+level = "warning"
+channel = "ui"
+owner = "web/src/uiContinuity/install.ts"
+disposition = "fix"
+description = "A placeholder was on screen for less than 100 ms"
+locked_by = ["web/src/uiContinuity/install.test.ts::a placeholder that blinks is reported, the documented timings never"]
+fingerprint = ["region"]
+fields = { region = "string", visible_ms = "integer", count = "integer", breadcrumb = "scalar", incident = "scalar", queue_dropped = "scalar" }
+
+[codes."signals.continuity.placeholder_reentry"]
+level = "warning"
+channel = "ui"
+owner = "web/src/uiContinuity/install.ts"
+disposition = "fix"
+description = "A placeholder replaced content that was already displayed"
+locked_by = ["web/src/uiContinuity/install.test.ts::loading shown again over content is reported, a session switch never"]
+fingerprint = ["region"]
+fields = { region = "string", gap_ms = "integer", count = "integer", breadcrumb = "scalar", incident = "scalar", queue_dropped = "scalar" }

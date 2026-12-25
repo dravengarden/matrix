@@ -348,11 +348,70 @@ fn sample_session_meta() -> crate::model::SessionMeta {
         provider_update_available: None,
         resource_wait: None,
         resource_wait_kind: None,
+        resource_wait_action: None,
+        prompts_held_since_ms: None,
         next_schedule_ms: None,
         owner_user_id: None,
         owner_username: None,
         trashed_at_ms: None,
     }
+}
+
+/// A session whose start the Machine refused, as a client gets it.
+fn refused_start() -> crate::model::SessionMeta {
+    use crate::core::wait_reason::{OTHER_RELEASE, action, kind};
+    let mut meta = sample_session_meta();
+    meta.status = crate::core::Status::Exited;
+    meta.resource_wait = Some(OTHER_RELEASE.to_owned());
+    meta.resource_wait_kind = kind(OTHER_RELEASE);
+    meta.resource_wait_action = action(OTHER_RELEASE);
+    meta
+}
+
+/// The waits as clients read them that were released before
+/// `resource_wait_action`. Frozen: one value that is not here costs such a
+/// client the whole session list, and nobody can update them all at once.
+#[test]
+fn released_clients_read_every_session_beside_a_refused_start() {
+    #[derive(serde::Deserialize, Debug, PartialEq)]
+    #[serde(rename_all = "snake_case")]
+    enum ReleasedKind {
+        StartTurn,
+        Transient,
+        Stopped,
+    }
+    #[derive(serde::Deserialize)]
+    struct ReleasedWait {
+        #[serde(default)]
+        resource_wait: Option<String>,
+        #[serde(default)]
+        resource_wait_kind: Option<ReleasedKind>,
+    }
+    use crate::core::wait_reason::OTHER_RELEASE;
+    let list = serde_json::to_value([sample_session_meta(), refused_start()]).unwrap();
+    let read: Vec<ReleasedWait> = serde_json::from_value(list.clone()).unwrap();
+    assert_eq!(read.len(), 2);
+    assert_eq!(read[1].resource_wait.as_deref(), Some(OTHER_RELEASE));
+    assert_eq!(
+        read[1].resource_wait_kind, None,
+        "each kind says a falsehood"
+    );
+
+    // Whatever else such a client reads is as before.
+    let mut rest = list[1].clone();
+    let added = rest.as_object_mut().unwrap().remove("resource_wait_action");
+    assert_eq!(added, Some(serde_json::json!("reload")));
+    let mut plain = refused_start();
+    plain.resource_wait_action = None;
+    assert_eq!(rest, serde_json::to_value(plain).unwrap());
+
+    // From now on a later value costs no more than itself.
+    let mut later = list;
+    later[1]["resource_wait_kind"] = "later".into();
+    later[1]["resource_wait_action"] = "later".into();
+    let read: Vec<crate::model::SessionMeta> = serde_json::from_value(later).unwrap();
+    assert_eq!(read[1].resource_wait.as_deref(), Some(OTHER_RELEASE));
+    assert!(read[1].resource_wait_kind.is_none() && read[1].resource_wait_action.is_none());
 }
 
 /// Rust-serialized wire fixtures for the web's hand-written protocol types.
@@ -493,6 +552,16 @@ fn outbound_session_fixtures() -> Vec<(&'static str, crate::core::Outbound)> {
             "sessions",
             Outbound::Sessions {
                 sessions: vec![sample_session_meta(), owned],
+            },
+        ),
+        (
+            "sessions_with_a_refused_start",
+            Outbound::Sessions {
+                sessions: vec![
+                    sample_session_meta(),
+                    refused_start(),
+                    sample_session_meta(),
+                ],
             },
         ),
         (

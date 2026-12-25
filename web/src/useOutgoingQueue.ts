@@ -92,7 +92,8 @@ function createQueueProjection(sessionId: string, dispose: () => void) {
       snapshot.drafts !== drafts ||
       snapshot.current !== current ||
       snapshot.wait.label !== wait.label ||
-      snapshot.wait.tone !== wait.tone
+      snapshot.wait.tone !== wait.tone ||
+      snapshot.wait.reload !== wait.reload
     )
       snapshot = { hasSession, queue, drafts, current, visible, wait };
     return snapshot;

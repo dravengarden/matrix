@@ -561,7 +561,7 @@ fn entry_alarm(tx: &Connection, id: i64, reason: HoldReason, tries: i64) -> Resu
         })?;
     let source = guard::lane_of(tx, id, &actor)?.map(|lane| lane.source.key());
     let lane = (actor.as_str(), source.as_deref().unwrap_or_default());
-    guard::alarm(tx, lane, tried_out(reason, tries), now_ms())
+    guard::alarm(tx, lane, tried_out(reason, tries), None, now_ms())
 }
 
 impl HomeWriter {
@@ -668,7 +668,7 @@ impl HomeWriter {
             )?;
             let source = Source::Effects.key();
             let zero = tried_out(HoldReason::Attempts, attempts);
-            guard::alarm(&tx, (&actor, &source), zero, now_ms())?;
+            guard::alarm(&tx, (&actor, &source), zero, None, now_ms())?;
         }
         tx.commit()?;
         Ok(())

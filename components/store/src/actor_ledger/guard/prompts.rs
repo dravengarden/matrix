@@ -4,10 +4,18 @@
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension as _, params};
 
-use super::{Balance, GuardRefused, HoldReason, Limit, WAITS, now_ms, take};
-use crate::actor_ledger::{CoreTables, CoreTx};
+use super::{
+    Balance, GuardRefused, Hold, HoldReason, Limit, WAITS, Zero, end_alarms, enforced, give_back,
+    now_ms, select_with, time,
+};
+use crate::actor_ledger::{CoreTables, CoreTx, HomeWriter};
 
-const SOURCE: &str = "prompts";
+pub(super) const SOURCE: &str = "prompts";
+/// Marks for an hour that the owner let the automatic prompts of a key go on.
+const RELEASED: &str = "released";
+/// Meanwhile those of an account leave this far apart, as the prompts of Packs do.
+/// Without it each session that waited would send at the same moment.
+const SPACING_MS: i64 = 30_000;
 const ACCOUNT: &str = "account:";
 const SESSION_LIMIT: Limit = Limit {
     points: 40,
@@ -53,7 +61,7 @@ impl PromptPayer {
     }
 }
 
-fn limit(key: &str) -> Limit {
+pub(super) fn limit(key: &str) -> Limit {
     let Some(account) = key.strip_prefix(ACCOUNT) else {
         return SESSION_LIMIT;
     };
@@ -65,8 +73,8 @@ fn limit(key: &str) -> Limit {
     }
 }
 
-/// One prompt of the session or account `key`.
-pub(in crate::actor_ledger) fn charge(tx: &Connection, key: &str, now: i64) -> Result<()> {
+/// One prompt of the session or account `key`. Returns the generation that paid.
+pub(in crate::actor_ledger) fn charge(tx: &Connection, key: &str, now: i64) -> Result<i64> {
     let balance = Balance {
         key: (key, SOURCE),
         reason: HoldReason::Prompts,
@@ -84,7 +92,81 @@ pub(in crate::actor_ledger) fn percent(db: &Connection, key: &str, now: i64) -> 
     Ok((limit.points - left) * 100 / limit.points)
 }
 
-/// Whether the automatic prompts of this session or account wait.
+/// What holds the automatic prompts of this session until the owner releases it.
+///
+/// # Errors
+/// When the ledger cannot be read.
+pub fn prompt_holds(db: &Connection, payer: &PromptPayer) -> Result<Vec<Hold>> {
+    select_with(
+        db,
+        "WHERE actor IN (?1,?2) AND source='prompts' AND reason='prompts' AND enforced=1
+         ORDER BY id",
+        params![payer.session, payer.account],
+    )
+}
+
+/// Remember a release, in its own commit. A full balance takes an hour to be
+/// forgotten, and so does this.
+fn released(tx: &Connection, key: &str, now: i64) -> Result<()> {
+    let now = time(tx, now)?;
+    tx.prepare_cached("INSERT OR REPLACE INTO guard_balances VALUES(?,?,?,?,0)")?
+        .execute(params![key, RELEASED, 12 * super::POINT, now])?;
+    Ok(())
+}
+
+/// Whether the owner let them go on, and the last one of the account just left. A time
+/// that is still to come is just now.
+fn spaced(db: &Connection, payer: &PromptPayer, now: i64) -> Result<bool> {
+    let now = time(db, now)?;
+    let within = |key: &str, source: &str, ms: i64| -> Result<bool> {
+        let at: Option<i64> = db
+            .prepare_cached("SELECT at_ms FROM guard_balances WHERE actor=? AND source=?")?
+            .query_row([key, source], |row| row.get(0))
+            .optional()?;
+        Ok(at.is_some_and(|at| now.saturating_sub(at) < ms))
+    };
+    let mut recent = false;
+    for key in payer.keys() {
+        recent |= within(key, RELEASED, 3_600_000)?;
+    }
+    let last = payer.account.as_deref().unwrap_or(&payer.session);
+    Ok(recent && within(last, SOURCE, SPACING_MS)?)
+}
+
+impl HomeWriter {
+    /// The owner of the session lets its automatic prompts go on. Those of `ids` that
+    /// do not hold it, or are gone, are left alone. Whatever is released, the prompts
+    /// of the whole account leave one after another for the next hour.
+    /// Nothing but a command of the owner may call this.
+    ///
+    /// # Errors
+    /// When the ledger cannot be written.
+    pub fn release_prompts(&mut self, payer: &PromptPayer, ids: &[i64]) -> Result<usize> {
+        let tx = self.immediate()?;
+        let now = now_ms();
+        let mut held = prompt_holds(&tx, payer)?;
+        held.retain(|hold| ids.contains(&hold.id));
+        for hold in &held {
+            tx.execute("DELETE FROM guard_holds WHERE id=?", [hold.id])?;
+            tx.execute(
+                "DELETE FROM guard_balances WHERE actor=? AND source=?",
+                [&hold.actor, SOURCE],
+            )?;
+            end_alarms(&tx, hold.id, now)?;
+        }
+        if !held.is_empty() {
+            for key in payer.keys() {
+                released(&tx, key, now)?;
+            }
+        }
+        tx.commit()?;
+        self.work_queued = true;
+        Ok(held.len())
+    }
+}
+
+/// Whether the automatic prompts of this session or account wait: for the owner, or
+/// after a release for the one before.
 ///
 /// # Errors
 /// When the ledger cannot be read.
@@ -93,12 +175,13 @@ pub fn prompts_held(db: &Connection, payer: &PromptPayer) -> Result<bool> {
         "SELECT EXISTS(SELECT 1 FROM guard_holds g
          WHERE g.actor=?2 AND g.source='{SOURCE}' AND g.reason='prompts' AND {WAITS})"
     ))?;
+    let now = now_ms();
     for key in payer.keys() {
-        if query.query_row(params![now_ms(), key], |row| row.get(0))? {
+        if query.query_row(params![now, key], |row| row.get(0))? {
             return Ok(true);
         }
     }
-    Ok(false)
+    spaced(db, payer, now)
 }
 
 impl<D: CoreTables> CoreTx<'_, D> {
@@ -111,31 +194,51 @@ impl<D: CoreTables> CoreTx<'_, D> {
             return Err(GuardRefused.into());
         }
         let now = now_ms();
-        self.prepare_cached("INSERT INTO guard_prompts VALUES(?,?,?)")?
-            .execute(params![effect, payer.session, payer.account])?;
-        for key in payer.keys() {
-            charge(self, key, now)?;
-        }
+        let session = charge(self, &payer.session, now)?;
+        let account = payer.account.as_deref();
+        let of_account = account.map(|key| charge(self, key, now)).transpose()?;
+        self.prepare_cached("INSERT INTO guard_prompts VALUES(?,?,?,?,?)")?
+            .execute(params![effect, payer.session, account, session, of_account])?;
         Ok(())
     }
 
-    /// The prompt came to its end. If it is `free`, whoever paid gets the point
-    /// back, once: it was certainly not sent, and no worker was asked to start.
+    /// Prompts that the owner has not released come to this session with a change of the
+    /// agent, so they wait here too.
+    ///
+    /// # Errors
+    /// When the ledger cannot be written.
+    pub fn keep_prompts_held(&self, payer: &PromptPayer) -> Result<()> {
+        if !prompt_holds(self, payer)?.is_empty() {
+            return Ok(());
+        }
+        let zero = Zero {
+            reason: HoldReason::Prompts,
+            points: 0,
+            until_ms: None,
+            enforced: enforced(self)?,
+        };
+        super::hold(self, (&payer.session, SOURCE), zero, time(self, now_ms())?)
+    }
+
+    /// The prompt came to its end. If it is `free`, whoever paid gets the point back,
+    /// once: it was refused before anything was asked of a Machine.
     ///
     /// # Errors
     /// When the ledger cannot be written.
     pub fn prompt_ended(&self, effect: &str, free: bool) -> Result<()> {
-        let payer = self
-            .prepare_cached("DELETE FROM guard_prompts WHERE effect=? RETURNING session,account")?
+        let paid = self
+            .prepare_cached(
+                "DELETE FROM guard_prompts WHERE effect=?
+                 RETURNING session,session_generation,account,account_generation",
+            )?
             .query_row([effect], |row| {
-                Ok(PromptPayer {
-                    session: row.get(0)?,
-                    account: row.get(1)?,
-                })
+                let session: (String, i64) = (row.get(0)?, row.get(1)?);
+                let account: (Option<String>, Option<i64>) = (row.get(2)?, row.get(3)?);
+                Ok([Some(session), account.0.zip(account.1)])
             })
             .optional()?;
-        for key in payer.iter().filter(|_| free).flat_map(PromptPayer::keys) {
-            take(self, (key, SOURCE), limit(key), -1, now_ms())?;
+        for (key, generation) in paid.into_iter().filter(|_| free).flatten().flatten() {
+            give_back(self, (&key, SOURCE), generation)?;
         }
         Ok(())
     }

@@ -27,7 +27,6 @@ use crate::{
         work::NoticeState,
     },
     prompt_origin::{DeliveryOrigin, PromptDispatchRecord, compute_dispatch_origin},
-    remote_runtime::RemoteRuntime,
     server::{AppState, background_jobs, provider_accounts},
     session_rows as rows,
     superagent::DispatchContext,
@@ -278,38 +277,18 @@ impl Prompts {
         }
     }
 
-    /// The connection of the session's Machine, and how often it was asked for a worker.
-    fn starts_asked(&self, session: &str) -> Option<(Arc<RemoteRuntime>, u64)> {
-        let machine = self.state.hub.session_info(session)?.meta.machine_id;
-        let runtime = self.state.runtime_router.runtime(&machine)?;
-        let asked = runtime.starts_asked(session);
-        Some((runtime, asked))
-    }
-
-    /// Whether nothing was asked to start since `before`. Another connection may have
-    /// been.
-    fn unstarted(&self, session: &str, before: Option<&(Arc<RemoteRuntime>, u64)>) -> bool {
-        match (before, &self.starts_asked(session)) {
-            (None, None) => true,
-            (Some((was, asked)), Some((is, now))) => Arc::ptr_eq(was, is) && asked == now,
-            (Some((was, asked)), None) => was.starts_asked(session) == *asked,
-            (None, Some((_, now))) => *now == 0,
-        }
-    }
-
-    /// Send the prompt. If it did not leave, also say whether a worker was asked to
-    /// start for it: a start that fails every time must not be free.
+    /// Send the prompt. If it did not leave, also say whether it was refused before it
+    /// got to the dispatcher. From there on a Machine may have been asked for a worker,
+    /// and a start that fails every time must not be free.
     async fn send(
         &self,
         request: EffectRequest,
         place: Option<OwnedSemaphorePermit>,
     ) -> Result<EffectReply> {
-        let session = request.actor.strip_prefix(PREFIX).unwrap_or_default();
-        let session = session.to_owned();
-        let before = self.starts_asked(&session);
-        let mut reply = self.try_send(request, place).await?;
+        let mut asked = false;
+        let mut reply = self.try_send(request, place, &mut asked).await?;
         if reply.outcome == EffectOutcome::NotApplied {
-            reply.result[UNSTARTED] = json!(self.unstarted(&session, before.as_ref()));
+            reply.result[UNSTARTED] = json!(!asked);
         }
         Ok(reply)
     }
@@ -318,6 +297,7 @@ impl Prompts {
         &self,
         request: EffectRequest,
         place: Option<OwnedSemaphorePermit>,
+        asked: &mut bool,
     ) -> Result<EffectReply> {
         let until = Instant::now() + self.patience;
         let prompt: Prompt = serde_json::from_value(request.payload)?;
@@ -370,6 +350,7 @@ impl Prompts {
         // The session takes no other prompt now, and the turn before it is over.
         let from_seq = self.state.hub.last_event_seq(&session);
         let prompt = (session.as_str(), from_seq.map_or(0, |last| last + 1));
+        *asked = true;
         let admitted = background_jobs::dispatch_one(Arc::clone(&self.state), request);
         let admitted = timeout_at(until, admitted).await;
         // As in the dispatcher, what waits in the connection has no place.

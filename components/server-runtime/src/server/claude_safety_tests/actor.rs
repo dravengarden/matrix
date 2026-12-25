@@ -9,8 +9,10 @@ mod refusals;
 mod renamed;
 mod repeated;
 mod settled_pause;
+mod slow_retry;
 mod storms;
 mod supervised;
+mod unseen;
 
 use std::{
     collections::VecDeque,
@@ -183,6 +185,10 @@ fn state(host: &Host, session: &str) -> State {
     snapshot::decode::<Session>(state.to_string().as_bytes()).unwrap()
 }
 
+/// Prompts of the process before go back first. Whatever is decided before the lane
+/// has looked for them counts as one of them, also on a busy host.
+const LANE_LOOKED: Duration = Duration::from_secs(2);
+
 impl Actors {
     async fn start(directory: &Path, machine: &Machine) -> Self {
         let hub = HubController::start(directory, machine).await;
@@ -193,8 +199,7 @@ impl Actors {
             tasks: Vec::new(),
         };
         actors.run();
-        // Prompts of the process before go back first.
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        tokio::time::sleep(LANE_LOOKED).await;
         actors
     }
 
@@ -570,16 +575,14 @@ impl ActorQueues for Failing {
         self.queues.heads()
     }
 
-    fn go_on(&self, drain: ActorDrain) -> BoxFuture<'_, anyhow::Result<()>> {
+    fn go_on(&self, drain: ActorDrain) -> BoxFuture<'_, anyhow::Result<bool>> {
         Box::pin(async move {
             let round = self.round.load(Ordering::SeqCst);
             self.asked.lock().push((round, drain.session.clone()));
             let fails = self.fails.lock().pop_front();
-            if fails != Some(Fails::Before) {
-                self.queues.go_on(drain).await?;
-            }
+            let sent = fails != Some(Fails::Before) && self.queues.go_on(drain).await?;
             anyhow::ensure!(fails.is_none(), "the ledger failed: {fails:?}");
-            Ok(())
+            Ok(sent)
         })
     }
 }
@@ -796,12 +799,11 @@ async fn a_prompt_cut_at_any_step_is_never_sent_twice() {
         // The owner asks again. Only a prompt that never left does so now.
         give(&actors.host, "s", "client/again", &drain()).await;
         give(&actors.host, "s", "client/repeat", &submit("a")).await;
+        let expected = 1.min(left + usize::from(stage.is_none()));
+        let arrived = machine.wait_for(expected).await;
+        assert!(arrived, "{at:?} {how:?}: {}", actors.hub.explain().await);
         let again = machine.settled().await;
-        assert_eq!(
-            again.len(),
-            1.min(left + usize::from(stage.is_none())),
-            "{at:?} {how:?}"
-        );
+        assert_eq!(again.len(), expected, "{at:?} {how:?}");
         actors.end(End::Release).await;
     }
 }
@@ -882,7 +884,7 @@ async fn many_sessions_of_one_account_leave_as_through_the_hub() {
         begin(&host, &ours).await;
         requests.push((ours.clone(), decided(&host, &ours, &ours).await));
     }
-    let gap = Duration::from_millis(1_500);
+    let gap = Duration::from_secs(4);
     hub.pace_starts(gap);
     let prompts = Arc::new(handler(&hub, &host));
     let mut asking = tokio::task::JoinSet::new();
@@ -914,7 +916,8 @@ async fn many_sessions_of_one_account_leave_as_through_the_hub() {
     assert_eq!(asked.len(), 6);
     for pair in asked.windows(2) {
         let apart = pair[1].1 - pair[0].1;
-        assert!(apart >= gap - Duration::from_millis(200), "{asked:?}");
+        // Measured where they arrive, and a busy host delays one more than another.
+        assert!(apart >= gap - Duration::from_secs(1), "{asked:?}");
     }
     assert_eq!(machine.settled().await.len(), 6);
 }

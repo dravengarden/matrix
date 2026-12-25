@@ -79,8 +79,8 @@ impl Refusals {
 /// refused the prompt. Without it the refusal is lasting.
 pub const PASSES: &str = "passes";
 
-/// Set in the result of a prompt that was not sent when no worker was asked to start
-/// for it either. Only then does the session get back what it paid.
+/// Set in the result of a prompt that was refused before anything was asked of a
+/// Machine. Only then does the session get back what it paid.
 pub const UNSTARTED: &str = "unstarted";
 
 /// Why the lane does not even ask the handler.

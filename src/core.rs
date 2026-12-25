@@ -140,6 +140,7 @@ mod worker_background;
 pub use code_scope::{CodeReadScope, SessionCodeScope};
 pub use session_trash::{TRASHED_SESSION_REFUSAL, Trashed};
 mod product_permissions;
+mod prompts_held;
 pub use product_permissions::ProductPermissionObservation;
 mod persistence_queue;
 pub use persistence_queue::NORMAL_BYTES as STORE_BATCH_MAX_BYTES;
@@ -407,6 +408,7 @@ fn default_config_preferences(
 }
 
 /// Immutable attributes assigned when a Cowboy session is registered.
+#[derive(Clone)]
 pub struct SessionRegistration {
     pub id: String,
     pub provider: String,
@@ -3088,6 +3090,8 @@ impl Hub {
             provider_update_available: None,
             resource_wait: None,
             resource_wait_kind: None,
+            resource_wait_action: None,
+            prompts_held_since_ms: None,
             next_schedule_ms: None,
             owner_user_id,
             owner_username,
@@ -3205,6 +3209,7 @@ impl Hub {
                 if config_preferences
                     .as_object()
                     .is_some_and(|preferences| !preferences.is_empty())
+                    && !self.is_actor_session(&id)
                 {
                     let _ = tx.send(StoreWrite::UpdateConfigPreferences {
                         session_id: id.clone(),

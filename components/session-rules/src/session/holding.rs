@@ -1,7 +1,9 @@
 //! While the storm guard holds the automatic prompts of a session or its account,
 //! only prompts of persons leave, and they pass the ones that wait.
 
-use super::{Facts, Item, Origin, State, Turn};
+use std::borrow::Cow;
+
+use super::{Facts, Item, Origin, State};
 
 impl Item {
     /// Whether a person wrote it and sends it. Whoever is not known is no person.
@@ -13,16 +15,20 @@ impl Item {
 }
 
 impl State {
-    /// Bring the first prompt of a person to the front, if none is there. True if
-    /// one moved.
-    pub fn persons_first(&mut self) -> bool {
-        let at = self.queue.iter().position(Item::is_persons);
-        let Some(at) = at.filter(|at| *at > 0) else {
-            return false;
+    /// The queue as it leaves: while automatic prompts are held, the first prompt of a
+    /// person leads. Persons do not pass each other, so if that one cannot leave,
+    /// nothing does. The stored order stays as it is.
+    #[must_use]
+    pub fn leaving(&self, prompts_held: bool) -> Cow<'_, Self> {
+        let passes = |at: &usize| prompts_held && *at > 0;
+        let at = self.queue.iter().position(Item::is_persons).filter(passes);
+        let Some(at) = at else {
+            return Cow::Borrowed(self);
         };
-        let item = self.queue.remove(at);
-        self.queue.insert(0, item);
-        true
+        let mut view = self.clone();
+        let item = view.queue.remove(at);
+        view.queue.insert(0, item);
+        Cow::Owned(view)
     }
 }
 
@@ -31,13 +37,5 @@ impl Facts {
     pub(super) fn holds(&self, item: &Item, by: Option<&Origin>) -> bool {
         let owner = |by: Option<&Origin>| by.is_some_and(Origin::is_owner);
         self.prompts_held && !(owner(item.origin.as_ref()) && owner(by))
-    }
-}
-
-impl Turn<'_> {
-    pub(super) fn let_persons_pass(&mut self) {
-        if self.facts.prompts_held && self.s.persons_first() {
-            self.settle_requests();
-        }
     }
 }

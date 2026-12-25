@@ -150,6 +150,14 @@ desktop-keyboard-acceptance ENDPOINT OUT:
 desktop-perf-profile ENDPOINT="http://127.0.0.1:9222" OUT="/tmp/cowboy-desktop-perf" *DATA:
     bun tools/desktop-perf-profile.ts "{{ENDPOINT}}" "{{OUT}}" {{DATA}}
 
+# Desktop WebKit click and typing latency in the pinned Playwright WebKit, with
+# the commits behind each click. No bundle measures this checkout; to compare,
+# pass label=fixture.js pairs, which alternate. Waits for a quiet host and
+# fails when a run was noisy. Options: tools/webkit-perf-lab.ts.
+[positional-arguments]
+webkit-perf-lab *ARGS:
+    bun tools/webkit-perf-lab.ts "$@"
+
 desktop-performance-ab ENDPOINT OUT:
     bun tools/desktop-performance-ab.ts "{{ENDPOINT}}" "{{OUT}}"
 
@@ -981,6 +989,18 @@ composition-check:
     if [ "${MATRIX_CHECK_DEDUPE:-0}" != "1" ]; then {{rust_test_env}} cargo test {{rust_test_args}} composition::; fi
     cowboy="$(just test-graph-bin matrix)" && bun tools/composition-link-conformance.ts "$cowboy"
 
+# Prototype of the cloud control plane. Not in `check`: it has dependencies of its
+# own (the Workers runtime), which the hermetic build does not provide yet.
+control-plane-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd apps/matrix-control-plane
+    bun install --frozen-lockfile
+    bun x --no-install tsc -p tsconfig.json
+    bun x --no-install tsc -p tsconfig.host.json
+    (cd ../.. && bun x --no-install biome check apps/matrix-control-plane)
+    bun test ./test
+
 fmt:
     cargo fmt --check
     rustfmt --edition 2024 --check plugins/zed/runtime/server/cowboy_worktree_attempts.rs plugins/zed/runtime/server/worktree_attempts_tests.rs
@@ -1114,6 +1134,7 @@ structure-check:
     bun test --timeout 60000 ./tools/check-ui-boundaries_test.ts
     bun tools/check-ui-boundaries.ts
     just perf-antipattern-check
+    just gate-scope-check
     just ledger-format-check
     bun test --timeout 60000 tools/check-perf-antipatterns_test.ts tools/frontend-performance-contracts.test.ts
 
@@ -1130,6 +1151,11 @@ legacy-inventory-check:
     bun x --no-install biome format tools/check-legacy-inventory.ts tools/check-legacy-inventory_test.ts
     bun test --timeout 60000 ./tools/check-legacy-inventory_test.ts
     bun tools/check-legacy-inventory.ts
+
+# Which gates may leave out the Rust test runs, and that `check-gate` does so.
+gate-scope-check:
+    bun x --no-install biome format tools/gate-scope.ts tools/gate-scope_test.ts
+    bun test --timeout 60000 ./tools/gate-scope_test.ts
 
 perf-antipattern-check:
     bun tools/check-perf-antipatterns.ts
@@ -1332,6 +1358,12 @@ session-deletion-production-conformance OLD NEW READER DEFAULT_READER RECEIPT:
 # seconds. A failed background job stops the gate at the next foreground step
 # instead of after the Rust builds. Each background log prints once it is
 # collected, before the main Rust tests run.
+#
+# With MATRIX_GATE_WEB_ONLY=1 it leaves out the Rust test runs named in `skipped`
+# if tools/gate-scope.ts finds nothing but client sources changed since the last
+# full gate; everything else runs. Such a gate says `web-only` in its GATE START
+# and GATE END lines, is never recorded as a full one, and is not enough for a
+# Controller or Machine release.
 check:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -1350,14 +1382,34 @@ check-gate: toolchain-check
     scratch="$(bash tools/gate-tmpdir.sh)"
     logs="$(mktemp -d -p "$scratch" cowboy-check.XXXXXX)"
     pending=()
+    form=full why="not asked for web-only" base="" noted="not recorded"
+    skipped="test-rust-main test-rust-clock machine-slice code-adapter test-postgres"
+    began="$(bun tools/gate-scope.ts state || true)"
+    if [[ "${MATRIX_GATE_WEB_ONLY:-}" == 1 ]]; then
+      why="$(bun tools/gate-scope.ts decide)" || why="full: gate-scope.ts failed"
+      if [[ -n "$began" && "$why" =~ ^web-only\ ([0-9a-f]{40})$ ]]; then
+        form=web-only base="${BASH_REMATCH[1]}"
+      fi
+      why="${why#full: }"
+    fi
+    if [[ "$form" == full ]]; then
+      about="nothing skipped"
+      echo "GATE START: full gate of ${began:-a checkout with changes} ($why); $about"
+    else
+      about="NOT a full gate, compared with the full gate of $base; skipped: $skipped"
+      echo "GATE START: web-only gate of $began; $about"
+    fi
     cleanup() {
-      local job
+      local status=$? job result=passed
+      if ((status != 0)); then result="failed ($status)"; fi
       # Before setsid runs, the job is not yet a group of its own.
       for job in "${pending[@]}"; do
         kill -- "-${job%%:*}" 2>/dev/null || kill "${job%%:*}" 2>/dev/null || true
       done
       { exec 9>&-; } 2>/dev/null || true
       rm -rf -- "$logs"
+      if [[ "$form" == full ]]; then about="$noted; $about"; fi
+      echo "GATE END: $form gate $result, ${began:-a checkout with changes}; $about"
     }
     trap cleanup EXIT
     trap 'exit 130' INT
@@ -1462,19 +1514,21 @@ check-gate: toolchain-check
     # Stop sharing the compile jobserver before timing-sensitive test suites run.
     unset MAKEFLAGS
     { exec 9>&-; } 2>/dev/null || true
-    # The clock tests only wait, so they run beside everything below.
-    background test-rust-clock
-    # Run the two full-core nextest suites one after the other, then overlap the
-    # small post-suites (code-adapter, python, postgres, logs-conformance).
-    # One gate names every failing test of both halves.
-    main_status=0
-    just test-rust-main || main_status=$?
-    if ((main_status != 0)); then
-      collect_named test-rust-clock
-      exit "$main_status"
+    if [[ "$form" == full ]]; then
+      # The clock tests only wait, so they run beside everything below.
+      background test-rust-clock
+      # Run the two full-core nextest suites one after the other, then overlap the
+      # small post-suites (code-adapter, python, postgres, logs-conformance).
+      # One gate names every failing test of both halves.
+      main_status=0
+      just test-rust-main || main_status=$?
+      if ((main_status != 0)); then
+        collect_named test-rust-clock
+        exit "$main_status"
+      fi
+      reap
+      {{rust_slice_env}} cargo nextest run --cargo-profile {{rust_slice_profile}} {{rust_machine_args}}
     fi
-    reap
-    {{rust_slice_env}} cargo nextest run --cargo-profile {{rust_slice_profile}} {{rust_machine_args}}
     post_jobs=()
     run_post() {
       local name="$1"; shift
@@ -1487,9 +1541,9 @@ check-gate: toolchain-check
       ) >"$logs/post-$name.log" 2>&1 &
       post_jobs+=("$!:$name")
     }
-    run_post code-adapter {{rust_slice_env}} cargo test --profile {{rust_slice_profile}} {{rust_code_adapter_args}}
+    [[ "$form" == web-only ]] || run_post code-adapter {{rust_slice_env}} cargo test --profile {{rust_slice_profile}} {{rust_code_adapter_args}}
     run_post idle-sessions python3 -m unittest discover -s tools -p ovh_machine_idle_sessions_test.py
-    run_post test-postgres just test-postgres
+    [[ "$form" == web-only ]] || run_post test-postgres just test-postgres
     run_post logs-conformance just logs-conformance
     post_status=0
     for job in "${post_jobs[@]}"; do
@@ -1500,6 +1554,15 @@ check-gate: toolchain-check
       if ((st != 0 && post_status == 0)); then post_status=$st; fi
     done
     collect_named test-rust-clock
+    if ((post_status == 0)) && [[ "$form" == web-only ]]; then
+      [[ "$(bun tools/gate-scope.ts state)" == "$began" ]] || {
+        echo "The checkout changed during a web-only gate" >&2
+        exit 1
+      }
+    elif ((post_status == 0)) && [[ -n "$began" ]]; then
+      # Without a record the next web-only gate and the go-live ask for a full one.
+      if file="$(bun tools/gate-scope.ts record $began)"; then noted="recorded in $file"; fi
+    fi
     exit "$post_status"
 
 # Real diagnostic CLI, typed OTel fixture, query/metrics/tail/watch/RPC contracts.

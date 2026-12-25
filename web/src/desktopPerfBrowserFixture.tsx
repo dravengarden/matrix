@@ -227,7 +227,7 @@ function fixtureCapturePolicy() {
     providers: [],
     host_plugins: [],
     me: { account: "Performance fixture", user_id: "perf-fixture", role: "owner" as const },
-    frontend_performance_capabilities: ["ui_response_v1"],
+    frontend_performance_capabilities: ["ui_response_v1", "performance_aggregation_v1"],
     frontend_performance_scope: pilot ? "desktop-blink" as const : "off" as const,
   });
   return {

@@ -20,7 +20,7 @@ import {
 } from "./transcriptLoadingPresentation";
 import { type LoadedAncestorSegment, useSessionLineage } from "./useSessionLineage";
 import { desktopSize, glyphSize } from "./surface/desktopSize";
-import { LoadingLine, SkeletonConversation, UI_MOTION, UI_RADIUS } from "./ui";
+import { LoadingLine, LoadingSurface, SkeletonConversation, UI_MOTION, UI_RADIUS } from "./ui";
 
 const INITIAL_SEGMENT_ITEMS = 40;
 const SEGMENT_ITEMS_STEP = 60;
@@ -28,29 +28,31 @@ const ANCESTOR_SKELETON_TURNS = CONVERSATION_SKELETON_TURNS.slice(0, 3);
 
 function AncestorHistorySkeleton({ desktop }: { desktop: boolean }): React.JSX.Element {
   return (
-    <Box
-      data-ancestor-loading-skeleton
-      role="status"
-      aria-live="polite"
-      aria-label="Loading previous conversation"
-      sx={{
-        display: "flex",
-        flexDirection: "column",
-        gap: desktop ? 1.5 : 1.25,
-        pt: desktop ? 1.5 : 1,
-        pb: 0.75,
-        width: "100%",
-        minWidth: 0,
-        ...delayedLoadingReveal(UI_MOTION.asyncSpinnerDelayMs),
-      }}
-    >
-      <LoadingLine label="Loading previous conversation…" tone="neutral" size="xs" />
-      <SkeletonConversation
-        turns={ANCESTOR_SKELETON_TURNS}
-        compact={!desktop}
-        fadeEdge="top"
-      />
-    </Box>
+    <LoadingSurface name="ancestor_history" delayMs={UI_MOTION.asyncSpinnerDelayMs}>
+      <Box
+        data-ancestor-loading-skeleton
+        role="status"
+        aria-live="polite"
+        aria-label="Loading previous conversation"
+        sx={{
+          display: "flex",
+          flexDirection: "column",
+          gap: desktop ? 1.5 : 1.25,
+          pt: desktop ? 1.5 : 1,
+          pb: 0.75,
+          width: "100%",
+          minWidth: 0,
+          ...delayedLoadingReveal(UI_MOTION.asyncSpinnerDelayMs),
+        }}
+      >
+        <LoadingLine label="Loading previous conversation…" tone="neutral" size="xs" />
+        <SkeletonConversation
+          turns={ANCESTOR_SKELETON_TURNS}
+          compact={!desktop}
+          fadeEdge="top"
+        />
+      </Box>
+    </LoadingSurface>
   );
 }
 

@@ -9,6 +9,7 @@ struct Stuck {
     go_on: Notify,
     /// The actors that hang now, and the most there ever were.
     held: Mutex<(Vec<String>, usize)>,
+    panics: AtomicUsize,
 }
 
 impl ActorPackExecutor for Stuck {
@@ -20,6 +21,7 @@ impl ActorPackExecutor for Stuck {
         input: &Value,
     ) -> Result<Value> {
         if input["payload"] == "panic" {
+            self.panics.fetch_add(1, Ordering::SeqCst);
             panic!("a bug in the executor");
         }
         if input["payload"] == "hang" && self.hangs.load(Ordering::SeqCst) {
@@ -83,6 +85,7 @@ async fn home(path: &Path, hangs: bool) -> Result<Arc<Home>> {
         hangs: AtomicBool::new(hangs),
         go_on: Notify::new(),
         held: Mutex::default(),
+        panics: AtomicUsize::new(0),
     };
     let host = Home::new(writer, admission, Backend(Arc::default()), 128, stuck)
         .with_rust_actor(Inbox::<true>)
@@ -191,6 +194,18 @@ async fn packs_that_hang_delay_no_rust_actor() -> Result<()> {
     assert_eq!(pending, 2 * i64::try_from(packs.len())?);
     drop(host);
 
+    // Aborting the driver does not join a blocking look that still owns a
+    // ledger handle. Model process exit by waiting for the writer's lease.
+    let lease = std::fs::File::open(dir.path())?;
+    until("the old writer releases the Home", || {
+        match lease.try_lock() {
+            Ok(()) => true,
+            Err(std::fs::TryLockError::WouldBlock) => false,
+            Err(error) => panic!("cannot lock the Home: {error}"),
+        }
+    })
+    .await;
+    lease.unlock()?;
     let host = home(dir.path(), false).await?;
     let (stop, driver) = drive(&host);
     until("the queue is empty", || {
@@ -233,11 +248,16 @@ async fn one_pack_that_hangs_or_panics_holds_up_itself_only() -> Result<()> {
     // not show that: it counts as a failure of the entry.
     assert_eq!(host.executor.held.lock().1, 1);
     let failed = "SELECT attempts FROM deliveries WHERE recipient='broken'";
-    let failed: i64 = host
-        .ledger
-        .read(|db| Ok(db.query_row(failed, [], |r| r.get(0))?))?;
-    // On a busy host it has come back after its second already.
-    assert!(failed >= 1);
+    let attempts = || {
+        let count = |db: &Connection| Ok(db.query_row(failed, [], |r| r.get::<_, i64>(0))?);
+        usize::try_from(host.ledger.read(count).unwrap()).unwrap()
+    };
+    // A slow host has tried it again by now.
+    until("each panic counts once", || {
+        let panics = host.executor.panics.load(Ordering::SeqCst);
+        panics > 0 && attempts() == panics
+    })
+    .await;
     host.executor.go_on.notify_waiters();
     until("it goes on too", || {
         heard(&host, "stuck") == ["hang", "after"]

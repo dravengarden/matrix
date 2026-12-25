@@ -1104,6 +1104,8 @@ mod contexts;
 mod forks;
 #[path = "held_prompt_tests.rs"]
 mod held_prompts;
+#[path = "intake_tests.rs"]
+mod intake;
 #[path = "maintenance_tests.rs"]
 mod maintenance;
 #[path = "moved_draft_tests.rs"]

@@ -23,7 +23,7 @@ import type { SessionMeta } from "../protocol";
 import { statusColor } from "../SessionStatusDot";
 import type { FolderActivity } from "../sessionTree";
 import { glyphSize } from "../surface/desktopSize";
-import { SkeletonBlock, SkeletonLine } from "../ui/primitives/Loading";
+import { LoadingSurface, SkeletonBlock, SkeletonLine } from "../ui/primitives/Loading";
 
 export function FolderActivityBadges({
   activity,
@@ -322,37 +322,41 @@ export function LoadingState({ compact = false }: { compact?: boolean }): React.
   // down so the list reads as "settling" rather than a wall of identical bars.
   if (compact) {
     return (
-      <Stack data-boot-loading spacing={0.75} sx={{ px: 1, py: 1 }} aria-label="Loading sessions">
-        {[0, 1, 2, 3, 4].map((i) => (
-          <SkeletonBlock key={i} height={24} sx={{ opacity: 1 - i * 0.16 }} />
-        ))}
-        {reloadButton}
-      </Stack>
+      <LoadingSurface name="session_list">
+        <Stack data-boot-loading spacing={0.75} sx={{ px: 1, py: 1 }} aria-label="Loading sessions">
+          {[0, 1, 2, 3, 4].map((i) => (
+            <SkeletonBlock key={i} height={24} sx={{ opacity: 1 - i * 0.16 }} />
+          ))}
+          {reloadButton}
+        </Stack>
+      </LoadingSurface>
     );
   }
   // Main pane: a few transcript-shaped blocks (a short label + a message bubble),
   // alternating width + fading down, so it previews the conversation layout.
   return (
-    <Stack
-      spacing={2}
-      // EXPLICIT width (not width:100%): this renders inside a
-      // `width: max-content` centred container, where width:100% +
-      // intrinsic-less skeletons collapse to a thin sliver (the reported
-      // "thin line" bug). A fixed min(720, 90vw) gives the parent a definite
-      // width so the bubbles fill it.
-      sx={{ width: "min(720px, 90vw)", px: 2, py: 3 }}
-      aria-label="Loading conversation"
-      // Never save a screen that is itself a placeholder (bootSnapshot.ts).
-      data-boot-loading
-    >
-      {[0, 1, 2].map((row) => (
-        <Stack key={row} spacing={0.75} sx={{ width: "100%", opacity: 1 - row * 0.2 }}>
-          <SkeletonLine size="sm" width={glyphSize(row % 2 === 0 ? 180 : 130)} />
-          <SkeletonBlock height={row % 2 === 0 ? 46 : 34} radius="bubble" />
-        </Stack>
-      ))}
-      {reloadButton}
-    </Stack>
+    <LoadingSurface name="session_pane">
+      <Stack
+        spacing={2}
+        // EXPLICIT width (not width:100%): this renders inside a
+        // `width: max-content` centred container, where width:100% +
+        // intrinsic-less skeletons collapse to a thin sliver (the reported
+        // "thin line" bug). A fixed min(720, 90vw) gives the parent a definite
+        // width so the bubbles fill it.
+        sx={{ width: "min(720px, 90vw)", px: 2, py: 3 }}
+        aria-label="Loading conversation"
+        // Never save a screen that is itself a placeholder (bootSnapshot.ts).
+        data-boot-loading
+      >
+        {[0, 1, 2].map((row) => (
+          <Stack key={row} spacing={0.75} sx={{ width: "100%", opacity: 1 - row * 0.2 }}>
+            <SkeletonLine size="sm" width={glyphSize(row % 2 === 0 ? 180 : 130)} />
+            <SkeletonBlock height={row % 2 === 0 ? 46 : 34} radius="bubble" />
+          </Stack>
+        ))}
+        {reloadButton}
+      </Stack>
+    </LoadingSurface>
   );
 }
 

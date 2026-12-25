@@ -65,6 +65,8 @@ impl Store {
                 reservations: None,
                 pool,
                 artifacts,
+                #[cfg(any(test, feature = "test-support"))]
+                seeded: false,
                 database_path: None,
                 auth: std::sync::Arc::default(),
             })

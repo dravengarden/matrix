@@ -33,6 +33,7 @@ use crate::matrix_session_rules::{
 use crate::session_rows::{self as rows, Body, ClientId, PromptKey, SessionTables, Use};
 use crate::superagent::DispatchContext;
 
+mod changing;
 pub mod commands;
 pub mod deleting;
 mod desk;
@@ -89,6 +90,8 @@ pub enum Command {
         /// owner asks for the same prompt again.
         again: bool,
     },
+    /// The session takes over what waited in another one.
+    Change(Box<changing::Brought>),
     /// The session comes from the Hub, or goes back to it.
     Move(Box<import::Move>),
     /// What work done for the session wants of it.
@@ -152,6 +155,8 @@ pub struct Known {
     texts: shown::Texts,
     /// See [`Facts::prompts_held`].
     prompts_held: bool,
+    /// A change of the agent brings prompts that are held where they come from.
+    brings_hold: bool,
     /// For [`Rule::CameBack`], see [`rows::ended`].
     ended: bool,
     work: inbox::Rows,
@@ -363,7 +368,10 @@ impl RustActor for SessionActor {
     ) -> Result<Known> {
         let id = session(call.actor)?;
         if let ActorInput::Command(
-            Command::Decide { .. } | Command::Work { .. } | Command::Supervise { .. },
+            Command::Decide { .. }
+            | Command::Work { .. }
+            | Command::Supervise { .. }
+            | Command::Change(_),
         ) = input
         {
             self.may_act(id)?;
@@ -371,6 +379,7 @@ impl RustActor for SessionActor {
         let mut known = Known {
             generation: rows::generation(db, id)?,
             prompts_held: prompts_held(db, &self.payer(id))?,
+            brings_hold: false,
             messages: Vec::new(),
             request: None,
             texts: shown::Texts::new(),
@@ -380,6 +389,9 @@ impl RustActor for SessionActor {
         };
         if let ActorInput::Command(Command::Show) = input {
             known.texts = shown::texts(db, &self.cas, id)?;
+        }
+        if let ActorInput::Command(Command::Change(brought)) = input {
+            brought.look(db, id, &mut known, |from| self.payer(from))?;
         }
         if let ActorInput::Command(Command::Supervise { cmid, .. }) = input {
             let taken = rows::command(db, id, ClientId::Message(cmid))?.is_some()
@@ -501,6 +513,9 @@ impl RustActor for SessionActor {
             }
             ActorInput::Command(command @ Command::Supervise { .. }) => {
                 self.supervise(id, call.now_ms, state, command, known)
+            }
+            ActorInput::Command(Command::Change(brought)) => {
+                self.takes_over(id, call.now_ms, state, *brought, known)
             }
             ActorInput::Command(Command::Show) => {
                 let generation = known.generation.context("the Hub has this session")?;
@@ -914,7 +929,18 @@ impl Turn<'_> {
     fn decide(
         self,
         input: Input,
-        text: Option<Text>,
+        mut text: Option<Text>,
+        message: Option<String>,
+        request: Option<String>,
+    ) -> Result<Decision<Value, Reply>> {
+        self.decide_with(input, |_| text.take(), message, request)
+    }
+
+    /// `text` has that of each item which the command brings.
+    fn decide_with(
+        self,
+        input: Input,
+        mut text: impl FnMut(&str) -> Option<Text>,
         message: Option<String>,
         request: Option<String>,
     ) -> Result<Decision<Value, Reply>> {
@@ -948,7 +974,7 @@ impl Turn<'_> {
         let mut changes = Vec::new();
         self.prompt_moves(&out.state, ending, &mut changes);
         let (mut effects, mut wakes, mut sent) = (Vec::new(), Vec::new(), None);
-        let (mut text, mut texts) = (text, shown::Texts::new());
+        let mut texts = shown::Texts::new();
         for effect in out.effects {
             match effect {
                 Effect::Put { id } => {
@@ -959,7 +985,7 @@ impl Turn<'_> {
                         fits || late.is_some() || inherited,
                         "the session has too many prompts and drafts"
                     );
-                    let text = text.take().context("the command has no text")?;
+                    let text = text(&id).context("the command has no text")?;
                     let body = Body::stage(&self.actor.cas, serde_json::to_string(&text)?)?;
                     texts.insert(id.clone(), text);
                     changes.push(Change::Put { item: id, body });

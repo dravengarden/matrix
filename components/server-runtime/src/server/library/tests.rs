@@ -25,6 +25,7 @@ use crate::{
     store::preferences::faults::{KILL_AT, failing_at},
 };
 
+mod actor_routes;
 mod actors;
 mod agents;
 mod draft_routes;

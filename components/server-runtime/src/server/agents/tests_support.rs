@@ -8,12 +8,7 @@ use crate::store::provider_accounts::{Change, Mutation, MutationResult};
 /// A named Codex Account with an explicit, reversible owner-only policy.
 pub async fn deny_account(state: &AppState) -> ProviderAccountId {
     // Named accounts need the Service gate, as in production.
-    let report = crate::config::check_text(
-        crate::config::Scope::Service,
-        "schema = 1\n[accounts]\nnative_claude_sessions = true\n",
-        None,
-    );
-    state.service_config.reload(&report).unwrap();
+    allow_named_accounts(state);
     let package = package("codex");
     let signed = provider_accounts::metadata::method(&package.manifest).unwrap();
     state.provider_catalog.install_fixture_package(package);
@@ -111,6 +106,16 @@ pub(in crate::server) fn changed_package(
     let source: cowboy_provider_sdk::StandardProviderSource =
         serde_json::from_value(source).unwrap();
     cowboy_provider_sdk::build_package(source.compile().unwrap()).unwrap()
+}
+
+/// The setting of the service without which no named account runs.
+pub(in crate::server) fn allow_named_accounts(state: &AppState) {
+    let report = crate::config::check_text(
+        crate::config::Scope::Service,
+        "schema = 1\n[accounts]\nnative_claude_sessions = true\n",
+        None,
+    );
+    state.service_config.reload(&report).unwrap();
 }
 
 pub(in crate::server) async fn seed(state: &AppState, provider: &str) -> Result<(String, String)> {
@@ -252,4 +257,59 @@ pub(super) fn signed_default(
         },
         Some(&format!("codex/{}", preset.id)),
     )
+}
+
+/// The owner signs in to this Codex account on this Machine, which is enrolled. All
+/// of it is a record in the Store.
+#[cfg(test)]
+pub(in crate::server) async fn signed_in(
+    store: &crate::store::Store,
+    (account, machine): (crate::provider_account::ProviderAccountId, &str),
+    (version, digest): (&str, &str),
+    contract: String,
+) {
+    use crate::provider_account::{NativeIdentity, NativeProfileReceipt};
+    use crate::store::provider_accounts::logins::{DispatchScope, NativeCompletion, Request};
+    let request = Request {
+        account_id: account,
+        machine_id: machine.to_owned(),
+        provider_version: version.to_owned(),
+        generation_digest: digest.to_owned(),
+        method: "chatgpt-subscription".into(),
+    };
+    let claim = store.claim_native_provider_login(OWNER_ID, "login", &request);
+    let claim = claim.await.unwrap();
+    let recipient = store.machine_encryption_public_key(machine).await.unwrap();
+    let scope = DispatchScope {
+        registry_revision: store.provider_accounts(OWNER_ID).await.unwrap().revision,
+        recipient_fingerprint: crate::digest::hex_sha256(recipient.unwrap().as_bytes()),
+    };
+    store
+        .with_provider_login_dispatch(OWNER_ID, "login", &claim, &scope, || Ok(()))
+        .await
+        .unwrap();
+    let done = NativeCompletion {
+        machine_id: request.machine_id,
+        recipient_fingerprint: scope.recipient_fingerprint,
+        profile: NativeProfileReceipt {
+            account_id: request.account_id,
+            provider_id: "codex".into(),
+            request_id: claim.receipt.request_id,
+            generation: claim.receipt.native_generation.unwrap(),
+            method: request.method,
+            provider_version: request.provider_version,
+            generation_digest: request.generation_digest,
+            auth_contract_fingerprint: contract,
+            identity: NativeIdentity {
+                authority: "chatgpt".into(),
+                subject: "fixture".into(),
+                tenant: Some("fixture".into()),
+            },
+        },
+    };
+    let stored = store.record_native_login_completion(OWNER_ID, "login", &done);
+    stored.await.unwrap();
+    let revision = scope.registry_revision;
+    let bound = store.bind_native_login_identity(OWNER_ID, "login", &done, revision);
+    bound.await.unwrap();
 }

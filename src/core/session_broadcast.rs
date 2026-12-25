@@ -24,6 +24,27 @@ fn visible_provider_offer<'a>(
     })
 }
 
+/// Why the last start of an exited session was refused. It is the detail of
+/// its last status, so it is stored with it, and ends with the next one. It is
+/// shown only: no wait is recorded, which maintenance would retry.
+fn refused_start(session: &Session) -> Option<&str> {
+    if session.meta.status != Status::Exited {
+        return None;
+    }
+    let last = session
+        .log
+        .iter()
+        .rev()
+        .find_map(|entry| match &entry.event {
+            Event::Lifecycle { status, detail } => Some((*status, detail.as_deref())),
+            _ => None,
+        });
+    match last {
+        Some((Status::Exited, Some(detail))) if wait_reason::refused_start(detail) => Some(detail),
+        _ => None,
+    }
+}
+
 fn derive_session_meta(
     hub: &Hub,
     session: &Session,
@@ -39,6 +60,13 @@ fn derive_session_meta(
     // clock badge can show it, without shipping the drafts here.
     meta.next_schedule_ms = hub.schedules(session).into_iter().min();
     meta.paused = hub.waiting(session).paused;
+    if meta.resource_wait.is_none()
+        && let Some(reason) = refused_start(session)
+    {
+        meta.resource_wait_kind = wait_reason::kind(reason);
+        meta.resource_wait_action = wait_reason::action(reason);
+        meta.resource_wait = Some(reason.to_owned());
+    }
     meta.provider_update_available =
         visible_provider_offer(session, offers).map(|offer| ProviderUpdateAvailable {
             version: offer.version.clone(),

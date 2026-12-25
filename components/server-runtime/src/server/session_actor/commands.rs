@@ -5,8 +5,9 @@ use anyhow::{Context as _, Result};
 use futures::future::BoxFuture;
 use matrix_codeact_runtime::bluegreen_pool::PoolBackend;
 
-use super::{Command, Refused, Reply, Text, asked, give, queue::now_ms};
+use super::{Command, PREFIX, Refused, Reply, Text, asked, give, queue::now_ms};
 use crate::{
+    actor_ledger::{PromptPayer, prompt_holds},
     actor_runtime::{ActorPackExecutor, ActorRuntimeHost},
     core::{ActorFacts, Hub},
     matrix_session_rules::{
@@ -14,7 +15,9 @@ use crate::{
         work,
     },
     server::{
-        actor_commands::{ActorCommand, ActorCommands, Answer, Moved, OpenLease, Transfer},
+        actor_commands::{
+            ActorCommand, ActorCommands, Answer, Changes, HeldPrompts, Moved, OpenLease, Transfer,
+        },
         managed_calls::moved_session::Desk,
     },
 };
@@ -48,6 +51,13 @@ pub enum Fault {
 }
 
 impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Commands<B, E> {
+    fn payer(&self, session: &str) -> PromptPayer {
+        PromptPayer::new(
+            format!("{PREFIX}{session}"),
+            self.hub.session_account(session),
+        )
+    }
+
     #[must_use]
     pub fn new(host: Arc<ActorRuntimeHost<B, E>>, scope: String, hub: Hub) -> Self {
         Self {
@@ -72,6 +82,10 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Commands<B, E> {
         #[cfg(test)]
         let fault = fault.filter(|fault| *fault != Fault::Nothing);
         #[cfg(test)]
+        let step = op.rsplit('/').next().unwrap_or_default();
+        #[cfg(test)]
+        crate::store::preferences::faults::hit(&format!("before {step}"))?;
+        #[cfg(test)]
         if fault == Some(Fault::DiesBefore) {
             self.died.notify_one();
             std::future::pending::<()>().await;
@@ -82,6 +96,8 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Commands<B, E> {
             "the ledger failed"
         );
         let reply = asked(&self.host, &self.scope, session, (op, now_ms()), command).await;
+        #[cfg(test)]
+        crate::store::preferences::faults::hit(&format!("after {step}"))?;
         #[cfg(test)]
         if fault == Some(Fault::DiesAfter) {
             self.died.notify_one();
@@ -184,6 +200,10 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Commands<B, E> {
 }
 
 impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> ActorCommands for Commands<B, E> {
+    fn changes(self: Arc<Self>) -> Arc<dyn Changes> {
+        self
+    }
+
     fn give(&self, command: ActorCommand) -> BoxFuture<'_, Answer> {
         Box::pin(self.ask(command))
     }
@@ -231,5 +251,32 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> ActorCommands for
 
     fn open_transfers(&self) -> Result<Vec<(String, String)>> {
         self.open()
+    }
+
+    fn held_prompts<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Result<Vec<HeldPrompts>>> {
+        let payer = self.payer(session);
+        let host = Arc::clone(&self.host);
+        let read = move || {
+            let holds = host.ledger().read(|db| prompt_holds(db, &payer))?;
+            let told = holds.into_iter().map(|hold| HeldPrompts {
+                id: hold.id,
+                since_ms: hold.held_at_ms,
+                account: !hold.actor.starts_with(PREFIX),
+            });
+            Ok(told.collect())
+        };
+        Box::pin(async move { tokio::task::spawn_blocking(read).await? })
+    }
+
+    fn release_prompts<'a>(
+        &'a self,
+        session: &'a str,
+        holds: Vec<i64>,
+    ) -> BoxFuture<'a, Result<()>> {
+        let payer = self.payer(session);
+        let host = Arc::clone(&self.host);
+        // An ID is never used again, so a second release ends no later hold.
+        let release = move || host.release_prompts(payer, holds);
+        Box::pin(async move { tokio::task::spawn_blocking(release).await? })
     }
 }

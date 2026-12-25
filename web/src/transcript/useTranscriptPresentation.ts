@@ -18,6 +18,7 @@ import {
 import { transcriptLocalRows } from "../outgoingDelivery";
 import type { Envelope, Status } from "../protocol";
 import { retainUnpresentedOptimistic } from "../sendImagePreviews";
+import { useSettledState } from "../settledState";
 import { canonicalTimeline, type QueuedMessage, useStoreSelector } from "../store";
 import { useOutgoingTranscriptRows } from "../useOutgoingQueue";
 import type { PendingTranscriptMessage } from "./pendingTranscriptMessage";
@@ -59,8 +60,8 @@ function useConversationClearAnimation(
 } {
   const liveItemsRef = useRef(liveItems);
   liveItemsRef.current = liveItems;
-  const [exitItems, setExitItems] = useState<typeof liveItems | null>(null);
-  const [clearPhase, setClearPhase] = useState<"idle" | "exit" | "enter">("idle");
+  const [exitItems, setExitItems] = useSettledState<typeof liveItems | null>(null);
+  const [clearPhase, setClearPhase] = useSettledState<"idle" | "exit" | "enter">("idle");
   useEffect(() => {
     setExitItems(null);
     setClearPhase("idle");

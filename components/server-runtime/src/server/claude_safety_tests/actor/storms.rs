@@ -12,7 +12,7 @@ use crate::{
 
 const ACTOR: &str = "session:s";
 /// The size of the limit on the automatic prompts of a session.
-const PROMPTS: usize = 40;
+pub(super) const PROMPTS: usize = 40;
 
 async fn next(directory: &Path, machine: &Machine) -> Actors {
     let (mut actors, told) = shown(directory, machine).await;
@@ -22,7 +22,7 @@ async fn next(directory: &Path, machine: &Machine) -> Actors {
 }
 
 /// A Controller whose guard acts, with the session "s".
-async fn guarded(directory: &Path, machine: &Machine) -> Actors {
+pub(super) async fn guarded(directory: &Path, machine: &Machine) -> Actors {
     let (mut actors, told) = shown(directory, machine).await;
     actors.add_session("s").await;
     actors.hub.hub().mark_session("s", SessionMark::Moved);
@@ -34,7 +34,7 @@ async fn guarded(directory: &Path, machine: &Machine) -> Actors {
 }
 
 /// The session has sent so many automatic prompts before.
-async fn sent_before(actors: &Actors, prompts: usize) {
+pub(super) async fn sent_before(actors: &Actors, prompts: usize) {
     let account = actors.hub.hub().session_account("s");
     let payer = PromptPayer::new(ACTOR.to_owned(), account);
     let ledger = actors.host.ledger();
@@ -56,11 +56,11 @@ fn automatic(id: &str) -> Command {
     command
 }
 
-fn held(actors: &Actors) -> Vec<Hold> {
+pub(super) fn held(actors: &Actors) -> Vec<Hold> {
     actors.host.ledger().read(holds).unwrap()
 }
 
-async fn until(actors: &Actors, what: &str, mut done: impl FnMut() -> bool) {
+pub(super) async fn until(actors: &Actors, what: &str, mut done: impl FnMut() -> bool) {
     for _ in 0..4_500 {
         if done() {
             return;
@@ -71,7 +71,7 @@ async fn until(actors: &Actors, what: &str, mut done: impl FnMut() -> bool) {
 }
 
 /// The person's client: it repeats a call that the guard slowed.
-async fn person_submits(host: &Host, id: &str) {
+pub(super) async fn person_submits(host: &Host, id: &str) {
     let (op, input) = (
         format!("session/s/client/{id}"),
         serde_json::to_value(submit(id)).unwrap(),
@@ -173,9 +173,10 @@ async fn a_worker_that_never_comes_is_not_started_without_end() {
     actors.end(End::Release).await;
 }
 
-/// Nothing was asked to start, so the prompt was free, however often it is refused.
+/// From the dispatcher on nobody knows what a Machine was asked for, also over a
+/// connection that came and went meanwhile. So only what does not get there is free.
 #[tokio::test]
-async fn a_prompt_that_asked_for_no_worker_costs_nothing() {
+async fn a_prompt_is_free_only_if_it_does_not_get_to_the_dispatcher() {
     let directory = tempfile::tempdir().unwrap();
     let machine = Machine::default();
     let hub = HubController::start(directory.path(), &machine).await;
@@ -183,10 +184,15 @@ async fn a_prompt_that_asked_for_no_worker_costs_nothing() {
     hub.add_session("held").await;
     begin(&host, "held").await;
     let request = decided(&host, "held", "a").await;
+    let mut other = request.clone();
+    other.actor = "session:other".into();
     hold_account(hub.state(), "held").await;
-    let reply = ask(&handler(&hub, &host), request).await;
-    assert_eq!(reply.outcome, EffectOutcome::NotApplied);
-    assert_eq!(reply.result[UNSTARTED], Value::Bool(true));
+    for (request, free) in [(other, true), (request, false)] {
+        let reply = ask(&handler(&hub, &host), request).await;
+        assert_eq!(reply.outcome, EffectOutcome::NotApplied);
+        assert_eq!(reply.result[UNSTARTED], Value::Bool(free));
+    }
+    assert!(machine.asked_to_start().is_empty());
     hub.end(End::Release).await;
 }
 
@@ -238,7 +244,7 @@ fn used(actors: &Actors) -> Vec<(String, i64)> {
     let read = |db: &crate::actor_ledger::Connection| {
         let mut query = db.prepare(
             "SELECT actor||' '||source,(used+3599999)/3600000 FROM guard_balances
-             WHERE source<>'prompts' ORDER BY 1",
+             ORDER BY 1",
         )?;
         let rows = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -248,7 +254,7 @@ fn used(actors: &Actors) -> Vec<(String, i64)> {
 
 /// 100 notices come while the Machine is away. Waiting costs nothing, so an hour is as
 /// good as these seconds, and no lane is held or slowed. Each notice is a prompt of its
-/// own, so once the Machine is back 40 leave by themselves and the owner is told.
+/// own, so once the Machine is back at most 40 leave by themselves and the owner is told.
 #[tokio::test]
 async fn a_machine_that_is_away_holds_no_lane_and_then_forty_notices_leave() {
     let directory = tempfile::tempdir().unwrap();
@@ -278,8 +284,10 @@ async fn a_machine_that_is_away_holds_no_lane_and_then_forty_notices_leave() {
         assert!(n < 300, "no hold: {}", actors.hub.explain().await);
     }
     tokio::time::sleep(Duration::from_secs(5)).await;
-    assert_eq!(machine.delivered().len(), left);
-    assert_eq!(state(&actors.host, "s").queue.len(), 100 - left);
+    // One may have got to the dispatcher before it knew that the Machine is away.
+    let arrived = machine.delivered().len();
+    assert!((left - 1..=left).contains(&arrived), "{arrived}");
+    assert_eq!(state(&actors.host, "s").queue.len(), 100 - arrived);
     let reasons: Vec<_> = held(&actors).iter().map(|hold| hold.reason).collect();
     assert_eq!(reasons, [HoldReason::Prompts]);
     actors.end(End::Release).await;

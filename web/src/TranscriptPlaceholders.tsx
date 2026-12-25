@@ -13,6 +13,7 @@ import {
   TranscriptLoadingFill,
   TranscriptSkeleton,
 } from "./transcript/TranscriptEmptyViews";
+import { LoadingSurface, UI_MOTION } from "./ui";
 
 export {
   ConversationEmptyView,
@@ -79,28 +80,30 @@ export function TranscriptViewportRestoreMask({ padding, provider, providerVersi
   providerDigest?: string | undefined;
 }): React.JSX.Element {
   return (
-    <Box
-      data-transcript-viewport-restore
-      role="status"
-      aria-live="polite"
-      aria-label="Restoring conversation position"
-      sx={{
-        position: "absolute",
-        inset: 0,
-        zIndex: 1,
-        overflow: "hidden",
-        px: `${padding}px`,
-        py: 2,
-        bgcolor: "background.default",
-        pointerEvents: "none",
-      }}
-    >
-      <TranscriptSkeleton
-        desktop
-        provider={provider}
-        providerVersion={providerVersion}
-        providerDigest={providerDigest}
-      />
-    </Box>
+    <LoadingSurface name="viewport_restore" delayMs={UI_MOTION.asyncSpinnerDelayMs}>
+      <Box
+        data-transcript-viewport-restore
+        role="status"
+        aria-live="polite"
+        aria-label="Restoring conversation position"
+        sx={{
+          position: "absolute",
+          inset: 0,
+          zIndex: 1,
+          overflow: "hidden",
+          px: `${padding}px`,
+          py: 2,
+          bgcolor: "background.default",
+          pointerEvents: "none",
+        }}
+      >
+        <TranscriptSkeleton
+          desktop
+          provider={provider}
+          providerVersion={providerVersion}
+          providerDigest={providerDigest}
+        />
+      </Box>
+    </LoadingSurface>
   );
 }
