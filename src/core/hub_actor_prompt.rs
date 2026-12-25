@@ -263,6 +263,14 @@ impl Hub {
         }
     }
 
+    /// The session is prepared. As [`Self::retry_resource_wait`] for the Hub's own: what
+    /// its actor got while it was still starting may start the worker. The actor hears of
+    /// the new status first, and decides.
+    pub(crate) fn wake_prepared_actor(&self, session_id: &str) {
+        let (by, row, revive) = (queue::Drain::Automatic, None, true);
+        self.tell_actor(session_id, Rule::Drain { by, row, revive });
+    }
+
     /// Whether a prompt of the session's actor is on its way.
     #[must_use]
     pub fn sends_actor_prompt(&self, session_id: &str) -> bool {
