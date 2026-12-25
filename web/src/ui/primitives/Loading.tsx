@@ -1,5 +1,6 @@
 import { Box, Skeleton, type SxProps, type Theme } from "@mui/material";
-import type { ReactNode } from "react";
+import { createContext, type ReactNode, useContext, useEffect } from "react";
+import { type LoadingSurfaceName, markPlaceholder } from "./loadingMarks";
 import {
   UI_RADIUS,
   UI_SPACE,
@@ -11,6 +12,28 @@ import {
 import { LoadingMark } from "./StatusBadge";
 import { Text } from "./layout";
 import { useUiTokens } from "./useUiTokens";
+
+/** Set inside a `LoadingSurface`, which already counts what it contains. */
+const Counted = createContext(false);
+
+/**
+ * Names the place a placeholder stands in, for the flicker signals
+ * (docs/ui-continuity.md). It draws nothing and holds no state. Pass the
+ * reveal delay of a placeholder that mounts hidden, so that an unrevealed one
+ * does not count as shown.
+ */
+export function LoadingSurface({
+  name,
+  delayMs = 0,
+  children,
+}: {
+  name: LoadingSurfaceName;
+  delayMs?: number | undefined;
+  children: ReactNode;
+}): React.JSX.Element {
+  useEffect(() => markPlaceholder(name, delayMs), [name, delayMs]);
+  return <Counted.Provider value={true}>{children}</Counted.Provider>;
+}
 
 export interface LoadingLineProps {
   label: string;
@@ -213,6 +236,8 @@ export interface SkeletonConversationProps {
 /**
  * Inert conversation-shaped loading content. Its parent owns the reading
  * gutter, bounded space (if any), accessible status and loading lifecycle.
+ * Without a faded edge it stands for the whole conversation, and counts as that
+ * place unless a `LoadingSurface` around it names another one.
  */
 export function SkeletonConversation({
   turns = DEFAULT_TURNS,
@@ -221,6 +246,8 @@ export function SkeletonConversation({
   compact = false,
   sx,
 }: SkeletonConversationProps): React.JSX.Element {
+  const whole = !useContext(Counted) && fadeEdge === undefined;
+  useEffect(() => (whole ? markPlaceholder("conversation") : undefined), [whole]);
   const mask = fadeEdge
     ? `linear-gradient(to ${fadeEdge === "top" ? "bottom" : "top"}, transparent, var(--cb-text-primary) 18%)`
     : undefined;
