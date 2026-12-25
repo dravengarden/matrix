@@ -49,6 +49,11 @@ enum Mark {
     Held { reason: String },
 }
 
+/// Whether this mark says that the actor has the session, and nothing is on its way.
+pub(in crate::store) fn has_moved(mark: &str) -> bool {
+    matches!(serde_json::from_str(mark), Ok(Mark::Moved { .. }))
+}
+
 /// A session that the Hub must not restore from its rows in the main Store.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LeftOut {

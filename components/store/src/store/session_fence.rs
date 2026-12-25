@@ -58,7 +58,10 @@ pub(in crate::store) const HAS_LEFT: &str = "SELECT EXISTS(SELECT 1 FROM setting
 /// The code and the text of a refusal of new work.
 pub const HAS_MOVED: &str = "session_has_moved";
 pub const NO_NEW_WORK: &str = "this session has moved to the new session store, which cannot \
-     start calls, commands, subagents, workflows or watches yet; nothing was started";
+     start calls, subagents, workflows or watches yet; nothing was started";
+/// No command either, because only the actor of a session grants a lease.
+pub const NOBODY_HAS_IT: &str = "this session is moving, or somebody has to look at it first; \
+     no command was started";
 
 /// Whether this write failed because its session has left the main Store.
 #[must_use]
@@ -135,6 +138,74 @@ pub async fn open(db: &mut SqliteConnection, session: &str) -> Result<String> {
         .await
         .context("open the fence of a session")?;
     mark.context("this session has no fence")
+}
+
+/// How a transaction that records new work stands to the fence of its session.
+#[must_use]
+pub(in crate::store) enum Pass {
+    /// The session is not an actor's.
+    NoFence,
+    /// Its actor has granted a lease. `fence_again` puts the fence back.
+    Open(String),
+    /// It moves, is held, or has granted nothing.
+    Refused,
+}
+
+impl super::SqliteStorage {
+    /// Let the row of leased work in. Without a lease the fence stays closed.
+    pub(in crate::store) async fn pass_fence(
+        tx: &mut SqliteConnection,
+        session: &str,
+        leased: bool,
+    ) -> Result<Pass> {
+        let left: bool = sql::query_scalar(HAS_LEFT)
+            .bind(session)
+            .fetch_one(&mut *tx)
+            .await?;
+        if !left {
+            return Ok(Pass::NoFence);
+        }
+        if !leased {
+            return Ok(Pass::Refused);
+        }
+        let mark = open(tx, session).await?;
+        if super::session_marks::has_moved(&mark) {
+            return Ok(Pass::Open(mark));
+        }
+        close(tx, session, &mark).await?;
+        Ok(Pass::Refused)
+    }
+
+    pub(in crate::store) async fn fence_again(
+        tx: &mut SqliteConnection,
+        session: &str,
+        pass: Pass,
+    ) -> Result<()> {
+        match pass {
+            Pass::Open(mark) => close(tx, session, &mark).await,
+            Pass::NoFence | Pass::Refused => Ok(()),
+        }
+    }
+}
+
+/// No session of PostgreSQL ever has an actor.
+#[allow(clippy::unused_async, reason = "the same calls for both databases")]
+impl super::PostgresStorage {
+    pub(in crate::store) async fn pass_fence(
+        _: &mut sqlx::PgConnection,
+        _: &str,
+        _: bool,
+    ) -> Result<Pass> {
+        Ok(Pass::NoFence)
+    }
+
+    pub(in crate::store) async fn fence_again(
+        _: &mut sqlx::PgConnection,
+        _: &str,
+        _: Pass,
+    ) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// Put back the fence that [`open`] took away.

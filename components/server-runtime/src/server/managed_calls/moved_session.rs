@@ -1,7 +1,7 @@
 //! Calls, commands and watches of sessions that have moved into the ledger.
 //! Their rows are still in the main Store, so each step here has two commits,
 //! and either may be missing after a crash. The commands are those of
-//! `matrix_session_rules::work`; nothing in production gives them yet.
+//! `matrix_session_rules::work`.
 //!
 //! No answer proves nothing: the caller changes nothing and comes back.
 
@@ -11,6 +11,8 @@ use cowboy::matrix_session_rules::work::{
 };
 
 use crate::store::{NoticeDeliveryState, Store};
+
+pub mod follow;
 
 #[cfg(test)]
 pub(in crate::server) mod tests;

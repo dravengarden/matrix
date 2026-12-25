@@ -1,6 +1,7 @@
 //! Controller orchestration for Target Machine background commands
 //! (`docs/antigravity-d3-background-commands.md` §5–§6).
 
+pub(super) mod leased;
 pub mod reconcile;
 pub mod rules;
 pub mod start;
@@ -12,7 +13,8 @@ use std::time::Duration;
 
 use parking_lot::Mutex;
 
-use super::{AppState, task_actor::starts::Starts};
+use super::{AppState, managed_calls::moved_session::follow::Follower, task_actor::starts::Starts};
+use crate::core::WorkOwner;
 use crate::machine_control::background_command::{
     BackgroundCommandRpcError, stop_session_background_commands,
 };
@@ -53,6 +55,10 @@ pub struct Coordinator {
     sessions_with_bg: Mutex<HashSet<String>>,
     /// Whole starts for the actors of commands, once these have moved.
     starts: Starts,
+    /// Of the sessions with actors.
+    follower: Follower,
+    /// Notices that came while nobody had their session.
+    kept: Mutex<Vec<(String, String)>>,
 }
 
 impl Coordinator {
@@ -202,6 +208,22 @@ pub async fn start_command(
     state: &Arc<AppState>,
     params: StartParams,
 ) -> Result<StartOutcome, CommandError> {
+    if state.hub.work_owner(&params.session_id) != WorkOwner::Actor {
+        return admit_and_start(state, params).await;
+    }
+    // Between its lease and its start there is more than one commit, and a caller that
+    // goes away must not stop it halfway.
+    let state = Arc::clone(state);
+    let started = tokio::spawn(async move { admit_and_start(&state, params).await });
+    started
+        .await
+        .unwrap_or_else(|error| Err(CommandError::Internal(error.to_string())))
+}
+
+async fn admit_and_start(
+    state: &Arc<AppState>,
+    params: StartParams,
+) -> Result<StartOutcome, CommandError> {
     let Some(store) = state.store.as_ref() else {
         return Err(CommandError::Refused {
             code: "store_unavailable".into(),
@@ -241,6 +263,10 @@ pub async fn start_command(
         });
     }
 
+    // Asked before anything is marked: a caller that goes away while this waits leaves
+    // nothing behind.
+    let through_actor = (store.background_commands_have_moved().await)
+        .map_err(|error| CommandError::Internal(format!("{error:#}")))?;
     let now = now_ms();
     let deadline_ms =
         now.saturating_add(i64::try_from(params.timeout_seconds * 1000).unwrap_or(600_000));
@@ -255,23 +281,26 @@ pub async fn start_command(
         .clone()
         .unwrap_or_else(|| params.workspace_root.clone());
 
-    let admitted = match store
-        .admit_background_command(AdmitBackgroundCommand {
-            command_id: command_id.clone(),
-            session_id: params.session_id.clone(),
-            owner_user_id: params.owner_user_id.clone(),
-            provider_account_id: params.provider_account_id.clone(),
-            target_machine_id: params.target_machine_id.clone(),
-            operation_id: params.operation_id.clone(),
-            args_hash,
-            expected_clear_generation: params.expected_clear_generation,
-            command_preview: params.command.clone(),
-            cwd: cwd_display,
-            deadline_ms,
-            now_ms: now,
-        })
-        .await
-    {
+    let new = AdmitBackgroundCommand {
+        command_id: command_id.clone(),
+        session_id: params.session_id.clone(),
+        owner_user_id: params.owner_user_id.clone(),
+        provider_account_id: params.provider_account_id.clone(),
+        target_machine_id: params.target_machine_id.clone(),
+        operation_id: params.operation_id.clone(),
+        args_hash,
+        expected_clear_generation: params.expected_clear_generation,
+        command_preview: params.command.clone(),
+        cwd: cwd_display,
+        deadline_ms,
+        now_ms: now,
+    };
+    let admitted = match state.hub.work_owner(&params.session_id) {
+        WorkOwner::Actor => leased::admit(state, store, new).await,
+        WorkOwner::Hub => store.admit_background_command(new).await,
+        WorkOwner::Nobody => leased::known(store, new).await,
+    };
+    let admitted = match admitted {
         Ok(AdmitBackgroundCommandOutcome::Admitted(rec)) => rec,
         Ok(AdmitBackgroundCommandOutcome::Replayed(rec)) => {
             return Ok(StartOutcome::Replayed(rec));
@@ -291,15 +320,8 @@ pub async fn start_command(
     state
         .background_commands
         .note_session_active(&admitted.session_id);
-    match store.background_commands_have_moved().await {
-        Ok(false) => {}
-        Ok(true) => return start::through_actor(state, store, admitted, params).await,
-        // Nothing was asked yet, and the next question to the Machine ends it.
-        Err(err) => {
-            let id = &admitted.command_id;
-            state.background_commands.clear_inflight(id);
-            return Err(CommandError::Internal(format!("{err:#}")));
-        }
+    if through_actor {
+        return start::through_actor(state, store, admitted, params).await;
     }
     let (tx, rx) = tokio::sync::oneshot::channel();
     spawn_detached_start(Arc::clone(state), admitted.clone(), params, tx);
@@ -421,6 +443,7 @@ async fn settle_start_refusal(
     state
         .background_commands
         .clear_inflight(&admitted.command_id);
+    leased::follow_soon(state, &admitted.session_id, &admitted.command_id);
     if post_return {
         if let Some(rec) = settled {
             submit_bg_notice_if_enqueued(state, &rec).await;
@@ -701,11 +724,13 @@ pub async fn handle_terminal_report(
     if !was_terminal && notice {
         submit_bg_notice_if_enqueued(state, &settled).await;
     }
+    leased::follow_soon(state, &settled.session_id, &settled.command_id);
     Some(settled)
 }
 
 /// Submit `bg-command-notice:<command_id>` to Hub if its durable notice row is
-/// still unclaimed `enqueued`.
+/// still unclaimed `enqueued`. A session with an actor queues it itself, see
+/// [`leased`], and what is for a session that nobody has stays in the Store.
 pub async fn submit_bg_notice_if_enqueued(state: &Arc<AppState>, record: &BackgroundCommandRecord) {
     let Some(store) = state.store.as_ref() else {
         return;
@@ -716,6 +741,14 @@ pub async fn submit_bg_notice_if_enqueued(state: &Arc<AppState>, record: &Backgr
     let parent = &record.session_id;
     let completion_id = completion_id_for_bg_command(&record.command_id);
     let _commit_guard = state.hub.pending_commit_lock(parent).await;
+    match state.hub.work_owner(parent) {
+        WorkOwner::Hub => {}
+        WorkOwner::Actor => return,
+        WorkOwner::Nobody => {
+            let mut kept = state.background_commands.kept.lock();
+            return kept.push((parent.clone(), completion_id));
+        }
+    }
     let Ok(Some(notice)) = store
         .background_command_notice(parent, &completion_id)
         .await
@@ -761,6 +794,11 @@ pub async fn withdraw_notice_with_reason(
     command_id: &str,
     reason: &str,
 ) {
+    match state.hub.work_owner(session_id) {
+        WorkOwner::Hub => {}
+        WorkOwner::Actor => return leased::withdraw(state, session_id, command_id, reason).await,
+        WorkOwner::Nobody => return,
+    }
     let completion_id = completion_id_for_bg_command(command_id);
     let _commit_guard = state.hub.pending_commit_lock(session_id).await;
     if let Some(store) = state.store.as_ref() {

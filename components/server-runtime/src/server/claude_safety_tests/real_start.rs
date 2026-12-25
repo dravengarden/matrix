@@ -32,6 +32,7 @@ use crate::server::transcript_moves::{Mover, TranscriptMoves};
 use crate::server::{RuntimeHealth, open_persistence, peer_notices, provider_accounts};
 use crate::store::fixtures::transcript_gate;
 
+mod commands;
 mod sessions;
 mod unmoved;
 

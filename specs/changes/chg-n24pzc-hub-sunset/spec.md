@@ -1393,6 +1393,7 @@ back at once.
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/prompts.rs::a_prompt_with_a_record_never_leaves_by_a_start_after_a_kill`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/prompts.rs::a_prompt_that_no_frame_had_waits_in_the_queue_after_a_lost_connection`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/prompts.rs::a_prompt_whose_record_is_refused_leaves_once_after_a_restart_alike_in_the_hub`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/prompts.rs::a_prompt_returned_by_a_lost_connection_meets_a_live_worker_alike_in_the_hub`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/prompts.rs::a_resume_wakes_only_a_sleeping_worker_alike_in_the_hub_and_with_an_actor`
 - Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests.rs::a_handoff_stores_its_record_and_the_queue_together_or_neither`
 - Verified-by: `test:components/store/src/store/session_fence_tests.rs::everything_that_moves_is_fenced`
@@ -3882,6 +3883,91 @@ queue a notice that the actor has sent.
   the actor, in either order and again after a restart. Each notice is queued
   once, only the actor's side changes its row, and the Hub queues nothing. The
   test needs the owner table of the session actor and is written with it.
+
+##### Work of a session with an actor
+
+Decided by the coordinator on 2026-12-24. **The rows of work stay in the main Store
+until the last session has moved**, those of Claude included. Only then does the
+format `WORK` come into use. So a session of the Hub keeps the
+path of today, and a session with an actor uses the same rows with a lease.
+
+The kinds come one at a time: commands, watches, calls with their approvals, then
+workflows. A kind that is not ready is refused with `session_has_moved`. Subagents
+and swarms are refused until Stage 10.
+
+**Two databases, one order.** The ledger has the lease and the notice, the main Store
+has the row of the work and the row of its notice. No commit covers both. The ID of
+the work is new, and every step can be repeated:
+
+| Step | Where | A crash after it |
+| --- | --- | --- |
+| 1. `Lease`, with a deadline | Ledger | There is a lease and no row. The start ends the lease; without a start its deadline does. Nothing has started |
+| 2. The row, `starting` | Main Store | The start gives `Keep`. The Machine does not know the command, so the reconciliation of today ends it as lost and forbids its start for good. The agent is told |
+| 3. `Keep` | Ledger | The same. If the lease is over, the row ends and nothing has started |
+| 4. Start on the Machine | Machine | The reconciliation of today finds out whether it runs. Nobody gives a second start |
+| 5. The end, and the row of the notice | Main Store, one commit | The start finds the waiting notice and goes on with 6 |
+| 6. `Tell`, which ends the lease in the same commit | Ledger | The session knows the ID and queues nothing again. Its own state settles the row of 7 |
+| 7. The row of the notice ends, by what the session and its transcript say | Main Store | Repeated |
+
+- **The start of the work needs both**, the row and the answer `Kept`.
+- **The lease follows the row.** One function compares them and may run at any time:
+  no row means `End`; an open row `Keep`; a row that is over, but whose process is not
+  cleaned up, `Cleanup`; a row that is over `Tell`, or `End` if nobody has to be told.
+  It runs after each change, at the start, and with the reconciliation of every 30 s.
+  It leaves out work that this process is about to record.
+- **One owner of each notice.** Who has the session decides, asked each time: the Hub
+  queues for its own sessions only, and this function tells only sessions whose mark
+  says that they have moved. If the owner cannot be told, nothing happens until it can.
+- **An end waits** in the main Store while the session is held or moves, and while its
+  actor cannot be reached. A session in the Trash, or one that is paused, takes the
+  notice and sends it when it may. The end is never dropped.
+- **Taken back.** If the agent reads the result first, the session gets `Untell`. Only
+  if it has not sent the notice, the row ends as read.
+- **A move** is refused while there is work or a notice that is not settled, on both
+  sides. The way to the actor asks `session_work`. The way back asks for the leases
+  and notices of the session, and for rows of the main Store that still wait: a notice
+  that the session has withdrawn would otherwise be sent again by the Hub.
+- **The mark lets no other row in.** Only the transaction that records leased work
+  passes the fence, and only while the mark says `moved`.
+- **The wait for the way back ends.** The refusal is `work` or `notice`, shown like all
+  others. The command ends by itself or is stopped; the notice ends with its turn, when
+  the agent reads the result, or when a person takes it out of the queue.
+- **A deletion for good** first asks whether the session can come back. Only if nothing
+  but its work and notices keeps it, its commands are stopped and its notices taken
+  back. So a deletion that is refused for another reason stops nothing. If the owner
+  has restored the session meanwhile, nothing is stopped either. After a crash the next
+  round of the Trash does the rest.
+
+Built for commands:
+
+- Verified-by: `test:components/server-runtime/src/server/background_commands/leased/tests.rs::a_command_starts_with_a_lease_and_its_end_is_told_once`
+- Verified-by: `test:components/server-runtime/src/server/background_commands/leased/tests.rs::a_crash_at_any_step_of_a_start_starts_nothing_and_leaves_no_lease`
+- Verified-by: `test:components/server-runtime/src/server/background_commands/leased/tests.rs::a_start_without_an_answer_is_found_and_not_given_again`
+- Verified-by: `test:components/server-runtime/src/server/background_commands/leased/tests.rs::a_crash_while_an_end_is_told_tells_it_once`
+- Verified-by: `test:components/server-runtime/src/server/background_commands/leased/tests.rs::an_end_waits_while_the_session_is_held_or_moves`
+- Verified-by: `test:components/server-runtime/src/server/background_commands/leased/tests.rs::a_result_that_was_read_takes_the_notice_back`
+- Verified-by: `test:components/server-runtime/src/server/background_commands/leased/tests.rs::a_stop_ends_the_lease_and_tells_nobody`
+- Verified-by: `test:components/server-runtime/src/server/background_commands/leased/tests.rs::the_lease_lasts_until_the_command_is_cleaned_up`
+- Verified-by: `test:components/server-runtime/src/server/background_commands/leased/tests.rs::a_deletion_ends_the_commands_and_drops_their_notices`
+- Verified-by: `test:components/server-runtime/src/server/background_commands/leased/tests.rs::a_session_of_the_hub_has_no_lease`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/commands.rs::a_session_goes_home_and_back_between_two_commands`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/commands.rs::a_session_goes_home_after_the_turn_of_a_notice`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/commands.rs::a_session_goes_home_after_a_notice_that_nobody_can_confirm`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/commands.rs::a_deletion_leaves_the_commands_of_a_restored_session`
+- Verified-by: `test:components/server-runtime/src/server/background_commands/leased/tests.rs::nobody_starts_or_tells_anything_while_every_session_is_held`
+
+**The format `WORK` after that.** Decided by the coordinator on 2026-12-24: notices,
+watches, tasks, calls and workflows are one format, because the end of a work and its
+notice are one commit, so no ledger may have only some of them. Until the constants
+are changed, the code has five names for it, `NOTICES` to `WORKFLOWS`.
+
+- The move at a start by itself goes away. One explicit command moves all five.
+- The command refuses while any session is in the Hub. It has to check that itself:
+  new work asks the actor of its session for a lease, so a session of the Hub could
+  begin nothing any more.
+- It refuses when only some of the five are in the ledger.
+- **The way back is not built.** It is one for all five, an export into the main Store,
+  and has to be decided before this format is written.
 
 ##### The actor `notices:<session>`
 
