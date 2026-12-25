@@ -433,7 +433,7 @@ fn a_prompt_that_no_frame_had_waits_in_the_queue_after_a_lost_connection() {
 }
 
 /// The same loss while the Controller goes on, and then a stop. A worker runs when the
-/// next Controller starts, so the prompt may leave: at most once, and as in the Hub.
+/// next Controller starts, so the prompt leaves: exactly once, as in the Hub.
 #[test]
 fn a_prompt_returned_by_a_lost_connection_meets_a_live_worker_alike_in_the_hub() {
     let sends = [false, true].map(|home| {
@@ -474,5 +474,5 @@ fn a_prompt_returned_by_a_lost_connection_meets_a_live_worker_alike_in_the_hub()
         gone(dir);
         sent
     });
-    assert_eq!(sends[0], sends[1], "the Hub, then the actor");
+    assert_eq!(sends, [1, 1], "the Hub, then the actor");
 }
