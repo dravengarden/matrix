@@ -6,6 +6,7 @@ mod admission;
 mod driver;
 mod effects;
 mod envelope;
+pub mod guard;
 mod lanes;
 mod maintenance;
 mod names;

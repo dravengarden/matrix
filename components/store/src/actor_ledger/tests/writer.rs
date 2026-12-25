@@ -335,3 +335,66 @@ async fn a_stream_is_stored_while_a_backup_stops_background_work() -> Result<()>
     assert_eq!(ledger.collect_orphans()?, 0, "now the row keeps it");
     Ok(())
 }
+
+/// What `stalled_for` says once the writer has done what it has.
+fn quiet(ledger: &Ledger) -> bool {
+    let until = std::time::Instant::now() + Duration::from_secs(20);
+    while std::time::Instant::now() < until {
+        if ledger.stalled_for().is_zero() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    false
+}
+
+#[test]
+fn a_writer_that_does_not_commit_is_seen_without_asking_it() -> Result<()> {
+    let dir = tempdir()?;
+    let ledger = ledger(dir.path())?;
+    ledger.write(WriteClass::Control, |home| insert(home, b"a"))?;
+    assert!(quiet(&ledger), "an idle writer owes nothing");
+
+    // One job hangs. Nothing waits behind it, and nobody gets an answer.
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let other = ledger.clone();
+    let hangs = std::thread::spawn(move || {
+        other.write(WriteClass::Control, move |home| {
+            wait.recv().ok();
+            insert(home, b"b")
+        })
+    });
+    let until = std::time::Instant::now() + Duration::from_secs(20);
+    while ledger.stalled_for() < Duration::from_millis(60) {
+        assert!(std::time::Instant::now() < until, "nobody saw it");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    go.send(())?;
+    hangs.join().unwrap()?;
+    assert!(quiet(&ledger));
+    Ok(())
+}
+
+#[test]
+fn commits_that_all_fail_are_a_stall_and_the_first_good_one_ends_it() -> Result<()> {
+    let dir = tempdir()?;
+    let ledger = ledger(dir.path())?;
+    // As a full disk does it: the whole transaction is gone.
+    let fail = || {
+        let lost = ledger.write(WriteClass::Control, |home| {
+            home.db.execute_batch("ROLLBACK")?;
+            Ok(())
+        });
+        assert!(lost.is_err());
+    };
+    fail();
+    std::thread::sleep(Duration::from_millis(40));
+    fail();
+    std::thread::sleep(Duration::from_millis(5));
+    // The writer is idle now, and still nothing could be stored for that long.
+    assert!(ledger.stalled_for() >= Duration::from_millis(40));
+    ledger.write(WriteClass::Control, |home| insert(home, b"a"))?;
+    assert!(quiet(&ledger));
+    assert_eq!(bodies(&ledger)?, "a");
+    Ok(())
+}

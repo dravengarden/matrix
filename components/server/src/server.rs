@@ -4,6 +4,7 @@
 //! live in `cowboy-server-runtime` and are re-exported here so `routes.rs`,
 //! `serve()`, and `agent_api` compile in parallel via Cargo pipelining.
 
+use matrix_server_runtime::actor_runtime::guard;
 pub use matrix_server_runtime::server::*;
 mod blueprints;
 use cowboy::portolan::mirror::Mirror;
@@ -986,10 +987,11 @@ fn start_session_recovery(state: &Arc<AppState>) {
     }
 }
 
-/// The files of the Home, and the notices that wait for it.
+/// The files of the Home, the notices that wait for it, and where its alarms go.
 type HomeWork = (
     home_domains::Files,
     Option<crate::store::notices::start::NoticeHold>,
+    Option<PathBuf>,
 );
 
 /// From here on the notices wait, if they are to move into the Home.
@@ -999,13 +1001,23 @@ async fn open_home_files(
 ) -> anyhow::Result<(crate::project_placement::Store, HomeWork)> {
     let (placement, files) = home_domains::open_placement(args)?;
     let hold = home_domains::hold_work(store, &files).await;
-    Ok((placement, (files, hold)))
+    Ok((placement, (files, hold, args.alarm_directory.clone())))
+}
+
+/// Before the actors, so that it sees what stops them.
+async fn start_alarms(
+    home: Option<&home_admission_http::startup::OpenedHomeAdmission>,
+    state: &AppState,
+    directory: Option<PathBuf>,
+) -> Option<guard::AlarmThread> {
+    let ledger = home?.service.ledger().await?;
+    guard::start(state.store.clone(), ledger, directory)
 }
 
 async fn start_home_actors(
     home: Option<&home_admission_http::startup::OpenedHomeAdmission>,
     state: &Arc<AppState>,
-    (files, hold): HomeWork,
+    (files, hold, _): HomeWork,
 ) -> Option<Arc<home_domains::HomeDomains>> {
     startup_phases::done("home");
     let mut domains = None;
@@ -1106,6 +1118,7 @@ async fn serve_axum(
     )
     .await?;
     lifetime.connect_ledger(home.as_deref(), &state).await;
+    let alarms = start_alarms(home.as_deref(), &state, home_work.2.clone()).await;
     let home_domains = start_home_actors(home.as_deref(), &state, home_work).await;
     let transcript_moves = home_domains.as_ref().and_then(|domains| {
         let (ledger, floor) = domains.ledger();
@@ -1219,6 +1232,7 @@ async fn serve_axum(
         moves.shutdown().await;
     }
     state.session_maintenance.births.shutdown().await;
+    guard::stop(alarms).await;
     if let Some(home) = home
         && let Err(error) = home.shutdown().await
     {
@@ -1236,8 +1250,7 @@ async fn serve_axum(
         task.abort();
     }
     code_buffers.shutdown().await;
-    result?;
-    Ok(())
+    result
 }
 
 /// None without the actors of the sessions.

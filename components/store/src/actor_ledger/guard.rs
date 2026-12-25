@@ -610,14 +610,63 @@ impl Balance<'_> {
         }
         if used < limit.points * POINT / 2 {
             // It recovered by itself. The next time is a new one.
-            tx.prepare_cached(
-                "DELETE FROM guard_holds WHERE actor=? AND source=? AND reason=?
-                 AND (enforced=0 OR until_ms IS NOT NULL)",
-            )?
-            .execute([self.key.0, self.key.1, self.reason.as_str()])?;
+            let gone: Option<i64> = tx
+                .prepare_cached(
+                    "DELETE FROM guard_holds WHERE actor=? AND source=? AND reason=?
+                     AND (enforced=0 OR until_ms IS NOT NULL) RETURNING id",
+                )?
+                .query_row([self.key.0, self.key.1, self.reason.as_str()], |row| {
+                    row.get(0)
+                })
+                .optional()?;
+            if let Some(id) = gone {
+                end_alarms(tx, id, now)?;
+            }
         }
         Ok(())
     }
+}
+
+/// Say in the open transaction that a hold is gone. It may have two alarms: as a note,
+/// and as a real one.
+fn end_alarms(tx: &Connection, hold: i64, now: i64) -> Result<()> {
+    tx.prepare_cached(
+        "UPDATE guard_alarms SET ended_at_ms=? WHERE hold=? AND ended_at_ms IS NULL",
+    )?
+    .execute([now, hold])?;
+    Ok(())
+}
+
+/// Holds that are over although nobody has used their lane since: at least half of the
+/// balance is back, and they go on by themselves or were only noted, as
+/// [`Balance::charge`] asks for. What waits for the owner is never one of them.
+///
+/// # Errors
+/// When the ledger cannot be read.
+pub fn recovered_holds(db: &Connection, now: i64) -> Result<Vec<i64>> {
+    let mut ids = Vec::new();
+    // The whole Home first, so that a long list does not keep it.
+    for hold in select(
+        db,
+        &format!("WHERE until_ms<={now} OR enforced=0 ORDER BY actor,id LIMIT 1000"),
+    )? {
+        let limit = match hold.reason {
+            HoldReason::Home => HOME,
+            HoldReason::NewActors => NEW_ACTORS,
+            HoldReason::Prompts => prompts::limit(&hold.actor),
+            HoldReason::Lane => match Source::parse(&hold.source) {
+                Some(source) => source.limit(),
+                None => continue,
+            },
+            // They hold nothing.
+            HoldReason::Attempts | HoldReason::FailedTurns => continue,
+        };
+        let used = used(db, (&hold.actor, &hold.source), limit, now)?;
+        if used < limit.points * POINT / 2 {
+            ids.push(hold.id);
+        }
+    }
+    Ok(ids)
 }
 
 /// Forget balances that are full again: no limit gives back less than 12 points
@@ -628,6 +677,23 @@ pub(super) fn forget_full(tx: &Connection, now: i64) -> Result<()> {
 }
 
 impl HomeWriter {
+    /// Remove what [`recovered_holds`] finds, with the end of its alarms. Nothing is let
+    /// go by it: these lanes are served already.
+    ///
+    /// # Errors
+    /// When the ledger cannot be written.
+    pub fn end_recovered_holds(&mut self, now: i64) -> Result<usize> {
+        let tx = self.immediate()?;
+        let ids = recovered_holds(&tx, now)?;
+        for id in &ids {
+            tx.prepare_cached("DELETE FROM guard_holds WHERE id=?")?
+                .execute([id])?;
+            end_alarms(&tx, *id, now)?;
+        }
+        tx.commit()?;
+        Ok(ids.len())
+    }
+
     /// The owner lets it go on, with a full balance. `None` if it is gone.
     /// Nothing but a command of the owner may call this.
     ///
@@ -644,6 +710,7 @@ impl HomeWriter {
             "DELETE FROM guard_balances WHERE actor=? AND source=?",
             [&held.actor, &held.source],
         )?;
+        end_alarms(&tx, id, now_ms())?;
         tx.commit()?;
         self.work_queued = true;
         Ok(Some(held))
@@ -700,32 +767,39 @@ pub(super) fn hold(
         .prepare_cached("SELECT enforced FROM guard_holds WHERE actor=? AND source=? AND reason=?")?
         .query_row([actor, source, reason], |row| row.get(0))
         .optional()?;
-    tx.prepare_cached(
-        "INSERT INTO guard_holds(actor,source,reason,points,held_at_ms,until_ms,enforced)
-         VALUES(?,?,?,?,?,?,?) ON CONFLICT(actor,source,reason) DO UPDATE SET
-            until_ms=excluded.until_ms,enforced=max(enforced,excluded.enforced)",
-    )?
-    .execute(params![
-        actor,
-        source,
-        reason,
-        zero.points,
-        now,
-        zero.until_ms,
-        zero.enforced
-    ])?;
+    let id = tx
+        .prepare_cached(
+            "INSERT INTO guard_holds(actor,source,reason,points,held_at_ms,until_ms,enforced)
+             VALUES(?,?,?,?,?,?,?) ON CONFLICT(actor,source,reason) DO UPDATE SET
+                until_ms=excluded.until_ms,enforced=max(enforced,excluded.enforced)
+             RETURNING id",
+        )?
+        .query_row(
+            params![
+                actor,
+                source,
+                reason,
+                zero.points,
+                now,
+                zero.until_ms,
+                zero.enforced
+            ],
+            |row| row.get(0),
+        )?;
     // Again only if what was a note becomes a real one.
     if before.is_none_or(|enforced| zero.enforced && !enforced) {
-        alarm(tx, (actor, source), zero, now)?;
+        alarm(tx, (actor, source), zero, Some(id), now)?;
     }
     Ok(())
 }
 
-/// Owe the owner a word about it. Once for each call.
+/// Owe the owner a word about it. Once for each call. Without a `hold`, nothing ever
+/// says that it is over.
 pub(super) fn alarm(
     tx: &Connection,
     (actor, source): (&str, &str),
     zero: Zero,
+    hold: Option<i64>,
     now: i64,
 ) -> Result<()> {
     let to = if actor.is_empty() {
@@ -740,7 +814,7 @@ pub(super) fn alarm(
         .or_else(|| actor.strip_prefix("notices:"));
     tx.prepare_cached(
         "INSERT INTO guard_alarms(lane,reason,operation,session_id,count,pending,held_at_ms,
-            enforced) VALUES(?,?,?,?,?,?,?,?)",
+            enforced,waits,hold) VALUES(?,?,?,?,?,?,?,?,?,?)",
     )?
     .execute(params![
         format!("{source}>{actor}"),
@@ -750,7 +824,9 @@ pub(super) fn alarm(
         zero.points,
         waiting(tx, actor, source)?,
         now,
-        zero.enforced
+        zero.enforced,
+        zero.until_ms.is_none(),
+        hold
     ])?;
     Ok(())
 }

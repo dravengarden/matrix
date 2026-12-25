@@ -53,7 +53,7 @@ impl PromptPayer {
     }
 }
 
-fn limit(key: &str) -> Limit {
+pub(super) fn limit(key: &str) -> Limit {
     let Some(account) = key.strip_prefix(ACCOUNT) else {
         return SESSION_LIMIT;
     };
