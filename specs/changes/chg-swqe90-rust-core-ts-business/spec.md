@@ -2,9 +2,9 @@
 
 ## Context
 
-Status: **proposed**, revised after two design reviews. No product code exists. Work starts after the legacy Hub is gone
-(chg-n24pzc, Stage 11). Points marked **decided** come from the owner. All others are
-open until this change has been reviewed.
+Status: **proposed**, revised after two design reviews and a follow-up. No product code
+exists. Work starts after the legacy Hub is gone (chg-n24pzc, Stage 11). Points marked
+**decided** come from the owner. All others are open until this change has been reviewed.
 
 **Decided:**
 
@@ -45,6 +45,9 @@ estimated. Paths without a crate are in `components/server-runtime/src/`.
 - Reader and writer versions are numbers that the Pack declares
   (`deploy_activator/pack_host.rs:37`). Nothing compares them with stored states or
   queued messages. The preflight only asks `/healthz` [C].
+- After a restart the holds in the state of `quota-hold` are taken over and can decide a
+  dispatch (`server/quota_actor.rs:109`,
+  `components/store/src/account_controls/quota_hold.rs:340`) [C]. So it is no pure observer.
 - The Rust actor envelope and `contracts/actor-sdk-v1/types.ts` are written by hand
   twice [C].
 
@@ -58,16 +61,15 @@ For each business change, yes. For the whole stream of commits, only a little at
 | 200 before the migration | 81 | 74 | 37 | 8 |
 | 2,860 before the migration | 1,623 | 757 | 405 | 75 |
 
-[M], sorted by path, so coarse. A split alone would have spared Rust in 3 to 4% of
-commits. With all API gaps closed the upper bound is 11 to 23%. The platform itself was
-being built, and that is what most commits did. The share should rise when it is done
-[A]. The crate split and smaller gates help everybody; TypeScript helps only business
-code.
+[M], sorted by path, so coarse. A split alone would have spared Rust in 3 to 4% of commits.
+With all API gaps closed the upper bound is 11 to 23%. Most commits built the platform
+itself; the share should rise when it is done [A]. The crate split and smaller gates help
+everybody.
 
 Of the 37 mixed commits before the migration, 21 were pulled into Rust by a missing
 general API: views, routes and MCP operations 7, permit checks at each caller 7, approvals
 4, session succession 2, call context 1 [A, read by hand]. The host APIs of the later stages
-close these gaps, one at a time. Until then only changes inside an existing Pack gain.
+close these gaps, one at a time. Until then only rules of an existing Pack gain.
 
 ## Options & Trade-offs
 
@@ -90,7 +92,7 @@ close these gaps, one at a time. Until then only changes inside an existing Pack
 **Protobuf** (buf 1.76, protobuf-es 2.17) [M]: `buf breaking` found a removed variant, a
 rename, a changed type and a removed enum value, but let pass a new field that is needed
 and a lower limit. Missing fields become defaults, which is wrong for state that must be
-refused. Field numbers make renames free; we do not need that.
+refused.
 
 ## Decision & Invariants
 
@@ -124,9 +126,8 @@ line. **Kill test**: with all Packs stopped, sessions, sending, stopping and sig
 | Preferences, widgets, pinned docs, experiments, eval views, spec review, translation policy, usage views, catalogs | about 22,000 | TS | Business code. Security settings are the exception: Rust |
 | Operator commands and import code of the migration | with the Hub | gone | Stage 11 deletes `src/core.rs`, `src/core/` (48,300 lines with tests) and the main store |
 
-Being wrong about this costs most in the first four rows. A TypeScript rewrite there
-would be slower, and a mistake can cost an account. Being too careful costs little: the
-code already works.
+Being wrong about this costs most in the first four rows. Being too careful costs little:
+the code already works.
 
 **Rust actors that exist** [C]:
 
@@ -142,11 +143,17 @@ code already works.
 
 | | Host ABI | Business contracts |
 | --- | --- | --- |
-| Holds | Envelope of a turn, effects and their outcomes, wakes, limits, the parts of a Pack's state that Rust reads | State, commands, messages, replies, records and views of a domain |
+| Holds | Envelope of a turn, effects and their outcomes, wakes, limits, the projection of a Pack's state | State, commands, messages, replies, records and views of a domain |
 | Owner | Rust | The Pack that keeps the state or does the work |
 | Source | One contract file in the Rust crate `contract` | `contract.tsp` beside the Pack |
 | Generated | Rust types and TypeScript | TypeScript only. Rust reads the descriptor |
 | Changes | Rarely. Two ABI versions are served together | Daily |
+
+**Projection.** The few fields of a state that Rust reads have fixed names and types in the
+Host ABI. For `session-supervisor`: session, last session revision, notice, pending
+notifications and next check. Rust reads only these and ignores the rest; the descriptor
+checks the whole. Today Rust parses the full state and refuses an unknown field
+(`server/session_supervisor/mod.rs:135`) [C], so each new field would need a Rust change.
 
 A Pack that uses another one's contract imports it and carries the part it uses in its
 artifact, so the host can compare both without old files. Types are identified by
@@ -189,8 +196,7 @@ Strict TypeScript. It reads TypeSpec through the compiler's own API. Outputs:
 5. Random valid values and random damage, for tests
 
 Output is the same for the same input, and only changed files are written. The gate
-generates again and compares. Generated files are committed so that a reader and a
-reviewer see them.
+generates again and compares. Generated files are committed.
 
 **How brands work without a cast.** A type guard is the only way to make a branded value.
 There is one guard per scalar, and it is generated:
@@ -225,16 +231,14 @@ command variants) [M]:
 | Hostile descriptors: cycle, 60 levels, unknown kind, unknown version | All refused |
 
 The one difference is wanted: Rust takes only plain integers, so no exponent and no `-0`.
-`JSON.stringify` never writes those. In 814 samples both refused, but for another first
-reason. The reviews found defects in the trial; section 14 has them as test cases.
+`JSON.stringify` never writes those. Section 14 has the defects of the trial as test cases.
 
 **What this cannot prove**: that a value has the right meaning, that the sender may send
 it, or that it fits the present state. These stay checks of the reducer and of Rust.
 
 ### 5. Checks at runtime
 
-Static types are not enough. The code that wrote a state, a queued message or an effect
-can be older or newer than the code that reads it.
+The code that wrote a state, a message or an effect can be older or newer than its reader.
 
 | Point | Who | On failure |
 | --- | --- | --- |
@@ -247,38 +251,38 @@ The host has one place for the third check (`actor_runtime/turn.rs:138`) [C]. Co
 bytes under 1 µs, for a 231 KB state about 0.3 ms with parsing [M], in a turn of 4.8 ms p50
 and 9.8 ms p99 [M, chg-zvd8v2].
 
-A wrong shape cannot heal by waiting, so it parks at once. A parked entry blocks neither
-other actors nor a new version. A new version that can read it releases it.
+A wrong shape cannot heal by waiting, so it parks at once. A parked entry blocks no other
+actor. Whether it blocks a new contract depends on its kind (section 8, scan).
 
 ### 6. Limits of a descriptor
 
 The host compiles a descriptor once for each digest and shares it. Compilation is bounded:
 256 KB, 1,024 types, 8,192 nodes, 256 fields, 24 levels on the longest path through all
-references, 64 descriptors in memory. Fields, tags and names are unique. A comparison
-remembers each pair of types, so shared types cost nothing twice, and it reports at most 50
-findings. The work for a value is bounded by its bytes, at most 1 MiB.
+references, 64 descriptors in memory. Fields, tags and names are unique. A comparison visits
+each pair of types once and reports at most 50 findings. A value has at most 1 MiB.
 
 ### 7. One rule for compatibility
 
 **What any writer may write, every reader must be able to read.** It holds for state,
 commands, messages, effects, replies, records and views, for the new version and for the
 way back. A contract has two shapes: `read` is everything, `write` is everything without
-the `readOnly` parts. The host refuses to commit a `readOnly` part.
+the `readOnly` parts. The host refuses a commit that adds or changes a `readOnly` value. An
+equal value that the stored state already has in this field may stay, or be removed. So a
+version that went back can still write states which the newer one has touched.
 
 | Check | Meaning |
 | --- | --- |
 | `write`(old) within `read`(new) | The new version can take over |
-| `write`(new) within `read`(old) | The way back is free |
+| `write`(new) within `read`(old), and the scan finds nothing stored that `read`(old) lacks | The way back is free |
 | The same between a Pack and each Pack that uses its contract | The owner of a view or a reply is its writer, so its readers go first |
 
-So a new stored field, variant or value takes two switches: version 1 adds it as
-`readOnly`, version 2 removes the mark. Removing goes the other way: first `readOnly`,
-then a sweep in which the host gives each actor that still has it one turn to rewrite its
-state, then gone. No step compiles Rust, and each has a free way back. A new kind of
-meaning gets a new name. There is no version number, no upgrade or downgrade function and
-no field dropped by the host. State is stored with the digest of the contract that wrote
-it. Older releases ignore additional keys beside `state`
-(`actor_runtime/envelope.rs:217`) [C].
+So a new stored field, variant or value takes two switches: version 1 adds it as `readOnly`,
+version 2 removes the mark. Removing goes the other way: first `readOnly`, then a sweep in
+which the host gives each actor that still has it one turn to remove it. Only when a scan
+finds none left may it go from the contract. No step compiles Rust. A new kind of meaning
+gets a new name. There is no version number, no upgrade or downgrade function and no field
+dropped by the host. State is stored with the digest of the contract that wrote it. Older
+releases ignore additional keys beside `state` (`actor_runtime/envelope.rs:217`) [C].
 
 The generator reports this at build time. **The host decides again** with its own check.
 
@@ -287,12 +291,34 @@ The generator reports this at build time. **The host decides again** with its ow
 **First step: the rules change, the contract does not.** The host accepts a new version
 only if its contract has the same digest as the active one. Then every state, queued entry
 and effect fits both versions, turns of the old version may end after the switch, and the
-way back is always free. No scan and no migration is needed. It covers a
-change of a rule in a Pack that exists, and needs only:
+way back is always free. No scan and no migration is needed. It opens for two Packs that only
+observe, in this order:
+
+1. `session-supervisor`: observation and notices. Rust checks the live facts again before
+   it notifies (`server/session_supervisor/notify.rs:26`) [C].
+2. `quota-hold`, only as a shadow. Rust stores the holds that count and restores them
+   itself. What the Pack says goes to a comparison in the log and reaches no dispatch. The
+   host release before the first signed version already works so, so an older host does not
+   take holds from the Pack either.
+
+Swarm and Automations stay pinned by digest until Rust holds their rights and approvals
+(T4). The first step needs:
 
 - the trust in a signed release (section 11),
 - the checks before the commit (section 5),
-- a preflight in which the Pack answers the fixed samples, besides `/healthz` as today.
+- a preflight in which the Pack answers the fixed samples, besides `/healthz` as today,
+- **a new look after a switch.** The supervisor caches its result by a digest of the facts,
+  and the time limits are constants in Rust (`server/session_supervisor/mod.rs:435`,
+  `snapshot.rs:757`) [C], so a new rule would not run for unchanged facts. The key gets the
+  generation of the release, so each switch and way back makes it look again. The Pack
+  returns when it wants the next check; Rust keeps that between 5 s and 10 min [A],
+- **a baseline for the previous host.** Today only the last accepted version is recorded,
+  older artifacts are pruned, and a failed restore is only logged
+  (`deploy_activator/pack_host.rs:448`, `server/home_admission_http/startup.rs:1023`) [C].
+  So after two switches an older host may find nothing it accepts. The host keeps the
+  version that the previous host has pinned: artifact, configuration and record, apart
+  from the normal ones and never pruned while that host can come back. A host that cannot
+  accept the recorded version starts the baseline.
 
 The artifact stays `actor-pack/v1`, and the signature travels beside it. Until the second
 step exists, the contract digest is in the host configuration of the component; later the
@@ -305,7 +331,9 @@ host stores the contract with the accepted version.
 2. **Announce.** From now on each commit of the component must also fit the new version. If
    one does not, it is committed and the switch is refused.
 3. **Scan** all states, queued entries, open effects, reports not yet handled, and later
-   records. Parked entries are only reported.
+   records. An entry that fits the old contract but not the new one refuses the switch,
+   also when it is parked: the old version stays its reader until the entry is handled or
+   the owner drops it. A parked entry that fits no contract is broken; it is only reported.
 4. **Switch.** The ledger writer raises a stored deployment epoch. Each commit names the
    epoch it was evaluated in. If it is an older one, the writer refuses it and the turn is
    evaluated again. Today a turn that ends after the switch still commits
@@ -320,10 +348,10 @@ turn has said that it handled the report; a state that forgot the effect cannot 
 switch never sends an effect again. A removed kind can no longer be sent, but its reports
 are still delivered.
 
-**Order of releases.** A host release that can read something new (artifact, contract
-digest, place of a domain) comes before the one that writes it, as in
-`components/store/src/ledger_format.rs:5` [C]. The place of each moved domain is stored, so
-a rollback never finds two writers.
+**Order of releases.** A host release that can read something new (signed version, contract
+digest, global effect ID, next check, place of a domain) comes before the one that writes
+it, as in `components/store/src/ledger_format.rs:5` [C]. The place of each moved domain is
+stored, so a rollback never finds two writers.
 
 ### 9. General APIs, each starting small
 
@@ -351,10 +379,8 @@ makes the end: reply, refusal, undeliverable, busy or its own deadline timer. Ea
 the row by compare-and-set and queues the one end in the same commit. Rust checks that the
 reply comes from the actor that was asked. `deadline` means unknown; asking again is a new
 ask, and an operation that must not happen twice carries an ID of its own in the contract.
-No turn waits. At most 32 open asks an actor and 16 hops. One ask is three turns, about 15
-ms p50 and 30 to 50 ms p99 [A]. Order between two actors is not promised. Streams stay out
-of the ledger. For another Home the receiving Home checks node, sender, operation and body
-itself.
+No turn waits. One ask is three turns, about 15 ms p50 and 30 to 50 ms p99 [A]. Limits, and
+asks to another Home, are designed when two domains need them.
 
 ### 10. Diagnostics
 
@@ -368,21 +394,21 @@ contracts/swarm.tsp command $<complete>.evidence: error COMPAT02
   fix:      make the new field optional: `evidence?:`
 ```
 
-Values never appear, because they can be private: only type and length. The same goes for
-unknown field names and map keys; the message lists the known fields and gives the
-position. Errors that only follow from another one are left out.
+Values, unknown field names and map keys never appear, because they can be private: only
+type, length, position and the known fields. Errors that only follow from another one are
+left out.
 
 ### 11. Trust limits
 
 - **Trust in a new version.** The host configuration has a release key instead of a list of
   digests. Rust checks the signature over artifact, component, contract digest and release
-  number. A new version needs a higher number. A restart takes exactly the recorded
-  version. The way back goes only to the version before, and not below a security floor.
-  The rights of today are checked each time.
+  number. A new version needs a higher number. A restart takes exactly the recorded version.
+  The way back goes only to the version before or the baseline, and not below a security
+  floor. The rights of today are checked each time.
 - **Who signs.** A signer apart from the worker that runs Pack tests. It checks the commit
   on `main`, the receipt of the gate and the digest. It signs by itself only for components
-  that cannot cause a prompt, a session, a fetch or an approval. The others need the owner
-  for each version, at least at first.
+  that cannot cause a prompt, a session, a fetch or an approval. The others, from T4, need
+  the owner for each version, at least at first.
 - **A ceiling per component** in the host configuration, empty by default: name prefix of
   its actors, effect kinds with their targets, operations, views, resources, rate, memory.
   More than that needs the owner.
@@ -397,9 +423,12 @@ position. Errors that only follow from another one are left out.
   and which workspace and tools a worker may have. It compares them when the effect is
   sent. The state of a Pack is never proof of an approval.
 - **Isolation.** No network, environment or secrets. 10 s, 1 MiB and a memory limit per
-  turn. The host gives effect IDs a prefix of the component. Packs have their own capacity
-  in the delivery queue, so a slow one delays no session. A budget of turns and commits per
-  minute stops loops. Text from a Pack is data for the UI, never HTML.
+  turn. A Pack uses local effect IDs; the ledger stores a global one with the component. The
+  report carries the local ID again, because Swarm matches by it
+  (`contracts/actor-sdk-v1/swarm/swarm.ts:344`) [C]. Open effects from before keep their ID.
+  Packs have their own capacity in the delivery queue, so a slow one delays no session. A
+  budget of turns and commits per minute stops loops. Text from a Pack is data for the UI,
+  never HTML.
 
 ### 12. Rust crates
 
@@ -459,8 +488,7 @@ comment without an owner and an end date, and the gate fails after that date.
 | Weaker tests of the compiler | Properties, mutation tests, replay |
 
 *Against decay.* 800 lines a file, 150 a function, 300 KB bundle, 5 s for the tests of a
-Pack. Mutation score of rules at least 80%, checked each night. Compiler and linter are
-upgraded within a month, in a commit of their own.
+Pack. Mutation score of rules at least 80%, checked each night.
 
 ### 14. Tests
 
@@ -469,9 +497,8 @@ upgraded within a month, in a commit of their own.
   text damage. `jsonschema` is a third opinion.
 - **Real old data.** Before a check refuses anything, it runs over states, messages and
   effects taken from real old versions, with private text replaced, and over all rows of a
-  copy of the Home. The trial contract was not good enough: it lacked `plan`, `results`,
-  `name` and `mcp`, wanted a field that does not exist, and its limit of 80 characters is
-  too short for effect IDs that exist.
+  copy of the Home. The trial contract missed fields that exist and had too short a limit
+  for effect IDs.
 - **Compatibility**: if the check says yes, random values that the one may write must pass
   the other. TypeScript and Rust must agree.
 - **Defects of the trial as fixed cases**: optional field `constructor`; own keys only;
@@ -479,7 +506,7 @@ upgraded within a month, in a commit of their own.
   depth through shared types; a comparison that grows exponentially; a smaller map limit;
   two entry points that shared a type and one is narrowed; equal names in two namespaces.
 - **Seeded mistakes**: ten contracts and reducers with one mistake each. An agent gets the
-  file and the message, nothing else. Goal: 9 of 10 fixed at the first try. *Not done yet.*
+  file and the message, nothing else. Goal: 9 of 10 fixed at the first try.
 - **Properties**: random inputs in random order, twice and late. No invariant breaks.
 - **Replay in the gate** of turns recorded on a test Home, with their reads and time. Not
   in the live switch: the ledger keeps a full state only every 64 revisions
@@ -491,7 +518,7 @@ upgraded within a month, in a commit of their own.
 
 | Change | Today [M] | After [A, from measured parts] |
 | --- | --- | --- |
-| Rule of a Pack, same contract | Gate 5 to 12 min, build 6 to 25 min, restart about 20 to 35 s | Generate, types, tests, bundle: under 5 s. Sign and switch: under 60 s. No restart. Plus the owner's approval where section 11 asks for it |
+| Rule of a Pack, same contract | Gate 5 to 12 min, build 6 to 25 min, restart about 20 to 35 s | Generate, types, tests, bundle: under 5 s. Sign and switch: under 60 s. No restart. At T2 for the two observers; Swarm and Automations from T4, with the owner's approval |
 | New stored field or variant | As above, and Rust on both sides | Two switches of that kind |
 | New query or operation of a Pack | As above | Same as a rule, from T5 |
 | New domain | As above, a format number and two releases | From T6: as a rule, and once a ceiling. Earlier: as today |
@@ -500,13 +527,12 @@ upgraded within a month, in a commit of their own.
 | UI | Own path, no Controller | Unchanged |
 
 Today's parts: generating 0.15 s, types 0.06 to 0.23 s, tests of the Packs 0.2 s, bundle
-0.6 s, start of workerd 0.1 s [M]. Waiting for a build slot (median 8 min on the busy host
-[M]) falls away because a Pack gate needs none.
+0.6 s, start of workerd 0.1 s [M]. A Pack gate waits for no build slot.
 
 **A TypeScript gate** has: generator without a diff, compatibility, types, lint, tests,
 replay, bundle and budgets, public names, and preflight against a workerd and the
-*installed* host version. Everything else needs the full gate, also a change of the Host
-ABI, a ceiling, the generator, or the compiler or workerd version.
+*installed* host version. Everything else needs the full gate, also the Host ABI, a ceiling,
+the generator, the compiler and workerd.
 
 ### Open questions for the owner
 
@@ -514,7 +540,7 @@ ABI, a ceiling, the generator, or the compiler or workerd version.
 | --- | --- |
 | Who signs? | As in section 11: by itself for harmless components, with your approval for the others |
 | Does a bad version go back by itself? | Yes, if the way back is free. Otherwise the component stops and you are told |
-| First Pack with hot update | `quota-hold`, which decides nothing alone, then `session-supervisor`. Automations after Rust holds the approval |
+| First Pack with hot update | `session-supervisor`, then `quota-hold` as a shadow. Swarm and Automations after T4 |
 | First domain that moves | Views of Signals, then preferences for records. Not pinned documents: they hold Objects |
 | Does the generator have to be finished before the crate split? | No. `contract` is the first new crate, and T1 and T2 run beside the split |
 | Does the cloud control plane use the same contracts? | For messages and samples yes. Its settings schema stays in Rust (chg-zzyvak) |
@@ -524,19 +550,21 @@ ABI, a ceiling, the generator, or the compiler or workerd version.
 | Stage | Content | Done when |
 | --- | --- | --- |
 | T0 | Legacy Hub gone | Stage 11 of chg-n24pzc |
-| T1 | Crate `contract` and the generator. Contracts for the existing Packs, tested with real old data. Checks before the commit, first only counting | All rows of a copy of the Home pass; no cast is left in a Pack |
-| T2 | **Hot update of rules** with an unchanged contract: signer, release key, preflight | `quota-hold` changed 20 times and taken back 5 times on a test Home under load, without restart or lost turn. Edit to live under 2 minutes |
+| T1 | Crate `contract` and the generator. Contracts for the existing Packs, tested with real old data. Checks before the commit, first only counting. Projection, next check, local effect IDs, holds kept by Rust, baseline: one host release reads them, the next one writes | All rows of a copy of the Home pass; no cast is left in a Pack; open effects from before are matched |
+| T2 | **Hot update of rules** with an unchanged contract: signer, release key, preflight. `session-supervisor`, then `quota-hold` as a shadow | On a test Home under load each is changed 20 times and taken back 5 times, without restart or lost turn; a changed time limit works with unchanged facts; no hold of the shadow reaches a dispatch, also after a restart. Then the previous host starts and runs the baseline. Edit to live under 2 minutes |
 | T3 | Crate split, in the order of section 12 | An edit in one crate builds none of the others; API checks in the gate |
-| T4 | Contract changes: one rule, announce, scan, epoch, sweep. Approvals and worker rights in Rust | A field added and removed in `session-supervisor`; hostile Pack test passes. Then Automations |
+| T4 | Contract changes: one rule, announce, scan, epoch, sweep. Approvals and worker rights in Rust | A field added, taken back and removed in `session-supervisor` with the same host binary; hostile Pack test passes. Then Swarm and Automations |
 | T5 | Operations and views | Views of Signals are a Pack; a new query needs no Rust |
 | T6 | `records`, small version, with preferences | Ten real changes: median edit to live under 2 minutes, at most one touched Rust. The old tables are deleted one release after no rollback can need them |
 | T7 | Messages, `ask`, shared records: each only when two domains wait for it. More domains when they are changed anyway | Each removes its Rust code in the same change |
 
 T1 and T2 can run beside T3. The cloud control plane starts after T3 and does not wait for
 the rest. If T6 misses its goal, T7 does not start; T2 to T4 and the split keep their
-value. T1 and T3 change no data. T2 needs a host release that an older one can replace: an
-old host refuses the signed version, stops only that Pack, and gets the pinned one back.
-This is to be tested, not assumed.
+value. T3 changes no data. T2 starts only when the previous host release has all of T1's
+readers and the baseline.
+
+**What T2 does not give yet.** No new field, message, query or operation, and nothing for
+Swarm, Automations or any domain that is still Rust. Most of the gain comes with T4 to T6.
 
 ### What today's migration should change now
 
@@ -556,27 +584,30 @@ cast of `request.json()`.
 
 - **The general APIs become a second framework.** So each starts small, and grows only for
   a second user.
-- **Less changes gain than hoped.** T2 helps three Packs. Most domains gain only at T6.
+- **Less changes gain than hoped.** T2 helps two small Packs. Most domains gain only at T6.
 - **Code in TypeScript drifts around Rust limits.** The hostile Pack test and handlers per
   component hold it.
-- **The generator is ours to maintain.** The trial has about 700 dense lines. The closed set
-  keeps it small, and TypeSpec is replaceable.
+- **The generator is ours to maintain.** About 700 dense lines in the trial; the closed set
+  keeps it small.
 - **Bugs at a rewrite.** Each domain is replayed against its Rust version before the move.
 
 ### What the trial leaves open
 
-Fixes by an agent from messages alone; the comparison in Rust; signing; scan, epoch and
-sweep on real data; equal reasons in both languages; comments in output; limits for maps in
-TypeSpec; generation and type check time at 50 contracts.
+Fixes by an agent from messages alone; the comparison in Rust; signing; the baseline after
+several switches; scan, epoch and sweep on real data; equal reasons in both languages;
+comments in output; limits for maps in TypeSpec; generation and type check time at 50
+contracts.
 
 ## Delta
 
 ### ADDED req-rt5w01: A change of a Pack's rules needs no Rust build and no restart
 
 A new version of a Pack with the same contract is tested and live without compiling Rust,
-changing host configuration or restarting the Controller.
+changing host configuration or restarting the Controller. Its rules apply at once, also to
+unchanged facts. After any number of switches the previous host release still starts, with
+the version it has pinned.
 
-- Verified-by: manual:On a test Home change a rule 20 times. Check the process start time, the build log and the time from edit to live.
+- Verified-by: manual:On a test Home change a rule 20 times. Check the process start time, the build log, the time from edit to live, and that an unchanged session is looked at again. Then start the previous host and check which version runs.
 
 ### ADDED req-rt5w02: The host checks every body before the commit
 
@@ -601,16 +632,16 @@ while a switch is prepared. After a switch no turn of the version before commits
 contracts differ. The host says before a switch whether the way back is free. A switch or a
 way back sends no effect again and loses no report of one.
 
-- Verified-by: manual:Seed a state, a queued entry and an open effect that the new version cannot read, and check that each refuses the switch. Switch and go back under load, and count turns, effects and reports.
+- Verified-by: manual:Seed a state, a queued entry, a parked entry and an open effect that fit only the old contract, and check that each refuses the switch. Switch and go back under load, and count turns, effects and reports.
 
 ### ADDED req-rt5w05: A Pack cannot widen its own authority
 
 Account rules, sign-in, credentials, approvals, worker rights and the effect policy are in
-Rust. The state of a Pack is no proof of a right. A Pack acts only inside the ceiling of its
-component, sends no message to a Rust actor, and can cause no Claude prompt that the Rust
-handler would not have sent.
+Rust. The state of a Pack is no proof of a right, and what a shadow says reaches no
+dispatch. A Pack acts only inside the ceiling of its component, sends no message to a Rust
+actor, and can cause no Claude prompt that the Rust handler would not have sent.
 
-- Verified-by: manual:Run the hostile Pack against each effect, operation and message, with a fake Claude Machine. Check that a forged approval, wider worker rights, a foreign session, a wrong signature and an old release number are refused.
+- Verified-by: manual:Run the hostile Pack against each effect, operation and message, with a fake Claude Machine. Check that a forged approval, wider worker rights, a foreign session, a hold from the shadow after a restart, a wrong signature and an old release number are refused.
 
 ### ADDED req-rt5w06: Rust decides whose data a Pack sees and what it may delete
 
