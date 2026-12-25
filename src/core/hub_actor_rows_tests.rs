@@ -129,6 +129,9 @@ const CASES: &[Case] = &[
         turn();
         show(hub.wake_queued_call_notice(S, "q1-c"))
     } },
+    case!("queue_durable_peer_notice", |hub| {
+        hub.queue_durable_peer_notice(S, None, "new-c", "new").is_some()
+    }),
     case!("withdraw_queued_by_cmid", |hub| hub.withdraw_queued_by_cmid(S, "q1-c")),
     case!("validate_recovery_draft_for_wrap_up", |hub| {
         hub.validate_recovery_draft_for_wrap_up(S, "recovery-r", None)
@@ -179,7 +182,9 @@ struct Outcome {
 /// The rows stand in the Hub in both cases, as if somebody had left them there:
 /// a call that does not refuse then has something to change.
 fn run(case: &Case, actor: bool) -> Outcome {
-    let hub = Hub::new();
+    // A notice is queued only with its write to the Store.
+    let (sink, _writes) = StoreSink::channel(16, Arc::default());
+    let hub = Hub::with_store(Some(sink));
     let (tx, mut rx) = mpsc::channel(8);
     hub.set_dispatch_tx(tx);
     for session in [S, OTHER] {
