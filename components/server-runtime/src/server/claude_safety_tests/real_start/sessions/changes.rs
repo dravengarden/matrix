@@ -297,14 +297,20 @@ fn of_two_requests_at_once_one_begins_a_new_agent() {
             let two = Box::pin(sends(&controller, second, json!({})));
             let (one, two) = tokio::join!(one, two);
             let case = format!("{there}, {second}: {one} {two}");
-            assert_eq!(one["state"], "accepted", "{case}");
-            assert_eq!(created(dir), [one["session_id"].as_str().unwrap()]);
-            if second == "op" {
-                assert_eq!(one["session_id"], two["session_id"], "{case}");
-            } else {
-                assert!(two.get("session_id").is_none(), "{case}");
+            // Each has a task of its own, so the second one may be there first.
+            let accepted = [&one, &two]
+                .into_iter()
+                .filter(|it| it["state"] == "accepted");
+            let accepted: Vec<_> = accepted.collect();
+            assert_eq!(accepted.len(), if second == "op" { 2 } else { 1 }, "{case}");
+            for receipt in accepted {
+                let id = receipt["session_id"].as_str().unwrap();
+                assert_eq!(created(dir), [id], "{case}");
             }
-            until("the message arrives", async || first(&machine) == 1).await;
+            until("the message arrives", async || {
+                machine.delivered().len() == 1
+            })
+            .await;
             nothing_leaves(&machine, 1).await;
             controller.end(End::Release).await;
         });
