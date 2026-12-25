@@ -104,8 +104,8 @@ export class Session {
   stderr = "";
   controls = 0;
 
-  constructor({ name, mode, claude, launcher, root }) {
-    Object.assign(this, { name, mode, claude, launcher });
+  constructor({ name, mode, claude, launcher, root, hooks = true }) {
+    Object.assign(this, { name, mode, claude, launcher, hooks });
     this.root = join(root, name);
     this.home = join(this.root, "home");
     this.config = join(this.root, "config");
@@ -126,7 +126,7 @@ export class Session {
   calls(kind, id) {
     const mark = `printf '{"tool":"bash","id":"%s","side":"%s"}\\n' ${id} "$PROOF_SIDE" >> ${this.marks}`;
     if (kind === "wait") {
-      const command = `${mark}; cat ${this.gate}`;
+      const command = `${mark}; until [ -e ${this.gate} ]; do read -t 0.2 <> ${this.gate}.wait; done`;
       return [["Bash", { command, description: "wait" }]];
     }
     return [
@@ -143,16 +143,20 @@ export class Session {
     await writeFile(this.marks, "");
     await writeFile(this.canary, "CANARY\n");
     await writeFile(join(this.work, "CLAUDE.md"), "Project notes of the proof.\n");
-    execFileSync("mkfifo", [this.gate]);
+    execFileSync("mkfifo", [`${this.gate}.wait`]);
     this.rewindCanary();
     // Every hook names its event and the side it ran on.
     const hooks = Object.fromEntries(
       HOOK_EVENTS.map((event) => {
-        const command = `printf '{"hook":"${event}","side":"%s"}\\n' "$PROOF_SIDE" >> ${this.marks}`;
+        const mark = `{"hook":"${event}","side":"%s","input":%s}`;
+        const command = `input=$(cat); printf '${mark}\\n' "$PROOF_SIDE" "$input" >> ${this.marks}`;
         return [event, [{ hooks: [{ type: "command", command }] }]];
       }),
     );
-    await writeFile(join(this.work, ".claude", "settings.json"), JSON.stringify({ hooks }));
+    await writeFile(
+      join(this.work, ".claude", "settings.json"),
+      JSON.stringify(this.hooks ? { hooks } : {}),
+    );
     const mcp = {
       mcpServers: {
         probe: { command: process.execPath, args: [join(HERE, "probe-mcp.mjs"), this.marks] },
@@ -343,10 +347,21 @@ export class Session {
     );
   }
 
+  /** Waits until nothing the main conversation left behind is still at work. */
+  async quiet() {
+    const work = () =>
+      this.marked().length +
+      (this.target?.log.filter((call) => call.method !== "process/read").length ?? 0);
+    for (let last = -1; last !== work(); ) {
+      last = work();
+      await sleep(3000);
+    }
+  }
+
   /** Files below this session's directory that name `text`. */
   naming(text) {
     return files(this.root)
-      .filter((path) => readFileSync(path).includes(text))
+      .filter((path) => path !== this.marks && readFileSync(path).includes(text))
       .map((path) => relative(this.root, path));
   }
 

@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 
 const VOLATILE = [
   [/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, "<uuid>"],
+  [/toolu_plugin_[A-Za-z0-9]+/g, "<call>"],
   [/[0-9a-f]{24,}/g, "<hex>"],
   [/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z/g, "<time>"],
   [/127\.0\.0\.1:\d+/g, "<loopback>"],

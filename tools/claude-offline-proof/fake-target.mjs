@@ -19,6 +19,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 export class FakeTarget {
   log = [];
+  runs = [];
   sockets = new Set();
   jobs = new Map();
   sessionId = randomUUID();
@@ -137,6 +138,8 @@ export class FakeTarget {
       stdio: [pipeStdin ? "pipe" : "ignore", "pipe", "pipe"],
       detached: true,
     });
+    const run = { argv: argv.map((part) => part.slice(-600)), output: "" };
+    this.runs.push(run);
     const job = { child, chunks: [], seq: 0, exited: false, wakes: new Set() };
     const wake = () => {
       for (const one of job.wakes) one();
@@ -144,6 +147,7 @@ export class FakeTarget {
     child.stdin?.on("error", () => {});
     for (const stream of ["stdout", "stderr"]) {
       child[stream].on("data", (data) => {
+        if (run.output.length < 2000) run.output += data;
         job.chunks.push({ seq: ++job.seq, stream, chunk: data.toString("base64") });
         this.notify("process/output", { processId, seq: job.seq });
         wake();
@@ -151,6 +155,7 @@ export class FakeTarget {
     }
     const ended = (code) => {
       if (job.exited) return;
+      run.code = code;
       Object.assign(job, { exited: true, code: code ?? 143 });
       this.notify("process/exited", { processId, seq: ++job.seq, exitCode: job.code });
       wake();

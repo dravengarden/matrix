@@ -1,7 +1,7 @@
 // The Messages API of this proof, on loopback only. It records every request as
-// received and answers by the last marker after the
-// latest answer: `ASIDE:<kind>:<id>`
-// in a side question, `MAIN:<kind>:<id>` in a prompt.
+// received and answers by the last marker after the latest answer:
+// `ASIDE:<kind>:<id>` in a side question, `MAIN:<kind>:<id>` in a prompt.
+import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 
 const MARK = /\b(ASIDE|MAIN):([a-z0-9]+):([a-z0-9-]+)/g;
@@ -155,7 +155,7 @@ class Stream {
     this.event({
       type: "message_start",
       message: {
-        id: "msg_fake",
+        id: `msg_${randomUUID()}`,
         type: "message",
         role: "assistant",
         model: this.model,

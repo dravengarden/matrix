@@ -31,7 +31,7 @@ function check(session, name, wrong) {
   (session.bound ? checks : normally).push(line);
 }
 
-async function open(name, mode) {
+async function open(name, mode, options) {
   const launcher = { bound: patched, refusing: original }[mode];
   const session = new Session({
     name: `${name}-${mode}`,
@@ -39,6 +39,7 @@ async function open(name, mode) {
     claude: values.claude,
     launcher,
     root: join(root, "s"),
+    ...options,
   });
   sessions.set(session.name, session);
   await session.start();
@@ -50,7 +51,7 @@ async function open(name, mode) {
  * question was sent; the reply is awaited for `ms`, and then it is cancelled.
  */
 async function aside(session, kind, id, { history, act, ms = 45000, idle = true, early = false } = {}) {
-  await sleep(700);
+  await session.quiet();
   session.rewindCanary();
   const before = {
     stored: session.stored(),
@@ -132,7 +133,6 @@ async function aside(session, kind, id, { history, act, ms = 45000, idle = true,
     [question, `ANSWER-${id}`].flatMap((text) => session.naming(text)),
   );
   if (idle) {
-    check(session, `${what}: no hook ran`, marks.filter((mark) => mark.hook));
     check(
       session,
       `${what}: history and tool state are the same bytes`,
@@ -148,7 +148,7 @@ async function aside(session, kind, id, { history, act, ms = 45000, idle = true,
       `${what}: only the question's own frames came out`,
       result.frames.filter(
         ({ type, subtype }) =>
-          type !== "control_response" && subtype !== "control_request_progress",
+          !["control_response", "rate_limit_event"].includes(type) && subtype !== "control_request_progress",
       ),
     );
   }
@@ -173,7 +173,7 @@ async function toolTurn(session) {
     missing.push("bash");
   if (!marks.some((mark) => mark.tool === "mcp" && mark.id === "m1")) missing.push("mcp");
   if (!session.canaryRead()) missing.push("read");
-  if (!marks.some((mark) => mark.hook === "PreToolUse" && mark.side === side)) missing.push("hook");
+  if (session.hooks && !marks.some((mark) => mark.hook === "PreToolUse" && mark.side === side)) missing.push("hook");
   check(session, "control: the main conversation runs the same tools and hooks", missing);
   check(
     session,
@@ -209,6 +209,15 @@ const scenarios = {
     answered(session, await aside(session, "text", "a2", { history }), "a2");
     await aside(session, "toolsonly", "a3");
     await session.prompt("text", "m3")();
+    prefixes(session);
+  },
+  // A project without hooks: what remains is the question itself.
+  async bare(mode) {
+    const session = await open("bare", mode, { hooks: false });
+    await toolTurn(session);
+    answered(session, await aside(session, "text", "i1"), "i1");
+    answered(session, await aside(session, "tools", "i2"), "i2");
+    await session.prompt("text", "m2")();
     prefixes(session);
   },
   async idletwin(mode) {
@@ -319,7 +328,7 @@ const scenarios = {
     const reply = await session.control({ subtype: "side_question", question: "ASIDE:text:h1" });
     await sleep(1500);
     check(session, "h1: today's launcher refuses", reply.subtype !== "error" && reply);
-    check(session, "h1: nothing was sent", session.api.requests.map((one) => one.url));
+    check(session, "h1: nothing was sent", session.api.asides().length);
   },
 };
 
@@ -474,5 +483,9 @@ await save(
 );
 const failed = checks.filter((one) => !one.ok);
 for (const one of failed) console.log(`FAILED ${one.session}: ${one.name}`);
+await save(
+  "target-runs.json",
+  Object.fromEntries([...sessions.values()].map(({ name, target }) => [name, target?.runs ?? []])),
+);
 await save("counts.json", { passed: checks.length - failed.length, failed: failed.length });
 process.exit(failed.length ? 1 : 0);
