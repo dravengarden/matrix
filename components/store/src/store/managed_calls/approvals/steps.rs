@@ -337,6 +337,22 @@ impl Asked {
         withdrawn
     }
 
+    /// One whose notice is not settled stays. Returns how many went.
+    fn prune(&mut self, before_ms: i64, told: &BTreeSet<String>) -> u64 {
+        let before = self.approvals.len();
+        self.approvals
+            .retain(|one| !over(one, before_ms) || told.contains(&one.approval_id));
+        (before - self.approvals.len()) as u64
+    }
+
+    fn withdraw(&mut self, approval: &str, now_ms: i64) -> bool {
+        self.change(approval, true, launches, |one| {
+            one.decision = Some(ApprovalDecision::Decline);
+            one.deferred_dispatch_state = Some(Dispatch::Notified);
+            touch(one, now_ms);
+        })
+    }
+
     /// Take the step. What it returns is to be told with the same commit.
     pub fn step(&mut self, now_ms: i64, step: Step, around: &Around) -> (Reply, Vec<Tell>) {
         let mut tell = Vec::new();
@@ -420,33 +436,21 @@ impl Asked {
                 touch(one, now_ms);
             })),
             Step::Withdraw { approval, notice } => {
-                let fits = |one: &Approval| launches(one) && !around.called;
-                let withdrawn = self.change(&approval, true, fits, |one| {
-                    one.decision = Some(ApprovalDecision::Decline);
-                    one.deferred_dispatch_state = Some(Dispatch::Notified);
-                    touch(one, now_ms);
-                });
-                if withdrawn {
-                    tell.push(Tell {
-                        approval,
-                        outcome: ApprovalNoticeOutcome::Declined,
-                        notice,
-                    });
-                }
+                let withdrawn = !around.called && self.withdraw(&approval, now_ms);
+                tell.extend(withdrawn.then_some(Tell {
+                    approval,
+                    outcome: ApprovalNoticeOutcome::Declined,
+                    notice,
+                }));
                 done(withdrawn)
             }
             Step::WithdrawAll => Reply::Withdrawn {
                 approvals: self.take_all_back(now_ms),
             },
             Step::Expire => done(self.expire(now_ms)),
-            Step::Prune { before_ms } => {
-                let before = self.approvals.len();
-                self.approvals
-                    .retain(|one| !over(one, before_ms) || around.told.contains(&one.approval_id));
-                Reply::Pruned {
-                    count: (before - self.approvals.len()) as u64,
-                }
-            }
+            Step::Prune { before_ms } => Reply::Pruned {
+                count: self.prune(before_ms, &around.told),
+            },
         };
         (reply, tell)
     }

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context as _, ensure};
+use anyhow::ensure;
 use serde_json::{Value, json};
 
 use super::durable::{Decided, now_ms};
@@ -187,8 +187,11 @@ async fn note_deletion(state: &AppState, parent: &str) -> anyhow::Result<()> {
         "description": DELETION_DETAIL,
     });
     state.hub.push(parent, Event::Update { update });
-    let stored = state.hub.session_store_barrier(parent);
-    let stored = tokio::time::timeout(STORED, stored.context("nothing is stored")?).await;
+    let Some(stored) = state.hub.session_store_barrier(parent) else {
+        // This process stores no transcript at all.
+        return Ok(());
+    };
+    let stored = tokio::time::timeout(STORED, stored).await;
     ensure!(
         matches!(stored, Ok(Ok(Ok(true)))),
         "the notice of the deletion is not stored yet"

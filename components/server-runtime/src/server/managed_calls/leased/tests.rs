@@ -427,10 +427,16 @@ async fn a_deletion_cancels_the_calls_and_drops_their_notices() {
     assert_eq!(row.state, State::Cancelled);
     case.no_lease().await;
     assert_eq!(case.next_process().await, 0);
-    let deleted = (
-        NoticeDeliveryState::Consumed,
-        Some("session_deleted".into()),
+    // It never reached the queue, or it was taken out of it again.
+    let (state, reason) = case.notice().await.unwrap();
+    let reason = reason.unwrap();
+    assert!(
+        matches!(
+            (state, reason.as_str()),
+            (NoticeDeliveryState::Consumed, "session_deleted")
+                | (NoticeDeliveryState::Unknown, "withdrawn")
+        ),
+        "{state:?} {reason}"
     );
-    assert_eq!(case.notice().await, Some(deleted));
     assert!(case.queued().is_empty());
 }

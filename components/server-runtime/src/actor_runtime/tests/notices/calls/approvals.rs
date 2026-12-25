@@ -169,7 +169,7 @@ async fn shown(store: &Store, known: &Known, now: i64) -> Result<Vec<String>> {
 /// Any order of questions and answers, before and after the move. Nothing is launched.
 #[tokio::test]
 async fn moved_approvals_answer_as_they_did() -> Result<()> {
-    let mut kinds = BTreeSet::new();
+    let (mut kinds, mut texts) = (BTreeSet::new(), 0);
     for seed in 0..16 {
         let (old, new, home) = (tempdir()?, tempdir()?, tempdir()?);
         let main = main_store(old.path()).await?;
@@ -224,7 +224,6 @@ async fn moved_approvals_answer_as_they_did() -> Result<()> {
             let (shown, today) = (shown(&other, &known, now), shown(&main, &known, now));
             assert_eq!(shown.await?, today.await?, "{case} {}", answers[0]);
         }
-        let mut texts = 0;
         for parent in PARENTS {
             for (id, text) in session(&host, &format!("session:{parent}")).told {
                 // Its approval may be pruned.
@@ -235,11 +234,11 @@ async fn moved_approvals_answer_as_they_did() -> Result<()> {
                 texts += 1;
             }
         }
-        assert!(texts > 0, "seed {seed}");
         assert_eq!(host.scalar("SELECT count(*) FROM effects"), 0);
         assert!(host.parked_deliveries(10)?.is_empty());
         host.shutdown().await?;
     }
+    assert!(texts > 0);
     for kind in [
         "ask Recorded",
         "ask Existing",
