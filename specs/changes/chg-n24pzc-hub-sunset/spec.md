@@ -1236,9 +1236,8 @@ Slice 4 exists and Slice 5 does not:
   | The same, with an SQLite error | `home.sqlite3` is damaged | Move it away with its `-wal` and `-shm` files, keep them, and put the ledger back |
   | The same, with `restored Home has no epoch record` | A backup was put back without its record | Put the `home-epoch.json` of this Home back. Do not write one by hand |
 
-  To put the ledger back, use the host's restore tool and never a copy by hand. On Hawk
-  it is `home-backup.py restore`, with the exact commands in Columbus,
-  `infra/machines/hawk/nixos/docs/services/matrix-home-backup.md`. It needs the
+  To put the ledger back, use the host's restore tool and never a copy by hand. The
+  exact commands are in the host's own backup runbook. It needs the
   Controller stopped, checks the backup, keeps the damaged ledger in `replaced-<time>/`
   and leaves `home-epoch.json`, `netmap-floors.json`, `file-witness.json`, `packs` and
   the floor files as they are. Restore only the ledger: the main Store, if it is whole,
@@ -1267,6 +1266,9 @@ Slice 4 exists and Slice 5 does not:
   that the owner can read them and decide. That code can wait.
 - The way back is proven before the first move: a crash at every step, and every
   eligible session in and out again on a private copy of the live database.
+- Before the first move, one slow Pack must also not hold back the messages of the other
+  actors. Today `deliver_due` in `actor_runtime/driver.rs` waits for its whole batch, so
+  the wakeups and prompt results of a session could wait for a Pack.
 
 **How a start goes** (`session_actor/service.rs`). Only a release with the switch
 `PersistenceLifetime.runs_session_actors` does this. One without it leaves every
@@ -1560,7 +1562,8 @@ decides it, or that it stays with its present owner.
 | `set_paused`, `sessions.pause` | 1 | Always |
 | `cancel`, `permission`, `sessions.cancel` | 2 | Always |
 | `retry_turn`, `sessions.retry` | 2 | Always |
-| `force_push_queued`, `queue.force_send`, `queue.policy_set`, `queue.release_hold` | 2 | Always. Steering inside a turn only if the worker advertises it |
+| `force_push_queued`, `queue.force_send`, `queue.policy_set` | 2 | Always. Steering inside a turn only if the worker advertises it |
+| `queue.release_hold` | 2 | For a person. An agent or an automation is refused |
 | `cancel_subagent`, `sessions.cancel_subagent` | 2 | If the worker can stop one subagent |
 | `btw_ask`, `btw_cancel`, `btw_discard` | 2 | If the worker advertises side questions |
 | `open_session`, `sessions.wake`, `sessions.hibernate` | 2 | Always |

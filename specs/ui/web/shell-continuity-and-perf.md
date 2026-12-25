@@ -187,10 +187,7 @@ rewrites its document `<style>` for a new one, which makes WebKit
 recalculate the style of the whole document. PERF-CI-17: for the same
 reason, on WebKit each new Emotion rule arrives in its own `<style>`
 element, and opening or closing an ordinary Desktop layer does not write
-an inherited property on the document root. PERF-CI-18: every built script
-is pure ASCII. WebKit drops the decoded text of any other script after 15
-idle seconds and decodes the whole file again for the next lazily parsed
-function.
+an inherited property on the document root.
 
 - Verified-by: `test:web/src/transcriptScrollPerf.test.ts::[PERF-CI-11] detached viewport does not observe backfill rows`
 - Verified-by: `test:web/src/ui/workbench/forcedLayoutReads.test.ts::[PERF-CI-13] holding the dock's left edge never forces a layout`
@@ -207,9 +204,6 @@ function.
 - Verified-by: `test:web/src/appendOnlyStyles.test.tsx::[PERF-CI-17] the installed Emotion then appends one element per rule, in order`
 - Verified-by: `test:web/src/appendOnlyStyles.test.tsx::[PERF-CI-17] the product root applies it before any styled element`
 - Verified-by: `test:web/src/desktop/desktopLayerFocusStore.test.ts::[PERF-CI-17] opening ordinary layers leaves the root z-index property alone`
-- Verified-by: `test:web/src/asciiScripts.test.ts::[PERF-CI-18] a built script is pure ASCII and evaluates to the same values`
-- Verified-by: `test:web/src/asciiScripts.test.ts::[PERF-CI-18] the build escapes every chunk and refuses text a tag reads raw`
-- Verified-by: `test:web/src/asciiScripts.test.ts::[PERF-CI-18] the product build runs the step`
 
 ### req-30a54c: Telemetry callbacks are explicitly bounded
 

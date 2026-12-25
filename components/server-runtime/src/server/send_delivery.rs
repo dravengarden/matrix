@@ -267,16 +267,24 @@ fn pending_result() -> serde_json::Value {
     serde_json::json!({"status":"pending","outcome":"unknown"})
 }
 
+pub const RELEASE_NEEDS_A_PERSON: &str = "A person must decide about this hold: look at the conversation, then release it in the app. Nothing was changed.";
+
 #[derive(Deserialize)]
 pub struct ReleaseHold {
     operation: String,
 }
 
+/// The message that holds the queue may have arrived, so only a person decides
+/// what follows. The running send gives its own hold back by [`holds::release`].
 pub async fn release(
     State(state): State<Arc<AppState>>,
+    Extension(authenticated): Extension<AuthenticatedProductRequest>,
     Path(session): Path<String>,
     Json(request): Json<ReleaseHold>,
 ) -> Response {
+    if !authenticated.caller.is_person() {
+        return (StatusCode::FORBIDDEN, RELEASE_NEEDS_A_PERSON).into_response();
+    }
     let _guard = POLICY_WRITES.lock().await;
     // Compatibility gating can hide a still-active turn (including a native
     // cycle while Hub reports Running). Losing a delivery target does not
@@ -1529,6 +1537,7 @@ pub(super) mod tests {
             state.hub.publish_delivery_hold(id, Some("held".into()));
             let response = release(
                 State(state.clone()),
+                actor_tests::as_caller(crate::prompt_origin::RequestCaller::Person),
                 Path(id.into()),
                 Json(ReleaseHold {
                     operation: "held".into(),

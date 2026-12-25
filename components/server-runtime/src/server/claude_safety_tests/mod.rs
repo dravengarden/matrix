@@ -23,6 +23,7 @@ mod machine;
 mod moved_session;
 mod notice_replay;
 mod real_start;
+mod released_hold;
 mod renewed;
 mod restored;
 mod returned_draft;
