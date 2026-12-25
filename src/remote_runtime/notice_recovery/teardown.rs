@@ -251,6 +251,23 @@ fn never_left(reason: &str, passes: bool) -> ActorPromptEnd {
     }
 }
 
+/// The recovery that this notice waited for was given up. True: its actor knows.
+pub(super) fn aborted_for_actor(
+    shared: &Shared,
+    session: &str,
+    command: &str,
+    written: bool,
+    reason: &str,
+) -> bool {
+    let end = if written {
+        let reason = reason.to_owned();
+        ActorPromptEnd::Unconfirmed { reason }
+    } else {
+        never_left(reason, false)
+    };
+    ends_for_actor(shared, session, command, end)
+}
+
 fn requeue_rejected_without_cid(
     shared: &Shared,
     session_id: &str,

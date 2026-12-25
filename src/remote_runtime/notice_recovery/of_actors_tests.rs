@@ -14,6 +14,7 @@ struct World {
     hub: Hub,
     runtime: Arc<RemoteRuntime>,
     wait: ActorPromptWait,
+    command: String,
     _writes: StoreReceiver,
 }
 
@@ -54,6 +55,7 @@ fn world() -> World {
         hub,
         runtime,
         wait,
+        command,
         _writes: writes,
     }
 }
@@ -78,4 +80,34 @@ async fn a_recovery_leaves_a_notice_uncertain_for_its_actor() {
     let end = world.wait.end.try_recv().expect("the actor hears it");
     assert!(matches!(end, ActorPromptEnd::Unconfirmed { .. }), "{end:?}");
     world.nothing_in_the_hub();
+}
+
+/// It waits again if no byte of it was written, and else it is uncertain.
+#[tokio::test]
+async fn an_aborted_recovery_gives_a_notice_back_to_its_actor() {
+    for written in [false, true] {
+        let mut world = world();
+        let shared = &world.runtime.shared;
+        let fence = RecoveryFence {
+            id: 7,
+            pre_recovery_epoch: "old".into(),
+            state: RecoveryFenceState::Parking,
+            command_id: None,
+        };
+        (shared.recovery_fences.lock()).insert("s".into(), fence);
+        if written {
+            let command = world.command.clone();
+            shared.attempted_sends.lock().insert(command);
+        }
+        let before = HashMap::new();
+        let abort = abort_failed_execution_recovery(shared, "s", 7, &before, "given up");
+        let limit = std::time::Duration::from_secs(5);
+        let abort = tokio::time::timeout(limit, abort).await;
+        abort.expect("it waits for no commit of the Hub");
+        let end = world.wait.end.try_recv().expect("the actor hears it");
+        let uncertain = matches!(end, ActorPromptEnd::Unconfirmed { .. });
+        let stays = matches!(end, ActorPromptEnd::Returned { passes: false, .. });
+        assert_eq!((uncertain, stays), (written, !written), "{end:?}");
+        world.nothing_in_the_hub();
+    }
 }

@@ -19,7 +19,7 @@ mod epoch;
 #[cfg(test)]
 mod of_actors_tests;
 mod teardown;
-use teardown::strip_prompt_preamble_and_text;
+use teardown::{aborted_for_actor, strip_prompt_preamble_and_text};
 pub(super) use teardown::{
     is_ambiguous_prompt_rejection, park_ambiguous_prompt_command,
     park_and_retire_ambiguous_pending, recover_pending_prompts_on_disconnect,
@@ -1203,8 +1203,7 @@ async fn abort_failed_execution_recovery(
         }
         let mut prompts = Vec::new();
         for key in to_remove {
-            sent.remove(&key);
-            attempted.remove(&key);
+            let written = sent.remove(&key) | attempted.remove(&key);
             fenced.remove(&key);
             if let Some(CoreCommand::Prompt {
                 command_id,
@@ -1218,7 +1217,7 @@ async fn abort_failed_execution_recovery(
                     .filter_map(|part| part.get("text").and_then(serde_json::Value::as_str))
                     .collect::<Vec<_>>()
                     .join("\n");
-                prompts.push((command_id, text, content, cmid));
+                prompts.push((command_id, text, content, cmid, written));
             }
         }
         prompts
@@ -1228,12 +1227,15 @@ async fn abort_failed_execution_recovery(
             .hub
             .set_status(session_id, Status::Interrupted, Some(message.to_owned()));
     }
-    for (command_id, text, content, cmid) in post_recovery_prompts {
+    for (command_id, text, content, cmid, written) in post_recovery_prompts {
         if let Some(cid) = cmid
             .as_deref()
             .filter(|id| is_runtime_ledger_notice_cmid(id))
             .map(str::to_owned)
         {
+            if aborted_for_actor(shared, session_id, &command_id, written, message) {
+                continue;
+            }
             let _commit_guard = shared.hub.pending_commit_lock(session_id).await;
             let req = NoticeRequeueRequest {
                 session_id: session_id.to_owned(),
