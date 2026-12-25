@@ -16,6 +16,8 @@ use crate::{
 pub struct ActorHead {
     pub row: String,
     pub cmid: Option<String>,
+    /// The rows of all notices that are queued or on their way.
+    pub notices: Vec<String>,
     /// A person asked for it, and it had to wait.
     pub requested: bool,
     /// It left once and came back unsent, for a reason that goes away by itself
@@ -44,8 +46,8 @@ pub struct ActorHead {
     /// It waits for a person, because the session failed again after an
     /// automatic restart.
     pub failed_again: bool,
-    /// Since when its automatic prompts wait for the owner.
-    pub prompts_held_since_ms: Option<i64>,
+    /// See [`SessionMeta::prompts_held_mark`].
+    pub prompts_held_mark: Option<i64>,
 }
 
 /// The session's actor may send its head now, if it is still this row.
@@ -173,8 +175,8 @@ pub(super) fn show_failed_again(hub: &Hub, sessions: &[SessionMeta], heads: &Hea
 /// the account comes to a session in which nothing else changes.
 pub(super) fn show_prompts_held(hub: &Hub, heads: &Heads) {
     for (session, head) in heads {
-        let since_ms = head.as_ref().and_then(|head| head.prompts_held_since_ms);
-        hub.show_prompts_held(session, since_ms);
+        let mark = head.as_ref().and_then(|head| head.prompts_held_mark);
+        hub.show_prompts_held(session, mark);
     }
 }
 

@@ -2,7 +2,7 @@
 //! (`chg-tfmpjh-actor-storm-guard`). The guard writes an alarm with the hold itself;
 //! only the task that hands alarms over reads and ends one.
 use anyhow::Result;
-use rusqlite::{Connection, params};
+use rusqlite::Connection;
 
 use super::HomeWriter;
 
@@ -138,7 +138,7 @@ impl HomeWriter {
         tx.execute(
             "INSERT INTO guard_alarms(lane,reason,operation,session_id,count,pending,held_at_ms,
                 enforced,waits,ended_at_ms) VALUES('',?,?,?,?,?,?,?,?,?)",
-            params![
+            rusqlite::params![
                 alarm.reason,
                 alarm.operation,
                 alarm.session_id,

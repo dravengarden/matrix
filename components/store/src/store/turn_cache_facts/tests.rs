@@ -87,7 +87,7 @@ fn sample_meta(id: &str, owner: &str, provider: &str, account: &str) -> SessionM
         resource_wait: None,
         resource_wait_kind: None,
         resource_wait_action: None,
-        prompts_held_since_ms: None,
+        prompts_held_mark: None,
         next_schedule_ms: None,
         owner_user_id: Some(owner.to_owned()),
         owner_username: Some("owner".to_owned()),

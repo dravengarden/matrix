@@ -9,7 +9,7 @@ use super::{HomeWriter, Transition, TurnMeta, core_rows, ledger::now_ms};
 use crate::ledger_format;
 
 pub(super) mod prompts;
-pub use prompts::{PromptPayer, prompt_holds, prompts_held};
+pub use prompts::{PromptPayer, only_held_before, prompt_holds, prompts_held};
 
 /// Balances are stored in parts of a point, so that a refill of a few points an
 /// hour is exact at any time: a limit that gives back `n` points an hour gives

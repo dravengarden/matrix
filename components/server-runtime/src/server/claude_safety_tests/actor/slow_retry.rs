@@ -76,10 +76,10 @@ async fn a_refused_notice_waits_for_the_owner_and_keeps_its_tries() {
     let hold = storms::held(&actors).pop().unwrap();
     let shown = || {
         let info = actors.hub.hub().session_info("s").unwrap();
-        info.meta.prompts_held_since_ms
+        info.meta.prompts_held_mark
     };
-    let held_since = || shown() == Some(hold.held_at_ms);
-    storms::until(&actors, "the clients hear of the hold", held_since).await;
+    let held = || shown().is_some();
+    storms::until(&actors, "the clients hear of the hold", held).await;
     machine.refuse_prompts(None);
     storms::person_submits(&actors.host, "mine").await;
     let mine = || machine.delivered().iter().any(|it| it.id == "mine");

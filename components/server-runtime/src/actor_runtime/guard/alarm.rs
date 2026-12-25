@@ -152,6 +152,10 @@ impl Alarm {
         }
     }
 
+    pub(super) const fn is_writers(&self) -> bool {
+        matches!(self.kind, Kind::WriterStuck)
+    }
+
     pub(super) fn is_end(&self) -> bool {
         self.state == RESOLVED
     }

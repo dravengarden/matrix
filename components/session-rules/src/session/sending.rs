@@ -461,7 +461,16 @@ impl Turn<'_> {
         Some(decided.events.contains(&flight::Event::Freed))
     }
 
+    /// A turn ended, or something changed. A refused notice stays: only its slow retry
+    /// tries it again and counts that, or the return of its worker. Sessions of Claude have no slow retry,
+    /// so there it may leave now.
     pub(super) fn drain_automatic(&mut self) {
+        let view = self.s.leaving(self.facts.prompts_held);
+        let refused = view.returned_head().is_some_and(|back| !back.passes);
+        let notice = (view.queue.first()).is_some_and(|head| head.kind == Kind::Notice);
+        if refused && notice && !self.s.identity.counts_restarts {
+            return;
+        }
         self.drain(queue::Drain::Automatic, false, None, None, None);
     }
 
@@ -987,6 +996,11 @@ impl Turn<'_> {
             restart::Interruption::Other
         });
         self.s.status = to;
-        self.drain(queue::Drain::Automatic, false, None, None, None);
+        if matches!(from, Status::Running | Status::Busy) {
+            self.drain_automatic();
+        } else {
+            // Its worker is there again, which also lets a refused notice go.
+            self.drain(queue::Drain::Automatic, false, None, None, None);
+        }
     }
 }

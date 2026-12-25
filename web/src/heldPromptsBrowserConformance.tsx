@@ -203,9 +203,9 @@ export function mountHeldPrompts() {
       session = { ...session, ...change };
       socket?.publish({ type: "sessions", sessions: [session] });
     },
-    heldSince(since_ms: number | null) {
-      const { prompts_held_since_ms: _, ...rest } = session;
-      session = since_ms === null ? rest : { ...rest, prompts_held_since_ms: since_ms };
+    heldMark(mark: number | null) {
+      const { prompts_held_mark: _, ...rest } = session;
+      session = mark === null ? rest : { ...rest, prompts_held_mark: mark };
       socket?.publish({ type: "sessions", sessions: [session] });
     },
     answer(next: () => Promise<Response>) {
@@ -306,19 +306,24 @@ async function runSurface(
 
   // Another session used up the account. Nothing else changes here.
   page.hold(heldBy([9], true, false));
-  page.heldSince(9);
+  page.heldMark(9);
   await until(notice, `${surface}: a hold of the account`);
   // And the owner releases it there.
   page.hold(null);
-  page.heldSince(null);
+  page.heldMark(null);
   await until(() => !notice(), `${surface}: released in another session`);
   page.hold(heldBy([9], true, false));
-  page.heldSince(10);
+  page.heldMark(10);
   await until(notice, `${surface}: held again`);
   check(
     notice()!.textContent!.includes("The sessions on the account"),
     `${surface}: names the account: ${notice()!.textContent}`,
   );
+  // The session's own hold comes beside it, also in this open client.
+  page.hold(heldBy([9, 11], true, false));
+  const reads = page.reads();
+  page.heldMark(11);
+  await until(() => page.reads() > reads, `${surface}: a second hold is asked for`);
   results.push("A hold of the account comes and goes without a change of this session");
   page.session({ provider: "claude-code" });
   page.set(heldBy([3], true, true), [{ ...automatic, id: "next", cmid: "c-next" }]);

@@ -840,6 +840,36 @@ fn a_thousand_other_holds_do_not_hide_that_of_a_session() -> Result<()> {
     Ok(())
 }
 
+/// The new session is on an account that is held already. The hold of the old one goes
+/// along all the same, because that of the account can end alone.
+#[test]
+fn a_hold_goes_along_beside_that_of_the_account() -> Result<()> {
+    let dir = tempdir()?;
+    let mut home = open(dir.path())?;
+    home.install_core::<Prompts>()?;
+    home.enforce_guard()?;
+    let old = payer("old", "other");
+    assert_eq!(leave(&mut home, std::slice::from_ref(&old), "a")?, 40);
+    let others = ["one", "two"].map(|id| payer(id, "codex"));
+    assert_eq!(leave(&mut home, &others, "b")?, 60);
+    let new = payer("new", "codex");
+    let of_account = prompt_holds(&home.db, &new)?;
+    assert_eq!(of_account.len(), 1);
+    assert!(guard::only_held_before(&home.db, &old, &new)?);
+    home.core::<Prompts, _>(|tx| tx.keep_prompts_held(&new))?;
+    assert_eq!(home.release_prompts(&others[0], &[of_account[0].id])?, 1);
+    let left = prompt_holds(&home.db, &new)?;
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].actor, "session:new");
+    assert!(!one_leaves(&mut home, &new, "c")?);
+    // A hold that both have needs no second one.
+    let all = ["three", "four", "five"].map(|id| payer(id, "third"));
+    assert_eq!(leave(&mut home, &all[..2], "d")?, 60);
+    assert_eq!(prompt_holds(&home.db, &all[2])?.len(), 1);
+    assert!(!guard::only_held_before(&home.db, &all[0], &all[2])?);
+    Ok(())
+}
+
 /// Held prompts come to a new session. They wait there until the owner releases them,
 /// and one hold is enough.
 #[test]

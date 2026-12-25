@@ -531,6 +531,24 @@ async fn the_list_has_the_most_urgent_first_and_says_what_it_leaves_out() {
     assert!(!owed.to_string().contains(SESSION));
 }
 
+/// Behind a hundred open ones, in either state. Nothing but the list knows it after a
+/// restart.
+#[test]
+fn the_alarm_about_the_writer_always_has_a_place_in_the_list() {
+    let writer = Alarm::writer_stuck("home-1", 1);
+    for alarm in [writer.clone(), writer.ended(2)] {
+        let files = Files::new();
+        for id in 0..150 {
+            let other = OwedAlarm { id, ..row() };
+            drop(files.list.deliver(&Alarm::of(&other, "home-1")));
+        }
+        drop(files.list.deliver(&alarm));
+        files.list.looked(Look::Ledger);
+        let next = list::List::new(files.directory.path());
+        assert_eq!(next.left().map(|it| it.id), Some(alarm.id));
+    }
+}
+
 #[tokio::test]
 async fn without_the_directories_alarms_stay_owed_and_come_later() {
     let (home, files) = (Home::new(), Files::without_directories());

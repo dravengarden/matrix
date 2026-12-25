@@ -105,6 +105,16 @@ pub fn prompt_holds(db: &Connection, payer: &PromptPayer) -> Result<Vec<Hold>> {
     )
 }
 
+/// Whether something holds the prompts of `from` that does not hold those of `to`.
+///
+/// # Errors
+/// When the ledger cannot be read.
+pub fn only_held_before(db: &Connection, from: &PromptPayer, to: &PromptPayer) -> Result<bool> {
+    let there = prompt_holds(db, to)?;
+    let known = |hold: &Hold| there.iter().any(|it| it.id == hold.id);
+    Ok(!prompt_holds(db, from)?.iter().all(known))
+}
+
 /// Remember a release, in its own commit. A full balance takes an hour to be
 /// forgotten, and so does this.
 fn released(tx: &Connection, key: &str, now: i64) -> Result<()> {
@@ -208,7 +218,9 @@ impl<D: CoreTables> CoreTx<'_, D> {
     /// # Errors
     /// When the ledger cannot be written.
     pub fn keep_prompts_held(&self, payer: &PromptPayer) -> Result<()> {
-        if !prompt_holds(self, payer)?.is_empty() {
+        // Not that of the account: it can end without this one.
+        let own = |hold: &Hold| hold.actor == payer.session;
+        if prompt_holds(self, payer)?.iter().any(own) {
             return Ok(());
         }
         let zero = Zero {

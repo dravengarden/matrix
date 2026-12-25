@@ -7,6 +7,7 @@ const NOTICE: &str = "call-notice:n";
 fn refused(row: &str) -> Option<ActorHead> {
     Some(ActorHead {
         row: row.into(),
+        notices: Vec::new(),
         cmid: Some(row.into()),
         requested: false,
         came_back: false,
@@ -20,7 +21,7 @@ fn refused(row: &str) -> Option<ActorHead> {
         cut_off: false,
         stop_asked: false,
         failed_again: false,
-        prompts_held_since_ms: None,
+        prompts_held_mark: None,
     })
 }
 
@@ -91,10 +92,36 @@ fn the_count_outlasts_an_offer_and_another_head() {
         tries += u32::from(round(&slow, refused(NOTICE), now, true));
         slow.begin_round(&mut Heads::from([("s".to_owned(), None)]), now, |_| true);
         let mut other = refused("a").unwrap();
+        other.notices = vec![NOTICE.to_owned()];
         other.refused = false;
         round(&slow, Some(other), now, true);
     }
     assert_eq!(tries, TRIES);
+}
+
+/// Two of them take turns at the head, and each keeps its own tries and hour. One that has
+/// left the queue is forgotten.
+#[test]
+fn two_refused_notices_do_not_give_each_other_new_tries() {
+    let (slow, begun) = (SlowRetries::default(), Instant::now());
+    let other = "call-notice:m";
+    let head = |row: &str| {
+        let mut head = refused(row).unwrap();
+        head.notices = vec![NOTICE.to_owned(), other.to_owned()];
+        Some(head)
+    };
+    let mut tries = [0, 0];
+    for hour in 0..100 {
+        for (at, row) in [NOTICE, other].into_iter().enumerate() {
+            let now = begun + EVERY * hour;
+            tries[at] += u32::from(round(&slow, head(row), now, true));
+        }
+    }
+    assert_eq!(tries, [TRIES; 2]);
+    let later = begun + EVERY * 200;
+    assert!(!round(&slow, refused(other), later, true));
+    assert!(!round(&slow, head(NOTICE), later, true), "begins anew");
+    assert!(round(&slow, head(NOTICE), later + EVERY, true));
 }
 
 #[test]

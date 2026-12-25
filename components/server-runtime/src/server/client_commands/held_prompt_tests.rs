@@ -173,7 +173,28 @@ async fn a_person_behind_a_held_prompt_is_offered_and_the_order_stays() {
     let queues = Queues::new(Arc::clone(&desk.host), SCOPE.to_owned(), desk.hub().clone());
     let mut heads = queues.heads().await.unwrap();
     let head = heads.remove(ACTOR).unwrap().unwrap();
-    assert!(head.by_itself && head.prompts_held_since_ms.is_some());
+    assert!(head.by_itself && head.prompts_held_mark.is_some());
+    // Another hold beside it, or in its place, is news for every client.
+    let mark = head.prompts_held_mark;
+    let hold = |sql: &'static str| {
+        let hold = move |home: &mut crate::actor_ledger::HomeWriter| {
+            home.core::<SessionTables, _>(|tx| Ok(tx.execute(sql, [])?))
+        };
+        desk.host.ledger().write(WriteClass::Control, hold).unwrap();
+    };
+    let mut marks = vec![mark];
+    for sql in [
+        "INSERT INTO guard_holds(actor,source,reason,points,held_at_ms,until_ms,enforced)
+         SELECT account,'prompts','prompts',0,9000000000000,NULL,1 FROM guard_prompts LIMIT 1",
+        "DELETE FROM guard_holds WHERE actor LIKE 'session:%'",
+    ] {
+        hold(sql);
+        let head = queues.heads().await.unwrap().remove(ACTOR).unwrap();
+        marks.push(head.unwrap().prompts_held_mark);
+    }
+    assert!(marks.iter().all(Option::is_some), "{marks:?}");
+    assert!(marks[0] != marks[1] && marks[1] != marks[2] && marks[0] != marks[2]);
+
     let offer = |row: &str| ActorDrain {
         session: ACTOR.to_owned(),
         row: row.to_owned(),
