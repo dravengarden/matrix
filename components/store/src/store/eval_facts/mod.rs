@@ -268,12 +268,23 @@ impl Store {
                 sqlite::SqliteLedger::open(storage.durable_database_path()).await?,
             ),
         };
+        #[cfg(any(test, feature = "test-support"))]
+        let origins = {
+            let origins = Arc::<crate::file_origin::Origins>::default();
+            if let StorageBackend::Sqlite(db) = &backend {
+                origins.seeded_main.store(db.seeded, Ordering::Relaxed);
+            }
+            origins
+        };
         Ok(Self {
             backend,
             passkey_storage: Arc::default(),
             cardea_v4_subject: None,
             project_environment_floor: std::sync::Arc::default(),
             reset_timers: std::sync::Arc::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            origins,
+            #[cfg(not(any(test, feature = "test-support")))]
             origins: std::sync::Arc::default(),
             ledger_images: std::sync::Arc::default(),
             library: std::sync::Arc::default(),

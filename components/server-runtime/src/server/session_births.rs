@@ -38,7 +38,7 @@ const AGAIN: Duration = Duration::from_secs(2);
 
 /// How long a client waits. The session exists by then, so it hears its ID in any
 /// case and does not create a second one.
-const PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
+const PATIENCE: Duration = Duration::from_secs(10);
 
 const OFF: &str = "it is not switched on for this Provider";
 

@@ -158,6 +158,21 @@ export function useSessionPaused(sessionId: string): boolean {
   );
 }
 
+const NOTHING_WAITS: readonly QueuedMessage[] = [];
+
+/** What a person has to see to resume a queue where there is no Prompt. */
+export function usePausedQueue(sessionId: string): {
+  paused: boolean;
+  connected: boolean;
+  waiting: readonly QueuedMessage[];
+} {
+  return {
+    paused: useSessionPaused(sessionId),
+    connected: useConnected(),
+    waiting: useStoreSelector((state) => state.queues.get(sessionId) ?? NOTHING_WAITS),
+  };
+}
+
 export function usePendingDeliveryActionState(
   sessionId: string,
   queuedMessageId?: string,
