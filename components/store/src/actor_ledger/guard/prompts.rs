@@ -4,10 +4,15 @@
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension as _, params};
 
-use super::{Balance, GuardRefused, HoldReason, Limit, WAITS, now_ms, take};
+use super::{Balance, GuardRefused, Hold, HoldReason, Limit, WAITS, now_ms, take};
 use crate::actor_ledger::{CoreTables, CoreTx};
 
-const SOURCE: &str = "prompts";
+pub(super) const SOURCE: &str = "prompts";
+/// Marks for an hour that the owner let the automatic prompts of a key go on.
+const RELEASED: &str = "released";
+/// Meanwhile those of an account leave this far apart, as the prompts of Packs do.
+/// Without it each session that waited would send at the same moment.
+const SPACING_MS: i64 = 30_000;
 const ACCOUNT: &str = "account:";
 const SESSION_LIMIT: Limit = Limit {
     points: 40,
@@ -84,7 +89,48 @@ pub(in crate::actor_ledger) fn percent(db: &Connection, key: &str, now: i64) -> 
     Ok((limit.points - left) * 100 / limit.points)
 }
 
-/// Whether the automatic prompts of this session or account wait.
+/// What holds the automatic prompts of this session until the owner releases it.
+///
+/// # Errors
+/// When the ledger cannot be read.
+pub fn prompt_holds(db: &Connection, payer: &PromptPayer) -> Result<Vec<Hold>> {
+    let mut holds = super::holds(db)?;
+    holds.retain(|hold| {
+        hold.enforced
+            && hold.reason == HoldReason::Prompts
+            && payer.keys().any(|key| key == hold.actor)
+    });
+    Ok(holds)
+}
+
+/// Remember a release, in its own commit. A full balance takes an hour to be
+/// forgotten, and so does this.
+pub(super) fn released(tx: &Connection, key: &str, now: i64) -> Result<()> {
+    tx.prepare_cached("INSERT OR REPLACE INTO guard_balances VALUES(?,?,?,?)")?
+        .execute(params![key, RELEASED, 12 * super::POINT, now])?;
+    Ok(())
+}
+
+/// Whether the owner let them go on, and the last one of the account just left.
+fn spaced(db: &Connection, payer: &PromptPayer, now: i64) -> Result<bool> {
+    let at = |key: &str, source: &str| -> Result<Option<i64>> {
+        Ok(db
+            .prepare_cached("SELECT at_ms FROM guard_balances WHERE actor=? AND source=?")?
+            .query_row([key, source], |row| row.get(0))
+            .optional()?)
+    };
+    let within =
+        |at: Option<i64>, ms: i64| at.is_some_and(|at| now.abs_diff(at) < ms.unsigned_abs());
+    let mut recent = false;
+    for key in payer.keys() {
+        recent |= within(at(key, RELEASED)?, 3_600_000);
+    }
+    let last = payer.account.as_deref().unwrap_or(&payer.session);
+    Ok(recent && within(at(last, SOURCE)?, SPACING_MS))
+}
+
+/// Whether the automatic prompts of this session or account wait: for the owner, or
+/// after a release for the one before.
 ///
 /// # Errors
 /// When the ledger cannot be read.
@@ -93,12 +139,13 @@ pub fn prompts_held(db: &Connection, payer: &PromptPayer) -> Result<bool> {
         "SELECT EXISTS(SELECT 1 FROM guard_holds g
          WHERE g.actor=?2 AND g.source='{SOURCE}' AND g.reason='prompts' AND {WAITS})"
     ))?;
+    let now = now_ms();
     for key in payer.keys() {
-        if query.query_row(params![now_ms(), key], |row| row.get(0))? {
+        if query.query_row(params![now, key], |row| row.get(0))? {
             return Ok(true);
         }
     }
-    Ok(false)
+    spaced(db, payer, now)
 }
 
 impl<D: CoreTables> CoreTx<'_, D> {

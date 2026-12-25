@@ -625,8 +625,57 @@ fn automatic_prompts_wait_for_the_owner_by_session_and_account() -> Result<()> {
         for hold in held {
             home.release_hold(hold.id)?.unwrap();
         }
-        assert_eq!(leave(&mut home, &one, "d")?, 40);
+        // They go on one after another, and none is left behind.
+        assert!(prompt_holds(&home.db, &one[0])?.is_empty());
+        for n in 0..40 {
+            assert_eq!(leave(&mut home, &one, &format!("d{n}-"))?, 1);
+            earlier(&home, 30_000)?;
+        }
+        assert_eq!(leave(&mut home, &one, "e")?, 0);
+        assert_eq!(prompt_holds(&home.db, &one[0])?.len(), 1);
     }
+    Ok(())
+}
+
+/// Each balance is this much older.
+fn earlier(home: &HomeWriter, ms: i64) -> Result<()> {
+    let sql = "UPDATE guard_balances SET at_ms=at_ms-? WHERE source IN ('prompts','released')";
+    home.db.execute(sql, [ms])?;
+    Ok(())
+}
+
+/// The sessions of an account wait together, and would all find the way free at once.
+#[test]
+fn released_sessions_of_an_account_do_not_send_together() -> Result<()> {
+    let dir = tempdir()?;
+    let mut home = open(dir.path())?;
+    home.install_core::<Prompts>()?;
+    home.enforce_guard()?;
+    let all = ["one", "two", "three"].map(|id| payer(id, "codex"));
+    assert_eq!(leave(&mut home, &all, "a")?, 60);
+    let held = prompt_holds(&home.db, &all[0])?;
+    assert_eq!(held.len(), 1, "of the account");
+    // Without a release nothing is spaced.
+    let other = [payer("four", "another"), payer("five", "another")];
+    assert_eq!(leave(&mut home, &other, "b")?, 60);
+    home.release_hold(held[0].id)?.unwrap();
+    let went = |home: &mut HomeWriter, name: &str| -> Result<usize> {
+        let mut went = 0;
+        for payer in &all {
+            went += usize::from(
+                leave(home, std::slice::from_ref(payer), &format!("{name}{went}"))? > 0,
+            );
+        }
+        Ok(went)
+    };
+    assert_eq!(went(&mut home, "c")?, 1);
+    // A restart is no way around it.
+    drop(home);
+    let mut home = open(dir.path())?;
+    home.install_core::<Prompts>()?;
+    assert_eq!(went(&mut home, "d")?, 0);
+    earlier(&home, 30_000)?;
+    assert_eq!(went(&mut home, "e")?, 1);
     Ok(())
 }
 

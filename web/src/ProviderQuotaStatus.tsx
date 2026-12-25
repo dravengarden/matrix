@@ -5,6 +5,7 @@ import { lowPriorityInterval } from "./network/bandwidth";
 import type { Status } from "./protocol";
 import { useProviderCatalog } from "./providerCatalog";
 import { providerName } from "./providerPresentation";
+import { HeldPromptsStatus } from "./HeldPromptsStatus";
 import { AccountParkedStatus } from "./SessionAccountControl";
 import { loadUsageSnapshot, requestUsageRefresh, useProviderQuotaSlice } from "./useSessionMetaStore";
 import { useSubscriptionAccounts } from "./subscriptionAccounts";
@@ -103,7 +104,12 @@ export function ProviderQuotaStatus({
   }, [account, named, native.refresh]);
 
   // A governed (Antigravity) session's parked queue explains itself here.
-  const parked = <AccountParkedStatus sessionId={sessionId} desktop={desktop} />;
+  const parked = (
+    <>
+      <AccountParkedStatus sessionId={sessionId} desktop={desktop} />
+      <HeldPromptsStatus sessionId={sessionId} desktop={desktop} />
+    </>
+  );
   if (exhausted.length === 0) return parked;
   const activeTurn = status === "busy";
   const details = exhausted.map(limitDetail).join(" · ");

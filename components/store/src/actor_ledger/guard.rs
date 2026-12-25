@@ -9,7 +9,7 @@ use super::{HomeWriter, Transition, TurnMeta, core_rows, ledger::now_ms};
 use crate::ledger_format;
 
 pub(super) mod prompts;
-pub use prompts::{PromptPayer, prompts_held};
+pub use prompts::{PromptPayer, prompt_holds, prompts_held};
 
 /// Balances are stored in parts of a point, so that a refill of a few points an
 /// hour is exact at any time: a limit that gives back `n` points an hour gives
@@ -644,6 +644,9 @@ impl HomeWriter {
             "DELETE FROM guard_balances WHERE actor=? AND source=?",
             [&held.actor, &held.source],
         )?;
+        if held.enforced && held.reason == HoldReason::Prompts {
+            prompts::released(&tx, &held.actor, now_ms())?;
+        }
         tx.commit()?;
         self.work_queued = true;
         Ok(Some(held))

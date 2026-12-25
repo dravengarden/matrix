@@ -74,6 +74,15 @@ pub struct OpenLease {
     pub state: work::LeaseState,
 }
 
+/// Why the automatic prompts of a session wait for its owner.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct HeldPrompts {
+    pub id: i64,
+    pub since_ms: i64,
+    /// Those of all sessions on its account, and not only its own.
+    pub account: bool,
+}
+
 pub trait ActorCommands: Send + Sync {
     fn give(&self, command: ActorCommand) -> BoxFuture<'_, Answer>;
 
@@ -113,6 +122,18 @@ pub trait ActorCommands: Send + Sync {
     /// # Errors
     /// When the ledger cannot be read.
     fn open_transfers(&self) -> Result<Vec<(String, String)>>;
+
+    /// What holds the automatic prompts of the session until its owner lets them go
+    /// on.
+    fn held_prompts<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Result<Vec<HeldPrompts>>>;
+
+    /// End these holds of the session's automatic prompts. What is gone already, or
+    /// holds something else, is left alone. Only a command of the owner may call this.
+    fn release_prompts<'a>(
+        &'a self,
+        session: &'a str,
+        holds: Vec<i64>,
+    ) -> BoxFuture<'a, Result<()>>;
 }
 
 /// The way to the actors, once there are any.
