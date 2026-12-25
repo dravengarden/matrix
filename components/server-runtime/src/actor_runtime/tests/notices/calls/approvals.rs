@@ -251,3 +251,26 @@ async fn moved_approvals_answer_as_they_did() -> Result<()> {
     }
     Ok(())
 }
+
+/// A question speaks only about its own answer. It holds no lease, so it ends none.
+#[test]
+fn a_question_speaks_for_itself() {
+    let outcome = ApprovalNoticeOutcome::Declined;
+    let tell = |id: &str, subject: &str, ends| Command::Tell {
+        notice: approval_notice_completion_id(id, outcome),
+        subject: subject.into(),
+        text: "x".into(),
+        source: NoticeSource::ApprovalNotice,
+        clear_generation: 0,
+        ends,
+    };
+    let may = call_actor::approvals::may_say;
+    assert!(may("approvals:s", &tell("a", "a", None)));
+    assert!(!may("approvals:s", &tell("a", "b", None)));
+    assert!(!may("call:s", &tell("a", "a", None)));
+    let call = Work {
+        kind: WorkKind::Call,
+        id: "a".into(),
+    };
+    assert!(!may("approvals:s", &tell("a", "a", Some(call))));
+}

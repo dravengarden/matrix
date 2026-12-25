@@ -527,6 +527,20 @@ async fn a_call_speaks_for_itself() -> Result<()> {
     assert!(!may("call:c1", &untell("c1", "c2")));
     assert!(!may("task:c1", &untell("c1", "c1")));
     assert!(!may("call:c1", &Command::Forget));
+    let ending = |kind, id: &str| Command::Tell {
+        notice: completion_id_for_call("c1"),
+        subject: "c1".into(),
+        text: "x".into(),
+        source: NoticeSource::ManagedCall,
+        clear_generation: 0,
+        ends: Some(Work {
+            kind,
+            id: id.into(),
+        }),
+    };
+    assert!(may("call:c1", &ending(WorkKind::Call, "c1")));
+    assert!(!may("call:c1", &ending(WorkKind::Call, "other")));
+    assert!(!may("call:c1", &ending(WorkKind::Workflow, "c1")));
 
     let dir = tempdir()?;
     let host = calls_home(dir.path()).await?;

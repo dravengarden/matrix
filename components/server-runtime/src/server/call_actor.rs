@@ -415,9 +415,16 @@ pub fn may_say(from: &str, command: &notice_actor::Command) -> bool {
     };
     match command {
         notice_actor::Command::Tell {
-            notice, subject, ..
+            notice,
+            subject,
+            ends,
+            ..
+        } => {
+            subject == id
+                && *notice == completion_id_for_call(id)
+                && notice_actor::ends_only(ends.as_ref(), WorkKind::Call, id)
         }
-        | notice_actor::Command::Untell {
+        notice_actor::Command::Untell {
             notice, subject, ..
         } => subject == id && *notice == completion_id_for_call(id),
         _ => false,

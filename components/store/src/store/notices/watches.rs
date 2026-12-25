@@ -3,7 +3,7 @@
 //!
 //! Those of the main Store move with the notices, each as it is.
 use anyhow::{Context as _, Result, bail, ensure};
-use rusqlite::{Row, params};
+use rusqlite::{OptionalExtension as _, Row, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
@@ -176,6 +176,20 @@ pub fn of(db: &Connection, sender: &str) -> Result<Vec<Watch>> {
     )?;
     let all = query.query_map([sender], watch)?;
     Ok(all.collect::<Result<_, _>>()?)
+}
+
+/// The sender whose watch has the lease `work` now. None: it has ended, or is on
+/// its way to another sender.
+///
+/// # Errors
+/// When the ledger cannot be read.
+pub fn holder(db: &Connection, work: &str) -> Result<Option<String>> {
+    if !ledger_format::has_table(db, "core_watches_rows")? {
+        return Ok(None);
+    }
+    // Few: see `MOST`.
+    let sql = "SELECT sender FROM core_watches_rows WHERE work=?";
+    Ok(db.query_row(sql, [work], |row| row.get(0)).optional()?)
 }
 
 /// How many there are, of all senders.
