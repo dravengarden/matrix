@@ -74,7 +74,8 @@ fn row() -> OwedAlarm {
         pending: 14,
         held_at_ms: 1_766_600_000_000,
         enforced: true,
-        from_actor: true,
+        waits: true,
+        ended_at_ms: None,
     }
 }
 
@@ -180,11 +181,11 @@ async fn an_alarm_is_handed_over_once_and_says_no_name() {
 
 #[test]
 fn the_priority_says_whether_someone_has_to_act() {
-    let of = |reason: &str, enforced, from_actor| {
+    let of = |reason: &str, enforced, waits| {
         let row = OwedAlarm {
             reason: reason.into(),
             enforced,
-            from_actor,
+            waits,
             ..row()
         };
         let alarm = Alarm::of(&row, "home-1");
@@ -194,7 +195,7 @@ fn the_priority_says_whether_someone_has_to_act() {
     assert_eq!(of("lane", true, true), (Priority::P2, json!("waits")));
     assert_eq!(of("lane", true, false), (Priority::P3, json!("slowed")));
     for reason in ["new_actors", "prompts", "attempts", "failed_turns"] {
-        assert_eq!(of(reason, true, false), (Priority::P2, json!("waits")));
+        assert_eq!(of(reason, true, true), (Priority::P2, json!("waits")));
     }
     for reason in ["home", "lane", "prompts"] {
         assert_eq!(of(reason, false, true), (Priority::P3, json!("counted")));
@@ -378,6 +379,189 @@ async fn a_stuck_writer_is_told_without_the_ledger() {
     assert_eq!(got[0], got[1]);
     assert_eq!(got[0]["kind"], "writer_stuck");
     assert_eq!(got[0]["priority"], "P1");
+
+    // It ends after an hour without another stop, and only once.
+    drop(go);
+    home.raise(&row());
+    let goes_on = now + HOUR * 2;
+    watchdog.pass(goes_on + HOUR - POLL).await;
+    assert_eq!(fake.got().len(), 2);
+    watchdog.pass(goes_on + HOUR).await;
+    watchdog.pass(goes_on + HOUR * 5).await;
+    let got = fake.got();
+    assert_eq!(got.len(), 3);
+    assert_eq!(got[2]["state"], "resolved");
+    assert_eq!(got[2]["incident"], got[0]["incident"]);
+    assert_ne!(got[2]["id"], got[0]["id"]);
+}
+
+/// Both sides of the files, as the host makes them.
+struct Files {
+    directory: tempfile::TempDir,
+    list: Arc<list::List>,
+}
+
+impl Files {
+    fn new() -> Self {
+        let files = Self::without_directories();
+        for name in ["owed", "stored"] {
+            std::fs::create_dir(files.directory.path().join(name)).unwrap();
+        }
+        files
+    }
+
+    fn without_directories() -> Self {
+        let directory = tempfile::tempdir().unwrap();
+        let list = Arc::new(list::List::new(directory.path()));
+        Self { directory, list }
+    }
+
+    fn teller(&self, home: &Home) -> Teller {
+        let receiver: Arc<dyn Receiver> = self.list.clone();
+        Teller::new(home.ledger.clone(), Some(receiver), "home-1", nowhere())
+    }
+
+    fn owed(&self) -> Value {
+        let text = std::fs::read(self.directory.path().join("owed/list.json")).unwrap();
+        serde_json::from_slice(&text).unwrap()
+    }
+
+    fn incidents(&self) -> Vec<(String, String)> {
+        let owed = self.owed();
+        let alarms = owed["alarms"].as_array().unwrap();
+        let word = |value: &Value| value.as_str().unwrap().to_owned();
+        alarms
+            .iter()
+            .map(|it| (word(&it["incident"]), word(&it["state"])))
+            .collect()
+    }
+
+    fn store(&self, pairs: &[(String, String)]) {
+        let pairs: Vec<_> = pairs
+            .iter()
+            .map(|(incident, state)| json!({"incident": incident, "state": state}))
+            .collect();
+        self.store_text(&json!({"v": 1, "takes": true, "stored": pairs}).to_string());
+    }
+
+    fn store_text(&self, text: &str) {
+        std::fs::write(self.directory.path().join("stored/list.json"), text).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn an_alarm_lies_ready_until_the_host_says_that_it_is_stored() {
+    let (home, files) = (Home::new(), Files::new());
+    let hold = home
+        .ledger
+        .write(WriteClass::Control, |home| {
+            home.enforce_guard()?;
+            home.use_up("automation:x", crate::actor_ledger::Source::Wakes)
+        })
+        .and_then(|()| home.ledger.read(crate::actor_ledger::holds))
+        .unwrap()
+        .remove(0);
+    let mut teller = files.teller(&home);
+    let now = Instant::now();
+    // An hour of looks: it is no failure, so there is no pause and no limit.
+    for step in 0..CALLS + 10 {
+        teller.pass(now + POLL * u32::try_from(step).unwrap()).await;
+        assert!(teller.again.is_none());
+        assert_eq!(files.incidents().len(), 1);
+    }
+    let shown = files.owed();
+    assert_eq!(shown["more"], 0);
+    assert!(shown["read_at_ms"].is_i64() && shown["written_at_ms"].is_i64());
+    assert_eq!(shown["alarms"][0]["priority"], "P2");
+    assert_eq!(shown["alarms"][0]["work"], "waits");
+
+    // A name that Matrix does not have, a state that has not come, and a broken file.
+    let begun = files.incidents().remove(0);
+    let resolved = (begun.0.clone(), "resolved".to_owned());
+    files.store(&[("other".into(), "opened".into()), resolved.clone()]);
+    teller.pass(now).await;
+    files.store_text("{");
+    teller.pass(now).await;
+    teller.pass(now).await;
+    assert_eq!(home.owed().len(), 1);
+
+    files.store(&[begun.clone()]);
+    teller.pass(now).await;
+    teller.pass(now).await;
+    marked(&mut teller, now).await;
+    teller.pass(now).await;
+    assert!(home.owed().is_empty() && files.incidents().is_empty());
+    let holds = home.ledger.read(crate::actor_ledger::holds).unwrap();
+    assert_eq!(holds.len(), 1, "it still waits for the owner");
+
+    home.ledger
+        .write(WriteClass::Control, move |home| home.release_hold(hold.id))
+        .unwrap();
+    // A restart: the end comes with the same incident.
+    let mut teller = files.teller(&home);
+    teller.pass(now).await;
+    assert_eq!(files.incidents(), [resolved.clone()]);
+    files.store(&[resolved]);
+    teller.pass(now).await;
+    teller.pass(now).await;
+    marked(&mut teller, now).await;
+    teller.pass(now).await;
+    assert!(home.owed().is_empty() && files.incidents().is_empty());
+}
+
+#[tokio::test]
+async fn the_list_has_the_most_urgent_first_and_says_what_it_leaves_out() {
+    let (home, files) = (Home::new(), Files::new());
+    let of = |reason: &str, waits| OwedAlarm {
+        reason: reason.into(),
+        waits,
+        ..row()
+    };
+    for _ in 0..110 {
+        home.raise(&of("lane", false));
+    }
+    home.raise(&of("lane", true));
+    home.raise(&of("home", false));
+    files.teller(&home).pass(Instant::now()).await;
+    let owed = files.owed();
+    let alarms = owed["alarms"].as_array().unwrap();
+    let priorities: Vec<_> = alarms[..3].iter().map(|it| &it["priority"]).collect();
+    assert_eq!(priorities, ["P1", "P2", "P3"]);
+    assert_eq!((alarms.len(), &owed["more"]), (100, &json!(12)));
+    assert!(!owed.to_string().contains(SESSION));
+}
+
+#[tokio::test]
+async fn without_the_directories_alarms_stay_owed_and_come_later() {
+    let (home, files) = (Home::new(), Files::without_directories());
+    home.raise(&row());
+    let mut teller = files.teller(&home);
+    teller.pass(Instant::now()).await;
+    assert_eq!(home.owed().len(), 1);
+    assert_eq!(files.directory.path().read_dir().unwrap().count(), 0);
+    std::fs::create_dir(files.directory.path().join("owed")).unwrap();
+    teller.pass(Instant::now()).await;
+    assert_eq!(files.incidents().len(), 1);
+}
+
+#[tokio::test]
+async fn a_stuck_writer_is_in_the_list_while_the_ledger_is_not_read() {
+    let (home, files) = (Home::new(), Files::new());
+    let go = home.block();
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    let receiver: Arc<dyn Receiver> = files.list.clone();
+    let mut watchdog = Watchdog {
+        stuck: Duration::from_millis(50),
+        ..Watchdog::new(home.ledger.clone(), Some(receiver), "home-1", nowhere())
+    };
+    watchdog.pass(Instant::now()).await;
+    let owed = files.owed();
+    assert_eq!(owed["read_at_ms"], Value::Null);
+    assert_eq!(owed["alarms"][0]["kind"], "writer_stuck");
+    files.store(&files.incidents());
+    watchdog.pass(Instant::now()).await;
+    watchdog.pass(Instant::now()).await;
+    assert!(files.incidents().is_empty());
     drop(go);
 }
 

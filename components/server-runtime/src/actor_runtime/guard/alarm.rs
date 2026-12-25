@@ -7,6 +7,9 @@ use serde::Serialize;
 
 use crate::actor_ledger::OwedAlarm;
 
+const OPENED: &str = "opened";
+const RESOLVED: &str = "resolved";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub enum Priority {
     /// Act now: the Home or its protection does not work.
@@ -103,11 +106,10 @@ pub struct Alarm {
 impl Alarm {
     pub(super) fn of(row: &OwedAlarm, home: &str) -> Self {
         let reason = Reason::read(&row.reason);
-        let work = match reason {
-            _ if !row.enforced => Work::Counted,
-            Reason::Home | Reason::Slow => Work::Slowed,
-            Reason::Lane if !row.from_actor => Work::Slowed,
-            _ => Work::Waits,
+        let work = match (row.enforced, row.waits) {
+            (false, _) => Work::Counted,
+            (true, true) => Work::Waits,
+            (true, false) => Work::Slowed,
         };
         let priority = match (work, reason) {
             (Work::Counted, _) => Priority::P3,
@@ -121,7 +123,7 @@ impl Alarm {
             _ => "lane",
         };
         let alarm = Self::opened(Kind::WorkHeld, home, row.id, row.held_at_ms);
-        Self {
+        let begun = Self {
             priority,
             target: Target {
                 kind: target,
@@ -133,6 +135,24 @@ impl Alarm {
                 pending: row.pending,
             },
             ..alarm
+        };
+        match row.ended_at_ms {
+            Some(at_ms) => begun.ended(at_ms),
+            None => begun,
+        }
+    }
+
+    pub(super) fn is_end(&self) -> bool {
+        self.state == RESOLVED
+    }
+
+    /// The end of the same incident, with an ID of its own.
+    pub(super) fn ended(self, at_ms: i64) -> Self {
+        Self {
+            id: uuid(&format!("{}/{RESOLVED}", self.incident)),
+            state: RESOLVED,
+            at: time(at_ms),
+            ..self
         }
     }
 
@@ -142,17 +162,15 @@ impl Alarm {
 
     fn opened(kind: Kind, home: &str, number: i64, at_ms: i64) -> Self {
         let incident = uuid(&format!("{kind:?}/{home}/{number}/{at_ms}"));
-        let at = DateTime::from_timestamp_millis(at_ms)
-            .unwrap_or_default()
-            .to_rfc3339_opts(SecondsFormat::Millis, true);
+        let at = time(at_ms);
         Self {
             v: 1,
-            id: uuid(&format!("{incident}/opened")),
+            id: uuid(&format!("{incident}/{OPENED}")),
             incident,
             home: home.into(),
             priority: Priority::P1,
             kind,
-            state: "opened",
+            state: OPENED,
             target: Target {
                 kind: "home",
                 alias: number.to_string(),
@@ -164,6 +182,12 @@ impl Alarm {
             at,
         }
     }
+}
+
+fn time(at_ms: i64) -> String {
+    DateTime::from_timestamp_millis(at_ms)
+        .unwrap_or_default()
+        .to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
 /// A UUID that only depends on `text`.
@@ -182,6 +206,9 @@ fn uuid(text: &str) -> String {
 pub enum Answer {
     /// It has the alarm, and Matrix may forget it.
     Accepted,
+    /// It lies ready for somebody who comes for it, and nobody has said yet that he has
+    /// it. This is no failure: ask again at the next look.
+    Ready,
     /// Not now. This is also the answer when nothing is known, such as after a crash.
     Retry(NotNow),
     /// Never in this form.
@@ -207,4 +234,8 @@ pub enum Never {
 /// be asked for the same alarm again after it has accepted it.
 pub trait Receiver: Send + Sync + 'static {
     fn deliver<'a>(&'a self, alarm: &'a Alarm) -> BoxFuture<'a, Answer>;
+
+    /// After each look for alarms, also when there are none. `ledger` is true if it was
+    /// a look into the ledger that worked. For a receiver that others read.
+    fn looked(&self, _ledger: bool) {}
 }

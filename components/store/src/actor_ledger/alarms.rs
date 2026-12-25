@@ -22,13 +22,25 @@ pub struct OwedAlarm {
     pub held_at_ms: i64,
     /// False: it went on, and would have been stopped.
     pub enforced: bool,
-    /// The messages of another actor. Only they wait for the owner at the limit of a
-    /// lane; everything else goes on slowly.
-    pub from_actor: bool,
+    /// Only the owner lets it go on. Otherwise it does so by itself, slowly.
+    pub waits: bool,
+    /// Its hold is gone. The beginning was told, and this is still to be told.
+    pub ended_at_ms: Option<i64>,
+}
+
+/// What somebody has accepted: the ID of an alarm, and whether it was its end.
+pub type ToldAlarm = (i64, bool);
+
+impl OwedAlarm {
+    #[must_use]
+    pub const fn told(&self) -> ToldAlarm {
+        (self.id, self.ended_at_ms.is_some())
+    }
 }
 
 /// The alarms that nobody has accepted, first those about the whole Home, then what
-/// was really stopped, the oldest first.
+/// was really stopped, the oldest first. Ends come last, and only after somebody has
+/// accepted the beginning.
 ///
 /// # Errors
 /// When the ledger cannot be read.
@@ -36,9 +48,11 @@ pub fn owed_alarms(db: &Connection, limit: usize) -> Result<Vec<OwedAlarm>> {
     let rows = db
         .prepare_cached(
             "SELECT id,reason,operation,session_id,count,pending,held_at_ms,enforced,
-                substr(lane,1,6)='actor:'
-             FROM guard_alarms WHERE told_at_ms IS NULL
-             ORDER BY enforced AND reason='home' DESC,enforced DESC,id LIMIT ?",
+                waits,CASE WHEN told_at_ms IS NOT NULL THEN ended_at_ms END AS ended
+             FROM guard_alarms
+             WHERE told_at_ms IS NULL OR (ended_at_ms IS NOT NULL AND end_told_at_ms IS NULL)
+             ORDER BY ended IS NOT NULL,enforced AND reason='home' DESC,enforced DESC,id
+             LIMIT ?",
         )?
         .query_map([i64::try_from(limit)?], |row| {
             Ok(OwedAlarm {
@@ -50,7 +64,8 @@ pub fn owed_alarms(db: &Connection, limit: usize) -> Result<Vec<OwedAlarm>> {
                 pending: row.get(5)?,
                 held_at_ms: row.get(6)?,
                 enforced: row.get(7)?,
-                from_actor: row.get(8)?,
+                waits: row.get(8)?,
+                ended_at_ms: row.get(9)?,
             })
         })?
         .collect::<Result<_, _>>()?;
@@ -58,24 +73,28 @@ pub fn owed_alarms(db: &Connection, limit: usize) -> Result<Vec<OwedAlarm>> {
 }
 
 impl HomeWriter {
-    /// Somebody outside has accepted each of `ids`.
+    /// Somebody outside has accepted each of `told`. It ends no hold.
     ///
     /// # Errors
     /// When the ledger cannot be written.
-    pub fn alarms_told(&mut self, ids: &[i64], now_ms: i64) -> Result<()> {
+    pub fn alarms_told(&mut self, told: &[ToldAlarm], now_ms: i64) -> Result<()> {
         let tx = self.immediate()?;
-        for id in ids {
-            tx.prepare_cached(
-                "UPDATE guard_alarms SET told_at_ms=? WHERE id=? AND told_at_ms IS NULL",
-            )?
-            .execute(params![now_ms, id])?;
+        for (id, ended) in told {
+            let update = if *ended {
+                "UPDATE guard_alarms SET end_told_at_ms=?
+                 WHERE id=? AND ended_at_ms IS NOT NULL AND end_told_at_ms IS NULL"
+            } else {
+                "UPDATE guard_alarms SET told_at_ms=? WHERE id=? AND told_at_ms IS NULL"
+            };
+            tx.prepare_cached(update)?.execute([now_ms, *id])?;
         }
         tx.commit()?;
         Ok(())
     }
 
     /// Remove alarms that were told before `before_ms`, and say how many. One that
-    /// nobody has accepted stays, however old it is.
+    /// nobody has accepted stays, however old it is, and so does one whose end is still
+    /// to come.
     ///
     /// # Errors
     /// When the ledger cannot be written.
@@ -83,7 +102,11 @@ impl HomeWriter {
         let tx = self.immediate()?;
         let gone = tx.execute(
             "DELETE FROM guard_alarms WHERE id IN
-                (SELECT id FROM guard_alarms WHERE told_at_ms<? ORDER BY id LIMIT ?)",
+                (SELECT id FROM guard_alarms a
+                 WHERE CASE WHEN ended_at_ms IS NOT NULL THEN end_told_at_ms<?1
+                    ELSE told_at_ms<?1 AND NOT EXISTS
+                        (SELECT 1 FROM guard_holds WHERE id=a.hold) END
+                 ORDER BY id LIMIT ?2)",
             [before_ms, PRUNED],
         )?;
         tx.commit()?;
@@ -97,7 +120,10 @@ impl HomeWriter {
     #[cfg(any(test, feature = "test-support"))]
     pub fn forget_alarms_told(&mut self) -> Result<()> {
         let tx = self.immediate()?;
-        tx.execute("UPDATE guard_alarms SET told_at_ms=NULL", [])?;
+        tx.execute(
+            "UPDATE guard_alarms SET told_at_ms=NULL,end_told_at_ms=NULL",
+            [],
+        )?;
         tx.commit()?;
         Ok(())
     }
@@ -108,25 +134,20 @@ impl HomeWriter {
     /// When the ledger cannot be written.
     #[cfg(any(test, feature = "test-support"))]
     pub fn raise_alarm(&mut self, alarm: &OwedAlarm) -> Result<i64> {
-        let session = alarm.session_id.as_deref().unwrap_or_default();
-        let from = if alarm.from_actor {
-            format!("actor:notices:{session}")
-        } else {
-            "wakes".into()
-        };
         let tx = self.immediate()?;
         tx.execute(
             "INSERT INTO guard_alarms(lane,reason,operation,session_id,count,pending,held_at_ms,
-                enforced) VALUES(?,?,?,?,?,?,?,?)",
+                enforced,waits,ended_at_ms) VALUES('',?,?,?,?,?,?,?,?,?)",
             params![
-                format!("{from}>session:{session}"),
                 alarm.reason,
                 alarm.operation,
                 alarm.session_id,
                 alarm.count,
                 alarm.pending,
                 alarm.held_at_ms,
-                alarm.enforced
+                alarm.enforced,
+                alarm.waits,
+                alarm.ended_at_ms
             ],
         )?;
         let id = tx.last_insert_rowid();

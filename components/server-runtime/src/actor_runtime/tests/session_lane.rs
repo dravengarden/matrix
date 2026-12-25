@@ -355,7 +355,8 @@ async fn an_alarm_needs_no_place_and_no_actor() -> Result<()> {
         pending: 1,
         held_at_ms: 1,
         enforced: true,
-        from_actor: true,
+        waits: true,
+        ended_at_ms: None,
     };
     lane.host.ledger.write(WriteClass::Control, move |home| {
         home.enforce_guard()?;

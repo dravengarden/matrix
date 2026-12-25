@@ -4,8 +4,10 @@
 //! effect and no notification place. It reads an alarm, logs it, offers it to a
 //! [`Receiver`] until that accepts it, and then marks it as told. A crash in between
 //! offers it again with the same ID. Without a receiver it is only logged and stays
-//! owed. A second task watches the ledger's writer without asking the ledger.
+//! owed. The end of what was held is an alarm too, after its beginning was accepted.
+//! A second task watches the ledger's writer without asking the ledger.
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -14,10 +16,13 @@ use tokio::runtime::Handle;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
-use crate::actor_ledger::{HomeWriter, Ledger, OwedAlarm, WriteClass, owed_alarms};
+use crate::actor_ledger::{
+    HomeWriter, Ledger, OwedAlarm, ToldAlarm, WriteClass, owed_alarms, recovered_holds,
+};
 use crate::store::{RuntimeIncidentWrite, Store};
 
 mod alarm;
+mod list;
 #[cfg(test)]
 pub(super) mod tests;
 
@@ -45,10 +50,15 @@ const REMEMBERED: usize = 20 * OWED;
 /// What a receiver is told instead of the name of the machine.
 const HOME: &str = "home-1";
 
-/// Start handing over alarms. No release has a receiver yet:
-/// it comes as a plugin, and until then nobody outside Matrix is told.
-pub fn start(store: Option<Store>, ledger: Ledger) -> Option<AlarmThread> {
-    AlarmThread::start(ledger, store, None, HOME)
+/// Start handing over alarms. The receiver is a program of the host that reads a file in
+/// `directory` and answers there. Without one, nobody outside Matrix is told.
+pub fn start(
+    store: Option<Store>,
+    ledger: Ledger,
+    directory: Option<PathBuf>,
+) -> Option<AlarmThread> {
+    let receiver = directory.map(|at| Arc::new(list::List::new(&at)) as Arc<dyn Receiver>);
+    AlarmThread::start(ledger, store, receiver, HOME)
         .inspect_err(|error| {
             let error = format!("{error:#}");
             tracing::error!(error, "nobody is told of work that the guard stops");
@@ -179,19 +189,21 @@ struct Teller {
     receiver: Option<Arc<dyn Receiver>>,
     home: String,
     incidents: Incidents,
-    read: OneAtATime<Result<Vec<OwedAlarm>>>,
+    read: OneAtATime<Result<(Vec<OwedAlarm>, bool)>>,
+    /// Some holds are over, and nobody has used their lanes since.
+    recovered: bool,
     /// Those that were logged.
     seen: BTreeSet<i64>,
     /// Accepted. This process never offers them again.
-    told: BTreeSet<i64>,
+    told: BTreeSet<ToldAlarm>,
     /// Those of them that the ledger does not know yet.
-    unmarked: BTreeSet<i64>,
-    marking: Option<(BTreeSet<i64>, JoinHandle<Result<()>>)>,
+    unmarked: BTreeSet<ToldAlarm>,
+    marking: Option<(BTreeSet<ToldAlarm>, JoinHandle<Result<()>>)>,
     pruned: Option<Instant>,
     /// When each owed one was last offered.
-    offered: BTreeMap<i64, Instant>,
+    offered: BTreeMap<ToldAlarm, Instant>,
     /// Rejected ones wait an hour, so that they do not hold the others up.
-    rejected: BTreeMap<i64, Instant>,
+    rejected: BTreeMap<ToldAlarm, Instant>,
     /// The receiver did not answer, or had no time.
     again: Option<Again>,
     calls: VecDeque<Instant>,
@@ -211,6 +223,7 @@ impl Teller {
             home: home.into(),
             incidents,
             read: OneAtATime(None),
+            recovered: false,
             seen: BTreeSet::new(),
             told: BTreeSet::new(),
             unmarked: BTreeSet::new(),
@@ -228,6 +241,9 @@ impl Teller {
         if let Some(owed) = self.owed().await {
             self.note(&owed, now);
             self.tell(&owed, now).await;
+            if let Some(receiver) = &self.receiver {
+                receiver.looked(true);
+            }
         }
         self.mark(now).await;
     }
@@ -236,12 +252,17 @@ impl Teller {
     async fn owed(&mut self) -> Option<Vec<OwedAlarm>> {
         let ledger = self.ledger.clone();
         let limit = OWED + self.unmarked.len();
-        let start =
-            || tokio::task::spawn_blocking(move || ledger.read(|db| owed_alarms(db, limit)));
-        match self.read.run(start).await? {
-            Ok(mut owed) => {
+        let read = move || {
+            ledger.read(|db| {
+                let recovered = recovered_holds(db, super::now_ms())?;
+                Ok((owed_alarms(db, limit)?, !recovered.is_empty()))
+            })
+        };
+        match self.read.run(|| tokio::task::spawn_blocking(read)).await? {
+            Ok((mut owed, recovered)) => {
+                self.recovered = recovered;
                 // The ledger may not know yet what was told.
-                owed.retain(|alarm| !self.told.contains(&alarm.id));
+                owed.retain(|alarm| !self.told.contains(&alarm.told()));
                 Some(owed)
             }
             Err(error) => {
@@ -255,14 +276,17 @@ impl Teller {
     /// Log each alarm once, and store it as an incident if that goes quickly.
     fn note(&mut self, owed: &[OwedAlarm], now: Instant) {
         let mut new = Vec::new();
-        for alarm in owed {
+        for alarm in owed.iter().filter(|alarm| alarm.ended_at_ms.is_none()) {
             if remember(&mut self.seen, alarm.id) {
                 log(alarm, self.receiver.is_some());
                 new.push(incident(alarm));
             }
         }
         self.incidents.note(new);
-        let oldest = owed.iter().map(|alarm| alarm.held_at_ms).min();
+        let oldest = owed
+            .iter()
+            .map(|alarm| alarm.ended_at_ms.unwrap_or(alarm.held_at_ms))
+            .min();
         let age_ms = oldest.map_or(0, |at_ms| super::now_ms().saturating_sub(at_ms));
         let warned = self
             .warned
@@ -285,15 +309,15 @@ impl Teller {
         while self.calls.front().is_some_and(old) {
             self.calls.pop_front();
         }
-        let ids: BTreeSet<_> = owed.iter().map(|alarm| alarm.id).collect();
+        let ids: BTreeSet<_> = owed.iter().map(OwedAlarm::told).collect();
         self.offered.retain(|id, _| ids.contains(id));
         let mut due: Vec<_> = owed
             .iter()
-            .filter(|row| !self.rejected.contains_key(&row.id))
-            .map(|row| (row.id, Alarm::of(row, &self.home)))
+            .filter(|row| !self.rejected.contains_key(&row.told()))
+            .map(|row| (row.told(), Alarm::of(row, &self.home)))
             .collect();
-        // One that gets no answer goes behind the others of its priority.
-        due.sort_by_key(|(id, alarm)| (alarm.priority, self.offered.get(id).copied(), *id));
+        // Ends come last. One that gets no answer goes behind the others of its priority.
+        due.sort_by_key(|(id, alarm)| (id.1, alarm.priority, self.offered.get(id).copied(), id.0));
         let began = Instant::now();
         for (id, alarm) in due {
             // A slow receiver must not keep a new alarm from being read.
@@ -312,6 +336,10 @@ impl Teller {
                     self.unmarked.insert(id);
                     // At once, because the next offer may take long.
                     self.mark(now).await;
+                }
+                // Nothing left the process, so it counts for no limit.
+                Answer::Ready => {
+                    self.calls.pop_back();
                 }
                 Answer::Retry(code) => {
                     tracing::warn!(?code, "an alarm was not accepted and is offered again");
@@ -342,7 +370,7 @@ impl Teller {
         let prune = self
             .pruned
             .is_none_or(|at| now.saturating_duration_since(at) >= HOUR);
-        if self.marking.is_some() || (self.unmarked.is_empty() && !prune) {
+        if self.marking.is_some() || (self.unmarked.is_empty() && !prune && !self.recovered) {
             return;
         }
         if prune {
@@ -350,11 +378,17 @@ impl Teller {
         }
         let (ledger, ids) = (self.ledger.clone(), self.unmarked.clone());
         let marked: Vec<_> = ids.iter().copied().collect();
+        let recovered = std::mem::take(&mut self.recovered);
         let task = tokio::spawn(async move {
             let now_ms = super::now_ms();
             if !marked.is_empty() {
                 let mark = move |home: &mut HomeWriter| home.alarms_told(&marked, now_ms);
                 ledger.write_async(WriteClass::Control, mark).await?;
+            }
+            if recovered {
+                // The next look finds them again if this fails.
+                let end = move |home: &mut HomeWriter| home.end_recovered_holds(now_ms);
+                ledger.write_async(WriteClass::Control, end).await?;
             }
             if prune {
                 let class = WriteClass::Background { bytes: 16 * 1024 };
@@ -382,10 +416,10 @@ struct Watchdog {
     logged: bool,
     /// Offered until it is accepted, also when the writer goes on meanwhile.
     owed: Option<Alarm>,
-    /// The present stall has its alarm.
-    raised: bool,
-    /// One an hour, for a writer that stops again and again.
-    told: Option<Instant>,
+    /// It was accepted, and its end was not told yet.
+    open: Option<Alarm>,
+    /// When the writer last stood still.
+    stood_still: Option<Instant>,
     again: Option<Again>,
 }
 
@@ -404,8 +438,8 @@ impl Watchdog {
             stuck: STUCK,
             logged: false,
             owed: None,
-            raised: false,
-            told: None,
+            open: None,
+            stood_still: None,
             again: None,
         }
     }
@@ -413,10 +447,19 @@ impl Watchdog {
     async fn pass(&mut self, now: Instant) {
         let stalled = self.ledger.stalled_for();
         if stalled < self.stuck {
-            (self.logged, self.raised) = (false, false);
+            self.logged = false;
+            self.goes_on(now);
         } else {
             self.stands_still(super::now_ms().saturating_sub(millis(stalled)), now);
         }
+        self.tell(now).await;
+        // Also while the ledger cannot be read.
+        if let Some(receiver) = &self.receiver {
+            receiver.looked(false);
+        }
+    }
+
+    async fn tell(&mut self, now: Instant) {
         let waits = self.again.as_ref().is_some_and(|again| again.at > now);
         let (Some(alarm), Some(receiver)) = (&self.owed, &self.receiver) else {
             return;
@@ -424,12 +467,29 @@ impl Watchdog {
         if waits {
             return;
         }
-        let answer = offer(receiver.as_ref(), alarm).await;
-        if answer == Answer::Accepted {
-            (self.owed, self.told, self.again) = (None, Some(now), None);
-        } else {
-            tracing::warn!(?answer, "the alarm of the writer is offered again");
-            self.again = Some(Again::after(self.again.as_ref(), now));
+        match offer(receiver.as_ref(), alarm).await {
+            Answer::Accepted => {
+                self.again = None;
+                let told = self.owed.take();
+                // An end is the last word.
+                self.open = told.filter(|_| self.open.is_none());
+            }
+            Answer::Ready => {}
+            answer => {
+                tracing::warn!(?answer, "the alarm of the writer is offered again");
+                self.again = Some(Again::after(self.again.as_ref(), now));
+            }
+        }
+    }
+
+    /// It ends only after an hour without another stop, so a writer that stops again and
+    /// again is one alarm. A restart forgets it; then a person has to end it.
+    fn goes_on(&mut self, now: Instant) {
+        let quiet = self
+            .stood_still
+            .is_none_or(|at| now.saturating_duration_since(at) >= HOUR);
+        if let Some(open) = self.open.as_ref().filter(|_| quiet && self.owed.is_none()) {
+            self.owed = Some(open.clone().ended(super::now_ms()));
         }
     }
 
@@ -445,16 +505,14 @@ impl Watchdog {
                 pending: 0,
                 held_at_ms: since_ms,
                 enforced: true,
-                from_actor: false,
+                waits: true,
+                ended_at_ms: None,
             };
             log(&alarm, self.receiver.is_some());
             self.incidents.note(vec![incident(&alarm)]);
         }
-        let told = self
-            .told
-            .is_some_and(|at| now.saturating_duration_since(at) < HOUR);
-        if !self.raised && !told && self.owed.is_none() {
-            self.raised = true;
+        self.stood_still = Some(now);
+        if self.owed.is_none() && self.open.is_none() {
             self.owed = Some(Alarm::writer_stuck(&self.home, since_ms));
         }
     }
@@ -465,7 +523,7 @@ fn millis(time: Duration) -> i64 {
 }
 
 /// True the first time.
-fn remember(ids: &mut BTreeSet<i64>, id: i64) -> bool {
+fn remember<T: Ord>(ids: &mut BTreeSet<T>, id: T) -> bool {
     let new = ids.insert(id);
     if ids.len() > REMEMBERED {
         ids.pop_first();

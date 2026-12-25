@@ -13,7 +13,7 @@ mod local_cas;
 mod resources;
 mod writer;
 
-pub use alarms::{OwedAlarm, owed_alarms};
+pub use alarms::{OwedAlarm, ToldAlarm, owed_alarms};
 pub use checkpoint::{BackgroundWritesPaused, BackupReader, Checkpoint, CheckpointController};
 pub use core_rows::{CoreMessage, CoreSent, CoreTables, CoreTx, is_reserved};
 pub use delivery::{
@@ -25,7 +25,7 @@ pub use effects::{
 };
 pub use guard::{
     GuardRefused, Hold, HoldReason, Lane, Limit, PromptPayer, Source, Untold, holds, prompts_held,
-    untold, waiting,
+    recovered_holds, untold, waiting,
 };
 pub use history::Pruned;
 pub use ledger::{
