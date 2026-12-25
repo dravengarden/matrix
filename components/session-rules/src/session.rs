@@ -703,6 +703,9 @@ pub enum Event {
     Parked { id: String },
     /// Scheduled drafts came due in the Trash. They are ordinary drafts now.
     TimersMissed,
+    /// Prompts that no person sent were in the queue of a restored session. They are
+    /// ordinary drafts now.
+    AutomaticKept,
     /// The answer to a `Tell` or an `Untell`. Its state is that of `row`.
     NoticeAnswered {
         notice: String,
@@ -864,6 +867,7 @@ impl Rules for Session {
             effects: Vec::new(),
             left: notices::Left::default(),
         };
+        turn.settle_unseen_restore(&command);
         turn.run(command)?;
         turn.drop_unwanted();
         turn.settle_requests();

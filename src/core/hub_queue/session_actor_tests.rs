@@ -842,7 +842,7 @@ impl Pair {
         assert!(settle(&self.hub, trash::Command::Restore));
         let timers = {
             let mut sessions = self.hub.inner.sessions.lock();
-            self.hub.keep_missed_timers(sessions.get_mut(S).unwrap())
+            self.hub.settle_restored(sessions.get_mut(S).unwrap())
         };
         self.hub.settle_timers(S, timers);
         self.actor(reserve("restore"), None);

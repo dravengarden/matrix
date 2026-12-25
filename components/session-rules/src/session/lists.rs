@@ -103,7 +103,7 @@ impl Turn<'_> {
         Ok(())
     }
 
-    fn settle_notice(&mut self, item: &Item) -> bool {
+    pub(super) fn settle_notice(&mut self, item: &Item) -> bool {
         let notice = item.cmid.clone().filter(|_| item.kind == Kind::Notice);
         let settled = notice.is_some();
         self.events

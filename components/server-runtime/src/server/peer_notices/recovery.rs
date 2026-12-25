@@ -692,6 +692,7 @@ fn restart_action(progress: PromptProgress, elapsed: Duration) -> RestartAction 
             echo_seq,
         }),
         PromptProgress::Stopped(status) => RestartAction::Finished(Outcome::Stopped(status)),
+        PromptProgress::Drafted => RestartAction::Finished(Outcome::Drafted),
         PromptProgress::Gone => RestartAction::Finished(Outcome::Gone),
         PromptProgress::Unknown => RestartAction::Unknown(progress.code()),
     }
