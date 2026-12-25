@@ -15,14 +15,14 @@ use super::released_hold::idle;
 use super::{Controller as _, End};
 use crate::acp::AgentCommand;
 use crate::core::settings_keys::{SESSION_PAUSE_REASON_PREFIX, SESSION_QUEUE_PAUSED_PREFIX};
-use crate::core::{PAUSE_NEEDS_A_PERSON, QueuedMessage, Status};
+use crate::core::{Inbound, PAUSE_NEEDS_A_PERSON, QueuedMessage, Status};
 use crate::model::{Delivery, PAUSE_MAY_HAVE_BEEN_SENT};
 use crate::prompt_origin::RequestCaller;
 use crate::runtime_wire::SubagentLaunchPolicy;
 use crate::server::capability_exposure::test_support::OWNER_ID;
 use crate::server::managed_calls::complete_and_notify;
 
-use crate::server::client_commands::settled_pause;
+use crate::server::client_commands::{refuse_command, settled_pause};
 use crate::server::client_ws;
 use crate::server::workflows::spawn::dispatch_agent_turn;
 use crate::store::fixtures::{workflow, workflow_agent};
@@ -93,6 +93,13 @@ fn queue(controller: &HubController, session: &str) -> Vec<QueuedMessage> {
         .queue_and_drafts(session, |_| true)
         .unwrap();
     queue
+}
+
+/// The queue once everything of it is stored: rows are shown only then.
+async fn stored_queue(controller: &HubController, session: &str) -> Vec<QueuedMessage> {
+    let stored = controller.hub().store_barrier().unwrap();
+    assert!(stored.await.unwrap().unwrap());
+    queue(controller, session)
 }
 
 /// Everything that lets a queue go on by itself.
@@ -286,8 +293,8 @@ async fn a_follow_up_of_a_workflow_fails_at_a_settled_session() {
     controller.end(End::Release).await;
 }
 
-/// Nobody but a person can end this pause, so a child session takes this one
-/// command from a person, and none else.
+/// Nobody but a person can end this pause, so a child session lets them resume it
+/// and remove what waits, and takes nothing else.
 #[tokio::test]
 async fn a_person_resumes_a_settled_child_and_nothing_more() {
     let directory = tempfile::tempdir().unwrap();
@@ -314,7 +321,7 @@ async fn a_person_resumes_a_settled_child_and_nothing_more() {
         let mut named = resume();
         named["session_id"] = json!(ASLEEP);
         let named = serde_json::from_value(named).unwrap();
-        let ends = settled_pause::ends_by_person(controller.state(), &caller, &named);
+        let ends = settled_pause::settles_by_person(controller.state(), &caller, &named);
         assert!(!ends, "{caller:?}");
     }
     let others = [
@@ -324,21 +331,84 @@ async fn a_person_resumes_a_settled_child_and_nothing_more() {
         json!({"type": "retry_turn"}),
         json!({"type": "clear_queue"}),
         json!({"type": "add_draft", "text": "a draft", "cmid": "c-3"}),
+        json!({"type": "edit_queued", "id": "q-1", "text": "another"}),
+        json!({"type": "queued_to_draft", "id": "q-1"}),
+        json!({"type": "reorder_queue", "order": ["q-1"]}),
+        json!({"type": "reorder_drafts", "order": ["d-1"]}),
+        json!({"type": "move_draft", "id": "d-1", "to_session": "other"}),
     ];
     for command in &others {
         let done = ask(RequestCaller::Person, command.clone()).await;
         assert!(!done, "{command}");
     }
     assert!(hub.waits_for_person(ASLEEP));
+    controller.submit(ASLEEP, "w-1", "may have been sent").await;
+    let waits = stored_queue(&controller, ASLEEP).await;
+    assert_eq!(waits.len(), 1);
+    let remove = || json!({"type": "remove_queued", "id": waits[0].id});
+    for caller in [RequestCaller::agent("parent"), RequestCaller::Automation] {
+        assert!(!ask(caller, remove()).await);
+        assert_eq!(stored_queue(&controller, ASLEEP).await.len(), 1);
+    }
+    assert!(ask(RequestCaller::Person, remove()).await);
+    assert!(stored_queue(&controller, ASLEEP).await.is_empty());
+    // That sent nothing, and the pause stays.
+    assert!(machine.settled().await.is_empty());
+    assert!(hub.waits_for_person(ASLEEP));
+    // Nor does a draft of another session get in.
+    let mut inside = json!({"type": "move_draft", "id": "d-1", "to_session": ASLEEP});
+    inside["session_id"] = json!("other");
+    let inside: Inbound = serde_json::from_value(inside).unwrap();
+    let (state, sid) = (controller.state(), Some("other".to_owned()));
+    let caller = RequestCaller::Person;
+    assert!(refuse_command(
+        state,
+        &owner(),
+        &caller,
+        &inside,
+        &sid,
+        &None
+    ));
     assert!(ask(RequestCaller::Person, resume()).await);
     let paused = || hub.session_info(ASLEEP).unwrap().meta.paused;
     assert!(!hub.waits_for_person(ASLEEP) && !paused());
     // An ordinary pause of a child is still not for them.
     hub.set_paused(ASLEEP, true);
     assert!(!ask(RequestCaller::Person, resume()).await);
+    assert!(!ask(RequestCaller::Person, remove()).await);
     assert!(paused());
     assert!(machine.settled().await.is_empty());
     assert_eq!(hub.status(ASLEEP), Some(Status::Exited));
+    controller.end(End::Release).await;
+}
+
+/// Its runner would put the prompt back, so nobody removes it from the queue. The
+/// person stops the call instead.
+#[tokio::test]
+async fn the_prompt_of_a_call_is_not_removed_from_a_settled_child() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let controller = settled(directory.path(), &machine, &[ASLEEP]).await;
+    let hub = controller.hub();
+    let _ = hub.submit_managed_prompt(ASLEEP, "call", "look at it".into());
+    let waits = stored_queue(&controller, ASLEEP).await;
+    assert_eq!(waits.len(), 1);
+    let remove = json!({"type": "remove_queued", "session_id": ASLEEP, "id": waits[0].id});
+    for caller in [RequestCaller::agent("parent"), RequestCaller::Person] {
+        let (who, mut held) = (owner(), std::collections::HashMap::new());
+        let (state, text) = (Arc::clone(controller.state()), remove.to_string());
+        assert!(!client_ws::handle_command(&state, &who, &caller, &text, &mut held, None).await);
+        assert_eq!(
+            stored_queue(&controller, ASLEEP).await.len(),
+            1,
+            "{caller:?}"
+        );
+    }
+    // This is what the stop of a call does with its prompt.
+    assert!(hub.discard_managed_prompt(ASLEEP, "call"));
+    assert!(stored_queue(&controller, ASLEEP).await.is_empty());
+    assert!(hub.waits_for_person(ASLEEP));
+    assert!(machine.settled().await.is_empty());
     controller.end(End::Release).await;
 }
 

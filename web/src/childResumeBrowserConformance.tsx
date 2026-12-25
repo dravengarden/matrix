@@ -4,6 +4,9 @@ import { BrowserProductTheme } from "./browserProductTheme";
 import { DesktopComposer } from "./desktop/DesktopComposer";
 import { DesktopCommandProvider } from "./desktop/commands/DesktopCommandProvider";
 import { DesktopWorkspaceProvider } from "./desktop/DesktopWorkspaceController";
+import { expandComposerStackPanel } from "./composerStackAccordion";
+import { DATASET_SCHEMA } from "./productSyncDatabase";
+import { bindProductSyncPrincipal } from "./productSyncIdentity";
 import { MobileComposer } from "./mobile/MobileComposer";
 import type { Inbound, SessionMeta } from "./protocol";
 import { rt, setInteractiveState } from "./store/state";
@@ -33,9 +36,15 @@ async function until<T>(read: () => T | null | undefined, message: string): Prom
   }
   throw new Error(message);
 }
+const labelOf = (node: HTMLElement) => {
+  const copy = node.cloneNode(true) as HTMLElement;
+  // With a mouse, a confirmation shows its key inside the button.
+  for (const key of copy.querySelectorAll("kbd, [data-ui-keycap]")) key.remove();
+  return (node.getAttribute("aria-label") ?? copy.textContent)?.trim();
+};
 const button = (label: string) =>
   [...document.querySelectorAll<HTMLButtonElement>("button")].find(
-    (node) => (node.getAttribute("aria-label") ?? node.textContent)?.trim() === label,
+    (node) => labelOf(node) === label,
   );
 const base = (id: string, patch: Partial<SessionMeta>): SessionMeta => ({
   id,
@@ -58,7 +67,27 @@ export async function runChildResumeBrowserConformance(): Promise<string[]> {
     state: rt.state,
     send: rt.ops.send,
     abandoned: rt.productSessionAbandoned,
+    fetch: globalThis.fetch,
   };
+  const stopped: string[] = [];
+  bindProductSyncPrincipal("child-resume-fixture");
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input);
+    if (path.endsWith("/cancel") && init?.method === "POST") {
+      stopped.push(path);
+      return Response.json({});
+    }
+    if (path === "/api/sync/dataset") {
+      return Response.json({
+        schema: DATASET_SCHEMA,
+        dataset_id: `dataset-${"c".repeat(64)}`,
+        user_id: "child-resume-fixture",
+        database_version: 2,
+        outbox_contract: "atomic-delta-v1",
+      });
+    }
+    return new Response("Unavailable in isolated fixture", { status: 404 });
+  }) as typeof fetch;
   const wire: Inbound[] = [];
   rt.productSessionAbandoned = true;
   rt.ops.send = (command: Inbound) => {
@@ -71,7 +100,12 @@ export async function runChildResumeBrowserConformance(): Promise<string[]> {
     attachments: [],
     serverOrigin: { kind: "owner" },
   };
-  const show = (session: SessionMeta, desktop: boolean, connected = true) => {
+  const show = (
+    session: SessionMeta,
+    desktop: boolean,
+    connected = true,
+    waiting: QueuedMessage = row,
+  ) => {
     // No button of the session before may be found.
     flushSync(() => root.render(null));
     wire.length = 0;
@@ -80,7 +114,7 @@ export async function runChildResumeBrowserConformance(): Promise<string[]> {
       connected,
       sessions: [session],
       sessionsById: new Map([[session.id, session]]),
-      queues: new Map([[session.id, [row]]]),
+      queues: new Map([[session.id, [waiting]]]),
     });
     flushSync(() =>
       root.render(
@@ -113,6 +147,13 @@ export async function runChildResumeBrowserConformance(): Promise<string[]> {
     );
     check(wire.length === 1, `resume must send nothing else for ${id}: ${JSON.stringify(wire)}`);
   };
+  const only = (type: Inbound["type"], id: string) => {
+    const of = wire.filter((command) => command.type === type);
+    check(
+      wire.length === 1 && of.length === 1 && "session_id" in of[0]! && of[0].session_id === id,
+      `${id} must send one ${type} and nothing else: ${JSON.stringify(wire)}`,
+    );
+  };
   try {
     for (const desktop of [false, true]) {
       const name = desktop ? "desktop" : "mobile";
@@ -142,6 +183,24 @@ export async function runChildResumeBrowserConformance(): Promise<string[]> {
 
       results.push(`managed-child-queue-resumes-${name}`);
 
+      // The runner of a call puts its message back, so the call ends with it.
+      show(managed, desktop, true, { ...row, cmid: "managed-call:call-1" });
+      (await until(() => button("Remove"), `${name}: managed child has no remove`)).click();
+      const keep = await until(() => button("Cancel"), `${name}: remove is not confirmed`);
+      check(stopped.length === 0, `${name}: nothing happens before the confirmation`);
+      keep.click();
+      await until(() => !button("Remove message"), `${name}: the confirmation stays open`);
+      check(stopped.length === 0, `${name}: a cancelled removal does nothing`);
+      button("Remove")!.click();
+      (await until(() => button("Remove message"), `${name}: no second confirmation`)).click();
+      await until(() => stopped.length === 1, `${name}: the call was not stopped`);
+      check(
+        stopped.pop() === "/api/sessions/parent/calls/call-1/cancel",
+        `${name}: the wrong call was stopped`,
+      );
+      check(wire.length === 0, `${name}: a removal sends nothing: ${JSON.stringify(wire)}`);
+      results.push(`managed-child-message-is-removed-${name}`);
+
       const children: Partial<SessionMeta>[] = [
         { swarm_id: "swarm", swarm_coordinator_id: "parent", swarm_member_id: "member" },
         { parent_session_id: "parent", parent_relation: "spawned" },
@@ -167,11 +226,44 @@ export async function runChildResumeBrowserConformance(): Promise<string[]> {
         resumed(child.id);
       }
       results.push(`orchestrated-child-queue-resumes-${name}`);
+
+      const child = base(`removes-${name}`, children[0]!);
+      rt.productSessionAbandoned = false;
+      if (!desktop) expandComposerStackPanel("queued");
+      show(child, desktop);
+      if (desktop) {
+        const remove = '[data-desktop-item="waiting"] [data-composer-action="remove"]';
+        (
+          await until(
+            () => document.querySelector<HTMLElement>(remove),
+            "desktop: a child has no remove",
+          )
+        ).click();
+      } else {
+        (await until(() => button("message actions"), "mobile: a row has no actions")).click();
+        const remove = () =>
+          [...document.querySelectorAll<HTMLElement>("[role='menuitem']")].find(
+            (node) => node.textContent?.trim() === "Remove",
+          );
+        (await until(remove, "mobile: a child has no remove")).click();
+      }
+      const confirm = () =>
+        [...document.querySelectorAll<HTMLButtonElement>("[role='dialog'] button")].find(
+          (node) => labelOf(node) === (desktop ? "Remove" : "Delete"),
+        );
+      const sure = await until(confirm, `${name}: remove is not confirmed`);
+      check(wire.length === 0, `${name}: nothing is sent before the confirmation`);
+      sure.click();
+      await until(() => wire.length > 0, `${name}: the removal was not sent`);
+      only("remove_queued", child.id);
+      rt.productSessionAbandoned = true;
+      results.push(`orchestrated-child-message-is-removed-${name}`);
     }
     return results;
   } finally {
     root.unmount();
     host.remove();
+    globalThis.fetch = prior.fetch;
     rt.ops.send = prior.send;
     rt.productSessionAbandoned = prior.abandoned;
     setInteractiveState(prior.state);
