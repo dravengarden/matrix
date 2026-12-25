@@ -367,7 +367,7 @@ async fn a_reminder_is_told_and_taken_back() {
     };
     let sent = durable::commit(case.state(), case.store(), &record, spec);
     sent.await.unwrap();
-    assert_eq!(case.queued(), [cmid.clone()]);
+    assert_eq!(case.queued(), std::slice::from_ref(&cmid));
     assert_eq!((case.rows().await.len(), case.leases()), (1, 1));
 
     let mut reminders = Reminders {
