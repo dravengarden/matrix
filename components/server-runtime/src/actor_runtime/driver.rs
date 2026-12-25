@@ -204,7 +204,9 @@ impl<B: PoolBackend, E: ActorPackExecutor + 'static> ActorRuntimeHost<B, E> {
         let epoch = self.ledger.epoch();
         let mut committed = self.ledger.committed();
         let mut running = FuturesUnordered::new();
-        // The actors of `running`. Their entries stay due until they commit.
+        // The actors of `running`. Their entries stay due until they commit, so
+        // `look` finds them again. The turns of an actor run one after another
+        // anyway, but only this keeps it from taking more than one place.
         let mut served = BTreeSet::new();
         loop {
             committed.borrow_and_update();

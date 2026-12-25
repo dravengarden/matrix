@@ -314,7 +314,10 @@ impl Recipients<'_> {
 pub trait LedgerReads {
     fn db(&self) -> &Connection;
 
-    /// At most one due entry per actor, oldest first.
+    /// At most one due entry per actor: its first. The actors come in the order in
+    /// which these were queued. What waits, a wake or a retry too, is then behind
+    /// fewer and fewer, however many new messages others get. Their due times say
+    /// nothing here, as a message has none.
     fn due_deliveries(&self, now: i64, limit: usize) -> Result<Vec<Delivery>> {
         self.due_deliveries_to(Recipients::All, now, limit)
     }
@@ -342,7 +345,7 @@ pub trait LedgerReads {
                     AND NOT EXISTS(SELECT 1 FROM log s JOIN deleted USING(actor)
                         WHERE s.receipt=first.receipt)
                 ORDER BY first.due_at_ms,first.id LIMIT 1)
-             ORDER BY d.due_at_ms,d.id LIMIT ?2",
+             ORDER BY d.id LIMIT ?2",
         )?;
         let (prefixes, wanted) = to.parameters()?;
         let limit = i64::try_from(limit)?;
