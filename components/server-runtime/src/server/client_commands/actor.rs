@@ -4,8 +4,11 @@
 use super::*;
 use crate::{
     core::{ACTOR_REFUSAL, Retry},
-    matrix_session_rules::session::{
-        Command as Rule, Context, Delivery as RuleDelivery, Event, Kind, New, Refusal, Text,
+    matrix_session_rules::{
+        session::{
+            Command as Rule, Context, Delivery as RuleDelivery, Event, Kind, New, Refusal, Text,
+        },
+        trash,
     },
     model::Delivery,
     prompt_origin::{DeliveryOrigin, RequestCaller},
@@ -110,9 +113,12 @@ impl Client<'_> {
             request,
             again,
         };
-        (self.state.session_maintenance.commands)
-            .give(command)
-            .await
+        let commands = &self.state.session_maintenance.commands;
+        let answer = commands.give(command).await;
+        if answer == Answer::Refused(Refusal::Stays(trash::Refusal::Changing)) {
+            session_context::changing::look_again(self.state, self.session);
+        }
+        answer
     }
 
     async fn give(&self, verb: &str, rule: Rule) -> Answer {
@@ -209,7 +215,7 @@ impl Client<'_> {
 
 /// Why no Provider prompt may start now, as for the sessions of the Hub. The
 /// dispatcher asks again before anything leaves.
-pub(super) fn fence_refusal(state: &AppState, session: &str) -> Option<&'static str> {
+pub(in crate::server) fn fence_refusal(state: &AppState, session: &str) -> Option<&'static str> {
     let key = provider_fence_key_for_session(&state.hub, session)?;
     let fences = state.plugin_lifecycle_fences.read();
     fences

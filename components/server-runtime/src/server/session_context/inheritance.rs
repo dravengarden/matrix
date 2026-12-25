@@ -219,8 +219,10 @@ pub async fn target_generation(
     .await
 }
 
-pub fn apply(
+/// The options of the source, in `hub`, which has the target.
+pub fn choose(
     state: &AppState,
+    hub: &crate::core::Hub,
     source: &SessionMeta,
     target: &SessionMeta,
     selection: &NextAgent,
@@ -234,11 +236,25 @@ pub fn apply(
                 state, target, model,
             )?;
         }
-        state.hub.set_config_preference(&target.id, key, value)?;
+        hub.set_config_preference(&target.id, key, value)?;
     }
-    state
-        .hub
-        .inherit_cache_protection_consent(&source.id, &target.id);
+    hub.inherit_cache_protection_consent(&state.hub, &source.id, &target.id);
+    Ok(())
+}
+
+pub fn apply(
+    state: &AppState,
+    source: &SessionMeta,
+    target: &SessionMeta,
+    selection: &NextAgent,
+) -> Result<(), String> {
+    choose(state, &state.hub, source, target, selection)?;
+    settle(state, source, target);
+    Ok(())
+}
+
+/// What stays in the main Store, whoever has the session.
+pub fn settle(state: &AppState, source: &SessionMeta, target: &SessionMeta) {
     let tools = super::super::agent_tools::inherited_settings(state, source, &target.provider);
     super::super::agent_tools::store_session(
         &state.hub,
@@ -271,7 +287,6 @@ pub fn apply(
     super::super::capability_exposure::inherit(&state.hub, &source.id, &target.id);
     // Queue contents, Pause, pending operations and one-shot approvals are not settings.
     super::super::session_configuration::prepare(state, &target.id);
-    Ok(())
 }
 
 fn permission_control(meta: &SessionMeta) -> Option<(&'static str, &'static str)> {

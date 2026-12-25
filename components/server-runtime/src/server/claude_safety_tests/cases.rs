@@ -25,6 +25,18 @@ async fn reached<C: Controller>(controller: &C, machine: &Machine, count: usize)
     }
 }
 
+/// Wait until the Machine has got something else than a prompt.
+async fn arrives<C: Controller>(controller: &C, what: &str, there: impl Fn() -> bool) {
+    let arrived = tokio::time::timeout(Duration::from_secs(60), async {
+        while !there() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    });
+    if arrived.await.is_err() {
+        panic!("{what} did not arrive\n{}", controller.explain().await);
+    }
+}
+
 fn per_message(delivered: &[Delivered]) -> BTreeMap<(&str, &str), usize> {
     let mut counts = BTreeMap::new();
     for prompt in delivered {
@@ -433,6 +445,8 @@ pub(super) async fn a_live_worker_is_not_interrupted_or_asked_aside_while_held<C
     controller.ask_aside(HELD[3], "why?").await;
     let refused = controller.interrupt(HELD[3], "after the release").await;
     assert_eq!(refused, None);
+    let both = || machine.cancelled() >= 1 && machine.asked_aside() >= 1;
+    arrives(&controller, "the cancel or the question", both).await;
     machine.settled().await;
     assert_eq!((machine.cancelled(), machine.asked_aside()), (1, 1));
 }
@@ -502,6 +516,7 @@ pub(super) async fn a_worker_refused_while_it_starts_holds_the_account<C: Contro
             let detail = format!("acp connection: {error}");
             machine.refuse_start(starting, how, &detail);
             controller.submit(starting, "first", "first").await;
+            arrives(&controller, "the start", || machine.launches() >= 2).await;
             machine.settled().await;
             assert_eq!(machine.launches(), 2, "{how:?} {error}: not started");
             let sent = machine.delivered().len();
@@ -783,6 +798,8 @@ pub(super) async fn prompts_returned_together_wait_for_the_hold<C: Controller>()
         controller.add_session(session).await;
         controller.submit(session, session, "once").await;
     }
+    let all = || machine.asked_to_start().len() >= HELD.len();
+    arrives(&controller, "a start", all).await;
     assert_eq!(machine.settled().await.len(), 1);
     assert_eq!(machine.asked_to_start().len(), HELD.len());
     machine.fail(refused, error);
@@ -886,8 +903,11 @@ async fn prompt_lost<C: Controller>(directory: &Path, machine: &Machine) -> C {
     machine.settled().await;
     machine.lose_prompts(true);
     controller.submit("claude", "prompt", "prompt").await;
+    arrives(&controller, "the lost prompt", || {
+        machine.lost_prompt().is_some()
+    })
+    .await;
     machine.settled().await;
-    assert!(machine.lost_prompt().is_some(), "not sent");
     controller.end(End::Crash).await;
     machine.lose_prompts(false);
     C::start(directory, machine).await

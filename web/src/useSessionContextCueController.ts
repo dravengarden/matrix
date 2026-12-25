@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import {
   subscribeSessionContext,
   contextConfigured,
@@ -6,6 +6,7 @@ import {
   useSessionContext,
 } from "./sessionContext";
 import { type SessionLinkRow, sessionLinks } from "./sessionLinks";
+import { useSettledState } from "./settledState";
 import { trashItems, useStoreSelector } from "./store";
 
 /** Context for one session, read only after the Service announced it. */
@@ -13,7 +14,7 @@ export function useAnnouncedSessionContext(
   sessionId: string,
   linked = false,
 ): SessionContext | undefined {
-  const [known, setKnown] = useState(() => contextConfigured(sessionId));
+  const [known, setKnown] = useSettledState(() => contextConfigured(sessionId));
   useEffect(() => {
     setKnown(contextConfigured(sessionId));
     const check = () => setKnown(contextConfigured(sessionId));

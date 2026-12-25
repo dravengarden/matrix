@@ -31,10 +31,11 @@ export function approvalDockOwns(sessionId: string): boolean {
   return owners.has(sessionId);
 }
 
-export function useApprovalDockOwns(sessionId: string): boolean {
+/** Null: nothing waits, so a dock moving to or from the session changes nothing. */
+export function useApprovalDockOwns(sessionId: string | null): boolean {
   return useSyncExternalStore(
     subscribe,
-    () => approvalDockOwns(sessionId),
+    () => sessionId !== null && approvalDockOwns(sessionId),
     () => false,
   );
 }

@@ -303,8 +303,12 @@ impl Turn<'_> {
                 true
             }
             stop::Unasked::Held => {
-                if let Some(restart) = self.s.restart.as_mut().filter(|restart| !restart.held) {
-                    restart.held = true;
+                if let Some(start) = self.s.restart.as_mut().filter(|start| !start.held) {
+                    start.held = true;
+                    // From now on more than a restart keeps the session from going on.
+                    if let Some(by) = &mut self.s.interrupted {
+                        *by = restart::Interruption::Other;
+                    }
                     self.events.push(Event::AutomaticPromptsWait);
                 }
                 false

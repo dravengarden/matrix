@@ -282,10 +282,15 @@ export function useModalLayer(order: number): { isTop: boolean; isTopNow: () => 
 /** Claim state of a keycap label in its current tree position. */
 export function useKeyClaim(keys: string): { claimed: boolean; owned: boolean; hinted: boolean } {
   const store = useContext(ClaimStoreContext);
-  const all = useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot);
   const chain = useContext(ClaimChainContext);
   const layer = useContext(ClaimLayerContext);
-  return resolveClaim(all, chain, keys, layer?.id ?? null);
+  // Subscribe to this label's answer, not to every claim on the page.
+  const snapshot = (): number => {
+    const claim = resolveClaim(store.snapshot(), chain, keys, layer?.id ?? null);
+    return (claim.claimed ? 1 : 0) | (claim.owned ? 2 : 0) | (claim.hinted ? 4 : 0);
+  };
+  const bits = useSyncExternalStore(store.subscribe, snapshot, snapshot);
+  return { claimed: (bits & 1) !== 0, owned: (bits & 2) !== 0, hinted: (bits & 4) !== 0 };
 }
 
 /** True when another (focused) owner has claimed this keycap's key. */

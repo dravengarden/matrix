@@ -1041,7 +1041,10 @@ async fn start_home_actors(
     let mut effects =
         matrix_server_runtime::server::background_commands::start_effect::handlers(effects, state);
     if let Some(sessions) = &home.service.sessions {
-        effects = sessions.begin(state, effects).await;
+        let floor = domains.as_ref().and_then(|domains| domains.ledger().1);
+        let transcripts =
+            matrix_server_runtime::transcript::import::Gate::new(floor.unwrap_or_default());
+        effects = sessions.begin(state, effects, transcripts).await;
         if let Some(store) = &state.store {
             let actors = &state.session_maintenance.commands;
             library::settle_transfers(store, &home.service, &state.hub, actors).await;
@@ -1215,6 +1218,7 @@ async fn serve_axum(
     if let Some(moves) = &session_moves {
         moves.shutdown().await;
     }
+    state.session_maintenance.births.shutdown().await;
     if let Some(home) = home
         && let Err(error) = home.shutdown().await
     {
@@ -1244,7 +1248,11 @@ async fn session_moves(
 ) -> Option<Arc<session_actor::service::runs::SessionMoves>> {
     let actors = Arc::clone(home?.service.sessions.as_ref()?);
     let (_, floor) = domains?.ledger();
-    let gate = matrix_server_runtime::session_rows::Gate::new(floor.unwrap_or_default());
+    let floor = floor.unwrap_or_default();
+    let transcripts = matrix_server_runtime::transcript::import::Gate::new(floor.clone());
+    let gate = matrix_server_runtime::session_rows::Gate::new(floor);
+    let births = &state.session_maintenance.births;
+    births.install(Arc::clone(&actors), gate.clone(), transcripts);
     let returns = Arc::clone(&actors);
     if let Err(error) = session_actor::returning::Returns::begin(state, returns, gate.clone()).await
     {

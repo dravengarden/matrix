@@ -7,6 +7,7 @@
 //! Nothing here starts a Provider or opens a network connection.
 
 mod actor;
+mod aside;
 mod automation;
 mod broken;
 mod cases;
@@ -25,6 +26,7 @@ mod moved_session;
 mod notice_replay;
 mod real_start;
 mod refused_notice;
+mod refused_start;
 mod released_hold;
 mod renewed;
 mod restored;

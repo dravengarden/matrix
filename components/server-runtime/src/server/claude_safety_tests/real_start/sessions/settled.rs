@@ -111,6 +111,18 @@ async fn programs_get_nothing(controller: &HubController, machine: &Machine, cas
     assert!(paused(controller), "{case}");
 }
 
+/// What a program hears. While its request still runs that is "pending", and the same
+/// request asked again starts nothing: it gets the answer once there is one.
+async fn answer(controller: &HubController, caller: &RequestCaller, request: &Value) -> String {
+    let (state, request) = (
+        Arc::clone(controller.state()),
+        serde_json::from_value(request.clone()),
+    );
+    let answer = send_delivery::submit(state, MOVED.into(), caller.clone(), request.unwrap());
+    let body = axum::body::to_bytes(answer.await.into_body(), 4_096).await;
+    String::from_utf8(body.unwrap().to_vec()).unwrap()
+}
+
 /// A turn runs that a person sent past the pause.
 async fn programs_do_not_touch_the_turn(controller: &HubController, machine: &Machine) {
     let state = controller.state();
@@ -126,14 +138,20 @@ async fn programs_do_not_touch_the_turn(controller: &HubController, machine: &Ma
     let target = running.await.expect("a turn runs");
     for (n, caller) in programs().into_iter().enumerate() {
         for delivery in ["interrupt", "current_turn"] {
-            let request = serde_json::from_value(json!({
+            let request = json!({
                 "text": "instead", "delivery": delivery, "target": target,
                 "operation": format!("{delivery}-{n}"),
-            }));
-            let (state, request) = (Arc::clone(state), request.unwrap());
-            let answer = send_delivery::submit(state, MOVED.into(), caller.clone(), request);
-            let body = axum::body::to_bytes(answer.await.into_body(), 4_096).await;
-            let says = String::from_utf8(body.unwrap().to_vec()).unwrap();
+            });
+            let ended = tokio::time::timeout(Duration::from_secs(60), async {
+                loop {
+                    let says = answer(controller, &caller, &request).await;
+                    if !says.contains(r#""status":"pending""#) {
+                        return says;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            });
+            let says = ended.await.expect("the request ends");
             assert!(says.contains(PAUSE_NEEDS_A_PERSON), "{caller:?}: {says}");
         }
     }

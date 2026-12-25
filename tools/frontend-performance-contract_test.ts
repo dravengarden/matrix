@@ -16,7 +16,7 @@ import {
   performanceBounds,
   performanceOperations,
 } from "../web/src/services/performanceMonitor.ts";
-import { performanceReport } from "./frontend-performance-report.ts";
+import { buildComparisonPolicy, performanceReport } from "./frontend-performance-report.ts";
 import { assertEquals, assert } from "./test-assert.ts";
 
 const root = new URL("../", import.meta.url);
@@ -292,7 +292,23 @@ test("shared production threshold edges are admitted histogram bounds and Lab ID
   assertEquals(contract.production.min_delivery_ratio, 0.8);
   const edges = new Set(performanceBounds.map((bound) => bound * 1000));
   const registry = performanceOperations as Record<string, PerformanceOperationDefinition>;
-  for (const budget of contract.production.duration_slos) {
+  assertEquals(contract.production.population, { surface: "desktop", engine: "blink" });
+  assertEquals(
+    contract.production.webkit_cohorts.map((cohort: { population: unknown }) => cohort.population),
+    ["desktop", "mobile", "tablet"].map((surface) => ({ surface, engine: "webkit" })),
+  );
+  assertEquals(contract.production.build_comparison, buildComparisonPolicy);
+  for (const edge of buildComparisonPolicy.over_ms) assert(edges.has(edge));
+  const webkit = contract.production.webkit_cohorts.flatMap(
+    (cohort: { duration_slos: unknown[] }) => cohort.duration_slos,
+  );
+  for (const budget of webkit) {
+    assert(budget.pass_p95_ms <= budget.breach_p95_ms, `${budget.id} hides its target`);
+    if (budget.operation === "main_thread_stall") {
+      assertEquals([budget.recurring_over_ms, budget.recurring_count], [500, 2]);
+    }
+  }
+  for (const budget of [...contract.production.duration_slos, ...webkit]) {
     const definition = registry[budget.operation];
     assert(definition, budget.operation);
     assert(

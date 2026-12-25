@@ -43,16 +43,7 @@ pub fn refusal_recorder(state: &Arc<AppState>) -> Recorder {
         let refusal = claude_hold::classify(&failure.ending)?;
         let state = weak.upgrade()?;
         let meta = state.hub.session_info(&failure.session_id)?.meta;
-        if !holds(&meta) {
-            return None;
-        }
-        let controls = of(&state)?;
-        controls.begin_signal(&meta);
-        let stored = tokio::spawn(async move {
-            controls
-                .hold_claude(&meta, refusal, failure.auth_generation)
-                .await;
-        });
+        let stored = hold_now(&state, &meta, refusal, failure.auth_generation)?;
         Some(Box::pin(async move {
             tokio::time::timeout(STORED_WITHIN, stored)
                 .await
@@ -60,6 +51,23 @@ pub fn refusal_recorder(state: &Arc<AppState>) -> Recorder {
                 .map_err(|error| error.to_string())
         }))
     })
+}
+
+/// Parks the account of `meta` at once and stores its hold. `None`: it has none.
+pub(super) fn hold_now(
+    state: &Arc<AppState>,
+    meta: &SessionMeta,
+    refusal: ClaudeRefusal,
+    generation: Option<u64>,
+) -> Option<tokio::task::JoinHandle<()>> {
+    if !holds(meta) {
+        return None;
+    }
+    let (controls, meta) = (of(state)?, meta.clone());
+    controls.begin_signal(&meta);
+    Some(tokio::spawn(async move {
+        controls.hold_claude(&meta, refusal, generation).await;
+    }))
 }
 
 /// The last look at the account before a command goes to the Machine.

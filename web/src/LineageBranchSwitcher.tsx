@@ -40,6 +40,7 @@ import {
   Keycap,
   KeyLayerGate,
   LoadingLine,
+  LoadingSurface,
   ModalLayer,
   StatusBadge,
   Text,
@@ -275,11 +276,13 @@ function DesktopBranchTimeline({
       sx={{ flex: 1, minHeight: 0, overflowY: "auto", p: uiSize(10), ...desktopScrollbarSx }}
     >
       {loading && entries.length <= 1 && (
-        <LoadingLine
-          label="Loading branches…"
-          size="xs"
-          sx={{ justifyContent: "center", py: uiSize(8) }}
-        />
+        <LoadingSurface name="branches">
+          <LoadingLine
+            label="Loading branches…"
+            size="xs"
+            sx={{ justifyContent: "center", py: uiSize(8) }}
+          />
+        </LoadingSurface>
       )}
       <Stack component="ul" gap={uiSize(2)} sx={{ listStyle: "none", m: 0, p: 0 }}>
         {entries.map((entry, index) => (
