@@ -5528,16 +5528,112 @@ Before a release can move them:
 
 1. A start looks for them before the controls load, and gives them the open Home before
    the check after a restore.
-2. Four readers ask the ledger instead of being closed: `child_capacity.rs` (child
-   agents and workflows), `background_commands/queries.rs`, and the promotion of a
-   native sign-in in `portable/sign_in.rs`, which reads twice. They take the place
-   before their transaction, as the usage reading does with `hold_on`. The first two
-   decide and commit in the main Store, so a hold may not be stored between the two:
-   its writer has to wait for them.
-3. `accounts.hold_after_restore` is on. If the main Store is put back to before the move
-   and the ledger is gone as well, no mark is left, and only this holds the accounts.
+2. The two readers of other domains ask the ledger instead of being closed, see
+   "What the owners of the other readers change". The usage reading and the promotion of
+   a native sign-in (`portable/sign_in.rs`, both of its steps) do so already.
+3. `accounts.hold_after_restore` is on, which the owner decides, see "What the owner
+   sees after a restore". If the main Store is put back to before the move and the
+   ledger is gone as well, no mark is left, and only this holds the accounts.
 4. The lease of a running workflow (`workflows/reconcile.rs`) is renewed when the hold
    cannot be read. That is so today, sends nothing by itself, and is not changed here.
+
+##### Who decides by a hold and commits in the main Store
+
+Today the lock of the main Store covers both. With the hold in the ledger that lock says
+nothing, so `Store::decide_by_holds` gives a `Deciding`. While it exists no hold changes
+in the ledger, and the holds do not move. Whoever refuses the account meanwhile waits
+for the commit, as for the lock of the main Store today.
+
+- Take it before the transaction begins, take it once, and keep it until the commit. A
+  second one in the same task can wait for itself.
+- `Deciding::hold` asks the ledger, or the transaction of the caller while the holds are
+  in the main Store. There nothing is locked besides, so nothing changes today.
+- If nobody can say where the holds are, there is no `Deciding`, and the account is
+  held.
+- Nothing slow happens while it is held. A refusal by Anthropic waits for it.
+
+##### What the owners of the other readers change
+
+Until this is done both readers refuse every account once the holds have moved. Nothing
+is sent by mistake, but no named account of any Provider could start a child or a
+command.
+
+1. `child_capacity.rs`
+   - `Admission` gets a field `holds: Deciding<'a>`, which `Store::admission` takes last,
+     after `workflows`. It lives as long as the `Admission`, so until the commit.
+   - `check_account_active_pg` and `check_account_active_sqlite` get a parameter
+     `holds: &Deciding<'_>`, and ask `holds.hold_shared(&mut **tx, account)` instead of
+     `tx.hold_shared(account)`. `Deciding::hold_shared` is `Deciding::hold` with
+     `hold_shared` on the main Store. It is added with its first caller.
+   - The registry is still read and locked first, so the answers keep their order.
+   - `subagents.rs`: `admit_subagent_start` and the admission of a turn have the
+     `Admission` already, and pass `&admission.holds` on to `subagents/queries.rs`.
+   - `workflows.rs`: `admit_workflow`, `admit_workflow_agent_run` and
+     `admit_workflow_agent_turn` take no `Admission` while the workflows are in the main
+     Store. There each takes `decide_by_holds` before its transaction, and passes it on
+     to `workflows/queries.rs` and `workflows/agent_queries.rs`.
+   - `workflows/moved.rs`: `may_work` gets `&Deciding`. `add_agent` and `add_turn` pass
+     the one of their `Admission`. `admit` takes one itself, and keeps it until
+     `new_work` has answered. `may_work` ends its transaction before the ledger commits,
+     so already with the holds in the main Store a refusal can land between the two.
+     With the `Deciding` that ends once both have moved.
+2. `background_commands/queries.rs`
+   - `check_account_admission_tx` gets `holds: &Deciding<'_>` and asks it in the same way.
+     Its two callers are `admit_background_command` and `account_refusal`.
+   - `background_commands.rs`: `admit_background_command` and
+     `admit_leased_background_command` take `decide_by_holds` before the transaction. If
+     the commands have moved, `admit_background_command` keeps it until `new_work` has
+     answered, and passes it to `background_command_account_refusal`.
+   - The code stays `account_suspended`. An unreadable place is an error, not a refusal,
+     as an unreadable row is today.
+
+The rule for both: the account is asked while the `Deciding` is held, and the row that
+starts the work is committed before it is dropped.
+
+Tests that each owner adds or changes:
+
+- `hold_reader_tests.rs`: the ledger variant expects the recorded answers for `child` and
+  `command`, no longer `false` and `account_suspended` for every line.
+- `moved_holds::the_row_left_behind_starts_nothing_for_an_account_that_was_held_since`
+  stays as it is. After the release of the account it then also expects
+  `[true, true, true]`.
+- One test for each admission as
+  `no_block_lands_between_the_decision_and_the_commit_of_a_promotion`: a refusal that
+  arrives after the decision is stored only after the commit. It has to fail when the
+  `Deciding` is dropped after the question.
+
+##### What the owner sees after a restore
+
+This describes `accounts.hold_after_restore`, which is off. Whether it is switched on is
+a decision of the owner.
+
+| Event | Which accounts wait |
+|---|---|
+| The start finds that the main Store or the ledger was put back from a backup | Every named Claude account, also one that only a session knows |
+| The start cannot tell for one of the two files | The same, once for that file |
+| The switch is turned on, and a file was put back at any time before | The same, at once |
+| A start without a restore, a deployment, a crash, a rollback of the release | None. Until both files were looked at, all Claude accounts are closed for the first moments of the start |
+| Accounts of other Providers, the default account of the Service | None |
+
+- Each waiting account shows "Verification required" and "Matrix was restored from a
+  backup. Check this account, then clear this hold". A waiting session says "Matrix was
+  restored from a backup; check this Claude account, then release it" at its queue.
+  No session gets a notice.
+- Prompts stay in their queues. No worker, usage reading or due reset starts for the
+  account. Old usage figures stay and name the hold. A reset whose hour passes meanwhile
+  is withdrawn.
+- The owner looks at the account at Anthropic, and then presses "Clear state" on its card
+  in the settings, once for each account. An agent cannot do it. A new sign-in, a timer
+  or a new start does not do it either.
+- After that the sessions of the account start one after the other, with the usual
+  time between them. Nothing that was sent before the restore is sent again by this.
+- An account that the owner blocked stays blocked, with its own reason. The same holds for
+  any other hold that only a person ends.
+- Before it is switched on, the diagnostics of the Home (`origins`) say whether a file
+  counts as put back. If one does, all Claude accounts wait from that moment on.
+- Turning it off again releases nothing.
+- With PostgreSQL, or without a Home, a restore of the main Store is not seen. The
+  accounts wait once, and never again.
 
 #### Moving auth
 

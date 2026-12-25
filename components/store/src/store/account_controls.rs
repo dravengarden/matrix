@@ -21,6 +21,7 @@ use crate::provider_account::AccountFenceAction;
 use crate::store::observed_sql as sql;
 use anyhow::{Context as _, Result};
 use std::collections::{BTreeMap, BTreeSet};
+use tokio::sync::RwLockReadGuard;
 
 pub(super) mod ledger;
 #[cfg(test)]
@@ -36,6 +37,17 @@ macro_rules! holds {
         let stay = $store.stay::<HoldTables>().await?;
         match stay.home() {
             Some(home) => ledger::$ask(home, $($value),*).await,
+            None => $main,
+        }
+    }};
+    // The same for a change. In the main Store its lock does what the other one does.
+    ($store:expr, change $ask:ident($($value:expr),*), $main:expr $(,)?) => {{
+        let stay = $store.stay::<HoldTables>().await?;
+        match stay.home() {
+            Some(home) => {
+                let _alone = $store.moved.hold_changes.write().await;
+                ledger::$ask(home, $($value),*).await
+            }
             None => $main,
         }
     }};
@@ -155,17 +167,30 @@ impl StoredHold {
 /// refuses.
 const ELSEWHERE: &str = "in_the_home_ledger";
 
-/// The hold as the ledger has it, or the main Store on the caller's transaction. Ask
-/// for `stay` before the transaction begins: a move waits for it, and then for the
-/// main Store.
-pub(super) async fn hold_on<C: ReadHold>(
-    stay: &Stay<'_>,
-    main: &mut C,
-    account_id: &str,
-) -> Result<StoredHold> {
-    match stay.home() {
-        Some(home) => ledger::hold(home, account_id).await,
-        None => main.hold(account_id).await,
+/// What a transaction of the main Store asks if it commits something that depends on
+/// a hold. No hold in the ledger changes until this is dropped, and the holds do not
+/// move, so whoever refuses the account meanwhile comes after the commit, as if both
+/// were one transaction.
+///
+/// Take it before the transaction begins, take it once, and keep it until the commit:
+/// a change waits for it, and may be waited for by the next one who decides.
+pub(super) struct Deciding<'a> {
+    // Dropped first: a move waits for `stay` and then changes the holds.
+    _unchanged: Option<RwLockReadGuard<'a, ()>>,
+    stay: Stay<'a>,
+}
+
+impl Deciding<'_> {
+    /// The hold as the ledger has it, or the main Store on the caller's transaction.
+    pub(super) async fn hold<C: ReadHold>(
+        &self,
+        main: &mut C,
+        account_id: &str,
+    ) -> Result<StoredHold> {
+        match self.stay.home() {
+            Some(home) => ledger::hold(home, account_id).await,
+            None => main.hold(account_id).await,
+        }
     }
 }
 
@@ -287,6 +312,18 @@ impl Dealt {
 }
 
 impl Store {
+    /// # Errors
+    /// When nobody can say where the holds are. Then every account is held.
+    pub(super) async fn decide_by_holds(&self) -> Result<Deciding<'_>> {
+        let stay = self.stay::<HoldTables>().await?;
+        let _unchanged = match stay.home() {
+            Some(_) => Some(self.moved.hold_changes.read().await),
+            // The lock of the main Store covers both.
+            None => None,
+        };
+        Ok(Deciding { _unchanged, stay })
+    }
+
     pub async fn account_controls(&self) -> Result<Vec<Control>> {
         holds!(self, controls(), dispatch!(self, account_controls()))
     }
@@ -295,7 +332,7 @@ impl Store {
     pub async fn set_account_state(&self, change: &StateChange<'_>) -> Result<Option<Control>> {
         holds!(
             self,
-            set(change),
+            change set(change),
             dispatch!(self, set_account_state(change))
         )
     }
@@ -305,7 +342,7 @@ impl Store {
     pub async fn put_back_account_control(&self, control: &Control) -> Result<()> {
         holds!(
             self,
-            keep_lost(control),
+            change keep_lost(control),
             dispatch!(self, put_back_account_control(control))
         )
     }
@@ -325,7 +362,7 @@ impl Store {
     pub async fn raise_account_state(&self, raise: &Raise<'_>) -> Result<bool> {
         holds!(
             self,
-            raise(raise),
+            change raise(raise),
             dispatch!(self, raise_account_state(raise))
         )
     }
@@ -346,6 +383,7 @@ impl Store {
         let stay = self.stay::<HoldTables>().await?;
         if let Some(home) = stay.home() {
             let registries = dispatch!(self, account_registries())?;
+            let _alone = self.moved.hold_changes.write().await;
             return ledger::hold_restored(home, files, used, registries, now_ms).await;
         }
         dispatch!(self, hold_claude_after_restore(files, used, now_ms))
@@ -366,7 +404,7 @@ impl Store {
     ) -> Result<bool> {
         holds!(
             self,
-            fence_outcome(fence, confirmed, detail, now_ms),
+            change fence_outcome(fence, confirmed, detail, now_ms),
             dispatch!(self, record_account_fence(fence, confirmed, detail, now_ms))
         )
     }
@@ -388,7 +426,7 @@ impl Store {
     ) -> Result<u64> {
         holds!(
             self,
-            add_missing_stops(account_id, machines, revision, now_ms),
+            change add_missing_stops(account_id, machines, revision, now_ms),
             dispatch!(
                 self,
                 add_missing_stop_fences(account_id, machines, revision, now_ms)
