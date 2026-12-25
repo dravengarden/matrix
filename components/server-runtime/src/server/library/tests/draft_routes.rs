@@ -691,6 +691,7 @@ async fn a_move_that_broke_off_is_given_up_or_ended() {
         store: store.clone(),
         home: store.library_writer().await.unwrap().unwrap(),
         session: "s0".into(),
+        actors: Source::default(),
     };
     let row = || hub.queue_and_drafts("s0", |_| true).unwrap().1.remove(0);
     let mutation = DraftMutation {

@@ -1690,19 +1690,39 @@ Conditions for the tests and for the lane, decided on 2026-12-23:
     | `reserve_steer_source`, `commit_steer_reservation` | `Steer`, then `Steered` | The row is held under the ID of the operation until the worker has answered |
     | `publish_delivery_hold`, `dispatch_interrupt_once` | `HoldDelivery`, `ReplaceTurn`, `ReleaseDelivery` | The hold and the prompt that ends it are commits of the actor |
     | `move_draft` | `OfferDraft`, `Transfer`, `OfferEnded` | Two actors take part ("Moving a draft"). Between an actor and a session of the Hub it is refused |
-    | `with_restored_draft`, `reserve_draft_for_transfer`, `stage_atomic_draft_removal`, `stage_atomic_draft_restore`, `snapshot_for_staged_transfer`, `commit_durable_draft_transfer` | `Transfer` | `library::sessions` asks the actor or the Hub. Today's SQL transactions between a session and the Trash refuse an actor's session until `library` moves these drafts |
+    | `with_restored_draft`, `reserve_draft_for_transfer`, `stage_atomic_draft_removal`, `stage_atomic_draft_restore`, `snapshot_for_staged_transfer`, `commit_durable_draft_transfer` | `Transfer` | `library::sessions` asks the actor or the Hub. Today's SQL transactions between a session and the Trash refuse an actor's session; `library::actor_moves` takes its drafts there and back |
     | `rename_session`, `auto_title`, the title in `update_session_cwd` | `Rename` | A made title names the one that it replaces |
     | `set_owner_config_preference` | `Configure` | The Hub shows only what the actor has stored |
     | `set_config_options` | `Corrected` | Only for a choice that the worker no longer offers. Its snapshot stays in the Hub |
     | `apply_rename_sync` | `Rename` | The ID of the change is that of the operation, so a repeat only confirms |
-    | `remove_draft_if_unchanged` | Refused | It belongs to those SQL transactions |
+    | `remove_draft_if_unchanged` | `Transfer` that nobody takes | The actor compares the draft in the commit that lets it go |
     | `submit_context`, managed prompts, `submit_plain`, wakeups and notices through `submit_inner`, `remove_queued_by_cmid` | Refused | They move with the leases (Slice 5) |
     | `requeue_dispatch_inner`, `retry_held_for_editing`, `end_explicit_intent`, `explicit_head` | None | A returned prompt goes to the actor by `end_actor_prompt`; maintenance has the actor's own heads |
     | `queue_facts`, `drain_decision`, `drain_head_inner`, `only_unasked_rows`, `queue_row`, `head_command`, `restore_dispatch_intent`, `prompt_already_accepted_excluding_draft`, `settle_restored_cancels`, `drop` (two) | None | Parts of the functions above, or no rows are left to find |
 
-    A refusal has a plain reason and changes nothing. Widgets, the external intake
-    and automations that add a prompt or a draft themselves are refused as well
-    until Slice 5 gives them the actor.
+    A refusal has a plain reason and changes nothing. Automations that add a prompt
+    or a draft themselves are refused as well until Slice 5 gives them the actor.
+
+    **Prompts of programs that people do not type.** A widget and the external
+    intake give their prompt to the actor by the same command as a client. The
+    intake finds the session by the key of the alert. Its message ID follows from
+    the key of the request and the session, so a request whose answer was lost is
+    no second prompt, also after a restart. If the actor did not store the prompt,
+    the caller gets an error and can ask again. Tests:
+    `client_commands/intake_tests.rs`, `widget_interactions.rs`.
+
+    **Drafts between a session and the Trash.** Archiving a draft, taking it back
+    and undoing a copy work for an actor's session as for one of the Hub, with the
+    same answers. The library records the move, the actor decides it, the library
+    follows ("Moving a draft"). A crash or an error in between leaves the draft in
+    one place, and the next start ends the move. Without the domain `library` in
+    the ledger these are refused. Tests: `library/tests/actor_routes.rs`.
+
+    **Taking back a change of the agent.** This is one transaction of the main
+    Store over both sessions. The checks come first and read the actor's rows. Then
+    each of the two sessions that an actor has comes back to the Hub, and the
+    transaction runs there. A session that is busy does not come back, and nothing
+    changes. Tests: `real_start/sessions/cancelling.rs`.
 
     **What a client hears.** The answer comes after the commit. A command that the
     ledger could not store is refused, and the text stays in the composer. If the

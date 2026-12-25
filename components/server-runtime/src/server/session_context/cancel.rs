@@ -272,9 +272,6 @@ async fn take_back(
     let source = destination
         .continued_from
         .ok_or("This session did not continue another one")?;
-    if [&source, &id].map(|it| state.hub.is_actor_session(it)) != [false, false] {
-        return Err(crate::core::ACTOR_REFUSAL.into());
-    }
     // Same order as a send: source first, then its destination.
     let source_lock = write_lock(&source);
     let _source_guard = source_lock.lock().await;
@@ -312,6 +309,15 @@ async fn take_back(
         .handoff_queue_cancellable(&id, &cmid, &target.carried_queue_ids)
     {
         return Err(refused.into());
+    }
+    // The way back is one transaction of the main Store. A session that an actor
+    // has comes back to the Hub first, with all its messages.
+    for session in [&id, &source] {
+        if state.hub.is_actor_session(session) {
+            let returns = state.session_maintenance.returns.get();
+            let returns = returns.ok_or(crate::core::ACTOR_REFUSAL)?;
+            returns.bring_back(&state, session).await?;
+        }
     }
     restore_source_if_trashed(&state, &auth.principal, &source)?;
     let (plan, _pending_locks) = begin_cancel_handoff_durably(

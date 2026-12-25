@@ -8,6 +8,7 @@
 
 use super::*;
 use axum::http::HeaderMap;
+use cowboy::model::short_id;
 use serde_json::{Value, json};
 use sha2::Sha256;
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -275,7 +276,7 @@ async fn dispatch(
             .into_response();
     }
 
-    let dispatch_id = cowboy::model::short_id::mint_m("intk");
+    let mut dispatch_id = short_id::mint_m("intk");
     let correlation_key = req
         .episode_key
         .as_deref()
@@ -302,19 +303,22 @@ async fn dispatch(
                     .into_response();
             }
             if service.state.hub.is_actor_session(&existing_id) {
-                return (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    Json(json!({"error": crate::core::ACTOR_REFUSAL})),
-                )
-                    .into_response();
+                dispatch_id = dispatch_id_for(&idem_key, &existing_id);
+                let cmid = format!("intake:{dispatch_id}");
+                if let Err(refused) =
+                    give_to_actor(&service.state, &existing_id, prompt, cmid).await
+                {
+                    return refused;
+                }
+            } else {
+                service.state.hub.submit(
+                    &existing_id,
+                    prompt,
+                    Vec::new(),
+                    Some(format!("intake:{dispatch_id}")),
+                    &crate::prompt_origin::RequestCaller::Automation,
+                );
             }
-            service.state.hub.submit(
-                &existing_id,
-                prompt,
-                Vec::new(),
-                Some(format!("intake:{dispatch_id}")),
-                &crate::prompt_origin::RequestCaller::Automation,
-            );
             (existing_id, true)
         }
         None => {
@@ -384,6 +388,36 @@ async fn dispatch(
         Json(json!({ "schema": 1, "deduplicated": false, "dispatch": record })),
     )
         .into_response()
+}
+
+/// The same for a repeated request. After a lost answer of the actor nobody knows
+/// whether it has the prompt, so the repeat must have the same message ID.
+fn dispatch_id_for(idem_key: &str, session: &str) -> String {
+    let digest = sha2::Sha256::digest(json!([idem_key, session]).to_string());
+    short_id::mint_deterministic("intk", &digest, short_id::TIER_M)
+}
+
+#[expect(
+    clippy::result_large_err,
+    reason = "HTTP rejection is an owned Axum response returned directly by its handler"
+)]
+async fn give_to_actor(
+    state: &Arc<AppState>,
+    session: &str,
+    prompt: String,
+    cmid: String,
+) -> Result<(), Response> {
+    use super::client_commands::actor::{Admission, Place, submit};
+    let program = crate::prompt_origin::RequestCaller::Automation;
+    let prompt = (prompt, Vec::new());
+    let (status, why) =
+        match submit(state, &program, session, prompt, Some(cmid), Place::Back).await {
+            Admission::Accepted | Admission::Repeated => return Ok(()),
+            Admission::Refused(why) => (StatusCode::CONFLICT, why),
+            Admission::NotStored => (StatusCode::SERVICE_UNAVAILABLE, actor_commands::NOT_STORED),
+            Admission::Unknown => (StatusCode::SERVICE_UNAVAILABLE, actor_commands::UNKNOWN),
+        };
+    Err((status, Json(json!({ "error": why }))).into_response())
 }
 
 #[expect(

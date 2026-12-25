@@ -160,7 +160,7 @@ pub(in crate::server) async fn recover_decisions(state: &Arc<AppState>) -> bool 
 /// of the decision. The actor knows every ID that it ever took, also of a prompt
 /// that was removed since, became a draft, or may have reached the agent, and does
 /// nothing for those.
-async fn give_to_actor(
+pub(super) async fn give_to_actor(
     state: &Arc<AppState>,
     session_id: &str,
     message: String,
@@ -977,6 +977,90 @@ mod tests {
         // Nobody can reach the actor from here.
         assert!(!recover_pending_decisions(&state.hub, store, 0, None).await);
         assert_eq!(given(), []);
+        state.hub.show_actor(id, None);
+        let rows = state.hub.queue_and_drafts(id, |_| true);
+        assert!(rows.is_none_or(|(queue, drafts)| queue.is_empty() && drafts.is_empty()));
+    }
+
+    /// The same for a message of an older client that is recorded already.
+    #[tokio::test]
+    async fn a_recorded_app_message_goes_to_the_actor_of_its_session() {
+        use super::super::widget_app_messages::api_widget_app_message;
+        use crate::store::session_widgets::{PublishOutcome, WriteExtras};
+        use actor_commands::Answer;
+        let bridge = Arc::new(super::super::bridge::Bridge);
+        let fixture = crate::server::capability_exposure::test_support::Fixture::new(bridge).await;
+        let state = &fixture.state;
+        let store = state.store.as_ref().unwrap();
+        let id = "widget-of-an-actor";
+        let owner = fixture.add(id, "codex", false).await.owner_user_id;
+        state.hub.set_status(id, crate::core::Status::Running, None);
+        let view = crate::core::ActorView::default();
+        state.hub.show_actor(id, Some(view));
+        let actor = Arc::new(Actor::default());
+        assert!(state.session_maintenance.commands.install(actor.clone()));
+
+        let admission = store.admit_widget_write(id).await.unwrap();
+        let write = store.order_widget_write(&admission).await;
+        let published = store
+            .publish_session_widget(&write, "w", &document(), 1, WriteExtras::default())
+            .await;
+        assert!(matches!(published.unwrap(), PublishOutcome::Committed(_)));
+        let cmid = interactions::app_message_cmid(id, "w", "app", "code", "occurrence");
+        let record = StoredInteraction {
+            cmid: cmid.clone(),
+            revision: 1,
+            node_id: "app".into(),
+            group_key: "app".into(),
+            signature: "sig".into(),
+            labels: vec![],
+            message: "hello".into(),
+            created_at_ms: 2,
+        };
+        let recorded = store.record_widget_interaction(&write, "w", &record).await;
+        assert!(recorded.unwrap().is_some());
+        drop(write);
+
+        let auth = crate::server::AuthenticatedProductRequest {
+            principal: crate::product_auth::ProductPrincipal {
+                user_id: owner.unwrap(),
+                username: "owner".into(),
+                role: crate::admin::AdminRole::Owner,
+            },
+            caller: RequestCaller::Person,
+            cookie_session: None,
+            device_identity: None,
+            permissions: None,
+        };
+        let done = Answer::Done {
+            events: vec![],
+            sent: false,
+        };
+        for (answer, status) in [
+            (Answer::NotStored, StatusCode::SERVICE_UNAVAILABLE),
+            (Answer::Unknown, StatusCode::SERVICE_UNAVAILABLE),
+            (done, StatusCode::OK),
+            (Answer::Repeated { waiting: None }, StatusCode::OK),
+        ] {
+            actor.answers.lock().unwrap().push_back(answer);
+            let request = json!({
+                "code_sha256": "code", "occurrence": "occurrence", "text": "hello",
+                "message_sha256": digest("hello"),
+            });
+            let response = api_widget_app_message(
+                State(state.clone()),
+                Extension(auth.clone()),
+                Path((id.into(), "w".into(), "app".into())),
+                Json(serde_json::from_value(request).unwrap()),
+            )
+            .await;
+            assert_eq!(response.status(), status);
+            let given = std::mem::take(&mut *actor.given.lock().unwrap());
+            assert_eq!(
+                given,
+                [(format!("client/submit/{cmid}"), "hello".to_owned())]
+            );
+        }
         state.hub.show_actor(id, None);
         let rows = state.hub.queue_and_drafts(id, |_| true);
         assert!(rows.is_none_or(|(queue, drafts)| queue.is_empty() && drafts.is_empty()));

@@ -237,6 +237,9 @@ impl Hub {
         cmid: &str,
         carried_queue_ids: &[String],
     ) -> bool {
+        if self.actor_has_rows(session_id) {
+            return self.actor_waits_only_with(session_id, cmid, carried_queue_ids);
+        }
         let sessions = self.inner.sessions.lock();
         let Some(s) = sessions.get(session_id) else {
             return false;

@@ -88,8 +88,8 @@ pub trait ActorCommands: Send + Sync {
 }
 
 /// The way to the actors, once there are any.
-#[derive(Default)]
-pub struct Source(OnceLock<Arc<dyn ActorCommands>>);
+#[derive(Default, Clone)]
+pub struct Source(Arc<OnceLock<Arc<dyn ActorCommands>>>);
 
 impl Source {
     pub fn install(&self, commands: Arc<dyn ActorCommands>) -> bool {
