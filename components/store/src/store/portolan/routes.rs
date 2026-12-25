@@ -61,7 +61,8 @@ impl Store {
         home::observed::saw(owner, || ledger.clone());
         let turn = self.change_catalog().await?;
         both!(self, db, {
-            let mut tx = sql::begin(&db.pool).await?;
+            let reserve = change.privileged && self.confirmation_reads_main();
+            let mut tx = db.portolan_tx("portolan::revise_route", reserve).await?;
             if change.privileged {
                 ensure!(change.session.is_none(), "owner required");
                 db.confirm_step_up(&mut tx, owner, change.operation, change.commit)
