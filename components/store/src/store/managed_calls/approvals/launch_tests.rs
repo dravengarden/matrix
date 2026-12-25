@@ -107,6 +107,58 @@ pub(super) async fn launches(url: &str) {
     let settled = store.settle_deferred_approval_dispatched("p", "apr-b", "fp", "c", 4_000);
     assert!(settled.await.unwrap());
     assert!(!store.has_open_approval("p").await.unwrap());
+    deleted_parent(&store).await;
+}
+
+/// Before a deletion all of them are taken back in one step. An answer, or the launch,
+/// that comes at the same moment is before it or after it.
+async fn deleted_parent(store: &Store) {
+    for round in 0..8 {
+        let id = |what: &str| format!("{what}{round}");
+        let (parent, asked, allowed) = (id("d"), id("asked"), id("allowed"));
+        store.insert_session(&session(&parent)).await.unwrap();
+        record(store, &new(&asked, &parent, &asked, "fp", true)).await;
+        approved(store, &parent, &allowed).await;
+        let (asked, allowed) = (format!("apr-{asked}"), format!("apr-{allowed}"));
+
+        let answers = [decide(&id("asked"), ApprovalDecision::Once)];
+        let child = id("k");
+        let new = call(&id("c"), &parent, &child, &id("allowed"));
+        let (withdrawn, answered, admitted) = tokio::join!(
+            store.withdraw_approvals_of_deleted(&parent, 3_000),
+            store.decide_approval_batch(&parent, &answers, 60_000, 2_500),
+            admit(store, &new, launch(&allowed)),
+        );
+        let mut withdrawn = withdrawn.unwrap();
+        withdrawn.sort();
+        answered.unwrap();
+        // The approval of a call that was faster is over as well.
+        assert_eq!(withdrawn, [allowed.clone(), asked.clone()]);
+        let exists = store.managed_call_of(&parent, &id("c")).await.unwrap();
+        match admitted {
+            Ok(call) => assert_eq!(exists.unwrap().call_id, call),
+            Err(error) => {
+                assert_eq!(error.to_string(), WITHDRAWN);
+                assert!(exists.is_none());
+            }
+        }
+
+        assert!(!store.has_open_approval(&parent).await.unwrap());
+        for approval in [&asked, &allowed] {
+            let row = store.managed_call_approval(&parent, approval).await;
+            assert_eq!(row.unwrap().unwrap().state, ApprovalState::Discarded);
+        }
+        let late = store.decide_approval_batch(&parent, &answers, 60_000, 4_000);
+        let late = late.await.unwrap();
+        assert!(
+            matches!(late, DecideApprovalOutcome::Decided { decided, .. } if decided.is_empty())
+        );
+        let late = call(&id("late"), &parent, &child, &id("asked"));
+        let late = admit(store, &late, launch(&asked)).await;
+        assert_eq!(late.unwrap_err().to_string(), WITHDRAWN);
+        let again = store.withdraw_approvals_of_deleted(&parent, 5_000).await;
+        assert!(again.unwrap().is_empty());
+    }
 }
 
 #[tokio::test]

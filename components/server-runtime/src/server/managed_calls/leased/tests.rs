@@ -199,7 +199,7 @@ impl Case {
             .scalar("SELECT COUNT(*) FROM core_session_leases WHERE state<>'ended'")
     }
 
-    async fn no_lease(&self) {
+    pub(in crate::server) async fn no_lease(&self) {
         until("the lease ends", async || self.leases() == 0).await;
     }
 
@@ -375,6 +375,7 @@ async fn a_result_that_was_read_takes_the_notice_of_the_call_back() {
 #[tokio::test]
 async fn a_child_with_an_actor_grants_a_lease_of_its_own() {
     let case = Case::new().await;
+    case.state().hub.set_paused(HUB, true);
     let request = request("operation", Some(ACTOR));
     let new = record("call-1", HUB, ACTOR, &request);
     let admitted = admit(case.state(), &new, &request, None).await;
@@ -393,6 +394,8 @@ async fn a_child_with_an_actor_grants_a_lease_of_its_own() {
 #[tokio::test]
 async fn a_call_of_the_hub_has_no_lease_and_takes_the_ordinary_way() {
     let case = Case::new().await;
+    // What is for the session stays in its queue.
+    case.state().hub.set_paused(HUB, true);
     let request = request("operation", None);
     let new = record("call-1", HUB, CHILD, &request);
     assert!(!concerns(case.state(), HUB, &request));

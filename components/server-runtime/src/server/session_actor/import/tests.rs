@@ -970,7 +970,7 @@ async fn a_session_with_a_pending_approval_stays_on_either_side() {
     };
 
     store
-        .record_pending_approval(&ask("in-the-hub"))
+        .record_pending_approval(&ask("apr-in-the-hub"))
         .await
         .unwrap();
     let error = desk.moves().to_actor(S).await.unwrap_err();
@@ -978,22 +978,24 @@ async fn a_session_with_a_pending_approval_stays_on_either_side() {
         format!("{error:#}").contains("pending_approval"),
         "{error:#}"
     );
-    assert!(waiting("in-the-hub").await);
-    answered(&store, "in-the-hub").await;
+    assert!(waiting("apr-in-the-hub").await);
+    answered(&store, "apr-in-the-hub").await;
     desk.moves().to_actor(S).await.unwrap();
 
-    let asked = store.record_approval_of_actor(&ask("of-the-actor")).await;
+    let asked = store
+        .record_approval_of_actor(&ask("apr-of-the-actor"))
+        .await;
     assert!(matches!(
         asked.unwrap(),
         RecordApprovalOutcome::Recorded { .. }
     ));
     let error = desk.moves().to_hub(S).await.unwrap_err();
     assert_eq!(reasons(&error), ["pending_approval"]);
-    assert!(waiting("of-the-actor").await);
-    answered(&store, "of-the-actor").await;
+    assert!(waiting("apr-of-the-actor").await);
+    answered(&store, "apr-of-the-actor").await;
 
     let (state, _) = desk.moves().export(S).await.unwrap();
-    let asked = store.record_approval_of_actor(&ask("too-late")).await;
+    let asked = store.record_approval_of_actor(&ask("apr-too-late")).await;
     assert!(matches!(
         asked.unwrap(),
         RecordApprovalOutcome::Recorded { .. }
@@ -1001,8 +1003,8 @@ async fn a_session_with_a_pending_approval_stays_on_either_side() {
     let error = desk.moves().hand_over(S, &state).await.unwrap_err();
     assert_eq!(reasons(&error), ["pending_approval"]);
     assert_eq!(desk.owned(), Some(1));
-    assert!(waiting("too-late").await);
-    answered(&store, "too-late").await;
+    assert!(waiting("apr-too-late").await);
+    answered(&store, "apr-too-late").await;
     desk.moves().to_hub(S).await.unwrap();
     assert_eq!(desk.owned(), None);
     desk.nothing_left();

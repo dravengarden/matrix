@@ -254,8 +254,8 @@ pub(super) async fn withdraw(state: &Arc<AppState>, session: &str, command: &str
     follow_soon(state, session, command);
 }
 
-/// Somebody deletes the session for good, so its commands and calls stop, and nobody
-/// reads what is still for it. Repeating it does the rest.
+/// Somebody deletes the session for good, so its commands and calls stop, no approval
+/// starts one any more, and nobody reads what is still for it. Repeating it does the rest.
 pub(in crate::server) async fn give_up(state: &Arc<AppState>, session: &str) -> Result<()> {
     if state.hub.work_owner(session) != WorkOwner::Actor {
         return Ok(());

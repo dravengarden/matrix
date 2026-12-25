@@ -7,7 +7,7 @@ use std::{collections::BTreeSet, sync::Arc};
 use anyhow::{Context as _, Result, bail};
 
 use super::{
-    AppState,
+    AppState, approval,
     coordinator::{cancel_call, error},
     moved_session::{
         Admitted, Recorded, admit as admit_with,
@@ -294,13 +294,16 @@ pub(super) fn ended(state: &Arc<AppState>, call: &Record) {
     }
 }
 
-/// Its session is deleted for good, so the calls that it began stop.
+/// Its session is deleted for good, so no approval can start a call any more, and the
+/// calls that it began stop. A call whose approval was faster has its lease already.
 ///
 /// # Errors
-/// When the leases cannot be read.
+/// When the approvals cannot be taken back, or the leases cannot be read.
 pub(in crate::server) async fn cancel_all(state: &Arc<AppState>, parent: &str) -> Result<()> {
     let actors = state.session_maintenance.commands.actors();
     let actors = actors.context("no session belongs to an actor")?;
+    let store = state.store.as_ref().context("there is no Store")?;
+    approval::withdraw_all(state, store, parent).await?;
     for lease in actors.open_leases(WorkKind::Call)? {
         if lease.session == parent {
             // A call of another parent, which this session answers, goes on.

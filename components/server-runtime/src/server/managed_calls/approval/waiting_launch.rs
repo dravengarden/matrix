@@ -166,6 +166,26 @@ async fn withdraw(
     Ok(withdrawn)
 }
 
+/// The session is deleted for good. Whatever a person was asked, or allowed and did not
+/// start yet, is over, as a step of its own before anything else of the session goes.
+///
+/// # Errors
+/// When the Store does not take it. Then nothing was taken back.
+pub(in crate::server::managed_calls) async fn withdraw_all(
+    state: &AppState,
+    store: &Store,
+    parent: &str,
+) -> anyhow::Result<()> {
+    let withdrawn = store.withdraw_approvals_of_deleted(parent, now_ms());
+    let approvals = &state.managed_calls.approvals;
+    for approval in &withdrawn.await? {
+        approvals.launches.forget(parent, approval);
+        approvals.forget(parent, approval);
+    }
+    show(state, parent);
+    Ok(())
+}
+
 /// A person's answer to launches that wait. `None`: it is about none of them.
 /// Nothing but taking them back can be said.
 pub(super) async fn answer(

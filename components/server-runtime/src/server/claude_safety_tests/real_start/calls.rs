@@ -4,9 +4,12 @@ use super::commands::{WAITS, queue_is, stays};
 use super::sessions::{items, nothing_leaves, prepared, runs, seeded, shifts};
 use super::*;
 use crate::{
-    server::managed_calls::{
-        leased::{follow_all, tests as made_up},
-        made_up_launches::{approved_in, asks_in, launches},
+    server::{
+        managed_calls::{
+            leased::{follow_all, tests as made_up},
+            made_up_launches::{approved_in, asks_in, launches, withdrawn_in},
+        },
+        session_trash,
     },
     store::completion_id_for_call,
 };
@@ -88,6 +91,65 @@ fn a_session_goes_home_and_back_between_two_calls() {
         made_up::run_in(state, MOVED, "second").await;
         made_up::ends_in(state, MOVED, "second").await;
         queue_is(&controller, &[WAITS, &completion_id_for_call("second")]).await;
+        nothing_leaves(&machine, 0).await;
+        controller.end(End::Release).await;
+    });
+    gone(dir);
+}
+
+/// As in the Hub: a session with an approval that is open does not go to the Trash, and
+/// is deleted for good all the same when somebody asks for that. The approvals are taken
+/// back first, and the process may end right after that.
+#[test]
+fn a_deletion_for_good_takes_the_approvals_of_the_session_with_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let (dir, machine) = (directory.path(), Machine::default());
+    process(seeded(dir, &machine));
+    process(prepared(dir, &machine, true));
+    process(async {
+        let controller = runs(dir, &machine).await;
+        let (state, store) = (controller.state(), controller.store());
+        for home in [false, true] {
+            if home {
+                shifts(&controller, dir, "home").await;
+            }
+            let asked = asks_in(state, MOVED, &format!("open-{home}")).await;
+            let refused = session_trash::retire_handed_off(state, MOVED).await;
+            let why = refused.unwrap_err();
+            assert!(why.contains("1 call waiting for approval"), "{why}");
+            assert!(store.has_open_approval(MOVED).await.unwrap());
+            assert!(!state.hub.session_is_trashed(MOVED));
+            if !home {
+                let row = store.managed_call_approval(MOVED, &asked).await.unwrap();
+                withdrawn_in(state, MOVED).await;
+                assert_eq!(row.unwrap().state, crate::store::ApprovalState::Waiting);
+            }
+        }
+        let allowed = asks_in(state, MOVED, "allowed").await;
+        approved_in(state, MOVED, &allowed).await;
+        // A move takes nothing back.
+        assert_eq!(stays(&controller, dir, "main").await, ["pending_approval"]);
+        assert!(store.has_open_approval(MOVED).await.unwrap());
+        withdrawn_in(state, MOVED).await;
+        controller.end(End::Crash).await;
+    });
+    gone(dir);
+    process(async {
+        let controller = runs(dir, &machine).await;
+        let (state, store) = (controller.state(), controller.store());
+        assert!(controller.hub().is_actor_session(MOVED));
+        assert!(launches(state).await.is_empty());
+        // Somebody asks for the deletion again, and there is a new approval.
+        let again = asks_in(state, MOVED, "again").await;
+        approved_in(state, MOVED, &again).await;
+        session_trash::delete_now(state, MOVED).unwrap();
+        until("it is deleted", async || {
+            state.hub.session_info(MOVED).is_none()
+        })
+        .await;
+        assert!(launches(state).await.is_empty());
+        assert!(!store.has_open_approval(MOVED).await.unwrap());
+        assert!(store.managed_calls(MOVED, None).await.unwrap().is_empty());
         nothing_leaves(&machine, 0).await;
         controller.end(End::Release).await;
     });

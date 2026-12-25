@@ -3891,6 +3891,14 @@ of the table above, with these differences.
   moves makes the launch wait. It is neither lost nor failed.
 - **At most one start.** The request ID admits one call, and only one runner claims it. A
   call whose child may have its prompt already never gets a second one.
+- **A deletion for good** goes as in the Hub, which refuses the Trash while an approval is
+  open, and deletes the session for good all the same when somebody asks for that. The
+  approvals are taken back first, in a step of their own. From then on none of them starts
+  a call: an answer comes too late, and a launch finds that its approval does not stand
+  any more. A call that was faster has its lease and is cancelled next. After a crash
+  between this step and the deletion, the session is still there without those approvals,
+  and the deletion can be asked for again. No move, and no way into the Trash, takes an
+  approval back.
 - **Who may approve:** a person, through the request that the approval prompt sends. No
   message of an actor, a Pack or an agent decides one.
 
@@ -3913,6 +3921,9 @@ waiting launch cannot be cancelled yet; this is a condition of the writer of `WO
 - Verified-by: `test:components/server-runtime/src/server/managed_calls/approval/waiting_launch/tests.rs::a_declined_call_is_told_once_by_the_actor`
 - Verified-by: `test:components/server-runtime/src/server/managed_calls/approval/waiting_launch/tests.rs::only_a_person_approves`
 - Verified-by: `test:components/server-runtime/src/server/managed_calls/approval/waiting_launch/tests.rs::nothing_but_the_answer_of_a_person_decides`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/approval/waiting_launch/tests.rs::a_deletion_takes_the_approvals_back_first`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/approval/waiting_launch/tests.rs::a_crash_after_the_approvals_were_taken_back_starts_no_call`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/calls.rs::a_deletion_for_good_takes_the_approvals_of_the_session_with_it`
 - Verified-by: `test:components/store/src/store/managed_calls/approvals/launch_tests.rs::a_launch_and_its_withdrawal_exclude_each_other`
 - Verified-by: `test:components/server-runtime/src/server/session_actor/import/tests.rs::a_session_with_a_pending_approval_stays_on_either_side`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/actor/approved_calls.rs::approved_calls_start_one_by_one_after_a_hold`
@@ -3928,8 +3939,9 @@ are changed, the code has five names for it, `NOTICES` to `WORKFLOWS`.
   new work asks the actor of its session for a lease, so a session of the Hub could
   begin nothing any more.
 - It refuses when only some of the five are in the ledger.
-- **Condition of this writer: a waiting launch can be cancelled with approvals in the
-  ledger.** The actor of the approvals needs a step for it. That step and the row of the
+- **Condition of this writer: with approvals in the ledger a waiting launch can be
+  cancelled, and a deletion for good takes the approvals back.** The actor of the
+  approvals needs steps for both. Each step and the row of the
   call exclude each other, also after a crash between them, and the agent hears of the
   end once. It is not built, and no release writes `WORK` before it is built and tested.
 - **The way back is not built.** It is one for all five, an export into the main Store,

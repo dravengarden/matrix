@@ -752,6 +752,7 @@
     "call:record_occurrence": 1
   },
   "components/server-runtime/src/server/managed_calls/approval/waiting_launch.rs": {
+    "call:withdraw_approvals_of_deleted": 1,
     "call:withdraw_deferred_approval": 1
   },
   "components/server-runtime/src/server/managed_calls/coordinator.rs": {
@@ -1943,13 +1944,13 @@
     "ordering:folders": 2
   },
   "components/store/src/store/managed_calls/approvals.rs": {
-    "call:bump_revision": 5,
+    "call:bump_revision": 6,
     "call:insert_approval_notice": 2,
     "call:record_pending_approval": 1,
     "sql:delete_from:managed_call_approvals": 1,
     "sql:insert_into:managed_call_approval_revisions": 2,
     "sql:insert_into:managed_call_approvals": 1,
-    "sql:update:managed_call_approvals": 8
+    "sql:update:managed_call_approvals": 9
   },
   "components/store/src/store/managed_calls/notice_delivery.rs": {
     "call:update_pending": 2,

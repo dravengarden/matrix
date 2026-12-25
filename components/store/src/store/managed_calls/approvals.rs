@@ -27,6 +27,13 @@ pub mod steps;
 #[cfg(test)]
 mod tests;
 
+/// A person or a launch still has to do something with it.
+macro_rules! open_row {
+    () => {
+        "(state = 'waiting' OR (state = 'decided' AND deferred_dispatch_state = 'pending'))"
+    };
+}
+
 macro_rules! code_enum {
     ($name:ident { $($variant:ident => $code:literal),+ $(,)? }) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -528,9 +535,12 @@ impl Store {
 
     /// Whether an approval of the main Store waits for a person or for its launch.
     pub async fn has_open_approval(&self, session: &str) -> Result<bool> {
-        const OPEN: &str = "SELECT EXISTS(SELECT 1 FROM managed_call_approvals \
-             WHERE parent_session_id = $1 AND (state = 'waiting' \
-               OR (state = 'decided' AND deferred_dispatch_state = 'pending')))";
+        const OPEN: &str = concat!(
+            "SELECT EXISTS(SELECT 1 FROM managed_call_approvals \
+             WHERE parent_session_id = $1 AND ",
+            open_row!(),
+            ")"
+        );
         if self.approvals_moved().await? {
             return Ok(false);
         }
@@ -548,6 +558,24 @@ impl Store {
                     .await?
             }
         })
+    }
+
+    /// The parent is about to be deleted for good. Nobody answers its approvals any
+    /// more, and none of them can start a call after this. Says which ones it took back.
+    ///
+    /// # Errors
+    /// Also when the approvals are in the ledger. There it is not built.
+    pub async fn withdraw_approvals_of_deleted(
+        &self,
+        parent: &str,
+        now_ms: i64,
+    ) -> Result<Vec<String>> {
+        ensure!(
+            !self.approvals_moved().await?,
+            "an approval in the ledger cannot be taken back yet"
+        );
+        let _here = self.change_in_main::<CallTables>().await?;
+        dispatch!(self, withdraw_approvals_of_deleted(parent, now_ms))
     }
 
     /// Drop a pending deferred launch whose parent is gone, closing or
@@ -1178,6 +1206,37 @@ macro_rules! approvals_impl {
                     now_ms,
                 )
                 .await
+            }
+
+            async fn withdraw_approvals_of_deleted(
+                &self,
+                parent: &str,
+                now_ms: i64,
+            ) -> Result<Vec<String>> {
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "approvals::withdraw").await?;
+                if !Self::lock_parent_and_revision(&mut tx, parent, false).await? {
+                    sql::rollback(tx).await?;
+                    return Ok(Vec::new());
+                }
+                let sql = format!(
+                    "UPDATE managed_call_approvals \
+                     SET state = 'discarded', deferred_dispatch_state = CASE \
+                             WHEN deferred_call_json IS NULL THEN NULL ELSE 'discarded' END, \
+                         updated_at_ms = {}(updated_at_ms + 1, $2) \
+                     WHERE parent_session_id = $1 AND {} RETURNING approval_id",
+                    $max_fn,
+                    open_row!()
+                );
+                let withdrawn: Vec<String> = sql::query_scalar(&sql)
+                    .bind(parent)
+                    .bind(now_ms)
+                    .fetch_all(&mut *tx)
+                    .await?;
+                if !withdrawn.is_empty() {
+                    Self::bump_revision(&mut tx, parent).await?;
+                }
+                sql::commit(tx).await?;
+                Ok(withdrawn)
             }
 
             async fn expire_approvals(&self, now_ms: i64) -> Result<Vec<String>> {

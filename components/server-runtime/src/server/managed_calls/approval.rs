@@ -44,6 +44,7 @@ pub use launch::ensure_approval_notice;
 pub use recovery::spawn as spawn_recovery;
 #[cfg(test)]
 pub(in crate::server) use waiting_launch::tests as made_up_launches;
+pub(super) use waiting_launch::withdraw_all;
 
 pub const PRESET_APPROVAL_REASON: &str = "preset_approval_required";
 /// A retry under a live approval key whose call inputs differ from the ones

@@ -11,6 +11,7 @@ use crate::{
     core::{SessionMark, SessionMeta},
     managed_calls::Request,
     server::{
+        background_commands::leased::give_up,
         background_tasks::CallOrigin,
         client_commands::actor::tests::ACTOR,
         managed_calls::{
@@ -66,6 +67,14 @@ async fn row(case: &Case, id: &str) -> ManagedCallApproval {
 /// The person approves, and the Controller stops before it does anything.
 async fn approved(case: &Case, id: &str) {
     approved_in(case.state(), ACTOR, id).await;
+    // The next process does not know the question.
+    case.state().managed_calls.approvals.forget(ACTOR, id);
+}
+
+/// The first step of a deletion alone.
+pub(in crate::server) async fn withdrawn_in(state: &AppState, parent: &str) {
+    let store = state.store.as_ref().unwrap();
+    withdraw_all(state, store, parent).await.unwrap();
 }
 
 pub(in crate::server) async fn approved_in(state: &AppState, parent: &str, id: &str) {
@@ -86,13 +95,17 @@ async fn dispatch(state: Arc<AppState>, meta: SessionMeta, call: DeferredCall) -
     if !matches!(gate, Ok(Some(Gate::Approved))) {
         return refused("astra_max_approval_required");
     }
-    let id = format!("call-{}", call.request.request_id);
+    let mut id = format!("call-{}", call.request.request_id);
+    let store = state.store.as_ref().unwrap();
+    // Every attempt has a new ID; the request says that it is the same call.
+    if store.managed_call(&meta.id, &id).await.unwrap().is_some() {
+        id += "-again";
+    }
     let new = record(&id, &meta.id, &format!("child-{id}"), &call.request);
     let recorded: Result<_> = async {
         if let Some(record) = admit(&state, &new, &call.request, None).await? {
             return Ok(record);
         }
-        let store = state.store.as_ref().unwrap();
         store.admit_managed_call(&new, &call.request).await
     }
     .await;
@@ -217,6 +230,61 @@ async fn a_person_can_take_a_waiting_launch_back_and_nothing_else() {
     assert_eq!(case.leases(), 0);
 }
 
+/// The session is deleted while a person answers and a launch is tried. Whoever is
+/// first, no call goes on.
+#[tokio::test]
+async fn a_deletion_takes_the_approvals_back_first() {
+    for _ in 0..4 {
+        let case = Case::new().await;
+        let (open, allowed) = (asks(&case, "a").await, asks(&case, "b").await);
+        approved(&case, &allowed).await;
+        let (state, meta, ids) = (case.state(), meta(&case), [open.clone()]);
+        let (deleted, _, _) = tokio::join!(
+            give_up(state, ACTOR),
+            decide(state, &meta, Decision::Once, Some(&ids)),
+            sweep(&case),
+        );
+        deleted.unwrap();
+        assert!(!case.store().has_open_approval(ACTOR).await.unwrap());
+        for id in [&open, &allowed] {
+            assert_eq!(row(&case, id).await.state, ApprovalState::Discarded);
+        }
+        case.no_lease().await;
+        assert!(sweep(&case).await.is_empty());
+        let calls = case.store().managed_calls(ACTOR, None).await.unwrap();
+        assert!(calls.iter().all(|call| call.state.terminal()));
+        assert!(shown(&case).is_none());
+    }
+}
+
+/// The Controller stops after the approvals were taken back and before the session is
+/// deleted. The next one starts none of the calls, and the deletion can be repeated.
+#[tokio::test]
+async fn a_crash_after_the_approvals_were_taken_back_starts_no_call() {
+    let case = Case::new().await;
+    let (open, allowed) = (asks(&case, "a").await, asks(&case, "b").await);
+    approved(&case, &allowed).await;
+    withdrawn_in(case.state(), ACTOR).await;
+    // The next process knows only what the Store has.
+    let approvals = &case.state().managed_calls.approvals;
+    assert!(approvals.parents.lock().is_empty() && approvals.launches.parents().is_empty());
+    follow_all(case.state()).await;
+
+    assert!(sweep(&case).await.is_empty());
+    let ids = [open.clone(), allowed.clone()];
+    let said = decide(case.state(), &meta(&case), Decision::Once, Some(&ids)).await;
+    assert!(matches!(said, Decided::Stale));
+    for (operation, id) in [("a", &open), ("b", &allowed)] {
+        let call = deferred(&request(operation, None));
+        let late = dispatch(Arc::clone(case.state()), meta(&case), call);
+        let late = leased::LAUNCH.scope(id.clone(), late).await;
+        assert_eq!(late["state"], "error");
+    }
+    give_up(case.state(), ACTOR).await.unwrap();
+    assert_eq!((calls(&case).await, case.leases()), (0, 0));
+    assert!(case.queued().is_empty());
+}
+
 /// What the actor queued for its agent, once and in the words of the row.
 #[tokio::test]
 async fn a_declined_call_is_told_once_by_the_actor() {
@@ -229,7 +297,6 @@ async fn a_declined_call_is_told_once_by_the_actor() {
     sweep(&case).await;
     follow_all(case.state()).await;
     assert_eq!(case.queued().len(), 1);
-    assert!(!case.state().hub.has_queued_cmid(ACTOR, &case.queued()[0]));
     assert_eq!(calls(&case).await, 0);
 }
 
@@ -295,4 +362,19 @@ fn nothing_but_the_answer_of_a_person_decides() {
         callers(".withdraw_deferred_approval("),
         ["/approval/waiting_launch.rs"]
     );
+    // Only a deletion for good takes back what nobody answered.
+    assert_eq!(
+        callers(".withdraw_approvals_of_deleted("),
+        ["/approval/waiting_launch.rs"]
+    );
+    assert_eq!(callers("approval::withdraw_all("), ["/leased.rs"]);
+    let ends_in = |what: &str, file: &str| {
+        let found = callers(what);
+        assert!(found.len() == 1 && found[0].ends_with(file), "{found:?}");
+    };
+    ends_in(
+        "leased_calls::cancel_all(",
+        "/background_commands/leased.rs",
+    );
+    ends_in(" leased::give_up(", "/session_actor/deleting.rs");
 }
