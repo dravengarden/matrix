@@ -645,8 +645,9 @@ export function refreshCalls(parent: string): void {
 
 /** Poll one parent's calls. Active calls refresh quickly; settled lists slowly.
  * The last observation is kept across network failures with its age. Every
- * consumer of one parent shares a single poll. */
-export function useManagedCalls(parent: string | null): {
+ * consumer of one parent shares a single poll. Without `awaitsFirstAnswer` a
+ * first answer of no calls is what the caller already shows, not an update. */
+export function useManagedCalls(parent: string | null, awaitsFirstAnswer = true): {
   calls: ManagedCallSummary[];
   observedAt: number | null;
   error: string | null;
@@ -670,7 +671,10 @@ export function useManagedCalls(parent: string | null): {
   );
   const snapshot = useSyncExternalStore(
     subscribe,
-    () => (parent ? callFeeds.get(parent)?.snapshot : undefined) ?? EMPTY_CALLS,
+    () => {
+      const next = (parent ? callFeeds.get(parent)?.snapshot : undefined) ?? EMPTY_CALLS;
+      return awaitsFirstAnswer || next.calls.length > 0 || next.error !== null ? next : EMPTY_CALLS;
+    },
     () => EMPTY_CALLS,
   );
   const clearedRef = useRef(clearedAt);

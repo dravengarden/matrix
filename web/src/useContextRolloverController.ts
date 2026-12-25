@@ -11,6 +11,7 @@ import {
 import type { DeepseekCacheProtectionStatus } from "./ComposerSheet";
 import { formatIdleMinutesLabel } from "./contextRolloverPreferences";
 import { expectHttpOk } from "./httpResponse";
+import { useSettledState } from "./settledState";
 
 export interface ColdResumeEstimate {
   likely_cold: boolean;
@@ -192,7 +193,7 @@ export function useCacheProtectionStatus(
   cacheProtectionUnavailable: boolean;
   refreshCacheProtection: () => void;
 } {
-  const [entry, setEntry] = useState<{
+  const [entry, setEntry] = useSettledState<{
     sessionId: string;
     data: DeepseekCacheProtectionStatus | null;
     unavailable: boolean;

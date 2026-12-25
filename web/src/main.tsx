@@ -42,6 +42,7 @@ import { EditorExtensionsDialog } from "./editorExtensions/EditorExtensionsDialo
 import { lowPriorityInterval } from "./network/bandwidth";
 import { restoreSubscriptionSignIn, subscribeSignInLocation, subscriptionSignInLocation } from "./subscriptionSignInLink";
 import { installAppMessageRecovery } from "./widgets/apps/appMessages";
+import { installUiContinuity } from "./uiContinuity/install";
 
 restoreSubscriptionSignIn();
 installBrowserDevice();
@@ -151,6 +152,7 @@ function Root(): React.JSX.Element {
 // primitive's coalesce window — no double-buzz. Installed once, never torn down.
 installHaptics();
 installObservability();
+installUiContinuity();
 
 // The document's inline ledger found that the previous load reached this
 // point and never came up: the build we swapped into does not start here.

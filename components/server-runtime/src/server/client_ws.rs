@@ -8,6 +8,7 @@ use std::ops::ControlFlow;
 mod btw;
 #[cfg(test)]
 pub(in crate::server) use btw::handle as side_question;
+pub(in crate::server) use btw::send_gate as side_question_gate;
 mod fanout;
 pub(in crate::server) mod legacy_bootstrap;
 use legacy_bootstrap::send_legacy_snapshots;
@@ -141,6 +142,7 @@ pub async fn ws_upgrade(
     } else {
         ws
     };
+    let by_hand = authenticated.is_signed_in_person();
     let principal = match authorize_ws_upgrade(
         &headers,
         peer,
@@ -168,6 +170,7 @@ pub async fn ws_upgrade(
             WebSocketAuthentication {
                 principal,
                 caller,
+                by_hand,
                 via_cookie,
                 cookie_token,
                 bearer,
@@ -514,6 +517,7 @@ pub async fn handle_ws(
     let WebSocketAuthentication {
         principal,
         caller,
+        by_hand,
         via_cookie,
         cookie_token,
         bearer,
@@ -622,7 +626,8 @@ pub async fn handle_ws(
                             }
                             continue;
                         }
-                        dispatch_ws_command(&state, &principal, &caller, &text, &mut held).await;
+                        let done = dispatch_ws_command(&state, &principal, &caller, &text, &mut held);
+                        crate::core::signed_in(by_hand && is_submit(&command), done).await;
                     }
                     // Other frame types (ping/pong/binary) are ignored.
                     Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Binary(_))) => {}
@@ -663,12 +668,12 @@ async fn admit_active_client(
 ) -> Option<Option<(i64, i64)>> {
     let WebSocketAuthentication {
         principal,
-        caller: _,
         via_cookie,
         cookie_token,
         bearer,
         device_identity,
         capacity,
+        ..
     } = authentication;
     let capacity_policy = state.product_authentication.capacity;
     if capacity.principal_class == "system" {
@@ -938,7 +943,7 @@ fn handle_synchronous_command(
             ControlFlow::Break(done) => return done,
             ControlFlow::Continue(result) => result,
         },
-        Inbound::BtwAsk { .. } | Inbound::BtwCancel { .. } | Inbound::BtwDiscard { .. } => btw::handle(state, cmd),
+        Inbound::BtwAsk { .. } | Inbound::BtwCancel { .. } | Inbound::BtwDiscard { .. } => btw::handle(state, caller, cmd),
         Inbound::Cancel { session_id } => cancel_session_command(state, caller, &session_id),
         Inbound::CancelSubagent { .. } | Inbound::WatchSessionTaskOutput { .. } | Inbound::TrashItems { .. } => {
             unreachable!("asynchronous commands settle before synchronous dispatch")

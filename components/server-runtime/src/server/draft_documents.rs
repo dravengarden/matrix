@@ -5,6 +5,7 @@ use crate::store::{
     library::{folders::Refused, side::LibraryUnavailable},
 };
 
+mod actor_drafts;
 mod folder_trash_routes;
 mod trash_routes;
 pub use folder_trash_routes::{purge_trash_plan, trash_folder_only, undo_trash_folder_only};
@@ -264,21 +265,26 @@ pub struct CopyUndo {
     content: Vec<serde_json::Value>,
 }
 
+const KEPT: &str = "This draft was edited, scheduled, sent or removed; it has been kept";
+
 pub async fn undo_copy(
     State(state): State<Arc<AppState>>,
     Path((id, cmid)): Path<(String, String)>,
     Json(request): Json<CopyUndo>,
 ) -> Response {
+    if state.hub.is_actor_session(&id) {
+        return match actor_drafts::undo_copy(&state, &id, &cmid, request).await {
+            Ok(()) => StatusCode::NO_CONTENT.into_response(),
+            Err((status, message)) => error(status, &message),
+        };
+    }
     if state
         .hub
         .remove_draft_if_unchanged(&id, &cmid, &request.text, &request.content)
     {
         StatusCode::NO_CONTENT.into_response()
     } else {
-        error(
-            StatusCode::CONFLICT,
-            "This draft was edited, scheduled, sent or removed; it has been kept",
-        )
+        error(StatusCode::CONFLICT, KEPT)
     }
 }
 

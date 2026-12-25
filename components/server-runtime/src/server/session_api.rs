@@ -4,13 +4,16 @@
 use super::*;
 
 mod creation_defaults;
+mod creation_generation;
 mod creation_workspace;
 mod delegation_creation;
 mod info;
 mod prompt_admission;
 mod sidebar_detach;
+use creation_generation::creation_generation;
 use creation_workspace::creation_workspace;
 pub use delegation_creation::SessionDelegationTask;
+pub(super) use delegation_creation::choose_for_agent;
 use delegation_creation::{agent_creation_inheritance, apply_agent_creation_settings};
 pub use info::{SessionInfoQuery, api_session_info};
 pub use sidebar_detach::api_session_sidebar_detach;
@@ -485,6 +488,7 @@ pub async fn api_session_prompt(
     Path(session_id): Path<String>,
     Json(req): Json<SessionPromptRequest>,
 ) -> Response {
+    let by_hand = authenticated.is_signed_in_person();
     let caller = authenticated.caller;
     if let Some(rejection) = prompt_admission::reject_prompt_target(&state, &session_id).await {
         return rejection;
@@ -543,7 +547,9 @@ pub async fn api_session_prompt(
         }
         response
     } else {
-        dispatch_prompt_under_fence(&state, &session_id, &caller, req, delivery)
+        let send =
+            async { dispatch_prompt_under_fence(&state, &session_id, &caller, req, delivery) };
+        crate::core::signed_in(by_hand, send).await
     };
     // Keep queued 202 prompts Prepared until actual worker delivery in `dispatch_admitted`.
     // Only settle pre-queue refusals (4xx -> NonDispatch) or unexpected server errors here.
@@ -910,6 +916,12 @@ tokio::task_local! {
     static SPAWN_PLACEMENT: SpawnPlacement;
 }
 
+/// The title that the creating session chose.
+pub(super) fn spawn_title() -> Option<String> {
+    let title = SPAWN_PLACEMENT.try_with(|spawn| spawn.title.clone());
+    title.ok().flatten()
+}
+
 pub(super) async fn finalize_creation(
     state: &AppState,
     principal: &ProductPrincipal,
@@ -922,11 +934,29 @@ pub(super) async fn finalize_creation(
             &spawn.creator,
             &folder_actor(state, principal),
             id,
-            spawn.title.clone(),
+            (!state.hub.is_actor_session(id))
+                .then(|| spawn.title.clone())
+                .flatten(),
             spawn.beside,
         );
     });
     Ok(())
+}
+
+/// The ID is known before the session exists, so that nothing can start it before
+/// the Controller knows who made it. `prompt`: the first one, if any.
+pub(in crate::server) fn new_session_id(
+    state: &AppState,
+    authenticated: &AuthenticatedProductRequest,
+    reserved: Option<String>,
+    prompt: Option<&str>,
+) -> String {
+    let id = reserved.unwrap_or_else(|| super::session_create_replay::session_id(state));
+    let prompts = creation_prompt_id(&id, prompt)
+        .map(|cmid| vec![format!("execution-{cmid}"), cmid])
+        .unwrap_or_default();
+    provider_accounts::controls::opened_by_hand(&state.accounts, authenticated, &id, prompts);
+    id
 }
 
 async fn create_new_session(
@@ -978,6 +1008,7 @@ async fn create_new_session(
         })).expect("typed creation request");
         request.binding = req.binding;
         request.reserved_id = req.reserved_id;
+        request.seed = req.seed;
         request.retained_auth_generation = req.retained_auth_generation;
         return execution::sessions::create(
             State(state),
@@ -1013,10 +1044,9 @@ async fn create_new_session(
             .into_response();
     }
     let cwd = req.cwd.take();
-    let session_id = req
-        .reserved_id
-        .take()
-        .unwrap_or_else(|| crate::server::session_create_replay::session_id(&state));
+    let reserved = req.reserved_id.take();
+    let prompt = req.initial_prompt.as_deref();
+    let session_id = new_session_id(&state, &authenticated, reserved, prompt);
     if web_session_is_missing_machine(&req.machine_id, &req.origin) {
         return (
             StatusCode::CONFLICT,
@@ -1140,7 +1170,9 @@ pub async fn apply_creation_settings(
         return Err(error);
     }
     defaults?;
-    peer_notices::goal_creation::queue_remote(&state.hub, session_id, inheritance);
+    if !state.hub.is_actor_session(session_id) {
+        peer_notices::goal_creation::queue_remote(&state.hub, session_id, inheritance);
+    }
     Ok(())
 }
 
@@ -1189,38 +1221,11 @@ pub(super) async fn create_machine_session(
         Err(response) => return response,
     };
     let source_path = selected_workspace.canonical_path.clone();
-    let providers = runtime_inventory(&machine);
-    let mut provider_generation = match provider_accounts::registration::generation(
-        &state.accounts,
-        &providers,
-        &req.provider,
-        &principal.user_id,
-        &provider_account_id,
-        &req.machine_id,
-    )
-    .await
-    {
-        Ok(generation) => generation,
-        Err(error) => return (StatusCode::CONFLICT, error).into_response(),
-    };
-    if super::colocated_preparation::requires_split(
-        state,
-        &req.provider,
-        &req.machine_id,
-        Some((&provider_generation.version, &provider_generation.digest)),
-    ) {
-        return (StatusCode::CONFLICT, "execution_target_required").into_response();
-    }
-    let scheduling_generation = provider_generation.auth_generation;
-    if let Some(retained) = req.retained_auth_generation
-        && let Err(error) = provider_accounts::registration::retain_auth_generation(
-            &mut provider_generation,
-            &provider_account_id,
-            retained,
-        )
-    {
-        return (StatusCode::CONFLICT, error).into_response();
-    }
+    let (provider_generation, scheduling_generation) =
+        match creation_generation(state, principal, &req, &machine, &provider_account_id).await {
+            Ok(generations) => generations,
+            Err(response) => return response,
+        };
 
     let configuration = match folder_defaults::admitted_values(state, &req, &provider_generation) {
         Ok(values) => values,
@@ -1245,7 +1250,8 @@ pub(super) async fn create_machine_session(
         .as_ref()
         .and_then(|binding| binding.colocated_pending());
     let preparing = match InheritancePreparation::hold_required(
-        &state.workspace_preparations,
+        state,
+        |state| &state.workspace_preparations,
         &session_id,
         inheritance.is_some() || colocated.is_some() || authenticated.caller.is_person(),
     ) {
@@ -1278,6 +1284,23 @@ pub(super) async fn create_machine_session(
     {
         return (StatusCode::CONFLICT, error).into_response();
     }
+    let birth = match session_births::plan(
+        state,
+        session_births::New {
+            registration: &registration,
+            configuration: &configuration,
+            inheritance,
+            caller: &authenticated.caller,
+            prompt: req.initial_prompt.as_deref(),
+            message: format!("initial:{session_id}"),
+            seed: &req.seed,
+        },
+    )
+    .await
+    {
+        Ok(birth) => birth,
+        Err(error) => return (StatusCode::CONFLICT, error).into_response(),
+    };
     if let Err(error) = register(&state.accounts, registration, scheduling_generation).await {
         return (StatusCode::CONFLICT, error).into_response();
     }
@@ -1299,33 +1322,43 @@ pub(super) async fn create_machine_session(
     {
         return (StatusCode::BAD_REQUEST, error).into_response();
     }
-    let initial_prompt_id = peer_notices::goal_creation::queue_initial(
-        &state.hub,
-        &session_id,
-        req.initial_prompt,
-        &authenticated.caller,
-        inheritance,
-    );
+    let initial_prompt_id = match &birth {
+        Some(birth) => birth.message(),
+        None => peer_notices::goal_creation::queue_initial(
+            &state.hub,
+            &session_id,
+            req.initial_prompt,
+            &authenticated.caller,
+            inheritance,
+        ),
+    };
     if let Err(error) = finalize_creation(state, principal, &session_id).await {
         return (StatusCode::CONFLICT, error).into_response();
     }
-    drop(preparing);
-    if let Some(pending) = colocated {
-        super::colocated_preparation::schedule(state, pending);
-    } else {
-        workspace_preparation::schedule(
-            state,
-            &session_id,
-            &req.machine_id,
-            &source_path,
-            req.system,
-        );
-    }
+    let binding = req.binding.clone();
+    let prepare = {
+        let (state, session_id) = (Arc::clone(state), session_id.clone());
+        move || {
+            drop(preparing);
+            if let Some(pending) = colocated {
+                super::colocated_preparation::schedule(&state, pending);
+            } else {
+                workspace_preparation::schedule(
+                    &state,
+                    &session_id,
+                    &req.machine_id,
+                    &source_path,
+                    req.system,
+                );
+            }
+        }
+    };
+    session_births::finish(birth, prepare).await;
     (
         StatusCode::CREATED,
         Json(NewSessionResponse {
-            agent_id: req.binding.as_ref().map(|b| b.id.clone()),
-            agent_revision: req.binding.as_ref().map(|b| b.revision),
+            agent_id: binding.as_ref().map(|b| b.id.clone()),
+            agent_revision: binding.as_ref().map(|b| b.revision),
             session_id,
             initial_prompt_id,
             provider_account_id: provider_account_id.clone(),

@@ -52,6 +52,7 @@ pub mod actor_settings;
 pub mod colocated_preparation;
 pub mod send_delivery;
 pub mod session_actor;
+pub mod session_births;
 pub mod session_configuration;
 pub mod session_context;
 pub mod session_create_replay;
@@ -718,25 +719,39 @@ pub async fn product_auth_session_message(
     .await
 }
 
-pub async fn shutdown_signal(shutdown: watch::Sender<bool>) {
-    #[cfg(unix)]
-    {
-        let mut terminate =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-                .expect("install SIGTERM handler");
+/// Ends when the process is asked to stop. Listens from the call on.
+#[cfg(unix)]
+pub fn stop_signal() -> impl Future<Output = ()> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut terminate = signal(SignalKind::terminate()).expect("install SIGTERM handler");
+    let mut interrupt = signal(SignalKind::interrupt()).expect("install SIGINT handler");
+    async move {
         tokio::select! {
-            result = tokio::signal::ctrl_c() => {
-                if let Err(error) = result {
-                    tracing::warn!(%error, "failed to listen for ctrl-c");
-                }
-            }
+            _ = interrupt.recv() => {}
             _ = terminate.recv() => {}
         }
     }
-    #[cfg(not(unix))]
+}
+
+#[cfg(not(unix))]
+pub async fn stop_signal() {
     if let Err(error) = tokio::signal::ctrl_c().await {
         tracing::warn!(%error, "failed to listen for ctrl-c");
     }
+}
+
+/// The signal to stop, and where a stop that was asked for is recorded.
+pub type Stopping = (
+    watch::Sender<bool>,
+    Arc<provider_accounts::controls::Starts>,
+);
+
+pub async fn shutdown_signal((shutdown, starts): Stopping) {
+    let asked = stop_signal();
+    starts.serve();
+    asked.await;
+    // First, so that whatever goes wrong from here on is no crash.
+    starts.stopping();
     tracing::info!("shutdown requested; draining connections and persistence");
     let _ = shutdown.send(true);
 }
@@ -1080,6 +1095,9 @@ pub struct NewSessionRequest {
     /// Only a native fork may keep its source's older auth generation.
     #[serde(skip)]
     pub retained_auth_generation: Option<u64>,
+    /// What a fork, a successor or a continued automation begins with.
+    #[serde(skip)]
+    pub seed: session_births::Seed,
     #[serde(default)]
     pub provider: String,
     #[serde(default)]
@@ -1309,6 +1327,8 @@ pub struct WebSocketQuery {
 pub struct WebSocketAuthentication {
     pub principal: ProductPrincipal,
     pub caller: crate::prompt_origin::RequestCaller,
+    /// A person is signed in, not a program that has a credential of that person.
+    pub by_hand: bool,
     pub via_cookie: bool,
     pub cookie_token: Option<String>,
     pub bearer: Option<String>,

@@ -66,6 +66,7 @@ follow in Stage 8.
 | `_sqlx_migrations` | Ends with the main Store | 11 |
 | `session_reservations` | `session`, as its reservation; new for the library | 8 |
 | `session_draft_transfers` | `session`, its answers to draft transfers; new for the library | 8 |
+| `session_births` | What the actor of a new session gets, until it has it; ends with the main Store | 11 |
 | `session_purges` | Proof that a missing session was purged; ends with the main Store | 11 |
 | `library_moved` | The mark of switch B: refuses writes to the old rows of the library; ends with the main Store | 11 |
 | `session_work_leases` | `session`, as its leases; new for the runs of automations | 9 |
@@ -135,6 +136,7 @@ Not constants, but keys of the same table:
 | `editing`, `editing_token`, `editing_epoch` | `session` state with a wake as time limit |
 | `in_flight`, `in_flight_epoch`, `in_flight_dispatch_cmids`, `dispatch_pending`, `durable_handoff_head`, `delivery_hold`, `pause_needs_person`, `explicit`, `pending_retired_dispatches`, `active_turn_id`, `active_turn_compacting`, `turn_completion_latched`, `owner_turn_seq`, `owner_turn_absent` | `session` turn state and effect |
 | `dispatched_cmids`, `dispatched_origins`, `dispatched_origin_order` | `seen_ops` |
+| `sent_by_hand` | Memory of this process for the crash-loop brake: which rows a signed-in person sent. The `session` actor keeps it with the item |
 | `pending_echoes`, `pending_echo_order`, `active_echo` | Core ingest lane; matched by effect ID |
 | `log`, `cold_tail`, `history_unavailable`, `output_pause`, `log_bytes`, `event_count`, `reached_start`, `next_seq`, `unpersisted_min_seq`, `history_boundary`, `restored_last_event_at_ms`, `startup_history_only` | Transcript and K3 live buffer |
 | `last_activity`, `last_model_activity`, `usage_evidence`, `compaction_usage`, `restored_context_has_user_message` | `session` state |

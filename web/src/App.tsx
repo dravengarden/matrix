@@ -1,3 +1,4 @@
+import { BootSkeleton } from "./BootSkeleton";
 import { MobileBtwSheet } from "./btw/MobileBtwSheet";
 import { Box, Stack } from "@mui/material";
 import type React from "react";
@@ -99,6 +100,7 @@ export function App({
         settleMobileDrawerRef: layout.settleMobileDrawerRef,
         setDrawerOpen: layout.setDrawerOpen,
         setActiveId: layout.setActiveId,
+        arriveAtSession: nav.arriveAtSession,
         setExploreComposeIntent: ui.setExploreComposeIntent,
     });
     const { startResize, startColResize } = createAppSplitterHandlers({
@@ -232,7 +234,7 @@ export function App({
             }}
         >
             {surface === "desktop" ? (
-                <Suspense fallback={null}>
+                <Suspense fallback={<BootSkeleton />}>
                     <DesktopCockpitShell
                         layout={layout}
                         ui={ui}

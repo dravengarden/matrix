@@ -1,5 +1,7 @@
 //! Compatibility receipts for confirmations queued by older Cowboy clients.
-use super::widget_interactions::{admissible, digest, refusal, require_person_caller, unavailable};
+use super::widget_interactions::{
+    admissible, digest, give_to_actor, refusal, require_person_caller, unavailable,
+};
 use super::*;
 use crate::store::session_widgets::order::OrderedWidgetWrite;
 use crate::widgets::interactions;
@@ -42,7 +44,7 @@ async fn requeue_recorded(
     store: &crate::store::Store,
     write: &OrderedWidgetWrite,
     cmid: &str,
-    queue: impl FnOnce(),
+    queue: impl AsyncFnOnce() -> bool,
 ) -> Option<Response> {
     let session_id = write.session_id();
     let Ok(deliverable) = store.widget_prompt_deliverable(write, cmid).await else {
@@ -51,10 +53,9 @@ async fn requeue_recorded(
     let Ok(echoed) = store.prompt_echoed(session_id, cmid).await else {
         return Some(unavailable());
     };
-    if !echoed && deliverable && admissible(state, session_id).is_ok() {
-        queue();
-    }
-    None
+    let due = !echoed && deliverable && admissible(state, session_id).is_ok();
+    // Only an actor can say that it did not store the message.
+    (due && !queue().await).then(unavailable)
 }
 
 /// `POST /api/sessions/{id}/widgets/{widget_id}/apps/{node_id}/messages`.
@@ -95,10 +96,10 @@ pub(in crate::server) async fn api_widget_app_message(
         &request.code_sha256,
         &request.occurrence,
     );
-    if state.hub.is_actor_session(&session_id) {
-        return unavailable();
-    }
-    let queue = || {
+    let queue = async || {
+        if state.hub.is_actor_session(&session_id) {
+            return give_to_actor(&state, &session_id, request.text.clone(), cmid.clone()).await;
+        }
         state.hub.submit(
             &session_id,
             request.text.clone(),
@@ -106,6 +107,7 @@ pub(in crate::server) async fn api_widget_app_message(
             Some(cmid.clone()),
             &authenticated.caller,
         );
+        true
     };
     let sent = || {
         (

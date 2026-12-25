@@ -149,7 +149,7 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
             Arc::clone(&plugin_catalog),
         )?);
         let provider_auth = provider_accounts::retirement::open_provider_auth(&args.data_dir)?;
-        let (shutdown_tx, shutdown_rx, stop) = stop_deadline::channel();
+        let (shutdown_tx, shutdown_rx, stop, starts) = begin_starts(&args.data_dir);
         let runtime_health = Arc::new(RuntimeHealth::default());
         // Durable admission fences are restored before any writer, sweeper,
         // Plugin host or runtime starts (see open_persistence).
@@ -353,8 +353,8 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
         capture_task = evals::install(&state, lifetime.store_shutdown(), url, vela)?;
         crate::register_active_app_state(&state);
         let web_push_task = spawn_notifications(&state);
+        let dispatcher_task = spawn_dispatcher(&state, dispatch_rx, &starts);
         let automations_task = automations::engine::spawn(&state);
-        let dispatcher_task = spawn_dispatcher(&state, dispatch_rx);
         let code_holdings_task = tokio::spawn(agent_api::maintain_holdings(Arc::clone(&state)));
 
         let (runtime_router, hub) = (Arc::clone(&state.runtime_router), state.hub.clone());
@@ -362,7 +362,7 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
             (args.bind, args.home_admission_config, home_work),
             args.data_dir.clone(),
             state,
-            shutdown_tx,
+            (shutdown_tx, starts),
             mirror,
             intake_config,
             &mut lifetime,
@@ -1041,7 +1041,10 @@ async fn start_home_actors(
     let mut effects =
         matrix_server_runtime::server::background_commands::start_effect::handlers(effects, state);
     if let Some(sessions) = &home.service.sessions {
-        effects = sessions.begin(state, effects).await;
+        let floor = domains.as_ref().and_then(|domains| domains.ledger().1);
+        let transcripts =
+            matrix_server_runtime::transcript::import::Gate::new(floor.unwrap_or_default());
+        effects = sessions.begin(state, effects, transcripts).await;
         if let Some(store) = &state.store {
             let actors = &state.session_maintenance.commands;
             library::settle_transfers(store, &home.service, &state.hub, actors).await;
@@ -1090,7 +1093,7 @@ async fn serve_axum(
     (bind, home_config, home_work): (SocketAddr, Option<PathBuf>, HomeWork),
     data_dir: PathBuf,
     state: Arc<AppState>,
-    shutdown_tx: watch::Sender<bool>,
+    stopping: Stopping,
     mirror: Option<Mirror>,
     intake_config: external_intake::Config,
     lifetime: &mut PersistenceLifetime,
@@ -1202,7 +1205,7 @@ async fn serve_axum(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown_signal(shutdown_tx))
+    .with_graceful_shutdown(shutdown_signal(stopping))
     .await
     .context("axum serve");
     if home.is_some() {
@@ -1215,6 +1218,7 @@ async fn serve_axum(
     if let Some(moves) = &session_moves {
         moves.shutdown().await;
     }
+    state.session_maintenance.births.shutdown().await;
     if let Some(home) = home
         && let Err(error) = home.shutdown().await
     {
@@ -1244,7 +1248,11 @@ async fn session_moves(
 ) -> Option<Arc<session_actor::service::runs::SessionMoves>> {
     let actors = Arc::clone(home?.service.sessions.as_ref()?);
     let (_, floor) = domains?.ledger();
-    let gate = matrix_server_runtime::session_rows::Gate::new(floor.unwrap_or_default());
+    let floor = floor.unwrap_or_default();
+    let transcripts = matrix_server_runtime::transcript::import::Gate::new(floor.clone());
+    let gate = matrix_server_runtime::session_rows::Gate::new(floor);
+    let births = &state.session_maintenance.births;
+    births.install(Arc::clone(&actors), gate.clone(), transcripts);
     let returns = Arc::clone(&actors);
     if let Err(error) = session_actor::returning::Returns::begin(state, returns, gate.clone()).await
     {

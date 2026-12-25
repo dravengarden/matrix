@@ -337,7 +337,7 @@ test("native image and text paste action is shared by every mobile editor surfac
     formatActionsSource.includes("event.preventDefault();\n        pasteTap.onClick(event)"),
     true,
   );
-  assertEquals(formatActionsSource.includes("(reading && availability.stageImagesFirst)"), true);
+  assertEquals(formatActionsSource.includes('reading === "images"'), true);
   assertEquals(
     textareaSource.includes("attachments.some((attachment) => attachment.pending === true)"),
     true,

@@ -1216,6 +1216,13 @@ fn install_machine_runtime(
         super::provider_accounts::controls::send_gate(&state.accounts),
         super::provider_accounts::controls::refusal_recorder(&state.accounts),
     );
+    runtime.set_start_brake(super::provider_accounts::controls::start_brake(
+        &state.accounts,
+    ));
+    runtime.set_btw_controls(
+        super::client_ws::side_question_gate(state),
+        super::provider_accounts::controls::side_question::listener(&state.accounts),
+    );
     // Finding 11: if this runtime's teardown requeue finishes after a replacement
     // runtime already connected and ran `wake_notices_for_machine`, wake the
     // dormant (`Exited`) parent now.

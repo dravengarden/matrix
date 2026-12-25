@@ -43,16 +43,7 @@ pub fn refusal_recorder(state: &Arc<AppState>) -> Recorder {
         let refusal = claude_hold::classify(&failure.ending)?;
         let state = weak.upgrade()?;
         let meta = state.hub.session_info(&failure.session_id)?.meta;
-        if !holds(&meta) {
-            return None;
-        }
-        let controls = of(&state)?;
-        controls.begin_signal(&meta);
-        let stored = tokio::spawn(async move {
-            controls
-                .hold_claude(&meta, refusal, failure.auth_generation)
-                .await;
-        });
+        let stored = hold_now(&state, &meta, refusal, failure.auth_generation)?;
         Some(Box::pin(async move {
             tokio::time::timeout(STORED_WITHIN, stored)
                 .await
@@ -60,6 +51,23 @@ pub fn refusal_recorder(state: &Arc<AppState>) -> Recorder {
                 .map_err(|error| error.to_string())
         }))
     })
+}
+
+/// Parks the account of `meta` at once and stores its hold. `None`: it has none.
+pub(super) fn hold_now(
+    state: &Arc<AppState>,
+    meta: &SessionMeta,
+    refusal: ClaudeRefusal,
+    generation: Option<u64>,
+) -> Option<tokio::task::JoinHandle<()>> {
+    if !holds(meta) {
+        return None;
+    }
+    let (controls, meta) = (of(state)?, meta.clone());
+    controls.begin_signal(&meta);
+    Some(tokio::spawn(async move {
+        controls.hold_claude(&meta, refusal, generation).await;
+    }))
 }
 
 /// The last look at the account before a command goes to the Machine.
@@ -95,9 +103,20 @@ pub fn hold_reason(state: &Arc<AppState>, session: &str) -> Option<String> {
 /// Why the session's queue waits although its account is open: another one
 /// started just now. `take` starts it. The Machine write asks its own pace
 /// again; what that would refuse stays in the queue, where a restart finds it.
-pub fn start_wait(state: &Arc<AppState>, meta: &SessionMeta, take: bool) -> Option<&'static str> {
+///
+/// In a crash loop only a person starts a worker, in a session made by hand
+/// (`crash_brake`).
+pub fn start_wait(
+    state: &Arc<AppState>,
+    meta: &SessionMeta,
+    take: bool,
+    asked: &crate::core::Asked,
+) -> Option<&'static str> {
     if !holds(meta) {
         return None;
+    }
+    if crash_brake::holds_back(state, meta, take, asked) {
+        return Some(wait_reason::CRASH_LOOP);
     }
     let controls = of(state)?;
     let paces = &controls.cache.claude_paces;
@@ -135,6 +154,9 @@ pub fn run_turn(
         return Ok(None);
     }
     let cache = &state.account_controls;
+    if let Some(rest) = cache.brake_rest() {
+        return Err(rest);
+    }
     let paces = &cache.claude_paces;
     let sessions = paces.both().map(|pace| pace.before_run(account.as_str()));
     let sessions = sessions.into_iter().max().flatten();

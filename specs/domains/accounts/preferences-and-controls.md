@@ -159,6 +159,15 @@ The Controller acknowledges the worker event that carries a refusal only once
 the hold is stored. If it cannot be stored in time, or the Controller stops
 first, the Machine reports the event again.
 
+A side question has no turn ending. The worker's fixed sentence that the
+provider needs a new sign-in holds the account as a rejected sign-in, at once.
+After an ending that may hide a refusal, the account takes no further side
+question until a person has cleared one that showed it. Only a person asks one,
+one at a time per session and account, at a limited rate per account. The account
+is checked again where the question is written to the Machine, and one that
+cannot be written is dropped with an error, never sent later
+([side questions](../../../docs/side-questions.md)).
+
 A Machine that reads one of these signals from a failed worker start does not
 start another worker generation: that would ask the refused account again.
 Every other failed start falls back as before.
@@ -175,6 +184,39 @@ A new Controller process does not know what the last one sent, so the first
 start waits the full 15 seconds. The account has recovered once no session
 waited for a minute; from then on nothing is delayed. Sessions created after
 the outage are not delayed either. Other providers are not spaced here.
+
+This spacing is kept in memory, so by itself it sets no limit to what a
+Controller starts that crashes again and again. After two unplanned starts
+within 10 minutes, the sessions of named Claude accounts start no worker until
+the process has run for 10 minutes. That includes the new sessions of agents,
+calls, workflows and automations, and every session whose maker is not certain.
+Wakeups, scheduled drafts and completion notices do not go to a running worker
+either, and no automation starts a run on Claude. What a person or another agent
+sends to a running worker goes out, and running turns go on. No worker is
+replaced either: reloading a session or clearing its conversation is refused
+while its worker runs, and a replacement that is already under way waits, with
+the prompts for it. What has to wait
+shows why, can be cancelled and waits on after a restart. Afterwards all of it
+starts in turn, as after an outage. For a call, neither this time nor the wait
+for its turn counts as time to start.
+
+Only a person who is signed in at a browser or an app starts a worker during the
+loop: once, with the first prompt that a person sends to a session made by hand.
+Without a prompt it does not start, and if its worker ends, the next one waits.
+The normal admission of the account applies. A device credential, such as that of
+the command line, is no proof, neither for the session nor for the prompt,
+because a program can use it too. A person's prompt counts only with the row that it
+adds to the queue: one that is refused, or repeats a prompt that is there, changes
+nothing.
+
+A start is planned if somebody asked the process before to stop (SIGTERM or
+SIGINT). That process writes this down as soon as it is asked. A machine that
+went down without that counts only if it happens twice. A loop that has begun
+ends only when one process has run for 10 minutes, whatever was planned. The
+record, `controller-starts.json` in the data
+directory, is not in the Store, which may be what fails. It uses the time since
+boot and never the time of day. If it cannot be read or written, the process
+starts as one of a loop. Without a record no start has been counted yet.
 
 Used-up quota, a content refusal, HTTP
 429, an ambiguous 403 (`authentication_failed`) and unknown errors hold nothing
@@ -193,6 +235,21 @@ runs on the single Machine that host policy pins.
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::steering_waits_for_the_hold_in_the_queue`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_command_past_the_account_gate_still_waits_for_the_hold`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_live_worker_is_not_interrupted_or_asked_aside_while_held`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/aside.rs::a_sign_in_rejected_beside_a_turn_holds_the_account`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/aside.rs::an_unclear_ending_stops_side_questions_until_a_person_cleared_it`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/aside.rs::only_a_person_asks_beside_a_turn`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/aside.rs::one_side_question_runs_per_session_and_account`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/aside.rs::side_questions_pass_the_checks_of_other_sends`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/aside.rs::a_side_question_is_never_repeated_and_starts_no_worker`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/aside.rs::a_question_that_waited_is_checked_again_and_never_sent_later`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/aside.rs::clearing_a_question_frees_its_turn_once_the_worker_confirmed_it`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/aside.rs::a_refused_stop_leaves_the_question_its_turn`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/aside.rs::a_late_confirmation_frees_only_the_question_that_was_cleared`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/aside.rs::a_fenced_plugin_is_sent_no_question_that_waited`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/aside.rs::an_uncertain_question_is_told_and_keeps_its_turn`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/aside.rs::no_question_passes_between_an_ending_and_what_it_says`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/aside.rs::a_question_keeps_its_turn_until_the_hold_is_stored`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/aside.rs::an_account_is_asked_at_a_limited_rate`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_refusal_found_on_reconnect_comes_before_waiting_work`
 - Verified-by: `test:src/remote_runtime/account_gate.rs::options_wait_with_the_launch_of_a_held_account`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_crash_before_the_hold_is_stored_loses_no_refusal`
@@ -204,6 +261,21 @@ runs on the single Machine that host policy pins.
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::after_an_outage_the_sessions_of_an_account_start_in_turn_crash`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::after_an_outage_the_sessions_of_an_account_start_in_turn_release`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::after_an_outage_the_sessions_of_an_account_start_in_turn_connection`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/crash_loop.rs::a_loop_of_five_crashes_starts_no_more_than_the_first_one_may`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/crash_loop.rs::what_waited_during_a_loop_leaves_once_and_in_turn_afterwards`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/crash_loop.rs::planned_restarts_hold_nothing_back`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/crash_loop.rs::a_clock_that_goes_back_does_not_release_the_brake`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/crash_loop.rs::only_a_session_that_a_person_opens_by_hand_starts_during_a_loop`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/crash_loop.rs::a_refused_or_repeated_prompt_of_a_person_starts_nothing`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/crash_loop.rs::a_new_session_that_waits_leaves_once_or_is_cancelled`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/crash_loop.rs::a_running_worker_is_not_replaced_during_a_loop`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/crash_loop.rs::a_planned_restart_does_not_end_a_loop_early`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/crash_loop.rs::a_call_waits_with_the_worker_of_its_child`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/crash_loop.rs::a_call_that_waits_can_be_cancelled`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/actor/after_restarts.rs::prompts_that_never_left_wait_for_the_end_of_a_crash_loop`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/actor/after_restarts.rs::an_actor_starts_nothing_by_hand_in_a_crash_loop`
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/controls/crash_brake.rs::a_record_that_cannot_be_used_brakes`
+- Verified-by: `test:components/server/tests/controller_lifecycle.rs::only_a_start_after_a_kill_is_unplanned`
 - Verified-by: `test:src/project_placement.rs::controller_rejects_repeated_anthropic_pins_before_rollback`
 - Verified-by: `test:src/supervisor.rs::claude_reader_floor_rollback_preserves_host_pin`
 

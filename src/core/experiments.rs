@@ -131,6 +131,12 @@ impl Hub {
     }
 
     /// Clear any unconsumed debug pin if session creation failed before registration.
+    #[must_use]
+    pub fn has_experiment_debug_pin(&self, session_id: &str) -> bool {
+        let pins = self.inner.experiment_debug_pins.lock();
+        pins.contains_key(session_id)
+    }
+
     pub fn clear_experiment_debug_pin(&self, session_id: &str) {
         self.inner.experiment_debug_pins.lock().remove(session_id);
     }

@@ -79,7 +79,7 @@ pub use hub_events::FanoutFrame;
 pub use hub_queue::{
     AutomationDispatchToken, DraftTransferReservation, InFlightDispatchCmidGuard,
     PendingDraftTransferCommit, PendingRecoveryActivationCommit, PromptAdmission,
-    RecoveryActivationCommitStep, RecoveryActivationReservation, RecoveryReserveErr,
+    RecoveryActivationCommitStep, RecoveryActivationReservation, RecoveryReserveErr, signed_in,
 };
 mod hub_managed_calls;
 pub use hub_managed_calls::{
@@ -97,9 +97,10 @@ pub(crate) use hub_provider_pins::{
 mod hub_queue;
 pub use context_rollover::{KeepaliveInactiveProof, status_allows_sleep};
 pub use hub_queue::{
-    HELD_SEND_CLOCK_SKEW_MS, HELD_SEND_REPLAY_HORIZON_MS, HoldOutcome, MAX_HELD_COMMAND_BYTES,
-    PAUSE_NEEDS_A_PERSON, PROMPT_CANCEL_UNCERTAIN, PROMPT_CANCELLED, Retry, SteerSource,
-    SteerSourceKind, TARGET_RETRY_FIELD, TARGET_WAIT_REASON, next_wait, wait_awaits_target,
+    Asked, HELD_SEND_CLOCK_SKEW_MS, HELD_SEND_REPLAY_HORIZON_MS, HoldOutcome,
+    MAX_HELD_COMMAND_BYTES, PAUSE_NEEDS_A_PERSON, PROMPT_CANCEL_UNCERTAIN, PROMPT_CANCELLED, Retry,
+    SteerSource, SteerSourceKind, TARGET_RETRY_FIELD, TARGET_WAIT_REASON, next_wait,
+    wait_awaits_target,
 };
 mod hub_superagent;
 mod hub_sync;
@@ -406,6 +407,7 @@ fn default_config_preferences(
 }
 
 /// Immutable attributes assigned when a Cowboy session is registered.
+#[derive(Clone)]
 pub struct SessionRegistration {
     pub id: String,
     pub provider: String,
@@ -684,6 +686,8 @@ struct Session {
     dispatched_cmids: VecDeque<flight::Dispatched>,
     dispatched_origins: HashMap<String, crate::prompt_origin::PromptDispatchRecord>,
     dispatched_origin_order: VecDeque<String>,
+    /// See [`signed_in`].
+    sent_by_hand: VecDeque<String>,
     /// Single-use pending worker echoes `(origin, expected_blocks)`.
     pending_echoes: HashMap<String, (crate::prompt_origin::DeliveryOrigin, usize)>,
     pending_echo_order: VecDeque<String>,
@@ -2497,6 +2501,7 @@ impl Hub {
                         dispatched_cmids: VecDeque::new(),
                         dispatched_origins: HashMap::new(),
                         dispatched_origin_order: VecDeque::new(),
+                        sent_by_hand: VecDeque::new(),
                         pending_echoes: HashMap::new(),
                         pending_echo_order: VecDeque::new(),
                         active_echo: None,
@@ -3084,6 +3089,7 @@ impl Hub {
             provider_update_available: None,
             resource_wait: None,
             resource_wait_kind: None,
+            resource_wait_action: None,
             next_schedule_ms: None,
             owner_user_id,
             owner_username,
@@ -3173,6 +3179,7 @@ impl Hub {
                     dispatched_cmids: VecDeque::new(),
                     dispatched_origins: HashMap::new(),
                     dispatched_origin_order: VecDeque::new(),
+                    sent_by_hand: VecDeque::new(),
                     pending_echoes: HashMap::new(),
                     pending_echo_order: VecDeque::new(),
                     active_echo: None,
@@ -3200,6 +3207,7 @@ impl Hub {
                 if config_preferences
                     .as_object()
                     .is_some_and(|preferences| !preferences.is_empty())
+                    && !self.is_actor_session(&id)
                 {
                     let _ = tx.send(StoreWrite::UpdateConfigPreferences {
                         session_id: id.clone(),
@@ -3903,9 +3911,9 @@ impl Hub {
             self.observe_provider_auth_recovery_transition(s, was, status);
             s.meta.status = status;
             s.startup_history_only &= !startup_failure::turn_status(status);
-            (settled_update, auto_revive_exit)
+            (settled_update, auto_revive_exit, was != status)
         };
-        let (settled_update, auto_revive_exit) = settled_update;
+        let (settled_update, auto_revive_exit, changed) = settled_update;
         if status != Status::Starting
             && !(status == Status::Crashed
                 && self.has_active_or_uncertain_provider_reload_rollback(session_id))
@@ -3944,6 +3952,9 @@ impl Hub {
         }
         self.push(session_id, Event::Lifecycle { status, detail });
         self.broadcast_session(session_id);
+        if changed {
+            self.session_changed_for_notices(session_id);
+        }
         self.drain_head(session_id, auto_revive_exit, false, None);
         true
     }

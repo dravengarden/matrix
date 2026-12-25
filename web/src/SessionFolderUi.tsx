@@ -19,6 +19,7 @@ import { ScrollEdges } from "@cowboy/app-shell";
 // the folder sheets share its exact ancestry.
 
 import { shortcutKey } from "./desktop/commands/imeShortcut";
+import { useSettledState } from "./settledState";
 import {
   Button,
   List,
@@ -92,7 +93,7 @@ export function useCollapsedSessionFolders(): readonly [
   ReadonlySet<string>,
   (update: (previous: ReadonlySet<string>) => ReadonlySet<string>) => void,
 ] {
-  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(
+  const [collapsed, setCollapsed] = useSettledState<ReadonlySet<string>>(
     readCollapsed,
   );
   useEffect(() => {
@@ -100,10 +101,7 @@ export function useCollapsedSessionFolders(): readonly [
   }, [collapsed]);
   const update = useCallback(
     (fn: (previous: ReadonlySet<string>) => ReadonlySet<string>): void => {
-      setCollapsed((previous) => {
-        const next = fn(previous);
-        return next === previous ? previous : next;
-      });
+      setCollapsed(fn);
     },
     [],
   );

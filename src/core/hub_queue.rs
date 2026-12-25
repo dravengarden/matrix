@@ -5,6 +5,7 @@ use crate::matrix_session_rules::{queue, schedule};
 
 mod automatic_restart;
 use automatic_restart::Start;
+pub use automatic_restart::{Asked, signed_in};
 pub(in crate::core) use automatic_restart::{HELD_DETAIL, is_timer};
 mod draft_transfers;
 mod drain_metrics;
@@ -17,6 +18,8 @@ pub use drafts::{
 };
 mod explicit_intent;
 mod missed_timers;
+mod refused_notices;
+pub(in crate::core) use refused_notices::Refused;
 mod retry;
 pub use retry::Retry;
 mod returned_cancels;
@@ -415,9 +418,15 @@ impl Hub {
             let Some(s) = sessions.get_mut(session_id) else {
                 return;
             };
+            let by_person = trigger.is_some_and(crate::prompt_origin::RequestCaller::is_person);
+            let asked = manual && by_person;
+            let Some(passed) = self.pass_refused_notices(s, asked) else {
+                return;
+            };
             if let Some(expected) = expected_head_id
                 && s.queue.first().is_none_or(|head| head.id != expected)
             {
+                refused_notices::undo_pass(s, passed);
                 return;
             }
             let by = match (manual, trigger, retry) {
@@ -439,10 +448,12 @@ impl Hub {
             };
             let decided = self.drain_decision(session_id, s, by, revive, by_owner);
             if decided != queue::Decision::Dispatch {
+                refused_notices::undo_pass(s, passed);
                 return;
             }
             let cmid = head.and_then(|head| head.cmid.as_deref());
             if !by_owner && let Start::Waits { tell } = self.start_unasked(s, cmid, true) {
+                refused_notices::undo_pass(s, passed);
                 drop(sessions);
                 self.tell_automatic_hold(session_id, tell);
                 if manual && trigger.is_some() {
@@ -451,6 +462,9 @@ impl Hub {
                 return;
             }
             let mut head = s.queue.remove(0);
+            if asked && let Some(cmid) = head.cmid.as_deref() {
+                self.asked_notice_leaves(session_id, cmid);
+            }
             drain_metrics::record(session_id, &head, &s.queue);
             let effective_trigger = trigger
                 .map(crate::prompt_origin::DeliveryOrigin::from_caller)
@@ -1406,6 +1420,15 @@ impl Hub {
     /// stable sort), so a stale/partial order can't drop messages. Also re-tries
     /// the drain in case the new head is now dispatchable.
     pub fn reorder_queue(&self, session_id: &str, order: &[String]) {
+        self.reorder_queue_by(session_id, |_| Some(order.to_vec()));
+    }
+
+    /// `order` chooses from the queue as it is when its rows move, or nothing.
+    fn reorder_queue_by(
+        &self,
+        session_id: &str,
+        order: impl FnOnce(&[QueuedMessage]) -> Option<Vec<String>>,
+    ) {
         if self.refuses_actor(session_id, None) {
             return;
         }
@@ -1417,7 +1440,10 @@ impl Hub {
             if self.refuses_edit(s, queue::Edit::Reorder, None) {
                 return;
             }
-            sort_by_id_order(&mut s.queue, order, |m| &m.id);
+            let Some(order) = order(&s.queue) else {
+                return;
+            };
+            sort_by_id_order(&mut s.queue, &order, |m| &m.id);
             self.settle_explicit_locked(session_id, s);
         }
         // A held row moved off the head no longer carries its Send now.

@@ -267,6 +267,7 @@ pub(super) async fn snapshot(
         mark_transient_snapshot_failure(shared, &worker.session_id, &worker.worker_epoch);
         return false;
     }
+    super::refused_start::observe(shared, worker);
     let awaiting_evidence = awaiting_evidence::begin(shared, worker);
     let outcome = snapshot_admission(shared, worker, PortableCall::WorkerSnapshot, project).await;
     if awaiting_evidence {
@@ -757,9 +758,11 @@ fn reserve_for_write(
         // already be with the worker and is only settled, never withheld.
         if let Some(meta) = &subject
             && !shared.attempted_sends.lock().contains(key)
-            && !super::account_gate::admits(shared, meta, command, true)
         {
-            return false;
+            if !super::account_gate::admits(shared, meta, command, true) {
+                return false;
+            }
+            super::account_gate::goes(shared, meta, command);
         }
         if matches!(
             command,

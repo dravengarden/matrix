@@ -23,6 +23,7 @@ use crate::{
 };
 
 pub mod back;
+pub mod births;
 pub mod build;
 pub mod moves;
 #[cfg(test)]

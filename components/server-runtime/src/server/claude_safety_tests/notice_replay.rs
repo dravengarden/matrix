@@ -2,7 +2,7 @@
 //! Machine did not hear of it. The return is sent again at the worst moment:
 //! the notice has left the queue once more, and its claim is not stored yet.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::hub::{Gate, HubController};
 use super::machine::Machine;
@@ -265,7 +265,8 @@ async fn nor_does_the_crash_alone() {
     an_owner_already_waiting_keeps_waiting(Again::Nothing, true).await;
 }
 
-/// The dispatch that the repeated return left alone comes back itself.
+/// The dispatch that the repeated return left alone comes back itself. The notice then
+/// waits before its next try, and the owner's prompt goes first.
 #[tokio::test]
 async fn the_dispatch_left_alone_can_come_back() {
     let mut scene = Scene::crashed().await;
@@ -280,12 +281,32 @@ async fn the_dispatch_left_alone_can_come_back() {
     .await;
     scene.machine.lose_prompts(false);
     let command = scene.machine.lost_prompt().unwrap();
+    let returned = Instant::now();
     scene
         .machine
         .return_prompt("claude", &command, NOTICE, "from the worker");
+    // The returned notice waits, and the owner's prompts do not wait for it.
+    until("the owner's prompt is delivered", async || {
+        !scene.delivered("owner").is_empty()
+    })
+    .await;
+    assert!(scene.delivered(NOTICE).is_empty(), "the notice waits");
+    let hub = scene.controller.hub();
+    assert!(hub.withdraw_queued_by_cmid("claude", "withdrawn"));
+    scene.machine.finish("claude");
     scene.notice_arrives().await;
+    assert!(returned.elapsed() >= Duration::from_secs(2), "too early");
     assert_eq!(scene.gate.left(NOTICE), 4, "once more, and only once");
-    scene.owner_waits_for_the_turn().await;
+    scene.machine.finish("claude");
+    scene.machine.settled().await;
+    let state = scene.controller.explain().await;
+    assert_eq!(scene.delivered(NOTICE).len(), 1, "{state}");
+    assert_eq!(scene.delivered("owner"), ["owner"], "{state}");
+    assert!(scene.delivered("withdrawn").is_empty(), "{state}");
+    assert!(scene.row(NOTICE).is_none(), "{state}");
+    assert_eq!(scene.gate.left("owner"), 1, "{state}");
+    assert_eq!(scene.machine.overlapping(), 0);
+    assert_eq!(hub.current_in_flight_epoch("claude"), None, "{state}");
 }
 
 /// The dispatch that the repeated return left alone fails before it is sent.

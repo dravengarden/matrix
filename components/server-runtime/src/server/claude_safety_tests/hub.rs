@@ -29,6 +29,7 @@ use crate::remote_runtime::{RemoteBootstrap, RemoteRuntime};
 use crate::server::background_jobs::moved_lane;
 use crate::server::capability_exposure::test_support::{Fixture, OWNER_ID};
 use crate::server::persistence_lifetime::moved_output;
+use crate::server::provider_accounts::controls::Starts;
 use crate::server::{
     MACHINE_RECONNECT_SWEEP_INTERVAL, background_jobs, client_ws, peer_notices, provider_accounts,
     restore_hub_from_store, send_delivery, session_maintenance, startup_restore, startup_tasks,
@@ -47,6 +48,9 @@ pub(super) struct Transcripts {
 pub(super) struct Gate {
     /// For Controllers with moved sessions.
     pub(super) transcripts: Option<Transcripts>,
+    /// Records its starts, as every real Controller does. Most cases crash more
+    /// often than one, and must not be held back for it.
+    starts: Option<Arc<Starts>>,
     open: watch::Sender<bool>,
     left: Arc<parking_lot::Mutex<Vec<Option<String>>>>,
 }
@@ -55,6 +59,7 @@ impl Default for Gate {
     fn default() -> Self {
         Self {
             transcripts: None,
+            starts: None,
             open: watch::channel(true).0,
             left: Arc::default(),
         }
@@ -62,6 +67,13 @@ impl Default for Gate {
 }
 
 impl Gate {
+    pub(super) fn recording(starts: Arc<Starts>) -> Self {
+        Self {
+            starts: Some(starts),
+            ..Self::default()
+        }
+    }
+
     pub(super) fn open(&self, open: bool) {
         self.open.send_replace(open);
     }
@@ -89,11 +101,12 @@ pub(super) struct HubController {
     scheduler: JoinHandle<()>,
     writer: JoinHandle<()>,
     reconciler: Option<JoinHandle<()>>,
+    starts: Option<Arc<Starts>>,
     /// Of a Controller that began as `serve` does. It has the writer.
     pub(super) served: Option<Served>,
 }
 
-fn registration(provider: &str, session: &str) -> SessionRegistration {
+pub(super) fn registration(provider: &str, session: &str) -> SessionRegistration {
     SessionRegistration {
         id: session.into(),
         provider: provider.into(),
@@ -308,6 +321,9 @@ impl HubController {
         });
         let scheduler =
             startup_tasks::start_scheduler(&hub, Some(&store), &state.runtime_health).await;
+        if let Some(starts) = &gate.starts {
+            starts.apply(&state.accounts);
+        }
         provider_accounts::controls::start(&state.accounts);
         session_maintenance::start(state);
         startup_restore::spawn_history_recovery(&hub, Some(&store), &shutdown);
@@ -325,6 +341,7 @@ impl HubController {
             scheduler,
             writer,
             reconciler: None,
+            starts: gate.starts.clone(),
             served: None,
         };
         controller.attach().await;
@@ -455,6 +472,11 @@ impl HubController {
         runtime.set_account_gate(
             provider_accounts::controls::send_gate(&state.accounts),
             provider_accounts::controls::refusal_recorder(&state.accounts),
+        );
+        runtime.set_start_brake(provider_accounts::controls::start_brake(&state.accounts));
+        runtime.set_btw_controls(
+            client_ws::side_question_gate(state),
+            provider_accounts::controls::side_question::listener(&state.accounts),
         );
         provider_accounts::controls::machine_connects(&state.accounts, MACHINE);
         state
@@ -661,7 +683,7 @@ impl Controller for HubController {
             "conversation_id": "aside", "question": question, "history": [],
         });
         let ask = serde_json::from_value(ask).unwrap();
-        client_ws::side_question(&self.fixture.state, ask).unwrap();
+        client_ws::side_question(&self.fixture.state, &RequestCaller::Person, ask).unwrap();
     }
 
     async fn stall_account_writes(&self) -> Box<dyn std::any::Any> {
@@ -812,6 +834,9 @@ impl Controller for HubController {
                 drop(self.served);
             }
             End::Release | End::Cut => {
+                if let Some(starts) = &self.starts {
+                    starts.stopping();
+                }
                 self.stop.send_replace(true);
                 router.disconnect_all();
                 self.scheduler.abort();

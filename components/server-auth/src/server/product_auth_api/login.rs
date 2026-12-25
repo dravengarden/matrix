@@ -3,6 +3,14 @@
 
 use super::*;
 
+/// What this Controller's performance intake admits. A Web build records an
+/// optional form only while a live status lists it.
+const FRONTEND_PERFORMANCE_CAPABILITIES: [&str; 3] = [
+    "main_thread_stall_v1",
+    "ui_response_v1",
+    "performance_aggregation_v1",
+];
+
 pub async fn api_auth_status(
     State(state): State<ProductAuthState>,
     headers: HeaderMap,
@@ -20,7 +28,7 @@ pub async fn api_auth_status(
             "setup_required": false,
             "setup_pending": false,
             "frontend_performance_scope": frontend_performance_scope,
-            "frontend_performance_capabilities": ["main_thread_stall_v1", "ui_response_v1"],
+            "frontend_performance_capabilities": FRONTEND_PERFORMANCE_CAPABILITIES,
             "login_method_order": [],
             "providers": [],
             "me": {
@@ -89,7 +97,7 @@ pub async fn api_auth_status(
         body["me"] = serde_json::to_value(me).unwrap_or_default();
         body["frontend_performance_scope"] = frontend_performance_scope.into();
         body["frontend_performance_capabilities"] =
-            serde_json::json!(["main_thread_stall_v1", "ui_response_v1"]);
+            serde_json::json!(FRONTEND_PERFORMANCE_CAPABILITIES);
     }
     Json(body).into_response()
 }

@@ -1,7 +1,7 @@
 //! The queues that session actors keep, as maintenance sees them (Stage 7 of
 //! `chg-n24pzc-hub-sunset`). The actor decides what leaves; maintenance only
 //! tells it when the way is free.
-use std::{borrow::Cow, collections::HashMap, sync::OnceLock};
+use std::{borrow::Cow, collections::HashMap, sync::OnceLock, time::Instant};
 
 use futures::future::BoxFuture;
 
@@ -21,8 +21,14 @@ pub struct ActorHead {
     /// It left once and came back unsent, for a reason that goes away by itself
     /// or without a refusal.
     pub came_back: bool,
-    /// It came back with a lasting refusal, so maintenance leaves it alone.
+    /// It came back with a lasting refusal, so maintenance leaves it alone, but for
+    /// [`slow_retries`].
     pub refused: bool,
+    /// Its hour is over, so it takes part in this round.
+    pub slow: bool,
+    /// The rules let a refused one leave if it may also wake its session, as when the
+    /// Machine of a notice returns.
+    pub by_wake: bool,
     /// The rules of the session let it leave when what it waits for is there.
     pub after_wait: bool,
     /// They let it leave without any wait on record.
@@ -46,6 +52,8 @@ pub struct ActorDrain {
     pub session: String,
     pub row: String,
     pub by: Drain,
+    /// It may start the session's worker again.
+    pub revive: bool,
 }
 
 /// The sessions that belong to an actor, with their first prompt.
@@ -61,12 +69,17 @@ impl ActorHead {
         if self.requested {
             self.after_wait
         } else if self.refused {
-            false
+            self.slow && self.by_wake
         } else if waits {
             self.after_wait
         } else {
             self.by_itself
         }
+    }
+
+    /// Who wants it to leave. The queue of an actor does not say who that was.
+    pub(super) fn asked(&self) -> crate::core::Asked {
+        crate::core::Asked::of(self.cmid.as_deref(), None)
     }
 
     pub(super) fn drain(&self, session: &str, waits: bool) -> ActorDrain {
@@ -75,9 +88,10 @@ impl ActorHead {
             row: self.row.clone(),
             by: match (self.requested, waits) {
                 (true, _) => Drain::RepeatedRequest,
-                (false, true) => Drain::Retry,
-                (false, false) => Drain::Automatic,
+                (false, true) if !self.refused => Drain::Retry,
+                (false, _) => Drain::Automatic,
             },
+            revive: self.requested || waits || self.refused,
         }
     }
 
@@ -152,6 +166,12 @@ pub(super) fn show_failed_again(hub: &Hub, sessions: &[SessionMeta], heads: &Hea
     }
 }
 
+/// One that is not known here may be of Claude.
+fn retries_slowly(sessions: &[SessionMeta], id: &str) -> bool {
+    let meta = sessions.iter().find(|meta| meta.id == id);
+    meta.is_some_and(|meta| meta.provider != "claude-code")
+}
+
 /// Where the queues of actors come from, once there are any.
 #[derive(Default)]
 pub struct Source {
@@ -159,6 +179,7 @@ pub struct Source {
     /// The sessions that belonged to an actor when they were last read, and
     /// whether their first prompt, if they have one, was asked for by a person.
     known: parking_lot::Mutex<Option<HashMap<String, Option<bool>>>>,
+    slow: slow_retries::SlowRetries,
 }
 
 /// What one round decides about.
@@ -182,7 +203,9 @@ impl Source {
             return Some(Read { sessions, heads });
         };
         let heads = match queues.heads().await {
-            Ok(heads) => {
+            Ok(mut heads) => {
+                let may_retry = |id: &str| retries_slowly(&sessions, id);
+                self.slow.begin_round(&mut heads, Instant::now(), may_retry);
                 let asked = |head: &Option<ActorHead>| head.as_ref().map(|head| head.requested);
                 let known = heads.iter().map(|(id, head)| (id.clone(), asked(head)));
                 *self.known.lock() = Some(known.collect());
@@ -212,11 +235,18 @@ impl Source {
         }
     }
 
+    /// See [`slow_retries::SlowRetries::end_waits`].
+    #[cfg(test)]
+    pub fn end_slow_waits(&self) {
+        self.slow.end_waits();
+    }
+
     pub(super) async fn go_on(&self, drains: Vec<ActorDrain>) {
         let Some(queues) = self.queues.get() else {
             return;
         };
         for drain in drains {
+            self.slow.offered(&drain, Instant::now());
             let session = drain.session.clone();
             if let Err(error) = queues.go_on(drain).await {
                 tracing::error!(session, %error, "the queue of a session actor did not go on");

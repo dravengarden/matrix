@@ -1169,11 +1169,11 @@ fullscreen editor:
 - [ ] **OPEN (pitfall #69):** after a pasted image, software-keyboard Return
       (and Backspace back onto the image) must move the *painted* iPhone
       caret with CM6. Not accepted. Simulator CSS caret is not evidence.
-- [ ] With an empty clipboard, the Paste accessory is visibly disabled. Copy
-      text and it becomes enabled, replaces the exact current range, leaves the
-      caret after the inserted text, and keeps the keyboard open. Copy a photo
-      and the same action becomes enabled without reading either payload merely
-      because the app focused or resumed (pitfall #59).
+- [ ] With an empty clipboard, a press on the Paste accessory changes nothing.
+      With copied text it replaces the exact current range, leaves the
+      caret after the inserted text, and keeps the keyboard open. Neither the
+      text nor a copied photo is probed or read merely because the keyboard
+      opened or the app focused or resumed (pitfall #59).
 - [ ] In the main composer and Queue/Draft editing, test Paste in both compact
       and fullscreen states: copied text or an image replaces the exact current
       range, the keyboard remains open, and neither the button nor `BODY` owns
@@ -1432,10 +1432,11 @@ Desktop Vim + IME checks:
     browser clipboard menu.** Keep the action fixed immediately after Undo/Redo
     in the shared formatting row, independent of the user's configurable toolbar,
     so main, Queue, and Draft editors expose it in both compact and fullscreen
-    states. The iOS shell probes `UIPasteboard.hasStrings`, `hasImages`, plus
+    states. When Paste is pressed, the iOS shell probes
+    `UIPasteboard.hasStrings`, `hasImages`, plus
     loadable `NSItemProvider` text/URL/attributed-text capability and
     loadable/declared provider image capability, image count, and change count
-    to render the exact enabled state without reading a payload. Images
+    without reading a payload. Images
     take precedence when the pasteboard advertises both forms; otherwise text
     replaces the captured logical range and leaves a collapsed caret after it.
     Provider fallback is required because some source apps publish copied text
@@ -1443,12 +1444,10 @@ Desktop Vim + IME checks:
     PNG/JPEG representation. On the explicit read, load provider-backed
     `NSString`, attributed text, or URL as plain text; for images, fall back
     from `UIImage` loading to registered image data and file representations.
-    Capability without retrievable content is not a successful paste. Current
-    shells expose exact text metadata. A legacy shell that has the explicit
-    text-read bridge but predates `hasText` keeps Paste enabled in an
-    availability-unknown compatibility mode; an empty read must leave the
-    selection untouched. Shells without a read bridge and ordinary browsers
-    keep the action disabled. Do not restore a
+    Capability without retrievable content is not a successful paste. Paste is
+    enabled wherever a read bridge or the Clipboard API exists; an empty
+    pasteboard is discovered on the press and must leave the selection
+    untouched. Do not restore a
     privacy-gated `navigator.clipboard.read()` preflight or infer availability
     from a previous paste. Read text or encode image payloads only after the
     explicit tap.
@@ -1465,14 +1464,17 @@ Desktop Vim + IME checks:
     bridge. The native textarea must own focus during that value/selection write
     so the open software keyboard transfers with the caret. Resolve those exact
     pending ids after bytes arrive; a stale count may add/remove only its own
-    batch. Pasteboard-change,
-    app-resume, visibility, and window-focus notifications refresh metadata, but
-    iOS pasteboard notifications can be process-local: an image copied in another
-    app, an IME clipboard shelf, or Screenshot may produce no foreground event.
-    While the action is mounted and the document visible, poll only the metadata
-    bridge at a restrained interval so the disabled state converges. Neither an
-    event nor that poll may read payloads, mutate the document, or refocus the
-    editor. Text paste keeps the same editor mounted. Cache its last native
+    batch. **Nothing but a press on Paste may call the metadata bridge.** Until
+    2026-12-25 the button probed when it mounted, which is when the keyboard
+    opens, and then once a second without waiting for the previous answer, to
+    keep a disabled state exact. The shell answers on the app's main thread, so
+    answers slower than a second pile up and the app stands still until the
+    pasteboard is fast again: with 2.5 s answers simulated, an open keyboard
+    froze the iOS Simulator for 49 s. Page timers mostly keep running, so stall
+    telemetry shows little of it. Ask on pointer-down: the answer
+    is normally there at pointerup, so the placeholder is still staged inside the
+    originating tap; wait for it otherwise (`createPasteProbe`,
+    `tests/visual/pasteboard.spec.ts`). Text paste keeps the same editor mounted. Cache its last native
     selection so a click-only accessibility activation cannot replace the
     logical range with WebKit's post-blur `0...0`. Capture that remembered range
     and prevent the click's default focus action, then restore it synchronously

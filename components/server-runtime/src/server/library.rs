@@ -27,6 +27,7 @@ use crate::store::library::{
     trash::{self, Operation, Phase},
 };
 
+pub mod actor_moves;
 pub mod moves;
 pub mod removals;
 pub mod sessions;

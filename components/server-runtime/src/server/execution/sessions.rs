@@ -23,7 +23,8 @@ use std::sync::Arc;
 
 use super::super::{
     folder_defaults,
-    session_api::{apply_creation_settings, finalize_creation},
+    session_api::{apply_creation_settings, finalize_creation, new_session_id},
+    session_births,
 };
 #[cfg(test)]
 use cowboy_provider_sdk::ExecutionBehavior;
@@ -31,30 +32,39 @@ use cowboy_provider_sdk::ExecutionBehavior;
 /// Recovery scans the same preparation set as the explicit scheduler. Hold
 /// its slot while creating an inherited session so no recovery task can
 /// begin between registration and settings initialization.
-pub(in crate::server) struct InheritancePreparation<'a> {
-    slot: &'a parking_lot::Mutex<std::collections::HashSet<String>>,
-    session_id: &'a str,
+pub(in crate::server) struct InheritancePreparation {
+    state: Arc<AppState>,
+    slot: Slot,
+    session_id: String,
 }
 
-impl<'a> InheritancePreparation<'a> {
+/// Which of the sets of the Controller.
+type Slot = fn(&AppState) -> &parking_lot::Mutex<std::collections::HashSet<String>>;
+
+impl InheritancePreparation {
     pub(in crate::server) fn hold_required(
-        slot: &'a parking_lot::Mutex<std::collections::HashSet<String>>,
-        session_id: &'a str,
+        state: &Arc<AppState>,
+        slot: Slot,
+        session_id: &str,
         required: bool,
     ) -> Result<Option<Self>, &'static str> {
         if !required {
             return Ok(None);
         }
-        if !slot.lock().insert(session_id.to_owned()) {
+        if !slot(state).lock().insert(session_id.to_owned()) {
             return Err("Session preparation is already running");
         }
-        Ok(Some(Self { slot, session_id }))
+        Ok(Some(Self {
+            state: Arc::clone(state),
+            slot,
+            session_id: session_id.to_owned(),
+        }))
     }
 }
 
-impl Drop for InheritancePreparation<'_> {
+impl Drop for InheritancePreparation {
     fn drop(&mut self) {
-        self.slot.lock().remove(self.session_id);
+        (self.slot)(&self.state).lock().remove(&self.session_id);
     }
 }
 
@@ -240,6 +250,8 @@ pub struct CreateRequest {
     /// Only a native fork may keep its source's older auth generation.
     #[serde(skip)]
     pub retained_auth_generation: Option<u64>,
+    #[serde(skip)]
+    pub seed: session_births::Seed,
     #[serde(default)]
     provider: String,
     #[serde(default)]
@@ -455,6 +467,7 @@ async fn create_colocated(
         context_sources: request.context_sources,
         reserved_id: None,
         retained_auth_generation: request.retained_auth_generation,
+        seed: request.seed,
     };
     let response = create_machine_session(
         state,
@@ -530,6 +543,27 @@ fn validate_pair(state: &AppState, request: &CreateRequest) -> Result<(), String
     }
     Ok(())
 }
+
+fn is_draining(machine: &crate::store::MachineRecord) -> bool {
+    let capacity = machine.inventory.get("capacity").cloned();
+    serde_json::from_value::<MachineCapacity>(capacity.unwrap_or_default())
+        .unwrap_or_default()
+        .draining
+}
+
+/// The preparation begins when `preparing` no longer holds its place.
+fn preparation(
+    state: &Arc<AppState>,
+    session_id: &str,
+    preparing: Option<InheritancePreparation>,
+) -> impl FnOnce() + Send + use<> {
+    let (state, session_id) = (Arc::clone(state), session_id.to_owned());
+    move || {
+        drop(preparing);
+        schedule(&state, &session_id);
+    }
+}
+
 async fn create_checked(
     state: &Arc<AppState>,
     authenticated: &AuthenticatedProductRequest,
@@ -554,15 +588,7 @@ async fn create_checked(
     if !state.runtime_router.connected(&runtime.id) || !state.runtime_router.connected(&target.id) {
         return Err("Both Machines must be connected before creating this session".into());
     }
-    let capacity: MachineCapacity = serde_json::from_value(
-        runtime
-            .inventory
-            .get("capacity")
-            .cloned()
-            .unwrap_or_default(),
-    )
-    .unwrap_or_default();
-    if capacity.draining {
+    if is_draining(runtime) {
         return Err("Runtime Machine is draining".into());
     }
     let workspaces: Vec<MachineWorkspace> = serde_json::from_value(
@@ -600,9 +626,12 @@ async fn create_checked(
     if !accepts(&generation.behavior, &executor) {
         return Err("This installed Provider cannot run tools in the selected environment".into());
     }
-    let session_id = request
-        .reserved_id
-        .unwrap_or_else(|| crate::server::session_create_replay::session_id(state));
+    let session_id = new_session_id(
+        state,
+        authenticated,
+        request.reserved_id,
+        request.initial_prompt.as_deref(),
+    );
     let mut registration = state.supervisor.prepare_session_on_with_id(
         &session_id,
         &request.provider,
@@ -627,7 +656,8 @@ async fn create_checked(
         ),
     )?;
     let preparing = InheritancePreparation::hold_required(
-        &state.execution_preparations,
+        state,
+        |state| &state.execution_preparations,
         &session_id,
         inheritance.is_some() || authenticated.caller.is_person(),
     )?;
@@ -671,6 +701,19 @@ async fn create_checked(
         request.initial_prompt.as_deref(),
     )
     .await?;
+    let birth = session_births::plan(
+        state,
+        session_births::New {
+            registration: &registration,
+            configuration: &configuration,
+            inheritance,
+            caller: &authenticated.caller,
+            prompt: request.initial_prompt.as_deref(),
+            message: format!("execution-initial:{session_id}"),
+            seed: &request.seed,
+        },
+    )
+    .await?;
     provider_accounts::registration::register(&state.accounts, registration, scheduling_generation)
         .await?;
     crate::server::agents::persist(
@@ -689,16 +732,17 @@ async fn create_checked(
         inheritance,
     )
     .await?;
-    crate::server::session_maintenance::queue_initial_prompt(
-        &state.hub,
-        &session_id,
-        request.initial_prompt,
-        format!("execution-initial:{session_id}"),
-        &authenticated.caller,
-    );
+    if birth.is_none() {
+        crate::server::session_maintenance::queue_initial_prompt(
+            &state.hub,
+            &session_id,
+            request.initial_prompt,
+            format!("execution-initial:{session_id}"),
+            &authenticated.caller,
+        );
+    }
     finalize_creation(state, &authenticated.principal, &session_id).await?;
-    drop(preparing);
-    schedule(state, &session_id);
+    session_births::finish(birth, preparation(state, &session_id, preparing)).await;
     state
         .hub
         .session_info(&session_id)

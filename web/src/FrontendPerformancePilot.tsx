@@ -1,4 +1,6 @@
-import { hasUiResponseCapability, subscribePerformanceCapabilities } from "./auth/authTypes";
+import {
+  hasPerformanceAggregationCapability, hasUiResponseCapability, subscribePerformanceCapabilities,
+} from "./auth/authTypes";
 import { type ReactNode, useEffect, useMemo, useSyncExternalStore } from "react";
 import { useProductAuth } from "./auth/ProductAuthGate";
 import {
@@ -21,16 +23,20 @@ export function FrontendPerformancePilot({
 }: {
   surface: PerformanceSurface;
   children: ReactNode;
-  scheduleCheck?: (check: () => void) => () => void;
+  scheduleCheck?: (check: () => boolean) => () => void;
 }): React.JSX.Element {
   const { me } = useProductAuth();
   const pilotUser = useSyncExternalStore(subscribeFrontendPerformancePilot, frontendPerformancePilotUser);
   const scope = useSyncExternalStore(subscribeFrontendPerformancePilot, frontendPerformancePilotScope);
   const uiResponse = useSyncExternalStore(subscribePerformanceCapabilities, () => hasUiResponseCapability(pilotUser));
+  const aggregated = useSyncExternalStore(
+    subscribePerformanceCapabilities, () => hasPerformanceAggregationCapability(pilotUser),
+  );
   const identity = useMemo(() => frontendPerformanceIdentity(navigator.userAgent, navigator.maxTouchPoints), []);
   const enabled = pilotUser !== null && pilotUser === me.user_id &&
     frontendPerformanceAllowed(surface, identity, scope);
-  const monitor = useMemo(() => enabled ? createPerformanceMonitor() : null, [enabled, surface, pilotUser, uiResponse]);
+  const monitor = useMemo(() => enabled ? createPerformanceMonitor(undefined, { aggregated }) : null,
+    [enabled, surface, pilotUser, uiResponse, aggregated]);
   useEffect(() => {
     if (!monitor) return undefined;
     const capture = startPerformanceCapture({

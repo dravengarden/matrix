@@ -1,3 +1,4 @@
+use super::comparison::ComparisonStatus;
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -17,8 +18,27 @@ fn resolve(raw: OverviewQuery) -> ResolvedOverviewQuery {
     raw.resolve(fixture()["to_ms"].as_i64().unwrap()).unwrap()
 }
 
+fn build_label(rank: impl std::fmt::Display) -> String {
+    format!("cowboy-v{rank}")
+}
+
+/// The build comparison stores only the rank of each build.
 fn fixture() -> Value {
-    serde_json::from_str(GOLDEN).unwrap()
+    let mut fixture: Value = serde_json::from_str(GOLDEN).unwrap();
+    for case in fixture["build_comparison"].as_array_mut().unwrap() {
+        let expected = case["expected"].as_array_mut().unwrap();
+        let mut rows: Vec<_> = expected
+            .iter_mut()
+            .flat_map(|day| day["regressions"].as_array_mut().unwrap())
+            .collect();
+        for row in &mut rows {
+            row["build"] = build_label(row["build"].as_str().unwrap()).into();
+        }
+        for row in case["days"].as_array_mut().unwrap() {
+            row["build"] = build_label(row["build"].as_str().unwrap()).into();
+        }
+    }
+    fixture
 }
 
 fn fixture_points() -> Vec<Point> {
@@ -296,58 +316,339 @@ fn exact_hour_boundaries_and_live_edges_at_utc_day_rollover() {
     assert!(slices(hour, hour + HOUR_MS - 1, hour + HOUR_MS + CLOSE_GRACE_MS)[0].closed);
 }
 
-#[test]
-fn production_verdicts_are_coverage_sample_and_population_gated() {
-    let point = fixture_points()
-        .into_iter()
-        .find(|point| point.labels.milestone == "first_screen")
-        .unwrap();
-    let budget = budget(&point.labels).unwrap();
-    let histogram = |edge: f64, count: u64| {
-        let mut buckets = vec![0; crate::otlp::PERFORMANCE_TEST_BOUNDS.len() + 1];
+/// (bucket upper bound in ms, samples) pairs.
+fn histogram(counts: &[(f64, u64)]) -> Histogram {
+    let mut buckets = vec![0; crate::otlp::PERFORMANCE_TEST_BOUNDS.len() + 1];
+    for (edge, count) in counts {
         let index = crate::otlp::PERFORMANCE_TEST_BOUNDS
             .iter()
-            .position(|bound| *bound * 1000. == edge)
+            .position(|bound| *bound * 1000. == *edge)
             .unwrap();
-        buckets[index] = count;
-        Histogram {
-            modern: true,
-            buckets,
-        }
+        buckets[index] = *count;
+    }
+    Histogram {
+        modern: true,
+        buckets,
+    }
+}
+
+const DELIVERED: Certainty = Certainty {
+    consistent: true,
+    unseen: Some(0),
+};
+
+fn first_screen_labels() -> Labels {
+    fixture_points()
+        .into_iter()
+        .find(|point| point.labels.milestone == "first_screen")
+        .unwrap()
+        .labels
+}
+
+#[test]
+fn production_verdicts_are_coverage_sample_and_population_gated() {
+    let labels = first_screen_labels();
+    let blink = budget(&labels).unwrap();
+    let verdict = |edge: f64, count: u64, coverage, certainty| {
+        budget_verdict(
+            Some(blink),
+            &histogram(&[(edge, count)]),
+            coverage,
+            certainty,
+        )
     };
+    let valid = CoverageStatus::Valid;
+    assert_eq!(verdict(100., 20, valid, DELIVERED), BudgetStatus::Pass);
+    assert_eq!(verdict(150., 20, valid, DELIVERED), BudgetStatus::Warn);
+    assert_eq!(verdict(200., 20, valid, DELIVERED), BudgetStatus::Breach);
     assert_eq!(
-        budget_verdict(Some(budget), &histogram(100., 20), CoverageStatus::Valid),
-        BudgetStatus::Pass
-    );
-    assert_eq!(
-        budget_verdict(Some(budget), &histogram(150., 20), CoverageStatus::Valid),
-        BudgetStatus::Warn
-    );
-    assert_eq!(
-        budget_verdict(Some(budget), &histogram(200., 20), CoverageStatus::Valid),
-        BudgetStatus::Breach
-    );
-    assert_eq!(
-        budget_verdict(Some(budget), &histogram(100., 19), CoverageStatus::Valid),
+        verdict(100., 19, valid, DELIVERED),
         BudgetStatus::InsufficientSamples
     );
-    assert_eq!(
-        budget_verdict(
-            Some(budget),
-            &histogram(200., 20),
-            CoverageStatus::Incomplete
-        ),
-        BudgetStatus::Incomplete
-    );
-    let mut other = point.labels.clone();
+    for uncertain in [
+        Certainty::default(),
+        Certainty {
+            unseen: None,
+            ..DELIVERED
+        },
+        Certainty {
+            consistent: false,
+            ..DELIVERED
+        },
+    ] {
+        assert_eq!(
+            verdict(200., 20, CoverageStatus::Incomplete, uncertain),
+            BudgetStatus::Incomplete
+        );
+    }
+    let mut other = labels.clone();
     other.outcome = "failed";
-    assert!(super::budget(&other).is_none());
+    assert!(budget(&other).is_none());
     other.outcome = "completed";
-    other.engine = "webkit";
-    assert!(super::budget(&other).is_none());
+    other.engine = "gecko";
+    assert!(budget(&other).is_none());
+    // Mobile Blink has no budgets; it does not borrow the ones of Desktop.
     other.engine = "blink";
+    other.surface = "mobile";
+    assert!(budget(&other).is_none());
+    other.surface = "desktop";
     other.source = "network";
-    assert!(super::budget(&other).is_none());
+    assert!(budget(&other).is_none());
+}
+
+#[test]
+fn low_delivery_keeps_a_breach_that_the_missing_samples_cannot_undo() {
+    let labels = first_screen_labels();
+    let blink = budget(&labels).unwrap();
+    let verdict = |over: u64, unseen: u64| {
+        budget_verdict(
+            Some(blink),
+            &histogram(&[(100., 40 - over), (200., over)]),
+            CoverageStatus::Incomplete,
+            Certainty {
+                consistent: true,
+                unseen: Some(unseen),
+            },
+        )
+    };
+    // 6 slow of 40 delivered: still over 5% with 60 fast missing samples
+    // (6 of 100), no longer with 80 (6 of 120 is exactly the 5% tail).
+    assert_eq!(verdict(6, 60), BudgetStatus::Breach);
+    assert_eq!(verdict(6, 80), BudgetStatus::Incomplete);
+    assert_eq!(verdict(2, 0), BudgetStatus::Incomplete);
+}
+
+#[test]
+fn webkit_surfaces_have_their_own_budgets_and_recurring_stalls_breach_on_each() {
+    let mut labels = first_screen_labels();
+    labels.engine = "webkit";
+    let mut limits = BTreeSet::new();
+    for (surface, platform) in [("desktop", "macos"), ("mobile", "ios"), ("tablet", "ios")] {
+        labels.surface = surface;
+        labels.platform = platform;
+        labels.operation = "session.switch";
+        labels.milestone = "shell";
+        labels.source = "memory";
+        let shell = budget(&labels).unwrap();
+        assert_eq!(shell.id, "PERF-PROD-01-WEBKIT");
+        assert_eq!(shell.pass_p95_ms, 33.);
+        limits.insert(shell.breach_p95_ms.unwrap() as u64);
+        labels.operation = "transcript.scrollback";
+        labels.milestone = "mount_wait";
+        labels.source = "unknown";
+        assert!(budget(&labels).is_some());
+        labels.operation = "ui.response";
+        labels.milestone = "paint";
+        labels.context = BTreeMap::from([("kind", "overlay"), ("trigger", "touch")]);
+        assert_eq!(budget(&labels).unwrap().pass_p95_ms, 50.);
+        labels.context.insert("kind", "action");
+        assert!(budget(&labels).is_none());
+        labels.context.clear();
+        labels.operation = "main_thread_stall";
+        labels.milestone = "boot";
+        assert!(budget(&labels).is_none());
+        labels.milestone = "active";
+        let stall = budget(&labels).unwrap();
+        // Two stalls among a handful of samples, whatever the delivery.
+        for coverage in [CoverageStatus::Valid, CoverageStatus::Incomplete] {
+            let verdict = |over: u64, consistent: bool| {
+                let samples = histogram(&[(75., 3), (750., over)]);
+                let certainty = Certainty {
+                    consistent,
+                    unseen: None,
+                };
+                budget_verdict(Some(stall), &samples, coverage, certainty)
+            };
+            assert_eq!(verdict(2, true), BudgetStatus::Breach);
+            assert_ne!(verdict(1, true), BudgetStatus::Breach);
+            assert_ne!(verdict(2, false), BudgetStatus::Breach);
+        }
+        // An ordinary day is over the product target, so it is not a pass.
+        assert_eq!(
+            budget_verdict(
+                Some(stall),
+                &histogram(&[(75., 90), (150., 10)]),
+                CoverageStatus::Valid,
+                DELIVERED
+            ),
+            BudgetStatus::Warn
+        );
+    }
+    assert_eq!(limits, BTreeSet::from([200, 250]));
+}
+
+/// The closed aggregates of `day` and the days before it in the window.
+fn comparison_builds(case: &Value, day: &str) -> Vec<BuildSamples> {
+    let date = |value: &str| value[8..].parse::<i64>().unwrap();
+    let text = |value: &Value| -> &'static str { value.as_str().unwrap().to_owned().leak() };
+    let labels = &case["labels"];
+    let mut builds = BTreeMap::<String, BuildSamples>::new();
+    for row in case["days"].as_array().unwrap() {
+        let at = date(text(&row["day"]));
+        if at > date(day) || at <= date(day) - BUDGETS.build_comparison.window_days {
+            continue;
+        }
+        let buckets = text(&row["bucket_counts"])
+            .split(',')
+            .map(|count| count.parse().unwrap())
+            .collect();
+        let histogram = Histogram {
+            modern: true,
+            buckets,
+        };
+        let name = text(&row["build"]);
+        let build = builds.entry(name.into()).or_insert_with(|| BuildSamples {
+            labels: Labels {
+                operation: text(&labels["operation"]),
+                milestone: text(&labels["milestone"]),
+                platform: text(&labels["platform"]),
+                surface: text(&labels["surface"]),
+                engine: text(&labels["engine"]),
+                build: name.into(),
+                source: text(&labels["source"]),
+                outcome: text(&labels["outcome"]),
+                context: ["kind", "trigger"]
+                    .into_iter()
+                    .filter(|key| labels[key].is_string())
+                    .map(|key| (key, text(&labels[key])))
+                    .collect(),
+            },
+            histogram: Histogram {
+                modern: true,
+                buckets: vec![0; histogram.buckets.len()],
+            },
+            current: false,
+            delivery_ratio: Some(0.78),
+            complete: true,
+        });
+        assert!(build.histogram.add(&histogram));
+        build.current |= at == date(day);
+    }
+    builds.into_values().collect()
+}
+
+#[test]
+fn build_comparison_flags_the_24_december_builds_and_no_ordinary_one() {
+    let fixture = fixture();
+    for case in fixture["build_comparison"].as_array().unwrap() {
+        for expected in case["expected"].as_array().unwrap() {
+            let day = expected["day"].as_str().unwrap();
+            let found = compare_builds(comparison_builds(case, day).into_iter());
+            let count = |status| found.iter().filter(|build| build.status == status).count();
+            assert_eq!(
+                json!({
+                    "regression": count(ComparisonStatus::Regression),
+                    "no_change_detected": count(ComparisonStatus::NoChangeDetected),
+                    "insufficient_evidence": count(ComparisonStatus::InsufficientEvidence),
+                }),
+                expected["counts"],
+                "{} {day}",
+                case["name"]
+            );
+            let regressions: Vec<_> = found
+                .iter()
+                .filter(|build| build.status == ComparisonStatus::Regression)
+                .map(|build| {
+                    let over: Vec<_> = build.slower.iter().map(|s| s.over_ms as u64).collect();
+                    json!({"build":build.labels.build, "over_ms":over})
+                })
+                .collect();
+            assert_eq!(json!(regressions), expected["regressions"], "{day}");
+        }
+    }
+}
+
+#[test]
+fn build_comparison_uses_seven_days_and_reports_builds_of_the_last_one() {
+    let to = 40 * DAY_MS;
+    let point = |build: u64, age: i64, edge: f64| {
+        let mut point = fixture_points()
+            .into_iter()
+            .find(|point| point.labels.milestone == "active")
+            .unwrap();
+        point.at = to - age;
+        point.labels.build = build_label(build);
+        point.histogram = histogram(&[(edge, 40)]);
+        point
+    };
+    let compare = |points: Vec<Point>| {
+        let evidence = [Arc::new(Evidence {
+            points,
+            ..Default::default()
+        })];
+        aggregate(
+            &evidence,
+            &range(to - 30 * DAY_MS, to),
+            BTreeSet::from(["requested_window_precedes_retained_evidence".into()]),
+            &OverviewFilters::default(),
+        )
+        .comparisons
+    };
+    let earlier = |age: i64| {
+        (1..=3)
+            .map(|build| point(build, age, 75.))
+            .collect::<Vec<_>>()
+    };
+    let mut points = earlier(2 * DAY_MS);
+    points.push(point(4, HOUR_MS, 750.));
+    let found = compare(points);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].labels.build, build_label(4));
+    assert_eq!(found[0].status, ComparisonStatus::Regression);
+    // The same builds, last seen before the comparison window began.
+    let mut points = earlier(8 * DAY_MS);
+    points.push(point(4, HOUR_MS, 750.));
+    let found = compare(points);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].status, ComparisonStatus::InsufficientEvidence);
+}
+
+#[test]
+fn overview_exposes_bounded_build_regressions_within_the_filters() {
+    let fixture = fixture();
+    let cases = fixture["build_comparison"].as_array().unwrap();
+    let builds = cases
+        .iter()
+        .flat_map(|case| comparison_builds(case, "2026-12-24"));
+    let mut data = cached_fixture();
+    data.performance.comparisons = compare_builds(builds);
+    let mobile = data.view(&resolve(OverviewQuery {
+        surface: Some("mobile".into()),
+        ..Default::default()
+    }));
+    assert_eq!(mobile["build_comparison"]["regression"], 3);
+    let rows = mobile["build_regressions"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0]["build"], build_label(1_798_101_957));
+    assert_eq!(rows[0]["operation"], "main_thread_stall");
+    // 78% delivery marks the evidence and does not hide the regression.
+    assert_eq!(rows[0]["coverage_status"], "incomplete");
+    assert_eq!(rows[0]["sample_count"], 221);
+    let slowest = &rows[0]["slower"][2];
+    assert_eq!(slowest["over_ms"], 500.);
+    assert_eq!(slowest["samples"], 15);
+    assert_eq!(slowest["previous_samples"], 0);
+    assert!(slowest["p_value"].as_f64().unwrap() < 1e-15);
+    let stalls = data.view(&resolve(OverviewQuery {
+        operation: Some("main_thread_stall".into()),
+        build: Some(build_label(1_798_097_025)),
+        ..Default::default()
+    }));
+    assert_eq!(stalls["build_regressions"].as_array().unwrap().len(), 2);
+    data.performance.comparisons = data
+        .performance
+        .comparisons
+        .iter()
+        .filter(|row| row.status == ComparisonStatus::Regression)
+        .cycle()
+        .take(40)
+        .cloned()
+        .collect();
+    let full = data.view(&resolve(OverviewQuery::default()));
+    let shown = full["build_regressions"].as_array().unwrap().len();
+    assert!(shown <= 6);
+    assert_eq!(full["omitted_build_regressions"], 40 - shown);
+    assert!(serde_json::to_vec(&full).unwrap().len() <= 10 * 1024);
 }
 
 #[test]
@@ -635,7 +936,7 @@ fn analytical_population_counts_and_coverage_are_invariant_before_cohort_filters
     for build in 1..=10 {
         let mut cohort = fixture_points();
         for point in &mut cohort {
-            point.labels.build = format!("cowboy-v{build}");
+            point.labels.build = build_label(build);
             if build == 10 && point.labels.engine == "blink" {
                 point.delivery = None;
             }

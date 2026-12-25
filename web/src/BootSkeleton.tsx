@@ -1,4 +1,5 @@
-import type { CSSProperties, ReactNode } from "react";
+import { type CSSProperties, type ReactNode, useEffect } from "react";
+import { markSurface } from "./uiContinuity/marks";
 
 // The React twin of the static boot shell in index.html (same markup, same
 // global `.boot-*` CSS). Every state that used to paint a centred spinner
@@ -9,6 +10,7 @@ import type { CSSProperties, ReactNode } from "react";
 const vars = (values: Record<string, string>): CSSProperties => values as CSSProperties;
 
 export function BootSkeleton({ children }: { children?: ReactNode }): React.JSX.Element {
+  useEffect(markSurface, []);
   return (
     <div id="app-splash" className="boot-shell" aria-label="Loading" role="status">
       <div className="boot-rail">

@@ -9,7 +9,9 @@ mod refusals;
 mod renamed;
 mod repeated;
 mod settled_pause;
+mod slow_retry;
 mod supervised;
+mod unseen;
 
 use std::{
     collections::VecDeque,

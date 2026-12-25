@@ -25,6 +25,7 @@ import {
 import { attentionSnoozes } from "./attentionSnoozeStore";
 import { useAttentionAnswers } from "./useAttentionAnswers";
 import { useAttentionSources } from "./useAttentionSources";
+import { useSettledState } from "../../settledState";
 import { useStageApprovalClaims } from "./useStageApprovalClaims";
 import type { AttentionRequest } from "./attentionRequests";
 
@@ -74,7 +75,7 @@ export function useDesktopAttentionController({
     [visibleIds, requests],
   );
   useStageApprovalClaims(claimedIds);
-  const [selection, setSelection] = useState<AttentionSelection>(EMPTY_SELECTION);
+  const [selection, setSelection] = useSettledState<AttentionSelection>(EMPTY_SELECTION);
   const [moreKey, setMoreKey] = useState<string | null>(null);
   const { snoozed, now } = useSnoozeClock();
   // Run Config's exclusive Context surface may temporarily render the exact

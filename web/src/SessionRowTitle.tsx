@@ -50,7 +50,7 @@ import { readLiveSessionById, useSessionModelOption, useSessionStatus } from "./
 import type { useSortable } from "./useSortable";
 import { useLiveAwaiting } from "./usePeerWatches";
 import type { ProviderUpdate, SessionAwaiting, SessionMeta } from "./protocol";
-import type { ResourceWaitKind } from "./resourceWait";
+import type { ResourceWaitAction, ResourceWaitKind } from "./resourceWait";
 import { STARTUP_FAILURE_LABEL, StatusDot, statusLabel } from "./SessionStatusDot";
 import { ProviderIcon } from "./ProviderIcon";
 import { SessionCallsBadge, SessionCallsBadgeView } from "./SessionCallsBadge";
@@ -96,6 +96,7 @@ export function SessionRowTitleView({
         providerUpdate={s.provider_update}
         resourceWait={s.resource_wait}
         resourceWaitKind={s.resource_wait_kind}
+        resourceWaitAction={s.resource_wait_action}
       />
       {providerIcon ?? (
         <ProviderIcon
@@ -134,6 +135,7 @@ export function SessionRowTitle({
         providerUpdate={s.provider_update}
         resourceWait={s.resource_wait}
         resourceWaitKind={s.resource_wait_kind}
+        resourceWaitAction={s.resource_wait_action}
       />
       <ProviderIcon
         provider={s.provider}
@@ -163,6 +165,7 @@ export function SessionRailStatus({ session }: { session: SessionMeta }): React.
       providerUpdate={session.provider_update}
       resourceWait={session.resource_wait}
       resourceWaitKind={session.resource_wait_kind}
+      resourceWaitAction={session.resource_wait_action}
     />
   );
 }
@@ -294,6 +297,7 @@ function DesktopRowStatusGlyph({
   providerUpdate,
   resourceWait,
   resourceWaitKind,
+  resourceWaitAction,
 }: {
   sessionId: string;
   fallbackStatus: SessionMeta["status"];
@@ -304,6 +308,7 @@ function DesktopRowStatusGlyph({
   providerUpdate?: ProviderUpdate | undefined;
   resourceWait?: string | undefined;
   resourceWaitKind?: ResourceWaitKind | undefined;
+  resourceWaitAction?: ResourceWaitAction | undefined;
 }): React.JSX.Element {
   const status = useSessionStatus(sessionId, fallbackStatus);
   return (
@@ -317,6 +322,7 @@ function DesktopRowStatusGlyph({
       providerUpdate={providerUpdate}
       resourceWait={resourceWait}
       resourceWaitKind={resourceWaitKind}
+      resourceWaitAction={resourceWaitAction}
     />
   );
 }
@@ -361,6 +367,7 @@ export function DesktopSessionStateGlyph({
       providerUpdate={s.provider_update}
       resourceWait={s.resource_wait}
       resourceWaitKind={s.resource_wait_kind}
+      resourceWaitAction={s.resource_wait_action}
     />
   );
 }
