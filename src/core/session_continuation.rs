@@ -1,6 +1,8 @@
 //! A continuation remains beside its source in both sidebar orderings.
+mod fork_start;
 mod handoff_work;
 mod transfer_helpers;
+pub use fork_start::{COPY, FORK, marked_title};
 pub(in crate::core) use transfer_helpers::HandoffFences;
 pub use transfer_helpers::{AdmittedQueuedConsume, CancelHandoffBegin, PendingTransferBegin};
 
@@ -10,24 +12,10 @@ use crate::session_folders::{FolderActor, defaults::DefaultKey};
 use serde_json::json;
 use transfer_helpers::{
     DRAFTS_NOT_READ, MOVED_COPY, append_dedup, draft_is_reserved, has_row_or_cmid,
-    mark_dirty_if_diverged, plan_fork_draft_copies, plan_movable_drafts, plan_movable_queue,
-    prepare_moved_draft, queue_row_is_non_movable, sessions_accept_pending_transfer,
-    take_live_drafts_by_ids, take_live_queue_by_ids, waits_as_notice,
+    mark_dirty_if_diverged, plan_movable_drafts, plan_movable_queue, prepare_moved_draft,
+    queue_row_is_non_movable, sessions_accept_pending_transfer, take_live_drafts_by_ids,
+    take_live_queue_by_ids, waits_as_notice,
 };
-
-/// The marks in the title of a session that was made from another one.
-pub const FORK: &str = "(fork)";
-pub const COPY: &str = "(copy)";
-
-/// The title of what is made from the session with this title.
-#[must_use]
-pub fn marked_title(source: &str, mark: &str) -> String {
-    if source.ends_with(&format!(" {mark}")) {
-        source.to_owned()
-    } else {
-        format!("{source} {mark}")
-    }
-}
 
 impl Hub {
     pub fn continuation_folder(
@@ -872,41 +860,6 @@ impl Hub {
             self.emit_pending(destination);
         }
         Ok(added)
-    }
-
-    /// The drafts that a fork of `source` begins with, if its actor gets them right
-    /// away. [`Self::copy_drafts_for_fork`] then finds them there.
-    ///
-    /// # Errors
-    /// An actor has them, and they cannot be read.
-    pub fn drafts_for_fork(
-        &self,
-        source: &str,
-        caller: &crate::prompt_origin::RequestCaller,
-    ) -> Result<Vec<QueuedMessage>, String> {
-        let mover = crate::prompt_origin::DeliveryOrigin::from_caller(caller);
-        self.fork_drafts(&self.inner.sessions.lock(), source, &mover)
-    }
-
-    fn fork_drafts(
-        &self,
-        sessions: &std::collections::HashMap<String, super::Session>,
-        source: &str,
-        mover: &crate::prompt_origin::DeliveryOrigin,
-    ) -> Result<Vec<QueuedMessage>, String> {
-        let drafts = if self.actor_has_rows(source) {
-            (self.actor_drafts_for_fork(source)).ok_or(DRAFTS_NOT_READ)?
-        } else {
-            let claims = self.inner.notice_claims.lock();
-            let Some(src) = sessions.get(source) else {
-                return Ok(Vec::new());
-            };
-            let free = |it: &&QueuedMessage| !draft_is_reserved(src, &claims, source, &it.id);
-            src.drafts.iter().filter(free).cloned().collect()
-        };
-        Ok(plan_fork_draft_copies(drafts, source, mover, || {
-            self.next_qid()
-        }))
     }
 
     /// Place an admitted fork beside its source, like a continuation, under

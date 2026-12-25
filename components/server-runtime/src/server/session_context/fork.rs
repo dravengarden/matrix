@@ -3,6 +3,7 @@
 //! See `docs/session-fork.md`.
 mod admission;
 mod btw;
+mod native;
 pub use btw::promote_btw;
 
 pub(in crate::server) use self::admission::admit_point;
@@ -14,6 +15,7 @@ use crate::core::session_continuation::{COPY, FORK, marked_title};
 use crate::core::{ForkPoint, ForkRecord, ForkState, SessionMeta};
 use crate::server::session_births::{self, Place, Seed};
 use copy_creation::create_duplicate_destination;
+use native::{destination_matches_native_source, native_seed, native_selection};
 
 /// Providers whose pinned adapter fork was verified end to end.
 const FORKABLE_PROVIDERS: [&str; 2] = ["claude-code", "codex"];
@@ -208,31 +210,6 @@ fn fork_setting_key(destination: &str) -> String {
         "{}{destination}",
         crate::core::settings_keys::SESSION_FORK_PREFIX
     )
-}
-
-fn native_selection(
-    source: &SessionMeta,
-    machine_id: &str,
-    runtime_machine_id: Option<&str>,
-    project: &str,
-) -> NextAgent {
-    NextAgent {
-        provider: source.provider.clone(),
-        provider_account_id: source.provider_account_id.clone(),
-        machine_id: machine_id.to_owned(),
-        cwd: project.to_owned(),
-        runtime_machine_id: runtime_machine_id.map(str::to_owned),
-        preset: None,
-        inherit_settings: true,
-        config: serde_json::Map::new(),
-    }
-}
-
-fn destination_matches_native_source(created: &SessionMeta, source: &SessionMeta) -> bool {
-    created.provider == source.provider
-        && created.provider_account_id == source.provider_account_id
-        && created.machine_id == source.machine_id
-        && created.provider_auth_generation == source.provider_auth_generation
 }
 
 async fn persist_fork_state(
@@ -437,24 +414,6 @@ async fn resume_native_fork(
     )
     .await?;
     Ok((destination.to_owned(), false))
-}
-
-/// What the actor of a native fork begins with.
-fn native_seed(
-    state: &AppState,
-    auth: &AuthenticatedProductRequest,
-    source: &SessionMeta,
-    selection: &NextAgent,
-    config: &serde_json::Map<String, serde_json::Value>,
-) -> Result<Seed, String> {
-    Ok(Seed {
-        title: Some(marked_title(&source.title, FORK)),
-        inherit: Some(Box::new((source.clone(), selection.clone()))),
-        preferences: config.clone(),
-        by_owner: auth.caller.is_person(),
-        drafts: state.hub.drafts_for_fork(&source.id, &auth.caller)?,
-        place: Place::Switch,
-    })
 }
 
 async fn fork_agent(

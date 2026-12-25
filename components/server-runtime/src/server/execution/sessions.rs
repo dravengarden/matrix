@@ -543,6 +543,14 @@ fn validate_pair(state: &AppState, request: &CreateRequest) -> Result<(), String
     }
     Ok(())
 }
+
+fn is_draining(machine: &crate::store::MachineRecord) -> bool {
+    let capacity = machine.inventory.get("capacity").cloned();
+    serde_json::from_value::<MachineCapacity>(capacity.unwrap_or_default())
+        .unwrap_or_default()
+        .draining
+}
+
 async fn create_checked(
     state: &Arc<AppState>,
     authenticated: &AuthenticatedProductRequest,
@@ -567,15 +575,7 @@ async fn create_checked(
     if !state.runtime_router.connected(&runtime.id) || !state.runtime_router.connected(&target.id) {
         return Err("Both Machines must be connected before creating this session".into());
     }
-    let capacity: MachineCapacity = serde_json::from_value(
-        runtime
-            .inventory
-            .get("capacity")
-            .cloned()
-            .unwrap_or_default(),
-    )
-    .unwrap_or_default();
-    if capacity.draining {
+    if is_draining(runtime) {
         return Err("Runtime Machine is draining".into());
     }
     let workspaces: Vec<MachineWorkspace> = serde_json::from_value(
@@ -726,12 +726,10 @@ async fn create_checked(
         );
     }
     finalize_creation(state, &authenticated.principal, &session_id).await?;
-    let prepare = {
-        let (state, session) = (Arc::clone(state), session_id.clone());
-        move || {
-            drop(preparing);
-            schedule(&state, &session);
-        }
+    let (held, session) = (Arc::clone(state), session_id.clone());
+    let prepare = move || {
+        drop(preparing);
+        schedule(&held, &session);
     };
     session_births::finish(birth, prepare).await;
     state

@@ -1161,6 +1161,49 @@ fn creation_prompt_id(session: &str, prompt: Option<&str>) -> Option<String> {
         .map(|_| format!("initial:{session}"))
 }
 
+/// What the new session runs with, and the generation of its account that is scheduled.
+async fn creation_generation(
+    state: &AppState,
+    principal: &ProductPrincipal,
+    req: &NewSessionRequest,
+    machine: &crate::store::MachineRecord,
+    account: &crate::provider_account::ProviderAccountId,
+) -> Result<(ResolvedProviderGeneration, u64), Response> {
+    let providers = runtime_inventory(machine);
+    let mut provider_generation = match provider_accounts::registration::generation(
+        &state.accounts,
+        &providers,
+        &req.provider,
+        &principal.user_id,
+        account,
+        &req.machine_id,
+    )
+    .await
+    {
+        Ok(generation) => generation,
+        Err(error) => return Err((StatusCode::CONFLICT, error).into_response()),
+    };
+    if super::colocated_preparation::requires_split(
+        state,
+        &req.provider,
+        &req.machine_id,
+        Some((&provider_generation.version, &provider_generation.digest)),
+    ) {
+        return Err((StatusCode::CONFLICT, "execution_target_required").into_response());
+    }
+    let scheduling_generation = provider_generation.auth_generation;
+    if let Some(retained) = req.retained_auth_generation
+        && let Err(error) = provider_accounts::registration::retain_auth_generation(
+            &mut provider_generation,
+            account,
+            retained,
+        )
+    {
+        return Err((StatusCode::CONFLICT, error).into_response());
+    }
+    Ok((provider_generation, scheduling_generation))
+}
+
 /// Registers a session whose Provider runs on an enrolled Machine and
 /// schedules its workspace preparation.
 pub(super) async fn create_machine_session(
@@ -1195,38 +1238,11 @@ pub(super) async fn create_machine_session(
         Err(response) => return response,
     };
     let source_path = selected_workspace.canonical_path.clone();
-    let providers = runtime_inventory(&machine);
-    let mut provider_generation = match provider_accounts::registration::generation(
-        &state.accounts,
-        &providers,
-        &req.provider,
-        &principal.user_id,
-        &provider_account_id,
-        &req.machine_id,
-    )
-    .await
-    {
-        Ok(generation) => generation,
-        Err(error) => return (StatusCode::CONFLICT, error).into_response(),
-    };
-    if super::colocated_preparation::requires_split(
-        state,
-        &req.provider,
-        &req.machine_id,
-        Some((&provider_generation.version, &provider_generation.digest)),
-    ) {
-        return (StatusCode::CONFLICT, "execution_target_required").into_response();
-    }
-    let scheduling_generation = provider_generation.auth_generation;
-    if let Some(retained) = req.retained_auth_generation
-        && let Err(error) = provider_accounts::registration::retain_auth_generation(
-            &mut provider_generation,
-            &provider_account_id,
-            retained,
-        )
-    {
-        return (StatusCode::CONFLICT, error).into_response();
-    }
+    let (provider_generation, scheduling_generation) =
+        match creation_generation(state, principal, &req, &machine, &provider_account_id).await {
+            Ok(generations) => generations,
+            Err(response) => return response,
+        };
 
     let configuration = match folder_defaults::admitted_values(state, &req, &provider_generation) {
         Ok(values) => values,

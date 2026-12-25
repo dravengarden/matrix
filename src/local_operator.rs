@@ -671,10 +671,7 @@ pub async fn run(args: OperatorArgs) -> Result<()> {
             count,
             stop,
             begin,
-        } => match begins(&begin)? {
-            Some(request) => request,
-            None => moves("session-moves", to, sessions, count, stop),
-        },
+        } => begins(&begin)?.unwrap_or_else(|| moves("session-moves", to, sessions, count, stop)),
         OperatorCommand::DeleteBrokenSession {
             session,
             lose_unstored_output,
