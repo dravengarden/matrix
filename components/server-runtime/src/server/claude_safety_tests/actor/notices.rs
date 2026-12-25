@@ -1,7 +1,11 @@
 //! H34: a notice that the actor of a session was told leaves once, under its own
 //! ID, by the way and at the pace of every other prompt of its account.
-use super::*;
+use super::{
+    evidence::{nothing_in_the_hub, shown},
+    *,
+};
 use crate::{
+    core::{ActorPromptEnd, Of},
     matrix_session_rules::work::{Command as ToSession, NoticeSource, NoticeState},
     session_rows as rows,
 };
@@ -234,7 +238,7 @@ async fn a_notice_that_never_left_a_lost_connection_waits_again() {
     assert_eq!(waits(&actors.host), [Some(NOTICE.to_owned())]);
     assert!(is(&actors.host, NoticeState::Waiting));
     assert!(machine.settled().await.is_empty());
-    assert_not_in_the_hub(&actors, "s", NOTICE);
+    assert_not_in_the_hub(&actors, "s", &format!("text of {NOTICE}"));
     machine.lose_launches(false);
     actors.hub.reconnect(&machine).await;
     assert!(machine.wait_for(1).await, "{}", actors.hub.explain().await);
@@ -266,7 +270,7 @@ async fn a_refused_notice_waits_again_and_leaves_once() {
     assert_eq!(waits(&actors.host), [Some(NOTICE.to_owned())]);
     assert!(is(&actors.host, NoticeState::Waiting));
     assert!(machine.settled().await.is_empty());
-    assert_not_in_the_hub(&actors, "s", NOTICE);
+    assert_not_in_the_hub(&actors, "s", &format!("text of {NOTICE}"));
     actors.end(End::Crash).await;
     let actors = Actors::start(directory.path(), &machine).await;
     assert!(machine.settled().await.is_empty(), "sent by a restart");
@@ -310,7 +314,7 @@ async fn an_unclear_refusal_never_sends_a_notice_again() {
     give(&actors.host, "s", "tell again", &tell(NOTICE)).await;
     assert_eq!(machine.settled().await.len(), 1);
     assert!(waits(&actors.host).is_empty());
-    assert_not_in_the_hub(&actors, "s", NOTICE);
+    assert_not_in_the_hub(&actors, "s", &format!("text of {NOTICE}"));
     actors.end(End::Crash).await;
     let actors = Actors::start(directory.path(), &machine).await;
     give(&actors.host, "s", "after", &drain()).await;
@@ -346,6 +350,47 @@ async fn an_unclear_refusal_never_sends_a_notice_to_claude_again() {
     assert!(again.is_err(), "offered again: {again:?}");
     assert_eq!(machine.settled().await.len(), 1);
     assert_eq!(hub.seen("s", &format!("text of {NOTICE}")).0, 0);
+}
+
+/// The Machine proves only after the wait was given up that no agent has the notice. By
+/// then it counts as uncertain, and that stays: no copy waits anywhere, and nothing sends
+/// it again.
+#[tokio::test]
+async fn a_late_refusal_changes_nothing_about_an_uncertain_notice() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let (actors, _told) = shown(directory.path(), &machine).await;
+    actors.add_session("s").await;
+    let hub = actors.hub.hub();
+    hub.mark_session("s", crate::core::SessionMark::Moved);
+    assert!(hub.is_actor_session("s"));
+    machine.lose_prompts(true);
+    give(&actors.host, "s", "tell", &tell(NOTICE)).await;
+    give(&actors.host, "s", "drain", &drain()).await;
+    let sent = async {
+        while machine.lost_prompt().is_none() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let limit = Duration::from_secs(60);
+    tokio::time::timeout(limit, sent).await.unwrap();
+    machine.lose_prompts(false);
+    let command = machine.lost_prompt().unwrap();
+    // As when the wait is over.
+    let reason = "the Machine did not answer".to_owned();
+    let end = ActorPromptEnd::Unconfirmed { reason };
+    assert!(hub.end_actor_prompt("s", Of::Command(&command), end));
+    actors.stage("s", Some(Stage::Unconfirmed)).await;
+    for _ in 0..2 {
+        machine.refuse_late("s", &command);
+        assert!(machine.settled().await.is_empty());
+    }
+    give(&actors.host, "s", "again", &drain()).await;
+    assert!(machine.settled().await.is_empty(), "sent again");
+    assert!(is(&actors.host, NoticeState::Unconfirmed));
+    assert!(waits(&actors.host).is_empty());
+    nothing_in_the_hub(&actors).await;
+    actors.end(End::Release).await;
 }
 
 /// A start that moves the notices into the ledger holds those of actors too.

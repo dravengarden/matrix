@@ -14,9 +14,9 @@ use crate::{
     store::{fixtures::TranscriptHome, parse_persisted_in_flight_state, persisted_in_flight_key},
 };
 
-type Told = Reports<Backend, Executor>;
+pub(super) type Told = Reports<Backend, Executor>;
 
-async fn shown(directory: &Path, machine: &Machine) -> (Actors, Told) {
+pub(super) async fn shown(directory: &Path, machine: &Machine) -> (Actors, Told) {
     shown_with(directory, machine, &Gate::default()).await
 }
 
@@ -68,7 +68,7 @@ async fn in_ledger(directory: &Path, machine: &Machine, sessions: &[&str]) -> In
     InLedger { gate, _home: home }
 }
 
-fn listen(actors: &mut Actors, told: Told) {
+pub(super) fn listen(actors: &mut Actors, told: Told) {
     let stopped = actors.stop.subscribe();
     actors.tasks.push(tokio::spawn(told.run(stopped)));
 }
@@ -93,7 +93,7 @@ fn records(actors: &Actors) -> Vec<String> {
 }
 
 /// Neither rows nor drafts of the Hub's own.
-async fn nothing_in_the_hub(actors: &Actors) {
+pub(super) async fn nothing_in_the_hub(actors: &Actors) {
     let store = actors.hub.store();
     let rows = store.load_all().await.unwrap();
     let row = rows.iter().find(|row| row.meta.id == "s").unwrap();

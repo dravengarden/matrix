@@ -260,6 +260,17 @@ impl Machine {
         self.0.lock().refuses = reason;
     }
 
+    /// The Machine refuses this command only now.
+    pub(super) fn refuse_late(&self, session: &str, command: &str) {
+        self.0.lock().send(Frame::CommandAck {
+            busy: None,
+            session_id: session.into(),
+            command_id: command.into(),
+            accepted: false,
+            reason: Some("the worker takes no prompt".into()),
+        });
+    }
+
     pub(super) fn lost_prompt(&self) -> Option<String> {
         self.0.lock().lost_prompt.clone()
     }
