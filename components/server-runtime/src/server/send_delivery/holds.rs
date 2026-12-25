@@ -155,6 +155,10 @@ pub(super) async fn hold(
     operation: &str,
 ) -> Result<(), &'static str> {
     let _guard = POLICY_WRITES.lock().await;
+    // Also of this operation: whoever took it is gone, and nobody may end it here.
+    if state.hub.delivery_hold(session).is_some() {
+        return Err(HELD);
+    }
     if state.hub.is_actor_session(session) {
         let rule = Rule::HoldDelivery {
             operation: operation.to_owned(),
@@ -168,9 +172,6 @@ pub(super) async fn hold(
             release(state, session, operation).await;
         }
         return held;
-    }
-    if state.hub.delivery_hold(session).is_some() {
-        return Err(HELD);
     }
     let key = hold_key(session);
     let store = state.store.as_ref().ok_or(NOT_HELD)?;
@@ -197,6 +198,8 @@ fn hold_key(session: &str) -> String {
     )
 }
 
+/// Only for the send that took the hold, once it knows that its message did not
+/// leave, or that it did. Nobody else gets here: see [`super::release`].
 pub(super) async fn release(state: &AppState, session: &str, operation: &str) -> bool {
     if state.hub.is_actor_session(session) {
         let rule = Rule::ReleaseDelivery {

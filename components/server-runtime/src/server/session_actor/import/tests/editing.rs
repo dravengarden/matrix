@@ -182,3 +182,115 @@ async fn an_open_draft_that_came_due_waits_for_its_editor_and_is_not_lost() {
     desk.nothing_left();
     desk.end().await;
 }
+
+/// The Controller started anew, and the session returns before the time is over in
+/// which its editor may come back.
+#[tokio::test]
+async fn an_editor_from_before_a_restart_holds_no_row_after_the_return() {
+    let mut desk = Desk::new(full()).await;
+    desk.edit(ROW);
+    desk.moves().to_actor(S).await.unwrap();
+    let reports = Reports::new(Arc::clone(&desk.host), SCOPE.to_owned(), desk.hub.clone());
+    reports.show_all().unwrap();
+    assert_eq!(desk.open_row(), open());
+    desk.moves().to_hub(S).await.unwrap();
+    assert_eq!(desk.open_row(), open());
+    desk.until_nothing_is_open().await;
+    desk.nothing_left();
+    desk.end().await;
+}
+
+/// The same, but somebody opens the row in the Hub before that time is over.
+#[tokio::test]
+async fn a_late_release_from_before_a_restart_leaves_a_newer_editor_alone() {
+    let mut desk = Desk::new(full()).await;
+    let old = desk.edit(ROW);
+    desk.moves().to_actor(S).await.unwrap();
+    let reports = Reports::new(Arc::clone(&desk.host), SCOPE.to_owned(), desk.hub.clone());
+    reports.show_all().unwrap();
+    desk.moves().to_hub(S).await.unwrap();
+    let newer = desk.edit(ROW);
+    assert!(newer > old);
+    let late = crate::server::QUEUE_EDIT_RECONNECT_GRACE + Duration::from_secs(1);
+    tokio::time::sleep(late).await;
+    assert_eq!(desk.open_row(), open());
+    // It is still the newer one's to close.
+    assert!(desk.hub.release_queue_editing_if_epoch(S, ROW, newer));
+    desk.nothing_left();
+    desk.end().await;
+}
+
+/// The person goes on with the open draft, wherever the session is by then.
+#[tokio::test]
+async fn an_open_draft_is_saved_wherever_the_session_is() {
+    let mut desk = Desk::new(full()).await;
+    let caller = RequestCaller::Person;
+    desk.edit("d3");
+    let text = |stored: &StoredSession| {
+        let drafts = stored.drafts().unwrap();
+        drafts.into_iter().find(|row| row.id == "d3").unwrap().text
+    };
+    let before = text(&desk.main().await);
+
+    // Nobody takes it while the session changes hands, and the client hears so.
+    desk.moves().fence(S).await.unwrap();
+    assert!(
+        !desk
+            .hub
+            .edit_draft(S, "d3", "lost".into(), Vec::new(), &caller)
+    );
+    assert!(!desk.moves().settle(S).unwrap());
+    assert_eq!(text(&desk.main().await), before);
+
+    desk.moves().to_actor(S).await.unwrap();
+    let edit = Rule::EditDraft {
+        id: "d3".into(),
+        text: Given::Given,
+        by: Origin::Owner,
+    };
+    desk.give(edit, Some("from the actor")).await.unwrap();
+    desk.moves().to_hub(S).await.unwrap();
+    assert_eq!(text(&desk.main().await), "from the actor");
+    assert_eq!(desk.open_row(), (json!("d3"), json!("tab")));
+    assert!(
+        desk.hub
+            .edit_draft(S, "d3", "from the Hub".into(), Vec::new(), &caller)
+    );
+    desk.moves().to_actor(S).await.unwrap();
+    desk.moves().to_hub(S).await.unwrap();
+    assert_eq!(text(&desk.main().await), "from the Hub");
+    desk.nothing_left();
+    desk.end().await;
+}
+
+/// The head of a queue that is not paused waits for its editor.
+#[tokio::test]
+async fn an_open_head_does_not_leave_on_either_way() {
+    let mut seed = full();
+    let held = [
+        keys::SESSION_QUEUE_PAUSED_PREFIX,
+        keys::SESSION_RESOURCE_WAIT_PREFIX,
+    ];
+    seed.settings.retain(|(key, _)| !held.contains(key));
+    seed.queue = vec![row("q5", Some("open"))];
+    let mut desk = Desk::new(seed).await;
+    desk.edit("q5");
+    for _ in 0..2 {
+        desk.moves().to_actor(S).await.unwrap();
+        desk.give(Rule::Pause { on: false }, None).await.unwrap();
+        assert_eq!(desk.state().queue.len(), 1);
+        desk.moves().to_hub(S).await.unwrap();
+        desk.hub.set_paused(S, false);
+        assert_eq!(desk.main().await.queue().unwrap().len(), 1);
+        desk.nothing_left();
+    }
+    desk.moves().to_actor(S).await.unwrap();
+    let close = Rule::Edit {
+        id: None,
+        token: Some("tab".into()),
+    };
+    desk.give(close, None).await.unwrap();
+    // Only now it leaves, and once.
+    assert_eq!(desk.sent(), 1);
+    desk.end().await;
+}

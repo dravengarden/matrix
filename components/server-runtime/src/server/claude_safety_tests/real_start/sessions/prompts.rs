@@ -53,7 +53,7 @@ fn refused() -> Vec<String> {
 }
 
 /// The session of an agent that is signed in, with what `prepared` leaves in it.
-fn signed_in(dir: &Path, machine: &Machine, queued: bool) {
+pub(super) fn signed_in(dir: &Path, machine: &Machine, queued: bool) {
     process(async {
         let controller = HubController::start(dir, machine).await;
         let profile = login::sign_in_to_codex(&controller.store()).await;
@@ -98,7 +98,7 @@ async fn send_now(controller: &HubController) {
     person(controller, send).await;
 }
 
-async fn say(controller: &HubController, text: &str) {
+pub(super) async fn say(controller: &HubController, text: &str) {
     person(
         controller,
         json!({"type": "submit", "text": text, "cmid": text}),
@@ -107,7 +107,12 @@ async fn say(controller: &HubController, text: &str) {
 }
 
 /// The worker has this prompt as the only new one, and its turn ends.
-async fn turn_of(controller: &HubController, machine: &Machine, text: &str, count: usize) {
+pub(super) async fn turn_of(
+    controller: &HubController,
+    machine: &Machine,
+    text: &str,
+    count: usize,
+) {
     assert!(
         machine.wait_for(count).await,
         "{}",
@@ -330,9 +335,10 @@ async fn record_without_a_worker(controller: &HubController, machine: &Machine) 
     assert!(has("ensure_session") && !has("prompt"), "{commands:?}");
 }
 
-/// The process that a kill ends once the record is there.
+/// The process that ends once the record is there: by a kill, or after the connection
+/// is lost, when it is about to store that the prompt did not leave.
 #[test]
-#[ignore = "the child process of the test below"]
+#[ignore = "the child process of the two tests below"]
 fn child() {
     let dir = PathBuf::from(std::env::var_os(DIR).expect(DIR));
     let machine = Machine::default();
@@ -341,8 +347,24 @@ fn child() {
         shifts(&controller, &dir, "home").await;
         record_without_a_worker(&controller, &machine).await;
         hit("after the record").unwrap();
-        unreachable!("the kill comes first");
+        controller.disconnect();
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        unreachable!("the process ends first");
     });
+}
+
+/// How the child process ends that has `variable` set to `point`.
+fn ends_at(dir: &Path, variable: &str, point: &str) -> std::process::ExitStatus {
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([&format!("{module}::child"), "--exact", "--ignored"])
+        .env(DIR, dir)
+        .env(variable, point)
+        .stdout(Stdio::null())
+        .status()
+        .unwrap();
+    gone(dir);
+    status
 }
 
 /// A kill between the record of a prompt and its frame. No start sends the prompt:
@@ -352,22 +374,32 @@ fn a_prompt_with_a_record_never_leaves_by_a_start_after_a_kill() {
     let directory = tempfile::tempdir().unwrap();
     let (dir, machine) = (directory.path(), Machine::default());
     signed_in(dir, &machine, false);
-    let (_, module) = module_path!().split_once("::").unwrap();
-    let status = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([&format!("{module}::child"), "--exact", "--ignored"])
-        .env(DIR, dir)
-        .env(KILL_AT, "after the record")
-        .stdout(Stdio::null())
-        .status()
-        .unwrap();
+    let status = ends_at(dir, KILL_AT, "after the record");
     assert_eq!(status.signal(), Some(9), "{status}");
-    gone(dir);
-    let killed = in_ledger(dir);
+    becomes_a_draft(dir, &machine);
+}
+
+/// The connection is lost before any frame had the prompt, and the process ends before
+/// the ledger has that. The next one cannot know it, so a person decides here too.
+#[test]
+fn a_prompt_whose_outcome_was_not_stored_becomes_a_draft_and_never_leaves_by_itself() {
+    let directory = tempfile::tempdir().unwrap();
+    let (dir, machine) = (directory.path(), Machine::default());
+    signed_in(dir, &machine, false);
+    let status = ends_at(dir, "MATRIX_ACTOR_TEST_POINT", "BeforeSettle");
+    assert_eq!(status.code(), Some(73), "{status}");
+    becomes_a_draft(dir, &machine);
+}
+
+/// The process before ended without an outcome for the prompt.
+fn becomes_a_draft(dir: &Path, machine: &Machine) {
+    let ended = in_ledger(dir);
     let step = Some("leaving".to_owned());
-    assert_eq!((killed.execution.as_str(), killed.step), ("Running", step));
-    assert!(killed.may_have_sent);
+    assert_eq!((ended.execution.as_str(), ended.step), ("Running", step));
+    assert_eq!(ended.outcome, "Unknown");
+    assert!(ended.may_have_sent);
     process(async {
-        let controller = runs(dir, &machine).await;
+        let controller = runs(dir, machine).await;
         let sent = machine.settled().await.len();
         let after = in_ledger(dir);
         assert_eq!(sent, 0, "actor=true recorded=true after the restart");
@@ -395,14 +427,14 @@ fn a_prompt_with_a_record_never_leaves_by_a_start_after_a_kill() {
             queue.is_empty() && drafts.len() == 2
         })
         .await;
-        nothing_leaves(&machine, 0).await;
+        nothing_leaves(machine, 0).await;
         controller.end(End::Release).await;
     });
     gone(dir);
 }
 
 /// The connection to the Machine is lost instead, before any frame had the prompt, and
-/// the process still says so. The prompt certainly did not leave, so it waits in the
+/// the process still stores that. The prompt certainly did not leave, so it waits in the
 /// queue. A start alone wakes no worker for it.
 #[test]
 fn a_prompt_that_no_frame_had_waits_in_the_queue_after_a_lost_connection() {
@@ -413,11 +445,16 @@ fn a_prompt_that_no_frame_had_waits_in_the_queue_after_a_lost_connection() {
         let controller = runs(dir, &machine).await;
         shifts(&controller, dir, "home").await;
         record_without_a_worker(&controller, &machine).await;
+        controller.disconnect();
+        // A crash does not wait for this: the case above is the other order.
+        until("the outcome is stored", async || {
+            in_ledger(dir).outcome == "NotApplied"
+        })
+        .await;
         controller.end(End::Crash).await;
     });
     gone(dir);
     let lost = in_ledger(dir);
-    // Its actor hears so from the next process.
     assert_eq!(lost.outcome, "NotApplied");
     let commands = machine.commands();
     let prompts = commands.iter().filter(|one| one.starts_with("prompt"));

@@ -86,6 +86,21 @@ pub(in crate::server) async fn move_to(
         .await
 }
 
+/// The folders and drafts go as well.
+pub(in crate::server) async fn move_all_to(
+    store: &Store,
+    home: &OpenedHomeAdmission,
+    dir: &Path,
+) -> Result<()> {
+    move_to(store, home, dir).await?;
+    let ledger = home.service.ledger().await.unwrap();
+    let floor = floor_of(dir, ledger_format::LIBRARY);
+    let commands = commands(&home.service);
+    store
+        .move_library_contents_for_test(&state(dir), &ledger, &floor, commands)
+        .await
+}
+
 /// Owners with short names. An account of the server needs a longer ID.
 async fn users(store: &Store) {
     let users = "INSERT INTO users(id,username,password_algo,password_hash)

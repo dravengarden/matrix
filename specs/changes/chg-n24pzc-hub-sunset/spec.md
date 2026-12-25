@@ -442,7 +442,21 @@ its Objects. MCP uses the same functions. No read decides anything.
 ### Falcon as a second Home
 
 Each Home has its own ledger, and a session belongs to the Home that created it.
-Actor IDs carry the Home. An account belongs to one Home. Another Home may use it
+Actor IDs do not carry the Home: the actor of a session is `session:<id>` in every
+ledger, and its row names the Home only as its owner scope. A session ID is random and
+checked against its own Home only, so two Homes can make the same one, although rarely.
+Therefore:
+
+- Whoever looks at more than one Home, such as a control plane or a list, names a
+  session by its Home and its ID, never by the ID alone.
+- A Home that takes a session from another one refuses an ID that it knows, also one
+  whose session has gone back to the Hub or was deleted.
+- No session moves between Homes yet. Before one does, the source keeps a lasting note
+  of the Home that has it now, and the target goes on with the source's generation plus
+  one, because the IDs of prompts and effects contain it. An uncertain prompt is settled
+  first. That needs a new table and a format number of its own, and nothing in format 13.
+
+An account belongs to one Home. Another Home may use it
 only with a lease that carries the account generation and ends after ten
 minutes without renewal. A stop is complete when the other Home has confirmed it
 or its lease has ended. Without a lease the other Home parks work on that
@@ -494,8 +508,10 @@ another release writes it. The numbers are in `components/store/src/ledger_forma
 | Provisional | `WORK` | Notices, watches, background commands, browsers, calls, approvals and workflows, in one move | 9 |
 | Provisional | `WIDGETS` | Widgets | 10 |
 
-13 has a reader first: the release that reads it runs the actors of sessions and moves
-no session.
+13 had a reader first, which runs the actors of sessions and moves none. The release
+that writes it moves none by itself either: only `matrix operator session-moves` does,
+and it answers `rollback_release_unverified` until the floor of the host is 13. That
+floor also means that an unreadable ledger holds every session.
 
 Reader N reads every format up to N, so a kind gets its number only when its reader
 ships: the one after `READER`, which rises with it. Until then it has a provisional
@@ -1220,12 +1236,29 @@ Slice 4 exists and Slice 5 does not:
   | The same, with an SQLite error | `home.sqlite3` is damaged | Move it away with its `-wal` and `-shm` files, keep them, and put the ledger back |
   | The same, with `restored Home has no epoch record` | A backup was put back without its record | Put the `home-epoch.json` of this Home back. Do not write one by hand |
 
-  To put the ledger back: stop the Controller, copy `home.sqlite3`, `objects` and
-  `packs` of one backup set into the state directory of the Home, and leave
-  `home-epoch.json`, `file-witness.json` and the floor files as they are. The start then
-  logs `Recovering a restored Home ledger`. `matrix operator held-session --session ID`
-  settles what the two databases disagree about. The `matrix operator` commands need a
-  running Controller, so none of them helps before the start succeeds.
+  To put the ledger back, use the host's restore tool and never a copy by hand. The
+  exact commands are in the host's own backup runbook. It needs the
+  Controller stopped, checks the backup, keeps the damaged ledger in `replaced-<time>/`
+  and leaves `home-epoch.json`, `netmap-floors.json`, `file-witness.json`, `packs` and
+  the floor files as they are. Restore only the ledger: the main Store, if it is whole,
+  stays as it is. The start then logs `Recovering a restored Home ledger`, and
+  `matrix operator session-hold` shows `held: null`. A backup from before the first
+  session moved can leave the hold in place, since it does not say who has the sessions.
+  Take a backup right after the first move.
+  `matrix operator held-session --session ID` settles what the two databases disagree
+  about. The `matrix operator` commands need a running Controller, so none of them helps
+  before the start succeeds.
+
+  **What is then lost:** all that only the ledger had since that backup. For a session
+  with an actor these are its prompts, queue, drafts, title and options; for a moved
+  transcript its rows since then; for the domains that have moved, such as the library,
+  their changes. A session or transcript that moved after the backup is marked in the
+  main Store and missing in the ledger. It is held, and its old rows end at the move.
+  An effect without a settled answer becomes `Unknown` and is not sent again. A prompt
+  after the backup may have reached its agent although no row says so, so read the
+  agent's own transcript before you send it again. `session-hold --keep hub` is only for
+  a ledger that is lost for good: the old rows then count for every session without a
+  mark.
 
   With no usable backup there is no command yet that gets the Controller up with its
   Home. To delete `home-epoch.json` is not a way: the Home would forget what it has
@@ -1233,6 +1266,9 @@ Slice 4 exists and Slice 5 does not:
   that the owner can read them and decide. That code can wait.
 - The way back is proven before the first move: a crash at every step, and every
   eligible session in and out again on a private copy of the live database.
+- Before the first move, one slow Pack must also not hold back the messages of the other
+  actors. Today `deliver_due` in `actor_runtime/driver.rs` waits for its whole batch, so
+  the wakeups and prompt results of a session could wait for a Pack.
 
 **How a start goes** (`session_actor/service.rs`). Only a release with the switch
 `PersistenceLifetime.runs_session_actors` does this. One without it leaves every
@@ -1329,6 +1365,44 @@ back at once.
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/prompts.rs::a_resume_wakes_only_a_sleeping_worker_alike_in_the_hub_and_with_an_actor`
 - Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests.rs::a_handoff_stores_its_record_and_the_queue_together_or_neither`
 - Verified-by: `test:components/store/src/store/session_fence_tests.rs::everything_that_moves_is_fenced`
+
+**A session whose interrupting message has no known end.** Decided by the coordinator on
+2026-12-25, for batch 47. Until it is built, such a session stays with the Hub.
+
+The Controller stopped between the hold of the queue (H4) and the result of the message.
+The receipt of its operation says "pending" for ever, or "submitted" without the release
+that should have followed. The message may have reached the agent. Nobody resolves this
+but a person, so waiting does not help, and the session has to be able to move as it is.
+
+1. **Whether somebody still works on it** is known in memory: the Controller notes the
+   operation before it takes the hold and forgets it after the result is stored and the
+   hold is kept or released. While it is noted, the session does not move. The import
+   looks at it behind the fence, and a new message that ends a turn is refused there. A
+   hold that is not noted is from an earlier process or from an unknown result.
+2. **The hold moves as it is**, with the ID of its operation and marked as unresolved.
+   With that mark the actor refuses `ReplaceTurn`, so the message itself can never leave
+   again. Only `ReleaseDelivery` of the same operation, given by a person, ends the hold.
+3. **The queue is paused by the import** if it was not. So a release alone sends nothing:
+   the person first releases the hold and then resumes the queue. The owner sees why:
+   "A message that was to end the turn may have arrived. Look at the conversation, then
+   release it."
+4. **The ID of the operation is recorded as used**, as for an unconfirmed prompt. A
+   client that repeats the message gets its receipt, and a prompt under the same ID is a
+   repeat. The receipt stays in the main Store unchanged: the import neither finishes it
+   nor calls it lost.
+5. **The row that the message was made of** stays reserved, with the same operation. The
+   import has to carry this reservation as an item being steered; today it refuses it
+   ("steer"). When a person releases the hold, the row becomes a draft, and only a
+   person sends it. Neither the release nor the resume does.
+6. **Nothing else changes.** No timer, retry, restart, upgrade or return ends the hold.
+   The way back writes the hold, the reservation and the pause as the actor has them.
+
+Claude sessions follow the same rules, when they may move at all.
+
+What has to be proven before it is built into a move: a crash after each step of the
+message, then move, restart, return and restart, with nothing sent; a repeat of the
+message on both sides gets the old receipt; a message still at work refuses the move;
+release and resume by a person send the rest of the queue once, and never the message.
 
 **Rollback of a release:** ledger format `SESSIONS` means "sessions are actors". A
 release reads it before another one writes it, and the floor excludes older ones.
@@ -1489,7 +1563,8 @@ decides it, or that it stays with its present owner.
 | `set_paused`, `sessions.pause` | 1 | Always |
 | `cancel`, `permission`, `sessions.cancel` | 2 | Always |
 | `retry_turn`, `sessions.retry` | 2 | Always |
-| `force_push_queued`, `queue.force_send`, `queue.policy_set`, `queue.release_hold` | 2 | Always. Steering inside a turn only if the worker advertises it |
+| `force_push_queued`, `queue.force_send`, `queue.policy_set` | 2 | Always. Steering inside a turn only if the worker advertises it |
+| `queue.release_hold` | 2 | For a person. An agent or an automation is refused |
 | `cancel_subagent`, `sessions.cancel_subagent` | 2 | If the worker can stop one subagent |
 | `btw_ask`, `btw_cancel`, `btw_discard` | 2 | If the worker advertises side questions |
 | `open_session`, `sessions.wake`, `sessions.hibernate` | 2 | Always |
