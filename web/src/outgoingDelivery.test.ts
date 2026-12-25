@@ -177,6 +177,23 @@ test("the wait names the disconnected Machine before resources or lifecycle", ()
   assertEquals(outgoingWait(idle, online), { label: "Sending…", tone: "progress" });
 });
 
+test("a refused start stays on its row with the reason and offers a reload", () => {
+  const refused: OutgoingSession = {
+    ...idle,
+    status: "exited",
+    resource_wait: "an earlier worker still runs",
+    resource_wait_kind: "reload",
+  };
+  assertPartition(refused, [row("a"), row("b")], online, open, [row("a")]);
+  assertEquals(outgoingWait(refused, online), {
+    label: "An earlier worker still runs. Reload the session runtime to go on",
+    tone: "waiting",
+    reload: true,
+  });
+  // The Machine is gone: a reload would not help either.
+  assertEquals(outgoingWait(refused, [machine(false)]).reload, undefined);
+});
+
 test("an unknown or local Machine never claims a wait", () => {
   assertEquals(machineWait(idle, []), null);
   assertEquals(machineWait({ machine_id: "local" }, [machine(false)]), null);

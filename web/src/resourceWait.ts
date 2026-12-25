@@ -9,11 +9,20 @@ export const START_TURN_LABEL = "Waiting for another session to start";
 /** The session was interrupted; only a person sends the message. */
 export const STOPPED_LABEL = "Interrupted. Send this message to go on";
 
+/** What helps when the Machine refused a start for the session's earlier worker. */
+export const RELOAD_HELP = "Reload the session runtime to go on";
+
+function sentence(words: string): string {
+  return `${words.charAt(0).toUpperCase()}${words.slice(1)}.`;
+}
+
 /** Why the queue waits, as the outgoing message says it. */
 export function resourceWaitReason(session: WaitingSession): string | undefined {
   if (!session.resource_wait) return undefined;
   if (session.resource_wait_kind === "start_turn") return START_TURN_LABEL;
   if (session.resource_wait_kind === "stopped") return STOPPED_LABEL;
+  if (session.resource_wait_kind === "reload")
+    return `${sentence(session.resource_wait)} ${RELOAD_HELP}`;
   return session.resource_wait;
 }
 

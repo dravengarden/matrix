@@ -552,6 +552,40 @@ export async function runOutgoingDeliveryBrowserConformance(): Promise<string[]>
       rows(surface, "queued")[0] === follower,
       `${surface}: the follower never remounted during wait changes`,
     );
+    const reloadButton = (): HTMLElement | undefined =>
+      [...container.querySelectorAll("button")].find(
+        (button) => button.textContent === "Reload session runtime",
+      );
+    check(!reloadButton(), `${surface}: an ordinary wait offers no reload`);
+    const sentBefore = commands.length;
+    publishSession({
+      ...session,
+      status: "exited",
+      resource_wait: "an earlier worker still runs",
+      resource_wait_kind: "reload",
+    });
+    await until(() => reloadButton() !== undefined, `${surface}: refused start offers a reload`);
+    check(
+      container.textContent?.includes(
+        "An earlier worker still runs. Reload the session runtime to go on",
+      ) === true,
+      `${surface}: the row says why it waits`,
+    );
+    await homes(surface, [a], [b], "a refused start keeps its row");
+    reloadButton()!.click();
+    await until(
+      () => document.querySelector('[role="dialog"]') !== null,
+      `${surface}: the reload asks first`,
+    );
+    check(commands.length === sentBefore, `${surface}: nothing is sent before the person confirms`);
+    // Whatever made the reload unnecessary takes its question away too.
+    publishSession({ ...session, status: "running" });
+    await until(
+      () => !reloadButton() && document.querySelector('[role="dialog"]') === null,
+      `${surface}: the offer ends with the wait`,
+    );
+    results.push("A refused start says why on its row and asks before a reload");
+
     results.push("Machine, resource and Sending waits leave the follower in place");
 
     publishSession({ ...meta, paused: true });

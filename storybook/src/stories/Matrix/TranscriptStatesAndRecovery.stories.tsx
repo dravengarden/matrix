@@ -3,6 +3,9 @@ import { Box, Paper, Stack, Typography } from "@mui/material";
 import {
   ConversationEmptyState,
   ErrorDetails,
+  MessageBubble,
+  OutgoingDeliveryLineView,
+  outgoingWait,
   PermissionCard,
   ProviderThoughtSteps,
   ScrollbackLoadingSkeleton,
@@ -195,6 +198,36 @@ function RecoveryAndPermissionsShowcase(): React.JSX.Element {
   );
 }
 
+const REFUSED_WAIT = outgoingWait(
+  {
+    status: "exited",
+    machine_id: "local",
+    resource_wait: "an earlier worker of this session still runs on another Provider release",
+    resource_wait_kind: "reload",
+  },
+  [],
+);
+
+function RefusedStartShowcase({ desktop }: { desktop: boolean }): React.JSX.Element {
+  return (
+    <Stack spacing={0.5} alignItems="flex-end" sx={{ p: 2, maxWidth: desktop ? 860 : 520, mx: "auto" }}>
+      <MessageBubble
+        role="user"
+        provider="claude-code"
+        desktop={desktop}
+        chunks={[{ type: "text", text: "Continue with the next step of the plan." }]}
+      />
+      <OutgoingDeliveryLineView
+        label={REFUSED_WAIT.label}
+        tone={REFUSED_WAIT.tone}
+        desktop={desktop}
+        onReload={() => undefined}
+        onCancel={() => undefined}
+      />
+    </Stack>
+  );
+}
+
 const meta = preview.meta({
   title: "Matrix/Transcript/Empty States, Loading & Recovery",
   parameters: { layout: "fullscreen" },
@@ -208,4 +241,15 @@ export const EmptyAndLoadingStates = meta.story({
 export const RecoveryAndPermissions = meta.story({
   name: "Recovery, Crash Details & Permissions",
   render: () => <RecoveryAndPermissionsShowcase />,
+});
+
+export const RefusedStartPhone = meta.story({
+  name: "Queued Message, Start Refused (Phone)",
+  render: () => <RefusedStartShowcase desktop={false} />,
+});
+
+export const RefusedStartDesktop = meta.story({
+  name: "Queued Message, Start Refused (Desktop)",
+  render: () => <RefusedStartShowcase desktop />,
+  parameters: { appleDevice: { defaults: { device: "reset" } } },
 });

@@ -18,10 +18,13 @@ Source: `web/src/composerSourceMode.ts`, `web/src/composerExtensions.ts`.
 
 An eligible confirmed queue head is shown as outgoing; followers remain Queue rows. An ineligible head must not be skipped. Reordering followers preserves the outgoing head on the wire; a departed row lingers only until echo, draft or grace expiry.
 
+If the Machine refused a start for an earlier worker, the row keeps the reason and offers Reload session runtime. Only a person starts it, through the usual question.
+
 Source: `web/src/outgoingDelivery.ts`.
 
 - Verified-by: `test:web/src/outgoingDelivery.test.ts::only the confirmed queue head can be outgoing; every follower stays in Queue`
 - Verified-by: `test:web/src/outgoingDelivery.test.ts::an ineligible head leaves the whole queue in the panel; never skip to a follower`
+- Verified-by: `test:web/src/outgoingDelivery.test.ts::a refused start stays on its row with the reason and offers a reload`
 - Verified-by: `test:web/src/outgoingDelivery.test.ts::reordering the visible followers preserves the outgoing head on the wire`
 - Verified-by: `test:web/src/outgoingDelivery.test.ts::a row that left the queue lingers until its echo, a draft, or the grace ends`
 

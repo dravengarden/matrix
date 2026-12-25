@@ -4,6 +4,7 @@ import { createElement as h } from "react";
 import { renderToStaticMarkup as render } from "react-dom/server";
 import type { SessionMeta } from "./protocol";
 import {
+  RELOAD_HELP,
   START_TURN_LABEL,
   STOPPED_LABEL,
   resourceWaitLabel,
@@ -32,6 +33,27 @@ test("an interrupted session asks for a person and promises nothing by itself", 
   const stopped = { resource_wait: "any words", resource_wait_kind: "stopped" } as const;
   assert.equal(resourceWaitReason(stopped), STOPPED_LABEL);
   assert.equal(resourceWaitLabel(stopped), STOPPED_LABEL);
+});
+
+test("a refused start says why and that a reload helps, in the list too", () => {
+  const refused = {
+    resource_wait: "an earlier worker still runs",
+    resource_wait_kind: "reload",
+  } as const;
+  const words = `An earlier worker still runs. ${RELOAD_HELP}`;
+  assert.equal(resourceWaitReason(refused), words);
+  assert.equal(resourceWaitLabel(refused), words);
+  const session: SessionMeta = {
+    id: "s1",
+    title: "One",
+    provider: "claude-code",
+    cwd: "/work",
+    status: "exited",
+    ...refused,
+  };
+  const html = render(h(SessionUpdateBadge, { session }));
+  assert.match(html, new RegExp(RELOAD_HELP));
+  assert.doesNotMatch(html, /resources/);
 });
 
 test("the session list names the wait without calling it a resource problem", () => {
