@@ -1223,13 +1223,14 @@ before `matrix operator session-moves` moves the first one.
 
 1. The release that serves, the rollback target and the bootstrap release all have the
    settled pause: `session_pause_reason` in the Hub and `pause_reason` in an actor. That is
-   batch 48 or later.
-2. **Once one session has moved, nobody goes back below batch 48**, also not by hand and not
-   for a short time. The floor does not refuse this: earlier releases read the format
+   every release that contains commit c6af189b4. To check one:
+   `git merge-base --is-ancestor c6af189b4 <commit of the release>`.
+2. **Once one session has moved, nobody goes back to a release without that commit**, also
+   not by hand and not for a short time. The floor does not refuse this: earlier releases read the format
    `SESSIONS` too. But when one of them writes the state of an actor, the reason of a pause
    is gone, and from then on an agent or an automation can resume a queue whose prompts may
    already have been sent. The reason does not come back with a later release.
-3. If a release has to go anyway, choose one from batch 48 on. If there is none, first
+3. If a release has to go anyway, choose one that contains the commit. If there is none, first
    bring every session back (`session-moves` to the main Store), and check that the status
    lists none with an actor.
 
