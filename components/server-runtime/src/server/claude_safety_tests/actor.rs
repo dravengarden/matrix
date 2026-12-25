@@ -10,6 +10,7 @@ mod renamed;
 mod repeated;
 mod settled_pause;
 mod supervised;
+mod unseen;
 
 use std::{
     collections::VecDeque,

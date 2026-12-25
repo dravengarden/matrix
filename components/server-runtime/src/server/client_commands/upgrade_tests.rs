@@ -328,6 +328,59 @@ async fn an_update_waits_for_a_prompt_and_its_turn_and_repeats_neither() {
     }
 }
 
+/// The actor has stored that the prompt leaves, and the Hub has not heard of it. The
+/// update takes the session for idle and goes on. The prompt has not left yet, and
+/// cannot while the worker is replaced. Once it has the slot, the update waits.
+#[tokio::test]
+async fn an_update_before_the_hub_hears_of_a_prompt_costs_no_prompt() {
+    for has_slot in [false, true] {
+        let mut test = Upgrade::new(ACTOR, true).await;
+        let hub = test.desk.hub().clone();
+        test.wish().await;
+        test.pause(true).await;
+        test.ready().await;
+        until("the turn is over", || {
+            let state = state_of(&test.desk.host, ACTOR);
+            state.status == RuleStatus::Running
+                && !state.flight.taken
+                && !hub.session_has_in_flight_prompt(ACTOR)
+        })
+        .await;
+        let before = hub.actor_view(ACTOR).unwrap();
+        test.pause(false).await;
+        test.desk.drain().await;
+        assert_eq!(test.sent().as_deref(), Some("a"));
+        assert!(hub.session_has_in_flight_prompt(ACTOR));
+        hub.show_actor(ACTOR, Some(before));
+        assert!(!hub.session_has_in_flight_prompt(ACTOR), "the gap");
+
+        let prompt = || crate::core::ActorPrompt {
+            text: "text of a".into(),
+            content: Vec::new(),
+            cmid: Some("a".into()),
+            attempt: crate::core::attempt_cmid(ACTOR, 1, 1),
+            epoch: 1,
+            supervision: None,
+            requested: false,
+            origin: None,
+            trigger: crate::prompt_origin::DeliveryOrigin::Owner,
+        };
+        let slot = has_slot.then(|| hub.begin_actor_prompt(ACTOR, prompt()).unwrap());
+        test.round().await;
+        if has_slot {
+            assert!(test.waits());
+            assert_eq!(test.release(), "1.0.0");
+            assert_eq!(hub.status(ACTOR), Some(Status::Running));
+        } else {
+            assert_eq!(test.release(), "1.1.0");
+            assert_eq!(hub.status(ACTOR), Some(Status::Starting));
+            assert!(hub.begin_actor_prompt(ACTOR, prompt()).is_err());
+        }
+        drop(slot);
+        test.end().await;
+    }
+}
+
 /// Without a worker only the binding changes, and the queue stays as it is.
 #[tokio::test]
 async fn a_session_without_a_worker_only_gets_a_new_binding() {
