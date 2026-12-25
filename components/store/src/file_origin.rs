@@ -191,6 +191,8 @@ struct Observed {
 pub struct Origins {
     dir: OnceLock<PathBuf>,
     files: parking_lot::Mutex<BTreeMap<DataFile, Observed>>,
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) seeded_main: AtomicBool,
     main_was_locked: AtomicBool,
 }
 
@@ -299,6 +301,9 @@ impl Origins {
             db.execute_batch("PRAGMA auto_vacuum=INCREMENTAL; PRAGMA synchronous=FULL")?;
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             let empty = !has_table(&tx, "_sqlx_migrations")?;
+            // A test template supplies the schema before the first origin observation.
+            #[cfg(any(test, feature = "test-support"))]
+            let empty = empty || self.seeded_main.load(Ordering::Relaxed);
             let marked = is_marked(&tx)?;
             let observed = self.observe(&tx, DataFile::Main, marked, empty, now_ms())?;
             tx.commit()?;

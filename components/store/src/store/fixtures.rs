@@ -1,5 +1,7 @@
 //! Fixtures shared by the store's tests and the base crate's Hub tests.
 
+pub(super) mod template;
+
 use sqlx::postgres::PgPool;
 
 use super::{StorageBackend, Store};
