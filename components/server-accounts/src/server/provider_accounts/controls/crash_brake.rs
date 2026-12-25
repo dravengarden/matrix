@@ -271,7 +271,7 @@ pub(super) struct Brake {
 /// that a person sent.
 #[derive(Default)]
 struct ByHand {
-    /// The client message ids of a person who is signed in.
+    /// The ids that the first prompt can have which came with the session.
     prompts: Vec<String>,
     /// The one of them that is on its way.
     leaves: Option<String>,
@@ -295,13 +295,15 @@ impl Brake {
         (!rest.is_zero()).then_some(rest)
     }
 
-    /// Whether `prompt` may start `session` now. `take` when it leaves.
-    fn admits(&self, session: &str, prompt: &str, take: bool) -> bool {
+    /// Whether `prompt` may start `session` now. `sent`: a person sent it by hand.
+    /// `take` when it leaves.
+    fn admits(&self, session: &str, prompt: &str, sent: bool, take: bool) -> bool {
         let mut by_hand = self.by_hand.lock();
         let Some(session) = by_hand.get_mut(session) else {
             return false;
         };
-        let admits = !session.started && session.prompts.iter().any(|id| id == prompt);
+        let sent = sent || session.prompts.iter().any(|id| id == prompt);
+        let admits = sent && !session.started;
         if admits && take {
             session.leaves = Some(prompt.to_owned());
         }
@@ -361,13 +363,18 @@ pub(super) fn holds_back(state: &AppState, meta: &SessionMeta, take: bool, asked
     if state.supervisor.has_live_worker(&meta.id) {
         return *asked == Asked::Nobody;
     }
-    !matches!(asked, Asked::Person(prompt) if brake.admits(&meta.id, prompt, take))
+    let Asked::Person(prompt) = asked else {
+        return true;
+    };
+    let sent = state.hub.sent_by_hand(&meta.id, prompt);
+    !brake.admits(&meta.id, prompt, sent, take)
 }
 
 /// `session` is about to be made for `auth`. Only a person who is signed in at a
 /// browser or an app makes it by hand; programs can have any other credential of
 /// a person. `prompts`: the ids that its first prompt can have, if that person
-/// sends one with it.
+/// sends one with it. Later ones count when the queue has admitted them
+/// ([`crate::core::signed_in`]).
 pub fn opened_by_hand(
     state: &AppState,
     auth: &AuthenticatedProductRequest,
@@ -382,17 +389,6 @@ pub fn opened_by_hand(
             ..ByHand::default()
         };
         brake.by_hand.lock().insert(session.to_owned(), made);
-    }
-}
-
-/// A person who is signed in ([`opened_by_hand`]) sends `prompt` to `session`.
-/// Call it before the prompt is queued. Who has it queued says less: a program
-/// with a device credential counts as its owner.
-pub fn asked_by_hand(state: &AppState, session: &str, prompt: &str) {
-    if let Some(brake) = state.account_controls.crash_brake.get()
-        && let Some(session) = brake.by_hand.lock().get_mut(session)
-    {
-        session.prompts.push(prompt.to_owned());
     }
 }
 

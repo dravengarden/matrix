@@ -211,17 +211,8 @@ pub fn command_authored_cmid(cmd: &Inbound) -> Option<String> {
 
 pub use residency::command_session_id;
 
-/// `by_hand`: a person is signed in on the connection that sends `text`.
-pub fn note_by_hand(state: &AppState, by_hand: bool, text: &str) {
-    if by_hand
-        && let Ok(Inbound::Submit {
-            session_id,
-            cmid: Some(cmid),
-            ..
-        }) = serde_json::from_str(text)
-    {
-        provider_accounts::controls::asked_by_hand(&state.accounts, &session_id, &cmid);
-    }
+pub fn is_submit(command: &serde_json::Result<Inbound>) -> bool {
+    matches!(command, Ok(Inbound::Submit { .. }))
 }
 
 /// Take or release this connection's queue edit hold.

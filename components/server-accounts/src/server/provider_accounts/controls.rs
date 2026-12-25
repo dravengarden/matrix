@@ -49,7 +49,7 @@ pub use claude::{
 };
 pub use claude_restore::files_observed;
 pub use crash_brake::{
-    Starts, Uptime, asked_by_hand, braked, opened_by_hand, start_brake, start_held, waited_until_ms,
+    Starts, Uptime, braked, opened_by_hand, start_brake, start_held, waited_until_ms,
 };
 pub use dispatch::{before_dispatch, handoff};
 pub use quota::{

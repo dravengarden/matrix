@@ -79,7 +79,7 @@ pub use hub_events::FanoutFrame;
 pub use hub_queue::{
     AutomationDispatchToken, DraftTransferReservation, InFlightDispatchCmidGuard,
     PendingDraftTransferCommit, PendingRecoveryActivationCommit, PromptAdmission,
-    RecoveryActivationCommitStep, RecoveryActivationReservation, RecoveryReserveErr,
+    RecoveryActivationCommitStep, RecoveryActivationReservation, RecoveryReserveErr, signed_in,
 };
 mod hub_managed_calls;
 pub use hub_managed_calls::{
@@ -682,6 +682,8 @@ struct Session {
     dispatched_cmids: VecDeque<flight::Dispatched>,
     dispatched_origins: HashMap<String, crate::prompt_origin::PromptDispatchRecord>,
     dispatched_origin_order: VecDeque<String>,
+    /// See [`signed_in`].
+    sent_by_hand: VecDeque<String>,
     /// Single-use pending worker echoes `(origin, expected_blocks)`.
     pending_echoes: HashMap<String, (crate::prompt_origin::DeliveryOrigin, usize)>,
     pending_echo_order: VecDeque<String>,
@@ -2491,6 +2493,7 @@ impl Hub {
                         dispatched_cmids: VecDeque::new(),
                         dispatched_origins: HashMap::new(),
                         dispatched_origin_order: VecDeque::new(),
+                        sent_by_hand: VecDeque::new(),
                         pending_echoes: HashMap::new(),
                         pending_echo_order: VecDeque::new(),
                         active_echo: None,
@@ -3166,6 +3169,7 @@ impl Hub {
                     dispatched_cmids: VecDeque::new(),
                     dispatched_origins: HashMap::new(),
                     dispatched_origin_order: VecDeque::new(),
+                    sent_by_hand: VecDeque::new(),
                     pending_echoes: HashMap::new(),
                     pending_echo_order: VecDeque::new(),
                     active_echo: None,

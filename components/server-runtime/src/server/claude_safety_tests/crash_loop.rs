@@ -9,14 +9,15 @@ use std::time::{Duration, Instant};
 
 use axum::Extension;
 use axum::extract::{Path as Segment, State as Shared};
+use axum::http::StatusCode;
 use serde_json::json;
 
 use super::hub::{Gate, HubController};
 use super::login::MACHINE;
 use super::machine::Machine;
 use super::{Controller, End};
-use crate::core::Status;
 use crate::core::wait_reason::CRASH_LOOP;
+use crate::core::{self, Status};
 use crate::managed_calls::Request;
 use crate::managed_calls::lifecycle::{Record, State};
 use crate::managed_calls::service::{Choice, Ledger};
@@ -198,14 +199,23 @@ async fn send(
     text: &str,
 ) {
     let request = json!({"text": text, "operation": format!("{session}-{text}")});
+    let status = api_prompt(controller, auth, session, request).await;
+    assert!(status.is_success(), "{session}: {status}");
+}
+
+async fn api_prompt(
+    controller: &HubController,
+    auth: &AuthenticatedProductRequest,
+    session: &str,
+    request: serde_json::Value,
+) -> StatusCode {
     let sent = api_session_prompt(
         Shared(Arc::clone(controller.state())),
         Extension(auth.clone()),
         Segment(session.to_owned()),
         axum::Json(serde_json::from_value(request).unwrap()),
     );
-    let status = sent.await.status();
-    assert!(status.is_success(), "{session}: {status}");
+    sent.await.status()
 }
 
 /// The same with the connection of a client.
@@ -215,14 +225,21 @@ async fn send_connected(
     session: &str,
     text: &str,
 ) {
-    let (state, by_hand) = (controller.state(), auth.is_signed_in_person());
     let command = json!({"type": "submit", "session_id": session, "text": text,
         "cmid": format!("{session}-{text}")});
+    assert!(connected_command(controller, auth, &command).await);
+}
+
+async fn connected_command(
+    controller: &HubController,
+    auth: &AuthenticatedProductRequest,
+    command: &serde_json::Value,
+) -> bool {
+    let state = controller.state();
     let (command, mut held) = (command.to_string(), HashMap::new());
     let (principal, caller) = (&auth.principal, &auth.caller);
-    client_commands::note_by_hand(state, by_hand, &command);
     let done = client_ws::handle_command(state, principal, caller, &command, &mut held, None);
-    assert!(done.await);
+    core::signed_in(auth.is_signed_in_person(), done).await
 }
 
 /// The worker of `session` ends, and the Controller knows it.
@@ -294,6 +311,58 @@ async fn only_a_session_that_a_person_opens_by_hand_starts_during_a_loop() {
     tokio::time::sleep(ONE_START).await;
     assert_eq!(machine.settled().await.len(), 3);
     assert_eq!(machine.launches(), 2);
+}
+
+/// What a person sends counts only with the row that it makes. Under the same ID a
+/// device has one queued already, or queues one after the person was refused.
+#[tokio::test]
+async fn a_refused_or_repeated_prompt_of_a_person_starts_nothing() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let controller = looping(directory.path(), &machine, LONG).await;
+    let person = signed_in(RequestCaller::Person, true);
+    let device = signed_in(RequestCaller::Person, false);
+    let (connected, api) = (["ws-again", "ws-refused"], ["api-again", "api-refused"]);
+    for session in connected.into_iter().chain(api) {
+        create(&controller, &person, session).await;
+    }
+    for session in ["ws-again", "api-again"] {
+        send(&controller, &device, session, "go").await;
+        until_shown(&controller, session).await;
+    }
+    send_connected(&controller, &person, "ws-again", "go").await;
+    send(&controller, &person, "api-again", "go").await;
+
+    controller.trash("ws-refused", true).await;
+    let id = "ws-refused-go";
+    let command = json!({"type": "submit", "session_id": "ws-refused", "text": "go", "cmid": id});
+    assert!(!connected_command(&controller, &person, &command).await);
+    controller.trash("ws-refused", false).await;
+    let empty = json!({"text": "", "operation": "api-refused-go"});
+    let refused = api_prompt(&controller, &person, "api-refused", empty).await;
+    assert_eq!(refused, StatusCode::BAD_REQUEST);
+    for session in ["ws-refused", "api-refused"] {
+        send(&controller, &device, session, "go").await;
+        until_shown(&controller, session).await;
+    }
+    // Longer than a waiting prompt waits before it is tried again.
+    tokio::time::sleep(ONE_START).await;
+    assert_eq!(machine.launches(), 0, "{}", controller.explain().await);
+    assert!(machine.settled().await.is_empty());
+
+    // A row of the person still starts each of them, once it is the first.
+    for session in ["ws-refused", "api-refused"] {
+        controller.cancel(session, &format!("{session}-go")).await;
+    }
+    send_connected(&controller, &person, "ws-refused", "mine").await;
+    send(&controller, &person, "api-refused", "mine").await;
+    let started = async {
+        while machine.launches() < 2 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let started = tokio::time::timeout(Duration::from_secs(60), started).await;
+    assert!(started.is_ok(), "{}", controller.explain().await);
 }
 
 /// A new worker in place of one that runs is a start too. The old one goes on

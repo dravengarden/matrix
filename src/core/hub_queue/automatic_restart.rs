@@ -51,6 +51,25 @@ impl Asked {
     }
 }
 
+tokio::task_local! {
+    static SIGNED_IN: ();
+}
+
+/// How many prompts of each session [`Hub::sent_by_hand`] remembers. The first one
+/// that leaves is what counts.
+const SENT_BY_HAND: usize = 16;
+
+/// Run `sends`, one submit of a person. `by_hand`: that person is signed in at a
+/// browser or an app. The row that it adds to a queue is marked, under the lock that
+/// adds it, so a submit that is refused or repeats another one marks nothing.
+pub async fn signed_in<T>(by_hand: bool, sends: impl Future<Output = T>) -> T {
+    if by_hand {
+        SIGNED_IN.scope((), sends).await
+    } else {
+        sends.await
+    }
+}
+
 /// What a start nobody asked for has to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::core) enum Start {
@@ -87,6 +106,31 @@ impl Hub {
     pub fn asked_dispatch(&self, session: &str, cmid: Option<&str>) -> Asked {
         let record = cmid.and_then(|cmid| self.prompt_dispatch_record(session, cmid));
         Asked::of(cmid, record.map(|record| record.trigger).as_ref())
+    }
+
+    /// `row` is admitted now: remember it if a person sends it by hand.
+    pub(in crate::core) fn note_by_hand(s: &mut Session, row: &QueuedMessage) {
+        let owner = |by: &Option<crate::prompt_origin::DeliveryOrigin>| {
+            by.as_ref()
+                .is_some_and(crate::prompt_origin::DeliveryOrigin::is_owner)
+        };
+        if SIGNED_IN.try_with(|()| ()).is_ok()
+            && owner(&row.origin)
+            && owner(&row.initiator)
+            && let Some(cmid) = &row.cmid
+        {
+            if s.sent_by_hand.len() == SENT_BY_HAND {
+                s.sent_by_hand.pop_front();
+            }
+            s.sent_by_hand.push_back(cmid.clone());
+        }
+    }
+
+    /// Whether the prompt `cmid` came from [`signed_in`], since this process began.
+    #[must_use]
+    pub fn sent_by_hand(&self, session: &str, cmid: &str) -> bool {
+        self.inspect_session(session, |s| s.sent_by_hand.iter().any(|sent| sent == cmid))
+            .unwrap_or(false)
     }
 
     fn automatic_restart(&self, session_id: &str) -> Option<Restart> {

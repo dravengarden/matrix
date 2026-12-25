@@ -590,6 +590,7 @@ impl Hub {
             if duplicate.is_some() {
                 // fall through to addressed confirmation
             } else {
+                Self::note_by_hand(s, &row);
                 if wired
                     && Self::ready(s, true)
                     && s.queue.is_empty()

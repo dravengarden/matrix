@@ -625,8 +625,8 @@ pub async fn handle_ws(
                             }
                             continue;
                         }
-                        note_by_hand(&state, by_hand, &text);
-                        dispatch_ws_command(&state, &principal, &caller, &text, &mut held).await;
+                        let done = dispatch_ws_command(&state, &principal, &caller, &text, &mut held);
+                        crate::core::signed_in(by_hand && is_submit(&command), done).await;
                     }
                     // Other frame types (ping/pong/binary) are ignored.
                     Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Binary(_))) => {}

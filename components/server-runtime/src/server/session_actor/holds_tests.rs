@@ -92,7 +92,7 @@ const HOLDS: &[(&str, &str, &str, &str)] = &[
     ("H43", "src/remote_runtime/account_gate.rs", "admits", "e130cc2eebb8"),
     ("H43", "src/remote_runtime/account_gate.rs", "brakes", "e3b4bdea5ef7"),
     ("H24, H28, H43", "components/server-accounts/src/server/provider_accounts/controls/crash_brake.rs", "braked", "50339d6ccb39"),
-    ("H28", "components/server-accounts/src/server/provider_accounts/controls/crash_brake.rs", "holds_back", "1d3d473ff0de"),
+    ("H28", "components/server-accounts/src/server/provider_accounts/controls/crash_brake.rs", "holds_back", "33bafacd106b"),
     ("H42, H43", "src/remote_runtime/native_admission.rs", "reserve_for_write", "9c0b40e2f8ab"),
 ];
 

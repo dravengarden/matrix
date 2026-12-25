@@ -517,9 +517,6 @@ pub async fn api_session_prompt(
         .clone()
         .unwrap_or_else(|| format!("api:{}", uuid::Uuid::new_v4()));
     req.operation = Some(p10_op.clone());
-    if by_hand {
-        provider_accounts::controls::asked_by_hand(&state.accounts, &session_id, &p10_op);
-    }
     let p10_guard = match super::session_create_replay::p10_prepare_session_effect(
         &state,
         &info.meta,
@@ -541,7 +538,9 @@ pub async fn api_session_prompt(
         }
         response
     } else {
-        dispatch_prompt_under_fence(&state, &session_id, &caller, req, delivery)
+        let send =
+            async { dispatch_prompt_under_fence(&state, &session_id, &caller, req, delivery) };
+        crate::core::signed_in(by_hand, send).await
     };
     // Keep queued 202 prompts Prepared until actual worker delivery in `dispatch_admitted`.
     // Only settle pre-queue refusals (4xx -> NonDispatch) or unexpected server errors here.
