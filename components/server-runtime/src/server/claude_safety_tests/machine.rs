@@ -82,6 +82,8 @@ struct State {
     loses_prompts: bool,
     /// The command of the last one.
     lost_prompt: Option<String>,
+    /// Every prompt is refused, for this reason.
+    refuses: Option<&'static str>,
     /// Keep every event of a worker from the Controller until it connects anew.
     holds_events: bool,
     /// Still answer commands while it does.
@@ -251,6 +253,11 @@ impl Machine {
     /// Lose (or stop losing) every prompt before a worker has it.
     pub(super) fn lose_prompts(&self, lose: bool) {
         self.0.lock().loses_prompts = lose;
+    }
+
+    /// Refuse (or stop refusing) every prompt, and say so twice.
+    pub(super) fn refuse_prompts(&self, reason: Option<&'static str>) {
+        self.0.lock().refuses = reason;
     }
 
     pub(super) fn lost_prompt(&self) -> Option<String> {
@@ -814,11 +821,27 @@ fn command_received(state: &mut State, command: CoreCommand) {
                     reason: Some(CRASHED_REFUSAL.into()),
                 });
             }
-            state.delivered.push(Delivered {
-                session: session_id.clone(),
-                id: cmid.clone().unwrap_or_default(),
-                text,
-            });
+            let refuses = state.refuses;
+            // Behind an unclear refusal the agent may have the prompt.
+            if refuses.is_none_or(|reason| reason.starts_with("delivery_ambiguous:")) {
+                state.delivered.push(Delivered {
+                    session: session_id.clone(),
+                    id: cmid.clone().unwrap_or_default(),
+                    text,
+                });
+            }
+            if let Some(reason) = refuses {
+                for _ in 0..2 {
+                    state.send(Frame::CommandAck {
+                        busy: None,
+                        session_id: session_id.clone(),
+                        command_id: command_id.clone(),
+                        accepted: false,
+                        reason: Some(reason.into()),
+                    });
+                }
+                return;
+            }
             let echo = json!({
                 "sessionUpdate": "user_message_chunk", "content": content.first(),
             });
