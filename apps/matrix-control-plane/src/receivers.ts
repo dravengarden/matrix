@@ -68,7 +68,7 @@ const WORK_TEXTS = {
   waits: {
     title: "Automatic work waits",
     body:
-      "It waits until you release it on the host of this Home; there is no button for that yet. " +
+      "It waits until you release it on the host of this Home. " +
       "Your own prompts still go through.",
   },
   slowed: { title: "Automatic work is slowed", body: "It goes on slowly by itself." },

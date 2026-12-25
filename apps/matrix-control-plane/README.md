@@ -44,8 +44,8 @@ Home                                       Cloudflare
   object first sees the setting. A wrong key or a unit that never started looks like this.
 - Only reports of the Home itself, over the whole 5 minutes, end its silence.
 - **Alarms of Matrix** come in the report. Each `(incident, state)` of a Home is told once. It
-  is stored together with its place in the outbox, and only then confirmed to Matrix, which
-  offers it until then. So one alarm reaches Hermes at most about 90 seconds after the hold,
+  is stored together with its place in the outbox. The answer that confirms it leaves only
+  after that is durable, and Matrix offers the alarm until then. What is owed is never dropped. So one alarm reaches Hermes at most about 90 seconds after the hold,
   while the cloud is reachable. After a start of the host it is one minute more.
 - Only the end that Matrix gives closes the episode, never the absence of an alarm. One
   exception: Matrix forgets a `writer_stuck` when it is started again. It is ended here when

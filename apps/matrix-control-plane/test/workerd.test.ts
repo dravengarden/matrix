@@ -425,6 +425,31 @@ test("an alarm of Matrix goes through the reporter, and Matrix gets to know it",
   expect(some[0]).toEqual({ incident: many[0]?.incident ?? "", state: "opened" });
 }, 60_000);
 
+test("a confirmed alarm of Matrix survives a crash before Hermes has it, and comes once", async () => {
+  await using cloud = new Cloud("confirmed", {
+    timing: { ...times, late_ms: MINUTE, silent_ms: 2 * MINUTE, retry_ms: 1500 },
+  });
+  cloud.hermes = "down";
+  const entry = newEntry(1);
+  const { incident, state } = entry;
+  // Matrix hears "stored" and never offers it again. The process is killed right after that.
+  expect(await cloud.report("home-1", { alarms: listed(entry) })).toEqual(
+    accepted("healthy", [{ incident, state }]),
+  );
+  await cloud.restart();
+  expect(cloud.told).toEqual([]);
+  // Killed again after Hermes has taken it, but before its answer has arrived.
+  cloud.hermes = "loses answers";
+  await cloud.until(() => cloud.told.length > 0);
+  await cloud.restart();
+  cloud.hermes = "up";
+  const before = cloud.attempts;
+  await cloud.until(() => cloud.attempts > before);
+  await Bun.sleep(2000);
+  expect(cloud.attempts).toBe(before + 1);
+  expect(cloud.titles).toEqual(["Automatic work waits: home-1"]);
+}, 30_000);
+
 test("without the directories the reporter still reports", async () => {
   await using cloud = new Cloud("no-files");
   await using matrix = Bun.serve({
