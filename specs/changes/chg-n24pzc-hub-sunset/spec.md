@@ -3850,8 +3850,7 @@ Built for commands:
 - Verified-by: `test:components/server-runtime/src/server/background_commands/leased/tests.rs::nobody_starts_or_tells_anything_while_every_session_is_held`
 
 **Calls.** The order was decided by the coordinator on 2026-12-25. The steps are those
-of the table above, with these differences. Until all of it is built, a session that has
-moved starts no call (`session_has_moved`).
+of the table above, with these differences.
 
 - **Who holds.** The parent has the lease as owner. A new child belongs to the Hub, and
   its open call keeps it there. Afterwards it is an ordinary session, and may move. If it
@@ -3892,6 +3891,29 @@ moved starts no call (`session_has_moved`).
   call whose child may have its prompt already never gets a second one.
 - **Who may approve:** a person, through the request that the approval prompt sends. No
   message of an actor, a Pack or an agent decides one.
+
+Built for calls. After `WORK` a waiting launch cannot be cancelled yet: the actor of the
+approvals needs a step for it before that writer.
+
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/leased/tests.rs::a_call_starts_with_a_lease_and_its_end_is_told_once`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/leased/tests.rs::a_crash_at_any_step_of_an_admission_starts_a_call_at_most_once`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/leased/tests.rs::a_crash_while_the_end_of_a_call_is_told_tells_it_once`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/leased/tests.rs::a_call_waits_while_its_session_is_held_or_moves`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/leased/tests.rs::no_call_starts_while_every_session_is_held`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/leased/tests.rs::a_queued_call_without_its_lease_fails_and_does_not_start`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/leased/tests.rs::a_result_that_was_read_takes_the_notice_of_the_call_back`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/leased/tests.rs::a_child_with_an_actor_grants_a_lease_of_its_own`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/leased/tests.rs::a_call_of_the_hub_has_no_lease_and_takes_the_ordinary_way`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/approval/waiting_launch/tests.rs::an_approved_launch_waits_for_its_session_and_starts_once`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/approval/waiting_launch/tests.rs::a_launch_that_was_recorded_is_not_repeated`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/approval/waiting_launch/tests.rs::a_person_can_take_a_waiting_launch_back_and_nothing_else`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/approval/waiting_launch/tests.rs::a_declined_call_is_told_once_by_the_actor`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/approval/waiting_launch/tests.rs::only_a_person_approves`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/approval/waiting_launch/tests.rs::nothing_but_the_answer_of_a_person_decides`
+- Verified-by: `test:components/store/src/store/managed_calls/approvals/launch_tests.rs::a_launch_and_its_withdrawal_exclude_each_other`
+- Verified-by: `test:components/server-runtime/src/server/session_actor/import/tests.rs::a_session_with_a_pending_approval_stays_on_either_side`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/actor/approved_calls.rs::approved_calls_start_one_by_one_after_a_hold`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/calls.rs::a_session_goes_home_and_back_between_two_calls`
 
 **The format `WORK` after that.** Decided by the coordinator on 2026-12-24: notices,
 watches, tasks, calls and workflows are one format, because the end of a work and its
