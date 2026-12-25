@@ -3139,6 +3139,7 @@
   "src/core/lost_handoffs.rs": {
     "call:mutate_in_flight_prompts": 1,
     "call:park_recovery_draft": 1,
+    "call:park_uncertain_prompt": 1,
     "call:park_with_actor": 1,
     "call:remove_draft_if_unchanged": 1,
     "call:retire_lost_handoff": 1
@@ -3500,6 +3501,7 @@
     "call:commit_undelivered_notice_requeue": 2,
     "call:note_notice_refused": 1,
     "call:park_recovery_draft": 1,
+    "call:park_uncertain_prompt": 1,
     "call:release_rejected_settled_notice_dispatch": 1,
     "call:set_status": 4,
     "ordering:pending_commit_lock": 2

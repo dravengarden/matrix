@@ -147,8 +147,14 @@ async fn a_prompt_that_a_worker_leaves_later_becomes_one_draft() {
     handoff["dispatch_boot_id"] = controller.hub.boot_id().into();
     let saved = controller
         .hub
-        .admit_durable_in_flight_prompt(SESSION, "command", handoff);
+        .admit_durable_in_flight_prompt(SESSION, "command", handoff.clone());
     assert!(saved.unwrap().unwrap().await.unwrap().unwrap());
+    let kept = crate::store::InFlightPromptOp::Upsert {
+        command_id: "command".into(),
+        prompt: handoff,
+        update_pending_queue: false,
+    };
+    (controller.hub).mirror_in_flight_op_memory_only(SESSION, &kept);
     tokio::time::sleep(Duration::from_secs(2)).await;
     // Its worker is there, or has not accepted it.
     controller.hub.worker_left(SESSION, |_| true);

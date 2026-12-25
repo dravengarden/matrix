@@ -888,6 +888,15 @@ impl Rules for Session {
 }
 
 impl Turn<'_> {
+    /// What became of a prompt that left before.
+    fn learns(&mut self, command: Command) {
+        match command {
+            Command::Inherited { new, origin } => self.inherited(new, origin),
+            Command::Shown { cmid, origin } => self.shown(&cmid, &origin),
+            _ => {}
+        }
+    }
+
     fn stops(&mut self, command: Command) {
         match command {
             Command::AskStop { by } => self.ask_stop(&by),
@@ -997,12 +1006,8 @@ impl Turn<'_> {
                 self.reopen(notice, stored);
                 Ok(())
             }
-            Command::Inherited { new, origin } => {
-                self.inherited(new, origin);
-                Ok(())
-            }
-            Command::Shown { cmid, origin } => {
-                self.shown(&cmid, &origin);
+            command @ (Command::Inherited { .. } | Command::Shown { .. }) => {
+                self.learns(command);
                 Ok(())
             }
             Command::TurnStarted { turn } => self.turn_started(turn),
