@@ -798,3 +798,4 @@ export function runMobileSessionSwitchBrowserConformance(): Promise<string[]> {
 export { runContinuityFollowupsBrowserConformance } from "./continuityFollowupsBrowserConformance";
 export { runTranscriptRestoreDeadlineBrowserConformance, runTranscriptLongTouchBrowserConformance, runTranscriptExpansionHandoffBrowserConformance } from "./transcript/transcriptAnomalyBrowserConformance";
 export { runMobileSuccessorSwitchBrowserConformance, runSuccessorSwitchBrowserConformance } from "./successorSwitchBrowserConformance";
+export { mountReaderDockFixture, runReaderDockBrowserConformance } from "./desktop/reader/readerDockBrowserConformance";

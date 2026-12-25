@@ -50,10 +50,8 @@ import {
   PaneControlDock,
   PaneControlDockDivider,
   Progress,
-  UI_RADIUS,
   UI_TYPE,
   uiSize,
-  useUiTokens,
 } from "../../ui";
 import { transcriptReaderCursorSx } from "../desktopFocusPrimitives";
 import { DesktopCommandContext } from "../commands/commandRegistryStore";
@@ -496,6 +494,26 @@ function ViewControls({
   );
 }
 
+const MAX_UNREAD = "99+";
+
+/** Between the arrow and its key. The slot always has the width of the widest
+ * count, so no control in the row moves when a count appears or grows. */
+function UnreadCount({ count }: { count: number }) {
+  return (
+    <Box
+      component="span"
+      sx={{
+        display: "inline-grid",
+        justifyItems: "center",
+        fontVariantNumeric: "tabular-nums",
+        "&::after": { content: `"${MAX_UNREAD}"`, height: 0, visibility: "hidden" },
+      }}
+    >
+      {count > 0 && <span data-reader-new-count="">{count > 99 ? MAX_UNREAD : count}</span>}
+    </Box>
+  );
+}
+
 function FollowControl({
   following,
   newCount,
@@ -509,13 +527,11 @@ function FollowControl({
   inScope: boolean;
   onClick: () => void;
 }) {
-  const tokens = useUiTokens();
   const label = following
     ? "Stay here (hold auto-follow)"
     : newCount
       ? `Jump to latest (${newCount} new)`
       : "Jump to latest";
-  const showUnread = !following && newCount > 0;
   return (
     <Box
       data-cockpit-follow={paneId}
@@ -524,44 +540,8 @@ function FollowControl({
       sx={{ display: "flex" }}
     >
       <DockAction
-        icon={
-          showUnread ? (
-            <Box
-              component="span"
-              sx={{ position: "relative", display: "inline-flex" }}
-            >
-              <ArrowDownwardOutlined />
-              <Box
-                component="span"
-                data-reader-new-count=""
-                aria-hidden
-                sx={{
-                  // On the button's corner: a growing count keeps the row.
-                  position: "absolute",
-                  left: `calc(100% - ${uiSize(5)})`,
-                  bottom: `calc(100% - ${uiSize(5)})`,
-                  zIndex: 1,
-                  px: uiSize(4),
-                  height: uiSize(14),
-                  display: "inline-grid",
-                  placeItems: "center",
-                  fontSize: UI_TYPE.xs,
-                  lineHeight: 1,
-                  fontVariantNumeric: "tabular-nums",
-                  color: tokens.accent.fg,
-                  bgcolor: tokens.accent.softBg,
-                  borderRadius: `${UI_RADIUS.inset}px`,
-                }}
-              >
-                {newCount > 99 ? "99+" : newCount}
-              </Box>
-            </Box>
-          ) : following ? (
-            <PushPinOutlined />
-          ) : (
-            <ArrowDownwardOutlined />
-          )
-        }
+        icon={following ? <PushPinOutlined /> : <ArrowDownwardOutlined />}
+        text={<UnreadCount count={following ? 0 : newCount} />}
         label={label}
         shortcut={following ? "F" : "G"}
         inScope={inScope}

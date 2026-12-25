@@ -1032,9 +1032,11 @@
     "call:trash_facts": 1,
     "setting:SESSION_DELIVERY_HOLD_PREFIX": 1
   },
+  "components/server-runtime/src/server/session_actor/import/rehearsal.rs": {
+    "call:trash_facts": 2
+  },
   "components/server-runtime/src/server/session_actor/reports.rs": {
-    "call:release_actor_edit": 1,
-    "call:release_edit": 2,
+    "call:release_edit": 3,
     "call:schedule_wakeup_at": 1
   },
   "components/server-runtime/src/server/session_actor/returning.rs": {
