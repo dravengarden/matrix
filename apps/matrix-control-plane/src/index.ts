@@ -63,4 +63,8 @@ export default {
       headers: { "cache-control": "no-store" },
     });
   },
+
+  async scheduled(_controller, env): Promise<void> {
+    await env.FLEET.getByName("fleet").look();
+  },
 } satisfies ExportedHandler<Env>;

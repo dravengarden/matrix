@@ -4,7 +4,7 @@
 export type Priority = "P1" | "P2" | "P3";
 
 export type AlarmCause =
-  | { readonly kind: "home_silent"; readonly reason: "no_report" }
+  | { readonly kind: "home_silent"; readonly reason: "no_report" | "never_reported" }
   | { readonly kind: "matrix_not_answering"; readonly reason: "failing" | "unreachable" };
 
 export type AlarmKind = AlarmCause["kind"];

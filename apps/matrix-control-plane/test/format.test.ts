@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import type { Alarm, Delivery } from "../src/alarm";
 import { hermesEvent, hermesReceiver } from "../src/receivers";
 import { MAX_REPORT_BYTES, parseReport } from "../src/report";
-import { nodeKeys, receiver, TIMING, timing } from "../src/settings";
+import { nodeKeys, receiver, receiverName, TIMING, timing } from "../src/settings";
 import { newKey, newReport } from "./fixtures";
 
 const report = newReport("home-1", 1);
@@ -53,15 +53,18 @@ test("wrong settings are refused, not replaced by a default", () => {
   expect(timing({})).toBe(TIMING);
   expect(() => timing({ TIMING: "{}" })).toThrow();
   const send = () => Promise.reject(new Error("not used"));
-  const good = { RECEIVER: "hermes", HERMES_URL: "https://hermes.example", HERMES_TOKEN: "t" };
-  expect(receiver(good, send)).toBeDefined();
+  const good = { HERMES_URL: "https://hermes.example", HERMES_TOKEN: "t" };
+  expect(receiver(good, "hermes", send)).toBeDefined();
   for (const wrong of [
     {},
-    { ...good, RECEIVER: "other" },
     { ...good, HERMES_URL: "http://hermes.example" },
     { ...good, HERMES_TOKEN: "" },
   ]) {
-    expect(() => receiver(wrong, send)).toThrow();
+    expect(() => receiver(wrong, "hermes", send)).toThrow();
+  }
+  expect(receiverName({ RECEIVER: "log" })).toBe("log");
+  for (const RECEIVER of [undefined, "", "other"]) {
+    expect(() => receiverName({ RECEIVER })).toThrow();
   }
 });
 
@@ -129,7 +132,10 @@ test("only an answer that says accepted counts as accepted", async () => {
   for (const [answer, outcome] of cases) {
     const target = hermesReceiver("https://hermes.example/api/events", "secret", (request) => {
       expect(request.headers.get("authorization")).toBe("Bearer secret");
-      return Promise.try(answer);
+      return Promise.try(async () => {
+        const response = answer();
+        return { status: response.status, text: await response.text() };
+      });
     });
     expect(await target.deliver(opened)).toBe(outcome);
   }

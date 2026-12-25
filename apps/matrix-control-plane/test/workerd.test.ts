@@ -5,6 +5,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { convertV4MiniflareOptions, Miniflare, Response } from "miniflare";
+import type { Meter } from "./worker/meter";
 import type { Timing } from "../src/settings";
 import { isFields } from "../src/values";
 import { MINUTE, newKey, newReport, signed } from "./fixtures";
@@ -22,14 +23,19 @@ const times: Timing = {
 
 let scratch = "";
 let script = "";
+let metered = "";
 
 beforeAll(async () => {
   scratch = await mkdtemp(join(tmpdir(), "control-plane-"));
-  const build = await Bun.build({
-    entrypoints: [join(directory, "src/index.ts")],
-    external: ["cloudflare:workers"],
-  });
-  script = (await build.outputs[0]?.text()) ?? "";
+  const build = async (entry: string) => {
+    const { outputs } = await Bun.build({
+      entrypoints: [join(directory, entry)],
+      external: ["cloudflare:workers"],
+    });
+    return (await outputs[0]?.text()) ?? "";
+  };
+  script = await build("src/index.ts");
+  metered = await build("test/worker/metered.ts");
 });
 
 afterAll(() => rm(scratch, { recursive: true, force: true }));
@@ -39,51 +45,80 @@ interface Told {
   readonly title: unknown;
 }
 
+interface Setup {
+  readonly nodes: readonly ("home-1" | "home-2")[];
+  readonly receiver: "hermes" | "log";
+  readonly timing: Timing;
+  /** The program with the counters of test/worker/metered.ts. */
+  readonly meter: boolean;
+}
+
 class Cloud implements AsyncDisposable {
-  readonly #options;
+  readonly #name: string;
+  #setup: Setup = { nodes: ["home-1"], receiver: "hermes", timing: times, meter: false };
   #runtime: Miniflare;
   readonly told: Told[] = [];
   hermes: "up" | "down" | "loses answers" = "up";
   attempts = 0;
 
-  constructor(name: string, change: Partial<Timing> = {}) {
-    this.#options = convertV4MiniflareOptions({
-      modules: true,
-      script,
-      compatibilityDate: "2026-06-01",
-      durableObjects: { FLEET: { className: "Fleet", useSQLite: true } },
-      resourcePersistencePath: join(scratch, name),
-      bindings: {
-        NODES: JSON.stringify({
-          "home-1": keys["home-1"].pinned,
-          "home-2": keys["home-2"].pinned,
-        }),
-        RECEIVER: "hermes",
-        HERMES_URL: "https://hermes.example/api/events",
-        HERMES_TOKEN: "test",
-        TIMING: JSON.stringify({ ...times, ...change }),
-      },
-      outboundService: async (request) => {
-        this.attempts++;
-        const event: unknown = await request.json();
-        if (this.hermes === "down" || !isFields(event)) return new Response(null, { status: 503 });
-        const known = this.told.some(({ id }) => id === event["id"]);
-        if (!known) this.told.push({ id: event["id"], title: event["title"] });
-        if (this.hermes === "loses answers") return new Response(null, { status: 502 });
-        return Response.json({ accepted: true }, { status: 202 });
-      },
-    });
-    this.#runtime = new Miniflare(this.#options);
+  constructor(name: string, change: Partial<Setup> = {}) {
+    this.#name = name;
+    this.#runtime = this.#start(change);
+  }
+
+  #start(change: Partial<Setup>): Miniflare {
+    this.#setup = { ...this.#setup, ...change };
+    const { nodes, receiver, timing, meter } = this.#setup;
+    return new Miniflare(
+      convertV4MiniflareOptions({
+        modules: true,
+        script: meter ? metered : script,
+        compatibilityDate: "2026-06-01",
+        durableObjects: { FLEET: { className: "Fleet", useSQLite: true } },
+        resourcePersistencePath: join(scratch, this.#name),
+        bindings: {
+          NODES: JSON.stringify(Object.fromEntries(nodes.map((node) => [node, keys[node].pinned]))),
+          RECEIVER: receiver,
+          HERMES_URL: "https://hermes.example/api/events",
+          HERMES_TOKEN: "test",
+          TIMING: JSON.stringify(timing),
+        },
+        outboundService: async (request) => {
+          this.attempts++;
+          const event: unknown = await request.json();
+          if (this.hermes === "down" || !isFields(event)) {
+            return new Response(null, { status: 503 });
+          }
+          const known = this.told.some(({ id }) => id === event["id"]);
+          if (!known) this.told.push({ id: event["id"], title: event["title"] });
+          if (this.hermes === "loses answers") return new Response(null, { status: 502 });
+          return Response.json({ accepted: true }, { status: 202 });
+        },
+      }),
+    );
+  }
+
+  async meter(): Promise<Meter> {
+    const objects = await this.#runtime.getDurableObjectNamespace("FLEET");
+    const response = await objects.get(objects.idFromName("fleet")).fetch("https://meter/");
+    const answer = await response.json();
+    return answer as Meter;
+  }
+
+  /** What the cron trigger of the deployment does. */
+  async cron(): Promise<void> {
+    await (await this.#runtime.getWorker()).scheduled({ cron: "*/5 * * * *" });
   }
 
   get titles(): unknown[] {
     return this.told.map(({ title }) => title);
   }
 
-  async restart(whileDown: () => Promise<unknown> = () => Promise.resolve()): Promise<void> {
+  /** Also what a deployment with other settings does. */
+  async restart(change: Partial<Setup> = {}, down_ms = 0): Promise<void> {
     await this.#runtime.dispose();
-    await whileDown();
-    this.#runtime = new Miniflare(this.#options);
+    await Bun.sleep(down_ms);
+    this.#runtime = this.#start(change);
     await this.#runtime.ready;
   }
 
@@ -123,14 +158,14 @@ class Cloud implements AsyncDisposable {
 }
 
 test("silence, return, and a second Home that goes on", async () => {
-  await using cloud = new Cloud("silence");
+  await using cloud = new Cloud("silence", { nodes: ["home-1", "home-2"] });
   expect(await cloud.report("home-1")).toEqual({ accepted: true, state: "healthy" });
   await cloud.keepReporting("home-2", 3000);
   expect(cloud.titles).toEqual(["Home is silent: home-1"]);
   expect(await cloud.report("home-1")).toEqual({ accepted: true, state: "back" });
   await cloud.keepReporting("home-1", 700);
   await cloud.until(() => cloud.told.length > 1);
-  expect(cloud.titles).toEqual(["Home is silent: home-1", "Home reports again: home-1"]);
+  expect(cloud.titles).toEqual(["Home is silent: home-1", "Ended: Home is silent: home-1"]);
 }, 20_000);
 
 test("silence that begins while the object is not running is still found", async () => {
@@ -138,7 +173,7 @@ test("silence that begins while the object is not running is still found", async
   await cloud.report("home-1");
   const seen = signed(newReport("home-1", Date.now() + 1), keys["home-1"]);
   expect((await cloud.post(seen)).status).toBe(200);
-  await cloud.restart(() => Bun.sleep(2000));
+  await cloud.restart({}, 2000);
   // Nobody sends a request: the stored timer alone has to wake the object.
   await cloud.until(() => cloud.told.length > 0);
   await cloud.restart();
@@ -165,7 +200,7 @@ test("an alarm survives a receiver that is down and a restart meanwhile", async 
 }, 20_000);
 
 test("only a report signed by the node that it names is accepted", async () => {
-  await using cloud = new Cloud("identity");
+  await using cloud = new Cloud("identity", { nodes: ["home-1", "home-2"] });
   const report = newReport("home-1", Date.now());
   const good = signed(report, keys["home-1"]);
   const other = JSON.stringify({ ...report, seq: report.seq + 1 });
@@ -184,6 +219,48 @@ test("only a report signed by the node that it names is accepted", async () => {
   expect((await fetch(new URL("/", await cloud.url()))).status).toBe(404);
   expect((await cloud.post(good)).status).toBe(200);
   expect((await cloud.post(good)).status).toBe(409);
+}, 20_000);
+
+test("another receiver gets only new alarms; Hermes still gets what it was owed", async () => {
+  await using cloud = new Cloud("receivers");
+  cloud.hermes = "down";
+  await cloud.report("home-1");
+  await cloud.until(() => cloud.attempts > 0);
+  await cloud.restart({ receiver: "log" });
+  await Bun.sleep(500);
+  cloud.hermes = "up";
+  await cloud.until(() => cloud.told.length > 0);
+  expect(cloud.titles).toEqual(["Home is silent: home-1"]);
+}, 20_000);
+
+test("a silent Home that is taken out of the settings ends its incident", async () => {
+  await using cloud = new Cloud("removed", { nodes: ["home-1", "home-2"] });
+  await cloud.report("home-1");
+  await cloud.report("home-2");
+  await cloud.until(() => cloud.told.length === 2);
+  // home-2 is silent too: no report and no timer comes any more.
+  await cloud.restart({ nodes: ["home-2"] });
+  await cloud.cron();
+  await cloud.until(() => cloud.told.length > 2);
+  expect(cloud.titles[2]).toBe("Ended: Home is silent: home-1");
+}, 20_000);
+
+test("a Home that is in the settings and never reports is an alarm", async () => {
+  await using cloud = new Cloud("never", { nodes: ["home-1", "home-2"] });
+  await cloud.cron();
+  // A wrong key: the request is refused before it reaches the object.
+  const wrong = signed(newReport("home-1", Date.now()), keys.stranger);
+  expect((await cloud.post(wrong)).status).toBe(401);
+  await cloud.until(() => cloud.told.length === 2);
+  await cloud.cron();
+  await cloud.cron();
+  await cloud.keepReporting("home-1", 700);
+  await cloud.until(() => cloud.told.length > 2);
+  expect(cloud.titles.toSorted()).toEqual([
+    "Ended: Home has never reported: home-1",
+    "Home has never reported: home-1",
+    "Home has never reported: home-2",
+  ]);
 }, 20_000);
 
 async function runReporter(cloud: Cloud, matrix: string, clock = 0): Promise<unknown> {
@@ -212,7 +289,9 @@ async function runReporter(cloud: Cloud, matrix: string, clock = 0): Promise<unk
 }
 
 test("the reporter says how Matrix answers, also with a wrong clock", async () => {
-  await using cloud = new Cloud("reporter", { late_ms: MINUTE, silent_ms: 2 * MINUTE });
+  await using cloud = new Cloud("reporter", {
+    timing: { ...times, late_ms: MINUTE, silent_ms: 2 * MINUTE },
+  });
   let status = 200;
   const matrix = Bun.serve({
     port: 0,
@@ -240,3 +319,67 @@ test("the reporter says how Matrix answers, also with a wrong clock", async () =
   await matrix.stop(true);
   expect(await runReporter(cloud, url)).toMatchObject({ matrix: "unreachable" });
 }, 40_000);
+
+test("the object sleeps between events and loses nothing by it", async () => {
+  await using cloud = new Cloud("sleep", {
+    meter: true,
+    timing: { ...times, late_ms: 13_000, silent_ms: 14_000, retry_ms: 13_000 },
+  });
+  // The runtime puts an idle object away after ten seconds, if nothing keeps it awake.
+  let { instance } = await cloud.meter();
+  const sleep = async () => {
+    await Bun.sleep(11_500);
+    const awake = await cloud.meter();
+    expect(awake.instance).not.toBe(instance);
+    instance = awake.instance;
+  };
+
+  // Between two reports.
+  const first = signed(newReport("home-1", Date.now()), keys["home-1"]);
+  expect((await cloud.post(first)).status).toBe(200);
+  await sleep();
+  expect((await cloud.post(first)).status).toBe(409);
+  expect(await cloud.report("home-1")).toEqual({ accepted: true, state: "healthy" });
+
+  // With an open incident and an alarm that is owed: the stored timer delivers it.
+  cloud.hermes = "down";
+  await Bun.sleep(12_000);
+  await cloud.until(() => cloud.attempts === 1);
+  await sleep();
+  cloud.hermes = "up";
+  await cloud.until(() => cloud.told.length === 1);
+
+  // With an open incident that has been told.
+  await sleep();
+  expect(await cloud.report("home-1")).toEqual({ accepted: true, state: "back" });
+  await cloud.keepReporting("home-1", 700);
+  await cloud.until(() => cloud.told.length === 2);
+  expect(cloud.titles).toEqual(["Home is silent: home-1", "Ended: Home is silent: home-1"]);
+}, 90_000);
+
+test("the rows of a report, a look and a failed attempt are those of the cost table", async () => {
+  await using cloud = new Cloud("meter", {
+    meter: true,
+    timing: { ...times, late_ms: MINUTE, silent_ms: 2 * MINUTE },
+  });
+  await cloud.report("home-1");
+  const spent = async (action: () => Promise<unknown>) => {
+    const { read, written } = await cloud.meter();
+    await action();
+    const after = await cloud.meter();
+    return { read: after.read - read, written: after.written - written };
+  };
+  const report = await spent(() => cloud.report("home-1"));
+  const look = await spent(() => cloud.cron());
+  expect(report).toEqual({ read: 7, written: 1 });
+  expect(look).toEqual({ read: 4, written: 0 });
+  cloud.hermes = "down";
+  await cloud.restart({ timing: { ...times, late_ms: 1, silent_ms: 2, retry_ms: 1500 } });
+  await cloud.cron();
+  await cloud.until(() => cloud.attempts === 1);
+  await Bun.sleep(300);
+  const attempt = await spent(() =>
+    cloud.until(() => cloud.attempts === 2).then(() => Bun.sleep(300)),
+  );
+  expect(attempt).toEqual({ read: 10, written: 2 });
+}, 30_000);

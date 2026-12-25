@@ -12,5 +12,8 @@
     "home/**/*.ts",
     "test/**/*.ts",
     "deploy.ts"
+  ],
+  "exclude": [
+    "test/worker"
   ]
 }

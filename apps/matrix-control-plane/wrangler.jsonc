@@ -20,6 +20,12 @@
       ]
     }
   ],
+  // Wakes the object even if no Home reports, for example after new settings.
+  "triggers": {
+    "crons": [
+      "*/5 * * * *"
+    ]
+  },
   // Changes of state are logged. Requests are not.
   "observability": {
     "enabled": true,

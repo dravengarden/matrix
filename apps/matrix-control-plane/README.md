@@ -19,25 +19,30 @@ Home                                       Cloudflare
 | `src/presence.ts`                  | States, incidents. No clock and no timer of its own             |
 | `src/outbox.ts`                    | Alarms that are still owed                                      |
 | `src/alarm.ts`, `src/receivers.ts` | General alarm interface; adapters: Hermes, and `log` for trials |
-| `src/fleet.ts`                     | The Durable Object: storage, clock, timer                       |
+| `src/fleet.ts`, `src/timer.ts`     | The Durable Object: storage, clock, timer                       |
 | `home/reporter.ts`                 | The program on the host                                         |
 
 ## Rules
 
-| State     | When                                                                                          |
-| --------- | --------------------------------------------------------------------------------------------- |
-| `healthy` | Reports come                                                                                  |
-| `late`    | None for 3 minutes. In the log only, no alarm                                                 |
-| `silent`  | None for 15 minutes. **P1 `home_silent`**                                                     |
-| `back`    | Reports come again after a silence. After 5 good minutes `healthy`, and the alarm is resolved |
+| State      | When                                                                                          |
+| ---------- | --------------------------------------------------------------------------------------------- |
+| `expected` | In the settings, but no report yet                                                            |
+| `healthy`  | Reports come                                                                                  |
+| `late`     | None for 3 minutes. In the log only, no alarm                                                 |
+| `silent`   | None for 15 minutes. **P1 `home_silent`**                                                     |
+| `back`     | Reports come again after a silence. After 5 good minutes `healthy`, and the alarm is resolved |
 
 - If the Home reports but Matrix fails its health check for 3 minutes: **P1
   `matrix_not_answering`**. It ends after 5 good minutes.
 - Only the time of receipt decides. Each incident gives one "opened" and one "resolved",
   however often a Home comes and goes in between.
-- A node is missed only after its first report. A new node that never reported is not.
+- A Home that is in the settings but never reports is `silent` too, 15 minutes after the
+  object first sees the setting. A wrong key or a unit that never started looks like this.
+- Only reports of the Home itself, over the whole 5 minutes, end its silence.
 - Alarms carry closed words and numbers. They stay stored until the receiver accepts
   them; waits grow from 30 seconds to 10 minutes. "resolved" waits for "opened".
+  Each alarm keeps the receiver of its time: another `receiver` is for new alarms only, so
+  what Hermes is owed still goes to Hermes. Leave its URL and token in place until then.
 - **If Cloudflare is down, nobody notices.** Hermes runs there too.
 
 ## Contract with the Home
@@ -109,6 +114,8 @@ Before:
    {"HERMES_TOKEN":"…"}
    ```
 
+   The secrets file has exactly this one entry. Anything else is refused.
+
 4. A Cloudflare API token in `CLOUDFLARE_API_TOKEN` that can edit Workers of this account and
    the one DNS zone, and nothing else.
 
@@ -119,13 +126,17 @@ bun deploy.ts --settings <file>                                       # shows th
 bun deploy.ts --settings <file> --apply <digest> --secrets <file>     # the one step
 ```
 
+The digest covers the built program and the complete configuration, with the settings. The
+second command builds once, compares, and sends those files; nothing is built after that.
+
 It creates exactly:
 
 - the Worker `matrix-control-plane`, with three variables and the secret `HERMES_TOKEN`;
-- the Durable Object class `Fleet` with SQLite; one object, made by the first report;
+- the Durable Object class `Fleet` with SQLite; one object, made by the first report or cron;
+- one cron trigger, every 5 minutes;
 - the custom domain: one proxied DNS record and its certificate.
 
-No `workers.dev` address, no preview addresses, no cron, no D1, KV, R2 or queue. Workers Logs
+No `workers.dev` address, no preview addresses, no D1, KV, R2 or queue. Workers Logs
 keep changes of state and errors, not requests.
 
 ### The Home
@@ -166,20 +177,62 @@ WantedBy=timers.target
 
 ## Cost
 
-For each Home, with one report each minute, in 30 days:
+**The object sleeps between two events.** All its state is in SQLite, its only timer is the
+stored alarm, and nothing stays open after an event. An idle object that can hibernate is not
+billed, even in the seconds before it does. Tests keep it so: one lets the runtime put the
+object away in each phase, one refuses `setTimeout`, `setInterval` and `accept()` in `src/`.
 
-| Item                            | One Home      | Two Homes      | Included in the paid plan |
-| ------------------------------- | ------------- | -------------- | ------------------------- |
-| Worker requests                 | 43,200        | 86,400         | 10 million                |
-| Object requests                 | 43,200        | 86,400         | 1 million                 |
-| Rows written (report and timer) | about 86,400  | about 173,000  | 50 million                |
-| Active time, 128 MB, 10 ms each | about 55 GB-s | about 110 GB-s | 400,000 GB-s              |
+One Home, 30 days, one report each minute. Timer and cron belong to the fleet, not to each
+Home, so a second Home adds only its reports.
 
-So nothing is added to the plan. The 10 ms are a guess. The upper limit is certain: one object
-that never sleeps for 31 days uses 343,000 GB-s, which is still inside, if no other object of
-the account uses it up. Alone, that would cost at most $4.29. Requests without a valid
-signature cost a Worker request, but never reach the object.
-Prices: <https://developers.cloudflare.com/durable-objects/platform/pricing/>, 2026-12-25.
+| Item                    | Reports | Timer         | Cron   | Sum                                       | Included in the paid plan |
+| ----------------------- | ------- | ------------- | ------ | ----------------------------------------- | ------------------------- |
+| Worker requests         | 43,200  | —             | 8,640  | 51,840                                    | 10 million                |
+| Object requests         | 43,200  | 21,600        | 8,640  | 73,440                                    | 1 million                 |
+| Rows written            | 43,200  | 21,600        | 0      | 64,800                                    | 50 million                |
+| Rows read               | 302,400 | about 110,000 | 34,560 | about 0.45 million                        | 25 billion                |
+| Active time, normal     |         |               |        | about 95 GB-s                             | 400,000 GB-s              |
+| Active time, worst case |         |               |        | 94,000 GB-s                               | 400,000 GB-s              |
+| Logs                    |         |               |        | under 1 MB: a few lines for each incident | 50 GB                     |
+
+- **Measured** in the local runtime with `rowsRead` and `rowsWritten`, and one row for each
+  `setAlarm()`: a report reads 7 rows and writes 1, a look by cron reads 4 and writes 0. A
+  test keeps these numbers. The wakes of the timer were counted in a simulation of 30 days;
+  the rows that they read are an estimate.
+- Active time is a calculation with 128 MB. Normal: 10 ms for each event; a whole signed
+  request took 2 ms locally. Worst case: 10 s for each event, as if the time until hibernation
+  were billed. No use can exceed 332,000 GB-s, an object that never sleeps for 30 days.
+- Without any quota, one Home would cost about $0.08 a month for rows and object requests, and
+  $0.016 for Worker requests.
+
+**Timer.** The object does not move its timer with each report. The old one stays, wakes it
+once for nothing, and is set again. Silence is noticed at the same moment in both ways.
+
+| 30 days                             | Rows written | Object requests | Price without quota |
+| ----------------------------------- | ------------ | --------------- | ------------------- |
+| One Home, set with each report      | 86,400       | 51,840          | $0.094              |
+| **One Home, leave an earlier one**  | 64,800       | 73,440          | $0.076              |
+| Two Homes, set with each report     | 172,800      | 95,040          | $0.187              |
+| **Two Homes, leave an earlier one** | 108,000      | 116,640         | $0.125              |
+
+**Hermes down for a day**, for each alarm that is owed: 147 attempts, 148 object requests,
+about 300 rows written and 1,500 read. If each attempt waits for the full 15 seconds, and the
+time until hibernation counted too, that is 470 GB-s.
+
+**Cron.** Every 5 minutes, because a deployment cannot call the object without a new public
+entry. It covers new settings, a Home that never reports, and a lost timer. The silence of a
+Home that has reported does not depend on it. Hourly would save 7,920 requests a month, about
+$0.004, and could delay the alarm of a Home that never reported by an hour.
+
+Requests without a valid signature cost a Worker request, but never reach the object.
+
+Prices of 2026-12-25: [Durable Objects](https://developers.cloudflare.com/durable-objects/platform/pricing/),
+[Workers](https://developers.cloudflare.com/workers/platform/pricing/),
+[logs](https://developers.cloudflare.com/observability/pricing/).
+
+**Rule for later.** When Homes get a lasting connection, it uses the WebSocket Hibernation
+API: `acceptWebSocket()`, and `setWebSocketAutoResponse()` for pings, never `accept()`. The
+monitoring agent sleeps too. An alarm or a schedule wakes it, and it never polls.
 
 ## Remove
 

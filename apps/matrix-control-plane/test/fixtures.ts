@@ -12,6 +12,7 @@ import {
 } from "../src/report";
 import { TIMING } from "../src/settings";
 import type { Sql } from "../src/sql";
+import { timerToSet } from "../src/timer";
 
 export const MINUTE = 60_000;
 
@@ -63,7 +64,14 @@ export class Simulation implements Receiver {
   now = Date.parse("2026-01-01T00:00:00Z");
   answer: Delivery = "accepted";
   attempts = 0;
+  wakes = 0;
+  timerWrites = 0;
+  #timer: number | null = null;
+  /** How long the receiver takes for each alarm. */
+  slow_ms = 0;
   readonly told: Alarm[] = [];
+  /** The Home of each attempt. */
+  readonly tried: string[] = [];
   readonly #database = new Database(":memory:");
   #outbox!: Outbox;
   #presence!: Presence;
@@ -80,33 +88,48 @@ export class Simulation implements Receiver {
         return { toArray: () => found };
       },
     };
-    this.#outbox = new Outbox(sql, TIMING.retry_ms);
+    this.#outbox = new Outbox(sql, "hermes", TIMING.retry_ms);
     this.#presence = new Presence(sql, this.#outbox, TIMING);
   }
 
   deliver(alarm: Alarm): Promise<Delivery> {
     this.attempts++;
+    this.now += this.slow_ms;
+    this.tried.push(alarm.home);
     if (this.answer === "accepted") this.told.push(alarm);
     return Promise.resolve(this.answer);
   }
 
   report(node: string, change: Partial<Report> = {}): ReportAnswer {
-    return this.#presence.receive(newReport(node, this.now, change), this.now);
+    const answer = this.#presence.receive(newReport(node, this.now, change), this.now);
+    this.#schedule();
+    return answer;
   }
 
-  /** Jumps from one wish of the timer to the next one, as the real timer does. */
+  #schedule(): void {
+    const at = timerToSet(this.#timer, [this.#presence.nextAt(), this.#outbox.nextAt()]);
+    if (at === null) return;
+    this.#timer = at;
+    this.timerWrites++;
+  }
+
+  /** Time goes by, and the stored timer wakes the object as it does in the cloud. */
   async pass(ms: number): Promise<void> {
     const end = this.now + ms;
     for (let turns = 0; turns < 10_000; turns++) {
-      const times = [this.#presence.nextAt(), this.#outbox.nextAt()].filter((at) => at !== null);
-      const next = Math.max(Math.min(...times), this.now);
-      if (times.length === 0 || next > end) {
-        this.now = end;
+      if (this.#timer === null || this.#timer > end) {
+        this.now = Math.max(this.now, end);
         return;
       }
-      this.now = next;
+      this.now = Math.max(this.now, this.#timer);
+      this.#timer = null;
+      this.wakes++;
       this.#presence.check(this.now);
-      await this.#outbox.deliver(this, () => this.now);
+      await this.#outbox.deliver(
+        () => this,
+        () => this.now,
+      );
+      this.#schedule();
     }
     throw new Error("the timer does not come to rest");
   }
@@ -119,8 +142,9 @@ export class Simulation implements Receiver {
     }
   }
 
-  forget(...known: string[]): void {
-    this.#presence.keepOnly(new Set(known), this.now);
+  configure(...known: string[]): void {
+    this.#presence.configure(new Set(known), this.now);
+    this.#schedule();
   }
 
   get states(): Record<string, string> {

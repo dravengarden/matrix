@@ -29,7 +29,8 @@ export type ReportAnswer =
   | { readonly accepted: false; readonly reason: "clock"; readonly now_ms: number }
   | { readonly accepted: false; readonly reason: "replay"; readonly last_seq: number };
 
-export const NODE_STATES = ["healthy", "late", "silent", "back"] as const;
+/** "expected": in the settings, no report yet, and not long enough to be silent. */
+export const NODE_STATES = ["expected", "healthy", "late", "silent", "back"] as const;
 export type NodeState = (typeof NODE_STATES)[number];
 
 const REPORT_KEYS = ["v", "node", "seq", "sent_at_ms", "release", "matrix", "health"];

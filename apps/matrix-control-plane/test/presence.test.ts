@@ -173,8 +173,73 @@ test("a node that left the settings ends its alarm and is not missed again", asy
   await fleet.run(1, "home-1");
   await fleet.pass(15 * MINUTE);
   await fleet.run(1, "home-2");
-  fleet.forget("home-2");
+  fleet.configure("home-2");
   await fleet.run(60, "home-2");
   expect(fleet.states).toEqual({ "home-2": "healthy" });
   expect(fleet.summary).toEqual(["home-1 home_silent opened", "home-1 home_silent resolved"]);
+});
+
+test("only the Home itself ends its silence, by reports over the whole five minutes", async () => {
+  const fleet = new Simulation();
+  await fleet.run(1, "home-1");
+  await fleet.pass(20 * MINUTE);
+  for (const wait of [1, 1, 0.5, 2.6]) {
+    fleet.report("home-1");
+    await fleet.pass(wait * MINUTE);
+  }
+  // Its last report is fresh, but its reports span only two and a half minutes.
+  fleet.report("home-2");
+  await fleet.pass(0);
+  expect(fleet.summary).toEqual(["home-1 home_silent opened"]);
+  fleet.report("home-1");
+  await fleet.pass(0);
+  expect(fleet.summary).toEqual(["home-1 home_silent opened", "home-1 home_silent resolved"]);
+});
+
+test("old alarms that are always due again do not keep a new one waiting", async () => {
+  const fleet = new Simulation();
+  for (let home = 1; home <= 60; home++) fleet.report(`home-${home}`);
+  await fleet.pass(14 * MINUTE);
+  fleet.report("home-new");
+  // Six batches, each slower than the longest wait between two attempts.
+  fleet.answer = "retry";
+  fleet.slow_ms = 15_000;
+  await fleet.pass(16 * MINUTE);
+  fleet.tried.length = 0;
+  await fleet.pass(40 * MINUTE);
+  expect(fleet.tried).toContain("home-new");
+  expect(new Set(fleet.tried).size).toBe(61);
+});
+
+test("a Home in the settings that never reports is one alarm, 15 minutes later", async () => {
+  const fleet = new Simulation();
+  fleet.configure("home-1", "home-2");
+  await fleet.pass(14 * MINUTE);
+  expect(fleet.states).toEqual({ "home-1": "expected", "home-2": "expected" });
+  await fleet.run(1, "home-2");
+  fleet.configure("home-1", "home-2");
+  await fleet.run(60, "home-2");
+  expect(fleet.summary).toEqual(["home-1 home_silent opened"]);
+  expect(fleet.told[0]?.reason).toBe("never_reported");
+  expect(fleet.report("home-1")).toEqual({ accepted: true, state: "back" });
+  await fleet.run(7, "home-1");
+  expect(fleet.told[1]).toMatchObject({ state: "resolved", reason: "never_reported" });
+});
+
+test("a day of reports costs fewer timer writes than reports, and silence is not later", async () => {
+  const fleet = new Simulation();
+  await fleet.run(24 * 60, "home-1");
+  expect(fleet.timerWrites).toBeLessThanOrEqual((24 * 60) / 2);
+  expect(fleet.wakes).toBeLessThanOrEqual((24 * 60) / 2);
+  const last = fleet.now - MINUTE;
+  await fleet.pass(60 * MINUTE);
+  expect(Date.parse(fleet.told[0]?.at ?? "")).toBe(last + 15 * MINUTE);
+});
+
+test("a receiver that is down for a day costs a bounded number of attempts", async () => {
+  const fleet = new Simulation();
+  await fleet.run(1, "home-1");
+  fleet.answer = "retry";
+  await fleet.pass(24 * 60 * MINUTE);
+  expect(fleet.attempts).toBeLessThanOrEqual(150);
 });

@@ -1,7 +1,7 @@
 import type { Receiver } from "./alarm";
-import { hermesReceiver, logReceiver } from "./receivers";
+import { hermesReceiver, logReceiver, type Send } from "./receivers";
 import { isNodeId } from "./report";
-import { hasExactly, isCount, isFields, parseJson } from "./values";
+import { hasExactly, isCount, isFields, isOneOf, parseJson } from "./values";
 
 /** Settings of a deployment. All values are strings or missing until they are checked. */
 export interface SettingsSource {
@@ -35,6 +35,14 @@ export const TIMING: Timing = {
   max_skew_ms: 5 * MINUTE,
   retry_ms: MINUTE / 2,
 };
+
+export const RECEIVERS = ["hermes", "log"] as const;
+export type ReceiverName = (typeof RECEIVERS)[number];
+
+export function receiverName(source: SettingsSource): ReceiverName {
+  if (!isOneOf(source.RECEIVER, RECEIVERS)) throw new Error("RECEIVER is not hermes or log");
+  return source.RECEIVER;
+}
 
 export type NodeKeys = ReadonlyMap<string, string>;
 
@@ -72,13 +80,9 @@ export function timing(source: SettingsSource): Timing {
   return { late_ms, silent_ms, matrix_ms, steady_ms, max_skew_ms, retry_ms };
 }
 
-export function receiver(
-  source: SettingsSource,
-  send: (request: Request) => Promise<Response>,
-): Receiver {
-  if (source.RECEIVER === "log") return logReceiver;
+export function receiver(source: SettingsSource, name: ReceiverName, send: Send): Receiver {
+  if (name === "log") return logReceiver;
   const { HERMES_URL: url, HERMES_TOKEN: token } = source;
-  if (source.RECEIVER !== "hermes") throw new Error("RECEIVER is not hermes or log");
   if (typeof url !== "string" || !url.startsWith("https://")) throw new Error("bad HERMES_URL");
   if (typeof token !== "string" || token === "") throw new Error("HERMES_TOKEN is missing");
   return hermesReceiver(url, token, send);

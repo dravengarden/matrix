@@ -604,8 +604,9 @@ deployment opens a path from outside, so the owner approves it first (req-ca5302
 **What exists.** A Worker and the `Fleet` object, for presence only. A small program on
 each Home, outside Matrix, sends one signed report a minute and says separately whether
 Matrix answers its health check. After 15 minutes of silence the object raises a P1, and
-after 3 minutes without a good health check another one. Each incident is told once when it
-opens and once when it ends. Alarms go through a general interface; Hermes is one adapter.
+after 3 minutes without a good health check another one. A Home that is in the settings but
+never reports counts as silent. Each incident is told once when it opens and once when it
+ends. Alarms go through a general interface; Hermes is one adapter.
 There is no configuration, directory, account, limit or bundle in it, and it can send
 nothing to a node. An outage of Cloudflare is not noticed.
 
@@ -614,9 +615,13 @@ nothing to a node. An outage of Cloudflare is not noticed.
 | A key for each node (P-256, as Node Keys), pinned in a variable of the Worker | Node Key, role and generation from the netmap. Only the lookup of the key changes | When Cardea publishes the netmap, and before any other function trusts the identity |
 | One HTTPS report a minute, and the last one is stored each time | The WebSocket of the Home, with hibernation; presence is stored only when it changes. The separate reporter stays, as it must outlive Matrix | G1a |
 | Hermes token as a secret of the Worker | A token of Hermes that can only post events. Its present token can do more and must not be used | Before the first deployment |
+| A cron trigger every 5 minutes, so that the object sees new settings and a Home that never reports | Not needed once a deployment can call the object with a signature | G1a |
 | Tables without a version | Versioned schema | Before the object holds anything that a report cannot build again (G1b) |
 | Own lockfile, own check `just control-plane-check` | Part of the common gate | G1a |
 | Open alarms of the monitoring on the host are not passed on | A new closed field in the report | With that monitoring |
+
+The object sleeps between two events and is billed only for them. This stays a rule: no timer
+in memory, no open connection, and the Hibernation API for the WebSocket of G1a.
 
 The prototype is evidence for none of the requirements below. It keeps to req-gc7a06: a
 report has a closed list of fields, and an unknown one refuses it.

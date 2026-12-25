@@ -16,10 +16,14 @@ export interface NodeView {
   readonly node: string;
   readonly state: NodeState;
   readonly matrix: MatrixAnswer;
+  /** Before the first report: when the node came into the settings. */
   readonly received_ms: number;
 }
 
+const NEVER = -1;
+
 interface NodeRow extends NodeView {
+  /** NEVER until the first report. */
   readonly seq: number;
   /** Since when reports come without a gap. */
   readonly steady_ms: number;
@@ -50,7 +54,7 @@ export class Presence {
       node TEXT PRIMARY KEY,
       seq INTEGER NOT NULL,
       received_ms INTEGER NOT NULL,
-      report TEXT NOT NULL,
+      report TEXT,
       state TEXT NOT NULL,
       steady_ms INTEGER NOT NULL,
       matrix TEXT NOT NULL,
@@ -77,7 +81,8 @@ export class Presence {
     if (last !== null && report.seq <= last.seq) {
       return { accepted: false, reason: "replay", last_seq: last.seq };
     }
-    const gap = last === null || now - last.received_ms >= this.#timing.late_ms;
+    const first = last === null || last.seq === NEVER;
+    const gap = first || now - last.received_ms >= this.#timing.late_ms;
     const sameAnswer = !gap && (last.matrix === "ok") === (report.matrix === "ok");
     this.#sql.exec(
       `INSERT INTO node (node, seq, received_ms, report, state, steady_ms, matrix, matrix_ms)
@@ -105,8 +110,22 @@ export class Presence {
     for (const node of this.#nodes()) this.#checkSilence(node, now);
   }
 
-  /** A node that left the settings is not missed any more, and its alarms end. */
-  keepOnly(known: ReadonlySet<string>, now: number): void {
+  /**
+   * Takes over the nodes of the settings. A new one is missed from now on, even if it never
+   * reports. One that left is not missed any more, and its alarms end.
+   */
+  configure(known: ReadonlySet<string>, now: number): void {
+    for (const node of known) {
+      this.#sql.exec(
+        `INSERT INTO node (node, seq, received_ms, report, state, steady_ms, matrix, matrix_ms)
+         VALUES (?, ?, ?, NULL, 'expected', ?, 'ok', ?) ON CONFLICT (node) DO NOTHING`,
+        node,
+        NEVER,
+        now,
+        now,
+        now,
+      );
+    }
     for (const { node } of this.#nodes()) {
       if (known.has(node)) continue;
       this.#resolve(node, "home_silent", now);
@@ -120,7 +139,10 @@ export class Presence {
     const { late_ms, silent_ms } = this.#timing;
     const times = this.#nodes()
       .filter(({ state }) => state !== "silent")
-      .map(({ state, received_ms }) => received_ms + (state === "late" ? silent_ms : late_ms));
+      .map(({ state, received_ms }) => {
+        const nextIsSilent = state === "late" || state === "expected";
+        return received_ms + (nextIsSilent ? silent_ms : late_ms);
+      });
     return times.length === 0 ? null : Math.min(...times);
   }
 
@@ -136,8 +158,13 @@ export class Presence {
   #checkSilence(node: NodeRow, now: number): NodeState {
     const gap = now - node.received_ms;
     if (gap >= this.#timing.silent_ms) {
-      this.#open(node, { kind: "home_silent", reason: "no_report" }, gap, now);
-    } else if (gap < this.#timing.late_ms && now - node.steady_ms >= this.#timing.steady_ms) {
+      const reason = node.seq === NEVER ? "never_reported" : "no_report";
+      this.#open(node, { kind: "home_silent", reason }, gap, now);
+    } else if (
+      gap < this.#timing.late_ms &&
+      // From its first to its last report since the gap. Time after the last proves nothing.
+      node.received_ms - node.steady_ms >= this.#timing.steady_ms
+    ) {
       this.#resolve(node.node, "home_silent", now);
     }
     const state = this.#stateOf(node, gap);
@@ -151,6 +178,7 @@ export class Presence {
 
   #stateOf(node: NodeRow, gap: number): NodeState {
     if (gap >= this.#timing.silent_ms) return "silent";
+    if (node.seq === NEVER) return "expected";
     if (gap >= this.#timing.late_ms) return "late";
     return this.#isOpen(node.node, "home_silent") ? "back" : "healthy";
   }
@@ -196,7 +224,7 @@ export class Presence {
     if (row === undefined) return;
     const cause: AlarmCause =
       kind === "home_silent"
-        ? { kind, reason: "no_report" }
+        ? { kind, reason: word(row, "reason", ["no_report", "never_reported"]) }
         : { kind, reason: word(row, "reason", ["failing", "unreachable"]) };
     const opened = row.int("opened_ms");
     this.#announce(node, cause, "resolved", row.text("incident"), opened, now - opened, now);
