@@ -1,6 +1,7 @@
 //! The handler that sends the prompts of session actors, over the real gates,
 //! the real Hub, a real ledger and the Machine of these tests. Sessions of
 //! Claude do not leave through the lane, so their cases ask the handler itself.
+mod after_restarts;
 mod evidence;
 mod lost_connections;
 mod notices;
