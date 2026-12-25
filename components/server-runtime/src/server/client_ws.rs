@@ -141,6 +141,7 @@ pub async fn ws_upgrade(
     } else {
         ws
     };
+    let by_hand = authenticated.is_signed_in_person();
     let principal = match authorize_ws_upgrade(
         &headers,
         peer,
@@ -157,7 +158,6 @@ pub async fn ws_upgrade(
         && crate::product_auth::bearer_token(&headers).is_none();
     let cookie_token = crate::product_auth::user_cookie_token(&headers);
     let bearer = crate::product_auth::bearer_token(&headers);
-    let by_hand = authenticated.is_signed_in_person();
     let device_identity = authenticated.device_identity;
     let caller = authenticated.caller;
     ws.on_upgrade(move |socket| {
