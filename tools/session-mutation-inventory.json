@@ -2982,8 +2982,8 @@
     "ordering:sessions": 1
   },
   "src/core/hub_queue/refused_notices.rs": {
-    "call:begin_waits_again": 2,
-    "call:drain_after": 2
+    "call:begin_waits_again": 3,
+    "ordering:sessions": 1
   },
   "src/core/hub_queue/retry.rs": {
     "call:drain_head": 2,

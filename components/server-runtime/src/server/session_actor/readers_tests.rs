@@ -86,7 +86,7 @@ const OWN: &[(&str, Why, &str)] = &[
     ("src/core/hub_queue/explicit_intent.rs", Within, "explicit_head head_command end_explicit_intent restore_dispatch_intent held_send_replay retry_held_for_editing"),
     ("src/core/hub_queue/explicit_intent.rs", Maintenance, "returned_dispatch_head clear_idle_resource_wait"),
     ("src/core/hub_queue/missed_timers.rs", Restore, "keep_missed_timers settle_timers"),
-    ("src/core/hub_queue/refused_notices.rs", Within, "only_refused_notices pass_refused_notices undo_pass"),
+    ("src/core/hub_queue/refused_notices.rs", Within, "forget_refusals_of_gone_notices refused_notice_stays only_refused_notices pass_refused_notices undo_pass"),
     ("src/core/hub_queue/retry.rs", Asks, "plan_retry"),
     ("src/core/hub_queue/returned_cancels.rs", Within, "cancel_steered drop_unsteered settle_restored_cancels"),
     ("src/core/hub_queue/submit.rs", Asks, "is_delivery_proven_in_hub"),

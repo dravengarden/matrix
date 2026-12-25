@@ -973,7 +973,7 @@ pub async fn wake_notices_for_machine(hub: &Hub, store: Option<&Store>, machine_
         if !target_matches {
             continue;
         }
-        hub.session_changed_for_notices(&meta.id);
+        hub.machine_returned_for_notices(&meta.id);
         if meta.status != Status::Exited {
             continue;
         }

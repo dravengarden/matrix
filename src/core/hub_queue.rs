@@ -407,8 +407,8 @@ impl Hub {
                 return;
             };
             let by_person = trigger.is_some_and(crate::prompt_origin::RequestCaller::is_person);
-            let requested = manual && trigger.is_some();
-            let Some(passed) = self.pass_refused_notices(s, by_person, requested) else {
+            let asked = manual && by_person;
+            let Some(passed) = self.pass_refused_notices(s, asked) else {
                 return;
             };
             if let Some(expected) = expected_head_id
@@ -449,6 +449,9 @@ impl Hub {
                 return;
             }
             let mut head = s.queue.remove(0);
+            if asked && let Some(cmid) = head.cmid.as_deref() {
+                self.asked_notice_leaves(session_id, cmid);
+            }
             drain_metrics::record(session_id, &head, &s.queue);
             let effective_trigger = trigger
                 .map(crate::prompt_origin::DeliveryOrigin::from_caller)

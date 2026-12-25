@@ -513,7 +513,7 @@ impl Hub {
                     head.cmid.as_deref() == Some(completion_id)
                         && !self.is_row_withdrawing(session_id, &head.id)
                 }) && !self.is_notice_withdrawing(session_id, completion_id)
-                    && !self.notice_waits(session_id, Some(completion_id))
+                    && !self.refused_notice_stays(s, completion_id)
                     && self.context_allows_dispatch(session_id, Some(completion_id))
             };
             let (gate, facts) = (Self::gate(s), Self::queue_facts(s));
