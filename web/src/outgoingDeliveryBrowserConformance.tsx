@@ -25,6 +25,7 @@ import { openSession, setQueueEditing, useStore } from "./store";
 import { classifySurface } from "./surface/profile";
 import { SurfaceScope } from "./surface/SurfaceProfile";
 import { Transcript } from "./Transcript";
+import { OutgoingDeliveryLineView } from "./transcript/OutgoingDeliveryLine";
 
 const PNG =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
@@ -764,6 +765,29 @@ export async function runOutgoingDeliveryBrowserConformance(): Promise<string[]>
       );
     }, "mobile: the otherwise-outgoing head recovers its pending edit and hold");
     check(editing === recovered.id, "recovered edit renewed the Hub's hold");
+    // A cancel that cannot be done is said, and can be tried again.
+    flushSync(() =>
+      root.render(
+        <BrowserProductTheme>
+          <OutgoingDeliveryLineView
+            label="Sending…"
+            tone="progress"
+            desktop={false}
+            onCancel={() => Promise.reject(new Error("The cancel was refused"))}
+          />
+          <FocusOpenNotice desktop={false} />
+        </BrowserProductTheme>,
+      ),
+    );
+    container.querySelector<HTMLButtonElement>(CANCEL)!.click();
+    await until(
+      () => document.querySelector("[role='alert']")?.textContent?.includes("refused") === true,
+      "a failed cancel reaches the person",
+    );
+    await until(
+      () => container.querySelector<HTMLButtonElement>(CANCEL)?.disabled === false,
+      "a failed cancel can be tried again",
+    );
     check(mobile.length === desktop.length, "both product surfaces exercised the same contract");
     return mobile.map((description, i) => {
       check(description === desktop[i], "surface check descriptions agree");

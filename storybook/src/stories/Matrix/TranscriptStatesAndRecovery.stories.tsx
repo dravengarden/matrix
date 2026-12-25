@@ -222,7 +222,7 @@ function RefusedStartShowcase({ desktop }: { desktop: boolean }): React.JSX.Elem
         tone={REFUSED_WAIT.tone}
         desktop={desktop}
         onReload={() => undefined}
-        onCancel={() => undefined}
+        onCancel={async () => undefined}
       />
     </Stack>
   );

@@ -1,15 +1,7 @@
 import { HourglassEmpty, Refresh, Undo } from "@mui/icons-material";
-import {
-  Box,
-  Button,
-  CircularProgress,
-  IconButton,
-  Stack,
-  Tooltip,
-  Typography,
-} from "@mui/material";
+import { Box, Button, CircularProgress, Stack, Tooltip, Typography } from "@mui/material";
 import { useContext, useState } from "react";
-import { useNetworkActionState } from "../NetworkActionFeedback";
+import { NetworkIconButton } from "../NetworkActionFeedback";
 import type { OutgoingWaitTone } from "../outgoingDelivery";
 import { SessionReloadDialog } from "../SessionReloadDialog";
 import { desktopSize, glyphSize } from "../surface/desktopSize";
@@ -28,16 +20,15 @@ export function OutgoingDeliveryLineView({
   label,
   tone,
   desktop,
-  cancelling = false,
   onReload,
   onCancel,
 }: {
   label: string;
   tone: OutgoingWaitTone;
   desktop: boolean;
-  cancelling?: boolean;
   onReload?: (() => void) | undefined;
-  onCancel?: (() => void) | undefined;
+  /** A failure is shown as a notice, as for every network button. */
+  onCancel?: (() => Promise<void>) | undefined;
 }): React.JSX.Element {
   const color = tone === "waiting" ? "warning.main" : "text.secondary";
   const target = desktop ? desktopSize(28) : 44;
@@ -82,17 +73,15 @@ export function OutgoingDeliveryLineView({
       {onCancel && (
         <Tooltip title="Cancel and keep it in Drafts">
           <Box component="span" sx={{ flexShrink: 0 }}>
-            <IconButton
+            <NetworkIconButton
               size="small"
               data-desktop-transcript-stop="action"
               aria-label="Cancel and keep it in Drafts"
-              aria-busy={cancelling || undefined}
-              disabled={cancelling}
-              onClick={onCancel}
+              networkAction={onCancel}
               sx={{ width: target, height: target }}
             >
               <Undo sx={{ fontSize: glyphSize(18) }} />
-            </IconButton>
+            </NetworkIconButton>
           </Box>
         </Tooltip>
       )}
@@ -115,7 +104,6 @@ export function OutgoingDeliveryLine({
   outgoing: NonNullable<PendingTranscriptMessage["outgoing"]>;
 }): React.JSX.Element {
   const desktop = useContext(SurfaceContext)?.kind === "desktop";
-  const cancel = useNetworkActionState();
   const session = useSessionById(sessionId);
   const [reloading, setReloading] = useState(false);
   const canReload =
@@ -130,14 +118,9 @@ export function OutgoingDeliveryLine({
         label={outgoing.label}
         tone={outgoing.tone}
         desktop={desktop}
-        cancelling={cancel.pending}
         onReload={canReload ? (): void => setReloading(true) : undefined}
         onCancel={
-          outgoing.departed
-            ? undefined
-            : (): void => {
-                void cancel.run(() => queuedToDraft(sessionId, queuedId));
-              }
+          outgoing.departed ? undefined : (): Promise<void> => queuedToDraft(sessionId, queuedId)
         }
       />
       {reloading && canReload && (
