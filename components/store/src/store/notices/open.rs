@@ -4,9 +4,10 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Result, bail, ensure};
+use tokio::task::spawn_blocking;
 
 use crate::{
-    actor_ledger::Connection,
+    actor_ledger::{Connection, Ledger},
     store::{
         StorageBackend, Store,
         ledger_place::{LastLook, main},
@@ -79,7 +80,8 @@ const IN_LEDGER: &str = "SELECT 'browser', browser FROM core_tasks_browsers WHER
             WHERE instr(recipient, of.value) = 1 OR instr(log.actor, of.value) = 1) \
     ORDER BY 1, 2";
 
-/// The last look before the way back, and in its commit.
+/// The last look, in the commit of either way. On the way there it also sees the new
+/// rows, so nothing goes that could not come back.
 pub(super) fn nothing_in_ledger(db: &Connection) -> Result<()> {
     let work = all_in_ledger(db)?.into_iter();
     let mut items: Vec<Item> = work
@@ -129,7 +131,15 @@ impl Store {
                 self.no_session_in_the_hub().await?;
                 none(&self.open_in_main().await?)
             }),
-            ledger: Box::new(|db| none(&in_sessions(db)?)),
+            ledger: Box::new(nothing_in_ledger),
         }
+    }
+
+    /// The same look before anything is written, so that a move which finds open work
+    /// changes nothing at all.
+    pub(super) async fn is_quiet(&self, ledger: &Ledger) -> Result<()> {
+        self.nothing_is_open().main.await?;
+        let look = ledger.clone();
+        spawn_blocking(move || look.read(|db| none(&in_sessions(db)?))).await?
     }
 }

@@ -169,7 +169,7 @@ type Read<'a> = Pin<Box<dyn Future<Output = Result<Write>> + Send + 'a>>;
 
 /// What has to hold about both places together, once no row of the main Store changes
 /// any more. The first part asks the main Store, and the second one the ledger, in the
-/// commit itself.
+/// commit itself and with the new rows.
 pub(in crate::store) struct LastLook<'a> {
     pub main: Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>>,
     pub ledger: Condition,
@@ -930,11 +930,9 @@ impl Store {
         let (floor, now) = (floor.to_owned(), chrono::Utc::now().timestamp_millis());
         ledger
             .core::<Together, _>(WriteClass::Control, move |tx| {
-                if let Some(condition) = condition {
-                    condition(tx)?;
-                }
                 rows.into_iter()
-                    .try_for_each(|write| write(tx, now, &floor, writes))
+                    .try_for_each(|write| write(tx, now, &floor, writes))?;
+                condition.map_or(Ok(()), |condition| condition(tx))
             })
             .await?;
         #[cfg(any(test, feature = "test-support"))]

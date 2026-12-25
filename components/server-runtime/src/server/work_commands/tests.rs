@@ -172,7 +172,7 @@ impl Moved {
         let ledger = self.home.service.ledger().await.unwrap();
         let hold = self.store.hold_notices().unwrap();
         self.store
-            .move_notices_for_test(&hold, &state(dir), &ledger, &floor)
+            .move_with_open_for_test(&hold, &state(dir), &ledger, &floor)
             .await
             .unwrap();
     }

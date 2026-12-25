@@ -12,9 +12,9 @@ use crate::{
     agent_model::NoticeKind,
     ledger_format,
     store::{
-        NoticeDeliveryState as State, NoticeDispatchProvenance, StorageBackend, Store,
+        NoticeDeliveryState as State, StorageBackend, Store,
         ledger_place::{Back, Domain, Place, Table, with},
-        managed_calls::{kind_key, kind_table, trusted_origin_list},
+        managed_calls::{kind_key, kind_table},
         observed_sql as sql,
     },
 };
@@ -46,9 +46,6 @@ impl CoreTables for NoticeTables {
             revision INTEGER NOT NULL DEFAULT 0,
             -- The other columns of an imported row, as JSON.
             old TEXT,
-            -- How the last Controller left an open row that was imported, until
-            -- the recovery has decided about it.
-            left_as TEXT CHECK(left_as IN ('unsent','handed_out','arrived')),
             -- JSON: what the next session needs to be told the same. Only until the
             -- row is settled, and never of a reminder.
             kept TEXT,
@@ -62,8 +59,6 @@ impl CoreTables for NoticeTables {
         ) STRICT;
         CREATE INDEX core_notices_open ON core_notices_rows(session)
             WHERE state<>'consumed';
-        CREATE INDEX core_notices_left ON core_notices_rows(created_at_ms, notice)
-            WHERE left_as IS NOT NULL;
         -- Present once this ledger, and not the main Store, has the notices.
         CREATE TABLE core_notices_moved(
             singleton INTEGER PRIMARY KEY CHECK(singleton=1),
@@ -74,37 +69,6 @@ impl CoreTables for NoticeTables {
 }
 
 type Tx<'a> = CoreTx<'a, NoticeTables>;
-
-/// How far an open notice was when the last Controller ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Left {
-    /// No worker has ever got it.
-    Unsent,
-    /// A worker may have it. It is never sent again.
-    HandedOut,
-    /// Its echo is in the transcript, and the end of its turn was not seen.
-    Arrived,
-}
-
-impl Left {
-    const fn code(self) -> &'static str {
-        match self {
-            Self::Unsent => "unsent",
-            Self::HandedOut => "handed_out",
-            Self::Arrived => "arrived",
-        }
-    }
-}
-
-impl rusqlite::types::FromSql for Left {
-    fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
-        let code = value.as_str()?;
-        [Self::Unsent, Self::HandedOut, Self::Arrived]
-            .into_iter()
-            .find(|left| left.code() == code)
-            .ok_or(rusqlite::types::FromSqlError::InvalidType)
-    }
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
@@ -117,8 +81,6 @@ pub struct Entry {
     pub withdraw: Option<String>,
     pub turn_over: bool,
     pub revision: u64,
-    /// Only of an imported one that nobody has decided about yet.
-    pub left: Option<Left>,
     pub kept: Option<Kept>,
     pub moving: Option<Moving>,
 }
@@ -148,7 +110,7 @@ pub enum Moving {
 }
 
 const COLUMNS: &str =
-    "notice,subject,delivery,state,echo_seq,reason,tell,withdraw,turn_over,revision,left_as,
+    "notice,subject,delivery,state,echo_seq,reason,tell,withdraw,turn_over,revision,
      kept,moving";
 
 fn state(code: &str) -> rusqlite::Result<State> {
@@ -171,9 +133,8 @@ fn entry(row: &Row<'_>) -> rusqlite::Result<Entry> {
         withdraw: row.get(7)?,
         turn_over: row.get(8)?,
         revision: row.get(9)?,
-        left: row.get(10)?,
-        kept: json(row, 11)?,
-        moving: json(row, 12)?,
+        kept: json(row, 10)?,
+        moving: json(row, 11)?,
     })
 }
 
@@ -239,7 +200,7 @@ pub fn insert(tx: &Tx<'_>, session: &str, entry: &Entry, at_ms: i64) -> Result<(
         reason,
     } = &entry.notice;
     tx.execute(
-        "INSERT INTO core_notices_rows VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?12,NULL,NULL,?13,?14,?11,?11)",
+        "INSERT INTO core_notices_rows VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?12,NULL,?13,?14,?11,?11)",
         params![
             entry.id,
             session,
@@ -265,7 +226,7 @@ pub fn insert(tx: &Tx<'_>, session: &str, entry: &Entry, at_ms: i64) -> Result<(
 pub fn update(tx: &Tx<'_>, session: &str, entry: &Entry, at_ms: i64) -> Result<()> {
     let changed = tx.execute(
         "UPDATE core_notices_rows SET state=?3, echo_seq=?4, reason=?5, tell=?6, withdraw=?7,
-             turn_over=?8, revision=?10, left_as=?11, kept=?12, moving=?13,
+             turn_over=?8, revision=?10, kept=?11, moving=?12,
              updated_at_ms=max(updated_at_ms+1,?9)
          WHERE notice=?1 AND session=?2",
         params![
@@ -279,7 +240,6 @@ pub fn update(tx: &Tx<'_>, session: &str, entry: &Entry, at_ms: i64) -> Result<(
             entry.turn_over,
             at_ms,
             seq(Some(entry.revision))?,
-            entry.left.map(Left::code),
             text(entry.kept.as_ref())?,
             text(entry.moving.as_ref())?
         ],
@@ -308,60 +268,14 @@ pub fn forget(tx: &Tx<'_>, session: &str) -> Result<()> {
     Ok(())
 }
 
-/// An open notice of the last Controller.
-#[derive(Clone, Debug)]
-pub struct Open {
-    pub session: String,
-    pub entry: Entry,
-    pub created_at_ms: i64,
-    old: Value,
-}
-
-impl Open {
-    /// A column that only the main Store had.
-    #[must_use]
-    pub fn old(&self, column: &str) -> &Value {
-        &self.old[column]
-    }
-}
-
-/// Those that nobody has decided about, the oldest first.
-///
-/// # Errors
-/// When the ledger cannot be read.
-pub fn left(db: &Connection) -> Result<Vec<Open>> {
-    let mut query = db.prepare(&format!(
-        "SELECT {COLUMNS},session,created_at_ms,old FROM core_notices_rows
-         WHERE left_as IS NOT NULL ORDER BY created_at_ms,notice"
-    ))?;
-    let rows = query.query_map([], |row| {
-        Ok((
-            entry(row)?,
-            row.get::<_, String>(13)?,
-            row.get(14)?,
-            row.get::<_, String>(15)?,
-        ))
-    })?;
-    rows.map(|row| {
-        let (entry, session, created_at_ms, old) = row?;
-        Ok(Open {
-            session,
-            entry,
-            created_at_ms,
-            old: serde_json::from_str(&old)?,
-        })
-    })
-    .collect()
-}
-
-/// Whether the ledger has the notice with this message ID, and nobody may send it
-/// from the Hub any more: it arrived, or it was decided about.
+/// Whether the ledger has the notice with this message ID. Then nobody may send it
+/// from the Hub any more.
 ///
 /// # Errors
 /// When the ledger cannot be read.
 pub fn past_the_hub(db: &Connection, session: &str, delivery: &str) -> Result<bool> {
     let sql = "SELECT EXISTS(SELECT 1 FROM core_notices_rows
-               WHERE session=? AND delivery=? AND (left_as IS NULL OR left_as='arrived'))";
+               WHERE session=? AND delivery=?)";
     Ok(db.query_row(sql, [session, delivery], |row| row.get(0))?)
 }
 
@@ -403,32 +317,17 @@ pub struct Imported {
     echo_seq: Option<i64>,
     reason: Option<String>,
     old: String,
-    #[sqlx(default)]
-    left_as: Option<String>,
     created_at_ms: i64,
     updated_at_ms: i64,
 }
 
 impl Imported {
-    /// How far an open one is. Everything that says something else than one of the
-    /// three is refused.
-    fn left(&self) -> Result<Option<Left>> {
-        let old: Value = serde_json::from_str(&self.old)?;
-        let claim =
-            ["dispatch_started_at_ms", "dispatch_command_id"].map(|name| !old[name].is_null());
-        let quiet = self.reason.is_none();
-        let echoed = self.echo_seq.is_some();
-        Ok(match (self.state.as_str(), echoed, claim) {
-            ("consumed" | "unknown", ..) => None,
-            ("accepted", true, _) if quiet => Some(Left::Arrived),
-            ("enqueued", false, [true, _]) if quiet => Some(Left::HandedOut),
-            ("enqueued", false, [false, false]) if quiet => {
-                // The session knows it by one ID, which is also that of its prompt.
-                ensure!(self.delivery == self.notice, "its prompt has another ID");
-                Some(Left::Unsent)
-            }
-            (state, ..) => bail!("nothing in the ledger means {state} like this"),
-        })
+    /// One that is not over has a session that may have it, or not. Nobody would find
+    /// out in the ledger, so it does not move, and does not come back.
+    fn is_over(&self) -> Result<()> {
+        let over = matches!(self.state.as_str(), "consumed" | "unknown");
+        ensure!(over, "the notice {} is not over", self.notice);
+        Ok(())
     }
 
     /// Another key order is the same row.
@@ -477,15 +376,7 @@ impl Domain for NoticeTables {
             .into_iter()
             .map(Imported::normal)
             .collect::<Result<Vec<_>>>()?;
-        for row in &mut rows {
-            let refused = || format!("the notice {} cannot move", row.notice);
-            let left = row.left().with_context(refused)?;
-            if left == Some(Left::Unsent) {
-                store.can_be_told(row).await.with_context(refused)?;
-            }
-            row.left_as = left.map(|left| left.code().to_owned());
-        }
-        store.every_copy_has_a_row().await?;
+        rows.iter().try_for_each(Imported::is_over)?;
         rows.sort_unstable();
         Ok(rows)
     }
@@ -493,7 +384,7 @@ impl Domain for NoticeTables {
     fn read(db: &Connection) -> Result<Vec<Imported>> {
         let mut query = db.prepare(
             "SELECT notice,session,subject,delivery,state,echo_seq,reason,old,
-                 left_as,created_at_ms,updated_at_ms FROM core_notices_rows",
+                 created_at_ms,updated_at_ms FROM core_notices_rows",
         )?;
         let rows = query.query_map([], |row| {
             Ok(Imported {
@@ -505,9 +396,8 @@ impl Domain for NoticeTables {
                 echo_seq: row.get(5)?,
                 reason: row.get(6)?,
                 old: row.get::<_, Option<String>>(7)?.unwrap_or_default(),
-                left_as: row.get(8)?,
-                created_at_ms: row.get(9)?,
-                updated_at_ms: row.get(10)?,
+                created_at_ms: row.get(8)?,
+                updated_at_ms: row.get(9)?,
             })
         })?;
         let mut rows = rows.collect::<Result<Vec<_>, _>>()?;
@@ -518,7 +408,7 @@ impl Domain for NoticeTables {
     fn write(tx: &Tx<'_>, rows: &Vec<Imported>, at_ms: i64) -> Result<()> {
         for row in rows {
             tx.prepare_cached(
-                "INSERT INTO core_notices_rows VALUES(?,?,?,?,?,?,?,NULL,NULL,0,0,?,?,NULL,NULL,?,?)",
+                "INSERT INTO core_notices_rows VALUES(?,?,?,?,?,?,?,NULL,NULL,0,0,?,NULL,NULL,?,?)",
             )?
             .execute(params![
                 row.notice,
@@ -529,7 +419,6 @@ impl Domain for NoticeTables {
                 row.echo_seq,
                 row.reason,
                 row.old,
-                row.left_as,
                 row.created_at_ms,
                 row.updated_at_ms
             ])?;
@@ -594,12 +483,7 @@ impl Back for NoticeTables {
             if gone.contains(&(row.session.clone(), row.notice.clone())) {
                 continue;
             }
-            let over = matches!(row.state.as_str(), "consumed" | "unknown");
-            ensure!(
-                over && row.left_as.is_none(),
-                "the notice {} is not over",
-                row.notice
-            );
+            row.is_over()?;
             let kind = NoticeKind::from_cmid(&row.notice).context("a notice of no kind")?;
             if row.old.is_empty() {
                 row.old = others(kind, &row)?.to_string();
@@ -639,67 +523,6 @@ impl Back for NoticeTables {
             });
         }
         Ok(all)
-    }
-}
-
-impl Store {
-    /// A queue may have copies of notices, as the last Controller left them. Without a
-    /// row nobody would ever decide about such a copy, and the messages behind it would
-    /// wait for ever.
-    async fn every_copy_has_a_row(&self) -> Result<()> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            bail!("only the notices of a SQLite Store move")
-        };
-        for (kind, _) in MOVES {
-            // A client may have used such an ID for a message of its own.
-            let ours = if kind.rebindable() {
-                let origins = trusted_origin_list(kind);
-                format!("AND json_extract(row.value,'$.origin') IN ({origins})")
-            } else {
-                String::new()
-            };
-            let alone = format!(
-                "SELECT json_extract(row.value,'$.cmid') AS copy
-                 FROM sessions s, json_each(s.queue) row
-                 WHERE s.deleted_at_ms IS NULL AND instr(copy,$1)=1 {ours}
-                     AND NOT EXISTS(SELECT 1 FROM {} notice
-                         WHERE notice.parent_session_id=s.id AND {}=copy)
-                 LIMIT 1",
-                kind_table(kind),
-                kind_key(kind, Some("notice")),
-            );
-            let alone: Option<String> = sql::query_scalar(&alone)
-                .bind(kind.prefix())
-                .fetch_optional(&db.pool)
-                .await?;
-            if let Some(copy) = alone {
-                bail!("the queued notice {copy} has no row");
-            }
-        }
-        Ok(())
-    }
-
-    /// Whether a notice that no worker ever got can still be told by its row, and
-    /// under its own ID.
-    async fn can_be_told(&self, row: &Imported) -> Result<()> {
-        let kind = NoticeKind::from_cmid(&row.notice).context("a notice of no kind")?;
-        if kind == NoticeKind::Call {
-            let call = self
-                .managed_call_in_main(&row.session, &row.subject)
-                .await?;
-            let over = call.is_some_and(|call| call.state.terminal());
-            ensure!(over, "its call is not over");
-            return Ok(());
-        }
-        let old: Value = serde_json::from_str(&row.old)?;
-        let text = old["notice_text"].as_str().unwrap_or_default();
-        ensure!(!text.is_empty(), "it has no text");
-        if kind.rebindable() {
-            let sent = self.notice_dispatch_provenance(&row.session, &row.delivery);
-            let foreign = sent.await? == NoticeDispatchProvenance::Foreign;
-            ensure!(!foreign, "a message of a client has its ID");
-        }
-        Ok(())
     }
 }
 

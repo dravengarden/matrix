@@ -112,9 +112,8 @@ impl Store {
     /// each row as it is. Only if all of them are over, and no session holds or tells
     /// anything of them: see `nothing_is_open`. `hold` keeps this process from handing
     /// out or settling a notice meanwhile, and `calls_may_run` was not called yet: so
-    /// all of them are only rows. Nothing is sent, started or asked. The recovery of
-    /// this start goes on with what it finds in the ledger. From the mark on, the main
-    /// Store refuses every change of the old rows.
+    /// all of them are only rows. Nothing is sent, started or asked. From the mark on, the
+    /// main Store refuses every change of the old rows.
     ///
     /// # Errors
     /// `rollback_release_unverified` until this release writes all of these formats
@@ -132,7 +131,9 @@ impl Store {
             .await
     }
 
-    /// The move of a later release, which writes the formats. It takes open rows too.
+    /// The move of a later release, which writes the formats. It takes calls, commands
+    /// and workflows that are open too, as if their actors had begun them. An open notice
+    /// or watch is refused here as well.
     ///
     /// # Errors
     /// Like `move_notices`.
@@ -177,6 +178,9 @@ impl Store {
         }
         ensure!(there == [false; 5], "only some of them are in the ledger");
         self.moved.calls.none_runs()?;
+        if only_finished {
+            self.is_quiet(ledger).await?;
+        }
         // Before the marks, so that a refusal does not even hold anything up.
         CallTables::read_main(self).await?;
         TaskTables::read_main(self).await?;

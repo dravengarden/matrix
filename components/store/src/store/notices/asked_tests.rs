@@ -114,6 +114,14 @@ impl Host {
     }
 }
 
+/// Everything that a database has, but for its rows.
+fn tables(db: &Connection) -> Vec<String> {
+    let sql = "SELECT name||coalesce(sql,'') FROM sqlite_schema ORDER BY 1";
+    let mut query = db.prepare(sql).unwrap();
+    let all = query.query_map([], |row| row.get(0)).unwrap();
+    all.map(Result::unwrap).collect()
+}
+
 fn why(asked: Option<Asked>) -> String {
     let asked = asked.expect("something was asked");
     assert_eq!(asked.step, Step::Waiting);
@@ -207,7 +215,11 @@ async fn open_work_is_waited_for_and_never_touched() {
     let mut tries = 1;
     for (open, over, name) in main {
         host.main(&open);
+        let before = (tables(&host.db), host.ledger.read(|db| Ok(tables(db))));
         let asked = host.start().await;
+        // Not even a trigger or an empty table is new.
+        let after = (tables(&host.db), host.ledger.read(|db| Ok(tables(db))));
+        assert_eq!((after.0, after.1.unwrap()), (before.0, before.1.unwrap()));
         tries += 1;
         assert_eq!(asked.as_ref().unwrap().tries, tries);
         let said = why(asked);

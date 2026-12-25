@@ -10,6 +10,8 @@ pub mod ledger;
 pub mod moving;
 pub mod new_work;
 mod open;
+#[cfg(any(test, feature = "test-support"))]
+mod open_for_test;
 mod place;
 pub mod reads;
 pub mod rules;

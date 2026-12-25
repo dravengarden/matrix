@@ -4483,9 +4483,11 @@ constant for it, `ledger_format::WORK`.
 nothing is open, and only for a request (`components/store/src/store/notices/asked.rs`).
 
 1. `matrix operator home-domains --domain work --to home` stores a request. It is only
-   on the operator socket of the host; no tool and no API of an agent has it. It is
-   refused while the Hub has a session, and below the floor of `WORK`. Naming the place
-   where the work is withdraws it.
+   on the operator socket of the host; no tool and no API of an agent has it. The socket
+   accepts a request from the host user, as for the moves of sessions. A request only
+   asks for a move. The log records it with its time, and so its withdrawal and each
+   try. It is refused while the Hub has a session, and below the floor of `WORK`. Naming
+   the place where the work is withdraws it.
 2. Without a request nothing moves, also at the first start of a release that can write
    `WORK`.
 3. A request lasts 24 hours. Each start in that time tries it once, before the first
@@ -4500,10 +4502,9 @@ nothing is open, and only for a request (`components/store/src/store/notices/ask
    are checked in the ledger commit itself. So work that starts meanwhile is refused,
    or stops the move.
 
-- **Why without open work.** The import of open notices was built for sessions of the
-  Hub: it tells an `enqueued` one to its session. Now every session is an actor and may
-  have that notice already. With nothing open the move carries only what is over, so no
-  notice, lease or start can be repeated by it, in either direction.
+- **Why without open work.** Every session is an actor by then, and may have an open
+  notice already. With nothing open the move carries only what is over, so no notice,
+  lease or start can be repeated by it, in either direction.
 - **How often that is.** Counted live over 14 days: nothing was open for 30 to 42 % of
   the time, watches included, and on two days for only 3 to 4 %. The range is there
   because the end of a third of the watches is not recorded. Half of the others lasted
@@ -4523,8 +4524,14 @@ nothing is open, and only for a request (`components/store/src/store/notices/ask
 - **The sessions stay with their actors** on the way back. They find their calls in the
   main Store, and new work uses its rows with a lease again. So that path stays until
   Stage 11, which also ends this way back.
-- **What goes away then.** The import of open rows, and `Resume` and the recovery that
-  only such an import needs.
+- **The ledger keeps its format mark** after the way back. So a release that does not
+  read `WORK` still refuses that ledger.
+- **No open row is taken over.** An earlier import of open notices and watches, for
+  sessions of the Hub, is removed. No release could reach it. The move stops at the
+  first look, before it writes a mark, a trigger or a table. The rows of open calls,
+  commands and workflows can still be copied, as described with their actors, but only
+  tests do that, to get open work into a ledger. `Resume` stays: each start sends it for
+  results that wait in the ledger.
 
 - Verified-by: `test:components/store/src/store/notices/asked_tests.rs::nothing_moves_without_a_request`
 - Verified-by: `test:components/store/src/store/notices/asked_tests.rs::a_request_needs_a_release_a_host_and_no_session_in_the_hub`
@@ -4538,6 +4545,7 @@ nothing is open, and only for a request (`components/store/src/store/notices/ask
 - Verified-by: `test:components/store/src/store/notices/back_tests.rs::open_work_in_the_ledger_refuses_the_way_back`
 - Verified-by: `test:components/store/src/store/notices/back_tests.rs::work_that_starts_during_the_way_back_stops_it_or_is_refused`
 - Verified-by: `test:components/store/src/store/notices/back_tests.rs::a_killed_way_back_leaves_the_work_on_one_side`
+- Verified-by: `test:components/server-runtime/src/server/work_commands/tests/startup.rs::a_controller_start_takes_the_work_there_and_back`
 
 ##### The actor `notices:<session>`
 
@@ -4571,8 +4579,8 @@ What moves:
 
 | Kind | Moves | Refused while | Afterwards the main Store |
 | --- | --- | --- | --- |
-| Notices | All notices of the five kinds, with every column, each as it is | One cannot be taken over as it is | Takes no new row and no change |
-| Watches | All watches, open ones and results that wait for others | One has a state that the ledger has no place for | Takes no new row and no change |
+| Notices | All notices of the five kinds, with every column. All are over | One is open, or cannot be taken over as it is | Takes no new row and no change |
+| Watches | None, because one that is over has no row | One is there | Takes no new row and no change |
 
 **One commit for all.** They move together with the tasks, calls and workflows, in one ledger commit
 (`components/store/src/store/notices/moving.rs`). Either all of them move, or none
@@ -4597,55 +4605,22 @@ unavailable, and nothing is taken for new.
 
 - Verified-by: `test:components/store/src/store/notices/moving_tests.rs::a_start_finds_them_where_they_are`
 
-**Open watches move as they are.** What the last Controller had only in memory is gone,
-as today: who still waits in a call, and which reminders are still in a queue. After
-the move each session with a watch gets `Resume`, once somebody has checked that both
-sessions are still the same. A result that waited for others is then told at once, as
-today. Each watch still ends a day after it began. The move is refused for a watch
-that has already ended without a result, a result with another ID (a wave of an old
-release, or a catch-up text), a failed first start that waits for its cleanup, a
-reminder that is not about an idle target, or two watches of the same prompt. Today's
-recovery ends all of these, so the next start can move.
+**The start that moves.** `hold_notices` comes before the dispatcher, the scheduler and
+`spawn_runtime_reconciliation`. While it is held, no notice is claimed, and neither the
+end of a turn that was cut off nor a history that is read again settles one. They wait
+as long as the Home needs to open. The move takes the hold, so it cannot run later.
+Without a hold nothing waits, as today.
 
-- **Differs from today.** Several results of one session that waited arrive as one
-  notice after a restart. Today each is a notice of its own.
-
-**Open notices move at a start.** One ledger commit takes all of them, and the
-import sends nothing. Then the recovery of the same start decides about each open
-one as it does today, but the actor carries it out:
-
-| Main Store | In the ledger | What the recovery does |
-| --- | --- | --- |
-| `enqueued`, never claimed | `unsent` | The actor tells the session, once, under the same ID. First those in the queue of the session, as they stand there, then the others by age |
-| `enqueued` and claimed | `handed_out` | Ends as `dispatch_unconfirmed`, unless its echo is in the transcript. It is never told again |
-| `accepted` | `arrived` | What the transcript says |
-| `consumed`, `unknown` | As it is | Nothing |
-
-- **All or nothing.** The move is refused, and the old tables stay in charge, when
-  one notice is `pending_sync`, has columns that contradict its state, has a prompt
-  with another ID, has no text, belongs to a call that is not over, or shares its ID
-  with a message of a client.
-- **The order of a start.** `hold_notices` comes before the dispatcher, the
-  scheduler and `spawn_runtime_reconciliation`. While it is held, no notice is
-  claimed, and neither the end of a turn that was cut off nor a history that is read
-  again settles one. They wait as long as the Home needs to open. The import takes
-  the hold, so it cannot run later. Without a hold nothing waits, as today.
-- **Copies in the queue of the Hub** cannot be sent any more. The recovery of the
-  start that moves the notices removes each copy, also in the sessions that the Hub
-  keeps, once the actor has decided. A crash before that leaves it to the next start.
-  Nothing else in the queue changes, so the messages behind a copy go on as usual.
-  The Hub gives a session no notice of an actor. So a copy that shows up later, with a
-  prompt that came back or a session from the Trash, is an old one, and the dispatcher
-  drops it. If a hold keeps a copy in the queue, the recovery tries again.
-- **A queued copy without a row** refuses the move, because nobody could decide about
-  it. Today's dispatcher settles it, and a later start moves the notices.
+- **Copies in the queue of the Hub** cannot be sent any more. A start that finds the
+  notices in the ledger removes each copy. Nothing else in the queue changes, so the
+  messages behind a copy go on as usual. A copy that shows up later, with a prompt that
+  came back or a session from the Trash, is an old one, and the dispatcher drops it. If
+  a hold keeps a copy in the queue, the recovery tries again.
 - **The main Store** still takes the events of a transcript. It no longer settles the
   moved notices by them (`Kinds` in `notice_delivery/projection.rs`).
-- A result that is read before the recovery: an unsent notice ends at once, because
-  nobody outside the actor has it. One that was handed out is not asked for, because the session
-  does not know it and would say that it never left.
-- **Differs from today.** An unconfirmed notice stays `dispatch_unconfirmed`. The main
-  Store later calls it `dispatch_irrecoverable`.
+- **Differs from today.** Several results of one session that waited arrive as one
+  notice after a restart. Today each is a notice of its own. An unconfirmed notice stays
+  `dispatch_unconfirmed`. The main Store later calls it `dispatch_irrecoverable`.
 
 **What works after the move.** Calls, tasks, browsers, workflows, watches, notices
 and approvals have one place, the main Store or the ledger, and one move takes all.
@@ -4676,8 +4651,8 @@ This part is built and connected. It changes nothing while the main Store has th
 **How the work changes after the move.** This too is built and changes nothing while
 the main Store has the work.
 
-- **The start holds and moves.** It holds the notices only if this release may move
-  them, or if the Home that is not open yet has them. Otherwise nothing waits. Once the
+- **The start holds and moves.** It holds the notices only if somebody has asked for a
+  move, or if the Home that is not open yet has them. Otherwise nothing waits. Once the
   Home is open, all five kinds move before their first use. If the move is refused or
   fails, all stay in the main Store and the start goes on as today.
 - **Every change goes to the actor:** of a call, a workflow, a background command, a
@@ -4782,21 +4757,13 @@ Before either is switched on:
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices.rs::an_idle_target_is_told_once`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices.rs::a_watch_is_not_lost_on_its_way`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices.rs::a_purge_after_a_move_loses_no_watch`
-- Verified-by: `test:components/store/src/store/notices/ledger_tests.rs::open_notices_move_as_they_are`
-- Verified-by: `test:components/store/src/store/notices/ledger_tests.rs::a_notice_that_does_not_fit_keeps_all_in_the_main_store`
+- Verified-by: `test:components/store/src/store/notices/ledger_tests.rs::an_open_notice_keeps_all_in_the_main_store`
 - Verified-by: `test:components/store/src/store/notices/ledger_tests.rs::notices_are_held_only_before_anything_has_one`
 - Verified-by: `test:components/store/src/store/notices/ledger_tests.rs::a_move_that_fails_leaves_the_main_store_as_it_was`
-- Verified-by: `test:components/server-runtime/src/server/managed_calls/notice_delivery/moved_tests.rs::imported_call_notices_are_recovered_as_recorded`
-- Verified-by: `test:components/server-runtime/src/server/managed_calls/notice_delivery/moved_tests.rs::imported_peer_notices_are_recovered_as_recorded`
-- Verified-by: `test:components/server-runtime/src/server/managed_calls/notice_delivery/moved_tests.rs::unsent_notices_keep_their_order_and_uncertain_ones_are_never_told`
 - Verified-by: `test:components/server-runtime/src/server/managed_calls/notice_delivery/moved_tests.rs::only_the_copies_of_moved_notices_leave_a_queue`
 - Verified-by: `test:components/server-runtime/src/server/managed_calls/notice_delivery/moved_tests.rs::a_copy_that_is_held_goes_with_a_later_recovery`
-- Verified-by: `test:components/store/src/store/notices/moving_tests.rs::a_queued_copy_without_its_row_keeps_everything_where_it_is`
-- Verified-by: `test:components/server-runtime/src/server/managed_calls/notice_delivery/moved_tests.rs::a_notice_read_before_the_recovery_is_not_told`
-- Verified-by: `test:components/server-runtime/src/server/managed_calls/notice_delivery/moved_tests.rs::a_home_that_opens_slowly_gets_the_notices_first`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/notice_delivery/moved_tests.rs::a_home_that_opens_slowly_holds_the_notices_until_the_move_is_decided`
 - Verified-by: `test:components/store/src/store/notices/ledger_tests.rs::settled_notices_move_with_every_column`
-- Verified-by: `test:components/store/src/store/notices/watch_tests.rs::a_watch_moves_as_it_is`
-- Verified-by: `test:components/store/src/store/notices/watch_tests.rs::a_watch_that_the_ledger_cannot_say_does_not_move`
 - Verified-by: `test:components/store/src/store/notices/moving_tests.rs::all_that_writes_notices_moves_in_one_commit`
 - Verified-by: `test:components/store/src/store/notices/moving_tests.rs::one_row_that_does_not_fit_keeps_everything_where_it_is`
 - Verified-by: `test:components/store/src/store/notices/moving_tests.rs::one_format_alone_moves_nothing`

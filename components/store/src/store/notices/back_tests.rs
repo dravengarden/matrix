@@ -285,6 +285,23 @@ async fn open_work_in_the_ledger_refuses_the_way_back() {
     let (host, before) = Host::moved(dir.path()).await;
     host.ask(DomainPlace::Main).await.unwrap();
     let ledger = host.ledger_file();
+    // A watch alone, open or with a result that waits, although nobody holds a lease.
+    for result in ["NULL,NULL", "'over',5"] {
+        let watch = format!(
+            "INSERT INTO core_watches_rows(sender,target,prompt,kind,started_at_ms,work,offered,
+                 result,settled_at_ms,reminders)
+             VALUES('a','b','p','submit',1,'w',0,{result},'{{}}')"
+        );
+        ledger.execute(&watch, []).unwrap();
+        let said = why(host.start().await);
+        assert_eq!(said, "work is open: 1 peer watch (a|b|p)");
+        assert_eq!(host.store.work_place().await, DomainPlace::Home);
+        assert_eq!(dump(&host.db), before);
+        assert_eq!(
+            ledger.execute("DELETE FROM core_watches_rows", []).unwrap(),
+            1
+        );
+    }
     for (open, over, name) in [
         (
             "UPDATE core_calls_records SET active=1 WHERE call='c'",
