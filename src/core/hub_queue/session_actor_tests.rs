@@ -18,6 +18,9 @@ mod changes;
 
 const S: &str = "s";
 const RUNS: u64 = 5_000;
+/// These differed once: the order of the owner's drafts before an automatic prompt, and
+/// a restart that no longer alone keeps the session from going on.
+const DIFFERED: [u64; 2] = [43_376, 208_889];
 const STEPS: usize = 60;
 const HOUR: i64 = 3_600_000;
 
@@ -1119,7 +1122,7 @@ impl Pair {
 fn compare(new: impl Fn() -> Pair) {
     // Every seed that differs, so that one run shows them all.
     let mut differ = Vec::new();
-    for seed in 1..=RUNS {
+    for seed in (1..=RUNS).chain(DIFFERED) {
         let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
         let mut pair = new();
         for step in 0..STEPS {

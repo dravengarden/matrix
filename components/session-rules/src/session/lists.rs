@@ -468,7 +468,9 @@ impl Turn<'_> {
                 self.starts_unasked(kind, own.as_deref(), true);
             }
         }
-        self.activate(at, cmid, front, by);
+        if self.activate(at, cmid, front, by) {
+            self.owner_turn();
+        }
         Ok(())
     }
 
@@ -487,6 +489,7 @@ impl Turn<'_> {
         }
         self.refuse_trashed()?;
         let mut at = 0;
+        let mut owner = false;
         while at < self.s.drafts.len() {
             let item = &self.s.drafts[at];
             let cmid = item.cmid.clone();
@@ -499,12 +502,17 @@ impl Turn<'_> {
                 at += 1;
                 continue;
             }
-            self.activate(at, cmid, false, by.clone());
+            owner |= self.activate(at, cmid, false, by.clone());
+        }
+        // Only now: every draft goes ahead of the automatic prompts that wait.
+        if owner {
+            self.owner_turn();
         }
         Ok(())
     }
 
-    fn activate(&mut self, at: usize, cmid: Option<String>, front: bool, by: Origin) {
+    /// Whether the owner sends words of their own. The caller says what follows.
+    fn activate(&mut self, at: usize, cmid: Option<String>, front: bool, by: Origin) -> bool {
         let mut item = self.take_draft(at);
         item.cmid = cmid;
         item.schedule = None;
@@ -512,9 +520,7 @@ impl Turn<'_> {
         let owner = item.origin.as_ref().is_some_and(Origin::is_owner) && by.is_owner();
         let passes = self.passes_notices(owner);
         self.place(item, by, front, passes, true);
-        if owner {
-            self.owner_turn();
-        }
+        owner
     }
 
     pub(super) fn edit(&mut self, id: Option<String>, token: Option<String>) -> Done {
