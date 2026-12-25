@@ -691,6 +691,7 @@ mod tests {
             Outcome::Stopped(Status::Crashed),
             Outcome::Ended,
             Outcome::Withdrawn,
+            Outcome::Drafted,
             Outcome::Gone,
         ] {
             assert!(!is_wave_deferrable(&outcome, &clean, None));

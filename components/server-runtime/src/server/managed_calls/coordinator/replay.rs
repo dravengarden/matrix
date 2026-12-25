@@ -8,6 +8,8 @@ use super::{envelope, error, wait_started};
 use crate::managed_calls::lifecycle::Record;
 use crate::managed_calls::service::Ledger;
 use crate::managed_calls::{Conversation, Request};
+use crate::server::managed_calls::leased;
+use crate::store::managed_calls::WITHDRAWN;
 use crate::store::session_fence::HAS_MOVED;
 
 use super::super::super::AppState;
@@ -100,6 +102,9 @@ pub async fn admit_error(
     {
         return replay(state, ledger, &original, submitted, request, deadline).await;
     }
+    if text.contains(leased::WAITS) {
+        return leased::busy();
+    }
     error(refusal_code(text), "not_submitted")
 }
 
@@ -108,6 +113,8 @@ fn refusal_code(text: &str) -> &'static str {
         "request_conflict"
     } else if text.contains(HAS_MOVED) {
         HAS_MOVED
+    } else if text.contains(WITHDRAWN) {
+        WITHDRAWN
     } else if text.contains("unavailable or incompatible") || text.contains("not owned") {
         "conversation_unavailable"
     } else {

@@ -8,7 +8,7 @@ use std::sync::{
 use anyhow::{Context as _, Result, ensure};
 
 use super::{
-    Record, Request, StorageBackend, Store,
+    Leased, Record, Request, StorageBackend, Store,
     approvals::steps::{Command, Reply},
     ledger::{CallTables, Entry, reads},
 };
@@ -301,15 +301,43 @@ impl Store {
         // Kept until the commit, so that no call is left behind by a move.
         let stay = self.stay::<CallTables>().await?;
         if stay.home().is_none() {
-            return dispatch!(self, admit_managed_call(record, request, owner_turn, false));
+            return dispatch!(
+                self,
+                admit_managed_call(record, request, owner_turn, Leased::default())
+            );
         }
         drop(stay);
+        self.admit_in_home(record, request, owner_turn, None).await
+    }
+
+    /// Record a call that a person has allowed, once the calls are in the ledger. It is
+    /// refused there if the approval was taken back meanwhile.
+    pub async fn admit_launched_managed_call(
+        &self,
+        record: &Record,
+        request: &Request,
+        owner_turn: Option<i64>,
+        approval: &str,
+    ) -> Result<Record> {
+        Self::check_call_admission(record, request)?;
+        self.admit_in_home(record, request, owner_turn, Some(approval))
+            .await
+    }
+
+    async fn admit_in_home(
+        &self,
+        record: &Record,
+        request: &Request,
+        owner_turn: Option<i64>,
+        approval: Option<&str>,
+    ) -> Result<Record> {
         let parent = &record.placement.parent_session_id;
         let new = NewCall {
             record,
             request,
             owner_turn,
             owner: self.managed_call_parent_owner(parent).await?,
+            approval,
         };
         let first = self.moved.new_work.get()?.call(new).await?;
         let first = self.managed_call(parent, &first).await?;

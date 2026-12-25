@@ -238,6 +238,44 @@ pub(super) async fn timers_missed_in_the_trash_send_nothing_after_restore_and_re
     assert_eq!(machine.delivered().len(), 1);
 }
 
+/// The timers fire while nothing can leave yet, and only then the session goes to the
+/// Trash. The restore, and every start after it, sends none of them.
+pub(super) async fn prompts_queued_before_the_trash_are_not_sent_after_the_restore<
+    C: Controller,
+>() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let mut controller = C::start(directory.path(), &machine).await;
+    controller.add_session("claude").await;
+    machine.drop_connection();
+    let due = chrono::Utc::now().timestamp_millis() + 200;
+    controller.set_timers("claude", due).await;
+    for _ in 0..500 {
+        let [waits, _, _] = <[usize; 3]>::from(controller.seen("claude", "wakeup"));
+        if waits == 1 && controller.drafts("claude") == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let [waits, _, _] = <[usize; 3]>::from(controller.seen("claude", "wakeup"));
+    let both = (waits, controller.drafts("claude"));
+    assert_eq!(both, (1, 0), "both have fired and wait in the queue");
+    assert_eq!(machine.delivered().len(), 0);
+    controller.trash("claude", true).await;
+    controller.trash("claude", false).await;
+    assert_eq!(controller.drafts("claude"), 2, "both are kept");
+    for how in [End::Crash, End::Release] {
+        controller.end(how).await;
+        controller = C::start(directory.path(), &machine).await;
+        tokio::time::sleep(RELEASES_OVER).await;
+        assert_eq!(machine.settled().await, [], "{how:?}");
+    }
+    controller.submit("claude", "person", "go on").await;
+    reached(&controller, &machine, 1).await;
+    assert_eq!(machine.settled().await[0].text, "go on");
+    assert_eq!(machine.delivered().len(), 1);
+}
+
 const HELD: [&str; 4] = ["claude-0", "claude-1", "claude-2", "claude-3"];
 const UNCERTAIN: &str = "claude-uncertain";
 /// Prompts sent before a hold: one per session above and the unanswered one.
