@@ -10,7 +10,7 @@
 ["W2-docs","AGENTS.md",{"checks.cowboy-tests":1,"cowboy":3,"cowboy-":1,"cowboy-controller-release":1,"cowboy-execution-host":1,"cowboy-machine-host-bootstrap-release":1,"cowboy-machine-host-release":1,"cowboy-machine-release":2,"cowboy-machine-writer-host-release":1,"cowboy-structure-check":1,"cowboy-switch-restarts-approval-channel":1,"cowboy-v1-deploy":1,"cowboy-web":1,"cowboy-web-app-tsx-4space":1,"cowboy-web-release":1,"cowboy-white-screen-robustness":1,"cowboy-workers":1,"cowboy.service":1}]
 ["W2-docs","CONTRIBUTING.md",{"Cowboy":4,"Cowboy.":1,"cowboy":2,"cowboy.git":1}]
 ["W2-build","Cargo.lock",{"cowboy":14,"cowboy-plugin-sdk":10,"cowboy-provider-sdk":12}]
-["W2-build","Cargo.toml",{"Cowboy":1,"cowboy":1,"cowboy-acp-worker.rs":1,"cowboy-plugin-sdk":3,"cowboy-provider-sdk":3}]
+["W2-build","Cargo.toml",{"Cowboy":1,"cowboy":1,"cowboy-acp-worker.rs":1,"cowboy-plugin-sdk":3,"cowboy-provider-sdk":3,"profile.dev.package.cowboy":1}]
 ["W2-docs","README.md",{".cowboy-plugin":2,"cowboy-controller":1}]
 ["W2-docs","README.zh-CN.md",{".cowboy-plugin":2,"cowboy-controller":1}]
 ["W2-client","apps/macos-installer/Package.swift",{"CowboyInstaller":4,"CowboyInstallerCore":5,"CowboyInstallerCoreTests":1}]
