@@ -148,6 +148,37 @@ async fn a_paused_session_is_not_woken() {
     assert!(within(&mut rx, HOUR).await.is_none());
 }
 
+/// Its prompts may already have been sent, so the brake never sends one past that.
+#[tokio::test(start_paused = true)]
+async fn a_refused_notice_does_not_pass_the_pause_of_a_settled_session() {
+    let (hub, mut rx) = refused();
+    hub.set_paused(S, true);
+    let settled = |s: &mut Session| s.pause_needs_person = true;
+    settled(hub.inner.sessions.lock().get_mut(S).unwrap());
+    let session_id = "peer".to_owned();
+    let agent = RequestCaller::Agent { session_id };
+    for status in [Status::Running, Status::Exited] {
+        hub.set_status(S, status, None);
+        assert!(within(&mut rx, HOUR).await.is_none(), "after its wait");
+        hub.machine_returned_for_notices(S);
+        assert!(within(&mut rx, HOUR).await.is_none(), "its Machine is back");
+        hub.drain_now(S, &agent);
+        assert!(within(&mut rx, HOUR).await.is_none(), "an agent asks");
+        hub.notify_human_turn(S);
+        assert!(
+            within(&mut rx, HOUR).await.is_none(),
+            "a person did it elsewhere"
+        );
+    }
+    let queue = hub.queue_and_drafts(S, |_| true).unwrap().0;
+    assert_eq!(queue.len(), 1, "it is kept");
+    hub.set_status(S, Status::Running, None);
+    hub.resume_for_person(S);
+    let last = within(&mut rx, HOUR).await.expect("the notice leaves");
+    assert_eq!(last.cmid.as_deref(), Some(N));
+    assert!(within(&mut rx, HOUR).await.is_none(), "once");
+}
+
 #[tokio::test(start_paused = true)]
 async fn all_queued_prompts_of_a_person_go_before_a_refused_notice() {
     let (hub, mut rx) = wired();
@@ -167,6 +198,20 @@ async fn all_queued_prompts_of_a_person_go_before_a_refused_notice() {
     }
     let last = within(&mut rx, HOUR).await.expect("the notice leaves");
     assert_eq!(last.cmid.as_deref(), Some(N));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_row_that_may_not_leave_after_all_keeps_its_place() {
+    let (hub, mut rx) = wired();
+    hub.submit_automatic(S, "done".into(), N.into(), "managed_call");
+    let notice = rx.try_recv().unwrap();
+    hub.set_paused(S, true);
+    hub.submit_automatic(S, "later".into(), "later".into(), "managed_call");
+    refuse(&hub, notice);
+    hub.try_drain(S);
+    let queue = hub.queue_and_drafts(S, |_| true).unwrap().0;
+    let ids: Vec<_> = queue.iter().map(|row| row.cmid.as_deref()).collect();
+    assert_eq!(ids, [Some(N), Some("later")]);
 }
 
 #[tokio::test(start_paused = true)]

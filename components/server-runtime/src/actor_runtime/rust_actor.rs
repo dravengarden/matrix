@@ -10,6 +10,7 @@ use serde_json::Value;
 use super::{
     ActorRuntimeHost, ActorSnapshot, CoreRows, Turn,
     envelope::{Intent, Outgoing, Proposal, Timer},
+    names,
 };
 use crate::actor_ledger::{Connection, EffectClass, Ledger};
 
@@ -220,7 +221,8 @@ impl<B, E> ActorRuntimeHost<B, E> {
     /// Pack generation.
     ///
     /// # Panics
-    /// If its name or its actors' names overlap with another component.
+    /// If its name or its actors' names overlap with another component, or
+    /// `names` does not list them.
     #[must_use]
     pub fn with_rust_actor<A: RustActor>(mut self, actor: A) -> Self {
         let taken = self.slots.iter().any(|slot| slot.component == A::COMPONENT)
@@ -234,6 +236,7 @@ impl<B, E> ActorRuntimeHost<B, E> {
             "Rust actor {} overlaps another component",
             A::COMPONENT
         );
+        assert!(names::actors().contains(&A::PREFIX), "an unlisted name");
         self.rust.push(RustSlot {
             component: A::COMPONENT,
             prefix: A::PREFIX,

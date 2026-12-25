@@ -120,6 +120,8 @@ async fn run_conformance(url: &str) {
         .unwrap()
         .unwrap();
     assert_eq!(notice.state, NoticeDeliveryState::Enqueued);
+    let open = store.open_background_command_notices().await.unwrap();
+    assert_eq!(open, [(sess.clone(), cmd_id.clone())]);
 
     // Generalized notice delivery engine claims and projects `bg-command-notice:*`.
     let DispatchClaim::Claimed(_) = store
@@ -162,6 +164,8 @@ async fn run_conformance(url: &str) {
     assert_eq!(after_turn.state, NoticeDeliveryState::Consumed);
     assert_eq!(after_turn.reason.as_deref(), Some("turn_completed"));
     assert_eq!(after_turn.echo_seq, Some(10));
+    let open = store.open_background_command_notices().await.unwrap();
+    assert!(open.is_empty(), "a consumed notice is no longer open");
 
     let echo = store.call_notice_echo_outcome(&sess, &cid).await.unwrap();
     assert_eq!(

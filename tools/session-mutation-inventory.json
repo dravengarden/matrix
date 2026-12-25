@@ -382,6 +382,11 @@
     "ordering:order_session_clear": 1,
     "ordering:pending_commit_lock": 2
   },
+  "components/server-runtime/src/server/background_commands/leased.rs": {
+    "call:admit_background_command": 2,
+    "call:admit_leased_background_command": 1,
+    "call:settle_background_command": 1
+  },
   "components/server-runtime/src/server/background_commands/reconcile.rs": {
     "call:mark_background_command_running": 1,
     "call:mark_call_notice_consumed": 1,
@@ -598,6 +603,9 @@
     "call:sync_apply_as": 3,
     "call:unschedule_draft": 1,
     "call:withdraw_queued_by_cmid": 1
+  },
+  "components/server-runtime/src/server/client_ws/resume.rs": {
+    "call:set_paused": 1
   },
   "components/server-runtime/src/server/colocated_preparation.rs": {
     "call:clear_colocated_failure": 1,
@@ -1007,6 +1015,7 @@
     "setting:SESSION_FAILURE_HOLD_PREFIX": 1,
     "setting:SESSION_HELD_SENDS_PREFIX": 1,
     "setting:SESSION_HIBERNATED_PREFIX": 1,
+    "setting:SESSION_PAUSE_REASON_PREFIX": 1,
     "setting:SESSION_QUEUE_PAUSED_PREFIX": 1,
     "setting:SESSION_RESOURCE_WAIT_PREFIX": 2,
     "setting:SESSION_STOP_ASKED_PREFIX": 1
@@ -1017,6 +1026,7 @@
     "setting:SESSION_FAILURE_HOLD_PREFIX": 1,
     "setting:SESSION_HELD_SENDS_PREFIX": 1,
     "setting:SESSION_HIBERNATED_PREFIX": 1,
+    "setting:SESSION_PAUSE_REASON_PREFIX": 1,
     "setting:SESSION_QUEUE_PAUSED_PREFIX": 1,
     "setting:SESSION_RESOURCE_WAIT_PREFIX": 1,
     "setting:SESSION_STOP_ASKED_PREFIX": 1
@@ -1434,6 +1444,7 @@
     "setting:SESSION_MCP_DEFAULT_PREFIX": 3,
     "setting:SESSION_OUTPUT_PAUSE_PREFIX": 3,
     "setting:SESSION_OWNER_TURN_LOST_PREFIX": 3,
+    "setting:SESSION_PAUSE_REASON_PREFIX": 3,
     "setting:SESSION_PENDING_UNDELIVERED_NOTICES_PREFIX": 3,
     "setting:SESSION_PROVIDER_AUTH_RECOVERY_PREFIX": 3,
     "setting:SESSION_PROVIDER_AUTO_UPDATE_PREFIX": 3,
@@ -1505,6 +1516,7 @@
     "setting:SESSION_MCP_DEFAULT_PREFIX": 1,
     "setting:SESSION_OUTPUT_PAUSE_PREFIX": 1,
     "setting:SESSION_OWNER_TURN_LOST_PREFIX": 1,
+    "setting:SESSION_PAUSE_REASON_PREFIX": 1,
     "setting:SESSION_PENDING_UNDELIVERED_NOTICES_PREFIX": 1,
     "setting:SESSION_PROVIDER_AUTH_RECOVERY_PREFIX": 1,
     "setting:SESSION_PROVIDER_AUTO_UPDATE_PREFIX": 1,
@@ -2329,6 +2341,7 @@
   },
   "components/store/src/store/session_marks/settle.rs": {
     "setting:SESSION_HELD_SENDS_PREFIX": 1,
+    "setting:SESSION_PAUSE_REASON_PREFIX": 1,
     "setting:SESSION_QUEUE_PAUSED_PREFIX": 1,
     "setting:SESSION_RESOURCE_WAIT_PREFIX": 1,
     "sql:delete_from:settings": 2,
@@ -2662,7 +2675,7 @@
     "call:restore_impl": 1,
     "call:restore_native_thread": 1,
     "call:set_provider_update_when_idle": 1,
-    "call:set_setting": 3,
+    "call:set_setting": 4,
     "call:set_status_if_revision": 1,
     "call:settle_flight": 2,
     "call:settle_restored_cancels": 1,
@@ -2676,6 +2689,7 @@
     "ordering:sessions": 39,
     "ordering:settings": 4,
     "setting:SESSION_DELIVERY_HOLD_PREFIX": 1,
+    "setting:SESSION_PAUSE_REASON_PREFIX": 1,
     "setting:SESSION_PROVIDER_UPDATE_WHEN_IDLE_PREFIX": 2,
     "setting:SESSION_QUEUE_PAUSED_PREFIX": 2,
     "store_write:AppendEvent": 1,
@@ -3000,6 +3014,10 @@
     "ordering:sessions": 2,
     "setting:SESSION_CANCELLED_PROMPTS_PREFIX": 1
   },
+  "src/core/hub_queue/settled_pause.rs": {
+    "ordering:sessions": 1,
+    "setting:SESSION_PAUSE_REASON_PREFIX": 1
+  },
   "src/core/hub_queue/submit.rs": {
     "call:begin_direct_dispatch": 3,
     "call:drain_head": 1,
@@ -3251,6 +3269,7 @@
     "setting:SESSION_FAILURE_HOLD_PREFIX": 1,
     "setting:SESSION_HELD_SENDS_PREFIX": 1,
     "setting:SESSION_HIBERNATED_PREFIX": 1,
+    "setting:SESSION_PAUSE_REASON_PREFIX": 1,
     "setting:SESSION_QUEUE_PAUSED_PREFIX": 1,
     "setting:SESSION_REMOVED_PROMPTS_PREFIX": 1,
     "setting:SESSION_RESOURCE_WAIT_PREFIX": 1,

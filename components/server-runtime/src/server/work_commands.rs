@@ -44,6 +44,7 @@ use crate::{
 mod new_work;
 
 pub use new_work::Sessions;
+pub(super) use new_work::{LEASE_MS, unavailable};
 
 struct Actors(Weak<HomeAdmissionHttpService>);
 

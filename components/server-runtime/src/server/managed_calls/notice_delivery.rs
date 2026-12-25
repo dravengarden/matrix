@@ -977,6 +977,10 @@ pub async fn wake_notices_for_machine(hub: &Hub, store: Option<&Store>, machine_
         if meta.status != Status::Exited {
             continue;
         }
+        if hub.is_actor_session(&meta.id) {
+            hub.wake_notice_of_actor(&meta.id);
+            continue;
+        }
         let Some(completion_id) = hub.queue_head_call_notice(&meta.id) else {
             continue;
         };

@@ -25,7 +25,7 @@ pub(in crate::core) use rows::ShownRows;
 pub use rows::{ACTOR_REFUSAL, ActorRow, ActorRows};
 #[path = "unavailable_sessions.rs"]
 mod unavailable_sessions;
-pub use unavailable_sessions::SessionMark;
+pub use unavailable_sessions::{SessionMark, WorkOwner};
 
 /// What the Hub knows of an actor's session.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -37,6 +37,8 @@ pub struct ActorView {
     /// When its scheduled drafts are due.
     pub schedules: Vec<i64>,
     pub paused: bool,
+    /// Only a person may resume it or send past the pause.
+    pub needs_person: bool,
     /// A prompt left the queue, and no worker is known to have it.
     pub leaving: bool,
     /// The message ID of that prompt.

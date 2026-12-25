@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use super::*;
+use crate::agent_model::Status;
 use crate::core::{SessionMeta, StoreWrite, settings_keys};
 use crate::matrix_session_rules::session::Stage;
 use crate::server::background_jobs::retry_store_write;
@@ -77,20 +78,29 @@ fn asleep(dir: &Path) {
 }
 
 /// What a person does in the app, whoever has the session.
-async fn person(controller: &HubController, mut command: Value) {
-    command["session_id"] = json!(MOVED);
-    let (caller, who, mut held) = (RequestCaller::Person, owner(), HashMap::new());
-    let (state, text) = (controller.state(), command.to_string());
-    let done = client_ws::handle_command(state, &who, &caller, &text, &mut held, None);
-    assert!(done.await, "{command}");
+async fn person(controller: &HubController, command: Value) {
+    let done = asked(controller, &RequestCaller::Person, command.clone()).await;
+    assert!(done, "{command}");
 }
 
-async fn resume(controller: &HubController) {
+/// Whether the command was taken.
+pub(super) async fn asked(
+    controller: &HubController,
+    caller: &RequestCaller,
+    mut command: Value,
+) -> bool {
+    command["session_id"] = json!(MOVED);
+    let (who, mut held) = (owner(), HashMap::new());
+    let (state, text) = (controller.state(), command.to_string());
+    client_ws::handle_command(state, &who, caller, &text, &mut held, None).await
+}
+
+pub(super) async fn resume(controller: &HubController) {
     person(controller, json!({"type": "set_paused", "paused": false})).await;
 }
 
 /// The first prompt that waits, now.
-async fn send_now(controller: &HubController) {
+pub(super) async fn send_now(controller: &HubController) {
     let (queue, _) = controller.hub().queue_and_drafts(MOVED, |_| true).unwrap();
     let id = queue[0].id.clone();
     let send = json!({"type": "request_send_queued", "id": id, "cmid": "now"});
@@ -305,22 +315,21 @@ fn in_ledger(dir: &Path) -> InLedger {
             execution: row.get(0)?,
             outcome: row.get(1)?,
             may_have_sent: row.get(2)?,
-            step: sent(&state).and_then(|sent| Some(sent["stage"].as_str()?.to_lowercase())),
+            step: sent_of(&state).and_then(|sent| Some(sent["stage"].as_str()?.to_lowercase())),
         })
     });
     read.unwrap()
 }
 
 /// The prompt that left the queue, wherever the stored state has it.
-fn sent(state: &Value) -> Option<&Value> {
+fn sent_of(state: &Value) -> Option<&Value> {
     let fields = state.as_object()?;
     let here = fields.get("sent").filter(|sent| sent.is_object());
-    here.or_else(|| fields.values().find_map(sent))
+    here.or_else(|| fields.values().find_map(sent_of))
 }
 
 /// Until the record of a prompt is stored, whose worker never starts.
-async fn record_without_a_worker(controller: &HubController, dir: &Path, machine: &Machine) {
-    shifts(controller, dir, "home").await;
+async fn record_without_a_worker(controller: &HubController, machine: &Machine) {
     machine.lose_launches(true);
     say(controller, "go").await;
     until("its record is stored", async || {
@@ -329,24 +338,42 @@ async fn record_without_a_worker(controller: &HubController, dir: &Path, machine
     .await;
     // The Machine was asked for the worker, and no frame had the prompt.
     let sent = machine.settled().await.len();
-    assert_eq!(sent, 0, "actor=true recorded=true before the restart");
+    assert_eq!(sent, 0, "recorded=true before the restart");
     let commands = machine.commands();
     let has = |kind: &str| commands.iter().any(|command| command.starts_with(kind));
     assert!(has("ensure_session") && !has("prompt"), "{commands:?}");
 }
 
-/// The process that a kill ends once the record is there.
+/// The process that ends once the record is there: by a kill, or after the connection
+/// is lost, when it is about to store that the prompt did not leave.
 #[test]
-#[ignore = "the child process of the test below"]
+#[ignore = "the child process of the two tests below"]
 fn child() {
     let dir = PathBuf::from(std::env::var_os(DIR).expect(DIR));
     let machine = Machine::default();
     process(async {
         let controller = runs(&dir, &machine).await;
-        record_without_a_worker(&controller, &dir, &machine).await;
+        shifts(&controller, &dir, "home").await;
+        record_without_a_worker(&controller, &machine).await;
         hit("after the record").unwrap();
-        unreachable!("the kill comes first");
+        controller.disconnect();
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        unreachable!("the process ends first");
     });
+}
+
+/// How the child process ends that has `variable` set to `point`.
+fn ends_at(dir: &Path, variable: &str, point: &str) -> std::process::ExitStatus {
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([&format!("{module}::child"), "--exact", "--ignored"])
+        .env(DIR, dir)
+        .env(variable, point)
+        .stdout(Stdio::null())
+        .status()
+        .unwrap();
+    gone(dir);
+    status
 }
 
 /// A kill between the record of a prompt and its frame. No start sends the prompt:
@@ -356,22 +383,63 @@ fn a_prompt_with_a_record_never_leaves_by_a_start_after_a_kill() {
     let directory = tempfile::tempdir().unwrap();
     let (dir, machine) = (directory.path(), Machine::default());
     signed_in(dir, &machine, false);
-    let (_, module) = module_path!().split_once("::").unwrap();
-    let status = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([&format!("{module}::child"), "--exact", "--ignored"])
-        .env(DIR, dir)
-        .env(KILL_AT, "after the record")
-        .stdout(Stdio::null())
-        .status()
-        .unwrap();
+    let status = ends_at(dir, KILL_AT, "after the record");
     assert_eq!(status.signal(), Some(9), "{status}");
-    gone(dir);
-    let killed = in_ledger(dir);
+    becomes_a_draft(dir, &machine);
+}
+
+/// The connection is lost before any frame had the prompt, and the process ends before
+/// the ledger has that. The next one cannot know it, so a person decides here too.
+#[test]
+fn a_prompt_whose_outcome_was_not_stored_becomes_a_draft_and_never_leaves_by_itself() {
+    let directory = tempfile::tempdir().unwrap();
+    let (dir, machine) = (directory.path(), Machine::default());
+    signed_in(dir, &machine, false);
+    let status = ends_at(dir, "MATRIX_ACTOR_TEST_POINT", "BeforeSettle");
+    assert_eq!(status.code(), Some(73), "{status}");
+    becomes_a_draft(dir, &machine);
+}
+
+/// The ledger lost the effect of the prompt, or nobody can read its outcome. Only a
+/// stored "not applied" lets it go again, so nothing leaves.
+#[test]
+fn a_prompt_whose_outcome_is_missing_or_unreadable_never_leaves_by_itself() {
+    for change in [
+        "DELETE FROM effects WHERE class=3",
+        "UPDATE effects SET outcome='torn' WHERE class=3",
+        "UPDATE effects SET execution='Stopped', outcome='torn' WHERE class=3",
+        "UPDATE effects SET execution='Stopped', outcome='Unknown' WHERE class=3",
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let (dir, machine) = (directory.path(), Machine::default());
+        signed_in(dir, &machine, false);
+        let status = ends_at(dir, KILL_AT, "after the record");
+        assert_eq!(status.signal(), Some(9), "{status}");
+        let db = Connection::open(state(dir).join("home.sqlite3")).unwrap();
+        db.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
+        assert_eq!(db.execute(change, []).unwrap(), 1, "{change}");
+        drop(db);
+        process(async {
+            let controller = runs(dir, &machine).await;
+            // Some rounds of maintenance.
+            tokio::time::sleep(Duration::from_secs(8)).await;
+            let sent = machine.settled().await.len();
+            assert_eq!(sent, 0, "{change}: {}", controller.explain().await);
+            controller.end(End::Release).await;
+        });
+        gone(dir);
+    }
+}
+
+/// The process before ended without an outcome for the prompt.
+fn becomes_a_draft(dir: &Path, machine: &Machine) {
+    let ended = in_ledger(dir);
     let step = Some("leaving".to_owned());
-    assert_eq!((killed.execution.as_str(), killed.step), ("Running", step));
-    assert!(killed.may_have_sent);
+    assert_eq!((ended.execution.as_str(), ended.step), ("Running", step));
+    assert_eq!(ended.outcome, "Unknown");
+    assert!(ended.may_have_sent);
     process(async {
-        let controller = runs(dir, &machine).await;
+        let controller = runs(dir, machine).await;
         let sent = machine.settled().await.len();
         let after = in_ledger(dir);
         assert_eq!(sent, 0, "actor=true recorded=true after the restart");
@@ -399,38 +467,105 @@ fn a_prompt_with_a_record_never_leaves_by_a_start_after_a_kill() {
             queue.is_empty() && drafts.len() == 2
         })
         .await;
-        nothing_leaves(&machine, 0).await;
+        nothing_leaves(machine, 0).await;
         controller.end(End::Release).await;
     });
     gone(dir);
 }
 
+/// The main Store has why the session waits.
+fn waits_in_store(dir: &Path) -> bool {
+    let db = Connection::open(dir.join("matrix.sqlite")).unwrap();
+    let key = format!("{}{MOVED}", settings_keys::SESSION_RESOURCE_WAIT_PREFIX);
+    let query =
+        "SELECT EXISTS(SELECT 1 FROM settings WHERE key=? AND value LIKE '%Machine connection%')";
+    db.query_row(query, [key], |row| row.get(0)).unwrap()
+}
+
 /// The connection to the Machine is lost instead, before any frame had the prompt, and
-/// the process still says so. The prompt certainly did not leave, so it waits in the
-/// queue. A start alone wakes no worker for it.
+/// the process still stores that. The prompt certainly did not leave, so it waits for the
+/// Machine, and the next process sends it, once. An actor does this as the Hub does.
 #[test]
-fn a_prompt_that_no_frame_had_waits_in_the_queue_after_a_lost_connection() {
-    let directory = tempfile::tempdir().unwrap();
-    let (dir, machine) = (directory.path(), Machine::default());
-    signed_in(dir, &machine, false);
-    process(async {
-        let controller = runs(dir, &machine).await;
-        record_without_a_worker(&controller, dir, &machine).await;
-        controller.end(End::Crash).await;
+fn a_prompt_that_no_frame_had_leaves_once_after_a_lost_connection_alike_in_the_hub() {
+    for home in [false, true] {
+        let case = format!("actor={home}");
+        let directory = tempfile::tempdir().unwrap();
+        let (dir, machine) = (directory.path(), Machine::default());
+        signed_in(dir, &machine, false);
+        process(async {
+            let controller = runs(dir, &machine).await;
+            if home {
+                shifts(&controller, dir, "home").await;
+            }
+            record_without_a_worker(&controller, &machine).await;
+            controller.disconnect();
+            // A crash does not wait for this: the case above is the other order.
+            until("the end is stored", async || match home {
+                true => in_ledger(dir).outcome == "NotApplied",
+                // The row, and then why it waits. Without that nothing sends it.
+                false => stored(dir).0.contains("\"go\"") && waits_in_store(dir),
+            })
+            .await;
+            controller.end(End::Crash).await;
+        });
+        gone(dir);
+        let commands = machine.commands();
+        let prompts = commands.iter().filter(|one| one.starts_with("prompt"));
+        assert_eq!(prompts.count(), 0, "{case}: {commands:?}");
+        machine.lose_launches(false);
+        process(async {
+            let controller = runs(dir, &machine).await;
+            let left = machine.wait_for(1).await;
+            assert!(left, "{case}: {}", controller.explain().await);
+            assert_eq!(machine.settled().await.len(), 1, "{case}");
+            assert!(items(&controller)[0].is_empty(), "{case}");
+            controller.end(End::Release).await;
+        });
+        gone(dir);
+    }
+}
+
+/// The same loss while the Controller goes on, and then a stop. A worker runs when the
+/// next Controller starts, so the prompt leaves: exactly once, as in the Hub.
+#[test]
+fn a_prompt_returned_by_a_lost_connection_meets_a_live_worker_alike_in_the_hub() {
+    let sends = [false, true].map(|home| {
+        let case = format!("actor={home}");
+        let directory = tempfile::tempdir().unwrap();
+        let (dir, machine) = (directory.path(), Machine::default());
+        signed_in(dir, &machine, false);
+        process(async {
+            let controller = runs(dir, &machine).await;
+            if home {
+                shifts(&controller, dir, "home").await;
+            }
+            record_without_a_worker(&controller, &machine).await;
+            controller.disconnect();
+            until("the prompt is back in the queue", async || {
+                items(&controller)[0] == ["go"]
+            })
+            .await;
+            controller.end(End::Release).await;
+        });
+        gone(dir);
+        machine.lose_launches(false);
+        machine.launch_late();
+        let sent = process(async {
+            let controller = runs(dir, &machine).await;
+            let hub = controller.hub();
+            until(&format!("{case}: the worker is seen"), async || {
+                let info = hub.session_info(MOVED).unwrap();
+                !matches!(info.meta.status, Status::Exited | Status::Starting)
+            })
+            .await;
+            let sent = machine.settled().await.len();
+            let waits = items(&controller)[0].len();
+            assert_eq!(sent + waits, 1, "{case} {}", controller.explain().await);
+            controller.end(End::Release).await;
+            sent
+        });
+        gone(dir);
+        sent
     });
-    gone(dir);
-    let lost = in_ledger(dir);
-    // Its actor hears so from the next process.
-    assert_eq!(lost.outcome, "NotApplied");
-    let commands = machine.commands();
-    let prompts = commands.iter().filter(|one| one.starts_with("prompt"));
-    assert_eq!(prompts.count(), 0, "{commands:?}");
-    machine.lose_launches(false);
-    process(async {
-        let controller = runs(dir, &machine).await;
-        nothing_leaves(&machine, 0).await;
-        assert_eq!(items(&controller)[0], ["go"]);
-        controller.end(End::Release).await;
-    });
-    gone(dir);
+    assert_eq!(sends, [1, 1], "the Hub, then the actor");
 }

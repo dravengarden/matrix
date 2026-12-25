@@ -16,14 +16,8 @@ use crate::prompt_origin::RequestCaller;
 use crate::server::capability_exposure::test_support::OWNER_ID;
 use crate::server::{AuthenticatedProductRequest, send_delivery};
 
-/// Ask as the endpoint is asked. Answers the status and what it says.
-pub(super) async fn release(
-    controller: &HubController,
-    session: &str,
-    operation: &str,
-    caller: RequestCaller,
-) -> (StatusCode, String) {
-    let caller = AuthenticatedProductRequest {
+pub(super) fn signed_in_as(caller: RequestCaller) -> AuthenticatedProductRequest {
+    AuthenticatedProductRequest {
         principal: crate::product_auth::ProductPrincipal {
             user_id: OWNER_ID.into(),
             username: "owner".into(),
@@ -33,7 +27,17 @@ pub(super) async fn release(
         cookie_session: None,
         device_identity: None,
         permissions: None,
-    };
+    }
+}
+
+/// Ask as the endpoint is asked. Answers the status and what it says.
+pub(super) async fn release(
+    controller: &HubController,
+    session: &str,
+    operation: &str,
+    caller: RequestCaller,
+) -> (StatusCode, String) {
+    let caller = signed_in_as(caller);
     let request = serde_json::from_value(json!({"operation": operation})).unwrap();
     let state = State(Arc::clone(controller.state()));
     let path = Path(session.to_owned());

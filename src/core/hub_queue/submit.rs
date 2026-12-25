@@ -186,6 +186,7 @@ impl Hub {
                 return PromptAdmission::Rejected;
             }
             let context_allows = self.context_allows_dispatch(session_id, cmid.as_deref());
+            let forced = initiator.is_owner() || !s.pause_needs_person;
             duplicate = cmid
                 .as_deref()
                 .filter(|c| Self::prompt_already_accepted(s, c) || self.was_removed(session_id, c))
@@ -207,7 +208,7 @@ impl Hub {
             }
             if duplicate.is_some() {
                 // fall through to the addressed confirmation below
-            } else if Self::placement(s, wired, true, true, self.only_refused_notices(s), || {
+            } else if Self::placement(s, wired, true, forced, self.only_refused_notices(s), || {
                 context_allows
             }) == queue::Placement::Direct
             {
@@ -219,7 +220,7 @@ impl Hub {
             } else {
                 s.queue.insert(0, row);
                 self.save_pending_locked(session_id, s, PendingSave::default());
-                interrupt = interrupt_on_busy && context_allows;
+                interrupt = interrupt_on_busy && context_allows && forced;
             }
         }
         if let Some(cmid) = duplicate {
@@ -320,6 +321,7 @@ impl Hub {
     ) -> queue::Placement {
         let mut facts = Self::queue_facts(s);
         facts.empty |= passes_notices && Self::only_unasked_rows(s);
+        facts.held &= !forced;
         let admission = queue::Admission {
             wired,
             front,

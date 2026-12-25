@@ -165,6 +165,10 @@ async fn known_values_of_moving_settings_are_taken() {
     for (prefix, value) in [
         (keys::SESSION_QUEUE_PAUSED_PREFIX, json!(true)),
         (
+            keys::SESSION_PAUSE_REASON_PREFIX,
+            json!(crate::model::PAUSE_MAY_HAVE_BEEN_SENT),
+        ),
+        (
             keys::SESSION_AUTOMATIC_RESTART_PREFIX,
             json!({"cmid":"a","started":true,"held":false}),
         ),

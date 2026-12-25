@@ -10,7 +10,9 @@ use crate::matrix_session_rules::{
     transfer::{Reason, Record as Transferred},
     work,
 };
-use crate::server::actor_commands::{ActorCommand, ActorCommands, Answer, Moved, Transfer};
+use crate::server::actor_commands::{
+    ActorCommand, ActorCommands, Answer, Moved, OpenLease, Transfer,
+};
 use crate::server::managed_calls::moved_session::tests::{Fake, Lost};
 use std::sync::Arc;
 
@@ -47,6 +49,10 @@ impl ActorCommands for Actors {
         items: work::Look,
     ) -> BoxFuture<'a, Result<work::Seen>> {
         Box::pin(moved::Desk::look(&*self.0, session, items))
+    }
+
+    fn open_leases(&self, _: work::WorkKind) -> Result<Vec<OpenLease>> {
+        unreachable!("a call only gives work")
     }
 
     fn open_transfers(&self) -> Result<Vec<(String, String)>> {

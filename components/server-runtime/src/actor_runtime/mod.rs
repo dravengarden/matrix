@@ -8,6 +8,7 @@ mod effects;
 mod envelope;
 mod lanes;
 mod maintenance;
+mod names;
 mod resources;
 mod rust_actor;
 mod scheduler;

@@ -16,6 +16,15 @@ pub enum SessionMark {
     Unavailable(String),
 }
 
+/// Who queues the notices of a session, and answers for its work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkOwner {
+    Hub,
+    Actor,
+    /// It is on its way, or somebody has to look at it first. What is for it waits.
+    Nobody,
+}
+
 struct LeftOut {
     /// What a list shows. None if the main Store has no such session.
     meta: Option<SessionMeta>,
@@ -70,6 +79,23 @@ impl Hub {
             Some(SessionMark::Moving) => Err("the move of this session is not finished".to_owned()),
             Some(SessionMark::Unavailable(reason)) => Err(reason.clone()),
             None => Err("the main Store has no mark that this session moved".to_owned()),
+        }
+    }
+
+    /// Also the Hub for a session that nobody knows.
+    #[must_use]
+    pub fn work_owner(&self, session_id: &str) -> WorkOwner {
+        let actors = self.inner.actor_sessions.lock();
+        if actors.moved.every.is_some() {
+            return WorkOwner::Nobody;
+        }
+        let has = actors.views.contains_key(session_id);
+        match actors.moved.marks.get(session_id) {
+            None if !has => WorkOwner::Hub,
+            Some(SessionMark::Moved) if has && actors.left_out(session_id).is_none() => {
+                WorkOwner::Actor
+            }
+            _ => WorkOwner::Nobody,
         }
     }
 

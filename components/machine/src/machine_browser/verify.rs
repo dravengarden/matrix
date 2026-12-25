@@ -854,6 +854,48 @@ fn label(pid: u32) -> Result<String, Violation> {
     Ok(text.trim_end_matches(['\n', '\0']).to_owned())
 }
 
+/// Re-verify live AppArmor enforce labels on the pinned launcher processes
+/// and every live sealed child in `cgroup_dir` during periodic supervision.
+///
+/// # Errors
+/// Returns when any live process has left its expected enforce label or its
+/// label cannot be read while still alive.
+pub fn verify_live_labels(
+    cgroup_dir: &Path,
+    verified: &Verified,
+    bootstrap: &str,
+    sealed: &str,
+) -> Result<(), Violation> {
+    for pid in [
+        verified.supervisor.pid,
+        verified.relay.pid,
+        verified.init.pid,
+    ] {
+        if label(pid)? != bootstrap {
+            return Err(Violation(format!(
+                "process {pid} is no longer under the bootstrap profile"
+            )));
+        }
+    }
+    let procs = unit::procs_recursive(cgroup_dir)
+        .map_err(|error| Violation(format!("cgroup unreadable: {error}")))?;
+    for (sub, pid) in procs {
+        if sub.as_os_str().is_empty() {
+            continue;
+        }
+        match label(pid) {
+            Ok(found) if found == sealed => {}
+            Err(_) if std::fs::symlink_metadata(format!("/proc/{pid}")).is_err() => {}
+            Ok(_) | Err(_) => {
+                return Err(Violation(format!(
+                    "process {pid} is no longer under the sealed profile"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn check_labels(
     expect: &Expectations<'_>,
     report: &ReadyReport,
@@ -1197,6 +1239,35 @@ mod tests {
         assert!(start_time(pid).unwrap() > 0);
         let status = status(pid).unwrap();
         assert_eq!(status.ns_pids.last(), Some(&pid));
+        let pin = Pin {
+            pid,
+            start: start_time(pid).unwrap(),
+        };
+        let verified = Verified {
+            supervisor: pin,
+            relay: pin,
+            init: pin,
+            display_server: pin,
+            window_manager: pin,
+            browser: pin,
+        };
+        let cgroup = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(cgroup.path().join("browser")).unwrap();
+        std::fs::write(cgroup.path().join("cgroup.procs"), format!("{pid}\n")).unwrap();
+        std::fs::write(
+            cgroup.path().join("browser/cgroup.procs"),
+            format!("{pid}\n"),
+        )
+        .unwrap();
+        assert!(
+            verify_live_labels(
+                cgroup.path(),
+                &verified,
+                "expected-bootstrap (enforce)",
+                "expected-sealed-ipv4 (enforce)",
+            )
+            .is_err()
+        );
         let pin = Pin {
             pid,
             start: start_time(pid).unwrap(),

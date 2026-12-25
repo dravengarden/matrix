@@ -817,7 +817,11 @@ hibernated ──open──▶ starting ──ready──▶ detached ◀──a
 - Failure never retries with weaker isolation. A namespace or sandbox failure
   reports `sandbox_unavailable` with the host policy pointer; a confinement
   verification failure reports `confinement_unverified`; a missing host
-  prerequisite reports `host_requirements`. All leave the instance
+  prerequisite reports `host_requirements`. A Machine admission refusal
+  also reports `confinement_unverified`. Check the Machine log for an admission
+  denial and compare the Controller's requested policy against
+  the Machine's current authorization. This reason also applies to reuse,
+  attachment, navigation and live policy checks. Failed starts leave the instance
   hibernated with the reservation refunded. A failed start's unit is
   terminated with the same confirmation as any stop; an unconfirmed exit
   keeps the instance slot reserved and the account's fences raised, and

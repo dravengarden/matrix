@@ -2,7 +2,7 @@
 //! and `background_command_notices`.
 
 use crate::store::observed_sql as sql;
-use crate::store::session_fence::{HAS_LEFT, HAS_MOVED, NO_NEW_WORK};
+use crate::store::session_fence::{HAS_LEFT, HAS_MOVED, NOBODY_HAS_IT, Pass};
 use anyhow::Result;
 
 use super::rules::{CWD_MAX_BYTES, Counts, over_limit};
@@ -185,15 +185,12 @@ macro_rules! bg_impl {
                     });
                 }
 
-                let left: bool = sql::query_scalar(HAS_LEFT)
-                    .bind(&req.session_id)
-                    .fetch_one(&mut *tx)
-                    .await?;
-                if left {
+                let pass = Self::pass_fence(&mut tx, &req.session_id, leased.is_some()).await?;
+                if matches!(pass, Pass::Refused) {
                     sql::rollback(tx).await?;
                     return Ok(AdmitBackgroundCommandOutcome::Refused {
                         code: HAS_MOVED,
-                        message: NO_NEW_WORK.to_owned(),
+                        message: NOBODY_HAS_IT.to_owned(),
                     });
                 }
 
@@ -239,6 +236,7 @@ macro_rules! bg_impl {
                 }
 
                 let inserted = Self::insert_admitted_tx(&mut tx, &req, clear_gen).await?;
+                Self::fence_again(&mut tx, &req.session_id, pass).await?;
                 sql::commit(tx).await?;
                 Ok(AdmitBackgroundCommandOutcome::Admitted(inserted))
             }
@@ -535,7 +533,14 @@ macro_rules! bg_impl {
                 .fetch_optional(&mut **tx)
                 .await?
                 .unwrap_or(0);
-                let (notice_state, notice_reason) = if current_gen == updated.clear_generation {
+                // A session with an actor counts its own clears, and says itself what it
+                // does with the notice.
+                let left: bool = sql::query_scalar(HAS_LEFT)
+                    .bind(&updated.session_id)
+                    .fetch_one(&mut **tx)
+                    .await?;
+                let same = left || current_gen == updated.clear_generation;
+                let (notice_state, notice_reason) = if same {
                     ("enqueued", None)
                 } else {
                     ("consumed", Some("session_cleared"))

@@ -6,7 +6,7 @@ use anyhow::Result;
 use futures::future::BoxFuture;
 
 use crate::{
-    core::ACTOR_REFUSAL,
+    core::{ACTOR_REFUSAL, PAUSE_NEEDS_A_PERSON},
     matrix_session_rules::{
         session::{Ask, Command, Event, Origin, Refusal},
         transfer::{Reason, Record},
@@ -66,6 +66,14 @@ pub struct Moved {
     pub by: Origin,
 }
 
+/// A lease that has not ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenLease {
+    pub session: String,
+    pub work: String,
+    pub state: work::LeaseState,
+}
+
 pub trait ActorCommands: Send + Sync {
     fn give(&self, command: ActorCommand) -> BoxFuture<'_, Answer>;
 
@@ -92,6 +100,13 @@ pub trait ActorCommands: Send + Sync {
     /// What the session knows of its work. Nothing changes.
     fn look<'a>(&'a self, session: &'a str, items: work::Look)
     -> BoxFuture<'a, Result<work::Seen>>;
+
+    /// The leases of this kind that have not ended, of all sessions: session, work
+    /// and state.
+    ///
+    /// # Errors
+    /// When the ledger cannot be read.
+    fn open_leases(&self, kind: work::WorkKind) -> Result<Vec<OpenLease>>;
 
     /// The transfers of the library that have not ended, by session.
     ///
@@ -154,6 +169,7 @@ pub const fn reason(refusal: Refusal) -> &'static str {
         }
         Refusal::Missing => "this message no longer exists",
         Refusal::IdInUse => "This message id is already in use, or it needs a new one.",
+        Refusal::NeedsPerson => PAUSE_NEEDS_A_PERSON,
         Refusal::StartsFail => {
             "The session failed, and this automatic prompt cannot start it again by itself. It is kept; send it yourself or retry the session."
         }

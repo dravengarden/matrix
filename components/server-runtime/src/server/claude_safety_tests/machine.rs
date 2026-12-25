@@ -103,6 +103,8 @@ struct State {
     replays: Vec<String>,
     /// Receive a launch and do nothing, as a Machine that dies over it.
     loses_launches: bool,
+    /// The last one that it lost.
+    lost_launch: Option<StartSession>,
     /// The same for the replacement of a worker.
     loses_resets: bool,
     /// When each session was asked to start a worker, also a lost one.
@@ -285,6 +287,17 @@ impl Machine {
         self.0.lock().workers.get_mut(session).unwrap().crashed = true;
     }
 
+    /// The Machine refuses this command only now.
+    pub(super) fn refuse_late(&self, session: &str, command: &str) {
+        self.0.lock().send(Frame::CommandAck {
+            busy: None,
+            session_id: session.into(),
+            command_id: command.into(),
+            accepted: false,
+            reason: Some("the worker takes no prompt".into()),
+        });
+    }
+
     pub(super) fn lost_prompt(&self) -> Option<String> {
         self.0.lock().lost_prompt.clone()
     }
@@ -435,6 +448,14 @@ impl Machine {
     /// Lose (or stop losing) every launch: no worker, and no answer.
     pub(super) fn lose_launches(&self, lose: bool) {
         self.0.lock().loses_launches = lose;
+    }
+
+    /// The launch that was lost starts its worker after all, and nobody hears of it
+    /// before the next connection.
+    pub(super) fn launch_late(&self) {
+        let mut state = self.0.lock();
+        let launch = state.lost_launch.take().expect("a launch was lost");
+        state.start(&launch.session_id.clone(), launch);
     }
 
     /// Lose (or stop losing) every request to replace a worker.
@@ -755,6 +776,7 @@ fn command_received(state: &mut State, command: CoreCommand) {
                     state.asked_to_start.push((id.clone(), Instant::now()));
                 }
                 if state.loses_launches {
+                    state.lost_launch = Some(session);
                     return;
                 }
                 let gone = |worker: &Worker| worker.crashed || worker.asleep;
@@ -876,11 +898,28 @@ fn command_received(state: &mut State, command: CoreCommand) {
                     reason: Some(CRASHED_REFUSAL.into()),
                 });
             }
-            state.delivered.push(Delivered {
-                session: session_id.clone(),
-                id: cmid.clone().unwrap_or_default(),
-                text,
-            });
+            let refuses = state.refuses;
+            // Behind an unclear refusal the agent may have the prompt.
+            if refuses.is_none_or(|reason| reason.starts_with("delivery_ambiguous:")) {
+                state.delivered.push(Delivered {
+                    session: session_id.clone(),
+                    id: cmid.clone().unwrap_or_default(),
+                    text,
+                });
+            }
+            if let Some(reason) = refuses {
+                state.refusals += 1;
+                for _ in 0..2 {
+                    state.send(Frame::CommandAck {
+                        busy: None,
+                        session_id: session_id.clone(),
+                        command_id: command_id.clone(),
+                        accepted: false,
+                        reason: Some(reason.into()),
+                    });
+                }
+                return;
+            }
             let echo = json!({
                 "sessionUpdate": "user_message_chunk", "content": content.first(),
             });
