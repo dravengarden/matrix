@@ -83,7 +83,7 @@ impl RustActor for Tally {
             ActorInput::Command(Command::Send(kind)) => {
                 let mut decision = Decision::keep(0);
                 decision.effects.push(NewEffect {
-                    effect_id: format!("{}:send", call.op_id),
+                    effect_id: format!("tally/{}/send", call.op_id),
                     class: EffectClass::Unverifiable,
                     payload: json!({"kind": kind}),
                 });
@@ -342,8 +342,54 @@ async fn an_effect_of_a_rust_actor_runs_once_and_reports_back() -> Result<()> {
     tokio::time::timeout(Duration::from_secs(20), reported).await??;
     stop.send_replace(true);
     effects.await?;
-    assert_eq!(*sent.lock(), ["1:send"]);
+    assert_eq!(*sent.lock(), ["tally/1/send"]);
     assert_eq!(heard(&host, "tally:a").as_array().map(Vec::len), Some(1));
+    host.shutdown().await?;
+    Ok(())
+}
+
+/// Every effect has one key in the ledger, whoever asks for it.
+#[tokio::test]
+async fn a_pack_cannot_take_the_effect_id_of_a_rust_actor() -> Result<()> {
+    let dir = tempdir()?;
+    let host = tally(dir.path()).await?;
+    let effect = |id: &str| {
+        let mut turn = request(host.ledger().epoch(), "actor", "op", 0);
+        turn.input["effects"] =
+            json!([{"effectId": id, "class": "idempotent", "payload": {"kind": "mail"}}]);
+        turn
+    };
+    for id in [
+        "tally/1/send",
+        "session/s/prompt/1/1",
+        "command/c/start",
+        "push/op",
+        "session-create:r",
+    ] {
+        let error = host.turn(&effect(id)).await.unwrap_err();
+        assert_eq!(error.to_string(), "effect ID not for a Pack", "{id}");
+    }
+    assert_eq!(host.scalar("SELECT count(*) FROM log"), 0);
+    // The IDs of the Packs in use.
+    for (nth, id) in [
+        "auto-1:due:5",
+        "arun-1:start",
+        "arun-1:push:failed:0a",
+        "swarm-0a:start:m1",
+        "matrix.wake.1.7:stop:m1",
+        "sw-1:wake:3",
+        "sessions/1",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (actor, op) = (format!("pack-{nth}"), format!("op-{nth}"));
+        let mut turn = effect(id);
+        (turn.actor, turn.op_id) = (&actor, &op);
+        (turn.input["actorId"], turn.input["opId"]) = (json!(actor), json!(op));
+        host.turn(&turn).await?;
+    }
+    ask(&host, "tally:a", "1", json!({"send":"mail"})).await?;
     host.shutdown().await?;
     Ok(())
 }

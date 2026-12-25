@@ -4,7 +4,7 @@ use super::{
     ActorPackExecutor, ActorRuntimeHost, ActorSnapshot, CoreRows, CrashPoint, InFlight, Turn,
     TurnAdmission, TurnOutcome,
     admission::RevokedDevices,
-    envelope, now_ms,
+    envelope, names, now_ms,
     rust_actor::{ActorCall, RustSlot},
 };
 use crate::actor_ledger::{Authority, Ledger, Receipt, TransitionPriority, component_of};
@@ -197,6 +197,11 @@ impl<B: PoolBackend, E: ActorPackExecutor> ActorRuntimeHost<B, E> {
             };
             let delivered = context.delivery.is_some();
             let made = actor.evaluate(&gate.ledger, &snapshot, call, &input, delivered)?;
+            let own = |effect: &envelope::Intent| names::is_own_effect(&effect.effect_id);
+            anyhow::ensure!(
+                made.proposal.effects.iter().all(own),
+                "`names` does not list this effect ID"
+            );
             let rows = match (made.rows, rows) {
                 (Some(own), Some(more)) => Some(Box::new(move |home: &mut _, receipt: &_| {
                     own(home, receipt)?;

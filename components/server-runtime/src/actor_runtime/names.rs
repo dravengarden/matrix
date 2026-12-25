@@ -1,5 +1,5 @@
-//! Names that belong to actors written in Rust. They hold whether or not a Home
-//! runs those actors: it may start one later.
+//! Names that belong to Core and its actors written in Rust. They hold whether or
+//! not a Home runs those actors: it may start one later.
 
 /// How the names of their actors start.
 const ACTORS: &[&str] = &[
@@ -16,6 +16,22 @@ const ACTORS: &[&str] = &[
     #[cfg(test)]
     "tally:",
 ];
+
+/// How the IDs of their effects start. All effects of a Home share one key, so
+/// Packs use other IDs.
+const EFFECTS: &[&str] = &[
+    "command/",
+    "push/",
+    "session/",
+    // Core's own, for a session that it admits.
+    "session-create:",
+    #[cfg(test)]
+    "tally/",
+];
+
+pub(super) fn is_own_effect(id: &str) -> bool {
+    EFFECTS.iter().any(|prefix| id.starts_with(prefix))
+}
 
 pub(super) fn actors() -> &'static [&'static str] {
     ACTORS
