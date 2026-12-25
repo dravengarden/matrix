@@ -132,6 +132,11 @@ macro_rules! suite {
                 cases::an_overdue_wakeup_fires_once::<Subject>().await;
             }
             #[tokio::test]
+            async fn prompts_queued_before_the_trash_are_not_sent_after_the_restore() {
+                cases::prompts_queued_before_the_trash_are_not_sent_after_the_restore::<Subject>()
+                    .await;
+            }
+            #[tokio::test]
             async fn timers_missed_in_the_trash_send_nothing_after_restore_and_restart() {
                 cases::timers_missed_in_the_trash_send_nothing_after_restore_and_restart::<Subject>()
                     .await;

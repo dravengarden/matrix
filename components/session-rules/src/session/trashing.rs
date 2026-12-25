@@ -1,7 +1,7 @@
 //! A session on its way into the Trash, out of it, or to its deletion.
 
 use super::super::{Rules, schedule, trash};
-use super::{Command, Event, Kind, Refusal, Release, Turn};
+use super::{Command, Event, Item, Kind, Origin, Refusal, Release, Turn};
 
 type Done = Result<(), Refusal>;
 
@@ -40,6 +40,10 @@ impl Turn<'_> {
             Command::Release { operation, to } => self.release(&operation, to),
             Command::KeepMissed => {
                 self.s.restored = false;
+                // It is told at the way into the Trash too.
+                if !self.s.trash.refuses_work() {
+                    self.keep_automatic();
+                }
                 self.keep_missed();
                 Ok(())
             }
@@ -86,14 +90,63 @@ impl Turn<'_> {
             self.wake_due();
         }
         if restored {
+            // In this order, as in the Hub: the drafts stand in the same order.
+            self.keep_automatic();
             self.keep_missed();
         }
         Ok(())
     }
 
+    /// The restore is seen by the Hub's mark alone, and its word has not come. Nothing
+    /// of the queue may leave before. A wakeup waits for that word, or for its time:
+    /// it may belong to a session that took over.
+    pub(super) fn settle_unseen_restore(&mut self, command: &Command) {
+        if self.s.restored && *command != Command::KeepMissed {
+            self.keep_automatic();
+            if self.keep_missed_drafts() {
+                self.events.push(Event::TimersMissed);
+            }
+            self.s.restored = self.s.wakeup.is_some();
+        }
+    }
+
+    /// Only what a person sent stays in the queue of a restored session.
+    fn keep_automatic(&mut self) {
+        let by_person = |item: &Item| {
+            let by = item.by.as_ref().or(item.origin.as_ref());
+            by.is_some_and(Origin::is_owner) && (item.request.is_some() || !item.kind.unasked())
+        };
+        let moved: Vec<_> = (self.s.queue)
+            .extract_if(.., |item| !by_person(item))
+            .collect();
+        if moved.is_empty() {
+            return;
+        }
+        for mut item in moved {
+            self.settle_notice(&item);
+            if item.kind.unasked() {
+                item.detach();
+            }
+            item.by = None;
+            item.request = None;
+            self.stop_editing(&item.id);
+            self.s.drafts.push(item);
+        }
+        self.settle_requests();
+        self.events.push(Event::AutomaticKept);
+    }
+
     /// What came due in the Trash is not sent, then or later: only a person
     /// sends or schedules it again. The timers that are still ahead stay armed.
     fn keep_missed(&mut self) {
+        let drafts = self.keep_missed_drafts();
+        if self.keep_missed_wakeup() || drafts {
+            self.events.push(Event::TimersMissed);
+        }
+    }
+
+    /// Whether there was one.
+    fn keep_missed_drafts(&mut self) -> bool {
         let mut missed = Vec::new();
         for draft in &mut self.s.drafts {
             let at_ms = draft.schedule.as_ref().map(|it| it.at_ms);
@@ -105,8 +158,6 @@ impl Turn<'_> {
             }
         }
         self.s.deferred.retain(|id| !missed.contains(id));
-        if self.keep_missed_wakeup() || !missed.is_empty() {
-            self.events.push(Event::TimersMissed);
-        }
+        !missed.is_empty()
     }
 }

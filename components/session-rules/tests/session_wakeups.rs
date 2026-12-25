@@ -3,8 +3,8 @@
 
 use matrix_session_rules::schedule::MAX_UNATTENDED;
 use matrix_session_rules::session::{
-    Command, Context, Effect, Event, Facts, Identity, Input, Kind, Origin, Refusal, Release,
-    Session, State, Text,
+    Command, Context, Effect, Event, Facts, Identity, Input, Item, Kind, New, Origin, Refusal,
+    Release, Session, State, Text,
 };
 use matrix_session_rules::{Now, Outcome, Rules, Status, trash};
 
@@ -220,4 +220,69 @@ fn an_edited_wakeup_keeps_its_message_id() {
         (Some("wake-2000"), Kind::Timer)
     );
     assert_eq!(row.origin, Some(Origin::Owner));
+}
+
+fn submit(id: &str, kind: Kind, by: Origin) -> Command {
+    Command::Submit {
+        new: New {
+            id: id.into(),
+            cmid: Some(id.into()),
+            kind,
+            text: Text::Given,
+        },
+        origin: Some(by.clone()),
+        by,
+        front: false,
+        managed: false,
+    }
+}
+
+/// A prompt of every kind waits, and the session goes to the Trash.
+fn trashed_with_a_queue() -> State {
+    let mut held = State::new(Identity::default(), Status::Running);
+    held.paused = true;
+    let peer = Origin::Peer {
+        from_session: "other".into(),
+    };
+    for (id, kind, by) in [
+        ("peer", Kind::Prompt, peer),
+        ("typed", Kind::Prompt, Origin::Owner),
+        ("timer", Kind::Timer, Origin::Owner),
+    ] {
+        held = decide(&held, submit(id, kind, by)).state;
+    }
+    held = decide(&held, arm("w", AT)).state;
+    held = decide(&held, due("w", AT)).state;
+    assert_eq!((held.queue.len(), held.drafts.len()), (4, 0));
+    held.in_trash(trash::State {
+        trashed: Some(trash::Trashed {
+            at_ms: 1,
+            with: None,
+        }),
+        ..trash::State::default()
+    });
+    let told = decide(&held, Command::KeepMissed);
+    assert_eq!(told.state.queue.len(), 4, "the Trash itself moves nothing");
+    told.state
+}
+
+/// They came due, or arrived, before the Trash. After the restore only the prompt of a
+/// person may leave, whatever the actor hears first.
+#[test]
+fn a_restore_leaves_no_automatic_prompt_in_the_queue() {
+    let ids = |items: &[Item]| items.iter().map(|item| item.id.clone()).collect::<Vec<_>>();
+    let resume = Command::Pause { on: false };
+    for first in [Command::KeepMissed, resume.clone()] {
+        let mut back = trashed_with_a_queue();
+        back.in_trash(trash::State::default());
+        assert!(back.restored);
+        let out = decide(&back, first);
+        assert!(out.events.contains(&Event::AutomaticKept));
+        assert!(!out.state.restored);
+        assert_eq!(ids(&out.state.drafts), ["peer", "timer", "w"]);
+        let next = decide(&out.state, resume.clone()).state;
+        let left = next.sent.map(|sent| sent.item.id);
+        assert_eq!(left.as_deref(), Some("typed"));
+        assert!(next.queue.is_empty());
+    }
 }
