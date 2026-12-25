@@ -267,6 +267,7 @@ pub(super) async fn snapshot(
         mark_transient_snapshot_failure(shared, &worker.session_id, &worker.worker_epoch);
         return false;
     }
+    super::refused_start::observe(shared, worker);
     let awaiting_evidence = awaiting_evidence::begin(shared, worker);
     let outcome = snapshot_admission(shared, worker, PortableCall::WorkerSnapshot, project).await;
     if awaiting_evidence {

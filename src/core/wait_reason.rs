@@ -19,6 +19,20 @@ pub const STOPPED: &str = "this session was interrupted; send the queued message
 pub const FAILED_AGAIN: &str =
     "this session failed again after an automatic restart; send the queued message to go on";
 
+/// The Machine refused the start: the worker it still has is of the same
+/// account and login, but of another Provider release.
+pub const OTHER_RELEASE: &str =
+    "an earlier worker of this session still runs on another Provider release";
+/// The Machine refused the start, and this Controller has not seen what differs.
+pub const OTHER_WORKER: &str =
+    "the Machine cannot match this session's Provider release or account with its earlier worker";
+
+/// Whether `reason` says that the Machine refused a start for an earlier worker.
+#[must_use]
+pub fn refused_start(reason: &str) -> bool {
+    [OTHER_RELEASE, OTHER_WORKER].contains(&reason)
+}
+
 pub const DISPATCH_FULL: &str = "the dispatch queue is full";
 /// A held send whose wait record was lost.
 pub const EXPLICIT_RETRY: &str = "waiting to send";
@@ -69,6 +83,8 @@ pub fn kind(reason: &str) -> Option<ResourceWaitKind> {
         Some(ResourceWaitKind::StartTurn)
     } else if [STOPPED, FAILED_AGAIN].contains(&reason) {
         Some(ResourceWaitKind::Stopped)
+    } else if refused_start(reason) {
+        Some(ResourceWaitKind::Reload)
     } else if TRANSIENT.contains(&reason) {
         Some(ResourceWaitKind::Transient)
     } else {
@@ -87,6 +103,8 @@ mod tests {
         assert_eq!(kind(START_TURN), Some(ResourceWaitKind::StartTurn));
         assert_eq!(kind(STOPPED), Some(ResourceWaitKind::Stopped));
         assert_eq!(kind(FAILED_AGAIN), Some(ResourceWaitKind::Stopped));
+        assert_eq!(kind(OTHER_RELEASE), Some(ResourceWaitKind::Reload));
+        assert_eq!(kind(OTHER_WORKER), Some(ResourceWaitKind::Reload));
         assert_eq!(kind(MEMORY), Some(ResourceWaitKind::Transient));
         assert_eq!(kind(CONTROLS_LOADING), Some(ResourceWaitKind::Transient));
     }

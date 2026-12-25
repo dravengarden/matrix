@@ -204,9 +204,12 @@ pub enum ResourceWaitKind {
     StartTurn,
     /// A Machine, memory, a workspace or a record being written.
     Transient,
-    /// The session was stopped: a person has to send the message. The only
-    /// kind that does not end by itself.
+    /// The session was stopped: a person has to send the message. Does not end
+    /// by itself.
     Stopped,
+    /// The Machine refused to start a worker beside an earlier one: a person
+    /// has to reload the session. Does not end by itself.
+    Reload,
 }
 
 /// Controller-held offer behind [`SessionMeta::provider_update_available`].
