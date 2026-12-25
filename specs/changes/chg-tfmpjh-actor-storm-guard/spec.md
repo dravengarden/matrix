@@ -83,6 +83,8 @@ turn, the deadline of a lease. Held, it would keep the session's place taken, an
 owner's next prompt would wait for ever. Slowed, it comes seconds later. The maximum is
 as hard: size + 1,000 + refill.
 
+This table is about sessions; automations and swarms follow below.
+
 | Lane at zero | What waits | What never waits for the owner's release |
 | --- | --- | --- |
 | Other actor | Its notices, leases and answers. An open lease stays open, so the session cannot be purged or moved meanwhile | A person's prompt, the running turn and its end |
@@ -108,12 +110,18 @@ automatic prompts of a session, or 60 of an account (50 for Claude), the rate is
 until the owner releases it, however many wakes, reports and calls come. So the choice
 between "slowed" and "held" for these lanes changes no number of prompts or starts.
 
-Automations and swarms have actors too, whose effects start a run or a worker. They do
-not have this limit before slice 3. What bounds them is older than this change and does
-not depend on a lane: one such effect at a time in the whole Home, 30 s after the end of
-the last, so 120 an hour at most, below the 600 that a slowed lane lets through. Holding
-their lanes would end such a storm after 600 entries; slowing them does not. Slice 3
-gives them the limit on prompts.
+**Automations and swarms hold instead.** Their actors have effects that prompt outside
+of a session: `automation.start_run`, `swarm.start_worker` and `swarm.wake_member`. No
+limit on prompts covers these before slice 3, so for them the choice does change the
+number of prompts. The owner chose to hold. At zero, the own wakes and the effect
+reports of the actors `automation`, `automation-body` and `swarm` wait for the owner,
+like messages. The report of an effect is still stored at once; only the turn that reads
+it waits. Lanes of sessions stay slowed.
+
+This does not bound everything. Calls of the host to these actors are slowed only,
+because persons use the same lane. A storm driven by the host is bounded by the spacing
+that all these effects share: one at a time, 30 s after the end of the last, so 120 an
+hour at most. Hence the condition under Migration.
 
 Rules:
 
@@ -394,11 +402,19 @@ limits, because the writer applies them.
 
 **Before the first move of one idle Codex session** these must be shown, not waited for:
 
-- the present ledger copy and the recorded busiest hours of prompts, at double load,
-  cause no hold;
+- the present ledger copy and the load derived from 7 days of sessions, at double load,
+  cause no hold. **Not met today**: the limits on prompts hold at double load, see below;
 - the loop of this document, in its fast and slow form, is held, with one alarm;
 - a Machine away for an hour with 40 overdue timers, and 100 waiting notices for one
   session, hold no lane.
+
+**Before the first automation or swarm moves**, a hard condition: `automation.start_run`,
+`swarm.start_worker` and `swarm.wake_member` take their point from the limit on prompts
+(slice 3), **or** every lane that can cause them waits for the owner. Today neither is
+true in full, because the lane of the host is only slowed. The code holds the other two
+lanes by the kind of the actor (`PROMPT_UNPAID`). A kind leaves that list only in the
+change that makes it pay. A new kind of actor outside of sessions whose effects prompt
+goes on the list first; no test finds one that is missing.
 
 An earlier version said that 100 waiting notices cause no hold at all. That is wrong. Each
 notice is a prompt of its own, so 40 leave by themselves, then the limit on prompts holds
@@ -411,7 +427,40 @@ the rest and the owner is told. That is what the limit is for, and the owner rel
 | The same loop asking each 5 minutes, at double load, for a week | Not held and not slowed. 12 rounds an hour are no storm. Only the hourly report of slice 3 tells |
 | Machine away, 100 notices | Waiting costs nothing: the balances stay the same. No lane is held |
 | 40 overdue timers | With the separate fix of the timers. Without it they make 780 wakes, which can slow the lane of own wakes and never holds it |
-| Present ledger at double load | **Open.** `tools/guard-replay.py` makes a file with numbers only from a copy of the ledger; the test `a_recorded_load_causes_no_hold` replays it. No copy that a test may read exists yet |
+| Present ledger at double load | No hold, every lane at 0%. **It proves almost nothing**: 590 turns in 3.9 days, all calls of the host, because no session has actors yet |
+| Load derived from 7 days of sessions, at double load | See below. No lane above 45%. One session and, with many busy sessions at once, one Claude account reach the limit on prompts |
+
+**The derived load.** `tools/guard-load.py` reads times and kinds of rows from the main
+Store, never contents, and turns them into what the handlers would add. The costs per
+prompt, call and restart are assumed, and are above those measured with the fake Machine
+(`a_prompt_and_a_restart_cost_no_more_than_the_derived_load_says`). The load: 619
+sessions, 3,346 prompts, 1,694 of them automatic, one restart in the busiest hour. "50 at
+once" lays the busiest hours of 50 sessions over each other, which did not happen.
+Highest use in percent of the limit:
+
+| Balance | As it was, 1x / 2x | 50 at once, 1x / 2x |
+| --- | --- | --- |
+| Whole Home | 16 / 33 | 8 / 45 |
+| Host to notices | 3 / 6 | 3 / 6 |
+| Notices to session, session to notices | 2 / 5 | 2 / 5 |
+| Call to notices | 1 / 3 | 1 / 3 |
+| Host to session | 0 / 2 | 0 / 2 |
+| Agent to session | 0 / 1 | 0 / 1 |
+| Effects to session, person, host to call | 0 / 0 | 0 / 0 |
+| Automatic prompts of one session | 17 / **100** | 17 / **100** |
+| Automatic prompts of the Claude account | 22 / 60 | **134 / 402** |
+| Automatic prompts of the busiest other account | 13 / 38 | 16 / 85 |
+
+- **False holds.** Over the real order of 7 days, and also of 28, none of the three limits
+  on prompts would have been reached. At double load in 7 days one session is held once;
+  in 28 days two sessions and two accounts.
+- The first session is held at 1.99 times its load, the Claude account at 2.57 times.
+- 50 busy sessions at once reach the limit of the shared Claude account already at 1x: 29
+  of them make 101 automatic prompts in an hour. In random draws, 15 such sessions never
+  reach it, 20 in 1% and 25 in 74% of the draws. This is legitimate work. The limit is
+  unchanged; it is the owner's to decide before Claude sessions move.
+- **Not in the data**: edits of drafts, inserts into the queue, repeated sends of one
+  message, retries, wakes, and sessions that were purged. The load has no wakes at all.
 
 **Before the mass move**, instead of a week: at least 100 finished agent turns on at
 least three moved sessions, among them a call, a watch, a notice while the session
@@ -465,8 +514,9 @@ Each protection has a test that fails when only that protection is taken out:
 ### ADDED req-st0rm1: What background work adds is bounded in every lane
 
 Every entry added to the ledger without a person MUST be paid from the balance of its
-lane, in the same commit. At zero, messages of another actor MUST wait until the owner
-releases them, and all other lanes MUST be slowed to their refill. Inputs stay unchanged
+lane, in the same commit. At zero, messages of another actor, and the own wakes and
+effect reports of automations and swarms, MUST wait until the owner releases them. All
+other lanes MUST be slowed to their refill. Inputs stay unchanged
 and in order. A person can always send, and a finished prompt always frees its place. No
 configuration can raise a limit.
 
@@ -486,12 +536,14 @@ MUST NOT move before every release that a rollback can select has the guard.
 
 Automatic prompts MUST be counted durably per session and account, apart from the lanes.
 At the limit only automatic prompts wait. A person's prompt passes, and account holds
-and manual pauses are never changed.
+and manual pauses are never changed. An automation or swarm MUST NOT move before its prompts
+are counted too, or before every lane that can cause them waits for the owner.
 
 - Verified-by: manual:`held_prompts.rs`, `held_prompt_tests.rs` and
   `automatic_prompts_wait_for_the_owner_by_session_and_account`,
   `a_storm_of_prompts_ends_at_its_limit_whatever_restarts` and
-  `a_worker_that_never_comes_is_not_started_without_end`. Slice 3 names the tests of the
+  `a_worker_that_never_comes_is_not_started_without_end`. For the lanes of the others
+  `automations_and_swarms_wait_for_the_owner_instead`. Slice 3 names the tests of the
   other paths.
 
 ### ADDED req-st0rm4: The owner hears of a hold
