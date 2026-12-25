@@ -153,7 +153,8 @@ implements `RustActor` for it, and `with_rust_actor` adds it to the Home:
   returns its receipt without a reply, and the caller reads the state.
 - A state that cannot be read is an error, never an empty state. A panic counts
   as the input's own failure, so a bad message is parked and does not repeat.
-- Only the Controller gives commands. The HTTP turn endpoint reaches Packs only.
+- Only the Controller gives commands, to Rust actors and Packs. No HTTP route
+  takes a turn.
 - Effects run through the same handlers and rules as those of a Pack. A prompt
   is Class 3, goes out once and spaced, and passes the account gates.
 - Delivery never waits for a Pack. Sessions, the other Rust actors and Packs have
@@ -183,6 +184,7 @@ Source: `components/server-runtime/src/actor_runtime/rust_actor.rs`.
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/rust_actor.rs::a_pack_cannot_take_the_effect_id_of_a_rust_actor`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/rust_actor.rs::a_pack_sends_nothing_to_a_rust_actor`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/session_actor/leases.rs::only_the_work_itself_changes_its_lease`
+- Verified-by: `test:components/server/src/server.rs::no_route_takes_a_turn`
 
 Sessions therefore do not depend on workerd. Stop works in Core: it fences the
 worker generation, stops the process and then tells the actor.
