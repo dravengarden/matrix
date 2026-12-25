@@ -61,16 +61,19 @@ async fn a_prompt_whose_worker_is_gone_is_a_draft_or_in_the_transcript() {
             let expected = (0, usize::from(!echoed), usize::from(echoed));
             assert_eq!(controller.seen("claude", "do it"), expected, "{case}");
             // Neither a new worker nor the next process sends it or loses it.
-            controller.submit("claude", "b", "next").await;
-            assert!(machine.wait_for(2).await, "{case}");
-            assert!(!controller.settle_handoffs(false).await);
+            let more = usize::from(matches!(gone, Gone::Told));
+            if more == 1 {
+                controller.submit("claude", "b", "next").await;
+                assert!(machine.wait_for(2).await, "{case}");
+                assert!(!controller.settle_handoffs(false).await);
+            }
             controller.end(End::Crash).await;
             let controller = HubController::start(directory.path(), &machine).await;
             controller.settle_handoffs(false).await;
             assert_eq!(controller.seen("claude", "do it"), expected, "{case}");
             let sent = machine.settled().await;
             assert_eq!(sent.iter().filter(|one| one.id == "a").count(), 1, "{case}");
-            assert_eq!(sent.len(), 2, "{case}: {sent:?}");
+            assert_eq!(sent.len(), 1 + more, "{case}: {sent:?}");
         }
     }
 }

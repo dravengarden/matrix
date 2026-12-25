@@ -315,6 +315,7 @@ impl Hub {
     fn recovery_draft_stored(&self, session: &str, cmid: &str) -> bool {
         self.inspect_session(session, |s| {
             s.drafts.iter().any(|row| row.cmid.as_deref() == Some(cmid))
+                || self.actor_parks(s, cmid)
                 || s.committed_parked_cmids.iter().any(|parked| parked == cmid)
                 || s.dispatched_origins
                     .get(cmid)
