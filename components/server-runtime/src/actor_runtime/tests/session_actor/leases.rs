@@ -283,7 +283,8 @@ async fn only_the_work_itself_changes_its_lease() -> Result<()> {
 }
 
 /// Two sessions hold the lease of a watch. The one whose notices keep the watch ends
-/// both, also with a notice. Any other ends its own one at most.
+/// both, also with a notice. Any other ends its own one at most. What it says beside that
+/// is taken once and changes nothing, so it never comes again.
 #[tokio::test]
 async fn only_the_keeper_of_a_watch_ends_its_leases() -> Result<()> {
     let dir = tempdir()?;
@@ -294,7 +295,6 @@ async fn only_the_keeper_of_a_watch_ends_its_leases() -> Result<()> {
         let read = |db: &_| rows::lease(db, S, WorkKind::Watch.name(), id);
         host.ledger().read(read).unwrap()
     };
-    let mut wrong = 0;
     for (n, (role, keeper, from, ends)) in [
         // The target of a watch.
         (Role::Participant, Some("keeper"), "notices:other", false),
@@ -340,14 +340,29 @@ async fn only_the_keeper_of_a_watch_ends_its_leases() -> Result<()> {
         }
         // What was on its way when the watch moved is still taken.
         hears(&host, from, Ask::Keep { work: watch() }).await?;
-        assert_eq!(refused(&host), wrong, "{n}");
+        assert_eq!(refused(&host), 0, "{n}");
         assert_eq!(stored(&id).as_deref(), Some("kept"), "{n}");
         hears(&host, from, Ask::End { work: watch() }).await?;
-        wrong += i64::from(!ends);
-        assert_eq!(refused(&host), wrong, "{n}");
+        assert_eq!(refused(&host), 0, "{n}");
         let after = if ends { "ended" } else { "kept" };
         assert_eq!(stored(&id).as_deref(), Some(after), "{n}");
     }
+    // A notice that names such a lease still arrives.
+    let tell = Ask::Tell {
+        notice: "session-notice:n".into(),
+        text: "text".into(),
+        source: NoticeSource::SessionNotice,
+        clear_generation: None,
+        ends: Some(Work {
+            kind: WorkKind::Watch,
+            id: "watch-1".into(),
+        }),
+    };
+    hears(&host, &own, tell).await?;
+    assert_eq!(refused(&host), 0);
+    assert_eq!(stored("watch-1").as_deref(), Some("kept"));
+    let held = state(&host);
+    assert_eq!(held.queue.len() + usize::from(held.sent.is_some()), 1);
     host.shutdown().await?;
     Ok(())
 }

@@ -548,7 +548,7 @@ impl SessionActor {
                 (turn, rule, None)
             }
             Delivered::Message { from, payload } => {
-                let command = Message::deserialize(&payload)?.command;
+                let mut command = Message::deserialize(&payload)?.command;
                 ensure!(may_say(&from, id, &command), "{from} speaks of other work");
                 // The Hub has it now, and whoever moves it takes care of them.
                 let Some(generation) = known.generation else {
@@ -562,8 +562,20 @@ impl SessionActor {
                 };
                 let turn = turn(generation, Some(command.clone()))?;
                 let holder = known.work.holder.as_deref();
-                let may = may_end(&from, id, &command, holder, &turn.before);
-                ensure!(may, "{from} speaks of other work");
+                if !may_end(&from, id, &command, holder, &turn.before) {
+                    // It can come late from a session that watched before. A repeat
+                    // would change nothing, so the turn takes it.
+                    tracing::warn!(
+                        session = id,
+                        from,
+                        "Kept the lease of a watch that another session keeps"
+                    );
+                    match &mut command {
+                        // The notice itself is right.
+                        ToSession::Tell { ends, .. } => *ends = None,
+                        _ => return Ok(Decision::keep(done())),
+                    }
+                }
                 let (rule, text) = known.work.rule(command, true);
                 (turn, rule, text)
             }
