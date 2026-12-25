@@ -27,7 +27,7 @@ const ACTION: &str = "MATRIX_TEST_SESSION_BEGINS_AS";
 const FAILS: &str = "MATRIX_TEST_WORKSPACE_FAILS";
 
 /// The Machine has Codex and one project. With `prepares` it makes the workspace.
-async fn can_create(controller: &HubController, prepares: bool) {
+pub(super) async fn can_create(controller: &HubController, prepares: bool) {
     let (state, store) = (controller.state(), controller.store());
     allow_named_accounts(state);
     let known = account(controller).await;
@@ -100,7 +100,7 @@ async fn can_create(controller: &HubController, prepares: bool) {
     });
 }
 
-fn person(controller: &HubController) -> AuthenticatedProductRequest {
+pub(super) fn person(controller: &HubController) -> AuthenticatedProductRequest {
     AuthenticatedProductRequest {
         principal: owner(),
         caller: RequestCaller::Person,
@@ -134,7 +134,7 @@ async fn create(controller: &HubController, key: &str, request: Value) -> (Statu
     (status, serde_json::from_slice(&body).unwrap_or(json!(text)))
 }
 
-async fn account(controller: &HubController) -> Option<String> {
+pub(super) async fn account(controller: &HubController) -> Option<String> {
     let registry = controller.store().provider_accounts(OWNER_ID).await;
     let mut accounts = registry.unwrap().accounts.into_iter();
     let account = accounts.find(|account| account.provider_id == CODEX)?;
@@ -148,7 +148,7 @@ async fn wanted(controller: &HubController) -> Value {
     })
 }
 
-async fn switch(controller: &HubController, dir: &Path, on: bool) {
+pub(super) async fn switch(controller: &HubController, dir: &Path, on: bool) {
     let moves = moves(controller, dir);
     let request = serde_json::from_value(json!({"provider": CODEX, "on": on})).unwrap();
     moves.begin_at_actors(&request).await.unwrap();
@@ -160,7 +160,7 @@ async fn switch(controller: &HubController, dir: &Path, on: bool) {
 }
 
 /// The IDs of the sessions that `seeded` did not make.
-fn created(dir: &Path) -> Vec<String> {
+pub(super) fn created(dir: &Path) -> Vec<String> {
     let db = Connection::open(dir.join("matrix.sqlite")).unwrap();
     let query = "SELECT id FROM sessions WHERE id NOT IN (?1, ?2) ORDER BY id";
     let mut query = db.prepare(query).unwrap();

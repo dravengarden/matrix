@@ -5,6 +5,7 @@
 //! The state keeps no text. An item is named by its ID, and its text is a row
 //! that the caller stores in the same commit ([`Effect::Put`], [`Effect::Drop`]).
 
+mod changing;
 mod clearing;
 mod configuring;
 mod delivery;
@@ -25,6 +26,7 @@ use super::{
     Now, Outcome, Rules, Status, clear, configuration, flight, queue, request, restart, stop,
     transfer, trash,
 };
+pub use changing::{Back, CHANGE, Consumed, Load, Message};
 pub use configuring::{Correction, Settings, corrections};
 pub use items::{CameBack, Delivery, Editor, Item, Kind, Origin, Schedule, Steered, Text};
 pub use leases::{Ask as LeaseAsk, Lease, Stage as LeaseStage};
@@ -424,6 +426,26 @@ pub enum Command {
     /// It took the draft, or certainly never will.
     OfferEnded {
         transfer: String,
+        moved: bool,
+    },
+    /// Hold everything that waits for the session that takes over.
+    HandOver {
+        /// Begins with [`CHANGE`] and is never used for a second attempt.
+        change: String,
+        /// Somebody takes an earlier change back.
+        back: Option<Back>,
+    },
+    /// Take what the other session held.
+    TakeOver {
+        change: String,
+        load: Box<Load>,
+        /// What the session answered before.
+        #[serde(default)]
+        known: transfer::State,
+    },
+    /// The other session took it, or certainly never will.
+    HandedOver {
+        change: String,
         moved: bool,
     },
     Rename {
@@ -916,6 +938,9 @@ impl Turn<'_> {
             command @ (Command::Transfer { .. }
             | Command::OfferDraft { .. }
             | Command::OfferEnded { .. }) => self.draft_moves(command),
+            command @ (Command::HandOver { .. }
+            | Command::TakeOver { .. }
+            | Command::HandedOver { .. }) => self.changes_hands(command),
             Command::Drain { by, row, revive } => {
                 self.drain(by, revive, row.as_deref(), None, None);
                 Ok(())

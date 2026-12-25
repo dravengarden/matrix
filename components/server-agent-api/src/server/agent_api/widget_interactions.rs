@@ -866,6 +866,10 @@ mod tests {
     }
 
     impl actor_commands::ActorCommands for Actor {
+        fn changes(self: Arc<Self>) -> Arc<dyn actor_commands::Changes> {
+            unreachable!()
+        }
+
         fn give(
             &self,
             command: actor_commands::ActorCommand,

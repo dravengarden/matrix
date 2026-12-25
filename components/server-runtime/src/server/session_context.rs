@@ -2,14 +2,16 @@
 //! effects; only an explicit, revision-fenced send can consume them.
 use super::*;
 use crate::core::SessionInfo;
-use crate::server::session_births::{Place, Seed};
+use crate::server::session_births::{self, Place, Seed, Successor};
 use crate::session_context::{Context, Delivery, Injection, Link, NextAgent, Source};
 
 mod cancel;
+pub mod changing;
 pub(super) mod fork;
 pub(super) mod inheritance;
 pub mod lineage;
 pub mod passing;
+mod preparation;
 pub mod rollover;
 pub mod settlement;
 pub use cancel::cancel;
@@ -19,6 +21,8 @@ pub use lineage::{
     get as lineage_get, history as lineage_history, question_page as lineage_question_page,
     question_pages as lineage_question_pages,
 };
+pub use preparation::creation_error;
+use preparation::{Unprepared, preparation_failed, prepare_target};
 
 // Serializes short durable mutations and creation admission, including requests
 // coming through MCP. A dropped HTTP request does not cancel the transaction.
@@ -765,228 +769,6 @@ fn advance_applied(context: &mut Context) -> Result<(), String> {
     Ok(())
 }
 
-pub async fn creation_error(response: Response) -> String {
-    let status = response.status();
-    let fallback = format!("Session creation refused (HTTP {})", status.as_u16());
-    let Ok(bytes) = axum::body::to_bytes(response.into_body(), 4096).await else {
-        return fallback;
-    };
-    if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) {
-        return value
-            .get("error")
-            .and_then(|error| error.as_str().or_else(|| error.get("code")?.as_str()))
-            .filter(|text| !text.trim().is_empty())
-            .map_or(fallback, str::to_owned);
-    }
-    String::from_utf8(bytes.to_vec())
-        .ok()
-        .filter(|text| !text.trim().is_empty())
-        .unwrap_or(fallback)
-}
-
-/// A continuation in the source's project on its Machine picks up the work
-/// where it stands: a new worktree holding the source's commits and uncommitted
-/// changes. The source's own worktree stays intact for Undo and Restore.
-/// A finalized colocated binding already attests a prepared worktree, even
-/// when the source has no resumable native conversation (e.g. after Clear).
-fn workspace_base(
-    state: &AppState,
-    source: &crate::core::SessionMeta,
-    target: &NextAgent,
-) -> Result<Option<String>, String> {
-    let Ok((machine_id, _, project)) = fork::placement(source) else {
-        return Ok(None);
-    };
-    let colocated = source
-        .execution_binding
-        .as_ref()
-        .and_then(|binding| binding.colocated());
-    if colocated
-        .as_ref()
-        .is_some_and(|binding| !binding.mode.is_worktree())
-        || (colocated.is_none()
-            && source.workspace_source_path.as_deref() == Some(source.cwd.as_str()))
-    {
-        return Ok(None);
-    }
-    let has_workspace =
-        state.hub.agent_session_id_for_resume(&source.id).is_some() || colocated.is_some();
-    if machine_id != target.machine_id || project != target.cwd || !has_workspace {
-        return Ok(None);
-    }
-    let required_protocol = fork::workspace_fork_protocol(target);
-    if state
-        .machine_control
-        .machine_supports(&machine_id, required_protocol)
-    {
-        return Ok(Some(source.id.clone()));
-    }
-    // An automatic handoff on a colocated target must not silently discard
-    // the source's work just because the target cannot prepare that fork.
-    if required_protocol == crate::machine_protocol::COLOCATED_FORK_WORKSPACE_PROTOCOL_VERSION {
-        return Err(format!(
-            "Machine {machine_id} must be updated before it can prepare a forked colocated workspace"
-        ));
-    }
-    Ok(None)
-}
-
-async fn prepare_target(
-    state: &Arc<AppState>,
-    auth: &AuthenticatedProductRequest,
-    id: &str,
-    context: &Context,
-    delivery: &Delivery,
-) -> Result<Option<String>, String> {
-    crate::server::agents::policy::check(state, id).await?;
-    let target_id = &delivery.session_id;
-    let workspace_base = if let Some(target) = &context.next_agent {
-        let staged_owner_consent = state
-            .hub
-            .setting(&paid_consent_key(id))
-            .and_then(|value| value.as_u64())
-            == Some(context.revision);
-        validate_target(target, staged_owner_consent)?;
-        let source = owned(state, &auth.principal, id)?.meta;
-        inheritance::preflight(state, auth, &source, target).await?;
-        let workspace_base = workspace_base(state, &source, target)?;
-        let actor = folder_actor(state, &auth.principal);
-        state.hub.continuation_folder(id, &actor)?;
-        save(
-            state,
-            target_id,
-            &Context {
-                revision: 1,
-                sources: context.sources.clone(),
-                delivery: Some(delivery.clone()),
-                workspace_base: workspace_base.clone(),
-                ..Context::default()
-            },
-        )
-        .await?;
-        let create = NewSessionRequest {
-            agent_id: context.staged_agent.as_ref().map(|a| a.id.clone()),
-            agent_revision: context.staged_agent.as_ref().map(|a| a.revision),
-            overrides: context
-                .staged_agent
-                .as_ref()
-                .map(|a| a.overrides.clone())
-                .unwrap_or_default(),
-            binding: agents::staged_binding(
-                state,
-                &auth.principal.user_id,
-                context.staged_agent.as_ref(),
-            )
-            .await?,
-            provider: target.provider.clone(),
-            provider_account_id: Some(target.provider_account_id.clone()),
-            machine_id: target.machine_id.clone(),
-            runtime_machine_id: target.runtime_machine_id.clone(),
-            cwd: Some(target.cwd.clone()),
-            preset: target.preset.clone(),
-            sol_delegation: None,
-            defer_sol_delegation_snapshot: false,
-            folder_id: None,
-            system: false,
-            origin: SessionOrigin::Web,
-            initial_prompt: None,
-            context_sources: vec![],
-            reserved_id: Some(target_id.clone()),
-            retained_auth_generation: None,
-            // What waits in the source follows, by a transaction of the main Store.
-            seed: Seed {
-                place: Place::Hub,
-                ..Seed::default()
-            },
-        };
-        let response = crate::server::agents::policy::CONTINUATION
-            .scope(
-                id.to_owned(),
-                api_new_session(State(state.clone()), Extension(auth.clone()), Json(create)),
-            )
-            .await;
-        if !response.status().is_success() {
-            return Err(creation_error(response).await);
-        }
-        current_authority(state, auth)?;
-        let source = owned(state, &auth.principal, id)?.meta;
-        let destination = owned(state, &auth.principal, target_id)?.meta;
-        if target.inherit_settings {
-            inheritance::apply(state, &source, &destination, target)?;
-        }
-        let staged_owner_consent = state
-            .hub
-            .setting(&paid_consent_key(id))
-            .and_then(|value| value.as_u64())
-            == Some(context.revision);
-        apply_overrides(state, target_id, &target.config, staged_owner_consent)?;
-        state
-            .hub
-            .place_continuation(id, target_id, target.inherit_settings, &actor)?;
-        workspace_base
-    } else {
-        None
-    };
-    current_authority(state, auth)?;
-    owned(state, &auth.principal, id)?;
-    let admitted = crate::session_context::read(&state.hub, id)?;
-    if admitted.revision != context.revision
-        || !admitted
-            .delivery
-            .as_ref()
-            .is_some_and(|previous| previous.operation == delivery.operation)
-    {
-        return Err("The pending handoff changed during preparation; inspect its destination before retrying".into());
-    }
-    validate_sources_for_session(state, &auth.principal, id, &context.sources).await?;
-    owned(state, &auth.principal, target_id)?;
-    crate::server::agents::policy::check(state, target_id).await?;
-    Ok(workspace_base)
-}
-
-/// No prompt has been submitted on this path. Preserve that definite outcome
-/// and release any dormant destination's fence. Failed persistence remains
-/// observation-only; never guess that a post-dispatch error means failure.
-async fn preparation_failed(
-    state: &AppState,
-    id: &str,
-    context: &mut Context,
-    delivery: &mut Delivery,
-    error: String,
-) -> Result<(), String> {
-    delivery.state = "failed".into();
-    delivery.error = Some(
-        if delivery.session_id != id && state.hub.session_info(&delivery.session_id).is_some() {
-            format!(
-                "{error} A destination was created but no message was sent. Inspect or delete that session before retrying."
-            )
-        } else {
-            error
-        },
-    );
-    if delivery.session_id != id
-        && state
-            .hub
-            .setting(&crate::session_context::key(&delivery.session_id))
-            .is_some()
-    {
-        let mut target = crate::session_context::read(&state.hub, &delivery.session_id)?;
-        advance_applied(&mut target)?;
-        target.sources.clear();
-        target.next_agent = None;
-        target.staged_agent = None;
-        target.injection = None;
-        target.delivery = Some(delivery.clone());
-        save(state, &delivery.session_id, &target).await?;
-    }
-    context.revision = context
-        .revision
-        .checked_add(1)
-        .ok_or("Context revision exhausted")?;
-    context.delivery = Some(delivery.clone());
-    save(state, id, context).await
-}
-
 fn continuation_blocked(in_flight: bool, status: Status) -> bool {
     in_flight || matches!(status, Status::Busy | Status::Starting)
 }
@@ -1146,7 +928,7 @@ async fn transfer_pending_durably(
     Err("Pending draft or queue commit is still in progress; retry replacing this session".into())
 }
 
-async fn deliver(
+pub(in crate::server) async fn deliver(
     state: Arc<AppState>,
     auth: AuthenticatedProductRequest,
     id: String,
@@ -1177,6 +959,7 @@ async fn deliver(
         context.sources = crate::session_context::pending_links(&context);
         context.waiting.clear();
     }
+    let mut at_actors = false;
     if context.next_agent.is_some() {
         if continuation_blocked(
             state.hub.session_has_in_flight_prompt(&id),
@@ -1187,10 +970,7 @@ async fn deliver(
             );
         }
         if state.hub.is_actor_session(&id) {
-            // Its queue goes to the new session, which is the Hub's.
-            let returns = state.session_maintenance.returns.get();
-            let returns = returns.ok_or(crate::core::ACTOR_REFUSAL)?;
-            returns.bring_back(&state, &id).await?;
+            at_actors = changing::can_go(&state, &id, &context).await?;
             info = owned(&state, &auth.principal, &id)?;
         }
     } else if info.queue_count > 0 {
@@ -1224,14 +1004,30 @@ async fn deliver(
     context.delivery = Some(delivery.clone());
     save(&state, &id, &context).await?;
 
-    let workspace_base = match prepare_target(&state, &auth, &id, &context, &delivery).await {
+    let cmid = format!("context-{}", request.operation);
+    if at_actors {
+        let going = changing::Going {
+            from: &info.meta,
+            to: &target_id,
+            sources: &sources,
+            words: (text.clone(), content.clone()),
+            made_of: admitted_consumed.as_ref(),
+        };
+        let gone = changing::go_there(&state, &auth, going, &mut context, &mut delivery);
+        match Box::pin(gone).await? {
+            Some(in_the_hub) => info = in_the_hub,
+            None => return Ok(delivery),
+        }
+    }
+    let prepared = prepare_target(&state, &auth, &id, &context, &delivery, false);
+    let prepared = Box::pin(prepared).await;
+    let workspace_base = match prepared {
         Ok(base) => base,
-        Err(error) => {
+        Err(Unprepared::Failed(error) | Unprepared::OnlyInTheHub(error)) => {
             preparation_failed(&state, &id, &mut context, &mut delivery, error).await?;
             return Ok(delivery);
         }
     };
-    let cmid = format!("context-{}", request.operation);
     let mut target_context = if target_id == id {
         context.clone()
     } else {
@@ -1370,37 +1166,57 @@ async fn finalize_delivery_contexts(
     mut delivery: Delivery,
     admitted_consumed: Option<&crate::core::session_continuation::AdmittedQueuedConsume>,
 ) -> Result<Delivery, String> {
+    if target_id == id {
+        delivery.state = "accepted".into();
+        target_context.remember_links(links);
+        target_context.applied_revision = target_context.revision;
+        target_context.next_agent = None;
+        target_context.staged_agent = None;
+        target_context.delivery = Some(delivery.clone());
+        save(state, id, &target_context).await?;
+        return Ok(delivery);
+    }
+    // Atomically persist transferred drafts & remaining user queue rows to
+    // SQL BEFORE recording `accepted` or lifting source's dispatch fence.
+    target_context.carried_queue_ids =
+        transfer_pending_durably(state, id, target_id, admitted_consumed, caller).await?;
+    accept(
+        state,
+        id,
+        target_id,
+        &mut context,
+        target_context,
+        links,
+        &mut delivery,
+    )
+    .await?;
+    retire_source(state, id, &mut context, &mut delivery).await;
+    Ok(delivery)
+}
+
+/// The new session has the message, and everything that waited. Both receipts say
+/// so, and the original has nothing to do but to leave.
+async fn accept(
+    state: &AppState,
+    id: &str,
+    target_id: &str,
+    context: &mut Context,
+    mut target_context: Context,
+    links: Vec<Link>,
+    delivery: &mut Delivery,
+) -> Result<(), String> {
     delivery.state = "accepted".into();
     target_context.remember_links(links);
-    if target_id != id {
-        // Atomically persist transferred drafts & remaining user queue rows to
-        // SQL BEFORE recording `accepted` or lifting source's dispatch fence.
-        target_context.carried_queue_ids =
-            transfer_pending_durably(state, id, target_id, admitted_consumed, caller).await?;
-        target_context.delivery = Some(delivery.clone());
-        save(state, target_id, &target_context).await?;
-    }
-    if target_id == id {
-        context = target_context;
-    } else {
-        advance_applied(&mut context)?;
-    }
-    context.applied_revision = context.revision;
+    target_context.delivery = Some(delivery.clone());
+    save(state, target_id, &target_context).await?;
+    advance_applied(context)?;
     context.next_agent = None;
     context.staged_agent = None;
-    if target_id != id {
-        context.sources.clear();
-        context.waiting.clear();
-    }
-    if target_id != id {
-        delivery.source_kept = Some(settlement::MOVING.to_owned());
-    }
+    context.sources.clear();
+    context.waiting.clear();
+    delivery.source_kept = Some(settlement::MOVING.to_owned());
     context.delivery = Some(delivery.clone());
-    save(state, id, &context).await?;
-    if target_id != id {
-        retire_source(state, id, &mut context, &mut delivery).await;
-    }
-    Ok(delivery)
+    save(state, id, context).await
 }
 
 /// The work moved on, so the original leaves the list and stops holding a
@@ -1495,6 +1311,7 @@ pub async fn continue_here(
 
 #[cfg(test)]
 mod tests {
+    use super::preparation::workspace_base;
     use super::*;
 
     #[tokio::test]

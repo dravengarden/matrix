@@ -338,7 +338,7 @@ pub(super) async fn home_place(
         store: store.clone(),
         home,
         session: session_id.to_owned(),
-        actors: state.session_maintenance.commands.clone(),
+        actors: state.session_maintenance.commands.as_ref().clone(),
     };
     place.settle().await?;
     Ok(Some(place))

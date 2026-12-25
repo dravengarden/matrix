@@ -19,7 +19,7 @@ struct Cancelled {
     note: Option<String>,
 }
 
-const CANCELLED: &str = "cancelled";
+pub(super) const CANCELLED: &str = "cancelled";
 
 /// Shared eligibility predicate for whether `meta` (live OR in Trash!) can
 /// still invoke Cancel Switch to return its sole bootstrap prompt to `source_id`.
@@ -310,13 +310,22 @@ async fn take_back(
     {
         return Err(refused.into());
     }
-    // The way back is one transaction of the main Store. A session that an actor
-    // has comes back to the Hub first, with all its messages.
-    for session in [&id, &source] {
-        if state.hub.is_actor_session(session) {
-            let returns = state.session_maintenance.returns.get();
-            let returns = returns.ok_or(crate::core::ACTOR_REFUSAL)?;
-            returns.bring_back(&state, session).await?;
+    let with_actor = [&id, &source].map(|session| state.hub.is_actor_session(session));
+    if with_actor == [true, true] {
+        restore_source_if_trashed(&state, &auth.principal, &source)?;
+        // Otherwise a crash could leave what comes back in a session in the Trash.
+        lineage::flush_store_barrier(&state, &[&source]).await?;
+        let names = (id.as_str(), source.as_str(), request.operation.as_str());
+        let words = changing::take_back(&state, &auth.caller, names, &cmid, &target);
+        let words = Box::pin(words).await?;
+        let note = finish_cancelled_retire_and_source(&state, &id, &source, &mut context).await;
+        return Ok(answer(&state, source, words, note));
+    }
+    // Otherwise the way back is one transaction of the main Store. A session that an
+    // actor has comes back to the Hub first, with all its messages.
+    for (session, with_actor) in [&id, &source].into_iter().zip(with_actor) {
+        if with_actor {
+            changing::bring_back(&state, session).await?;
         }
     }
     restore_source_if_trashed(&state, &auth.principal, &source)?;
@@ -372,16 +381,23 @@ async fn take_back(
     }
     drop(_pending_locks);
     let note = finish_cancelled_retire_and_source(&state, &id, &source, &mut context).await;
-    Ok(Cancelled {
-        session: state
-            .hub
-            .session_info(&source)
-            .map(|info| info.meta.for_client()),
+    Ok(answer(&state, source, (text, content), note))
+}
+
+fn answer(
+    state: &AppState,
+    source: String,
+    (text, content): (String, Vec<serde_json::Value>),
+    note: Option<String>,
+) -> Cancelled {
+    let info = state.hub.session_info(&source);
+    Cancelled {
+        session: info.map(|info| info.meta.for_client()),
         source_session_id: source,
         text,
         content,
         note,
-    })
+    }
 }
 
 /// Trash hibernates an idle worker, but this one may still be launching for

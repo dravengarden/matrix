@@ -13,7 +13,11 @@ use crate::session_context::{Context, Delivery, Injection, key, read};
 const FIRST: &str = "context-op";
 const OP: &str = "op";
 
-async fn save(controller: &HubController, session: &str, change: impl FnOnce(&mut Context)) {
+pub(super) async fn save(
+    controller: &HubController,
+    session: &str,
+    change: impl FnOnce(&mut Context),
+) {
     let hub = controller.hub();
     let key = key(session);
     let old = hub.setting(&key);
@@ -27,7 +31,7 @@ async fn save(controller: &HubController, session: &str, change: impl FnOnce(&mu
 }
 
 /// `MOVED` continues `OTHER`. The first message waits there with a draft.
-async fn handed_over(controller: &HubController) {
+pub(super) async fn handed_over(controller: &HubController) {
     let hub = controller.hub();
     for id in [OTHER, MOVED] {
         assert!(hub.ensure_resident(id, "test").await.unwrap());
@@ -60,7 +64,7 @@ async fn handed_over(controller: &HubController) {
     assert!(hub.store_barrier().unwrap().await.unwrap().unwrap());
 }
 
-async fn take_back(controller: &HubController) -> (StatusCode, Value) {
+pub(super) async fn take_back(controller: &HubController) -> (StatusCode, Value) {
     let hub = controller.hub();
     let auth = AuthenticatedProductRequest {
         principal: owner(),
@@ -89,14 +93,14 @@ async fn take_back(controller: &HubController) -> (StatusCode, Value) {
 }
 
 /// The two sessions as a person sees them.
-fn seen(controller: &HubController) -> Vec<(bool, [Vec<String>; 2])> {
+pub(super) fn seen(controller: &HubController) -> Vec<(bool, [Vec<String>; 2])> {
     let hub = controller.hub();
     let both = [OTHER, MOVED].into_iter();
     both.map(|id| (hub.session_is_trashed(id), items_of(controller, id)))
         .collect()
 }
 
-async fn with_actors(controller: &HubController, dir: &Path, sessions: &[&str]) {
+pub(super) async fn with_actors(controller: &HubController, dir: &Path, sessions: &[&str]) {
     if sessions.is_empty() {
         return;
     }

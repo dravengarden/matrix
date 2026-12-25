@@ -1110,6 +1110,9 @@
     "call:commit_transfer_pending_memory": 1,
     "call:transfer_session_pending_atomic": 1
   },
+  "components/server-runtime/src/server/session_context/changing.rs": {
+    "call:take_back_continuation": 2
+  },
   "components/server-runtime/src/server/session_context/fork.rs": {
     "call:activate_native_fork": 1,
     "call:delete_duplicate_receipt": 1,
@@ -2316,6 +2319,12 @@
     "sql:update:session_duplicate_receipts": 3,
     "sql:update:session_lineage_edges": 3
   },
+  "components/store/src/store/session_lineage/taken_back.rs": {
+    "setting:SESSION_CONTINUED_FROM_PREFIX": 1,
+    "sql:delete_from:session_lineage_edges": 1,
+    "sql:delete_from:settings": 1,
+    "sql:update:settings": 1
+  },
   "components/store/src/store/session_lineage/turns_and_receipts.rs": {
     "call:release_fork_rows": 2,
     "setting:SESSION_CONTINUED_FROM_PREFIX": 4,
@@ -3244,8 +3253,11 @@
   },
   "src/core/session_continuation/handoff_work.rs": {
     "call:arm_wakeup_if_current": 1,
+    "call:remove_auth_parent": 1,
     "call:schedule_wakeup": 1,
-    "ordering:sessions": 6
+    "ordering:sessions": 7,
+    "ordering:settings": 1,
+    "setting:SESSION_CONTINUED_FROM_PREFIX": 1
   },
   "src/core/session_fork.rs": {
     "call:set_forked_from": 1,

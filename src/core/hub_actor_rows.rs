@@ -287,6 +287,20 @@ impl Hub {
         Ok(draft.map(|draft| (draft.row.clone(), draft.in_use)))
     }
 
+    /// A queued message of an actor's session that a client may use up.
+    pub(in crate::core) fn actor_queued(
+        &self,
+        session_id: &str,
+        id: &str,
+    ) -> Option<QueuedMessage> {
+        let actors = self.inner.actor_sessions.lock();
+        let rows = actors.rows.get(session_id)?;
+        let row = rows.queue.iter().find(|row| row.row.id == id)?;
+        let notice = (row.row.cmid.as_deref())
+            .is_some_and(crate::agent_model::is_runtime_ledger_notice_cmid);
+        (row.text && !row.in_use && !notice).then(|| row.row.clone())
+    }
+
     /// Whether the message `cmid` still waits, nothing is on its way, and nothing
     /// else waits than the rows `carried` over with it.
     pub(in crate::core) fn actor_waits_only_with(

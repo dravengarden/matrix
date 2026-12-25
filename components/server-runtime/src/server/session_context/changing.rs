@@ -1,0 +1,471 @@
+//! A new agent goes on with the work of a session, and both are with their actors.
+//! `chg-n24pzc-hub-sunset`, "Changing the context at an actor", has each step and
+//! what a start does after a crash there.
+use super::*;
+use crate::{
+    matrix_session_rules::{
+        session::{self, Back, CHANGE},
+        transfer::Reason,
+    },
+    server::actor_commands::{self, ActorCommand, Answer, Change, Changes, Moves, Way, Words},
+};
+use std::time::Duration;
+
+/// How long the caller waits until the first session goes on.
+const PATIENCE: Duration = Duration::from_secs(10);
+
+const INTERRUPTED: &str =
+    "Matrix was interrupted before the new agent got this message. It was not sent.";
+const NOT_TAKEN: &str = "The new session did not take the message. It was not sent; try again.";
+
+/// The step after `point` may never happen.
+#[allow(clippy::unnecessary_wraps)]
+pub(super) fn done(point: &str) -> Result<(), String> {
+    #[cfg(any(test, feature = "test-support"))]
+    crate::store::preferences::faults::hit(point).map_err(|error| error.to_string())?;
+    let _ = point;
+    Ok(())
+}
+
+fn there(operation: &str, to: &str) -> String {
+    format!("{CHANGE}{operation}/{to}")
+}
+
+/// The same operation can be taken back again after an attempt that failed.
+fn back(operation: &str, to: &str) -> String {
+    let attempt = uuid::Uuid::new_v4().simple();
+    format!("{CHANGE}{operation}/back/{attempt}/{to}")
+}
+
+/// The first session is held. Nothing leaves it, and nobody changes its messages.
+pub struct Held {
+    changes: Arc<dyn Changes>,
+    change: Change,
+}
+
+/// Hold the session for `change`.
+async fn hold(state: &AppState, change: Change, back: Option<Back>) -> Result<Held, String> {
+    let actors = state.session_maintenance.commands.actors();
+    let actors = actors.ok_or(crate::core::ACTOR_REFUSAL)?;
+    let command = ActorCommand {
+        session: change.from.clone(),
+        op: format!("transfer/{}/hold", change.name),
+        rule: session::Command::HandOver {
+            change: change.name.clone(),
+            back,
+        },
+        text: None,
+        request: None,
+        again: false,
+    };
+    let answer = actors.give(command).await;
+    let changes = Arc::clone(actors).changes();
+    let held = Held { changes, change };
+    let refused = match answer {
+        Answer::Done { .. } | Answer::Repeated { .. } => return Ok(held),
+        Answer::Refused(refusal) => return Err(actor_commands::reason(refusal).to_owned()),
+        Answer::NotStored => actor_commands::NOT_STORED,
+        Answer::Unknown => {
+            held.end(false).await;
+            actor_commands::NOT_STORED
+        }
+    };
+    Err(refused.to_owned())
+}
+
+/// Hold `id` until `to` has its messages.
+pub async fn begin(
+    state: &AppState,
+    by: &crate::prompt_origin::RequestCaller,
+    (id, to, operation): (&str, &str, &str),
+    (cmid, message): (String, Words),
+    made_of: Option<&crate::core::session_continuation::AdmittedQueuedConsume>,
+) -> Result<Held, String> {
+    let made_of = made_of.map(|row| {
+        let words = (row.text.clone(), row.content.clone());
+        (state.hub.actor_item(id, &row.id), words)
+    });
+    let change = Change {
+        name: there(operation, to),
+        from: id.to_owned(),
+        to: to.to_owned(),
+        by: actor_commands::by(by),
+        way: Way::There {
+            cmid,
+            message,
+            made_of,
+        },
+    };
+    let held = hold(state, change, None).await?;
+    if let Err(error) = done("after a session is held") {
+        held.end(false).await;
+        return Err(error);
+    }
+    Ok(held)
+}
+
+impl Held {
+    /// The queued messages that the other session will have. They stay the same as
+    /// long as this one is held.
+    pub fn carried(&self) -> Result<Vec<String>, String> {
+        self.changes.carried(&self.change).map_err(|error| {
+            let (session, error) = (&self.change.from, format!("{error:#}"));
+            tracing::error!(session, error, "a held session cannot be read");
+            actor_commands::NOT_STORED.to_owned()
+        })
+    }
+
+    /// The other session gets everything. An error is why it certainly never will,
+    /// and None if nobody knows. This one stays held then.
+    pub async fn go(self) -> Result<(), Option<String>> {
+        let moves = Arc::clone(&self.changes).take(self.change.clone()).await;
+        let moved = match moves {
+            Moves::Moved => Ok(()),
+            Moves::Unknown => return Err(None),
+            Moves::Refused(reason) => Err(Some(refused(reason))),
+        };
+        let _ = done("after a session took over");
+        self.end(moved.is_ok()).await;
+        moved
+    }
+
+    /// Nobody waits longer than [`PATIENCE`] for this, but it goes on.
+    pub async fn end(&self, moved: bool) {
+        let (changes, change) = (Arc::clone(&self.changes), self.change.clone());
+        let ended = tokio::spawn(async move {
+            let mut pause = Duration::from_millis(20);
+            while let Err(error) = changes.end(&change.name, &change.from, moved).await {
+                let (session, error) = (&change.from, format!("{error:#}"));
+                tracing::warn!(session, error, "a session stays held for a change");
+                tokio::time::sleep(pause).await;
+                pause = (pause * 2).min(Duration::from_secs(5));
+            }
+        });
+        let _ = tokio::time::timeout(PATIENCE, ended).await;
+    }
+}
+
+/// Whether the new agent of an actor's session may begin at an actor too. If not,
+/// the session is back in the Hub.
+pub(super) async fn can_go(state: &AppState, id: &str, context: &Context) -> Result<bool, String> {
+    let next = context.next_agent.as_ref().ok_or("There is no new agent")?;
+    if session_births::offered(state, &next.provider).await {
+        return Ok(true);
+    }
+    bring_back(state, id).await.map(|()| false)
+}
+
+/// Its queue goes to a new session of the Hub.
+pub(super) async fn bring_back(state: &AppState, id: &str) -> Result<(), String> {
+    let returns = state.session_maintenance.returns.get();
+    let returns = returns.ok_or(crate::core::ACTOR_REFUSAL)?;
+    returns.bring_back(state, id).await
+}
+
+/// A prompt with another agent for a session of an actor.
+pub(super) struct Going<'a> {
+    pub from: &'a crate::core::SessionMeta,
+    pub to: &'a str,
+    pub sources: &'a [Source],
+    pub words: Words,
+    pub made_of: Option<&'a crate::core::session_continuation::AdmittedQueuedConsume>,
+}
+
+/// Both sessions are with their actors. `delivery` says how it ended. If the new
+/// agent can only begin in the Hub, the session is there again, and nothing else
+/// has happened.
+pub(super) async fn go_there(
+    state: &Arc<AppState>,
+    auth: &AuthenticatedProductRequest,
+    going: Going<'_>,
+    context: &mut Context,
+    delivery: &mut Delivery,
+) -> Result<Option<SessionInfo>, String> {
+    let id = going.from.id.as_str();
+    let cmid = format!("context-{}", delivery.operation);
+    let way = (id, going.to, delivery.operation.as_str());
+    let words = (cmid.clone(), going.words.clone());
+    let held = match begin(state, &auth.caller, way, words, going.made_of).await {
+        Ok(held) => held,
+        Err(error) => {
+            preparation_failed(state, id, context, delivery, error).await?;
+            return Ok(None);
+        }
+    };
+    let prepared = prepare_target(state, auth, id, context, delivery, true);
+    let failed = match Box::pin(prepared).await {
+        Ok(base) => {
+            let over = go_over(state, auth, going, (held, base, cmid), context, delivery);
+            return Box::pin(over).await.map(|()| None);
+        }
+        Err(Unprepared::OnlyInTheHub(reason)) => {
+            tracing::info!(session = id, reason, "a new agent begins in the Hub");
+            held.end(false).await;
+            match bring_back(state, id).await {
+                Ok(()) => return owned(state, &auth.principal, id).map(Some),
+                Err(error) => error,
+            }
+        }
+        Err(Unprepared::Failed(error)) => {
+            held.end(false).await;
+            error
+        }
+    };
+    preparation_failed(state, id, context, delivery, failed).await?;
+    Ok(None)
+}
+
+/// The new session is there, and the first one is held.
+async fn go_over(
+    state: &Arc<AppState>,
+    auth: &AuthenticatedProductRequest,
+    going: Going<'_>,
+    (held, workspace_base, cmid): (Held, Option<String>, String),
+    context: &mut Context,
+    delivery: &mut Delivery,
+) -> Result<(), String> {
+    let (id, to) = (going.from.id.as_str(), going.to);
+    let ready = async {
+        let mut target = Context {
+            revision: 1,
+            sources: context.sources.clone(),
+            delivery: Some(delivery.clone()),
+            workspace_base,
+            injection: Some(Injection {
+                cmid,
+                sources: going.sources.to_vec(),
+                follows_first_prompt: true,
+            }),
+            carried_queue_ids: held.carried()?,
+            ..Context::default()
+        };
+        advance_applied(&mut target)?;
+        save(state, to, &target).await?;
+        lineage::record_replace_edge(state, to, going.from, &target).await?;
+        if let Some(refusal) = client_commands::actor::fence_refusal(state, to) {
+            return Err(refusal.to_owned());
+        }
+        done("after the new session is prepared")?;
+        Ok::<_, String>(target)
+    };
+    let target = match ready.await {
+        Ok(target) => target,
+        Err(error) => {
+            held.end(false).await;
+            return preparation_failed(state, id, context, delivery, error).await;
+        }
+    };
+    match held.go().await {
+        Ok(()) => state.hub.promote_trigger_if_person(to, &auth.caller),
+        Err(Some(refused)) => {
+            return preparation_failed(state, id, context, delivery, refused).await;
+        }
+        Err(None) => {
+            // Only this message may leave, if it was stored. The next start knows.
+            delivery.state = "unknown".into();
+            delivery.error = Some(actor_commands::UNKNOWN.into());
+            context.delivery = Some(delivery.clone());
+            return save(state, id, context).await;
+        }
+    }
+    done("after the change ended")?;
+    let links = delivered_links(state, going.sources);
+    accept(state, id, to, context, target, links, delivery).await?;
+    retire_source(state, id, context, delivery).await;
+    Ok(())
+}
+
+fn refused(reason: Reason) -> String {
+    let text = match reason {
+        Reason::Trashed | Reason::Reserved => {
+            "The other session is in the Trash, or something else changes it. Nothing was sent."
+        }
+        _ => NOT_TAKEN,
+    };
+    text.to_owned()
+}
+
+/// Give everything back to the session that had it before the change. The first
+/// message comes back as text, and is not in any queue then.
+pub(super) async fn take_back(
+    state: &AppState,
+    by: &crate::prompt_origin::RequestCaller,
+    (id, source, operation): (&str, &str, &str),
+    cmid: &str,
+    target: &crate::session_context::Context,
+) -> Result<Words, String> {
+    let change = Change {
+        name: back(operation, source),
+        from: id.to_owned(),
+        to: source.to_owned(),
+        by: actor_commands::by(by),
+        way: Way::Back {
+            cmid: cmid.to_owned(),
+        },
+    };
+    let only = Back {
+        message: cmid.to_owned(),
+        carried: target.carried_queue_ids.clone(),
+    };
+    let held = hold(state, change, Some(only)).await?;
+    if let Err(error) = done("after a session is held") {
+        held.end(false).await;
+        return Err(error);
+    }
+    let words = match held.changes.words(id, cmid) {
+        Ok(Some(words)) => words,
+        lost => {
+            let error = lost.err().map(|error| format!("{error:#}"));
+            tracing::error!(session = id, error, "a message cannot be read");
+            held.end(false).await;
+            return Err(actor_commands::NOT_STORED.to_owned());
+        }
+    };
+    let moves = Arc::clone(&held.changes).take(held.change.clone()).await;
+    match moves {
+        Moves::Moved => {}
+        Moves::Unknown => return Err(actor_commands::UNKNOWN.to_owned()),
+        Moves::Refused(reason) => {
+            held.end(false).await;
+            return Err(refused(reason));
+        }
+    }
+    let _ = done("after a session took over");
+    returned(state, id, source, target.clone(), &words).await?;
+    let _ = done("after the first receipt");
+    held.end(true).await;
+    Ok(words)
+}
+
+/// The receipt of the new session keeps the message, before its actor lets it go.
+async fn returned(
+    state: &AppState,
+    id: &str,
+    source: &str,
+    mut target: crate::session_context::Context,
+    (text, content): &Words,
+) -> Result<(), String> {
+    let delivery = target.delivery.as_mut().ok_or("There is no receipt")?;
+    delivery.state = cancel::CANCELLED.into();
+    delivery.returned = Some(crate::session_context::Returned {
+        source_session_id: source.to_owned(),
+        text: text.clone(),
+        content: content.clone(),
+    });
+    // The settlement retires the new session, also after a start.
+    delivery.source_kept = Some(settlement::MOVING.to_owned());
+    target.injection = None;
+    target.carried_queue_ids.clear();
+    advance_applied(&mut target)?;
+    let store = state.store.as_ref().ok_or("Context storage unavailable")?;
+    let key = crate::session_context::key(id);
+    let known = state.hub.setting(&key).ok_or("There is no receipt")?;
+    let receipt = serde_json::to_value(&target).map_err(|error| error.to_string())?;
+    let written = store
+        .take_back_continuation(id, &key, &known, &receipt)
+        .await;
+    let written = written.map_err(|error| {
+        let error = format!("{error:#}");
+        tracing::error!(session = id, error, "a receipt was not written");
+        "Context storage unavailable"
+    })?;
+    if !written {
+        return Err("Context changed; refresh before trying again".to_owned());
+    }
+    state.hub.take_back_continuation(id, key, receipt);
+    state.hub.context_state_changed(id);
+    crate::session_context::announce(&state.hub, id, &target);
+    Ok(())
+}
+
+/// End the changes that an earlier process left open: a session that took one has
+/// it, and any other change is given up. Nothing is given to anybody, and no session
+/// of the actors is shown yet.
+pub async fn settle(state: &Arc<AppState>, changes: &dyn Changes) {
+    let held = match changes.held() {
+        Ok(held) => held,
+        Err(error) => {
+            let error = format!("{error:#}");
+            tracing::error!(error, "nobody knows which sessions are held");
+            return;
+        }
+    };
+    let mut open: Vec<(String, String)> = Vec::new();
+    // One that has no hold, or whose hold has ended.
+    for (id, _) in state.hub.awaited_actors() {
+        let context = crate::session_context::read(&state.hub, &id);
+        let delivery = context.ok().and_then(|context| context.delivery);
+        let delivery = delivery.filter(|it| is_open(it) && it.session_id != id);
+        open.extend(delivery.map(|it| (id, there(&it.operation, &it.session_id))));
+    }
+    open.extend(held);
+    open.sort();
+    open.dedup();
+    for (session, name) in open {
+        if let Err(error) = settle_one(state, changes, &session, &name).await {
+            tracing::error!(session, name, error, "a change of the agent stays open");
+        }
+    }
+}
+
+fn is_open(delivery: &Delivery) -> bool {
+    matches!(delivery.state.as_str(), "preparing" | "unknown")
+}
+
+async fn settle_one(
+    state: &Arc<AppState>,
+    changes: &dyn Changes,
+    from: &str,
+    name: &str,
+) -> Result<(), String> {
+    let failed = |error: anyhow::Error| format!("{error:#}");
+    let parts: Vec<_> = name
+        .strip_prefix(CHANGE)
+        .unwrap_or_default()
+        .split('/')
+        .collect();
+    let (operation, to, is_back) = match parts[..] {
+        [operation, to] => (operation, to, false),
+        [operation, "back", _, to] => (operation, to, true),
+        _ => return Err("a change with an unknown name".to_owned()),
+    };
+    if is_back {
+        let taken = changes.taken(name, None).map_err(failed)?;
+        let target = crate::session_context::read(&state.hub, from)?;
+        let accepted = |it: &Delivery| it.operation == operation && it.state == "accepted";
+        if taken && target.delivery.as_ref().is_some_and(accepted) {
+            let cmid = target.injection.as_ref().map(|it| it.cmid.clone());
+            let cmid = cmid.ok_or("nobody knows the message")?;
+            let words = changes.words(from, &cmid).map_err(failed)?;
+            let words = words.ok_or("the message is gone")?;
+            returned(state, from, to, target, &words).await?;
+        }
+        changes.end(name, from, taken).await.map_err(failed)?;
+        let mut context = crate::session_context::read(&state.hub, to)?;
+        let Some(delivery) = context.delivery.as_mut().filter(|it| taken && accepted(it)) else {
+            return Ok(());
+        };
+        delivery.state = cancel::CANCELLED.into();
+        delivery.source_trashed = false;
+        delivery.source_kept = None;
+        advance_applied(&mut context)?;
+        return save(state, to, &context).await;
+    }
+    let cmid = format!("context-{operation}");
+    let taken = changes.taken(name, Some(&cmid)).map_err(failed)?;
+    changes.end(name, from, taken).await.map_err(failed)?;
+    let mut context = crate::session_context::read(&state.hub, from)?;
+    let this = |it: &Delivery| it.operation == operation && it.session_id == to && is_open(it);
+    let Some(mut delivery) = context.delivery.clone().filter(this) else {
+        return Ok(());
+    };
+    delivery.error = None;
+    if !taken {
+        let error = INTERRUPTED.to_owned();
+        return preparation_failed(state, from, &mut context, &mut delivery, error).await;
+    }
+    let target = crate::session_context::read(&state.hub, to)?;
+    let sources = target.injection.as_ref().map(|it| it.sources.clone());
+    let links = delivered_links(state, &sources.unwrap_or_default());
+    accept(state, from, to, &mut context, target, links, &mut delivery).await
+}

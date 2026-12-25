@@ -10,7 +10,7 @@ use crate::{
     matrix_session_rules::{
         session::{Ask, Command, Event, Origin, Refusal},
         transfer::{Reason, Record},
-        work,
+        trash, work,
     },
     prompt_origin::{DeliveryOrigin, RequestCaller},
 };
@@ -66,7 +66,81 @@ pub struct Moved {
     pub by: Origin,
 }
 
+/// A text and its other content.
+pub type Words = (String, Vec<serde_json::Value>);
+
+/// Everything that waits in one session goes to another one.
+#[derive(Debug, Clone)]
+pub struct Change {
+    /// Begins with `change/` and ends with `to`. Never used for a second
+    /// attempt.
+    pub name: String,
+    pub from: String,
+    pub to: String,
+    pub by: Origin,
+    pub way: Way,
+}
+
+#[derive(Debug, Clone)]
+pub enum Way {
+    /// A new agent goes on with the work. The message comes first. If it is made of
+    /// a queued item, that one stays behind, unless its text is another one by now.
+    There {
+        cmid: String,
+        message: Words,
+        made_of: Option<(String, Words)>,
+    },
+    /// Somebody takes that back. This message stays behind.
+    Back { cmid: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Moves {
+    Moved,
+    /// It never will.
+    Refused(Reason),
+    /// Nobody knows now. The next start does.
+    Unknown,
+}
+
+/// The source is held for the change before anything here ([`Command::HandOver`]).
+pub trait Changes: Send + Sync {
+    /// The queued items that the other session gets as queued ones.
+    ///
+    /// # Errors
+    /// When the source is not held for the change, or cannot be read.
+    fn carried(&self, change: &Change) -> Result<Vec<String>>;
+
+    /// Give everything to the other session. This decides.
+    fn take(self: Arc<Self>, change: Change) -> BoxFuture<'static, Moves>;
+
+    /// The source gives its items away, or goes on with them. It can be repeated.
+    fn end<'a>(&'a self, name: &'a str, from: &'a str, moved: bool) -> BoxFuture<'a, Result<()>>;
+
+    /// Whether the other session took the change. A no is certain only after a
+    /// start, when nobody gives it any more.
+    ///
+    /// # Errors
+    /// When nobody can tell.
+    fn taken(&self, name: &str, cmid: Option<&str>) -> Result<bool>;
+
+    /// The sessions that are held, each with its change.
+    ///
+    /// # Errors
+    /// When the ledger cannot be read.
+    fn held(&self) -> Result<Vec<(String, String)>>;
+
+    /// The text of a message that waits in the session.
+    ///
+    /// # Errors
+    /// When it cannot be read.
+    fn words(&self, session: &str, cmid: &str) -> Result<Option<Words>>;
+}
+
 pub trait ActorCommands: Send + Sync {
+    /// How everything that waits in a session goes to another one.
+    fn changes(self: Arc<Self>) -> Arc<dyn Changes>;
+
     fn give(&self, command: ActorCommand) -> BoxFuture<'_, Answer>;
 
     /// What the session answered to the transfer, now or before. After an error
@@ -167,6 +241,9 @@ pub const fn reason(refusal: Refusal) -> &'static str {
         Refusal::TooLong => "This is more than a session keeps of its title and options.",
         Refusal::NotIdle => "Wait for the current turn to finish before you change this.",
         Refusal::TooLate => "This prompt may have reached the agent already.",
+        Refusal::Stays(trash::Refusal::Changing) => {
+            "Something else is changing this session now. Nothing was changed; try again shortly."
+        }
         Refusal::NotCurrent
         | Refusal::NotUnconfirmed
         | Refusal::NotSought

@@ -160,7 +160,7 @@ pub(super) fn gone(dir: &Path) {
     panic!("the Controller before still runs");
 }
 
-async fn taken(machine: &Machine, id: &str) {
+pub(super) async fn taken(machine: &Machine, id: &str) {
     until("its events are taken", async || machine.unread(id) == 0).await;
 }
 

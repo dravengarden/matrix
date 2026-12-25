@@ -209,7 +209,7 @@ impl Client<'_> {
 
 /// Why no Provider prompt may start now, as for the sessions of the Hub. The
 /// dispatcher asks again before anything leaves.
-pub(super) fn fence_refusal(state: &AppState, session: &str) -> Option<&'static str> {
+pub(in crate::server) fn fence_refusal(state: &AppState, session: &str) -> Option<&'static str> {
     let key = provider_fence_key_for_session(&state.hub, session)?;
     let fences = state.plugin_lifecycle_fences.read();
     fences

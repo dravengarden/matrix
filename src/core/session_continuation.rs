@@ -182,6 +182,9 @@ impl Hub {
     /// Look up a non-reserved, non-withdrawing, non-runtime-notice queued
     /// message on `session_id` by row `id`.
     pub fn queued_message(&self, session_id: &str, id: &str) -> Option<QueuedMessage> {
+        if self.actor_has_rows(session_id) {
+            return self.actor_queued(session_id, id);
+        }
         let sessions = self.inner.sessions.lock();
         let s = sessions.get(session_id)?;
         let claims = self.inner.notice_claims.lock();

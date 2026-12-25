@@ -155,6 +155,20 @@ impl Source {
     }
 }
 
+/// Whether a session of this Provider may begin at an actor now, as far as its
+/// request does not matter.
+pub async fn offered(state: &AppState, provider: &str) -> bool {
+    let Some(store) = state
+        .store
+        .as_ref()
+        .filter(|_| PROVIDERS.contains(&provider))
+    else {
+        return false;
+    };
+    let on = store.beginning_at_actors().await;
+    on.is_ok_and(|on| on.contains(&provider)) && state.session_maintenance.births.check().is_ok()
+}
+
 /// Why this session begins in the Hub, or None.
 async fn stays(state: &AppState, new: &New<'_>) -> Result<Option<&'static str>> {
     let registration = new.registration;

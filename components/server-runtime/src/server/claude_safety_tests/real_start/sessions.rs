@@ -30,6 +30,7 @@ mod prompts;
 mod widgets;
 
 mod cancelling;
+mod changes;
 
 /// The only Provider whose sessions may move.
 const CODEX: &str = "codex";

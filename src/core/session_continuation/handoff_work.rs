@@ -4,6 +4,35 @@
 use crate::core::{Hub, QueuedMessage};
 
 impl Hub {
+    /// The Store has forgotten that this session continues another one, and has its
+    /// receipt.
+    pub fn take_back_continuation(
+        &self,
+        session_id: &str,
+        key: String,
+        receipt: serde_json::Value,
+    ) {
+        self.remove_auth_parent(session_id);
+        let mark = format!(
+            "{}{session_id}",
+            crate::core::settings_keys::SESSION_CONTINUED_FROM_PREFIX
+        );
+        let mut sessions = self.inner.sessions.lock();
+        let before = crate::core::session_parent::sidebar_roots(&sessions);
+        {
+            let mut settings = self.inner.settings.lock();
+            settings.insert(key, receipt);
+            settings.remove(&mark);
+        }
+        let purged = &self.inner.purged_sidebar_continuations;
+        let purged = purged.lock().remove(session_id).is_some();
+        let known = sessions.get_mut(session_id);
+        let continued = known.and_then(|session| session.meta.continued_from.take());
+        if purged || continued.is_some() {
+            self.reproject_sidebar_parents(&mut sessions, before, Some(session_id));
+        }
+    }
+
     /// Re-derive which sessions have been taken over, and their children's
     /// sidebar parents, after an input that is not a visibility or Replace
     /// edge change (an accepted receipt, or the owner's "Continue here").

@@ -234,6 +234,9 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Service<B, E> {
         if let Err(error) = commands.settle_moves().await {
             tracing::error!(error = %format!("{error:#}"), "moves of drafts stay open");
         }
+        // So were the messages of a session that somebody continued with a new agent.
+        let changes = Arc::clone(&commands).changes();
+        crate::server::session_context::changing::settle(state, &*changes).await;
         // The restore has finished what the main Store had committed.
         hub.settle_actor_clears();
         let queues = Queues::new(Arc::clone(host), self.scope.clone(), hub.clone());

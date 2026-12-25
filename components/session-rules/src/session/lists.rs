@@ -1,6 +1,7 @@
 //! Edits of the queue and the drafts.
 
 use super::super::{queue, schedule};
+use super::changing::CHANGE;
 use super::items::{Steered, has_cmid, position, reorder};
 use super::{
     Delivery, Editor, Effect, Event, Item, Kind, New, Origin, Refusal, Schedule, Sent, Stage, Text,
@@ -137,7 +138,8 @@ impl Turn<'_> {
         let item = &self.s.queue[at];
         let (id, prompt) = (&item.id, item.kind == Kind::Prompt);
         if let Some(held) = self.s.steered.iter_mut().find(|held| held.id == *id) {
-            if !prompt {
+            // What another session may have by now cannot be taken back here.
+            if !prompt || held.operation.starts_with(CHANGE) {
                 return Err(Refusal::Steered);
             }
             held.cancelled = true;

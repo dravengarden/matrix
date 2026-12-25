@@ -388,7 +388,8 @@ nothing was sent. If nobody knows, the receipt says `unknown`: only that message
 may still leave, and a person looks at it before anything else does.
 
 A message to a *new* agent brings the session back to the Hub first, and this is
-meant to stay so until new sessions are actors themselves. The new session is one
+meant to stay so until new sessions are actors themselves. "Changing the
+context at an actor" has what follows then. The new session is one
 of the Hub's, the old one ends as history or in the Trash, and it must be idle for
 that anyway. So the queue goes over in the one transaction of the main Store that
 exists today, and the way to take it back is the tested one. Moving the rows from
@@ -1516,6 +1517,130 @@ the third.
 **Not tested.** "Continue" of an automation has no test over a real start, and two
 equal requests that arrive at the same moment are covered only by the tests of the
 receipt that all creations share.
+
+#### Changing the context at an actor
+
+**Built on 2026-12-25, dark.** A message to a new agent, and taking it back,
+bring the session to the Hub first today ("Handoff"). When the new session also
+begins at an actor, neither session needs the Hub.
+
+**Who takes part.** Only a session whose actor has it, and only if its successor
+begins at an actor (`session_births::successor`, for now Codex with the switch on).
+All others stay on the present path, and so does every session of Claude: it has no
+actor, and its successor is refused one. A change from Codex to Claude, or the other
+way round, also stays there.
+
+**The parts.** Two commands of the rules, one for each session, and an answer that
+stays in the ledger:
+
+- `HandOver {change}` holds the source. It is the reservation that the Trash uses
+  (`reserved_by`), with the name `change/<operation>/<new session>`. From then on
+  nothing leaves, no row changes, and no other operation begins. It is refused during a
+  turn, for a prompt that is on its way or unconfirmed, for a draft that moves, for a
+  message that is steered or interrupts, during a Clear, and for a session whose work
+  has not ended.
+- `TakeOver {change, message, queue, drafts}` gives the destination everything in one
+  commit, with the texts: the message first, then the queue, then the drafts with their
+  times. **This decides.** The answer is stored under the name of the change, as for a
+  draft (`core_session_transfers`). Asking for an unknown change refuses it for ever, so
+  a late `TakeOver` does nothing.
+- `HandedOver {change, moved}` ends it at the source. If it moved, the rows go in this
+  commit. If not, the source is as it was.
+
+The rows are what the present path moves: a paused queue becomes drafts of the
+destination, a moved draft loses the ID of a foreign author, a request to send now
+ends, and the pause stays behind. The hold is not new for older releases. The held
+items are also marked as steered, so no release offers them to a client. The state has
+no new field and the ledger no new table, so no format number changes.
+
+**The way there.** Steps 1 to 5 take nothing from the source.
+
+| Step | Where | What |
+| --- | --- | --- |
+| 1 | Main Store | The receipt `preparing`, with the ID of the new session |
+| 2 | Actor of the source | `HandOver` |
+| 3 | - | `successor`, until it says *begun* |
+| 4 | Main Store | Settings, folder, links and the context of the new session. Its receipt is `preparing`, so only this message may leave there |
+| 5 | Main Store | The edge of the lineage |
+| 6 | Actor of the destination | `TakeOver`. The message is in its queue, once |
+| 7 | Actor of the source | `HandedOver`, moved |
+| 8 | Main Store | Both receipts say `accepted`, the original is settled and goes to the Trash as today |
+
+If a step before 6 fails, `HandedOver` says "not moved", the receipt says `failed`, and
+the text stays with the client. If the successor is *not begun*, the source goes back
+to the Hub and the present path runs. If it is *open*, the receipt says `failed` with
+the ID of the session that is still being created, which stays empty. If nobody knows
+whether 6 was stored, the Controller asks the destination until it knows. Meanwhile the
+source stays held and the receipt says `preparing`.
+
+**A crash.** The start does this after the drafts between two actors are settled, and
+before a session appears. No code of the dead process can give a command any more, so
+the ledger alone decides: did a session take this change?
+
+| Crash after step | The start finds | It does | The message |
+| --- | --- | --- | --- |
+| 1 | `preparing`, no hold | The receipt says `failed` | Only the client has it |
+| 2 to 5 | A hold, and nobody took the change | `HandedOver`, not moved. The receipt says `failed` and names the new session if it exists | Only the client has it |
+| 6 | A hold, and the destination took it | Steps 7 and 8 | In the destination, once |
+| 7 | `preparing`, no hold, and the destination took it | Step 8 | In the destination, once |
+| 8 | `accepted` | Nothing. The settlement goes on as today | In the destination |
+
+The start never gives a `TakeOver`: it only finishes or gives up. So a crash can end a
+change, and a person sends the message again, but no start sends it by itself. If the
+ledger cannot say who took the change, the source stays held and shows the reason. If
+the destination is not readable, the hold also stays: its answer is a row of the ledger
+and not of the actor, so this happens only with a ledger that is broken.
+
+**Nothing is sent twice.**
+
+- The message has the ID `context-<operation>` and exists in one place only: with the
+  client until step 6, then in the destination. That commit uses up the ID.
+- A row leaves from the source only without the hold, and from the destination only
+  after 6. The hold begins before 6 and ends after its answer is known.
+- The same request again gets the receipt. Two at once: the second one waits for the
+  lock of the session, and a hold with another name refuses it.
+- A destination that took a change cannot be purged before the source has heard of it
+  (`transfer::Record::blocks_purge`).
+- No prompt starts a worker here. The destination starts its worker as for any first
+  prompt, under the holds and spacings of its account.
+
+**Taking it back** is the same way in the other direction, under the name
+`change/<operation>/back/<attempt>/<original>`, new for every attempt. The hold at the new session is refused unless
+exactly the message and rows that came with it wait and none has left; this is checked
+in the commit that holds. Then:
+
+| Step | Where | What | A crash after it |
+| --- | --- | --- | --- |
+| 1 | Main Store | The original leaves the Trash | The change stands, as today |
+| 2 | Actor of the new session | The hold | Not moved; the change stands |
+| 3 | Actor of the original | `TakeOver`, without the message | The start goes on with 4 |
+| 4 | Main Store | The receipt `cancelled` with the text of the message, and no lineage any more, in one transaction | The start goes on with 5; the text is in the receipt |
+| 5 | Actor of the new session | `HandedOver`. The message goes too | The new session is retired as today |
+
+The message is never without a stored copy: until 5 it is in the new session, and from
+4 on in the receipt. A repeat gets the text from the receipt.
+
+If only one of the two sessions has an actor, both ways use the Hub as today: the one
+with the actor comes back first.
+
+**Off again.** With the switch off, the next change takes the present path. A change
+that is under way is finished by its process or by the next start. An older release
+that finds a hold sends nothing for this session and changes nothing in it; the next
+release that knows changes finishes it.
+
+**Tests.** `hub_queue/session_actor_tests/changes.rs` gives random rows to a new agent
+by the rules and by the present path of the Hub, and compares both sessions. It covers a
+paused queue, scheduled drafts and a consumed row that was edited.
+`real_start/sessions/changes.rs` uses the real start with a fake Machine: the same
+change in the Hub and at the actors, a kill after each step and between each commit and
+its answer, in both directions, with two starts after each, a ledger that fails before
+and after a commit, two requests at once, and a successor that is *not begun*. Every
+case counts the prompts that the Machine got. `cancelling.rs` compares the way back for
+every place of the two sessions. The session rules have the hold and the refusals.
+
+Not tested on the real start: a successor that stays *open*, a purge of the
+destination in the middle of a change, and a ledger that stays silent for more than a
+minute.
 
 #### Clear, fork, Trash and purge
 
