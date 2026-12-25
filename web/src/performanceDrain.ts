@@ -2,11 +2,12 @@
 // Each collector keeps its own coverage sequence, idle quota and transport.
 import type { OtlpTransport } from "./otelTransport";
 import {
+  AGGREGATED_CHECK_PERIODS,
   PERFORMANCE_TURNS_PER_CHECK,
   periodicPerformanceCheck,
   schedulePerformanceIdle,
 } from "./performanceIdle";
-import { encodePerformanceBatch, type PerformanceIdentity } from "./performanceOtlp";
+import { encodePerformanceHistograms, type PerformanceIdentity } from "./performanceOtlp";
 import type {
   BufferedPerformanceMonitor,
   PerformanceCoverage,
@@ -15,6 +16,8 @@ import type {
 import { isStallActivityBusy } from "./stallContext";
 import { newUuid } from "./uuid";
 
+export const SIGN_OUT_EVENT = "cowboy:product-sign-out";
+
 const EMPTY_COVERAGE: PerformanceCoverage = {
   begun: 0,
   ended: 0,
@@ -22,6 +25,20 @@ const EMPTY_COVERAGE: PerformanceCoverage = {
   droppedBuffer: 0,
   pending: 0,
 };
+
+// One idle slice may serialize four label sets for each sample it is allowed.
+// 24 points of any operation fit the 24 KiB request at the largest counters.
+const LABEL_SETS_PER_SAMPLE = 4;
+const MAX_LABEL_SETS_PER_REQUEST = 24;
+
+function requestLimit(aggregated: boolean, operation: PerformanceOperation, limit: number) {
+  if (aggregated) return Math.min(limit * LABEL_SETS_PER_SAMPLE, MAX_LABEL_SETS_PER_REQUEST);
+  // A session switch can contribute four distinct points per sample
+  // (end, shell, first screen, history). Eight such samples with large
+  // cumulative counters can exceed 24 KiB even after coalescing. Seven
+  // fit without serializing twice, splitting the operation or losing ends.
+  return operation === "session.switch" ? Math.min(limit, 7) : limit;
+}
 
 function sameCoverage(a: PerformanceCoverage, b: PerformanceCoverage): boolean {
   return (
@@ -72,31 +89,24 @@ function operationDrainer(
   };
 
   const enqueue = (operation: PerformanceOperation, limit: number): void => {
-    // A session switch can contribute four distinct points per sample
-    // (end, shell, first screen, history). Eight such samples with large
-    // cumulative counters can exceed 24 KiB even after coalescing. Seven
-    // fit without serializing twice, splitting the operation or losing ends.
-    const sampleLimit = operation === "session.switch" ? Math.min(limit, 7) : limit;
-    const { samples, dropped } = monitor.drain(sampleLimit, operation);
+    const { histograms, dropped } = monitor.take(
+      operation,
+      requestLimit(monitor.aggregated, operation, limit),
+    );
     droppedSamples += dropped;
     cursor = (operations.indexOf(operation) + 1) % operations.length;
     const prior = attempted.get(operation);
     const current = monitor.coverage(operation);
     const at = Date.now();
     const sequence = (prior?.sequence ?? 0) + 1;
-    const { bytes, points } = encodePerformanceBatch(
-      operation,
-      samples.filter((sample) => sample.surface === identity.surface),
-      identity,
-      {
-        page,
-        sequence,
-        previous: prior?.counts ?? EMPTY_COVERAGE,
-        current,
-        fromMs: Math.min(prior?.at ?? startedAt, at),
-        toMs: at,
-      },
-    );
+    const { bytes, points } = encodePerformanceHistograms(operation, histograms, identity, {
+      page,
+      sequence,
+      previous: prior?.counts ?? EMPTY_COVERAGE,
+      current,
+      fromMs: Math.min(prior?.at ?? startedAt, at),
+      toMs: at,
+    });
     // Advance attempted evidence, not delivered evidence. A rejected/expired
     // transport batch leaves a real sequence gap or missing ends at intake.
     attempted.set(operation, { sequence, counts: current, at });
@@ -116,7 +126,7 @@ interface DrainOptions extends Omit<PerformanceIdentity, "build"> {
   monitor: BufferedPerformanceMonitor;
   operations: readonly PerformanceOperation[];
   transport: OtlpTransport;
-  scheduleCheck?: (check: () => void) => () => void;
+  scheduleCheck?: (check: () => boolean) => () => void;
   admitted?: () => boolean;
   interactionBusy: () => boolean;
   onStop?: () => void;
@@ -129,7 +139,8 @@ export function startPerformanceDrain({
   platform,
   engine,
   transport,
-  scheduleCheck = periodicPerformanceCheck,
+  scheduleCheck = (check) =>
+    periodicPerformanceCheck(check, monitor.aggregated ? AGGREGATED_CHECK_PERIODS : 1),
   admitted = () => true,
   interactionBusy,
   onStop,
@@ -234,6 +245,7 @@ export function startPerformanceDrain({
     // A still-outstanding callback may run during this new period.
     turns = PERFORMANCE_TURNS_PER_CHECK - (idle === undefined ? 0 : 1);
     schedule();
+    return canSend() && transport.pendingItems === 0;
   });
   const stop = (): void => {
     if (stopped) return;
@@ -243,14 +255,14 @@ export function startPerformanceDrain({
     transport.stop();
     onStop?.();
     monitor.reset();
-    globalThis.removeEventListener("cowboy:product-sign-out", signOut);
+    globalThis.removeEventListener(SIGN_OUT_EVENT, signOut);
     globalThis.removeEventListener("pagehide", onPageHide);
     globalThis.removeEventListener("pageshow", onPageShow);
     globalThis.removeEventListener("offline", cancelIdle);
     globalThis.removeEventListener("online", schedule);
     document.removeEventListener("visibilitychange", onVisibility);
   };
-  globalThis.addEventListener("cowboy:product-sign-out", signOut);
+  globalThis.addEventListener(SIGN_OUT_EVENT, signOut);
   globalThis.addEventListener("pagehide", onPageHide);
   globalThis.addEventListener("pageshow", onPageShow);
   globalThis.addEventListener("offline", cancelIdle);

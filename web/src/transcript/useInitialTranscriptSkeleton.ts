@@ -1,9 +1,10 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef } from "react";
+import { useSettledState } from "../settledState";
 import { initialSkeletonTiming } from "./initialSkeletonTiming";
 
 /** Scoped to the selected reader; navigating away never inherits its hold. */
 export function useInitialTranscriptSkeleton(sessionId: string, loading: boolean): boolean {
-  const [visibleSession, setVisibleSession] = useState<string | null>(null);
+  const [visibleSession, setVisibleSession] = useSettledState<string | null>(null);
   const timing = useRef<ReturnType<typeof initialSkeletonTiming> | null>(null);
   const visible = visibleSession === sessionId;
 

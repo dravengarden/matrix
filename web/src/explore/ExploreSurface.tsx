@@ -13,7 +13,7 @@ import {
 } from "./useExploreStoreController";
 import { MobileExploreTasksFallback } from "../tasks/MobileSessionActivityButton";
 import { Transcript } from "../Transcript";
-import { SkeletonBlock, SkeletonLine } from "../ui/primitives/Loading";
+import { LoadingSurface, SkeletonBlock, SkeletonLine } from "../ui/primitives/Loading";
 import { DesktopQuestionDirectoryCommand } from "./DesktopQuestionDirectoryCommand";
 import { PageList } from "./ExplorePageList";
 import { PageTurnFooter } from "./ExplorePageTurnFooter";
@@ -48,33 +48,35 @@ function ExplorePageLoadingSkeleton({
   overlay?: boolean;
 }): React.JSX.Element {
   return (
-    <Stack
-      role="status"
-      aria-live={overlay ? "polite" : undefined}
-      aria-label={ariaLabel}
-      spacing={2.25}
-      sx={{
-        ...(overlay
-          ? { position: "absolute", zIndex: 4, inset: 0, bgcolor: "background.default" }
-          : { flex: 1 }),
-        minHeight: 0,
-        px: { xs: 2, md: 3 },
-        pt: { xs: 3, md: 4 },
-        overflow: "hidden",
-      }}
-    >
-      <SkeletonBlock width="38%" height={28} radius="bubble" sx={{ alignSelf: "flex-end" }} />
-      <Stack spacing={0.75}>
-        <SkeletonLine size="sm" width="92%" />
-        <SkeletonLine size="sm" width="74%" />
-        <SkeletonLine size="sm" width="84%" />
+    <LoadingSurface name="explore_page">
+      <Stack
+        role="status"
+        aria-live={overlay ? "polite" : undefined}
+        aria-label={ariaLabel}
+        spacing={2.25}
+        sx={{
+          ...(overlay
+            ? { position: "absolute", zIndex: 4, inset: 0, bgcolor: "background.default" }
+            : { flex: 1 }),
+          minHeight: 0,
+          px: { xs: 2, md: 3 },
+          pt: { xs: 3, md: 4 },
+          overflow: "hidden",
+        }}
+      >
+        <SkeletonBlock width="38%" height={28} radius="bubble" sx={{ alignSelf: "flex-end" }} />
+        <Stack spacing={0.75}>
+          <SkeletonLine size="sm" width="92%" />
+          <SkeletonLine size="sm" width="74%" />
+          <SkeletonLine size="sm" width="84%" />
+        </Stack>
+        <SkeletonBlock height={83} radius="bubble" />
+        <Stack spacing={0.75}>
+          <SkeletonLine size="sm" width="88%" />
+          <SkeletonLine size="sm" width="68%" />
+        </Stack>
       </Stack>
-      <SkeletonBlock height={83} radius="bubble" />
-      <Stack spacing={0.75}>
-        <SkeletonLine size="sm" width="88%" />
-        <SkeletonLine size="sm" width="68%" />
-      </Stack>
-    </Stack>
+    </LoadingSurface>
   );
 }
 
