@@ -83,6 +83,30 @@ struct Waiting {
     background_since: Option<Instant>,
     outside: VecDeque<Outside>,
     closed: bool,
+    progress: Progress,
+}
+
+/// Whether commits go on, for a watch that must not ask the ledger itself.
+#[derive(Default)]
+struct Progress {
+    /// Since when something waits, or is being written, without a commit.
+    owed_since: Option<Instant>,
+    /// The first and the last commit that failed since one that did not.
+    failing: Option<(Instant, Instant)>,
+}
+
+impl Progress {
+    fn committed(&mut self, ok: bool, more: bool) {
+        let now = Instant::now();
+        self.owed_since = more.then_some(now);
+        self.failing = (!ok).then(|| (self.failing.map_or(now, |(first, _)| first), now));
+    }
+
+    fn stalled_for(&self) -> Duration {
+        let owed = self.owed_since.map(|since| since.elapsed());
+        let failing = self.failing.map(|(first, last)| last - first);
+        owed.max(failing).unwrap_or_default()
+    }
 }
 
 #[derive(Default)]
@@ -101,6 +125,7 @@ impl Queue {
     fn push(&self, class: WriteClass, work: Work) -> Result<()> {
         let mut waiting = self.waiting.lock();
         ensure!(!waiting.closed, "ledger closed");
+        let now = Instant::now();
         match class {
             WriteClass::Command => {
                 ensure!(waiting.commands < MAX_COMMANDS, LedgerBusy);
@@ -118,6 +143,7 @@ impl Queue {
                 waiting.background.push_back(Job { work, bytes });
             }
         }
+        waiting.progress.owed_since.get_or_insert(now);
         drop(waiting);
         self.changed.notify_one();
         Ok(())
@@ -130,6 +156,13 @@ impl Queue {
         drop(waiting);
         self.changed.notify_one();
         Ok(())
+    }
+
+    /// The jobs of the last [`Next::Commit`] have their answer.
+    fn committed(&self, ok: bool) {
+        let mut waiting = self.waiting.lock();
+        let more = !waiting.urgent.is_empty() || !waiting.background.is_empty();
+        waiting.progress.committed(ok, more);
     }
 
     /// Wait for work. What was accepted before closing is still written.
@@ -182,14 +215,16 @@ impl Waiting {
     }
 }
 
-/// Run `jobs` in as few transactions as possible, usually one.
-fn commit(writer: &mut HomeWriter, jobs: Vec<Job>) {
+/// Run `jobs` in as few transactions as possible, usually one. Whether the last of
+/// them was committed.
+fn commit(writer: &mut HomeWriter, jobs: Vec<Job>) -> bool {
+    let mut ok = true;
     let mut jobs = jobs.into_iter().peekable();
     while jobs.peek().is_some() {
         if let Err(error) = writer.db.execute_batch("BEGIN IMMEDIATE") {
             // Dropping a job tells its caller that nothing was written.
             tracing::error!(%error, "could not start a ledger commit");
-            return;
+            return false;
         }
         let mut answers = Vec::new();
         let mut lost = None;
@@ -207,6 +242,7 @@ fn commit(writer: &mut HomeWriter, jobs: Vec<Job>) {
             lost = Some(error.to_string());
         }
         writer.end_batch();
+        ok = lost.is_none();
         if let Some(error) = &lost {
             tracing::error!(%error, jobs = answers.len(), "a ledger commit failed");
         }
@@ -214,6 +250,7 @@ fn commit(writer: &mut HomeWriter, jobs: Vec<Job>) {
             answer(lost.as_deref());
         }
     }
+    ok
 }
 
 /// Each job is a savepoint, so a refused one leaves no trace in the commit it
@@ -351,6 +388,13 @@ impl Ledger {
         self.0.checkpoints.with_reader(read)
     }
 
+    /// How long work has waited, or a job has run, without a commit, or for how long
+    /// every commit has failed. Zero when all goes well. It never waits for the writer.
+    #[must_use]
+    pub fn stalled_for(&self) -> Duration {
+        self.0.queue.waiting.lock().progress.stalled_for()
+    }
+
     #[cfg(test)]
     pub(super) fn waiting(&self) -> usize {
         let waiting = self.0.queue.waiting.lock();
@@ -458,7 +502,7 @@ fn serve(
                 work(&writer);
             }
             Next::Commit(jobs) => {
-                commit(&mut writer, jobs);
+                queue.committed(commit(&mut writer, jobs));
                 if std::mem::take(&mut writer.work_queued) {
                     committed.send_replace(());
                 }
