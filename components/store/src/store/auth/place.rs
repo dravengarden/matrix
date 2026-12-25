@@ -167,6 +167,12 @@ impl Store {
         }
     }
 
+    /// Only confirmations in the main Store start a read snapshot there.
+    /// A separate sign-in file has its own gate, which may take time to enter.
+    pub(in crate::store) fn confirmation_reads_main(&self) -> bool {
+        self.moved_sign_ins().is_none()
+    }
+
     /// Whether every request with a sign-in is refused until the next start.
     #[must_use]
     pub fn sign_ins_lost(&self) -> bool {
