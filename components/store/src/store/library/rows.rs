@@ -8,7 +8,10 @@ use super::documents::{Began, Named, Restore};
 use crate::{
     actor_ledger::{Connection, CoreTables, CoreTx},
     session_folders::SessionFolder,
-    store::draft_documents::{DraftResult, FolderTrashOnlyReceiptPayload, PurgeDraftTarget},
+    store::{
+        draft_documents::{DraftResult, FolderTrashOnlyReceiptPayload, PurgeDraftTarget},
+        ledger_place::says,
+    },
 };
 
 pub struct LibraryTables;
@@ -385,23 +388,12 @@ pub fn set_order(tx: &CoreTx<'_, LibraryTables>, key: &Key, value: &str) -> Resu
     Ok(())
 }
 
+/// It has a row if this ledger has the orders.
+pub(super) const ORDERS_MOVED: &str = "core_library_orders_moved";
+
 /// Whether this ledger has the orders. False too if the tables are missing.
-///
-/// # Errors
-/// When the ledger cannot be read.
 pub(super) fn moved(db: &Connection) -> Result<bool> {
-    let installed: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_schema
-             WHERE type='table' AND name='core_library_orders_moved')",
-        [],
-        |row| row.get(0),
-    )?;
-    Ok(installed
-        && db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM core_library_orders_moved)",
-            [],
-            |row| row.get(0),
-        )?)
+    Ok(says(db, ORDERS_MOVED)? == Some(true))
 }
 
 /// Every list with its stored text, by key.
