@@ -23,7 +23,7 @@ fn an_alarm_outlives_the_release_of_its_hold() -> Result<()> {
     assert_eq!(first.session_id.as_deref(), Some("x"));
     home.release_hold(hold.id)?.unwrap();
     assert!(guard::holds(&home.db)?.is_empty());
-    assert_eq!(owed(&home)?, [first.clone()]);
+    assert_eq!(owed(&home)?, std::slice::from_ref(&first));
 
     // The same lane again is another alarm, and a late mark ends only the first.
     guard::hold(&home.db, ("session:x", "actor:notices:x"), ZERO, 6)?;
