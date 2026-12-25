@@ -52,7 +52,7 @@ fn refused() -> Vec<String> {
 }
 
 /// The session of an agent that is signed in, with what `prepared` leaves in it.
-fn signed_in(dir: &Path, machine: &Machine, queued: bool) {
+pub(super) fn signed_in(dir: &Path, machine: &Machine, queued: bool) {
     process(async {
         let controller = HubController::start(dir, machine).await;
         let profile = login::sign_in_to_codex(&controller.store()).await;
@@ -97,7 +97,7 @@ async fn send_now(controller: &HubController) {
     person(controller, send).await;
 }
 
-async fn say(controller: &HubController, text: &str) {
+pub(super) async fn say(controller: &HubController, text: &str) {
     person(
         controller,
         json!({"type": "submit", "text": text, "cmid": text}),
@@ -106,7 +106,12 @@ async fn say(controller: &HubController, text: &str) {
 }
 
 /// The worker has this prompt as the only new one, and its turn ends.
-async fn turn_of(controller: &HubController, machine: &Machine, text: &str, count: usize) {
+pub(super) async fn turn_of(
+    controller: &HubController,
+    machine: &Machine,
+    text: &str,
+    count: usize,
+) {
     assert!(
         machine.wait_for(count).await,
         "{}",

@@ -1,22 +1,26 @@
 //! Delivers committed messages, due wakes and effect results to their actors
 //! as turns. An entry leaves the queue in the transaction of the turn that
 //! takes it, so a crash at any point leaves it either taken or still queued.
-use std::{sync::Arc, time::Duration};
+//!
+//! Sessions, the other Rust actors and Packs are served apart. A Pack can take
+//! its whole deadline, and nobody else waits for that.
+use std::{collections::BTreeSet, panic::AssertUnwindSafe, sync::Arc, time::Duration};
 
-use anyhow::Result;
+use anyhow::{Result, anyhow};
+use futures::{FutureExt as _, StreamExt as _, stream::FuturesUnordered};
 use matrix_codeact_runtime::bluegreen_pool::{PoolBackend, PoolError};
 use serde_json::{Value, json};
 use tokio::{sync::watch, task::spawn_blocking};
 
-use super::{ActorPackExecutor, ActorRuntimeHost, Turn, now_ms};
+use super::{ActorPackExecutor, ActorRuntimeHost, Turn, names, now_ms};
 use crate::actor_ledger::{
     BackgroundWritesPaused, Delivery, DeliveryKind, LedgerBusy, LedgerReads, ParkedDelivery,
-    TransitionPriority, WriteClass,
+    Recipients, TransitionPriority, WriteClass,
 };
 use crate::home_admission::{AdmissionError, AdmissionOrigin};
 
-/// Actors served at once. Each takes one entry per batch.
-const BATCH: usize = 16;
+/// Actors of one group served at once. Each takes one entry at a time.
+pub(super) const PLACES: usize = 16;
 /// Turns an entry can fail before it waits for the operator.
 pub(super) const MAX_ATTEMPTS: i64 = 10;
 const MAX_BACKOFF_MS: i64 = 300_000;
@@ -25,6 +29,27 @@ const MAX_BACKOFF_MS: i64 = 300_000;
 const UNAVAILABLE_MS: i64 = 30_000;
 /// Look again even if a commit went unnoticed.
 pub(super) const IDLE: Duration = Duration::from_secs(30);
+
+/// Actors that share their places with each other only.
+#[derive(Clone, Copy)]
+enum Group {
+    Sessions,
+    /// The other actors written in Rust.
+    Rust,
+    Packs,
+}
+
+impl Group {
+    const ALL: [Self; 3] = [Self::Sessions, Self::Rust, Self::Packs];
+
+    fn recipients(self) -> Recipients<'static> {
+        match self {
+            Self::Sessions => Recipients::Of(names::session_actors()),
+            Self::Rust => Recipients::Of(names::beside_sessions()),
+            Self::Packs => Recipients::NotOf(names::actors()),
+        }
+    }
+}
 
 /// One second, doubling to five minutes.
 pub(super) fn backoff_ms(attempts: i64) -> i64 {
@@ -104,7 +129,12 @@ impl<B: PoolBackend, E: ActorPackExecutor + 'static> ActorRuntimeHost<B, E> {
     }
 
     async fn deliver(&self, delivery: &Delivery, home_epoch: i64) -> Result<()> {
-        let Err(error) = self.take(delivery, home_epoch).await else {
+        // A panic is this entry's own failure and ends no other delivery.
+        let taken = AssertUnwindSafe(self.take(delivery, home_epoch)).catch_unwind();
+        let Err(error) = taken
+            .await
+            .unwrap_or_else(|_| Err(anyhow!("actor panicked")))
+        else {
             return Ok(());
         };
         let (attempts, delay) = match unavailable(&error) {
@@ -127,12 +157,28 @@ impl<B: PoolBackend, E: ActorPackExecutor + 'static> ActorRuntimeHost<B, E> {
             .await
     }
 
-    /// Deliver one bounded batch, at most one entry per actor. Returns how
-    /// many were tried.
-    pub async fn deliver_due(&self) -> Result<usize> {
+    /// Up to `PLACES` due entries of `group`, at most one per actor, and when
+    /// the next one that is not due yet will be.
+    async fn look(&self, group: Group) -> Result<(Vec<Delivery>, Option<i64>)> {
         let ledger = self.ledger.clone();
-        let read = move || ledger.read(|db| db.due_deliveries(now_ms(), BATCH));
-        let due = spawn_blocking(read).await??;
+        spawn_blocking(move || {
+            ledger.read(|db| {
+                let (to, now) = (group.recipients(), now_ms());
+                let due = db.due_deliveries_to(to, now, PLACES)?;
+                Ok((due, db.next_delivery_after(to, now)?))
+            })
+        })
+        .await?
+    }
+
+    /// One pass over every group, which waits for all of it. Returns how many
+    /// entries were tried.
+    #[cfg(test)]
+    pub(crate) async fn deliver_due(&self) -> Result<usize> {
+        let mut due = Vec::new();
+        for group in Group::ALL {
+            due.extend(self.look(group).await?.0);
+        }
         let epoch = self.ledger.epoch();
         let turns = due.iter().map(|delivery| self.deliver(delivery, epoch));
         for result in futures::future::join_all(turns).await {
@@ -141,44 +187,66 @@ impl<B: PoolBackend, E: ActorPackExecutor + 'static> ActorRuntimeHost<B, E> {
         Ok(due.len())
     }
 
-    async fn until_next_delivery(&self) -> Duration {
-        let ledger = self.ledger.clone();
-        let next = spawn_blocking(move || ledger.read(LedgerReads::next_delivery_at)).await;
-        match next {
-            Ok(Ok(Some(at))) => {
-                Duration::from_millis(u64::try_from(at - now_ms()).unwrap_or(0)).min(IDLE)
-            }
-            _ => IDLE,
+    /// Returns the actor, which is then free for its next entry.
+    async fn serve(&self, delivery: Delivery, home_epoch: i64) -> String {
+        let mut committed = self.ledger.committed();
+        if let Err(error) = self.deliver(&delivery, home_epoch).await {
+            tracing::error!(op_id = delivery.op_id, actor = delivery.actor, %error,
+                "Could not record a failed actor delivery");
+            // It is still due. Do not spin on a ledger that takes no writes.
+            let _ = tokio::time::timeout(IDLE, committed.changed()).await;
         }
+        delivery.actor
     }
 
-    /// Run until `shutdown`. An interrupted turn commits or stays queued.
-    pub(crate) async fn run_driver(self: Arc<Self>, mut shutdown: watch::Receiver<bool>) {
+    /// Whoever is done makes room at once, and nobody waits for the slowest.
+    async fn run_group(&self, group: Group, mut shutdown: watch::Receiver<bool>) {
+        let epoch = self.ledger.epoch();
         let mut committed = self.ledger.committed();
+        let mut running = FuturesUnordered::new();
+        // The actors of `running`. Their entries stay due until they commit.
+        let mut served = BTreeSet::new();
         loop {
             committed.borrow_and_update();
-            let pass = async {
-                match self.deliver_due().await {
-                    Ok(0) => self.until_next_delivery().await,
-                    Ok(_) => Duration::ZERO,
-                    Err(error) => {
-                        tracing::error!(%error, "Actor delivery failed");
-                        IDLE
+            let mut wait = IDLE;
+            if served.len() < PLACES {
+                let found = tokio::select! {
+                    biased;
+                    _ = shutdown.wait_for(|stop| *stop) => return,
+                    found = self.look(group) => found,
+                };
+                match found {
+                    Ok((due, next)) => {
+                        // Enough for every free place, as each actor is there once.
+                        for delivery in due {
+                            if served.len() < PLACES && served.insert(delivery.actor.clone()) {
+                                running.push(self.serve(delivery, epoch));
+                            }
+                        }
+                        if let Some(at) = next {
+                            let until = u64::try_from(at - now_ms()).unwrap_or(0);
+                            wait = Duration::from_millis(until).min(IDLE);
+                        }
                     }
+                    Err(error) => tracing::error!(%error, "Actor delivery failed"),
                 }
-            };
-            let wait = tokio::select! {
-                biased;
-                _ = shutdown.wait_for(|stop| *stop) => return,
-                wait = pass => wait,
-            };
+            }
             tokio::select! {
                 biased;
                 _ = shutdown.wait_for(|stop| *stop) => return,
+                Some(actor) = running.next() => {
+                    served.remove(&actor);
+                }
                 _ = committed.changed() => {}
                 () = tokio::time::sleep(wait) => {}
             }
         }
+    }
+
+    /// Run until `shutdown`. An interrupted turn commits or stays queued.
+    pub(crate) async fn run_driver(self: Arc<Self>, shutdown: watch::Receiver<bool>) {
+        let groups = Group::ALL.map(|group| self.run_group(group, shutdown.clone()));
+        futures::future::join_all(groups).await;
     }
 }
 

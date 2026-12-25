@@ -80,6 +80,8 @@ struct State {
     silent: bool,
     /// Lose a prompt on the way to its worker.
     loses_prompts: bool,
+    /// It says that it asked the agent to end the turn.
+    confirms_cancels: bool,
     /// The command of the last one.
     lost_prompt: Option<String>,
     /// Every prompt is refused, for this reason.
@@ -252,6 +254,10 @@ impl Machine {
     }
 
     /// Lose (or stop losing) every prompt before a worker has it.
+    pub(super) fn confirm_cancels(&self) {
+        self.0.lock().confirms_cancels = true;
+    }
+
     pub(super) fn lose_prompts(&self, lose: bool) {
         self.0.lock().loses_prompts = lose;
     }
@@ -809,7 +815,22 @@ fn command_received(state: &mut State, command: CoreCommand) {
             });
         }
         CoreCommand::Steer { .. } => state.steered += 1,
-        CoreCommand::CancelTurn { .. } => state.cancelled += 1,
+        CoreCommand::CancelTurn {
+            session_id,
+            command_id,
+            cmid,
+            ..
+        } => {
+            state.cancelled += 1;
+            if state.confirms_cancels {
+                acknowledge(state, session_id.clone(), command_id);
+                let update = json!({
+                    "sessionUpdate": crate::runtime_wire::STEERING_RESULT_UPDATE,
+                    "cmid": cmid, "outcome": "cancel_requested",
+                });
+                state.event(&session_id, RuntimeEvent::Update { update, cmid: None });
+            }
+        }
         CoreCommand::BtwAsk { .. } => state.asked_aside += 1,
         CoreCommand::Prompt { command_id, .. } if state.loses_prompts => {
             state.lost_prompt = Some(command_id);
