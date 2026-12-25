@@ -5,7 +5,7 @@ use super::beginnings::{can_create, created};
 use super::cancelling::{seen, take_back, take_back_of};
 use super::changes::{
     FIRST, begins, chosen, first, goes_on, is_free, new_one, nothing_is_open, refuses_in, sends,
-    state_of,
+    sends_with, state_of,
 };
 use super::prompts::state_file;
 use super::*;
@@ -126,6 +126,111 @@ fn a_way_back_that_the_ledger_could_not_end_is_finished_by_the_next_request() {
             assert_eq!(new.1, nothing(), "{case}");
             nothing_leaves(&machine, 0).await;
             is_free(&controller, OTHER).await;
+            controller.end(End::Release).await;
+        });
+        gone(dir);
+    }
+}
+
+/// Whoever writes to a held session is refused, and by that it comes free. Only a new
+/// attempt of theirs brings the message there.
+#[test]
+fn a_message_to_a_session_that_nobody_frees_any_more_frees_it() {
+    let give = async |controller: &HubController, session: &str| {
+        let (person, cmid) = (RequestCaller::Person, Some("later".to_owned()));
+        let text = ("later".to_owned(), Vec::new());
+        submit(
+            controller.state(),
+            &person,
+            session,
+            text,
+            cmid,
+            Place::Back,
+        )
+        .await
+    };
+    for back in [false, true] {
+        let (directory, machine) = if back {
+            (tempfile::tempdir().unwrap(), Machine::default())
+        } else {
+            new_one()
+        };
+        let dir = directory.path();
+        if back {
+            process(seeded(dir, &machine));
+            process(prepared(dir, &machine, false));
+        } else {
+            process(begins(dir, &machine, true));
+            gone(dir);
+        }
+        machine.lose_launches(true);
+        process(async {
+            let controller = runs(dir, &machine).await;
+            if back {
+                goes_on(&controller, dir).await;
+            } else {
+                can_create(&controller, true).await;
+            }
+            refuses(dir, "ended", true);
+            if back {
+                let (status, answer) = take_back(&controller).await;
+                assert!(status.is_success(), "{answer}");
+            } else {
+                // Nothing moves, and the source cannot be freed.
+                let receipt = sends_with(&controller, "before take").await;
+                assert_eq!(receipt["state"], "failed", "{receipt}");
+            }
+            let case = format!("back: {back}");
+            stays_open(&controller, dir, "ended", &case).await;
+            // It fails again, and ten messages look once.
+            refuses(dir, "ended", true);
+            for _ in 0..10 {
+                let said = give(&controller, MOVED).await;
+                assert!(matches!(said, Admission::Refused(_)), "{case}: {said:?}");
+            }
+            let state = controller.state();
+            assert!(!session_context::changing::look_again(state, MOVED));
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            refuses(dir, "ended", false);
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let actors = state.session_maintenance.commands.actors().unwrap();
+            let changes = Arc::clone(actors).changes();
+            assert_eq!(
+                changes.held().unwrap().len(),
+                1,
+                "{case}: it tries by itself"
+            );
+
+            let said = give(&controller, MOVED).await;
+            assert!(matches!(said, Admission::Refused(_)), "{case}: {said:?}");
+            until("it is free", async || {
+                changes.held().unwrap().is_empty() && changes.open().unwrap().is_empty()
+            })
+            .await;
+            nothing_leaves(&machine, 0).await;
+            for id in created(dir)
+                .iter()
+                .map(String::as_str)
+                .chain([MOVED, OTHER])
+            {
+                let rows = items_of(&controller, id).concat();
+                assert!(
+                    !rows.contains(&"later".to_owned()),
+                    "{case}, {id}: {rows:?}"
+                );
+            }
+            if !back {
+                assert_eq!(
+                    give(&controller, MOVED).await,
+                    Admission::Accepted,
+                    "{case}"
+                );
+                assert_eq!(
+                    give(&controller, MOVED).await,
+                    Admission::Repeated,
+                    "{case}"
+                );
+            }
             controller.end(End::Release).await;
         });
         gone(dir);

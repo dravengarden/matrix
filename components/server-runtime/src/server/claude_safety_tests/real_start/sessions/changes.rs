@@ -55,7 +55,7 @@ pub(super) async fn sends(controller: &HubController, operation: &str, more: Val
 
 /// The same with a failure at `point`. The endpoint has a task of its own, where no
 /// test can make anything fail.
-async fn sends_with(controller: &HubController, point: &'static str) -> Value {
+pub(super) async fn sends_with(controller: &HubController, point: &'static str) -> Value {
     let request = json!({"revision": 1, "operation": "op", "text": "go on"});
     let request = serde_json::from_value(request).unwrap();
     let state = Arc::clone(controller.state());

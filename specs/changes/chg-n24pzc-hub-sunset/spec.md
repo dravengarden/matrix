@@ -1766,8 +1766,11 @@ the source, an answer that has not ended at the other session, or both. The next
 cancellation or change of the agent for one of the two sessions looks for both kinds at
 both of them and finishes them, without a restart (`changing::resume`). It has the lock
 of its own sessions, and refuses if another request has the lock of the other one. The
-start does the same for all sessions (`changing::finish`). A plain message to a session
-that is still held is refused and finishes nothing.
+start does the same for all sessions (`changing::finish`). A plain message or another
+command of a client to a session that is still held is refused as before, and starts the
+same work in the background (`changing::look_again`), at most every 30 seconds for one
+session. Nobody repeats the refused message, so it is there once when its author sends
+it again.
 
 **Two items with the same name.** Clients choose the message IDs, so an item can have
 the ID of the first message. It goes over all the same and loses that ID, because the

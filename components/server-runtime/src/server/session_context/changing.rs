@@ -9,7 +9,10 @@ use crate::{
     },
     server::actor_commands::{self, ActorCommand, Answer, Change, Changes, Moves, Way, Words},
 };
-use std::time::Duration;
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
 
 /// How long the caller waits until the first session goes on.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -24,6 +27,12 @@ const RECEIPT_TRIES: u32 = 9;
 fn wait(tried: u32) -> Duration {
     Duration::from_millis(20 << tried)
 }
+
+/// The least time between two looks at the same held session, however many messages
+/// it refuses.
+const SPACING: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 30 });
+static LOOKS: std::sync::LazyLock<parking_lot::Mutex<HashMap<String, Instant>>> =
+    std::sync::LazyLock::new(parking_lot::Mutex::default);
 
 const UNFINISHED: &str = "The messages are back in the original session, but this could not be recorded yet. Try again to finish it.";
 const INTERRUPTED: &str =
@@ -461,6 +470,27 @@ pub(super) async fn resume(state: &Arc<AppState>, ours: &[&str]) -> Result<(), S
     finish(state, &*changes, left)
         .await
         .map_err(|error| not_stored(&error))
+}
+
+/// The session refused a command because a change holds it. If nobody works on that
+/// change any more, finish it in the background. The refused command is not repeated.
+/// Says whether this looks now.
+pub(in crate::server) fn look_again(state: &Arc<AppState>, id: &str) -> bool {
+    let mut looks = LOOKS.lock();
+    looks.retain(|_, at| at.elapsed() < SPACING);
+    if looks.contains_key(id) {
+        return false;
+    }
+    looks.insert(id.to_owned(), Instant::now());
+    let (state, id) = (Arc::clone(state), id.to_owned());
+    tokio::spawn(async move {
+        // Whoever has the lock works on it.
+        if let Ok(_guard) = write_lock(&id).try_lock_owned() {
+            // The reason of a failure is in the log.
+            let _ = resume(&state, &[&id]).await;
+        }
+    });
+    true
 }
 
 /// Finish all of them, and say why one of them could not be. It is decided for each
