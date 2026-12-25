@@ -20,6 +20,11 @@ use crate::model::QueuedMessage;
 mod fixtures;
 pub mod give_back;
 
+/// The Providers whose sessions may move to an actor. A session counts with every
+/// Provider that it ever used. This list is not that of the transcripts, which
+/// move earlier: a Provider there says nothing about its prompts.
+pub const PROVIDERS: &[&str] = &["codex"];
+
 /// Why a session stays where it is.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Refusal {
@@ -218,6 +223,8 @@ pub const TABLES: &[(&str, &str, Rows)] = {
         ("session_agent_segments", "session_id", Stays),
         ("session_agents", "session_id", Stays),
         ("session_agents", "agent_session_id", Other),
+        // Only until its actor has it.
+        ("session_births", "session_id", Stays),
         ("session_cache_events", "session_id", Stays),
         ("session_cache_events", "native_session_id", Other),
         ("session_draft_transfers", "session_id", Moves),

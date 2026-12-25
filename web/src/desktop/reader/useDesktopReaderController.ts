@@ -40,6 +40,7 @@ import { shortcutKey } from "../commands/imeShortcut";
 import { isInteractiveControl } from "../commands/modalGuard";
 import { invokeRegisteredMessageCopy } from "../../messageCopyRegistry";
 import { invokeContextDockAction } from "../../ui/primitives/layerT/contextDockHosts";
+import { useSettledState } from "../../settledState";
 import { notify } from "../../store";
 import type { TranscriptMessage } from "./MessageJumpPopover";
 import { OPEN_MESSAGE_DOCUMENT } from "./messageDocumentAction";
@@ -613,7 +614,7 @@ export function useDesktopReaderController(
   });
   const following = focus.cursor === null && sticky && (projection === "history" || exploreAtTail);
   const heldAt = useRef(new Set(messages.map((item) => item.key)));
-  const [newCount, setNewCount] = useState(0);
+  const [newCount, setNewCount] = useSettledState(0);
   useEffect(() => {
     if (following) heldAt.current = new Set(messages.map((item) => item.key));
     setNewCount(following ? 0 : messages.filter((item) => !heldAt.current.has(item.key)).length);

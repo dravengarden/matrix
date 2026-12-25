@@ -408,7 +408,12 @@ export function KeyScope({
   focused: boolean;
   children: ReactNode;
 }): React.JSX.Element {
-  return <KeyScopeContext.Provider value={{ focused }}>{children}</KeyScopeContext.Provider>;
+  // Shared values: a parent render must not re-render every keycap below.
+  return (
+    <KeyScopeContext.Provider value={focused ? FOCUSED : UNFOCUSED}>
+      {children}
+    </KeyScopeContext.Provider>
+  );
 }
 
 /**

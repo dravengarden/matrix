@@ -304,8 +304,12 @@ struct InLedger {
     step: Option<String>,
 }
 
+pub(super) fn state_file(dir: &Path) -> PathBuf {
+    state(dir).join("home.sqlite3")
+}
+
 fn in_ledger(dir: &Path) -> InLedger {
-    let db = Connection::open(state(dir).join("home.sqlite3")).unwrap();
+    let db = Connection::open(state_file(dir)).unwrap();
     let query = "SELECT execution, outcome, may_have_sent, (SELECT state FROM actors
         WHERE actor=?) FROM effects WHERE class=3 ORDER BY receipt DESC LIMIT 1";
     let read = db.query_row(query, [format!("session:{MOVED}")], |row| {
@@ -558,6 +562,8 @@ fn a_prompt_returned_by_a_lost_connection_meets_a_live_worker_alike_in_the_hub()
                 !matches!(info.meta.status, Status::Exited | Status::Starting)
             })
             .await;
+            let left = machine.wait_for(1).await;
+            assert!(left, "{case}: {}", controller.explain().await);
             let sent = machine.settled().await.len();
             let waits = items(&controller)[0].len();
             assert_eq!(sent + waits, 1, "{case} {}", controller.explain().await);

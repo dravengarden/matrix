@@ -11,7 +11,7 @@ use crate::matrix_session_rules::{
     work,
 };
 use crate::server::actor_commands::{
-    ActorCommand, ActorCommands, Answer, Moved, OpenLease, Transfer,
+    ActorCommand, ActorCommands, Answer, Changes, Moved, OpenLease, Transfer,
 };
 use crate::server::managed_calls::moved_session::tests::{Fake, Lost};
 use std::sync::Arc;
@@ -19,6 +19,10 @@ use std::sync::Arc;
 struct Actors(Arc<Fake>);
 
 impl ActorCommands for Actors {
+    fn changes(self: Arc<Self>) -> Arc<dyn Changes> {
+        unreachable!("a call only gives work")
+    }
+
     fn give(&self, _: ActorCommand) -> BoxFuture<'_, Answer> {
         unreachable!("a call only gives work")
     }

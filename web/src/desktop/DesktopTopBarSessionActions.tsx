@@ -14,7 +14,7 @@ import {
   sessionProviderUpdate,
 } from "../providerUpdateOffer";
 import { desktopSize } from "../surface/desktopSize";
-import { SkeletonBlock } from "../ui/primitives/Loading";
+import { LoadingSurface, SkeletonBlock } from "../ui/primitives/Loading";
 import { useUiScale } from "../ui/primitives/useUiScale";
 import type { UsageAccountCard } from "../usageAccounts";
 import { uiSize, UI_RADIUS, UI_DEFAULT_ROOT_PX } from "../ui/tokens/designTokens";
@@ -356,10 +356,12 @@ function TopBarConfigButton({
   openConfig: () => void;
 }): React.JSX.Element {
   return options.length === 0 && !dead && (status === "starting" || status === "running") ? (
-    <SkeletonBlock
-      width={300}
-      sx={{ height: DESKTOP_TOPBAR_CONTROL_SIZE, maxWidth: desktopSize(configMaxWidth) }}
-    />
+    <LoadingSurface name="config_bar">
+      <SkeletonBlock
+        width={300}
+        sx={{ height: DESKTOP_TOPBAR_CONTROL_SIZE, maxWidth: desktopSize(configMaxWidth) }}
+      />
+    </LoadingSurface>
   ) : (
     <Tooltip title={fullSummary || "Run configuration"}>
       <Button

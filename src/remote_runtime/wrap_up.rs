@@ -162,7 +162,7 @@ impl WrapUpState {
                 shared.hub.set_current_turn_support(
                     &worker.session_id,
                     worker.supports_current_turn,
-                    super::btw::available(shared, worker),
+                    super::btw::offered(shared, worker),
                 );
                 shared
                     .hub
@@ -249,7 +249,7 @@ impl WrapUpState {
             shared.hub.set_current_turn_support(
                 session_id,
                 worker.supports_current_turn,
-                super::btw::available(shared, &worker),
+                super::btw::offered(shared, &worker),
             );
             shared
                 .hub
@@ -449,7 +449,7 @@ impl super::Shared {
             self.hub.set_current_turn_support(
                 session_id,
                 worker.supports_current_turn,
-                super::btw::available(self, worker),
+                super::btw::offered(self, worker),
             );
             self.hub.set_wrap_up_steering(session_id, effective);
         }

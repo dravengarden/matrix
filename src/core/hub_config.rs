@@ -371,9 +371,9 @@ impl Hub {
     /// will correct it if the provider normalizes or rejects the value.
     /// Copy verified owner `deepseek_cache_protection` consent from `source_id`
     /// onto `target_id` when both support `CacheProtectionV1`. Legacy/unverified
-    /// values are never promoted into owner consent.
-    pub fn inherit_cache_protection_consent(&self, source_id: &str, target_id: &str) {
-        let consent = self
+    /// values are never promoted into owner consent. The source is in the Hub `from`.
+    pub fn inherit_cache_protection_consent(&self, from: &Self, source_id: &str, target_id: &str) {
+        let consent = from
             .config_preferences(source_id)
             .and_then(|prefs| crate::managed_config::effective_cache_protection_consent(&prefs));
         let Some(enabled) = consent else {

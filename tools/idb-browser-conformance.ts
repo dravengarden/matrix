@@ -62,7 +62,7 @@ const ENTRIES: Readonly<Record<string, [string, number, string?]>> = {
   "background-tasks": ["runBackgroundTasksBrowserConformance", 12],
   "session-maintenance": ["runSessionMaintenanceBrowserConformance", 9],
   "dormant-session": ["runDormantSessionBrowserConformance", 32],
-  "outgoing-delivery": ["runOutgoingDeliveryBrowserConformance", 10],
+  "outgoing-delivery": ["runOutgoingDeliveryBrowserConformance", 11],
   "about-layout": ["runAboutLayoutBrowserConformance", 15],
   "info-metrics": ["runInfoMetricsBrowserConformance", 38],
   "review-context": ["runReviewContextBrowserConformance", 8],

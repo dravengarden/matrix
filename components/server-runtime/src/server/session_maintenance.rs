@@ -14,6 +14,9 @@ mod actor_queues_tests;
 pub mod crashed_workers;
 #[cfg(test)]
 mod reclaim_retry_tests;
+mod slow_retries;
+#[cfg(test)]
+mod slow_retries_tests;
 
 use actor_queues::{ActorDrain, ActorHead, Heads};
 
@@ -37,6 +40,8 @@ pub struct Coordinator {
     pub commands: std::sync::Arc<super::actor_commands::Source>,
     /// The way back to the Hub for what those actors cannot do.
     pub returns: super::session_actor::returning::Source,
+    /// For new sessions that begin at those actors.
+    pub births: super::session_births::Source,
     /// Who the notices of replaced sessions go to.
     pub handoffs: super::session_context::passing::Handoffs,
 }

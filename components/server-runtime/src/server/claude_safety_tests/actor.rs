@@ -9,8 +9,10 @@ mod refusals;
 mod renamed;
 mod repeated;
 mod settled_pause;
+mod slow_retry;
 mod storms;
 mod supervised;
+mod unseen;
 
 use std::{
     collections::VecDeque,
@@ -796,12 +798,11 @@ async fn a_prompt_cut_at_any_step_is_never_sent_twice() {
         // The owner asks again. Only a prompt that never left does so now.
         give(&actors.host, "s", "client/again", &drain()).await;
         give(&actors.host, "s", "client/repeat", &submit("a")).await;
+        let expected = 1.min(left + usize::from(stage.is_none()));
+        let arrived = machine.wait_for(expected).await;
+        assert!(arrived, "{at:?} {how:?}: {}", actors.hub.explain().await);
         let again = machine.settled().await;
-        assert_eq!(
-            again.len(),
-            1.min(left + usize::from(stage.is_none())),
-            "{at:?} {how:?}"
-        );
+        assert_eq!(again.len(), expected, "{at:?} {how:?}");
         actors.end(End::Release).await;
     }
 }

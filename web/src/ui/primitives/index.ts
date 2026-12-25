@@ -54,6 +54,7 @@ export { Notice, type NoticeProps } from "./Notice";
 export { Progress, type ProgressProps } from "./Progress";
 export {
   LoadingLine,
+  LoadingSurface,
   LoadingSweepBar,
   SkeletonLine,
   SkeletonBlock,

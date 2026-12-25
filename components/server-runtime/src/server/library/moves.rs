@@ -8,10 +8,8 @@ use std::{sync::Arc, time::Duration};
 
 use anyhow::{Result, bail};
 
-use super::{
-    sessions::Sessions,
-    transfers::{Lists, decided, moving},
-};
+pub use super::sessions::{Sessions, taken_item};
+use super::transfers::{Lists, decided, moving};
 use crate::{
     core::{Hub, PendingDraftTransferCommit},
     matrix_session_rules::transfer::{Answer, Direction, Move, Row},
@@ -37,6 +35,8 @@ pub struct Place {
     pub store: Store,
     pub home: Arc<HomeLibrary>,
     pub session: String,
+    /// The way to its actor, if one has its queue.
+    pub actors: Source,
 }
 
 /// The move that the caller has staged in the Hub.
@@ -47,17 +47,22 @@ pub struct Staged<'a> {
 }
 
 impl Place {
+    pub(super) const fn queues(&self) -> Sessions<'_> {
+        Sessions {
+            hub: &self.hub,
+            store: &self.store,
+            actors: &self.actors,
+        }
+    }
+
     /// End what an earlier move of this session left open.
     ///
     /// # Errors
     /// When the Store or the ledger fails.
     pub async fn settle(&self) -> Result<()> {
-        let sessions = Sessions {
-            hub: &self.hub,
-            store: &self.store,
-            actors: &Source::default(),
-        };
-        sessions.settle_session(&self.session, &self.home).await
+        self.queues()
+            .settle_session(&self.session, &self.home)
+            .await
     }
 
     /// Move the draft into the Trash. [`Began::Recorded`] and
@@ -182,7 +187,7 @@ impl Place {
         }
     }
 
-    fn end_later(&self, transfer: String) {
+    pub(super) fn end_later(&self, transfer: String) {
         let place = self.clone();
         tokio::spawn(async move {
             for _ in 0..ATTEMPTS {
@@ -209,11 +214,11 @@ impl Place {
 }
 
 /// Each attempt is new, also one of the same operation.
-fn new_id() -> String {
+pub fn new_id() -> String {
     format!("move-{:032x}", rand::random::<u128>())
 }
 
-fn began(reply: Result<Reply>) -> Result<Began> {
+pub(super) fn began(reply: Result<Reply>) -> Result<Began> {
     match reply? {
         Reply::Transfer(began) => Ok(began),
         _ => bail!("the library answered something else"),

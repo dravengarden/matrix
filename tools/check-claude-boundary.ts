@@ -132,6 +132,9 @@ const PROMPT_SITES: [string, RegExp][] = [
   ["scheduled draft", /\bfire_scheduled_draft(?:_at)?\s*\(/g],
   // An actor's effect may start or prompt a session through any path above.
   ["effect handler", /\bimpl\s+EffectHandler\s+for\b/g],
+  // A side question has no turn and no queue, but the session sends a request
+  // for it. So every place that names one counts, and every call that passes one on.
+  ["side question", /\bBtwAsk\b|\.\s*btw\s*\(|\bbtw\s*::\s*handle\s*\(|\bside_question\s*\(/g],
   ["owner prompt", /(?:\bhub\s*\.\s*submit|\bsubmit_(?:context|inner))\s*\(/g],
 ];
 

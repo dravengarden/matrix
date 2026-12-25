@@ -81,6 +81,18 @@ pub(in crate::server) fn queue_initial(
     inheritance: Option<&SessionCreationInheritance>,
 ) -> Option<String> {
     let cmid = format!("initial:{session}");
+    queue_initial_as(hub, session, prompt, cmid, caller, inheritance)
+}
+
+/// The same under another message ID.
+pub(in crate::server) fn queue_initial_as(
+    hub: &Hub,
+    session: &str,
+    prompt: Option<String>,
+    cmid: String,
+    caller: &RequestCaller,
+    inheritance: Option<&SessionCreationInheritance>,
+) -> Option<String> {
     let Some(goal) = current(inheritance) else {
         return session_maintenance::queue_initial_prompt(hub, session, prompt, cmid, caller);
     };

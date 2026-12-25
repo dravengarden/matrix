@@ -1,9 +1,10 @@
 import { createIncrementalRowObserver } from "./incrementalRowObserver";
-import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import type React from "react";
 import type { RenderItem } from "../derive";
 import type { Envelope } from "../protocol";
 import { useServices } from "../services";
+import { useSettledState } from "../settledState";
 import { SurfaceContext } from "../surface/SurfaceProfile";
 import { loadOlder, useStoreSelector } from "../store";
 import { shouldPaintTranscriptLifecycle } from "../transcriptLoadingPresentation";
@@ -417,11 +418,11 @@ export function useTranscriptHistoryPaging(input: UseTranscriptHistoryPagingInpu
   const timelineEventCountRef = useRef(timeline.length);
   timelineEventCountRef.current = timeline.length;
   const semanticRecoveryCursorRef = useRef<number | null>(null);
-  const [backfillingViewport, setBackfillingViewport] = useState(false);
-  const [scrollbackLoading, setScrollbackLoading] = useState(false);
-  const [scrollbackFailed, setScrollbackFailed] = useState(false);
-  const [scrollbackFillHeight, setScrollbackFillHeight] = useState(0);
-  const [showHistoryLoadingFill, setShowHistoryLoadingFill] = useState(false);
+  const [backfillingViewport, setBackfillingViewport] = useSettledState(false);
+  const [scrollbackLoading, setScrollbackLoading] = useSettledState(false);
+  const [scrollbackFailed, setScrollbackFailed] = useSettledState(false);
+  const [scrollbackFillHeight, setScrollbackFillHeight] = useSettledState(0);
+  const [showHistoryLoadingFill, setShowHistoryLoadingFill] = useSettledState(false);
   useEffect(() => {
     setShowHistoryLoadingFill(backfillingViewport);
   }, [backfillingViewport]);

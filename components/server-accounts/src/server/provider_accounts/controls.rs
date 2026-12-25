@@ -41,6 +41,7 @@ mod logout;
 mod plan;
 mod quota;
 mod reconcile;
+pub mod side_question;
 #[cfg(any(test, feature = "test-support"))]
 pub use claude::set_start_gap;
 pub use claude::{
@@ -446,6 +447,7 @@ pub struct Cache {
     claude_paces: claude::Paces,
     /// Set when this process is one of a crash loop.
     crash_brake: std::sync::OnceLock<crash_brake::Brake>,
+    side_questions: side_question::SideQuestions,
     restore: claude_restore::Restore,
     /// Serializes this process's control writers (state, admission, logout)
     /// with every dispatch's eligibility check and handoff.

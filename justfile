@@ -150,6 +150,14 @@ desktop-keyboard-acceptance ENDPOINT OUT:
 desktop-perf-profile ENDPOINT="http://127.0.0.1:9222" OUT="/tmp/cowboy-desktop-perf" *DATA:
     bun tools/desktop-perf-profile.ts "{{ENDPOINT}}" "{{OUT}}" {{DATA}}
 
+# Desktop WebKit click and typing latency in the pinned Playwright WebKit, with
+# the commits behind each click. No bundle measures this checkout; to compare,
+# pass label=fixture.js pairs, which alternate. Waits for a quiet host and
+# fails when a run was noisy. Options: tools/webkit-perf-lab.ts.
+[positional-arguments]
+webkit-perf-lab *ARGS:
+    bun tools/webkit-perf-lab.ts "$@"
+
 desktop-performance-ab ENDPOINT OUT:
     bun tools/desktop-performance-ab.ts "{{ENDPOINT}}" "{{OUT}}"
 
@@ -980,6 +988,18 @@ composition-check:
     bun test ./contracts/composition.test.ts ./contracts/composition-check.test.ts ./contracts/widget-v1.test.ts ./contracts/actor-sdk-v1/actor-sdk-v1.test.ts ./contracts/actor-sdk-v1/provider-packs/provider-packs.test.ts ./contracts/actor-sdk-v1/session-supervisor-pack/session-supervisor.test.ts ./contracts/actor-sdk-v1/session-supervisor-pack/strategy.test.ts ./contracts/actor-sdk-v1/session-supervisor-pack/top-arbiter.test.ts ./tools/replay-supervisor-strategy_test.ts ./contracts/actor-sdk-v1/automation/automation.test.ts ./contracts/actor-sdk-v1/swarm/swarm.test.ts ./apps/matrix-edge-worker/src/routing.test.ts
     if [ "${MATRIX_CHECK_DEDUPE:-0}" != "1" ]; then {{rust_test_env}} cargo test {{rust_test_args}} composition::; fi
     cowboy="$(just test-graph-bin matrix)" && bun tools/composition-link-conformance.ts "$cowboy"
+
+# Prototype of the cloud control plane. Not in `check`: it has dependencies of its
+# own (the Workers runtime), which the hermetic build does not provide yet.
+control-plane-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd apps/matrix-control-plane
+    bun install --frozen-lockfile
+    bun x --no-install tsc -p tsconfig.json
+    bun x --no-install tsc -p tsconfig.host.json
+    (cd ../.. && bun x --no-install biome check apps/matrix-control-plane)
+    bun test ./test
 
 fmt:
     cargo fmt --check

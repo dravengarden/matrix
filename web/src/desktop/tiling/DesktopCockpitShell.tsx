@@ -76,6 +76,7 @@ const WorkArea = memo(function WorkArea(props: ComponentProps<typeof AppCockpitM
   return (
     <Stack
       {...pauseKeys}
+      data-cockpit-work-area
       sx={{ position: "relative", flex: 1, minWidth: 0, minHeight: 0, overflow: "hidden" }}
     >
       <Suspense fallback={null}>
