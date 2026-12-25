@@ -208,6 +208,9 @@ mod controller {
     pub const MAIN_THREAD_STALL_DURATION: &str =
         "cowboy.client.performance.main_thread_stall.duration";
 
+    pub(crate) const PROMPT_LONG_INPUT_DURATION: &str =
+        "cowboy.client.performance.prompt_long_input.duration";
+
     pub(crate) fn performance_milestones(instrument: &str) -> Option<&'static [&'static str]> {
         match instrument {
             MAIN_THREAD_STALL_DURATION => Some(&["boot", "active", "context", "observed", "end"]),
@@ -217,7 +220,7 @@ mod controller {
             "cowboy.client.performance.prompt_input.duration" => {
                 Some(&["typing_frame", "ime_frame", "end"])
             }
-            "cowboy.client.performance.prompt_long_input.duration" => Some(&[
+            PROMPT_LONG_INPUT_DURATION => Some(&[
                 "event_timing",
                 "input_delay",
                 "input_delay_blocked",

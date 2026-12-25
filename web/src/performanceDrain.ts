@@ -16,6 +16,8 @@ import type {
 import { isStallActivityBusy } from "./stallContext";
 import { newUuid } from "./uuid";
 
+export const SIGN_OUT_EVENT = "cowboy:product-sign-out";
+
 const EMPTY_COVERAGE: PerformanceCoverage = {
   begun: 0,
   ended: 0,
@@ -253,14 +255,14 @@ export function startPerformanceDrain({
     transport.stop();
     onStop?.();
     monitor.reset();
-    globalThis.removeEventListener("cowboy:product-sign-out", signOut);
+    globalThis.removeEventListener(SIGN_OUT_EVENT, signOut);
     globalThis.removeEventListener("pagehide", onPageHide);
     globalThis.removeEventListener("pageshow", onPageShow);
     globalThis.removeEventListener("offline", cancelIdle);
     globalThis.removeEventListener("online", schedule);
     document.removeEventListener("visibilitychange", onVisibility);
   };
-  globalThis.addEventListener("cowboy:product-sign-out", signOut);
+  globalThis.addEventListener(SIGN_OUT_EVENT, signOut);
   globalThis.addEventListener("pagehide", onPageHide);
   globalThis.addEventListener("pageshow", onPageShow);
   globalThis.addEventListener("offline", cancelIdle);

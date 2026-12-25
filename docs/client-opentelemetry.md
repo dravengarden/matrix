@@ -275,7 +275,7 @@ The rule separates a slow build from its neighbours, not a slow build from a
 slow computer. A share describes samples, and one page on a busy Mac can
 produce many. Look at the other surfaces and at the next builds before
 blaming the code. For example, the Mac app was slow with build
-`cowboy-v1797948139` on 23 December (session switches over 200 ms: 156 of 481,
+`1797948139` on 23 December (session switches over 200 ms: 156 of 481,
 22 of 1,708 before), while the same build was ordinary on iPhone. The
 comparison flags it, and should.
 

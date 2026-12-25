@@ -213,8 +213,8 @@ pub(super) fn allows_population(point: &metrics::HistogramDataPoint, scope: &str
 /// Local reader projection of the same closed wire registry.
 pub(crate) mod evidence {
     use super::super::{
-        MAIN_THREAD_STALL_DURATION, SESSION_SWITCH_DURATION, TRANSCRIPT_SCROLLBACK_DURATION,
-        performance_milestones,
+        MAIN_THREAD_STALL_DURATION, PROMPT_LONG_INPUT_DURATION, SESSION_SWITCH_DURATION,
+        TRANSCRIPT_SCROLLBACK_DURATION, performance_milestones,
     };
     use super::BOUNDS;
     use serde::Serialize;
@@ -229,7 +229,7 @@ pub(crate) mod evidence {
             "cowboy.client.performance.ui_response.duration" => "ui.response",
             TRANSCRIPT_SCROLLBACK_DURATION => "transcript.scrollback",
             "cowboy.client.performance.prompt_input.duration" => "prompt.input",
-            "cowboy.client.performance.prompt_long_input.duration" => "prompt.long_input",
+            PROMPT_LONG_INPUT_DURATION => "prompt.long_input",
             "cowboy.client.performance.transcript_stream.duration" => "transcript.stream",
             MAIN_THREAD_STALL_DURATION => "main_thread_stall",
             _ => return None,
@@ -662,7 +662,7 @@ mod admission_tests {
     #[test]
     fn otlp_admits_the_new_milestones_only_for_their_operation() {
         let switch = super::super::SESSION_SWITCH_DURATION;
-        let long_input = "cowboy.client.performance.prompt_long_input.duration";
+        let long_input = super::super::PROMPT_LONG_INPUT_DURATION;
         assert!(admits(switch, "paint", 3, 3));
         for milestone in [
             "input_delay_blocked",

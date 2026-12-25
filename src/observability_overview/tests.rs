@@ -18,8 +18,27 @@ fn resolve(raw: OverviewQuery) -> ResolvedOverviewQuery {
     raw.resolve(fixture()["to_ms"].as_i64().unwrap()).unwrap()
 }
 
+fn build_label(rank: impl std::fmt::Display) -> String {
+    format!("cowboy-v{rank}")
+}
+
+/// The build comparison stores only the rank of each build.
 fn fixture() -> Value {
-    serde_json::from_str(GOLDEN).unwrap()
+    let mut fixture: Value = serde_json::from_str(GOLDEN).unwrap();
+    for case in fixture["build_comparison"].as_array_mut().unwrap() {
+        let expected = case["expected"].as_array_mut().unwrap();
+        let mut rows: Vec<_> = expected
+            .iter_mut()
+            .flat_map(|day| day["regressions"].as_array_mut().unwrap())
+            .collect();
+        for row in &mut rows {
+            row["build"] = build_label(row["build"].as_str().unwrap()).into();
+        }
+        for row in case["days"].as_array_mut().unwrap() {
+            row["build"] = build_label(row["build"].as_str().unwrap()).into();
+        }
+    }
+    fixture
 }
 
 fn fixture_points() -> Vec<Point> {
@@ -548,7 +567,7 @@ fn build_comparison_uses_seven_days_and_reports_builds_of_the_last_one() {
             .find(|point| point.labels.milestone == "active")
             .unwrap();
         point.at = to - age;
-        point.labels.build = format!("cowboy-v{build}");
+        point.labels.build = build_label(build);
         point.histogram = histogram(&[(edge, 40)]);
         point
     };
@@ -574,7 +593,7 @@ fn build_comparison_uses_seven_days_and_reports_builds_of_the_last_one() {
     points.push(point(4, HOUR_MS, 750.));
     let found = compare(points);
     assert_eq!(found.len(), 1);
-    assert_eq!(found[0].labels.build, "cowboy-v4");
+    assert_eq!(found[0].labels.build, build_label(4));
     assert_eq!(found[0].status, ComparisonStatus::Regression);
     // The same builds, last seen before the comparison window began.
     let mut points = earlier(8 * DAY_MS);
@@ -600,7 +619,7 @@ fn overview_exposes_bounded_build_regressions_within_the_filters() {
     assert_eq!(mobile["build_comparison"]["regression"], 3);
     let rows = mobile["build_regressions"].as_array().unwrap();
     assert_eq!(rows.len(), 3);
-    assert_eq!(rows[0]["build"], "cowboy-v1798101957");
+    assert_eq!(rows[0]["build"], build_label(1_798_101_957));
     assert_eq!(rows[0]["operation"], "main_thread_stall");
     // 78% delivery marks the evidence and does not hide the regression.
     assert_eq!(rows[0]["coverage_status"], "incomplete");
@@ -612,7 +631,7 @@ fn overview_exposes_bounded_build_regressions_within_the_filters() {
     assert!(slowest["p_value"].as_f64().unwrap() < 1e-15);
     let stalls = data.view(&resolve(OverviewQuery {
         operation: Some("main_thread_stall".into()),
-        build: Some("cowboy-v1798097025".into()),
+        build: Some(build_label(1_798_097_025)),
         ..Default::default()
     }));
     assert_eq!(stalls["build_regressions"].as_array().unwrap().len(), 2);
@@ -917,7 +936,7 @@ fn analytical_population_counts_and_coverage_are_invariant_before_cohort_filters
     for build in 1..=10 {
         let mut cohort = fixture_points();
         for point in &mut cohort {
-            point.labels.build = format!("cowboy-v{build}");
+            point.labels.build = build_label(build);
             if build == 10 && point.labels.engine == "blink" {
                 point.delivery = None;
             }

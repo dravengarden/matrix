@@ -7,6 +7,7 @@ import type { PerformanceWireBatch } from "../tests/fixtures/performanceDrainWir
 import { authStatusFromJson, hasPerformanceAggregationCapability } from "./auth/authTypes";
 import { rememberLiveFrontendPerformancePolicy } from "./frontendPerformancePolicy";
 import { startMainThreadStallCapture } from "./mainThreadStalls";
+import { SIGN_OUT_EVENT } from "./performanceDrain";
 import { MAX_END_LABEL_SETS, MAX_LABEL_SETS } from "./services/performanceHistograms";
 import {
   createPerformanceMonitor,
@@ -304,7 +305,7 @@ test("sign-out seals the aggregate and discards label sets and late milestones",
     const paint = f.interactionMonitor.trail!(handle, "paint")!;
     f.interactionMonitor.end(handle, "completed", 50);
     f.offerStall();
-    f.pageEvent("cowboy:product-sign-out");
+    f.pageEvent(SIGN_OUT_EVENT);
     paint();
     f.offerStall();
     f.offer();

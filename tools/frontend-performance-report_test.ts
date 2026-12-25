@@ -13,6 +13,8 @@ import {
 } from "./frontend-performance-report.ts";
 
 const bounds = performanceBounds;
+const SESSION_BUILD = "cowboy-v1796290000000";
+const buildLabel = (rank: number | string) => `${SESSION_BUILD.slice(0, 8)}${rank}`;
 const SWITCH_METRIC = "cowboy.client.performance.session_switch.duration";
 
 function record(
@@ -30,7 +32,7 @@ function record(
       platform: "web",
       surface: "desktop",
       engine: "blink",
-      build: "cowboy-v1796290000000",
+      build: SESSION_BUILD,
       source: "network",
       milestone: "end",
       outcome: "completed",
@@ -98,7 +100,7 @@ test("merges delta buckets, counts retried points once, and marks the unobserved
   assertEquals(coverage.histogram_records, 2);
   assertEquals(coverage.unobserved_page_tail, "unknown");
   assertEquals(rows[1]!.fields.surface, "desktop");
-  assertEquals(rows[1]!.fields.build, "cowboy-v1796290000000");
+  assertEquals(rows[1]!.fields.build, SESSION_BUILD);
   assertEquals(rows[1]!.fields.samples, 24);
   assertEquals(rows[1]!.fields.p50_upper_bound_ms, 33);
   assertEquals(rows[1]!.fields.p95_upper_bound_ms, 75);
@@ -162,12 +164,18 @@ interface ComparisonCase {
 }
 
 const DAY_MS = 86_400_000;
-const comparisonCases = async (): Promise<ComparisonCase[]> =>
-  (
-    await Bun.file(
-      new URL("../contracts/frontend-performance-report.fixture.json", import.meta.url),
-    ).json()
-  ).build_comparison;
+/** The fixture stores only the rank of each build. */
+const comparisonCases = async (): Promise<ComparisonCase[]> => {
+  const fixture = await Bun.file(
+    new URL("../contracts/frontend-performance-report.fixture.json", import.meta.url),
+  ).json();
+  const cases = fixture.build_comparison as ComparisonCase[];
+  for (const { days, expected } of cases) {
+    for (const row of [...days, ...expected.flatMap((day) => day.regressions)])
+      row.build = buildLabel(row.build);
+  }
+  return cases;
+};
 
 /** The fixture days of one comparison window as one record per build. */
 function windowBuilds(entry: ComparisonCase, day: string): BuildSamples[] {
@@ -218,7 +226,7 @@ test("small samples and thin baselines are insufficient evidence", () => {
   const samples = (fast: number, slow: number) =>
     performanceBounds.map((_, i) => (i === 5 ? fast : i === 14 ? slow : 0)).concat(0);
   const build = (rank: number, fast: number, slow: number, current = false): BuildSamples => ({
-    build: `cowboy-v${rank}`,
+    build: buildLabel(rank),
     buckets: samples(fast, slow),
     current,
   });
@@ -255,7 +263,7 @@ test("the daily report compares its day with the archived ones and keeps low del
           platform: "web",
           surface: "desktop",
           engine: "blink",
-          build: `cowboy-v${build}`,
+          build: buildLabel(build),
           source: "network",
           milestone,
           outcome: "completed",

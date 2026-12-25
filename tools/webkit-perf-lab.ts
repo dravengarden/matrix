@@ -124,9 +124,9 @@ async function buildBundle(): Promise<string> {
 }
 
 const html = `<!doctype html><meta charset="utf-8"><script>
-localStorage.setItem("cowboy:theme-system-default-v1", "1");
-localStorage.setItem("cowboy-theme-mode", "light");
-globalThis.CowboyDeviceProof = { proof: async () => "fixture", resetChallenge() {}, install() {} };
+localStorage.setItem("matrix:theme-system-default-v1", "1");
+localStorage.setItem("matrix-theme-mode", "light");
+globalThis.MatrixDeviceProof = { proof: async () => "fixture", resetChallenge() {}, install() {} };
 ${commitProbeScript}
 </script><script type="module">
 try { const m = await import("/fixture.js"); await m.runDesktopPerfFixture(); globalThis.__labReady = "ok"; }
@@ -143,7 +143,7 @@ async function openFixture(browser: Browser, bundle: string): Promise<Page> {
     if (pathname === "/") return route.fulfill({ contentType: "text/html", body: html });
     return route.fulfill({ status: 404, body: "" });
   });
-  await page.goto("https://cowboy-conformance.invalid/?sessions=500&jank=0");
+  await page.goto("https://matrix-conformance.invalid/?sessions=500&jank=0");
   await page.waitForFunction("globalThis.__labReady", undefined, { timeout: 60_000 });
   const ready = await page.evaluate<string>("globalThis.__labReady");
   if (ready !== "ok") throw new Error(ready);
