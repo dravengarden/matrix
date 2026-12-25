@@ -1209,6 +1209,44 @@ back at once.
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions.rs::a_deletion_waits_until_the_session_is_back`
 - Verified-by: `test:components/store/src/store/session_fence_tests.rs::everything_that_moves_is_fenced`
 
+**A session whose interrupting message has no known end.** Decided by the coordinator on
+2026-12-25, for batch 47. Until it is built, such a session stays with the Hub.
+
+The Controller stopped between the hold of the queue (H4) and the result of the message.
+The receipt of its operation says "pending" for ever, or "submitted" without the release
+that should have followed. The message may have reached the agent. Nobody resolves this
+but a person, so waiting does not help, and the session has to be able to move as it is.
+
+1. **Whether somebody still works on it** is known in memory: the Controller notes the
+   operation before it takes the hold and forgets it after the result is stored and the
+   hold is kept or released. While it is noted, the session does not move. The import
+   looks at it behind the fence, and a new message that ends a turn is refused there. A
+   hold that is not noted is from an earlier process or from an unknown result.
+2. **The hold moves as it is**, with the ID of its operation and marked as unresolved.
+   With that mark the actor refuses `ReplaceTurn`, so the message itself can never leave
+   again. Only `ReleaseDelivery` of the same operation, given by a person, ends the hold.
+3. **The queue is paused by the import** if it was not. So a release alone sends nothing:
+   the person first releases the hold and then resumes the queue. The owner sees why:
+   "A message that was to end the turn may have arrived. Look at the conversation, then
+   release it."
+4. **The ID of the operation is recorded as used**, as for an unconfirmed prompt. A
+   client that repeats the message gets its receipt, and a prompt under the same ID is a
+   repeat. The receipt stays in the main Store unchanged: the import neither finishes it
+   nor calls it lost.
+5. **The row that the message was made of** stays reserved, with the same operation. The
+   import has to carry this reservation as an item being steered; today it refuses it
+   ("steer"). When a person releases the hold, the row becomes a draft, and only a
+   person sends it. Neither the release nor the resume does.
+6. **Nothing else changes.** No timer, retry, restart, upgrade or return ends the hold.
+   The way back writes the hold, the reservation and the pause as the actor has them.
+
+Claude sessions follow the same rules, when they may move at all.
+
+What has to be proven before it is built into a move: a crash after each step of the
+message, then move, restart, return and restart, with nothing sent; a repeat of the
+message on both sides gets the old receipt; a message still at work refuses the move;
+release and resume by a person send the rest of the queue once, and never the message.
+
 **Rollback of a release:** ledger format `SESSIONS` means "sessions are actors". A
 release reads it before another one writes it, and the floor excludes older ones.
 
