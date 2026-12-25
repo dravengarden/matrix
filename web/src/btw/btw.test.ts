@@ -279,3 +279,51 @@ for (const surface of ["desktop", "mobile"])
         else delete globalThis[key];
     }
   });
+
+for (const mobile of [false, true]) {
+  test(
+    (mobile ? "phone" : "desktop") + " panel loses support without retrying or losing the draft",
+    async () => {
+      const { BtwBody, BtwInput } = await import("./BtwContent");
+      const { BrowserProductTheme } = await import("../browserProductTheme");
+      const saved = rt.presentedState;
+      const { renderToStaticMarkup } = await import("react-dom/server");
+      const render = () => {
+        rt.presentedState = rt.state;
+        const props = { id, mobile, state: getBtw(id) };
+        return renderToStaticMarkup(
+          createElement(
+            BrowserProductTheme,
+            null,
+            createElement(BtwBody, { ...props, scroll: { current: null } }),
+            createElement(BtwInput, props),
+          ),
+        );
+      };
+      try {
+        openBtw(id);
+        askBtw(id, "Why?");
+        event({ kind: "error", message: "Side question failed" });
+        patchBtw(id, { draft: "kept" });
+        assert.match(render(), /Retry/);
+        session.btw = undefined;
+        const html = render();
+        assert.match(html, /Side questions do not work in this session\./);
+        assert.doesNotMatch(html, /Retry|Side question failed|role="alert"/);
+        assert.match(html, /Why\?/);
+        assert.match(html, /<textarea[^>]*disabled[^>]*>kept/);
+        assert.equal(send.mock.calls.length, 1);
+      } finally {
+        rt.presentedState = saved;
+      }
+    },
+  );
+}
+
+test("a session refusal cannot be retried even before the capability update arrives", () => {
+  openBtw(id);
+  askBtw(id, "Q");
+  event({ kind: "error", message: "Side questions do not work in this session." });
+  retryBtw(id);
+  assert.equal(send.mock.calls.length, 1);
+});
