@@ -18,25 +18,40 @@ echo max > "$GATE_CGROUP_ROOT/jobs/slot/memory.max"
 echo 23622320128 > "$GATE_CGROUP_ROOT/jobs/memory.max"
 echo 21474836480 > "$GATE_CGROUP_ROOT/jobs/memory.high"
 expect 21474836480
-export CARGO_MAKEFLAGS=outer MAKEFLAGS=outer MFLAGS=outer
-gate_budget "$tmp/fifo"
-((serial && tokens == 0))
-[[ $cargo_js == CARGO_BUILD_JOBS=1 ]]
-[[ ! -v CARGO_MAKEFLAGS && ! -v MAKEFLAGS && ! -v MFLAGS ]]
-bash -c '[[ $CARGO_BUILD_JOBS == 1 ]]'
+cores=$(bash tools/gate-cores.sh)
+(
+  export CARGO_MAKEFLAGS=outer MAKEFLAGS=outer MFLAGS=outer RUSTC_WRAPPER=sccache
+  gate_budget "$tmp/fifo"
+  ((serial && tokens == 0 && CARGO_BUILD_JOBS == (cores < 3 ? cores : 3)))
+  [[ $cargo_js == CARGO_BUILD_JOBS="$CARGO_BUILD_JOBS" ]]
+  [[ ! -v CARGO_MAKEFLAGS && ! -v MAKEFLAGS && ! -v MFLAGS ]]
+  [[ $GATE_RUSTC_INNER == sccache && $RUSTC_WRAPPER == "$tmp/sccache" ]]
+  [[ $RUSTC_WRAPPER -ef "$PWD/tools/gate-rustc.sh" ]]
+)
+echo '100000 100000' > "$GATE_CGROUP_ROOT/jobs/cpu.max"
+(
+  unset RUSTC_WRAPPER
+  gate_budget "$tmp/fifo"
+  ((CARGO_BUILD_JOBS == 1))
+)
+echo 'max 100000' > "$GATE_CGROUP_ROOT/jobs/cpu.max"
 echo 10737418240 > "$GATE_CGROUP_ROOT/jobs/slot/memory.max"
 expect 10737418240
-gate_budget "$tmp/fifo"
-((serial && tokens == 0))
+(
+  unset RUSTC_WRAPPER
+  gate_budget "$tmp/fifo"
+  ((serial && tokens == 0 && CARGO_BUILD_JOBS == 1))
+  [[ $RUSTC_WRAPPER == "$PWD/tools/gate-rustc.sh" && -z $GATE_RUSTC_INNER ]]
+)
 echo 4096 > "$GATE_CGROUP_ROOT/memory.high"
 expect 4096
 echo '0::/' > "$GATE_CGROUP_FILE"
 expect 4096
 echo max > "$GATE_CGROUP_ROOT/memory.high"
 expect 68719476736
-export CARGO_MAKEFLAGS=outer MAKEFLAGS=outer MFLAGS=outer
+export CARGO_MAKEFLAGS=outer MAKEFLAGS=outer MFLAGS=outer RUSTC_WRAPPER=sccache
 gate_budget "$tmp/fifo"
 [[ $CARGO_MAKEFLAGS == outer && $MAKEFLAGS == outer && $MFLAGS == outer ]]
-cores=$(bash tools/gate-cores.sh)
+[[ $RUSTC_WRAPPER == sccache ]]
 ((!serial && tokens == (cores > 4 ? cores - 4 : 2)))
 [[ $cargo_js == "MAKEFLAGS=--jobserver-auth=fifo:$tmp/fifo" ]]

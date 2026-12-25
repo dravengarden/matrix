@@ -1364,6 +1364,10 @@ check:
 model-intel-audit:
     bun .agents/skills/model-intel/scripts/score.ts --audit --strict
 
+# Read-only checks that can share a small slice with a single build lane.
+[private]
+gate-audits: namespace-check public-names-check dependencies
+
 check-gate: toolchain-check
     #!/usr/bin/env bash
     set -euo pipefail
@@ -1403,6 +1407,7 @@ check-gate: toolchain-check
     bash tools/gate-memory.test.sh > /dev/null
     bash tools/gate-tmpdir.test.sh
     if ((serial)); then
+      bash tools/gate-rustc.test.sh
       gate_memory_watch "$gate_memory_mib" "$logs/times" &
       monitor=$!
     fi
@@ -1419,7 +1424,7 @@ check-gate: toolchain-check
       local name="$1"
       shift
       # Stream a lone lane so the log identifies the active crate even on OOM.
-      if ((serial)) && [[ "$name" != test-rust-clock ]]; then
+      if ((serial)) && [[ "$name" != test-rust-clock && "$name" != gate-audits ]]; then
         echo "==> $name (serial)"
         timed_lane "$name" env "$@" just "$name"
         return
@@ -1470,19 +1475,25 @@ check-gate: toolchain-check
     background claude-remote-scripts "$cargo_js"
     background test-rust-slices-build "$cargo_js"
     background clippy "$cargo_js"
+    # Keep timing-sensitive script suites and the Web build off the Rust
+    # lanes on small slices. Only overlap the light metadata/source audits.
+    if ((serial)); then background gate-audits; fi
     background release-sources-check "$cargo_js"
+    if ((serial)); then collect_named gate-audits; fi
     background zed-check "$cargo_js"
     background provider-runtime-scripts
     background test-web
     background build-web
-    background dependencies
+    if ((!serial)); then background dependencies; fi
     # The MCP relay is a Cargo workspace of its own (plugins/claude-code/relay).
     background claude-remote-relay "$cargo_js"
     # Antigravity's native facade relay and PreToolUse hook live in their own workspace too.
     background antigravity-remote-relay "$cargo_js"
     background session-rules-check "$cargo_js"
-    just namespace-check
-    just public-names-check
+    if ((!serial)); then
+      just namespace-check
+      just public-names-check
+    fi
     just retained-worker-interface-check failure-signals-check failure-signals-approval-check fmt structure-check docs-index-check protocol-contract-check typecheck model-intel-audit
     just design-check
     reap

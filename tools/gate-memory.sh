@@ -34,8 +34,22 @@ gate_budget() {
     # Cargo prefers an inherited jobserver to CARGO_BUILD_JOBS. Fleet
     # supplies both flags, so otherwise a single lane still fans out.
     unset CARGO_MAKEFLAGS MAKEFLAGS MFLAGS
-    cargo_js=CARGO_BUILD_JOBS=1
+    # The three largest ordinary compiles measured 7.4, 5.4 and 4.9 GiB.
+    # Budget 6 GiB per job plus 2 GiB for Cargo, cache and other processes.
+    local jobs=$(((gate_memory_mib - 2048) / 6144))
+    ((jobs >= 1)) || jobs=1
+    ((jobs <= cores)) || jobs=$cores
+    cargo_js=CARGO_BUILD_JOBS=$jobs
     export "$cargo_js"
+    export GATE_RUSTC_LOCK="$1.rustc" GATE_RUSTC_INNER="${RUSTC_WRAPPER:-}"
+    export RUSTC_WRAPPER="$PWD/tools/gate-rustc.sh"
+    # cc-rs recognizes the C/C++ accelerator by its filename. Keep that
+    # name inside the private gate directory without changing PATH.
+    if [[ ${GATE_RUSTC_INNER##*/} == sccache ]]; then
+      ln -s "$RUSTC_WRAPPER" "${1%/*}/sccache"
+      export RUSTC_WRAPPER="${1%/*}/sccache"
+    fi
+    echo "gate: Cargo jobs=$jobs, exclusive runtime and store compiles"
   else
     cargo_js="MAKEFLAGS=--jobserver-auth=fifo:$1"
   fi
