@@ -7,7 +7,8 @@ use crate::{model::settings_keys::SESSION_CONTINUED_FROM_PREFIX, store::observed
 
 impl Store {
     /// Write the receipt of `session`, which continues no other session from now on.
-    /// False: the receipt is not `expected` any more, and nothing was written.
+    /// False: the receipt is not `expected` any more, and nothing was written. It can
+    /// be repeated when nobody knows whether it was written.
     ///
     /// # Errors
     /// When the Store fails. Only SQLite has sessions with actors.
@@ -34,8 +35,15 @@ impl Store {
             .await
             .context("write the receipt of a change that was taken back")?;
         if written.rows_affected() != 1 {
+            let query = "SELECT count(*) FROM settings WHERE key = ?1 AND value = ?2";
+            let there: i64 = sql::query_scalar(query)
+                .bind(key)
+                .bind(receipt)
+                .fetch_one(&mut *tx)
+                .await
+                .context("read the receipt of a change that was taken back")?;
             sql::rollback(tx).await?;
-            return Ok(false);
+            return Ok(there == 1);
         }
         sql::query("DELETE FROM session_lineage_edges WHERE child_session_id = ?1")
             .bind(session)
@@ -48,6 +56,8 @@ impl Store {
             .await
             .context("delete the mark of a change that was taken back")?;
         sql::commit(tx).await?;
+        #[cfg(any(test, feature = "test-support"))]
+        crate::store::preferences::faults::hit("after the receipt was written")?;
         Ok(true)
     }
 }

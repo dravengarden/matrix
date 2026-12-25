@@ -14,6 +14,17 @@ use std::time::Duration;
 /// How long the caller waits until the first session goes on.
 const PATIENCE: Duration = Duration::from_secs(10);
 
+/// How often the rest of a change is tried, after waits that double each time. For
+/// the hold of a session that takes minutes, and nobody waits for the end of it.
+const TRIES: u32 = 14;
+/// The same for a receipt, which takes seconds. Whoever asked waits for it.
+const RECEIPT_TRIES: u32 = 9;
+
+fn wait(tried: u32) -> Duration {
+    Duration::from_millis(20 << tried)
+}
+
+const UNFINISHED: &str = "The messages are back in the original session, but this could not be recorded yet. Try again to finish it.";
 const INTERRUPTED: &str =
     "Matrix was interrupted before the new agent got this message. It was not sent.";
 const NOT_TAKEN: &str = "The new session did not take the message. It was not sent; try again.";
@@ -129,17 +140,21 @@ impl Held {
         moved
     }
 
-    /// Nobody waits longer than [`PATIENCE`] for this, but it goes on.
+    /// Nobody waits longer than [`PATIENCE`] for this, but it goes on. What fails for
+    /// good is finished by the next request for the session, or by the next start.
     pub async fn end(&self, moved: bool) {
         let (changes, change) = (Arc::clone(&self.changes), self.change.clone());
         let ended = tokio::spawn(async move {
-            let mut pause = Duration::from_millis(20);
-            while let Err(error) = changes.end(&change.name, &change.from, moved).await {
-                let (session, error) = (&change.from, format!("{error:#}"));
+            let session = &change.from;
+            for tried in 0..TRIES {
+                let Err(error) = changes.end(&change.name, session, moved).await else {
+                    return;
+                };
+                let error = format!("{error:#}");
                 tracing::warn!(session, error, "a session stays held for a change");
-                tokio::time::sleep(pause).await;
-                pause = (pause * 2).min(Duration::from_secs(5));
+                tokio::time::sleep(wait(tried)).await;
             }
+            tracing::error!(session, "a session is held until somebody uses it again");
         });
         let _ = tokio::time::timeout(PATIENCE, ended).await;
     }
@@ -331,21 +346,67 @@ pub(super) async fn take_back(
         }
     }
     let _ = done("after a session took over");
-    returned(state, id, source, target.clone(), &words).await?;
+    // The messages are back, so only the receipt is left. The hold stays until then.
+    let mut tried = 0;
+    while let Err(error) = returned(state, id, source, &words).await {
+        tracing::warn!(
+            session = id,
+            error,
+            "the receipt of a change is not written"
+        );
+        tried += 1;
+        if tried == RECEIPT_TRIES {
+            return Err(UNFINISHED.to_owned());
+        }
+        tokio::time::sleep(wait(tried)).await;
+    }
     let _ = done("after the first receipt");
     held.end(true).await;
     Ok(words)
 }
 
+pub(super) fn is_held(state: &AppState, id: &str) -> bool {
+    let actors = state.session_maintenance.commands.actors();
+    let actors = actors.filter(|_| state.hub.is_actor_session(id));
+    // If nobody can tell, whoever asks finds out.
+    actors.is_some_and(|it| !matches!(Arc::clone(it).changes().change_of(id), Ok(None)))
+}
+
+/// Finish what an earlier request could not finish for the session, like the start
+/// does. The caller has its write lock, so no request works on the change.
+pub(super) async fn resume(state: &Arc<AppState>, id: &str) -> Result<(), String> {
+    if !state.hub.is_actor_session(id) {
+        return Ok(());
+    }
+    let actors = state.session_maintenance.commands.actors();
+    let changes = Arc::clone(actors.ok_or(crate::core::ACTOR_REFUSAL)?).changes();
+    let finish = async {
+        let failed = |error: anyhow::Error| format!("{error:#}");
+        let Some(name) = changes.change_of(id).map_err(failed)? else {
+            return Ok(());
+        };
+        changes.decided(&name).await.map_err(failed)?;
+        settle_one(state, &*changes, id, &name).await
+    };
+    finish.await.map_err(|error: String| {
+        tracing::error!(session = id, error, "a change of the agent stays open");
+        actor_commands::NOT_STORED.to_owned()
+    })
+}
+
 /// The receipt of the new session keeps the message, before its actor lets it go.
+/// It can be repeated, also when nobody knows whether it was written.
 async fn returned(
     state: &AppState,
     id: &str,
     source: &str,
-    mut target: crate::session_context::Context,
     (text, content): &Words,
 ) -> Result<(), String> {
+    let mut target = crate::session_context::read(&state.hub, id)?;
     let delivery = target.delivery.as_mut().ok_or("There is no receipt")?;
+    if delivery.state == cancel::CANCELLED {
+        return Ok(());
+    }
     delivery.state = cancel::CANCELLED.into();
     delivery.returned = Some(crate::session_context::Returned {
         source_session_id: source.to_owned(),
@@ -382,8 +443,9 @@ async fn returned(
 /// it, and any other change is given up. Nothing is given to anybody, and no session
 /// of the actors is shown yet.
 pub async fn settle(state: &Arc<AppState>, changes: &dyn Changes) {
-    let held = match changes.held() {
-        Ok(held) => held,
+    let known = changes.held().and_then(|held| Ok((held, changes.open()?)));
+    let (held, answered) = match known {
+        Ok(known) => known,
         Err(error) => {
             let error = format!("{error:#}");
             tracing::error!(error, "nobody knows which sessions are held");
@@ -391,8 +453,24 @@ pub async fn settle(state: &Arc<AppState>, changes: &dyn Changes) {
         }
     };
     let mut open: Vec<(String, String)> = Vec::new();
+    // The source has let go, and the other session has not heard of it.
+    for (to, name) in answered {
+        match source_of(state, &to, &name) {
+            Some(from) => open.push((from, name)),
+            // It is gone, or continues with something else.
+            None => {
+                if let Err(error) = changes.end(&name, &to, false).await {
+                    let error = format!("{error:#}");
+                    tracing::error!(to, name, error, "a change of the agent stays open");
+                }
+            }
+        }
+    }
     // One that has no hold, or whose hold has ended.
     for (id, _) in state.hub.awaited_actors() {
+        if let Err(error) = original_hears(state, &id).await {
+            tracing::error!(session = id, error, "a receipt says too little");
+        }
         let context = crate::session_context::read(&state.hub, &id);
         let delivery = context.ok().and_then(|context| context.delivery);
         let delivery = delivery.filter(|it| is_open(it) && it.session_id != id);
@@ -410,6 +488,45 @@ pub async fn settle(state: &Arc<AppState>, changes: &dyn Changes) {
 
 fn is_open(delivery: &Delivery) -> bool {
     matches!(delivery.state.as_str(), "preparing" | "unknown")
+}
+
+/// The session that `name` holds or has held.
+fn source_of(state: &AppState, to: &str, name: &str) -> Option<String> {
+    let operation = name.strip_prefix(CHANGE)?.split('/').next()?;
+    let context = |id: &str| crate::session_context::read(&state.hub, id).ok();
+    let is = |id: &str, other: &str| {
+        let delivery = context(id).and_then(|context| context.delivery);
+        delivery.is_some_and(|it| it.operation == operation && it.session_id == other)
+    };
+    if name.contains("/back/") {
+        let delivery = context(to)?.delivery?;
+        return (delivery.operation == operation).then_some(delivery.session_id);
+    }
+    let from = state.hub.session_info(to)?.meta.continued_from?;
+    is(&from, to).then_some(from)
+}
+
+/// The new session has given everything back. The receipt of the original says so
+/// too, or the original would go to the Trash again.
+async fn original_hears(state: &AppState, id: &str) -> Result<(), String> {
+    let mut context = crate::session_context::read(&state.hub, id)?;
+    let accepted = |it: &&mut Delivery| it.state == "accepted" && it.session_id != id;
+    let Some(delivery) = context.delivery.as_mut().filter(accepted) else {
+        return Ok(());
+    };
+    let new = crate::session_context::read(&state.hub, &delivery.session_id)?;
+    let gave = |it: &Delivery| {
+        let to = it.returned.as_ref().map(|it| it.source_session_id.as_str());
+        it.state == cancel::CANCELLED && it.operation == delivery.operation && to == Some(id)
+    };
+    if !new.delivery.as_ref().is_some_and(gave) {
+        return Ok(());
+    }
+    delivery.state = cancel::CANCELLED.into();
+    delivery.source_trashed = false;
+    delivery.source_kept = None;
+    advance_applied(&mut context)?;
+    save(state, id, &context).await
 }
 
 async fn settle_one(
@@ -438,18 +555,10 @@ async fn settle_one(
             let cmid = cmid.ok_or("nobody knows the message")?;
             let words = changes.words(from, &cmid).map_err(failed)?;
             let words = words.ok_or("the message is gone")?;
-            returned(state, from, to, target, &words).await?;
+            returned(state, from, to, &words).await?;
         }
         changes.end(name, from, taken).await.map_err(failed)?;
-        let mut context = crate::session_context::read(&state.hub, to)?;
-        let Some(delivery) = context.delivery.as_mut().filter(|it| taken && accepted(it)) else {
-            return Ok(());
-        };
-        delivery.state = cancel::CANCELLED.into();
-        delivery.source_trashed = false;
-        delivery.source_kept = None;
-        advance_applied(&mut context)?;
-        return save(state, to, &context).await;
+        return original_hears(state, to).await;
     }
     let cmid = format!("context-{operation}");
     let taken = changes.taken(name, Some(&cmid)).map_err(failed)?;

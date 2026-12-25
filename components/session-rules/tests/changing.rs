@@ -422,6 +422,92 @@ fn a_change_is_taken_back_only_while_nothing_else_happened() {
     assert!(destination.queue.is_empty() && destination.drafts.is_empty());
 }
 
+/// The names of messages are the clients', so two can be the same.
+#[test]
+fn an_item_with_the_name_of_the_message_goes_over_too() {
+    for queued in [false, true] {
+        let mut source = waiting(false);
+        let new = New {
+            cmid: Some(FIRST.to_owned()),
+            ..new("same")
+        };
+        source.paused = true;
+        let (by, origin) = (Origin::Owner, Some(Origin::Owner));
+        let command = match queued {
+            false => Command::AddDraft { new, by },
+            true => Command::Submit {
+                new,
+                origin,
+                by,
+                front: false,
+                managed: false,
+            },
+        };
+        step(&mut source, command);
+        source.paused = false;
+        step(&mut source, hold(CHANGE));
+        let mut load = source.load(CHANGE, &Origin::Owner, false, None);
+        load.message = Some(message());
+        let mut destination = session();
+        destination.status = Status::Starting;
+        let effects = step(&mut destination, take(CHANGE, load, None));
+        assert_eq!(answered(&effects).answer, Answer::Moved);
+        let mut all = destination.queue.iter().chain(&destination.drafts);
+        let same = all.find(|item| item.id == "same").expect("it is not lost");
+        assert_eq!(same.cmid, None, "the message has the name");
+        assert_eq!(destination.queue[0].cmid.as_deref(), Some(FIRST));
+        let sent = destination.queue.len() + destination.drafts.len();
+        assert_eq!(sent, 6);
+    }
+}
+
+/// Two items cannot have one ID. Then nothing moves, and the source keeps all.
+#[test]
+fn a_change_with_an_id_that_is_there_already_is_refused() {
+    let mut source = waiting(false);
+    step(&mut source, hold(CHANGE));
+    let load = source.load(CHANGE, &Origin::Owner, false, None);
+    let mut destination = session();
+    step(&mut destination, add("d1"));
+    let refused = decide(&destination, take(CHANGE, load, None));
+    assert_eq!(refused.unwrap_err(), Refusal::IdInUse);
+}
+
+/// The new session may be in the Trash by then, as in the Hub. Nothing leaves there.
+#[test]
+fn a_change_is_taken_back_from_the_trash() {
+    let mut destination = session();
+    destination.status = Status::Starting;
+    let load = Load {
+        message: Some(message()),
+        ..Load::default()
+    };
+    step(&mut destination, take(CHANGE, load, None));
+    destination.status = Status::Running;
+    destination.trash.trashed = Some(trash::Trashed {
+        at_ms: 1,
+        with: None,
+    });
+    for moved in [false, true] {
+        let mut state = destination.clone();
+        let mut effects = step(&mut state, back(&[]));
+        assert!(state.change().is_some() && state.trash.trashed.is_some());
+        effects.extend(step(&mut state, over("change/op/back/old", moved)));
+        assert_eq!(sends(&effects), 0);
+        assert_eq!(state.queue.len(), usize::from(!moved));
+        assert_eq!(state.trash, destination.trash, "it stays there");
+    }
+    let mut leaving = destination.clone();
+    leaving.trash.closing = true;
+    let closing = Refusal::Stays(trash::Refusal::Closing);
+    assert_eq!(decide(&leaving, back(&[])).unwrap_err(), closing);
+    // A new agent does not begin from the Trash.
+    assert_eq!(
+        decide(&destination, hold(CHANGE)).unwrap_err(),
+        Refusal::Trashed
+    );
+}
+
 proptest! {
     /// Whatever fails in between, each item is in one place at the end.
     #[test]

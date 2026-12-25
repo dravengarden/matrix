@@ -1575,13 +1575,17 @@ source stays held and the receipt says `preparing`.
 
 **A crash.** The start does this after the drafts between two actors are settled, and
 before a session appears. No code of the dead process can give a command any more, so
-the ledger alone decides: did a session take this change?
+the ledger alone decides: did a session take this change? The start looks for the holds, for
+receipts that say `preparing`, and for every answer that has not ended in a session that
+could take something (`Changes::open`). An answer that stays open blocks the purge of its
+session, so none may be missed.
 
 | Crash after step | The start finds | It does | The message |
 | --- | --- | --- | --- |
 | 1 | `preparing`, no hold | The receipt says `failed` | Only the client has it |
 | 2 to 5 | A hold, and nobody took the change | `HandedOver`, not moved. The receipt says `failed` and names the new session if it exists | Only the client has it |
 | 6 | A hold, and the destination took it | Steps 7 and 8 | In the destination, once |
+| 7, before the destination hears of it | `preparing`, no hold, and an open answer | The answer ends, then step 8 | In the destination, once |
 | 7 | `preparing`, no hold, and the destination took it | Step 8 | In the destination, once |
 | 8 | `accepted` | Nothing. The settlement goes on as today | In the destination |
 
@@ -1612,10 +1616,25 @@ in the commit that holds. Then:
 | Step | Where | What | A crash after it |
 | --- | --- | --- | --- |
 | 1 | Main Store | The original leaves the Trash | The change stands, as today |
-| 2 | Actor of the new session | The hold | Not moved; the change stands |
+| 2 | Actor of the new session | The hold, also in the Trash | Not moved; the change stands |
 | 3 | Actor of the original | `TakeOver`, without the message | The start goes on with 4 |
 | 4 | Main Store | The receipt `cancelled` with the text of the message, and no lineage any more, in one transaction | The start goes on with 5; the text is in the receipt |
-| 5 | Actor of the new session | `HandedOver`. The message goes too | The new session is retired as today |
+| 5 | Actor of the new session | `HandedOver`. The message goes too | The start finds the open answer and goes on with 6 |
+| 6 | Actor of the original | The answer ends | The start goes on with 7 |
+| 7 | Main Store | The receipt of the original says `cancelled` | The new session is retired as today |
+
+**A failure while the Controller runs.** After step 3 the change is certain, so it must
+be finished. Writing the receipt is tried nine times within about ten seconds. Whether
+it was written before is read in the same transaction. Then the person hears that the
+messages are back and that the same request finishes the rest. The hold stays until
+then. The end of a hold is tried 14 times within about five minutes, and each wait is
+twice as long as the one before. Nothing tries for ever. The next cancellation or change
+of the agent for this session finishes what is left (`changing::resume`), and so does
+the next start.
+
+**Two items with the same name.** Clients choose the message IDs, so an item can have
+the ID of the first message. It goes over all the same and loses that ID, because the
+source deletes what it gave. An item whose own ID is there already refuses the change.
 
 The message is never without a stored copy: until 5 it is in the new session, and from
 4 on in the receipt. A repeat gets the text from the receipt.
@@ -1635,8 +1654,10 @@ paused queue, scheduled drafts and a consumed row that was edited.
 change in the Hub and at the actors, a kill after each step and between each commit and
 its answer, in both directions, with two starts after each, a ledger that fails before
 and after a commit, two requests at once, and a successor that is *not begun*. Every
-case counts the prompts that the Machine got. `cancelling.rs` compares the way back for
-every place of the two sessions. The session rules have the hold and the refusals.
+case counts the prompts that the Machine got, and after every start no session is held and
+no answer is open. The main Store refuses the receipt for a short and for a long time, and
+its answer is lost. `cancelling.rs` compares the way back for
+every place of the two sessions, also from the Trash. The session rules have the hold and the refusals.
 
 Not tested on the real start: a successor that stays *open*, a purge of the
 destination in the middle of a change, and a ledger that stays silent for more than a

@@ -139,7 +139,11 @@ impl Turn<'_> {
         if !change.starts_with(CHANGE) || self.s.reserved_by.is_some() {
             return Err(changing());
         }
-        self.refuse_trashed()?;
+        // The new session may be in the Trash when somebody takes its messages back.
+        // One that is being deleted keeps them.
+        if back.is_none() || self.s.trash.moving {
+            self.refuse_trashed()?;
+        }
         if self.s.identity.managed {
             return Err(Refusal::Controlled);
         }
@@ -240,16 +244,11 @@ impl Turn<'_> {
             self.submit(new, origin, by, true, false)?;
         }
         for item in queue {
-            if !self.has(&item) {
-                self.put(&item.id);
-                self.s.queue.push(item);
-            }
+            let item = self.comes(item)?;
+            self.s.queue.push(item);
         }
         for item in drafts {
-            if self.has(&item) {
-                continue;
-            }
-            self.put(&item.id);
+            let item = self.comes(item)?;
             if let Some(at_ms) = item.schedule.as_ref().map(|it| it.at_ms) {
                 let id = item.id.clone();
                 self.effects.push(Effect::Wake { id, at_ms });
@@ -260,11 +259,20 @@ impl Turn<'_> {
         Ok(())
     }
 
-    /// The item is here already.
-    fn has(&self, new: &Item) -> bool {
+    /// Every item gets in, or the change is refused: the source gives away what it
+    /// had. Clients name their messages, so the name of an item can be taken here,
+    /// also by the first message. The item loses its name then.
+    fn comes(&mut self, mut item: Item) -> Result<Item, Refusal> {
         let sent = self.s.sent.iter().map(|sent| &sent.item);
         let mut all = self.s.queue.iter().chain(&self.s.drafts).chain(sent);
-        all.any(|item| item.id == new.id || (new.cmid.is_some() && item.cmid == new.cmid))
+        if all.clone().any(|it| it.id == item.id) {
+            return Err(Refusal::IdInUse);
+        }
+        if item.cmid.is_some() && all.any(|it| it.cmid == item.cmid) {
+            item.cmid = None;
+        }
+        self.put(&item.id);
+        Ok(item)
     }
 
     /// The other session has the items, or certainly never gets them.

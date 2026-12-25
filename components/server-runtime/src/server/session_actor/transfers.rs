@@ -331,11 +331,13 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Commands<B, E> {
 
     /// The open transfers of the library, by session.
     pub(super) fn open(&self) -> Result<Vec<(String, String)>> {
+        self.open_of(|transfer| !transfer.starts_with(MOVE) && !transfer.starts_with(CHANGE))
+    }
+
+    pub(super) fn open_of(&self, of: impl Fn(&str) -> bool) -> Result<Vec<(String, String)>> {
         let mut open = Vec::new();
         for (session, _) in self.host.ledger().read(rows::owned)? {
-            let of_library =
-                |transfer: &String| !transfer.starts_with(MOVE) && !transfer.starts_with(CHANGE);
-            let transfers = self.open_in(&session)?.into_iter().filter(of_library);
+            let transfers = self.open_in(&session)?.into_iter().filter(|it| of(it));
             open.extend(transfers.map(|transfer| (session.clone(), transfer)));
         }
         Ok(open)

@@ -5,7 +5,7 @@ use crate::core::SessionInfo;
 use crate::server::session_births::{self, Place, Seed, Successor};
 use crate::session_context::{Context, Delivery, Injection, Link, NextAgent, Source};
 
-mod cancel;
+pub(in crate::server) mod cancel;
 pub mod changing;
 pub(super) mod fork;
 pub(super) mod inheritance;
@@ -938,6 +938,7 @@ pub(in crate::server) async fn deliver(
     let _guard = lock.lock().await;
     current_authority(&state, &auth)?;
     let mut info = owned(&state, &auth.principal, &id)?;
+    changing::resume(&state, &id).await?;
     let mut context = crate::session_context::read(&state.hub, &id)?;
     if let Some(previous) = replay(&context, &request)? {
         return Ok(previous);

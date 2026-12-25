@@ -5,7 +5,7 @@ use axum::Extension;
 use axum::extract::{Json, Path as AtPath, State};
 
 use super::beginnings::{account, can_create, created, person, switch};
-use super::cancelling::{handed_over, save, seen, take_back, with_actors};
+use super::cancelling::{handed_over, person_of, save, seen, take_back, with_actors};
 use super::*;
 use crate::server::claude_safety_tests::login::MACHINE;
 use crate::server::session_context;
@@ -72,6 +72,15 @@ fn first(machine: &Machine) -> usize {
 fn state_of(controller: &HubController, id: &str) -> Option<String> {
     let context = read(&controller.hub(), id).unwrap();
     context.delivery.map(|delivery| delivery.state)
+}
+
+/// No session is held, and none waits for the end of a change. That would block its
+/// purge for ever.
+fn nothing_is_open(controller: &HubController, case: &str) {
+    let actors = controller.state().session_maintenance.commands.actors();
+    let changes = Arc::clone(actors.unwrap()).changes();
+    assert_eq!(changes.held().unwrap(), [], "{case}");
+    assert_eq!(changes.open().unwrap(), [], "{case}");
 }
 
 /// Nothing holds the session, so a person can write there.
@@ -345,6 +354,8 @@ fn a_kill_at_any_step_of_a_change_moves_everything_or_nothing() {
         ("after take", true),
         ("after a session took over", true),
         ("after ended", true),
+        ("before end", true),
+        ("after end", true),
         ("after the change ended", true),
     ];
     for (point, taken) in kills {
@@ -361,6 +372,7 @@ fn a_kill_at_any_step_of_a_change_moves_everything_or_nothing() {
                 let hub = controller.hub();
                 let case = format!("{point}, start {start}");
                 assert!(!hub.is_left_out(MOVED), "{case}");
+                nothing_is_open(&controller, &case);
                 let receipt = if taken { "accepted" } else { "failed" };
                 assert_eq!(
                     state_of(&controller, MOVED).as_deref(),
@@ -406,6 +418,86 @@ fn a_kill_at_any_step_of_a_change_moves_everything_or_nothing() {
     }
 }
 
+/// `MOVED` goes on with the work of `OTHER`, which is in the Trash.
+async fn goes_on(controller: &HubController, dir: &Path) {
+    shift_of(controller, dir, "home", OTHER).await;
+    handed_over(controller).await;
+    with_actors(controller, dir, &[MOVED, OTHER]).await;
+    let (person, old) = (owner(), [OTHER.to_owned()]);
+    let trashed = session_trash::trash(controller.state(), &person, &[], &old);
+    trashed.await.unwrap();
+}
+
+/// The main Store refuses the receipt of the new session.
+fn refuses_the_receipt(dir: &Path, refuses: bool) {
+    let db = Connection::open(dir.join("matrix.sqlite")).unwrap();
+    db.busy_timeout(Duration::from_secs(5)).unwrap();
+    let key = crate::session_context::key(MOVED);
+    let sql = match refuses {
+        true => format!(
+            "CREATE TRIGGER refuses BEFORE UPDATE ON settings WHEN NEW.key='{key}'
+             BEGIN SELECT RAISE(ABORT, 'no space'); END"
+        ),
+        false => "DROP TRIGGER refuses".to_owned(),
+    };
+    db.execute_batch(&sql).unwrap();
+}
+
+/// The messages are back, and only the receipt is not written. A short failure is
+/// nobody's concern, and after a long one the next request finishes it.
+#[test]
+fn a_receipt_that_fails_leaves_no_session_held() {
+    let written = "after the receipt was written";
+    for case in ["short", "long", written] {
+        let directory = tempfile::tempdir().unwrap();
+        let (dir, machine) = (directory.path(), Machine::default());
+        process(seeded(dir, &machine));
+        process(prepared(dir, &machine, false));
+        process(async {
+            let controller = runs(dir, &machine).await;
+            goes_on(&controller, dir).await;
+            if case == written {
+                let state = Arc::clone(controller.state());
+                let request = serde_json::from_value(json!({"operation": "op"})).unwrap();
+                let person = person_of(&controller);
+                let back = session_context::cancel::take_back(state, person, MOVED.into(), request);
+                let answer = failing_at(written, Box::pin(back)).await;
+                assert!(answer.is_ok(), "{answer:?}");
+            } else {
+                refuses_the_receipt(dir, true);
+                let ends = async {
+                    if case == "short" {
+                        tokio::time::sleep(Duration::from_millis(300)).await;
+                        refuses_the_receipt(dir, false);
+                    }
+                };
+                let ((status, answer), ()) = tokio::join!(take_back(&controller), ends);
+                assert_eq!(status.is_success(), case == "short", "{case}: {answer}");
+            }
+            let rows = [OTHER, MOVED].map(|id| items_of(&controller, id));
+            let message: &[&str] = if case == "long" { &[FIRST] } else { &[] };
+            assert_eq!(rows[0], [vec![], vec!["draft".to_owned()]], "{case}");
+            assert_eq!(rows[1][0], message, "{case}");
+            if case == "long" {
+                refuses_the_receipt(dir, false);
+            }
+            let (status, answer) = take_back(&controller).await;
+            assert!(status.is_success(), "{case}: {answer}");
+            assert_eq!(answer["text"], "the first message", "{case}");
+            nothing_is_open(&controller, case);
+            for id in [OTHER, MOVED] {
+                let state = state_of(&controller, id);
+                assert_eq!(state.as_deref(), Some("cancelled"), "{id}, {case}");
+            }
+            assert_eq!(items_of(&controller, MOVED), <[Vec<String>; 2]>::default());
+            nothing_leaves(&machine, 0).await;
+            is_free(&controller, OTHER).await;
+            controller.end(End::Release).await;
+        });
+        gone(dir);
+    }
+}
+
 #[test]
 fn a_kill_at_any_step_of_the_way_back_moves_everything_or_nothing() {
     let kills = [
@@ -414,8 +506,11 @@ fn a_kill_at_any_step_of_the_way_back_moves_everything_or_nothing() {
         ("before take", false),
         ("after take", true),
         ("after a session took over", true),
+        ("after the receipt was written", true),
         ("after the first receipt", true),
         ("after ended", true),
+        ("before end", true),
+        ("after end", true),
     ];
     for (point, taken) in kills {
         let directory = tempfile::tempdir().unwrap();
@@ -424,12 +519,7 @@ fn a_kill_at_any_step_of_the_way_back_moves_everything_or_nothing() {
         process(prepared(dir, &machine, false));
         process(async {
             let controller = runs(dir, &machine).await;
-            shift_of(&controller, dir, "home", OTHER).await;
-            handed_over(&controller).await;
-            with_actors(&controller, dir, &[MOVED, OTHER]).await;
-            let (person, old) = (owner(), [OTHER.to_owned()]);
-            let trashed = session_trash::trash(controller.state(), &person, &[], &old);
-            trashed.await.unwrap();
+            goes_on(&controller, dir).await;
             controller.end(End::Release).await;
         });
         gone(dir);
@@ -445,6 +535,12 @@ fn a_kill_at_any_step_of_the_way_back_moves_everything_or_nothing() {
                     false => json!([[[], []], [[FIRST], ["draft"]]]),
                 };
                 assert_eq!(json!(rows), there, "{case}");
+                nothing_is_open(&controller, &case);
+                let receipt = if taken { "cancelled" } else { "accepted" };
+                for id in [OTHER, MOVED] {
+                    let state = state_of(&controller, id);
+                    assert_eq!(state.as_deref(), Some(receipt), "{id}, {case}");
+                }
                 if start == 1 {
                     let (status, answer) = take_back(&controller).await;
                     assert!(status.is_success(), "{case}: {answer}");

@@ -267,6 +267,25 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Changes for Comma
         Ok(record.answer == Said::Moved)
     }
 
+    fn decided<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<bool>> {
+        Box::pin(async move {
+            let to = destination(name)?;
+            if !self.has(to)? {
+                return Ok(false);
+            }
+            let record = self.asks(to, name, Ask::Answer).await?;
+            Ok(record.is_some_and(|record| record.answer == Said::Moved))
+        })
+    }
+
+    fn change_of(&self, session: &str) -> Result<Option<String>> {
+        Ok(self.state(session)?.change().map(str::to_owned))
+    }
+
+    fn open(&self) -> Result<Vec<(String, String)>> {
+        self.open_of(|transfer| transfer.starts_with(CHANGE))
+    }
+
     fn held(&self) -> Result<Vec<(String, String)>> {
         let mut held = Vec::new();
         for (session, _) in self.host.ledger().read(rows::owned)? {

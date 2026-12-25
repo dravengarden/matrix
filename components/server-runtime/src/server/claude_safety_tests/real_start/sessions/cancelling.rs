@@ -64,15 +64,18 @@ pub(super) async fn handed_over(controller: &HubController) {
     assert!(hub.store_barrier().unwrap().await.unwrap().unwrap());
 }
 
-pub(super) async fn take_back(controller: &HubController) -> (StatusCode, Value) {
-    let hub = controller.hub();
-    let auth = AuthenticatedProductRequest {
+pub(super) fn person_of(controller: &HubController) -> AuthenticatedProductRequest {
+    AuthenticatedProductRequest {
         principal: owner(),
         cookie_session: None,
         device_identity: None,
-        permissions: hub.observe_product_permissions("owner"),
+        permissions: controller.hub().observe_product_permissions("owner"),
         caller: RequestCaller::Person,
-    };
+    }
+}
+
+pub(super) async fn take_back(controller: &HubController) -> (StatusCode, Value) {
+    let auth = person_of(controller);
     let request = serde_json::from_value(json!({"operation": OP})).unwrap();
     let state = State(Arc::clone(controller.state()));
     let answer = cancel(
@@ -173,6 +176,41 @@ fn a_change_of_the_agent_is_taken_back_wherever_the_two_sessions_are() {
     for (answer, actors) in answers.iter().zip(cases) {
         assert_eq!(answer, &answers[0], "{actors:?}");
     }
+}
+
+/// The new session is in the Trash already. The message comes back all the same.
+#[test]
+fn a_change_of_the_agent_is_taken_back_from_the_trash() {
+    let mut answers = Vec::new();
+    for actors in [&[] as &[&str], &[MOVED, OTHER]] {
+        let directory = tempfile::tempdir().unwrap();
+        let (dir, machine) = (directory.path(), Machine::default());
+        process(seeded(dir, &machine));
+        process(prepared(dir, &machine, false));
+        answers.push(process(async {
+            let controller = runs(dir, &machine).await;
+            shift_of(&controller, dir, "home", OTHER).await;
+            handed_over(&controller).await;
+            with_actors(&controller, dir, actors).await;
+            let person = owner();
+            for id in [OTHER, MOVED] {
+                let ids = [id.to_owned()];
+                let trashed = session_trash::trash(controller.state(), &person, &[], &ids);
+                trashed.await.unwrap();
+            }
+            let (status, body) = take_back(&controller).await;
+            assert_eq!(status, StatusCode::OK, "{actors:?}: {body}");
+            nothing_leaves(&machine, 0).await;
+            let after = seen(&controller);
+            controller.end(End::Release).await;
+            (body, after)
+        }));
+        gone(dir);
+    }
+    let back = [Vec::new(), vec!["draft".to_owned()]];
+    let there = vec![(false, back), (true, Default::default())];
+    assert_eq!(answers[0].1, there);
+    assert_eq!(answers[1], answers[0]);
 }
 
 /// A session that is busy does not come back, and then nothing changes.

@@ -124,11 +124,31 @@ pub trait Changes: Send + Sync {
     /// When nobody can tell.
     fn taken(&self, name: &str, cmid: Option<&str>) -> Result<bool>;
 
+    /// The same while the Controller runs: a change that nobody has given yet is
+    /// refused from now on. Nothing may give it at this time.
+    ///
+    /// # Errors
+    /// When nobody can tell.
+    fn decided<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<bool>>;
+
+    /// The change that holds the session.
+    ///
+    /// # Errors
+    /// When the session cannot be read.
+    fn change_of(&self, session: &str) -> Result<Option<String>>;
+
     /// The sessions that are held, each with its change.
     ///
     /// # Errors
     /// When the ledger cannot be read.
     fn held(&self) -> Result<Vec<(String, String)>>;
+
+    /// The changes that a session has answered and that have not ended there, each
+    /// with that session. The source may have no hold any more.
+    ///
+    /// # Errors
+    /// When the ledger cannot be read.
+    fn open(&self) -> Result<Vec<(String, String)>>;
 
     /// The text of a message that waits in the session.
     ///
