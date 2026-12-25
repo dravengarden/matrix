@@ -6,7 +6,7 @@ use super::{Refusal, build};
 use crate::{
     matrix_session_rules::{
         Now, Rules as _, Status,
-        request::{NOT_STORED, TARGET_REASON},
+        request::{FOR_PERSON_FIELD, NOT_STORED, TARGET_REASON},
         session::{Command as Rule, Context, Facts, Input, PauseReason, Session, Stage, State},
         trash,
     },
@@ -129,7 +129,8 @@ fn wait(state: &State, old: Option<&Value>, now_ms: i64) -> Value {
     }
     let named = passing.and_then(|_| head?.cmid.as_ref());
     if not_stored.is_some() && !target {
-        return json!({"reason": NOT_STORED, "since_ms": now_ms});
+        let cmid = head.and_then(|head| head.cmid.as_ref());
+        return json!({"reason": NOT_STORED, "since_ms": now_ms, FOR_PERSON_FIELD: [cmid]});
     }
     if named.is_none() && !target {
         return Value::Null;

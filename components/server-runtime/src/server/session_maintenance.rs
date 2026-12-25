@@ -540,7 +540,11 @@ fn retry_waiting_sessions(
         let retry = returned.is_some() || (awaits_target && !stop_holds(&state.hub, meta, head));
         let waits = reason.is_some();
         // A person has to send this one.
-        let not_stored = actor.is_none() && reason.as_deref() == Some(wait_reason::NOT_STORED);
+        let for_person = (actor.is_none())
+            .then(|| state.hub.head_for_person(&meta.id))
+            .flatten();
+        let shown = reason.as_deref() == Some(wait_reason::NOT_STORED);
+        let not_stored = actor.is_none() && (shown || for_person == Some(true));
         if waits {
             state.hub.set_resource_wait(&meta.id, reason);
         }
@@ -555,7 +559,11 @@ fn retry_waiting_sessions(
             ),
         };
         if not_stored && !explicit {
+            if !shown {
+                wait(&state.hub, &meta.id, wait_reason::NOT_STORED);
+            }
             // Its reason goes with it, and not with a crash of the session.
+            let queued = for_person.map_or(0, |_| queued);
             wait_ended(&state.hub, meta, queued, true, explicit);
             continue;
         }

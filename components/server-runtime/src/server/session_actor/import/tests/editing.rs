@@ -306,7 +306,9 @@ async fn a_prompt_that_was_not_recorded_waits_for_a_person_on_both_sides() {
         keys::SESSION_RESOURCE_WAIT_PREFIX,
     ];
     seed.settings.retain(|(key, _)| !changed.contains(key));
-    let why = json!({"reason": NOT_STORED, "since_ms": 7});
+    // Nobody has asked for it again yet.
+    seed.queue[0].as_object_mut().unwrap().remove("explicit");
+    let why = json!({"reason": NOT_STORED, "since_ms": 7, "for_person": ["head"]});
     seed.settings
         .push((keys::SESSION_RESOURCE_WAIT_PREFIX, why));
     let mut desk = Desk::new(seed).await;

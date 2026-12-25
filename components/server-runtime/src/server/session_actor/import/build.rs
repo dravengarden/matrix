@@ -183,14 +183,21 @@ pub(super) fn waits(wait: Option<&Value>, head: Option<&Item>) -> Waits {
         let returned = text("retry_dispatch");
         returned.is_some() && head.cmid.as_deref() == returned
     });
-    let not_stored = text("reason") == Some(request::NOT_STORED);
+    // A request goes all the same.
+    let kept = head.filter(|head| head.request.is_none());
+    let cmid = kept.and_then(|head| head.cmid.as_deref());
+    let not_stored = cmid.is_some() && request::for_person(wait).any(|kept| Some(kept) == cmid);
     // Only one that nobody refused for good is named there.
     let came_back = if not_stored { head } else { named };
     Waits {
         came_back: came_back.map(|head| CameBack {
             id: head.id.clone(),
             passes: !not_stored,
-            reason: text("reason").map(str::to_owned),
+            reason: if not_stored {
+                Some(request::NOT_STORED.to_owned())
+            } else {
+                text("reason").map(str::to_owned)
+            },
         }),
         awaits_target: wait.is_some_and(request::awaits_target),
     }
@@ -235,6 +242,12 @@ pub fn import(sides: &Sides<'_>, generation: u64, now_ms: i64) -> Result<Import>
     });
 
     let wait = setting(stored, keys::SESSION_RESOURCE_WAIT_PREFIX);
+    // The actor keeps only its head for a person.
+    let behind = queue.iter().skip(1).filter_map(|item| item.cmid.as_deref());
+    let mut behind = behind.filter(|cmid| request::for_person(wait).any(|kept| kept == *cmid));
+    Stays::check(
+        (behind.next().is_some()).then_some(Refusal::Hub("not_recorded_behind_the_head")),
+    )?;
     let now = Now::from_unix_ms(now_ms);
     let receipts = setting(stored, keys::SESSION_HELD_SENDS_PREFIX);
     let mut receipts = Receipts::restored(receipts, now);

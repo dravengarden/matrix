@@ -77,8 +77,19 @@ async fn the_reason_goes_with_the_prompt() {
     refuse_records(&controller.store(), true).await;
     controller.submit("s", "typed", "typed").await;
     until_shown(&controller).await;
-    let (queue, _) = controller.hub().queue_and_drafts("s", |_| true).unwrap();
-    assert!(controller.hub().remove_queued("s", &queue[0].id));
+    // The reason comes first: the queue shows only rows that are stored.
+    let row = async {
+        loop {
+            let (queue, _) = controller.hub().queue_and_drafts("s", |_| true).unwrap();
+            if let Some(row) = queue.into_iter().next() {
+                return row;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let row = tokio::time::timeout(Duration::from_secs(60), row).await;
+    let row = row.expect("the prompt is not in the queue");
+    assert!(controller.hub().remove_queued("s", &row.id));
     tokio::time::sleep(ROUNDS).await;
     assert_eq!(reason(&controller), None);
 }

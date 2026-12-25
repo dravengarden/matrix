@@ -1053,16 +1053,19 @@ pub fn retain_failed_dispatch(
         );
         return;
     }
+    let not_stored = !returned && error == wait_reason::NOT_STORED;
+    if let Some(cmid) = cmid.as_deref().filter(|_| not_stored) {
+        // Before it is back, so that nothing sends it in between.
+        hub.keep_for_person(&session_id, cmid);
+    }
     if !returned {
         hub.requeue_prompt(&session_id, text, content, cmid, origin, initiator);
     }
     // A refusal that is not a wait ends an earlier retry: the prompt stays
     // queued for explicit intervention instead of failing every two seconds.
     // A Send now held meanwhile for another row keeps the wait it needs.
-    let cleared = hub.clear_resource_wait_unless_held(&session_id);
-    if cleared && !returned && error == wait_reason::NOT_STORED {
-        // Only shown, also after a restart: maintenance does not retry it.
-        session_maintenance::wait(hub, &session_id, error);
+    if !not_stored {
+        hub.clear_resource_wait_unless_held(&session_id);
     }
     // Restore-timeout holds already explain the queue and the next step.
     // Prefixing "send failed:" makes a protective refusal look like a
