@@ -90,15 +90,114 @@ async fn a_notice_that_was_read_or_withdrawn_does_not_leave() {
     assert!(left.sent.is_none() && left.queue.is_empty(), "{left:?}");
     let withdrawn = NoticeState::Withdrawn.name();
     assert_eq!(Some(row(&host, "s", NOTICE).state.as_str()), withdrawn);
-    // The lane may ask for the old one once more.
-    let reply = ask(&prompts, request).await;
-    assert_eq!(reply.outcome, EffectOutcome::NotApplied);
+    // Nobody asks for the old one twice. The actor has no prompt that leaves any
+    // more, so it does not say that this one certainly stayed.
+    let again = try_ask(&prompts, request).await.unwrap_err();
+    assert_eq!(
+        again.to_string(),
+        "the actor does not know whether this prompt left before"
+    );
     // A name alone is no notice: this one was never told.
     let mut foreign = decided(&host, "s", "typed").await;
     foreign.payload["cmid"] = json!("call-notice:foreign");
     let reply = ask(&prompts, foreign).await;
     assert_eq!(reply.outcome, EffectOutcome::NotApplied);
     assert!(machine.settled().await.is_empty());
+}
+
+/// The first prompt of the lane comes back to its actor before the handler reads it.
+struct ComesBack {
+    prompts: Prompts,
+    host: Arc<Host>,
+    asked: Arc<Mutex<Vec<bool>>>,
+}
+
+impl EffectHandler for ComesBack {
+    fn session_places(&self) -> Option<Arc<Semaphore>> {
+        self.prompts.session_places()
+    }
+
+    fn line(&self, request: &EffectRequest) -> Option<crate::actor_runtime::Line> {
+        self.prompts.line(request)
+    }
+
+    fn dispatch(&self, request: EffectRequest) -> BoxFuture<'_, anyhow::Result<EffectReply>> {
+        self.prompts.dispatch(request)
+    }
+
+    fn dispatch_from(
+        &self,
+        request: EffectRequest,
+        place: OwnedSemaphorePermit,
+    ) -> BoxFuture<'_, anyhow::Result<EffectReply>> {
+        Box::pin(async move {
+            if self.asked.lock().is_empty() {
+                give(&self.host, "s", "untell", &untell(NOTICE)).await;
+                give(&self.host, "s", "returned", &returned(&self.host)).await;
+            }
+            let reply = self.prompts.dispatch_from(request, place).await;
+            self.asked.lock().push(reply.is_ok());
+            reply
+        })
+    }
+}
+
+/// The lane reports the error as unknown. That is an answer about a prompt that the
+/// actor no longer has, so it holds nothing, and the next prompt leaves.
+#[tokio::test]
+async fn an_unknown_end_of_an_old_prompt_holds_nothing() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let mut actors = Actors::start(directory.path(), &machine).await;
+    actors.stop_effects().await;
+    actors.add_session("s").await;
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    actors.stop = watch::channel(false).0;
+    actors.run_with(ComesBack {
+        prompts: handler(&actors.hub, &actors.host),
+        host: Arc::clone(&actors.host),
+        asked: Arc::clone(&asked),
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    give(&actors.host, "s", "tell", &tell(NOTICE)).await;
+    give(&actors.host, "s", "drain", &drain()).await;
+    // The actor has taken the report of the lane.
+    let reported = || {
+        let count = "SELECT count(*) FROM effects JOIN effect_schedule USING(effect_id)
+             WHERE execution='Abandoned' AND reported=1
+             AND NOT EXISTS(SELECT 1 FROM deliveries)";
+        let read = |db: &crate::actor_ledger::Connection| {
+            Ok(db.query_row(count, [], |row| row.get::<_, i64>(0))?)
+        };
+        actors.host.ledger().read(read).unwrap()
+    };
+    for _ in 0..500 {
+        if reported() == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(reported(), 1);
+    assert_eq!(*asked.lock(), [false]);
+    assert!(machine.settled().await.is_empty());
+    let left = state(&actors.host, "s");
+    assert!(left.sent.is_none() && left.queue.is_empty() && left.drafts.is_empty());
+    assert!(!left.paused && !left.stop_asked && left.delivery_hold.is_none());
+    assert_eq!(left.stop, stop::State::default());
+    let withdrawn = NoticeState::Withdrawn.name();
+    assert_eq!(
+        Some(row(&actors.host, "s", NOTICE).state.as_str()),
+        withdrawn
+    );
+
+    give(&actors.host, "s", "client/next", &submit("next")).await;
+    assert!(machine.wait_for(1).await, "{}", actors.hub.explain().await);
+    actors.stage("s", Some(Stage::Delivered)).await;
+    let sent = machine.settled().await;
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].id, "next");
+    assert_eq!(*asked.lock(), [false, true]);
+    actors.end(End::Release).await;
 }
 
 /// A start that moves the notices into the ledger holds those of actors too.

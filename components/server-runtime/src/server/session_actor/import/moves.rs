@@ -4,12 +4,14 @@ use std::{sync::OnceLock, time::Duration};
 
 use anyhow::{Context as _, Result, ensure};
 use matrix_codeact_runtime::bluegreen_pool::PoolBackend;
+use serde_json::Value;
 
 use super::{Import, Move, Refusal, Stays, back, build};
 use crate::{
     actor_ledger::{Connection, LocalCas},
     actor_runtime::{ActorPackExecutor, ActorRuntimeHost},
     core::{Hub, Leaving, Returning, SessionMark, SessionMeta},
+    model::settings_keys as keys,
     prompt_origin::PromptDispatchRecord,
     runtime_router::RuntimeRouter,
     runtime_wire::WorkerState,
@@ -118,6 +120,30 @@ impl<B: PoolBackend, E: ActorPackExecutor> Moves<'_, B, E> {
         Ok(stored.ok_or_else(|| Stays(vec![Refusal::NoSession]))?)
     }
 
+    /// A message that ended a turn holds the queue until it has left. The hold
+    /// moves only if nobody works on that message any more, such as after an
+    /// answer that never came.
+    async fn nothing_replaces(&self, session: &str, held: Option<&str>) -> Result<()> {
+        let Some(operation) = held else {
+            return Ok(());
+        };
+        let info = self.hub.session_info(session);
+        let owner = info.and_then(|info| info.meta.owner_user_id);
+        let owner = owner.as_deref().unwrap_or("system");
+        let receipt = (self.store)
+            .agent_operation_receipt(owner, session, &format!("send:{operation}"))
+            .await?;
+        let over = match receipt {
+            // Its receipt was written before the hold, and is too old.
+            None => true,
+            Some(None) => false,
+            // Its release follows at once.
+            Some(Some(receipt)) => receipt["status"] != "submitted",
+        };
+        Stays::check((!over).then_some(Refusal::DeliveryHold))?;
+        Ok(())
+    }
+
     /// Hold the session, and read both sides of it.
     ///
     /// # Errors
@@ -132,6 +158,9 @@ impl<B: PoolBackend, E: ActorPackExecutor> Moves<'_, B, E> {
         let read = async {
             self.flushed(session).await?;
             let stored = self.stored(session).await?;
+            let hold = stored.settings.get(keys::SESSION_DELIVERY_HOLD_PREFIX);
+            self.nothing_replaces(session, hold.and_then(Value::as_str))
+                .await?;
             anyhow::Ok(stored)
         };
         match read.await {
@@ -236,6 +265,9 @@ impl<B: PoolBackend, E: ActorPackExecutor> Moves<'_, B, E> {
     pub async fn export(&self, session: &str) -> Result<(State, Back)> {
         let state = self.state(session)?;
         Stays::check(back::refusals(&state))?;
+        let trash = self.hub.trash_facts(session);
+        self.nothing_replaces(session, state.delivery_hold.as_deref())
+            .await?;
         Stays::check(self.hub.holds_slot(session).then_some(Refusal::Hub("turn")))?;
         self.flushed(session).await?;
         Stays::check(self.waits_in_the_store(session).await?)?;
@@ -246,6 +278,7 @@ impl<B: PoolBackend, E: ActorPackExecutor> Moves<'_, B, E> {
         let sides = back::Sides {
             generation: held.generation,
             state: &state,
+            trash: trash.context("the Hub does not know this session")?,
             texts: &held.texts,
             records: &held.records,
             stored: &stored,
@@ -282,6 +315,10 @@ impl<B: PoolBackend, E: ActorPackExecutor> Moves<'_, B, E> {
             dispatch_seq: dispatch.seq,
         };
         let returning = Returning {
+            editing: back::editing(state, &back.drafts),
+            editing_epoch: state.editing_epoch,
+            wakeup: back.wakeup,
+            unattended: state.unattended,
             queue: back.queue,
             drafts: back.drafts,
             title: back.title,

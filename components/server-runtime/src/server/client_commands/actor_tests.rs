@@ -159,10 +159,16 @@ impl Desk {
     }
 
     async fn with(fixture: Fixture, account: &str, provider: &str) -> Self {
-        let mut owner = None;
         for id in [HUB, ACTOR] {
-            owner = add(&fixture, id, provider, account).await.owner_user_id;
+            add(&fixture, id, provider, account).await;
         }
+        Self::of(fixture, provider).await
+    }
+
+    /// With the two sessions that the Hub has already.
+    async fn of(fixture: Fixture, provider: &str) -> Self {
+        let owner =
+            (fixture.state.hub.session_info(ACTOR)).and_then(|info| info.meta.owner_user_id);
         let hub = &fixture.state.hub;
         let (tx, left) = mpsc::channel(8);
         hub.set_dispatch_tx(tx);
@@ -1102,6 +1108,8 @@ mod clears;
 mod contexts;
 #[path = "fork_tests.rs"]
 pub(in crate::server) mod forks;
+#[path = "maintenance_tests.rs"]
+mod maintenance;
 #[path = "moved_draft_tests.rs"]
 mod moved_drafts;
 #[path = "settings_tests.rs"]

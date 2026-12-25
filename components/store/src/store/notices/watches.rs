@@ -417,7 +417,7 @@ fn as_it_is(old: PeerWatch) -> Result<(String, Watch)> {
 }
 
 impl Domain for WatchTables {
-    const FORMAT: u32 = ledger_format::WATCHES;
+    const FORMAT: u32 = ledger_format::WORK;
     /// Each with the session that waits.
     type Rows = Vec<(String, Watch)>;
 

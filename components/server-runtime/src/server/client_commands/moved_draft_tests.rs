@@ -221,8 +221,8 @@ async fn a_draft_that_nobody_takes_stays() {
     let mut desk = four("codex").await;
     assert!(desk.ask(ACTOR, &draft("d")).await);
     let id = desk.ids(ACTOR, "drafts").pop().unwrap();
-    let close = from_the_worker(Rule::Close { on: true });
-    tell_to(&desk.host, OTHER, "close", &close).await;
+    // The Hub says that it is being deleted, and no older word of the actor counts.
+    desk.hub().set_closing(OTHER, true);
     let answer = desk.commands.clone().move_draft(moved(&id)).await;
     assert_eq!(answer, Err(Reason::Trashed));
     assert_eq!(places(&desk, &id), [true, false]);

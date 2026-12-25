@@ -34,11 +34,14 @@ pub(super) async fn line(state: &AppState, target: &str) -> Option<String> {
         ),
         (
             "scheduled wakeup",
-            wakeups.map_or(0, |rows| {
-                rows.iter()
-                    .filter(|(session, _, _)| session == target)
-                    .count()
-            }),
+            match state.hub.actor_view(target) {
+                Some(view) => usize::from(view.wakeup.is_some()),
+                None => wakeups.map_or(0, |rows| {
+                    rows.iter()
+                        .filter(|(session, _, _)| session == target)
+                        .count()
+                }),
+            },
         ),
         ("scheduled draft", drafts),
     ])

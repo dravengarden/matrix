@@ -428,7 +428,7 @@ impl Imported {
 }
 
 impl Domain for NoticeTables {
-    const FORMAT: u32 = ledger_format::NOTICES;
+    const FORMAT: u32 = ledger_format::WORK;
     type Rows = Vec<Imported>;
 
     fn place(store: &Store) -> &Place<Self> {

@@ -284,9 +284,9 @@ async fn open_calls_move_as_they_are() {
         let hold = settled(&store).await;
         let moves = || store.move_notices_for_test(&hold, &path, &ledger, &floor);
         // One of the formats is missing.
-        reads_format(&floor, ledger_format::WORKFLOWS - 1);
+        reads_format(&floor, ledger_format::WORK - 1);
         assert!(moves().await.is_err());
-        reads_format(&floor, ledger_format::WORKFLOWS);
+        reads_format(&floor, ledger_format::WORK);
         let now = store.move_notices(&hold, &path, &ledger, &floor).await;
         assert!(now.is_err(), "this release does not write them");
         let id = all.iter().find(|call| call.state.terminal()).unwrap();
@@ -348,7 +348,7 @@ async fn a_call_that_does_not_fit_keeps_all_in_the_main_store() {
         let store = store(dir.path()).await;
         let ledger = home(dir.path());
         let (path, floor) = (dir.path().join("home"), dir.path().join("floor"));
-        reads_format(&floor, ledger_format::WORKFLOWS);
+        reads_format(&floor, ledger_format::WORK);
         for call in ["c0", "c1"] {
             let (record, request) = managed_call(["a", call, call, call], "look", true, 1);
             store.admit_managed_call(&record, &request).await.unwrap();
@@ -394,7 +394,7 @@ async fn child() {
     let dir = std::path::PathBuf::from(std::env::var_os(DIR).expect(DIR));
     let store = store(&dir).await;
     let (path, floor) = (dir.join("home"), dir.join("floor"));
-    reads_format(&floor, ledger_format::WORKFLOWS);
+    reads_format(&floor, ledger_format::WORK);
     let located = store.locate_notices(Some(&path), Some(&floor));
     located.await.unwrap();
     let ledger = home(&dir);

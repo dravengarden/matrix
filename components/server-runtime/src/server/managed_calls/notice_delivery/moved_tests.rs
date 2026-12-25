@@ -43,7 +43,7 @@ impl Home {
     async fn open(store: &Store) -> Result<Self> {
         let dir = tempfile::tempdir()?;
         let host = Arc::new(calls_home(dir.path()).await?);
-        let text = json!({"schema": 1, "readerSchema": ledger_format::WORKFLOWS});
+        let text = json!({"schema": 1, "readerSchema": ledger_format::WORK});
         std::fs::write(floor(dir.path()), text.to_string())?;
         let commands = Decides(Arc::clone(&host), AtomicUsize::new(0));
         store

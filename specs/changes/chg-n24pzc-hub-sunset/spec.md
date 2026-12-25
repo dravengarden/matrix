@@ -489,19 +489,20 @@ another release writes it. The numbers are in `components/store/src/ledger_forma
 | 10 | `PINS` | Pinned documents and their snapshots | 7 |
 | 11 | `CATALOG` | Catalog | 10 |
 | 12 | `INCIDENTS` | Incidents | 10 |
+| 13 | `SESSIONS` | Sessions are actors | 7 |
 | Provisional | `ACKNOWLEDGEMENTS` | Task acknowledgements | 9 |
-| Provisional | `SESSIONS` | Sessions are actors | 7 |
-| Provisional | `NOTICES` | Notices of calls, commands, workflows, watches and approvals | 9 |
-| Provisional | `WATCHES` | Watches | 9 |
-| Provisional | `TASKS` | Background commands and browsers | 9 |
-| Provisional | `CALLS` | Calls and their approvals | 9 |
-| Provisional | `WORKFLOWS` | Workflows | 9 |
+| Provisional | `WORK` | Notices, watches, background commands, browsers, calls, approvals and workflows, in one move | 9 |
+| Provisional | `WIDGETS` | Widgets | 10 |
+
+13 has a reader first: the release that reads it runs the actors of sessions and moves
+no session.
 
 Reader N reads every format up to N, so a kind gets its number only when its reader
 ships: the one after `READER`, which rises with it. Until then it has a provisional
-number from `ledger_format::PROVISIONAL` up, which no release reads or writes. So no
-kind has to wait for another one. The compiler refuses a release with a provisional
-number or a gap.
+number from `ledger_format::PROVISIONAL` up, which no release reads or writes. No
+number is kept for a kind in advance: a format that can still change has only its name,
+and a release never claims to read it. So no kind has to wait for another one. The
+compiler refuses a release with a provisional number or a gap.
 
 | Situation | Way back |
 | --- | --- |
@@ -1257,6 +1258,12 @@ the session that moves now. A session that has reasons to stay is counted with t
 other error ends the run. The counted form takes only sessions of the allowed Providers
 that were never with an actor. The run is not stored, so a restart ends it.
 
+**The old row and the record of a prompt.** The main Store still gets the record of a
+prompt before its worker does, and without that record the prompt does not leave. For a
+session of the Hub the queue without the prompt goes into the same transaction. For an
+actor's session only the record is written (`admit_durable_in_flight_prompt`): its queue is
+in the ledger, and the old row keeps what it had at the move.
+
 **Upgrades.** A session with an actor takes a new Provider release as before, by a
 reload of its idle worker or by a new binding while it has none. The wish "when idle"
 is a setting of the Hub, which a move does not touch, and the offer shows it. Nothing
@@ -1308,6 +1315,10 @@ back at once.
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions.rs::a_session_whose_actor_cannot_be_read_is_unavailable_and_the_others_work`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions.rs::one_free_connection_is_enough_for_a_move_a_command_and_the_way_back`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions.rs::a_deletion_waits_until_the_session_is_back`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/prompts.rs::prompts_leave_once_from_a_session_that_moved_with_a_draft`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/prompts.rs::prompts_leave_once_from_a_session_that_moved_with_a_queued_prompt`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/prompts.rs::a_prompt_of_an_actor_leaves_after_its_record_and_never_by_a_start`
+- Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests.rs::a_handoff_stores_its_record_and_the_queue_together_or_neither`
 - Verified-by: `test:components/store/src/store/session_fence_tests.rs::everything_that_moves_is_fenced`
 
 **Rollback of a release:** ledger format `SESSIONS` means "sessions are actors". A
@@ -1795,6 +1806,15 @@ Conditions for the tests and for the lane, decided on 2026-12-23:
     repeat shows the rows again, so a client also sees a commit whose answer was
     lost. The prompt route answers 503 then and keeps no result, so the same
     request can be made again.
+
+    **The maintenance of an operator.** `execution::recovery` replaces the
+    execution environment of a session. It pauses the queue at the actor before
+    it writes anything. If the pause is not certain, the operation fails with the
+    reason, the session goes on working in its environment, and the same request
+    can be made again. Each attempt is a pause of its own, so a repeat also
+    pauses a queue that the owner let go on. If a later step fails, the queue
+    stays paused. Automatic recovery does not pause, as in the Hub. Tests:
+    `client_commands/maintenance_tests.rs`.
 
     **A message for the running turn.** The actor remembers what the Controller
     does with the worker, so that no message goes two ways:
@@ -3001,8 +3021,7 @@ for the work of Stage 9). Their rows stay in the main Store until the last sessi
 moved, the Claude sessions included. Then one explicit command moves the whole domain.
 So a session takes no widget along when it moves or comes back, and no start moves
 them by itself. Nothing of that move is built before the first release that moves
-sessions is live. Its format is `WIDGETS`: 19 is kept for it, but it stays provisional
-until its reader ships.
+sessions is live. Its format is `WIDGETS`, provisional until its reader ships.
 
 Before the first session moves, tests cover a moved session that has a widget: a
 click, a Clear, the return and the purge.

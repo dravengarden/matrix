@@ -34,8 +34,7 @@ use super::{
 use crate::{
     actor_ledger::EffectOutcome,
     actor_runtime::{
-        ACCOUNT_REFUSED, EffectHandler as _, EffectHandlers, EffectReply, EffectRequest, PASSES,
-        Turn,
+        ACCOUNT_REFUSED, EffectHandler, EffectHandlers, EffectReply, EffectRequest, PASSES, Turn,
         tests::{Backend, Executor, Host, open, request},
     },
     machine_protocol::MachineCapacity,
@@ -202,7 +201,10 @@ impl Actors {
     }
 
     fn run(&mut self) {
-        let prompts = handler(&self.hub, &self.host);
+        self.run_with(handler(&self.hub, &self.host));
+    }
+
+    fn run_with(&mut self, prompts: impl EffectHandler) {
         let handlers = EffectHandlers::default().with("session", KIND, prompts);
         let stopped = self.stop.subscribe();
         let effects = self.host.clone().run_effects(handlers, stopped.clone());
@@ -790,11 +792,15 @@ fn copy(request: &EffectRequest) -> EffectRequest {
 }
 
 async fn ask(prompts: &Prompts, request: EffectRequest) -> EffectReply {
+    try_ask(prompts, request).await.unwrap()
+}
+
+async fn try_ask(prompts: &Prompts, request: EffectRequest) -> anyhow::Result<EffectReply> {
     let place = Arc::new(Semaphore::new(1)).try_acquire_owned();
     let place: OwnedSemaphorePermit = place.unwrap();
     let asked = prompts.dispatch_from(request, place);
     let asked = tokio::time::timeout(Duration::from_secs(60), asked).await;
-    asked.expect("the handler answers").unwrap()
+    asked.expect("the handler answers")
 }
 
 /// Sessions of the Hub and of actors, all of one Claude account after an
