@@ -7,12 +7,21 @@ use std::time::Duration;
 
 use super::hub::{Gate, Holds, HubController, hold_account};
 use super::machine::Machine;
-use super::{Controller as _, End};
+use super::{Controller as _, End, login};
 use crate::account_controls::AccountState;
 use crate::actor_ledger::Ledger;
+use crate::server::background_commands::{
+    CommandError, StartOutcome, StartParams, leased::tests as made_up, start_command,
+};
+use crate::server::capability_exposure::test_support::OWNER_ID;
 use crate::store::DomainPlace;
 use crate::store::account_controls::test_home;
+use crate::store::fixtures;
 use crate::store::preferences::faults::waiting_at;
+use crate::store::subagents::types::{
+    AdmitSubagentStart, AdmitSubagentStartOutcome, SubagentWorkspaceMode,
+};
+use crate::store::workflows::types::AdmitWorkflowOutcome;
 
 const SESSIONS: [&str; 3] = ["claude-0", "claude-1", "claude-2"];
 /// Longer than the time between two released sessions.
@@ -77,7 +86,12 @@ async fn in_turn(controller: &HubController, machine: &Machine) {
 
 /// The account is refused after the move has read the old rows, and before the ledger
 /// has them.
-async fn refused_during_the_move(controller: &HubController, dir: &Path, ledger: &Ledger) {
+async fn refused_during_the_move(
+    controller: &HubController,
+    dir: &Path,
+    ledger: &Ledger,
+    refused: impl Future<Output = ()>,
+) {
     let test = Arc::new(Barrier::new(2));
     let meet = || {
         tokio::task::block_in_place(|| {
@@ -89,13 +103,12 @@ async fn refused_during_the_move(controller: &HubController, dir: &Path, ledger:
     let moving = waiting_at("before the ledger commit", Arc::clone(&test), moving);
     let moving = tokio::spawn(moving);
     meet();
-    let state = Arc::clone(controller.state());
-    let refused = tokio::spawn(async move { hold_account(&state, SESSIONS[0]).await });
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert!(!refused.is_finished(), "stored during the move");
+    let mut refused = std::pin::pin!(refused);
+    let stored = tokio::time::timeout(Duration::from_millis(500), &mut refused).await;
+    assert!(stored.is_err(), "stored during the move");
     meet();
     moving.await.unwrap().unwrap();
-    refused.await.unwrap();
+    refused.await;
 }
 
 /// The hold is still there after the move and a restart, until the owner releases it.
@@ -106,7 +119,8 @@ async fn held_until_released(taken_during_the_move: bool) {
     let controller = in_use(dir, &machine).await;
     let (store, ledger) = (controller.store(), test_home::open(dir));
     if taken_during_the_move {
-        refused_during_the_move(&controller, dir, &ledger).await;
+        let refused = hold_account(controller.state(), SESSIONS[0]);
+        refused_during_the_move(&controller, dir, &ledger, refused).await;
     } else {
         hold_account(controller.state(), SESSIONS[0]).await;
         test_home::move_out(&store, &ledger, dir).await.unwrap();
@@ -176,4 +190,102 @@ async fn without_the_ledger_of_the_holds_nothing_is_sent() {
     // With it they go out, in turn and once.
     let controller = start(dir, &machine, test_home::home(dir), Some(&ledger)).await;
     in_turn(&controller, &machine).await;
+}
+
+/// What an account works on besides prompts: a command, a child agent and a workflow.
+/// Whether the account may start each of them.
+async fn other_work(controller: &HubController, operation: &str) -> [bool; 3] {
+    let store = controller.store();
+    let account = login::profile(&store).await.account_id;
+    let params = StartParams {
+        session_id: SESSIONS[0].into(),
+        owner_user_id: OWNER_ID.into(),
+        provider_account_id: account.as_str().into(),
+        target_machine_id: "host-a".into(),
+        workspace_root: "/w".into(),
+        source_path: None,
+        operation_id: operation.into(),
+        command: "make".into(),
+        cwd: None,
+        timeout_seconds: 60,
+        expected_clear_generation: None,
+    };
+    let command = match start_command(controller.state(), params).await {
+        Ok(StartOutcome::Running(_)) => true,
+        Err(CommandError::Refused { code, .. }) if code == "account_suspended" => false,
+        other => panic!("{operation}: {other:?}"),
+    };
+    let child = AdmitSubagentStart {
+        subagent_id: format!("sub-{operation}"),
+        parent_session_id: SESSIONS[0].into(),
+        child_session_id: format!("child-{operation}"),
+        operation_id: operation.into(),
+        args_hash: "hash".into(),
+        owner_user_id: OWNER_ID.into(),
+        provider_account_id: account.as_str().into(),
+        runtime_machine_id: login::MACHINE.into(),
+        target_machine_id: login::MACHINE.into(),
+        type_name: "general".into(),
+        role: "reader".into(),
+        workspace_mode: SubagentWorkspaceMode::Share,
+        model: None,
+        enable_write_tools: false,
+        enable_mcp_tools: false,
+        prompt_preview: "go".into(),
+        clear_generation: 0,
+        now_ms: 1,
+    };
+    let child = match store.admit_subagent_start(child).await.unwrap() {
+        AdmitSubagentStartOutcome::Admitted(_) => true,
+        AdmitSubagentStartOutcome::AccountUnavailable => false,
+        other => panic!("{operation}: {other:?}"),
+    };
+    let mut workflow = fixtures::workflow(&format!("wf-{operation}"), SESSIONS[0], 1);
+    workflow.owner_user_id = OWNER_ID.into();
+    workflow.provider_account_id = account.as_str().into();
+    let workflow = match store.admit_workflow(workflow).await.unwrap() {
+        AdmitWorkflowOutcome::Admitted(_) => true,
+        AdmitWorkflowOutcome::AccountStopped => false,
+        other => panic!("{operation}: {other:?}"),
+    };
+    [command, child, workflow]
+}
+
+/// The row that was left behind says that the account is free. It was held once the
+/// move had begun, so nothing starts by the old row, whoever reads it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_row_left_behind_starts_nothing_for_an_account_that_was_held_since() {
+    for held_during_the_move in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let dir = directory.path();
+        let machine = Machine::default();
+        let controller = in_use(dir, &machine).await;
+        let host = made_up::Machine::connect(controller.state(), made_up::Says::Started);
+        // Unlike a verification, this state also stops what is no prompt.
+        let suspended = || controller.signal_account(AccountState::Suspended, None);
+        suspended().await;
+        assert_eq!(other_work(&controller, "held").await, [false; 3]);
+        controller.release_account().await;
+        assert_eq!(other_work(&controller, "free").await, [true; 3]);
+        assert_eq!(host.starts(), 1);
+
+        let (store, ledger) = (controller.store(), test_home::open(dir));
+        if held_during_the_move {
+            refused_during_the_move(&controller, dir, &ledger, suspended()).await;
+        } else {
+            test_home::move_out(&store, &ledger, dir).await.unwrap();
+            suspended().await;
+        }
+        assert_eq!(other_work(&controller, "moved").await, [false; 3]);
+        assert_eq!(host.starts(), 1, "a command of a held account started");
+        controller.end(End::Release).await;
+
+        // The next process has only what is stored.
+        let controller = start(dir, &machine, test_home::home(dir), Some(&ledger)).await;
+        let host = made_up::Machine::connect(controller.state(), made_up::Says::Started);
+        assert_eq!(other_work(&controller, "restarted").await, [false; 3]);
+        assert_eq!(host.starts(), 0, "a command of a held account started");
+        assert_eq!(machine.settled().await.len(), SESSIONS.len());
+        controller.end(End::Release).await;
+    }
 }
