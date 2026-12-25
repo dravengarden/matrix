@@ -212,14 +212,21 @@ mod controller {
         match instrument {
             MAIN_THREAD_STALL_DURATION => Some(&["boot", "active", "context", "observed", "end"]),
             "cowboy.client.performance.ui_response.duration" => Some(&["paint", "ready", "end"]),
-            SESSION_SWITCH_DURATION => Some(&["shell", "first_screen", "history", "end"]),
+            SESSION_SWITCH_DURATION => Some(&["shell", "first_screen", "history", "paint", "end"]),
             TRANSCRIPT_SCROLLBACK_DURATION => Some(&["page", "mount_wait", "end"]),
             "cowboy.client.performance.prompt_input.duration" => {
                 Some(&["typing_frame", "ime_frame", "end"])
             }
-            "cowboy.client.performance.prompt_long_input.duration" => {
-                Some(&["event_timing", "input_delay", "end"])
-            }
+            "cowboy.client.performance.prompt_long_input.duration" => Some(&[
+                "event_timing",
+                "input_delay",
+                "input_delay_blocked",
+                "input_delay_unblocked",
+                "handlers",
+                "presentation",
+                "keydown",
+                "end",
+            ]),
             "cowboy.client.performance.transcript_stream.duration" => Some(&[
                 "peak_long_animation_frame",
                 "peak_attributed_script",

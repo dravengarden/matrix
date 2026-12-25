@@ -5,8 +5,17 @@ export const PERFORMANCE_TURNS_PER_CHECK = 4;
 // Transport age is independent of the idle check cadence.
 export const PERFORMANCE_TRANSPORT_MAX_AGE_MS = 15 * 60_000;
 
-export function periodicPerformanceCheck(check: () => void): () => void {
-  const timer = setInterval(check, PERFORMANCE_CHECK_MS);
+/** Label sets lose nothing by waiting, so an aggregating collector checks
+ * every fourth period and sends a quarter of the histogram records. */
+export const AGGREGATED_CHECK_PERIODS = 4;
+
+/** `check` reports whether it had an opportunity to deliver. A busy, hidden or
+ * retrying collector is asked again after one period, not after all of them. */
+export function periodicPerformanceCheck(check: () => boolean, periods = 1): () => void {
+  let elapsed = 0;
+  const timer = setInterval(() => {
+    if (++elapsed >= periods && check()) elapsed = 0;
+  }, PERFORMANCE_CHECK_MS);
   return () => clearInterval(timer);
 }
 
