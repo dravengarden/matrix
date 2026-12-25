@@ -3,10 +3,12 @@
 //! every other message is in one place, whatever step a kill hits.
 use axum::Extension;
 use axum::extract::{Json, Path as AtPath, State};
+use tokio::sync::Semaphore;
 
-use super::beginnings::{account, can_create, created, person, switch};
+use super::beginnings::{account, can_create, can_create_when, created, person, switch};
 use super::cancelling::{handed_over, person_of, save, seen, take_back, with_actors};
 use super::*;
+use crate::core::Status;
 use crate::server::claude_safety_tests::login::MACHINE;
 use crate::server::session_context;
 use crate::session_context::{NextAgent, read};
@@ -195,6 +197,40 @@ fn a_queued_prompt_that_starts_the_new_agent_is_not_there_twice() {
             let rows = [MOVED, id].map(|id| items_of(&controller, id));
             assert_eq!(json!(rows), json!([[[], []], [[], ["draft"]]]), "{there}");
             nothing_leaves(&machine, 1).await;
+            controller.end(End::Release).await;
+        });
+        gone(dir);
+    }
+}
+
+/// The workspace of the new agent takes long, so the message comes while the session is
+/// still starting. It leaves when the workspace is there, once, and nothing else does.
+#[test]
+fn the_first_message_waits_for_the_workspace_and_leaves_alike_in_the_hub() {
+    for there in [false, true] {
+        let (directory, machine) = new_one();
+        let dir = directory.path();
+        process(begins(dir, &machine, there));
+        gone(dir);
+        process(async {
+            let controller = runs(dir, &machine).await;
+            let ready = Arc::new(Semaphore::new(0));
+            can_create_when(&controller, true, Arc::clone(&ready)).await;
+            let receipt = sends(&controller, "op", json!({})).await;
+            assert_eq!(receipt["state"], "accepted", "{there}: {receipt}");
+            let id = receipt["session_id"].as_str().unwrap();
+            let hub = controller.hub();
+            assert_eq!(hub.is_actor_session(id), there);
+            nothing_leaves(&machine, 0).await;
+            assert_eq!(hub.status(id), Some(Status::Starting), "{there}");
+            assert_eq!(items_of(&controller, id)[0], [FIRST], "{there}");
+            ready.add_permits(1);
+            until("the message arrives", async || first(&machine) == 1).await;
+            nothing_leaves(&machine, 1).await;
+            let rows = [MOVED, id].map(|id| items_of(&controller, id));
+            let left = json!([[[], []], [[], ["draft", "waits"]]]);
+            assert_eq!(json!(rows), left, "{there}");
+            assert_eq!(machine.asked_to_start().len(), 1, "{there}: one start");
             controller.end(End::Release).await;
         });
         gone(dir);
