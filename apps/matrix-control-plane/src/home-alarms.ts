@@ -1,0 +1,81 @@
+import { ALARM_STATES } from "./alarm";
+import { causeOf, type HomeAlarm, type HomeAlarms, type StoredAlarm } from "./home-alarm";
+import type { Outbox } from "./outbox";
+import { rows, type Sql, word } from "./sql";
+
+const REMEMBERED_MS = 90 * 24 * 60 * 60_000;
+
+/**
+ * The alarms that Matrix hands over through the reporter. Each state of an incident is told
+ * once. It is stored together with its place in the outbox, and only then confirmed. An
+ * alarm that is not in a report any more means nothing: only "resolved" ends one.
+ */
+export class HomeAlarmBook {
+  readonly #sql: Sql;
+  readonly #outbox: Outbox;
+
+  constructor(sql: Sql, outbox: Outbox) {
+    this.#sql = sql;
+    this.#outbox = outbox;
+    sql.exec(`CREATE TABLE IF NOT EXISTS home_alarm (
+      node TEXT NOT NULL,
+      incident TEXT NOT NULL,
+      state TEXT NOT NULL,
+      changed_ms INTEGER NOT NULL,
+      PRIMARY KEY (node, incident)
+    ) STRICT, WITHOUT ROWID`);
+  }
+
+  receive(node: string, alarms: NonNullable<HomeAlarms>, now: number): StoredAlarm[] {
+    // Within one report as well, the beginning comes before the end.
+    const entries = alarms.entries.toSorted(
+      (a, b) => ALARM_STATES.indexOf(a.state) - ALARM_STATES.indexOf(b.state),
+    );
+    for (const entry of entries) this.#take(node, entry, now);
+    return entries.map(({ incident, state }) => ({ incident, state }));
+  }
+
+  forget(node: string): void {
+    this.#sql.exec("DELETE FROM home_alarm WHERE node = ?", node);
+  }
+
+  #take(node: string, entry: HomeAlarm, now: number): void {
+    const { incident, state } = entry;
+    const [last] = rows(
+      this.#sql,
+      "SELECT state FROM home_alarm WHERE node = ? AND incident = ?",
+      node,
+      incident,
+    );
+    const before = last === undefined ? null : word(last, "state", ALARM_STATES);
+    if (before === "resolved" || before === state) return;
+    this.#sql.exec(
+      `INSERT INTO home_alarm (node, incident, state, changed_ms) VALUES (?, ?, ?, ?)
+       ON CONFLICT (node, incident) DO UPDATE SET state = excluded.state,
+         changed_ms = excluded.changed_ms`,
+      node,
+      incident,
+      state,
+      now,
+    );
+    this.#sql.exec("DELETE FROM home_alarm WHERE changed_ms < ?", now - REMEMBERED_MS);
+    const cause = causeOf(entry);
+    this.#outbox.add(
+      {
+        v: 1,
+        id: crypto.randomUUID(),
+        incident,
+        home: node,
+        // Nobody here knows how urgent it is.
+        priority: cause.kind === "unknown" ? "P2" : entry.priority,
+        ...cause,
+        state,
+        target: entry.target.type === "home" ? { type: "home", alias: node } : entry.target,
+        counts: { pending: entry.pending },
+        opened_at: entry.opened_at,
+        at: entry.at,
+      },
+      now,
+    );
+  }
+}

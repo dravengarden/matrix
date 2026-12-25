@@ -1,10 +1,12 @@
 import { Database } from "bun:sqlite";
 import { generateKeyPairSync, type KeyObject, sign } from "node:crypto";
 import type { Alarm, Delivery, Receiver } from "../src/alarm";
+import type { HomeAlarm, HomeAlarms, StoredAlarm } from "../src/home-alarm";
 import { Outbox } from "../src/outbox";
 import { Presence } from "../src/presence";
 import {
   type MatrixAnswer,
+  type NodeState,
   type Report,
   type ReportAnswer,
   SIGNATURE_HEADER,
@@ -27,6 +29,31 @@ export function newReport(node: string, at: number, change: Partial<Report> = {}
     health: { uptime_s: 1, load1_milli: 2, mem_free_mib: 3, disk_free_mib: 4 },
     ...change,
   };
+}
+
+export function accepted(state: NodeState, stored: readonly StoredAlarm[] = []): ReportAnswer {
+  return { accepted: true, state, alarms: { v: 1, stored } };
+}
+
+/** An entry as Matrix gives it, `number` makes its incident. */
+export function newEntry(number: number, change: Partial<HomeAlarm> = {}): HomeAlarm {
+  return {
+    incident: `00000000-0000-4000-8000-${String(number).padStart(12, "0")}`,
+    state: "opened",
+    priority: "P2",
+    kind: "work_held",
+    reason: "lane",
+    work: "waits",
+    target: { type: "session", alias: String(number) },
+    pending: 14,
+    opened_at: "2025-12-31T23:59:00.000Z",
+    at: "2025-12-31T23:59:00.000Z",
+    ...change,
+  };
+}
+
+export function listed(...entries: HomeAlarm[]): NonNullable<HomeAlarms> {
+  return { complete: true, more: 0, broken: 0, entries };
 }
 
 export interface NodeKey {
@@ -132,6 +159,14 @@ export class Simulation implements Receiver {
       this.#schedule();
     }
     throw new Error("the timer does not come to rest");
+  }
+
+  /** One report each minute, each with these alarms. */
+  async runWith(minutes: number, node: string, alarms: HomeAlarms): Promise<void> {
+    for (let minute = 0; minute < minutes; minute++) {
+      this.report(node, { alarms });
+      await this.pass(MINUTE);
+    }
   }
 
   /** One report each minute. */
