@@ -143,6 +143,7 @@ session_active_spec
 session_agent_advances
 session_agent_segments
 session_agents
+session_births
 session_cache_events
 session_doc_snapshots
 session_draft_transfers

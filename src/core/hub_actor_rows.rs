@@ -276,6 +276,56 @@ impl Hub {
         Some(free.map(|draft| draft.row.clone()).collect())
     }
 
+    /// A draft of an actor's session, and whether a steer or a move has it.
+    ///
+    /// # Errors
+    /// When the rows of the session are not known now.
+    pub fn actor_draft(
+        &self,
+        session_id: &str,
+        identity: &str,
+    ) -> Result<Option<(QueuedMessage, bool)>, &'static str> {
+        let actors = self.inner.actor_sessions.lock();
+        let rows = actors.rows.get(session_id).filter(|rows| rows.complete());
+        let rows = rows.ok_or("The messages of this session cannot be read now; try again")?;
+        let is =
+            |row: &&ActorRow| row.row.id == identity || row.row.cmid.as_deref() == Some(identity);
+        let draft = rows.drafts.iter().find(is);
+        Ok(draft.map(|draft| (draft.row.clone(), draft.in_use)))
+    }
+
+    /// A queued message of an actor's session that a client may use up.
+    pub(in crate::core) fn actor_queued(
+        &self,
+        session_id: &str,
+        id: &str,
+    ) -> Option<QueuedMessage> {
+        let actors = self.inner.actor_sessions.lock();
+        let rows = actors.rows.get(session_id)?;
+        let row = rows.queue.iter().find(|row| row.row.id == id)?;
+        let notice = (row.row.cmid.as_deref())
+            .is_some_and(crate::agent_model::is_runtime_ledger_notice_cmid);
+        (row.text && !row.in_use && !notice).then(|| row.row.clone())
+    }
+
+    /// Whether the message `cmid` still waits, nothing is on its way, and nothing
+    /// else waits than the rows `carried` over with it.
+    pub(in crate::core) fn actor_waits_only_with(
+        &self,
+        session_id: &str,
+        cmid: &str,
+        carried: &[String],
+    ) -> bool {
+        let actors = self.inner.actor_sessions.lock();
+        let rows = actors.rows.get(session_id).filter(|rows| rows.complete());
+        let Some(rows) = rows.filter(|rows| rows.sent.is_none()) else {
+            return false;
+        };
+        let is = |row: &ActorRow| row.row.cmid.as_deref() == Some(cmid);
+        let known = |row: &ActorRow| is(row) || carried.contains(&row.item);
+        rows.queue.iter().any(is) && rows.queue.iter().all(|row| known(row) && !row.in_use)
+    }
+
     /// The item that a client means by this ID.
     #[must_use]
     pub fn actor_item(&self, session_id: &str, id: &str) -> String {

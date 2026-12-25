@@ -14,8 +14,13 @@ use crate::scheduler::TimersForTest;
 use actor::{Command, Effect, Origin, Text};
 use tokio::sync::mpsc;
 
+mod changes;
+
 const S: &str = "s";
 const RUNS: u64 = 5_000;
+/// These differed once: the order of the owner's drafts before an automatic prompt, and
+/// a restart that no longer alone keeps the session from going on.
+const DIFFERED: [u64; 2] = [43_376, 208_889];
 const STEPS: usize = 60;
 const HOUR: i64 = 3_600_000;
 
@@ -80,6 +85,30 @@ type Row = (
     Option<(i64, bool)>,
     Option<Option<String>>,
 );
+
+fn hub_row(row: &QueuedMessage) -> Row {
+    let schedule = row.schedule.as_ref();
+    (
+        row.text.clone(),
+        own_cmid(row.cmid.as_ref()),
+        row.origin.as_ref().map(origin),
+        row.initiator.as_ref().map(origin),
+        schedule.map(|it| (it.fire_at_ms, it.delivery == Delivery::Front)),
+        row.explicit.as_ref().map(|held| held.command.clone()),
+    )
+}
+
+fn item_row(item: &actor::Item, texts: &HashMap<String, String>) -> Row {
+    let schedule = item.schedule.as_ref();
+    (
+        texts[&item.id].clone(),
+        own_cmid(item.cmid.as_ref()),
+        item.origin.clone(),
+        item.by.clone(),
+        schedule.map(|it| (it.at_ms, it.delivery == actor::Delivery::Front)),
+        item.request.as_ref().map(|held| held.command.clone()),
+    )
+}
 
 #[derive(Debug, PartialEq)]
 struct Seen {
@@ -297,17 +326,6 @@ impl Pair {
         if self.state.queue.is_empty() {
             self.hub.clear_idle_resource_wait(S);
         }
-        let row = |row: &QueuedMessage| -> Row {
-            let schedule = row.schedule.as_ref();
-            (
-                row.text.clone(),
-                own_cmid(row.cmid.as_ref()),
-                row.origin.as_ref().map(origin),
-                row.initiator.as_ref().map(origin),
-                schedule.map(|it| (it.fire_at_ms, it.delivery == Delivery::Front)),
-                row.explicit.as_ref().map(|held| held.command.clone()),
-            )
-        };
         let restart = self.hub.setting(&format!(
             "{}{S}",
             settings_keys::SESSION_AUTOMATIC_RESTART_PREFIX
@@ -325,8 +343,8 @@ impl Pair {
                 stop: s.exit_flags,
                 paused: s.meta.paused,
                 hold: s.delivery_hold.clone(),
-                queue: s.queue.iter().map(row).collect(),
-                drafts: s.drafts.iter().map(row).collect(),
+                queue: s.queue.iter().map(hub_row).collect(),
+                drafts: s.drafts.iter().map(hub_row).collect(),
                 deferred: (s.deferred_scheduled_drafts.iter())
                     .filter_map(|id| text(s, id))
                     .collect(),
@@ -351,17 +369,7 @@ impl Pair {
             unattended: unattended.unwrap_or(0),
             ..hub
         };
-        let item = |item: &actor::Item| -> Row {
-            let schedule = item.schedule.as_ref();
-            (
-                self.texts[&item.id].clone(),
-                own_cmid(item.cmid.as_ref()),
-                item.origin.clone(),
-                item.by.clone(),
-                schedule.map(|it| (it.at_ms, it.delivery == actor::Delivery::Front)),
-                item.request.as_ref().map(|held| held.command.clone()),
-            )
-        };
+        let item = |item: &actor::Item| item_row(item, &self.texts);
         let s = &self.state;
         let listed = |id: &String| {
             let mut items = s.queue.iter().chain(&s.drafts);
@@ -1114,7 +1122,7 @@ impl Pair {
 fn compare(new: impl Fn() -> Pair) {
     // Every seed that differs, so that one run shows them all.
     let mut differ = Vec::new();
-    for seed in 1..=RUNS {
+    for seed in (1..=RUNS).chain(DIFFERED) {
         let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
         let mut pair = new();
         for step in 0..STEPS {

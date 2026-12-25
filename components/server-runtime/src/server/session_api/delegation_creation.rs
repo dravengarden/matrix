@@ -127,15 +127,7 @@ pub(super) async fn apply_agent_creation_settings(
     {
         return Err("invalid_argument".into());
     }
-    let package = (target.provider == "codex" || task.as_ref().is_some_and(|t| t.launch.is_some()))
-        .then(|| {
-            state.provider_catalog.package(
-                &target.provider,
-                &target.provider_version,
-                &target.provider_generation_digest,
-            )
-        })
-        .flatten();
+    let package = pinned_package(state, &target, task.as_ref());
     let runtime_supports_delegation =
         runtime_supports_delegation(&state.runtime_router, &target.machine_id);
     apply_pinned_agent_settings(
@@ -146,6 +138,37 @@ pub(super) async fn apply_agent_creation_settings(
         runtime_supports_delegation,
     )
     .await
+}
+
+fn pinned_package(
+    state: &AppState,
+    target: &crate::core::SessionMeta,
+    task: Option<&SessionDelegationTask>,
+) -> Option<ProviderPackage> {
+    (target.provider == "codex" || task.is_some_and(|task| task.launch.is_some()))
+        .then(|| {
+            state.provider_catalog.package(
+                &target.provider,
+                &target.provider_version,
+                &target.provider_generation_digest,
+            )
+        })
+        .flatten()
+}
+
+/// The options of a session that an agent creates. `hub` has the session.
+pub(in crate::server) fn choose_for_agent(
+    state: &AppState,
+    hub: &Hub,
+    session: &str,
+    inheritance: &SessionCreationInheritance,
+) -> Result<(), String> {
+    let target = hub.session_info(session).ok_or("the session is missing")?;
+    let task = CREATION_DELEGATION_TASK.try_with(Clone::clone).ok();
+    let task = task.filter(|task| task.matches(Some(inheritance), &target.meta.provider));
+    let package = pinned_package(state, &target.meta, task.as_ref());
+    let launch = task.as_ref().and_then(|task| task.launch.as_ref());
+    apply_agent_spawn_preferences(hub, &target.meta, true, package.as_ref(), launch).map(drop)
 }
 
 fn runtime_supports_delegation(router: &RuntimeRouter, machine_id: &str) -> bool {
@@ -184,6 +207,9 @@ async fn apply_pinned_agent_settings(
             }
         }
         state.hub.set_setting(key, setting);
+    }
+    if state.hub.is_actor_session(&target.id) {
+        return Ok(()); // Its actor began with them.
     }
     let launch = task.and_then(|task| task.launch.as_ref());
     let changed = apply_agent_spawn_preferences(&state.hub, target, true, package, launch)?;
@@ -564,10 +590,14 @@ mod tests {
             ("spawned", None, &current, true, false),
         ] {
             let target = fixture.add(id, "codex", false).await;
-            let guard =
-                InheritancePreparation::hold_required(&state.workspace_preparations, id, true)
-                    .unwrap()
-                    .unwrap();
+            let guard = InheritancePreparation::hold_required(
+                state,
+                |state| &state.workspace_preparations,
+                id,
+                true,
+            )
+            .unwrap()
+            .unwrap();
             apply_pinned_agent_settings(state, &target, task, Some(package), runtime_supported)
                 .await
                 .unwrap();

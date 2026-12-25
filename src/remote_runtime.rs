@@ -32,7 +32,7 @@ use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::core::{Event, Hub, Status, config_option_accepts};
+use crate::core::{Event, Hub, Status, config_option_accepts, wait_reason};
 
 pub mod account_gate;
 pub mod account_stop;
@@ -65,6 +65,7 @@ mod pending_commands;
 mod prompt_tracking;
 mod protocol_gate;
 pub mod pump_observation;
+mod refused_start;
 mod reset_admission;
 mod reset_lifecycle;
 pub mod session_agent_advance;
@@ -252,6 +253,8 @@ pub struct Shared {
     /// before the Machine reported its launch. A rejected declaration
     /// restores `Exited`; any worker snapshot replaces the projection.
     optimistic_revivals: Mutex<HashSet<String>>,
+    /// Workers the Machine reported on another release than their session's.
+    other_releases: refused_start::OtherReleases,
     highwaters: Mutex<Arc<RuntimeHighwaters>>,
     /// Per-connection earliest unresolved `runtime_seq` per `(session_id, worker_epoch)`.
     /// Withholds cumulative `Frame::Ack` and out-of-order projection past any
@@ -415,6 +418,7 @@ impl RemoteRuntime {
                 reset_terminated_epochs: Mutex::new(HashSet::new()),
                 reset_replacements: Mutex::new(HashMap::new()),
                 optimistic_revivals: Mutex::new(HashSet::new()),
+                other_releases: refused_start::OtherReleases::default(),
                 highwaters: Mutex::new(Arc::new(RuntimeHighwaters::new())),
                 unresolved_highwater_floors: Mutex::new(HashMap::new()),
                 snapshot_admission: native_admission::SnapshotAdmission::default(),
@@ -527,6 +531,7 @@ impl RemoteRuntime {
                 reset_terminated_epochs: Mutex::new(HashSet::new()),
                 reset_replacements: Mutex::new(HashMap::new()),
                 optimistic_revivals: Mutex::new(HashSet::new()),
+                other_releases: refused_start::OtherReleases::default(),
                 highwaters: Mutex::new(Arc::new(RuntimeHighwaters::new())),
                 unresolved_highwater_floors: Mutex::new(HashMap::new()),
                 snapshot_admission: native_admission::SnapshotAdmission::default(),
@@ -2494,6 +2499,7 @@ async fn apply_command_ack(
     command: Option<CoreCommand>,
     parked_ambiguous: bool,
 ) {
+    let reason = refused_start::explain(shared, &session_id, reason);
     snapshot::clear_departing_cleanup_on_ack(
         shared,
         &session_id,
@@ -2569,7 +2575,8 @@ async fn apply_command_ack(
         && shared.optimistic_revivals.lock().remove(&session_id)
         && shared.hub.status(&session_id) == Some(Status::Starting)
     {
-        shared.hub.set_status(&session_id, Status::Exited, None);
+        let why = reason.clone().filter(|why| wait_reason::refused_start(why));
+        shared.hub.set_status(&session_id, Status::Exited, why);
     }
     if accepted && matches!(&command, Some(CoreCommand::Prompt { .. })) {
         let of = crate::core::Of::Command(&command_id);
