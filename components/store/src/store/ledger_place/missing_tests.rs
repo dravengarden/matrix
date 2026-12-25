@@ -88,6 +88,10 @@ async fn case<D: Domain>(ended: Ended) {
     let mark = store.moved_mark::<D>().await.unwrap();
     let mark = mark.map_or(MOVING.to_owned(), |mark| mark.replace(MOVED, MOVING));
     store.set_moved_mark::<D>(Some(&mark)).await.unwrap();
+    // Those that move together have the same mark.
+    for name in D::TOGETHER {
+        store.set_mark(name, Some(&mark)).await.unwrap();
+    }
     drop((store, open));
     let unfinished = mark;
 

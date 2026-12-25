@@ -333,6 +333,7 @@ impl Store {
 impl Domain for WatchTables {
     const FORMAT: u32 = ledger_format::WORK;
     const REPEATS: bool = true;
+    const TOGETHER: &'static [&'static str] = &crate::store::notices::moving::WORK;
     /// Each with the session that waits.
     type Rows = Vec<(String, Watch)>;
 

@@ -179,3 +179,70 @@ async fn an_end_that_is_not_noted_leaves_no_half_view() {
         assert_eq!(dump(&host.db), rows, "{to:?}");
     }
 }
+
+/// The five are noted in one commit. If one mark or one generation is another one, by
+/// damage or by hand, no part of the work is read, and nothing is changed.
+#[tokio::test]
+async fn one_mark_that_does_not_fit_closes_all_of_the_work() {
+    for place in WAYS {
+        let dir = tempfile::tempdir().unwrap();
+        let (host, _) = Host::moved(dir.path()).await;
+        if place == DomainPlace::Main {
+            host.goes(place).await;
+        }
+        let names = host.store.notice_places().await.map(|(name, _)| name);
+        let right = host.store.mark("tasks").await.unwrap();
+        let mut wrong = vec![Some("moved:other".to_owned()), Some("moving:other".into())];
+        if let Some(right) = &right {
+            wrong.extend([
+                None,
+                Some("moved".into()),
+                Some(right.replace("moved", "moving")),
+            ]);
+        }
+        let mut host = host;
+        for mark in wrong {
+            let mark = mark.as_deref();
+            host.store.set_mark("tasks", mark).await.unwrap();
+            // Also not by a second start.
+            for _ in 0..2 {
+                drop(host);
+                host = Host::open(dir.path()).await;
+                for (name, found) in host.store.notice_places().await {
+                    assert_eq!(found, DomainPlace::Lost, "{place:?} {mark:?}: {name}");
+                }
+                for name in names {
+                    let now = host.store.mark(name).await.unwrap();
+                    let was = if name == "tasks" {
+                        mark
+                    } else {
+                        right.as_deref()
+                    };
+                    assert_eq!(now.as_deref(), was, "{place:?}: {name}");
+                }
+            }
+            host.store
+                .set_mark("tasks", right.as_deref())
+                .await
+                .unwrap();
+            drop(host);
+            host = Host::open(dir.path()).await;
+            assert_eq!(host.store.work_place().await, place);
+        }
+        if place == DomainPlace::Home {
+            // The same in the ledger.
+            for name in names {
+                let other = format!("UPDATE core_{name}_moved SET generation='other'");
+                host.ledger_file().execute(&other, []).unwrap();
+                drop(host);
+                host = Host::open(dir.path()).await;
+                for (found_in, found) in host.store.notice_places().await {
+                    assert_eq!(found, DomainPlace::Lost, "{name}: {found_in}");
+                }
+                let generation = right.as_deref().unwrap().split_once(':').unwrap().1;
+                let back = format!("UPDATE core_{name}_moved SET generation='{generation}'");
+                host.ledger_file().execute(&back, []).unwrap();
+            }
+        }
+    }
+}

@@ -4635,7 +4635,9 @@ nothing is open, and only for a request (`components/store/src/store/notices/ask
   Store have the same one). The work can go there and back again and again, so an older
   copy of either store could look right. If a start finds work in the ledger with another
   generation than the mark, or without a mark, all of it is unavailable, as without a
-  ledger. A person then puts back the two stores that belong together. A copy of the
+  ledger. The five are judged together before one of them is used, so one mark or one
+  generation that does not fit closes all of the work, and nothing is changed
+  (`ledger_place/fits.rs`). A person then puts back the two stores that belong together. A copy of the
   same move is not recognized, as with every restored ledger.
 - **No row is deleted while both stores have it.** From the first mark until the end is
   noted, the main Store refuses each deletion of a row of this work, and of what it
@@ -4667,6 +4669,7 @@ nothing is open, and only for a request (`components/store/src/store/notices/ask
 - Verified-by: `test:components/store/src/store/notices/orders_tests.rs::a_copy_from_before_another_move_is_not_taken`
 - Verified-by: `test:components/store/src/store/notices/orders_tests.rs::no_row_is_deleted_during_a_move`
 - Verified-by: `test:components/store/src/store/notices/orders_tests.rs::an_end_that_is_not_noted_leaves_no_half_view`
+- Verified-by: `test:components/store/src/store/notices/orders_tests.rs::one_mark_that_does_not_fit_closes_all_of_the_work`
 - Verified-by: `test:components/server-runtime/src/server/work_commands/tests/startup.rs::a_controller_start_takes_the_work_there_and_back`
 
 ##### The actor `notices:<session>`

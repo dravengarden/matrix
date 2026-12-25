@@ -556,6 +556,7 @@ fn all_approvals(db: &Connection) -> Result<Vec<Approval>> {
 impl Domain for CallTables {
     const FORMAT: u32 = ledger_format::WORK;
     const REPEATS: bool = true;
+    const TOGETHER: &'static [&'static str] = &crate::store::notices::moving::WORK;
     type Rows = Rows;
 
     fn place(store: &Store) -> &Place<Self> {
