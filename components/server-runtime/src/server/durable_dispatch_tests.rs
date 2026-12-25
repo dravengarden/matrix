@@ -553,6 +553,52 @@ async fn a_claude_handoff_during_another_queue_commit_is_not_sent_again() {
     );
 }
 
+/// The record of a prompt and the queue without it are one transaction. When it
+/// fails at either write, neither is there.
+#[tokio::test]
+async fn a_handoff_stores_its_record_and_the_queue_together_or_neither() {
+    for broken in [
+        None,
+        Some("UPDATE OF queue ON sessions"),
+        Some("INSERT ON settings WHEN NEW.key LIKE '%in_flight%'"),
+    ] {
+        let mut first = Controller::start().await;
+        let parked = Some("parked".to_owned());
+        (first.hub).add_draft(SESSION, "parked".into(), vec![], parked, PERSON);
+        first.submit("sent");
+        first.submit("next");
+        let req = first.dispatched().await;
+        first.stored().await;
+        let texts = async |store: &crate::store::Store| {
+            let row = store.load_all().await.unwrap().remove(0);
+            [row.queue, row.drafts].map(|rows| rows.into_iter().map(|m| m.text).collect::<Vec<_>>())
+        };
+        let before = texts(&first.store).await;
+        assert_eq!(before, [vec!["sent", "next"], vec!["parked"]]);
+        if let Some(at) = broken {
+            let trigger =
+                format!("CREATE TRIGGER no BEFORE {at} BEGIN SELECT RAISE(ABORT,'broken'); END");
+            first.store.execute_for_test(&trigger).await.unwrap();
+        }
+        let prompt = serde_json::json!({"text": req.text, "cmid": req.cmid});
+        let ack = (first.hub)
+            .admit_durable_in_flight_prompt(SESSION, "command", prompt)
+            .unwrap()
+            .unwrap();
+        let sendable = matches!(ack.await, Ok(Ok(true)));
+        assert_eq!(sendable, broken.is_none(), "{broken:?}");
+        let state = first.store.load_in_flight_prompt_state(SESSION).await;
+        let recorded = !state.unwrap().prompts.is_empty();
+        assert_eq!(recorded, broken.is_none(), "{broken:?}");
+        let after = texts(&first.store).await;
+        if broken.is_none() {
+            assert_eq!(after, [vec!["next"], vec!["parked"]]);
+        } else {
+            assert_eq!(after, before, "{broken:?}");
+        }
+    }
+}
+
 /// Notice transactions write a queue snapshot of their own under the commit
 /// lock; a handoff they overlap waits for them and removes what they stored.
 #[tokio::test]

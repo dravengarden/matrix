@@ -1258,6 +1258,12 @@ the session that moves now. A session that has reasons to stay is counted with t
 other error ends the run. The counted form takes only sessions of the allowed Providers
 that were never with an actor. The run is not stored, so a restart ends it.
 
+**The old row and the record of a prompt.** The main Store still gets the record of a
+prompt before its worker does, and without that record the prompt does not leave. For a
+session of the Hub the queue without the prompt goes into the same transaction. For an
+actor's session only the record is written (`admit_durable_in_flight_prompt`): its queue is
+in the ledger, and the old row keeps what it had at the move.
+
 **Upgrades.** A session with an actor takes a new Provider release as before, by a
 reload of its idle worker or by a new binding while it has none. The wish "when idle"
 is a setting of the Hub, which a move does not touch, and the offer shows it. Nothing
@@ -1309,6 +1315,10 @@ back at once.
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions.rs::a_session_whose_actor_cannot_be_read_is_unavailable_and_the_others_work`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions.rs::one_free_connection_is_enough_for_a_move_a_command_and_the_way_back`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions.rs::a_deletion_waits_until_the_session_is_back`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/prompts.rs::prompts_leave_once_from_a_session_that_moved_with_a_draft`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/prompts.rs::prompts_leave_once_from_a_session_that_moved_with_a_queued_prompt`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/prompts.rs::a_prompt_of_an_actor_leaves_after_its_record_and_never_by_a_start`
+- Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests.rs::a_handoff_stores_its_record_and_the_queue_together_or_neither`
 - Verified-by: `test:components/store/src/store/session_fence_tests.rs::everything_that_moves_is_fenced`
 
 **Rollback of a release:** ledger format `SESSIONS` means "sessions are actors". A

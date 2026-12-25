@@ -16,7 +16,12 @@ pub(super) const MACHINE: &str = "hawk";
 
 const LOGIN: &str = "claude-safety-login";
 const LOGIN_AGAIN: &str = "claude-safety-login-again";
-const METHOD: &str = "claude-subscription";
+const LOGIN_TO_CODEX: &str = "codex-safety-login";
+
+/// The Provider, how one signs in, and who knows the identity.
+type Kind = (&'static str, &'static str, &'static str);
+const CLAUDE: Kind = ("claude-code", "claude-subscription", "claude-ai");
+const CODEX: Kind = ("codex", "chatgpt-subscription", "chatgpt");
 
 pub(super) async fn sign_in(store: &Store, directory: &Path) {
     let key = crate::machine_auth::MachineIdentity::load_or_create(directory).unwrap();
@@ -29,22 +34,39 @@ pub(super) async fn sign_in(store: &Store, directory: &Path) {
         .consume_machine_enrollment(&token, key.public_key(), &recipient)
         .await
         .unwrap();
+    let account = create(store, "claude-code", 0).await;
+    let login = begin(store, (LOGIN, CLAUDE), account, &recipient).await;
+    finish(store, login).await;
+}
+
+/// The same for an account of Codex, once this Machine has the one of Claude.
+pub(super) async fn sign_in_to_codex(store: &Store) -> NativeProfileReceipt {
+    let revision = store.provider_accounts(OWNER_ID).await.unwrap().revision;
+    let account = create(store, "codex", revision).await;
+    let recipient = store.machine_encryption_public_key(MACHINE).await.unwrap();
+    let login = (LOGIN_TO_CODEX, CODEX);
+    let login = begin(store, login, account, &recipient.unwrap()).await;
+    let profile = login.completion.profile.clone();
+    finish(store, login).await;
+    profile
+}
+
+async fn create(store: &Store, provider: &str, expected_revision: i64) -> ProviderAccountId {
     let account = Mutation {
-        expected_revision: 0,
+        expected_revision,
         change: Change::Create {
-            provider_id: "claude-code".into(),
+            provider_id: provider.into(),
             label: "Fixture".into(),
         },
     };
     let MutationResult::Applied(created) = store
-        .mutate_provider_accounts(OWNER_ID, "claude-safety-account", &account)
+        .mutate_provider_accounts(OWNER_ID, &format!("{provider}-safety-account"), &account)
         .await
         .unwrap()
     else {
         panic!("the account was not created");
     };
-    let login = begin(store, LOGIN, created.account_id.clone(), &recipient).await;
-    finish(store, login).await;
+    created.account_id.clone()
 }
 
 /// The owner signs in to the same account again: a new credential generation.
@@ -58,7 +80,7 @@ pub(super) async fn sign_in_again(store: &Store) {
 pub(super) async fn begin_again(store: &Store) -> Started {
     let account = profile(store).await.account_id;
     let recipient = store.machine_encryption_public_key(MACHINE).await.unwrap();
-    begin(store, LOGIN_AGAIN, account, &recipient.unwrap()).await
+    begin(store, (LOGIN_AGAIN, CLAUDE), account, &recipient.unwrap()).await
 }
 
 /// A sign-in whose identity is still to be verified.
@@ -70,7 +92,7 @@ pub(super) struct Started {
 
 async fn begin(
     store: &Store,
-    login: &'static str,
+    (login, (provider, method, authority)): (&'static str, Kind),
     account_id: ProviderAccountId,
     recipient: &str,
 ) -> Started {
@@ -79,7 +101,7 @@ async fn begin(
         machine_id: MACHINE.into(),
         provider_version: "1.0.0".into(),
         generation_digest: format!("sha256:{}", "a".repeat(64)),
-        method: METHOD.into(),
+        method: method.into(),
     };
     let claim = store
         .claim_native_provider_login(OWNER_ID, login, &request)
@@ -98,7 +120,7 @@ async fn begin(
         recipient_fingerprint: scope.recipient_fingerprint,
         profile: NativeProfileReceipt {
             account_id: request.account_id,
-            provider_id: "claude-code".into(),
+            provider_id: provider.into(),
             request_id: claim.receipt.request_id,
             generation: claim.receipt.native_generation.unwrap(),
             method: request.method,
@@ -106,7 +128,7 @@ async fn begin(
             generation_digest: request.generation_digest,
             auth_contract_fingerprint: format!("sha256:{}", "c".repeat(64)),
             identity: NativeIdentity {
-                authority: "claude-ai".into(),
+                authority: authority.into(),
                 subject: "fixture".into(),
                 tenant: Some("fixture".into()),
             },
