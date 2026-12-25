@@ -2072,8 +2072,7 @@
     "call:rollback_parity": 1
   },
   "components/store/src/store/portolan.rs": {
-    "call:push_documents": 1,
-    "sql:update:provider_account_registries": 1
+    "call:push_documents": 1
   },
   "components/store/src/store/portolan/defaults.rs": {
     "call:persist_defaults": 1,
@@ -2124,8 +2123,7 @@
     "call:set_enabled": 1,
     "sql:insert_into:provider_account_operations": 1,
     "sql:insert_into:provider_account_registries": 1,
-    "sql:update:provider_account_grants": 2,
-    "sql:update:provider_account_registries": 1
+    "sql:update:provider_account_grants": 2
   },
   "components/store/src/store/provider_accounts/browser_placements.rs": {
     "sql:delete_from:provider_account_operations": 1,
@@ -2197,6 +2195,10 @@
     "call:mark_portable": 1,
     "sql:update:provider_account_registries": 3
   },
+  "components/store/src/store/provider_accounts/registry_rows.rs": {
+    "sql:insert_into:provider_account_registries": 1,
+    "sql:update:provider_account_registries": 3
+  },
   "components/store/src/store/provider_accounts/revocation/account_removals.rs": {
     "call:record_provider_account_removal_inner": 1,
     "sql:update:provider_account_operations": 1,
@@ -2235,8 +2237,7 @@
     "call:record_provider_account_agent_stop": 1,
     "call:record_provider_account_stop_inner": 1,
     "sql:insert_into:provider_account_agent_stops": 1,
-    "sql:insert_into:provider_account_stops": 1,
-    "sql:update:provider_account_registries": 2
+    "sql:insert_into:provider_account_stops": 1
   },
   "components/store/src/store/provider_reload.rs": {
     "call:mark_reload_stop_attempted": 2,
@@ -2547,9 +2548,8 @@
     "call:insert_subagent_turn_tx": 1
   },
   "components/store/src/store/supply/extensions.rs": {
-    "sql:insert_into:provider_account_registries": 1,
+    "call:create_registry": 1,
     "sql:insert_into:provider_accounts": 1,
-    "sql:update:provider_account_registries": 1,
     "sql:update:provider_accounts": 1
   },
   "components/store/src/store/task_notifications.rs": {

@@ -3,6 +3,7 @@ use super::{StorageBackend, Store};
 use crate::provider_account::{NativeIdentity, ProviderAccountId};
 use crate::store::observed_sql as sql;
 use anyhow::Result;
+use registry_rows::RegistryRows as _;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -17,6 +18,7 @@ pub mod legacy_cards;
 mod legacy_cleanup;
 pub mod logins;
 pub mod portable;
+pub(in crate::store) mod registry_rows;
 pub mod revocation;
 pub mod transitions;
 
@@ -457,22 +459,9 @@ impl Registry {
 
 impl Store {
     pub async fn provider_accounts(&self, owner: &str) -> Result<Registry> {
-        macro_rules! read {
-            ($db:expr) => {
-                sql::query_scalar::<_, String>(
-                    "SELECT value FROM provider_account_registries WHERE owner_user_id=$1",
-                )
-                .bind(owner)
-                .fetch_optional(&$db.pool)
-                .await?
-            };
-        }
-        let value = match &self.backend {
-            StorageBackend::Postgres(db) => read!(db),
-            StorageBackend::Sqlite(db) => read!(db),
-        };
-        Ok(value
-            .map(|value| serde_json::from_str(&value))
+        let row = self.account_registry(owner).await?;
+        Ok(row
+            .map(|row| row.registry())
             .transpose()?
             .unwrap_or_default())
     }
@@ -603,8 +592,7 @@ impl Store {
                 sql::query("DELETE FROM provider_browser_share_members WHERE owner_user_id=$1 AND member=$2")
                     .bind(owner).bind(browser_shares::Member::account(account_id.clone()).encode()).execute(&mut *tx).await?;
             }
-            sql::query("UPDATE provider_account_registries SET revision=$1,value=$2 WHERE owner_user_id=$3")
-                .bind(registry.revision).bind(serde_json::to_string(&registry)?).bind(owner).execute(&mut *tx).await?;
+            tx.save_registry(owner, &registry).await?;
             let receipt = Receipt { registry, account_id, revocation, revocation_completed: false, remote_wipes: BTreeMap::new(), local_wipes: BTreeMap::new(), login_stops: BTreeMap::new(), browser_revocations: BTreeMap::new(), browser_share_id: None, ..Receipt::default() };
             sql::query("INSERT INTO provider_account_operations (owner_user_id,operation_id,request_hash,result) VALUES ($1,$2,$3,$4)")
                 .bind(owner).bind(operation).bind(&hash).bind(serde_json::to_string(&receipt)?).execute(&mut *tx).await?;

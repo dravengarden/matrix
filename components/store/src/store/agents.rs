@@ -1,5 +1,6 @@
 //! Owner-scoped Agent heads. A committed head always names an immutable revision.
 use super::library::{agent_folders::Change, agents::Request};
+use super::provider_accounts::registry_rows::{RegistryRow, RegistryRows as _};
 use super::{
     StorageBackend, Store,
     automations::PRIVATE_REVISIONS,
@@ -317,13 +318,7 @@ impl Store {
     }
 
     pub async fn agent_owners(&self) -> Result<Vec<String>> {
-        Ok(both!(self, db, {
-            sql::query_scalar(
-                "SELECT owner_user_id FROM provider_account_registries ORDER BY owner_user_id",
-            )
-            .fetch_all(&db.pool)
-            .await?
-        }))
+        self.registry_owners().await
     }
 
     pub async fn backfill_account_metadata(
@@ -343,23 +338,14 @@ impl Store {
         // The first portable commit can mark the account without bumping
         // its registry revision. Derive lifecycle under the same owner
         // lock as credential writers, even for delayed receipt replays.
-        let (begin, read) = match &self.backend {
-            StorageBackend::Postgres(_) => (
-                "BEGIN",
-                "SELECT value FROM provider_account_registries WHERE owner_user_id=$1 FOR UPDATE",
-            ),
-            StorageBackend::Sqlite(_) => (
-                "BEGIN IMMEDIATE",
-                "SELECT value FROM provider_account_registries WHERE owner_user_id=$1",
-            ),
+        let begin = match &self.backend {
+            StorageBackend::Postgres(_) => "BEGIN",
+            StorageBackend::Sqlite(_) => "BEGIN IMMEDIATE",
         };
         both!(self, db, {
             let mut tx = sql::labeled_begin(&db.pool, begin, "agents::account_metadata").await?;
-            let value: String = sql::query_scalar(read)
-                .bind(owner)
-                .fetch_one(&mut *tx)
-                .await?;
-            let registry: super::provider_accounts::Registry = serde_json::from_str(&value)?;
+            let registry =
+                RegistryRow::found(tx.registry_row_for_change(owner).await?)?.registry()?;
             let current = registry
                 .accounts
                 .iter()

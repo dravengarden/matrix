@@ -1,6 +1,7 @@
 //! Stop evidence does not authorize a session or establish native logout.
 #![allow(dead_code)] // Account-wide lifecycle admission remains gated.
-use super::super::{ProviderAccountId, Receipt, Registry, StorageBackend, Store};
+use super::super::registry_rows::{RegistryRow, RegistryRows as _};
+use super::super::{ProviderAccountId, Receipt, StorageBackend, Store};
 use crate::session_agent_key::SessionAgentKey;
 use crate::store::observed_sql as sql;
 use anyhow::Result;
@@ -137,18 +138,15 @@ impl Store {
         let agent_no = i32::try_from(key.agent_no())?;
         macro_rules! dispatch { ($db:expr, $revoked:literal) => {{
             let mut tx = sql::begin(&$db.pool).await?;
-            let locked = sqlite_observe::query_origin("provider_accounts::stops", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
-                .bind(owner).execute(&mut *tx)).await?;
-            anyhow::ensure!(locked.rows_affected() == 1, "account_unavailable");
+            let locked = sqlite_observe::query_origin("provider_accounts::stops", tx.lock_registry(owner)).await?;
+            anyhow::ensure!(locked, "account_unavailable");
             let value: String = sql::query_scalar("SELECT result FROM provider_account_operations WHERE owner_user_id=$1 AND operation_id=$2")
                 .bind(owner).bind(operation).fetch_one(&mut *tx).await?;
             let receipt: Receipt = serde_json::from_str(&value)?;
             anyhow::ensure!(receipt.account_id == scope.account_id && receipt.revocation.as_ref().is_some_and(|plan|
                 plan.sessions.iter().any(|target| target.agent_nos.contains(&u32::try_from(agent_no).unwrap_or(0)) && target.session_id == scope.session_id
                     && target.machine_id.as_ref() == Some(&scope.machine_id))), "stop_scope_mismatch");
-            let value: String = sql::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
-                .bind(owner).fetch_one(&mut *tx).await?;
-            let registry: Registry = serde_json::from_str(&value)?;
+            let registry = RegistryRow::found(tx.registry_row(owner).await?)?.registry()?;
             anyhow::ensure!(registry.accounts.iter().any(|account| account.id == scope.account_id
                 && account.revoking && !account.enabled), "account_not_revoking");
             let machine = sql::query(concat!("UPDATE machines SET encryption_public_key=encryption_public_key WHERE id=$1 AND ", $revoked, " IS NULL"))
@@ -264,9 +262,8 @@ impl Store {
         );
         macro_rules! record { ($db:expr, $revoked:literal) => {{
             let mut tx = sql::begin(&$db.pool).await?;
-            let locked = sqlite_observe::query_origin("provider_accounts::stops", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
-                .bind(owner).execute(&mut *tx)).await?;
-            anyhow::ensure!(locked.rows_affected() == 1, "account_unavailable");
+            let locked = sqlite_observe::query_origin("provider_accounts::stops", tx.lock_registry(owner)).await?;
+            anyhow::ensure!(locked, "account_unavailable");
             let agent_old: Option<String> = sql::query_scalar("SELECT value FROM provider_account_agent_stops WHERE owner_user_id=$1 AND operation_id=$2 AND session_id=$3 AND agent_no=$4")
                 .bind(owner).bind(operation).bind(&evidence.session_id).bind(agent_no).fetch_optional(&mut *tx).await?;
             let agent_old: Option<Evidence> = agent_old.map(|value| -> Result<_> {
@@ -300,9 +297,7 @@ impl Store {
                 plan.sessions.iter().any(|target| target.agent_nos.contains(&u32::try_from(agent_no).unwrap_or(0)) && target.session_id == evidence.session_id
                     && target.machine_id.as_ref() == Some(&evidence.machine_id))), "stop_scope_mismatch");
             if !historical {
-            let value: String = sql::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
-                .bind(owner).fetch_one(&mut *tx).await?;
-            let registry: Registry = serde_json::from_str(&value)?;
+            let registry = RegistryRow::found(tx.registry_row(owner).await?)?.registry()?;
             anyhow::ensure!(registry.accounts.iter().any(|account| account.id == evidence.account_id
                 && account.revoking && !account.enabled), "account_not_revoking");
             let machine = sql::query(concat!("UPDATE machines SET encryption_public_key=encryption_public_key WHERE id=$1 AND ", $revoked, " IS NULL"))

@@ -440,13 +440,7 @@ impl Store {
         &self,
         account: &ProviderAccountId,
     ) -> Result<Option<String>> {
-        let query =
-            "SELECT owner_user_id,value FROM provider_account_registries ORDER BY owner_user_id";
-        let rows: Vec<(String, String)> = match &self.backend {
-            StorageBackend::Postgres(db) => sql::query_as(query).fetch_all(&db.pool).await?,
-            StorageBackend::Sqlite(db) => sql::query_as(query).fetch_all(&db.pool).await?,
-        };
-        for (owner, value) in rows {
+        for (owner, value) in self.stored_registries().await? {
             let registry: Registry = serde_json::from_str(&value)?;
             if registry
                 .accounts

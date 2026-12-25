@@ -12,6 +12,7 @@ use super::{
 use crate::model::short_id::{self, TIER_M, is_prefixed_crockford, mint_m};
 use crate::provider_account::ProviderAccountId;
 use crate::store::observed_sql as sql;
+use crate::store::provider_accounts::registry_rows::RegistryRows as _;
 use crate::store::provider_accounts::{Account, Registry};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -319,7 +320,7 @@ fn append_new_custom_account(
     owner: &str,
     provider_key: &str,
     label: &str,
-) -> Result<(String, i64, String)> {
+) -> Result<String> {
     let mut chosen = None;
     for attempt in 0..128_u32 {
         let candidate = deterministic_custom_account_id_attempt(owner, provider_key, attempt)?;
@@ -350,7 +351,7 @@ fn append_new_custom_account(
         browser_enabled: false,
         portable_credentials: true,
     });
-    Ok((account_id_str, next_rev, serde_json::to_string(registry)?))
+    Ok(account_id_str)
 }
 
 fn has_disabled_non_revoking_account(registry: &Registry, matching_ids: &[String]) -> bool {
@@ -802,26 +803,12 @@ impl Store {
                     !has_disabled_non_revoking_account(&registry, &matching_ids),
                     "account_unavailable"
                 );
-                let (account_id_str, next_rev, serialized) =
+                let account_id_str =
                     append_new_custom_account(&mut registry, owner, provider_key, label)?;
                 if registry_existed {
-                    sql::query(
-                        "UPDATE provider_account_registries SET revision=$2, value=$3 WHERE owner_user_id=$1",
-                    )
-                    .bind(owner)
-                    .bind(next_rev)
-                    .bind(&serialized)
-                    .execute(&mut *tx)
-                    .await?;
+                    tx.save_registry(owner, &registry).await?;
                 } else {
-                    sql::query(
-                        "INSERT INTO provider_account_registries(owner_user_id,revision,value) VALUES($1,$2,$3)",
-                    )
-                    .bind(owner)
-                    .bind(next_rev)
-                    .bind(&serialized)
-                    .execute(&mut *tx)
-                    .await?;
+                    tx.create_registry(owner, &registry).await?;
                 }
                 sql::query(
                     "INSERT INTO account_metadata(owner_user_id,account_id,vendor,kind,credential_schema,custody,credential_lifecycle,identity_version,identity_scope,fingerprint,agent_initiated_use) VALUES($1,$2,$3,'api_key','ordinary-api-key-v1','portable','ready',1,'matrix-pi',NULL,NULL)",
