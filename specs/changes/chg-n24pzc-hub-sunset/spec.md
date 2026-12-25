@@ -1222,12 +1222,30 @@ Slice 4 exists and Slice 5 does not:
   | The same, with an SQLite error | `home.sqlite3` is damaged | Move it away with its `-wal` and `-shm` files, keep them, and put the ledger back |
   | The same, with `restored Home has no epoch record` | A backup was put back without its record | Put the `home-epoch.json` of this Home back. Do not write one by hand |
 
-  To put the ledger back: stop the Controller, copy `home.sqlite3`, `objects` and
-  `packs` of one backup set into the state directory of the Home, and leave
-  `home-epoch.json`, `file-witness.json` and the floor files as they are. The start then
-  logs `Recovering a restored Home ledger`. `matrix operator held-session --session ID`
-  settles what the two databases disagree about. The `matrix operator` commands need a
-  running Controller, so none of them helps before the start succeeds.
+  To put the ledger back, use the host's restore tool and never a copy by hand. On Hawk
+  it is `home-backup.py restore`, with the exact commands in Columbus,
+  `infra/machines/hawk/nixos/docs/services/matrix-home-backup.md`. It needs the
+  Controller stopped, checks the backup, keeps the damaged ledger in `replaced-<time>/`
+  and leaves `home-epoch.json`, `netmap-floors.json`, `file-witness.json`, `packs` and
+  the floor files as they are. Restore only the ledger: the main Store, if it is whole,
+  stays as it is. The start then logs `Recovering a restored Home ledger`, and
+  `matrix operator session-hold` shows `held: null`. A backup from before the first
+  session moved can leave the hold in place, since it does not say who has the sessions.
+  Take a backup right after the first move.
+  `matrix operator held-session --session ID` settles what the two databases disagree
+  about. The `matrix operator` commands need a running Controller, so none of them helps
+  before the start succeeds.
+
+  **What is then lost:** all that only the ledger had since that backup. For a session
+  with an actor these are its prompts, queue, drafts, title and options; for a moved
+  transcript its rows since then; for the domains that have moved, such as the library,
+  their changes. A session or transcript that moved after the backup is marked in the
+  main Store and missing in the ledger. It is held, and its old rows end at the move.
+  An effect without a settled answer becomes `Unknown` and is not sent again. A prompt
+  after the backup may have reached its agent although no row says so, so read the
+  agent's own transcript before you send it again. `session-hold --keep hub` is only for
+  a ledger that is lost for good: the old rows then count for every session without a
+  mark.
 
   With no usable backup there is no command yet that gets the Controller up with its
   Home. To delete `home-epoch.json` is not a way: the Home would forget what it has
