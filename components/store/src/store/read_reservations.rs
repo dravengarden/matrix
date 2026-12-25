@@ -61,6 +61,8 @@ impl<'a> ReadView<'a> {
                 runtime_policy: db.runtime_policy.clone(),
                 reservations: None,
                 artifacts: db.artifacts.clone(),
+                #[cfg(any(test, feature = "test-support"))]
+                seeded: false,
                 database_path: None,
                 auth: db.auth.clone(),
                 _observe_lifeline: Some(reader.lifeline.clone()),

@@ -1210,3 +1210,5 @@ export function renderAgentToolsPreview(unfold: unknown = false): void {
     open();
   }
 }
+
+export { runChildResumeBrowserConformance } from "./childResumeBrowserConformance";

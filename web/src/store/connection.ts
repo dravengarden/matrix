@@ -35,7 +35,7 @@ import { boundSocketUrl } from "../sessionDelta";
 import { SOCKET_BOOTSTRAP_TIMEOUT_MS, SOCKET_UPGRADE_TIMEOUT_MS, createSocketGuards } from "../socketGuards.ts";
 import { IdbPersistenceError } from "@cowboy/state-sync-idb";
 import { type AbandonReason, FOREGROUND_PROBE_MS, type MeHandshake, PRODUCT_AUTH_LOST_EVENT, STALE_MS, type State } from "./types";
-import { closeProductSync, ensurePeeked, foregroundProbe, isConnected, liveness, notify, outage, peekedSessions, qClients, reconnect, replica, replicaTails, rt, seededCreatedLineage, setState, syncClients, telemetryOperations, waitForState } from "./state";
+import { adoptSocket, closeProductSync, ensurePeeked, foregroundProbe, isConnected, liveness, notify, outage, peekedSessions, qClients, reconnect, replica, replicaTails, rt, seededCreatedLineage, setState, syncClients, telemetryOperations, waitForState } from "./state";
 import { hydrateReplica, prefetch, publishSyncStatus, reportSyncStorageFailure } from "./replica";
 import { hydrateSession } from "./history";
 import { hydrateCachedQueues, reconcileStallWatchdogsForEverySession, restoreQueue } from "./queueCore";
@@ -660,8 +660,7 @@ async function openBoundSocket(dataset: SyncDataset): Promise<void> {
   const ws = new WebSocket(socketUrl, [PRODUCT_SYNC_SUBPROTOCOL, deviceProtocol]);
   // Clear the previous connection before any bootstrap replay can arrive.
   resetCallApprovals();
-  rt.socket = ws;
-  rt.socketReady = false;
+  adoptSocket(ws);
   let openedAt: number | undefined;
   let ready = false;
   // A socket wedged in CONNECTING would strand the UI on "Connecting…" with no
