@@ -164,6 +164,14 @@ type Write = Box<
 >;
 type Read<'a> = Pin<Box<dyn Future<Output = Result<Write>> + Send + 'a>>;
 
+/// What has to hold about both places together, once no row of the main Store changes
+/// any more. The first part asks the main Store, and the second one the ledger, in the
+/// commit itself.
+pub(in crate::store) struct LastLook<'a> {
+    pub main: Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>>,
+    pub ledger: Condition,
+}
+
 /// A domain on its way into the ledger. Nobody else reads or writes it.
 pub(in crate::store) struct Leaving<'a> {
     name: &'static str,
@@ -303,6 +311,29 @@ pub(in crate::store) struct Places {
     pub(super) sessions: super::session_marks::AtStart,
     /// Held during the deletion of a user, and while finishing an earlier one.
     pub(super) deletions: Mutex<()>,
+    /// What a later release may write, in a test.
+    #[cfg(any(test, feature = "test-support"))]
+    later: OnceLock<&'static [u32]>,
+}
+
+impl Places {
+    /// The formats that this release may put in use.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(in crate::store) fn writes(&self) -> &'static [u32] {
+        self.later.get().copied().unwrap_or(ledger_format::WRITES)
+    }
+
+    #[cfg(not(any(test, feature = "test-support")))]
+    #[expect(clippy::unused_self, reason = "a test asks a later release")]
+    pub(in crate::store) const fn writes(&self) -> &'static [u32] {
+        ledger_format::WRITES
+    }
+
+    /// Go on as the first release that writes the work into the ledger.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(in crate::store) fn write_work(&self) {
+        let _ = self.later.set(ledger_format::NOTICE_WRITERS);
+    }
 }
 
 pub(in crate::store) struct Stay<'a>(tokio::sync::RwLockReadGuard<'a, Source>);
@@ -775,7 +806,7 @@ impl Store {
         );
         match self.leave::<D>(ledger).await? {
             Some(leaving) => {
-                self.move_together(vec![leaving], home, ledger, floor, writes)
+                self.move_together(vec![leaving], home, ledger, floor, writes, None)
                     .await
             }
             None => Ok(()),
@@ -818,8 +849,9 @@ impl Store {
         ledger: &Ledger,
         floor: &Path,
         writes: &'static [u32],
+        last: Option<LastLook<'_>>,
     ) -> Result<()> {
-        let failure = self.import(&all, ledger, floor, writes).await.err();
+        let failure = self.import(&all, ledger, floor, writes, last).await.err();
         let looks: Vec<_> = all.iter().map(|one| one.has).collect();
         let look = ledger.clone();
         let there = spawn_blocking(move || {
@@ -870,7 +902,10 @@ impl Store {
         ledger: &Ledger,
         floor: &Path,
         writes: &'static [u32],
+        last: Option<LastLook<'_>>,
     ) -> Result<()> {
+        #[cfg(any(test, feature = "test-support"))]
+        faults::hit("before the mark")?;
         // All of them before the first row is read, so that no change of one
         // that is read later says something about one that was read before.
         for one in all {
@@ -878,6 +913,11 @@ impl Store {
         }
         #[cfg(any(test, feature = "test-support"))]
         faults::hit("after the mark")?;
+        let mut condition = None;
+        if let Some(last) = last {
+            last.main.await?;
+            condition = Some(last.ledger);
+        }
         let mut rows = Vec::new();
         for one in all {
             rows.push((one.rows)(self).await?);
@@ -887,6 +927,9 @@ impl Store {
         let (floor, now) = (floor.to_owned(), chrono::Utc::now().timestamp_millis());
         ledger
             .core::<Together, _>(WriteClass::Control, move |tx| {
+                if let Some(condition) = condition {
+                    condition(tx)?;
+                }
                 rows.into_iter()
                     .try_for_each(|write| write(tx, now, &floor, writes))
             })

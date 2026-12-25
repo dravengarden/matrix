@@ -12,7 +12,6 @@ use super::{
 };
 use crate::{
     actor_ledger::Ledger,
-    ledger_format,
     store::{
         Store,
         ledger_place::{Commands, Place, Places},
@@ -156,17 +155,14 @@ impl Store {
         NoticeHold(Arc::clone(&self.moved))
     }
 
-    /// The hold for a start that moves the notices, or finds them in a Home that is
-    /// not open yet. `None`, and nothing waits, as long as this release must not write
-    /// them. `floor` is the host's record of its ledger reader floor.
+    /// The hold for a start that was asked to move the notices, or finds them in a
+    /// Home that is not open yet. Otherwise `None`, and nothing waits. `floor` is the host's record of its ledger reader floor.
     ///
     /// # Errors
     /// Like `hold_notices`.
     pub async fn hold_notices_at_start(&self, floor: Option<&Path>) -> Result<Option<NoticeHold>> {
         let main = matches!(self.notices_tell_themselves().await, Ok(false));
-        let reads = floor.map_or(0, ledger_format::reader_floor);
-        let moves = |format| ledger_format::WRITES.contains(format) && reads >= *format;
-        if main && !ledger_format::NOTICE_WRITERS.iter().all(moves) {
+        if main && !(self.may_move_work(floor) && self.work_is_asked_for().await?) {
             return Ok(None);
         }
         self.hold_notices().map(Some)

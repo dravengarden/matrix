@@ -81,9 +81,10 @@ impl Controller {
         let (hub, store) = (opened.hub, opened.store.unwrap());
         assert_eq!(answers(&store).await, before);
         locate_domains(&args, Some(&store)).await.unwrap();
+        store.may_write_work_for_test();
         let (placement, files) = home_domains::open_placement(&args).unwrap();
         let hold = home_domains::hold_work(Some(&store), &files).await;
-        // This release must not move them, so nothing waits for the Home.
+        // It may move them, but nobody has asked, so nothing waits for the Home.
         let held = store.notices_tell_themselves().await.unwrap();
         assert_eq!(hold.is_some(), held);
         assert_eq!(store.notices_go_on(), !held);
@@ -223,7 +224,9 @@ fn a_controller_start_finds_the_work_where_it_is() {
     let dir = dir.path();
     let unmoved = process(dir, last_release(dir));
 
-    // Before the move, a start changes nothing about it.
+    // The first release that can write it changes nothing about it by itself.
+    let floor = json!({"schema": 1, "readerSchema": ledger_format::WORK});
+    std::fs::write(dir.join("floor.json"), floor.to_string()).unwrap();
     process(dir, async {
         let first = Controller::start(dir, &unmoved).await;
         assert!(first.hub.queued_row_id_by_cmid("a", NOTICE).is_some());

@@ -109,7 +109,8 @@ impl Store {
     }
 
     /// Move the notices and all that write them into the ledger of the open Home,
-    /// each row as it is, also the open ones. `hold` keeps this process from handing
+    /// each row as it is. Only if all of them are over, and no session holds or tells
+    /// anything of them: see `nothing_is_open`. `hold` keeps this process from handing
     /// out or settling a notice meanwhile, and `calls_may_run` was not called yet: so
     /// all of them are only rows. Nothing is sent, started or asked. The recovery of
     /// this start goes on with what it finds in the ledger. From the mark on, the main
@@ -119,18 +120,19 @@ impl Store {
     /// `rollback_release_unverified` until this release writes all of these formats
     /// and this host allows it. When one row cannot be taken over as it is, none is.
     /// A failure leaves everything in the main Store.
-    pub async fn move_notices(
+    pub(in crate::store) async fn move_notices(
         &self,
         hold: &NoticeHold,
         home: &Path,
         ledger: &Ledger,
         floor: &Path,
     ) -> Result<()> {
-        self.move_notices_as(hold, home, ledger, floor, ledger_format::WRITES)
+        let writes = self.moved.writes();
+        self.move_notices_as(hold, home, ledger, floor, writes, true)
             .await
     }
 
-    /// The move of a later release, which writes the formats.
+    /// The move of a later release, which writes the formats. It takes open rows too.
     ///
     /// # Errors
     /// Like `move_notices`.
@@ -143,7 +145,7 @@ impl Store {
         floor: &Path,
     ) -> Result<()> {
         let writes = ledger_format::NOTICE_WRITERS;
-        self.move_notices_as(hold, home, ledger, floor, writes)
+        self.move_notices_as(hold, home, ledger, floor, writes, false)
             .await
     }
 
@@ -154,6 +156,7 @@ impl Store {
         ledger: &Ledger,
         floor: &Path,
         writes: &'static [u32],
+        only_finished: bool,
     ) -> Result<()> {
         let reads = ledger_format::reader_floor(floor);
         let allowed = |format| writes.contains(format) && reads >= *format;
@@ -201,7 +204,9 @@ impl Store {
         ];
         let all: Vec<_> = all.into_iter().flatten().collect();
         ensure!(all.len() == 5, "only some of them are in the ledger");
-        self.move_together(all, home, ledger, floor, writes).await
+        let last = only_finished.then(|| self.nothing_is_open());
+        self.move_together(all, home, ledger, floor, writes, last)
+            .await
     }
 }
 

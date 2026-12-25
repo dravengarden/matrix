@@ -4478,36 +4478,50 @@ constant for it, `ledger_format::WORK`.
   cancelled, and a deletion for good takes the approvals back.** Built, as two steps of
   the actor of the approvals. Each step and the row of the call exclude each other, and
   the agent hears once of what a person took back.
-- **The way back is not built.** It is one for all five, an export into the main Store,
-  and has to be decided before this format is written.
 
-**Proposed on 2026-12-25, not decided: both ways only without open work.** The start
-moves as today, but only when a person has asked for it, as for the library
-(`library.asked`).
+**How the work moves.** Decided by the coordinator on 2026-12-25: both ways only while
+nothing is open, and only for a request (`components/store/src/store/notices/asked.rs`).
 
-1. `matrix operator home-domains --domain work --to home` or `--to main` only stores
-   the request. It refuses at once what it can already see: a session in the Hub, only
-   some of the five in the ledger, a floor below `WORK`.
-2. The next start tries it once, before the first runner. It looks at all of this
-   again, and moves only when nothing is open: no row of the five kinds in
-   `session_work`, no lease of them, and no notice that is not settled, on either side.
-   Otherwise nothing moves, the start goes on, and the request shows what was open. It
-   is not tried again until a person asks again.
-3. The way back writes all five into the main Store, compares them, and then clears
-   them in one ledger commit (`Return` in `store/ledger_place.rs`). The sessions stay
-   with their actors, and new work uses the rows of the main Store with a lease again.
-   So that path stays until Stage 11, which also ends this way back.
+1. `matrix operator home-domains --domain work --to home` stores a request. It is only
+   on the operator socket of the host; no tool and no API of an agent has it. It is
+   refused while the Hub has a session, and below the floor of `WORK`. Naming the place
+   where the work is withdraws it.
+2. Without a request nothing moves, also at the first start of a release that can write
+   `WORK`.
+3. A request lasts 24 hours. Each start in that time tries it once, before the first
+   runner, and `home-domains` shows how often, and why nothing moved. It never stops,
+   holds or cancels work. If a start ends during its try, no start tries again by
+   itself; a person asks again.
+4. Open is: a row of the kinds of `WORK` in `session_work`, a browser that is being
+   deleted or cleared, and a lease or a notice of a session that has not ended. One of
+   them is enough.
+5. The check and the move are one step. First the main Store refuses every change of
+   this work, then the check reads it there, and the leases and notices of the sessions
+   are checked in the ledger commit itself. So work that starts meanwhile is refused,
+   or stops the move.
 
 - **Why without open work.** The import of open notices was built for sessions of the
   Hub: it tells an `enqueued` one to its session. Now every session is an actor and may
   have that notice already. With nothing open the move carries only what is over, so no
   notice, lease or start can be repeated by it, in either direction.
-- **What it costs.** In the 14 days before, no call, command or workflow was open for
-  83 % of the time, and the longest call took 55 minutes. A watch can last a day, and
-  the past ones are not recorded, so their share is not known. An approval that waits
-  for a person also refuses the move.
-- **What goes away.** The import of open rows, and `Resume` and the recovery that only
-  such an import needs.
+- **How often that is.** Counted live over 14 days: nothing was open for 30 to 42 % of
+  the time, watches included, and on two days for only 3 to 4 %. The range is there
+  because the end of a third of the watches is not recorded. Half of the others lasted
+  20 minutes or less, the longest ten hours. So no way for an open watch is built.
+- **The way back is not built yet**, and a request for it is refused. It writes all five
+  into the main Store, compares them, and clears them in one ledger commit (`Return` in
+  `store/ledger_place.rs`). The sessions stay with their actors, and new work uses the
+  rows of the main Store with a lease again. So that path stays until Stage 11, which
+  also ends this way back. No release writes `WORK` before the way back is built.
+- **What goes away then.** The import of open rows, and `Resume` and the recovery that
+  only such an import needs.
+
+- Verified-by: `test:components/store/src/store/notices/asked_tests.rs::nothing_moves_without_a_request`
+- Verified-by: `test:components/store/src/store/notices/asked_tests.rs::a_request_needs_a_release_a_host_and_no_session_in_the_hub`
+- Verified-by: `test:components/store/src/store/notices/asked_tests.rs::open_work_is_waited_for_and_never_touched`
+- Verified-by: `test:components/store/src/store/notices/asked_tests.rs::a_request_ends_after_a_day_or_when_it_is_withdrawn`
+- Verified-by: `test:components/store/src/store/notices/asked_tests.rs::work_that_starts_meanwhile_is_refused_or_stops_the_move`
+- Verified-by: `test:components/store/src/store/notices/asked_tests.rs::a_killed_start_leaves_the_work_on_one_side`
 
 ##### The actor `notices:<session>`
 

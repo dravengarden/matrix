@@ -692,10 +692,10 @@
     "call:sync_value": 1
   },
   "components/server-runtime/src/server/home_domains.rs": {
+    "call:move_asked_work": 1,
     "call:move_catalog": 1,
     "call:move_experiments": 1,
     "call:move_incidents": 1,
-    "call:move_notices": 1,
     "call:move_notifications": 1,
     "call:move_pins": 1,
     "call:move_receipts": 1,
@@ -2030,6 +2030,12 @@
     "sql:insert_into:session_native_conversations": 6,
     "sql:insert_into:settings": 4,
     "sql:update:session_agents": 2
+  },
+  "components/store/src/store/notices/asked.rs": {
+    "call:move_notices": 1,
+    "call:note_work": 6,
+    "call:set_mark": 1,
+    "call:write_work": 1
   },
   "components/store/src/store/notices/conversation.rs": {
     "call:finish_work_clears": 1,
