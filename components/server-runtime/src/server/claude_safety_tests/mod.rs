@@ -20,6 +20,7 @@ mod library;
 mod live_move;
 mod login;
 mod machine;
+mod moved_holds;
 mod moved_session;
 mod notice_replay;
 mod real_start;
