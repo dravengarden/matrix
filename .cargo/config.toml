@@ -1,0 +1,18 @@
+# Development builds only. This is not in Cargo.toml, because that file belongs to
+# the interface of the retained worker bundle, and no release source has this one.
+#
+# These crates have more modules than the 256 units an incremental build is cut
+# into. Units were then merged by size, so one edited function moved others to
+# another unit and a third of the crate was compiled again. With a unit for each
+# module an edit costs about half the CPU time.
+[profile.dev.package.cowboy]
+codegen-units = 4096
+
+[profile.dev.package.matrix-machine]
+codegen-units = 4096
+
+[profile.dev.package.matrix-server-runtime]
+codegen-units = 4096
+
+[profile.dev.package.matrix-store]
+codegen-units = 4096
