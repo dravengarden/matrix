@@ -225,10 +225,17 @@ impl Scene {
         tail.events.iter().filter(|row| told(&row.event)).count()
     }
 
-    /// Whether the main Store has the mark of a pause.
-    async fn is_marked(&self) -> bool {
+    /// The main Store has the mark of a pause, or has it no longer.
+    async fn marked(&self, expected: bool) {
         // The setting is on its way there.
         tokio::time::sleep(Duration::from_millis(500)).await;
+        until("the mark is as expected", async || {
+            self.is_marked().await == expected
+        })
+        .await;
+    }
+
+    async fn is_marked(&self) -> bool {
         let settings = self.controller.store().load_settings().await.unwrap();
         let key = format!("session_output_pause:{MOVED}");
         settings
@@ -586,10 +593,8 @@ async fn output_lost_during_a_restart_is_told_once() {
     scene.mode(WORKS);
     until("the pause is over", async || scene.reason().is_none()).await;
     assert_eq!(scene.lost_lines().await, 1);
-    assert!(
-        !scene.is_marked().await,
-        "the line is stored, so the mark goes"
-    );
+    // The line is stored, so the mark goes.
+    scene.marked(false).await;
     assert_eq!(machine.settled().await.len(), 3, "nothing by itself");
     assert_eq!(machine.launches(), 2, "no worker starts");
     assert_eq!(scene.queued(MOVED), 1);
@@ -609,14 +614,14 @@ async fn a_pause_goes_on_after_a_restart_and_ends_with_the_output() {
     let mut scene = Scene::new().await;
     let machine = scene.machine.clone();
     an_outage(&scene).await;
-    assert!(scene.is_marked().await);
+    scene.marked(true).await;
     scene = scene.crash().await;
     scene.mode(WORKS);
     scene.taken(MOVED).await;
     until("the pause is over", async || scene.reason().is_none()).await;
     assert_eq!(scene.messages().await, many(0..1_500));
     assert_eq!(scene.lost_lines().await, 0);
-    assert!(!scene.is_marked().await);
+    scene.marked(false).await;
     let why = scene.controller.explain();
     assert!(machine.wait_for(4).await, "{}", why.await);
     let delivered = machine.settled().await;
@@ -654,7 +659,7 @@ async fn a_pause_without_history(worker_lives: bool) {
     assert!(hub.output_is_paused(MOVED));
     assert!(!hub.output_is_held(MOVED));
     assert!(scene.reason().is_some());
-    assert!(scene.is_marked().await);
+    scene.marked(true).await;
     assert_eq!(machine.settled().await.len(), 3, "nothing leaves");
     let sent = machine.commands();
     assert!(
@@ -670,7 +675,7 @@ async fn a_pause_without_history(worker_lives: bool) {
     std::os::unix::fs::symlink(scene.home.path().join("home.sqlite3"), &ledger).unwrap();
     until("the pause is over", async || scene.reason().is_none()).await;
     assert!(!hub.session_is_cold(MOVED));
-    assert!(!scene.is_marked().await);
+    scene.marked(false).await;
     assert_eq!(machine.launches(), 2, "no worker starts");
     assert_eq!(machine.connections(), connections, "no session reconnects");
     if worker_lives {
@@ -842,7 +847,7 @@ async fn a_prompt_with_its_echo_at_the_machine(kept: Kept) {
     // No worker with a turn is left that could still have the prompt.
     machine.finish(MOVED);
     machine.end_agent(MOVED);
-    assert!(scene.is_marked().await);
+    scene.marked(true).await;
     // What was taken is stored, so the rest fits at once later.
     scene.mode(WORKS);
     until("the backlog is stored", async || {

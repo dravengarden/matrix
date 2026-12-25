@@ -110,6 +110,38 @@ async fn the_recorded_answers_come_from_the_ledger_too() {
     assert_eq!(found, expected);
 }
 
+/// A refused edit can still hold SQLite's writer while its connection
+/// rolls back. The next route must wait before reading its candidates.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_route_waits_for_the_previous_writer_to_roll_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let store = store(dir).await;
+    sequence::seed(&store).await.unwrap();
+    let home = started(dir, &store).await;
+    let owner = OWNERS[0];
+    for moved in [false, true] {
+        if moved {
+            move_to_home(dir, &store, &home).await;
+        }
+        let route = store.agent_route(owner, "old").await.unwrap().unwrap();
+        let writer = Connection::open(dir.join("main.sqlite")).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let save = store.save_agent_route(owner, "old", &route);
+        let rollback = async {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            writer.execute_batch("ROLLBACK").unwrap();
+        };
+        let (saved, ()) = tokio::join!(save, rollback);
+        assert_eq!(saved.unwrap(), route.revision + 1);
+        assert_eq!(
+            store.route_revision(owner, "old").await.unwrap(),
+            route.revision + 1
+        );
+    }
+    in_step(dir, &store).await;
+}
+
 /// All rows and answers, before and after the move, a restart and the way back.
 #[tokio::test(flavor = "multi_thread")]
 async fn both_places_give_the_same_answers_over_restarts() {

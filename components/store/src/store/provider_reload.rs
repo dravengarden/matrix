@@ -480,7 +480,8 @@ impl SqliteStorage {
         let mut next_value = rollback_value.clone();
         strip_nul(&mut next_value);
         let now_ms = Utc::now().timestamp_millis();
-        let mut tx = sql::begin(&self.pool).await?;
+        let mut tx =
+            sql::immediate(&self.pool, "provider_reload::mark_reload_stop_attempted").await?;
         let session_row: Option<(String, String)> = sql::query_as(
             "SELECT COALESCE(provider_version, ''), COALESCE(provider_generation_digest, '') \
              FROM sessions WHERE id = ?1",
@@ -619,4 +620,30 @@ impl SqliteStorage {
         sql::commit(tx).await?;
         Ok(applied)
     }
+}
+
+#[tokio::test]
+async fn reload_stop_behind_writer() -> Result<()> {
+    use crate::store::fixtures::{behind_writer, session};
+    let dir = tempfile::tempdir()?;
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        dir.path().join("main.sqlite").display()
+    );
+    let store = Store::connect(&url, dir.path().into()).await?;
+    store.migrate().await?;
+    let mut meta = session("s");
+    meta.provider_version = "v".into();
+    meta.provider_generation_digest = "d".into();
+    store.insert_session(&meta).await?;
+    let key = rollback_setting_key_for_session("s");
+    let mut state =
+        serde_json::json!({"target_version":"v","target_digest":"d","operation_id":"op"});
+    store.put_setting(&key, &state).await?;
+    state["phase"] = "stop_attempted".into();
+    state["stop_command_id"] = "stop".into();
+    let change = store.mark_reload_stop_attempted("s", &key, "op", "v", "d", &state);
+    assert!(behind_writer(&store, change).await?);
+    assert_eq!(store.get_setting(&key).await?, Some(state));
+    Ok(())
 }

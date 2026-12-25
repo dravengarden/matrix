@@ -581,6 +581,20 @@ pub mod defaults;
 macro_rules! confirm {
     ($store:ty,$db:ty) => {
         impl $store {
+            /// Reserve the SQLite writer before short reads of the main Store.
+            /// A deferred transaction cannot wait to upgrade its read snapshot.
+            pub(super) async fn portolan_tx(
+                &self,
+                label: &'static str,
+                reserve_writer: bool,
+            ) -> Result<sqlx::Transaction<'static, $db>> {
+                if reserve_writer {
+                    self.policy_write_tx(label).await
+                } else {
+                    Ok(sql::begin(&self.pool).await?)
+                }
+            }
+
             // Lock the same owner row as policy writers, even when capture is off.
             pub(super) async fn confirm_agent_patch(
                 &self, tx:&mut sqlx::Transaction<'_,$db>,owner:&str,operation:&str,

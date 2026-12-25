@@ -180,7 +180,7 @@ mod tests {
 
     async fn empty_schema_rollback_contract(url: &str) {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::connect(url, dir.path().join("artifacts"))
+        let store = Store::connect_without_template(url, dir.path().join("artifacts"))
             .await
             .unwrap();
         store.migrate().await.unwrap();
