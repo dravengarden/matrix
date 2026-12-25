@@ -2,17 +2,14 @@
 use super::*;
 use super::{contexts::post, upgrades::release_of};
 use crate::{
-    provider_account::{NativeIdentity, NativeProfileReceipt},
     server::{
         ResolvedProviderGeneration,
-        agents::tests_support::{identity, seed},
-        capability_exposure::test_support::OWNER_ID,
+        agents::tests_support::{identity, seed, signed_in},
         client_commands::folder_actor,
         send_delivery::tests::connect_workers,
         session_context::fork::{self, admit_point, finish_duplicate_session},
     },
     session_context::NextAgent,
-    store::provider_accounts::logins::{DispatchScope, NativeCompletion, Request},
 };
 use axum::http::StatusCode;
 
@@ -188,47 +185,9 @@ async fn sign_in(desk: &Desk, release: &ResolvedProviderGeneration) {
     let package = catalog.package(&meta.provider, &release.version, &release.digest);
     let compatibility = package.unwrap().manifest.compatibility;
     let contract = compatibility.auth_contract_fingerprint;
-    let request = Request {
-        account_id: meta.provider_account_id,
-        machine_id: meta.machine_id,
-        provider_version: release.version.clone(),
-        generation_digest: release.digest.clone(),
-        method: "chatgpt-subscription".into(),
-    };
-    let claim = store.claim_native_provider_login(OWNER_ID, "login", &request);
-    let claim = claim.await.unwrap();
-    let scope = DispatchScope {
-        registry_revision: store.provider_accounts(OWNER_ID).await.unwrap().revision,
-        recipient_fingerprint: crate::digest::hex_sha256(key.as_bytes()),
-    };
-    store
-        .with_provider_login_dispatch(OWNER_ID, "login", &claim, &scope, || Ok(()))
-        .await
-        .unwrap();
-    let done = NativeCompletion {
-        machine_id: request.machine_id,
-        recipient_fingerprint: scope.recipient_fingerprint,
-        profile: NativeProfileReceipt {
-            account_id: request.account_id,
-            provider_id: meta.provider,
-            request_id: claim.receipt.request_id,
-            generation: claim.receipt.native_generation.unwrap(),
-            method: request.method,
-            provider_version: request.provider_version,
-            generation_digest: request.generation_digest,
-            auth_contract_fingerprint: contract,
-            identity: NativeIdentity {
-                authority: "chatgpt".into(),
-                subject: "fixture".into(),
-                tenant: Some("fixture".into()),
-            },
-        },
-    };
-    let stored = store.record_native_login_completion(OWNER_ID, "login", &done);
-    stored.await.unwrap();
-    let revision = scope.registry_revision;
-    let bound = store.bind_native_login_identity(OWNER_ID, "login", &done, revision);
-    bound.await.unwrap();
+    let release = (release.version.as_str(), release.digest.as_str());
+    let account = (meta.provider_account_id, meta.machine_id.as_str());
+    signed_in(store, account, release, contract).await;
     identity(&desk.fixture.state).await.unwrap();
 }
 

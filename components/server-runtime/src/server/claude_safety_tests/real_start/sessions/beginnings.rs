@@ -11,7 +11,9 @@ use tower::ServiceExt as _;
 
 use super::*;
 use crate::machine_protocol::{MACHINE_PROTOCOL_VERSION, MachineCommand, MachineEvent};
-use crate::server::agents::tests_support::{changed_package, seed};
+use crate::server::agents::tests_support::{
+    allow_named_accounts, changed_package, identity, seed, signed_in,
+};
 use crate::server::capability_exposure::test_support::OWNER_ID;
 use crate::server::claude_safety_tests::hub::registration;
 use crate::server::claude_safety_tests::login::MACHINE;
@@ -27,12 +29,24 @@ const FAILS: &str = "MATRIX_TEST_WORKSPACE_FAILS";
 /// The Machine has Codex and one project. With `prepares` it makes the workspace.
 async fn can_create(controller: &HubController, prepares: bool) {
     let (state, store) = (controller.state(), controller.store());
-    if account(controller).await.is_none() {
+    allow_named_accounts(state);
+    let known = account(controller).await;
+    if known.is_none() {
         seed(state, CODEX).await.unwrap();
     }
     let package = changed_package("codex", &[("/authentication/required", json!(false))]);
     let contract = package.contract_fingerprint.clone();
+    let auth = package
+        .manifest
+        .compatibility
+        .auth_contract_fingerprint
+        .clone();
     let (version, digest) = state.provider_catalog.install_fixture_package(package);
+    if known.is_none() {
+        let account = account(controller).await.unwrap().parse().unwrap();
+        signed_in(&store, (account, MACHINE), (&version, &digest), auth).await;
+        identity(state).await.unwrap();
+    }
     let inventory = json!({
         "workspaces": [{"id": "matrix", "display_name": "Matrix", "canonical_path": SOURCE}],
         "plugins": [{
@@ -86,13 +100,13 @@ async fn can_create(controller: &HubController, prepares: bool) {
     });
 }
 
-fn person() -> AuthenticatedProductRequest {
+fn person(controller: &HubController) -> AuthenticatedProductRequest {
     AuthenticatedProductRequest {
         principal: owner(),
         caller: RequestCaller::Person,
         cookie_session: None,
         device_identity: None,
-        permissions: None,
+        permissions: controller.hub().observe_product_permissions("owner"),
     }
 }
 
@@ -104,7 +118,7 @@ async fn create(controller: &HubController, key: &str, request: Value) -> (Statu
     let app = axum::Router::new()
         .route("/api/sessions", post(session_api::api_new_session))
         .layer(replay)
-        .layer(Extension(person()))
+        .layer(Extension(person(controller)))
         .with_state(state);
     let request = Request::post("/api/sessions")
         .header("content-type", "application/json")
@@ -199,6 +213,9 @@ fn a_new_session_begins_at_its_actor_and_sends_its_first_prompt_once() {
         assert_eq!(again, (StatusCode::CREATED, answer));
         assert_eq!(created(dir), std::slice::from_ref(&id));
         controller.end(End::Crash).await;
+        // The catalog of the next Controller does not have the release of the worker.
+        machine.finish(&id);
+        machine.lose_workers();
         id
     });
     gone(dir);
@@ -246,7 +263,10 @@ async fn a_source(controller: &HubController, machine: &Machine, dir: &Path) {
     assert_eq!(status, StatusCode::CREATED, "{answer}");
     let id = answer["session_id"].as_str().unwrap();
     until("the first prompt arrives", async || sent(machine, id) == 1).await;
+    machine.echo(id, &format!("initial:{id}"), "the first prompt");
+    machine.say(id, "answer", "an answer");
     machine.finish(id);
+    taken(machine, id).await;
     let hub = controller.hub();
     until("the turn is over", async || {
         !hub.session_has_in_flight_prompt(id)
@@ -254,7 +274,7 @@ async fn a_source(controller: &HubController, machine: &Machine, dir: &Path) {
     })
     .await;
     hub.set_agent_session_id(id, "native".to_owned());
-    hub.set_background_tasks(id, 0);
+    hub.observe_worker_background_level(id, 0, Some(Some(0)));
     hub.rename_session(id, "The source".to_owned());
     let caller = RequestCaller::Person;
     hub.add_draft(id, "a draft".to_owned(), Vec::new(), None, &caller);
@@ -267,7 +287,7 @@ async fn begins_as(controller: &HubController, action: &str) -> (StatusCode, Val
     let named = |meta: &crate::core::SessionMeta| meta.title == "The source";
     let source = hub.session_list().into_iter().find(named).unwrap().id;
     let state = State(Arc::clone(controller.state()));
-    let (auth, path) = (Extension(person()), AtPath(source));
+    let (auth, path) = (Extension(person(controller)), AtPath(source));
     let response = if action == "fork" {
         let request = serde_json::from_value(json!({"operation": "again"})).unwrap();
         fork::fork(state, auth, path, Json(request)).await
@@ -391,7 +411,7 @@ fn a_successor_begins_once_at_its_actor_or_not_at_all() {
             serde_json::from_value(request).unwrap();
         request.seed.title = Some("Goes on".to_owned());
         let state = controller.state();
-        successor(state, &person(), MOVED, BORN, request).await
+        successor(state, &person(controller), MOVED, BORN, request).await
     };
     process(async {
         let controller = runs(dir, &machine).await;
