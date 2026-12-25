@@ -108,7 +108,7 @@ async fn a_copy_of_an_actors_session_is_like_one_of_the_hubs() {
 /// Two sessions with an answer in a turn that is over, over a Hub whose writes
 /// reach the main Store as in a Controller. Without an account they get one that
 /// the owner added, with the Agents that belong to it.
-async fn with_a_store(
+pub(in crate::server) async fn with_a_store(
     account: Option<&str>,
     provider: &str,
 ) -> (Desk, tokio::sync::watch::Sender<bool>) {

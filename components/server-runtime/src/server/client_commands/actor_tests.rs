@@ -224,6 +224,12 @@ impl Desk {
         })
     }
 
+    /// An actor has this session too, which runs.
+    pub(in crate::server) async fn move_in(&self, session: &str, provider: &str) {
+        let begin = begin(self.hub(), session, provider);
+        tell_to(&self.host, session, "begin", &begin).await;
+    }
+
     /// The queue goes on if it can.
     pub(in crate::server) async fn drain(&mut self) {
         let by = crate::matrix_session_rules::queue::Drain::Automatic;
@@ -1095,7 +1101,7 @@ mod clears;
 #[path = "context_tests.rs"]
 mod contexts;
 #[path = "fork_tests.rs"]
-mod forks;
+pub(in crate::server) mod forks;
 #[path = "moved_draft_tests.rs"]
 mod moved_drafts;
 #[path = "settings_tests.rs"]

@@ -2,8 +2,8 @@
 //! from inside their own task, and completion notices the old agent never took
 //! are relayed. Nothing here starts a turn of the replaced agent.
 use super::*;
+use crate::core::WorkOwner;
 use crate::store::agent_api_operations::peer_watches::{PeerWatchAdmissionMode, PeerWatchRetarget};
-use crate::{core::WorkOwner, model::QueuedMessage, store::NoticeDeliveryState};
 use sha2::Digest;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,7 +116,7 @@ async fn retarget(
 
 /// The same relay of one notice always has the same identity, so a crash
 /// between its two commits repeats the first one as a no-op.
-fn relay_cmid(source: &str, cmid: &str, successor: &str) -> String {
+pub(super) fn relay_cmid(source: &str, cmid: &str, successor: &str) -> String {
     let hash = sha2::Sha256::digest(
         serde_json::to_vec(&(source, cmid, successor)).expect("notice identity serializes"),
     );
@@ -127,7 +127,7 @@ fn relay_cmid(source: &str, cmid: &str, successor: &str) -> String {
     )
 }
 
-fn relay_text(source: &str, text: &str) -> String {
+pub(super) fn relay_text(source: &str, text: &str) -> String {
     const PREFIX: &str = "[Matrix] For the session you took over";
     if text.starts_with(PREFIX) {
         return text.to_owned();
@@ -135,18 +135,37 @@ fn relay_text(source: &str, text: &str) -> String {
     format!("{PREFIX} ({source}), which never saw this notice:\n\n{text}")
 }
 
-/// The notices that wait in the queue of `source`, wherever it is.
-fn waiting_rows(hub: &Hub, source: &str, at_actor: bool) -> Vec<QueuedMessage> {
-    if !at_actor {
-        return hub.undelivered_notice_rows(source);
-    }
-    let (mut queue, _) = hub.queue_and_drafts(source, |_| true).unwrap_or_default();
-    let notice = |row: &QueuedMessage| {
-        let cmid = row.cmid.as_deref();
-        cmid.is_some_and(crate::agent_model::is_runtime_ledger_notice_cmid)
+/// The relayed notice for `successor`. False: that session cannot receive any.
+pub(super) async fn copy(
+    state: &AppState,
+    store: &Store,
+    (successor, owner): (&str, Option<&str>),
+    relayed: &str,
+    text: &str,
+) -> anyhow::Result<bool> {
+    let spec = durable::Spec {
+        sender: successor,
+        owner,
+        cmid: relayed,
+        kind: crate::store::PeerNoticeKind::Single,
+        member_keys: Vec::new(),
+        startup_failure_json: None,
+        text,
+        watches: Vec::new(),
     };
-    queue.retain(notice);
-    queue
+    let guard = recovery::begin_confirmed_notice(&state.hub, successor).await;
+    let staged = durable::stage(&state.hub, store, &guard, &spec).await?;
+    drop(guard);
+    match staged {
+        durable::Staged::Queued { row_id } => {
+            recovery::wake_confirmed_notice(&state.hub, successor, &row_id);
+        }
+        durable::Staged::Told => leased::changed(state, &[successor]).await,
+        durable::Staged::Settled => {
+            return Ok(store.peer_notice(successor, relayed).await?.is_some());
+        }
+    }
+    Ok(true)
 }
 
 /// Relay every notice `source` never took to `successor`: first a durable
@@ -157,16 +176,16 @@ pub(in crate::server) async fn relay_notices(
     source: &str,
     successor: &str,
 ) -> anyhow::Result<bool> {
+    match state.hub.work_owner(source) {
+        WorkOwner::Hub => {}
+        WorkOwner::Actor => return leased::relay::all(state, source, successor).await,
+        WorkOwner::Nobody => anyhow::bail!("nobody has the replaced session now"),
+    }
     let owner = state
         .hub
         .session_info(source)
         .and_then(|info| info.meta.owner_user_id);
-    let at_actor = match state.hub.work_owner(source) {
-        WorkOwner::Hub => false,
-        WorkOwner::Actor => true,
-        WorkOwner::Nobody => anyhow::bail!("nobody has the replaced session now"),
-    };
-    for row in waiting_rows(&state.hub, source, at_actor) {
+    for row in state.hub.undelivered_notice_rows(source) {
         let Some(cmid) = row.cmid.as_deref() else {
             continue;
         };
@@ -185,24 +204,8 @@ pub(in crate::server) async fn relay_notices(
             let relayed = relay_cmid(source, cmid, successor);
             let text = relay_text(source, &row.text);
             if let Some(store) = &state.store {
-                let spec = durable::Spec {
-                    sender: successor,
-                    owner: owner.as_deref(),
-                    cmid: &relayed,
-                    kind: crate::store::PeerNoticeKind::Single,
-                    member_keys: Vec::new(),
-                    startup_failure_json: None,
-                    text: &text,
-                    watches: Vec::new(),
-                };
-                let guard = recovery::begin_confirmed_notice(&state.hub, successor).await;
-                let staged = durable::stage(&state.hub, store, &guard, &spec).await?;
-                drop(guard);
-                if let durable::Staged::Queued { row_id } = staged {
-                    recovery::wake_confirmed_notice(&state.hub, successor, &row_id);
-                } else if matches!(staged, durable::Staged::Told) {
-                    leased::changed(state, &[successor]).await;
-                } else if store.peer_notice(successor, &relayed).await?.is_none() {
+                let to = (successor, owner.as_deref());
+                if !copy(state, store, to, &relayed, &text).await? {
                     // It went to Trash meanwhile: keep the original for the next one.
                     anyhow::bail!("the session that took over cannot receive notices");
                 }
@@ -211,13 +214,6 @@ pub(in crate::server) async fn relay_notices(
             }
         }
         match &state.store {
-            Some(store) if at_actor => {
-                let because = (NoticeDeliveryState::Unknown, "handed_off");
-                let desk = leased::desk(state);
-                if !leased::take_back(&desk, store, source, cmid, because).await? {
-                    continue; // The turn that took it owns the outcome.
-                }
-            }
             Some(store) => {
                 managed_calls::settle_handed_off_notice(&state.hub, store, source, cmid).await?;
             }

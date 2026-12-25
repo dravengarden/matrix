@@ -16,7 +16,7 @@ use crate::{
 const TARGET: &str = "a-target";
 const TEXT: &str = "the turn ended";
 
-async fn until(what: &str, mut done: impl AsyncFnMut() -> bool) {
+pub(super) async fn until(what: &str, mut done: impl AsyncFnMut() -> bool) {
     let wait = async {
         while !done().await {
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -31,11 +31,14 @@ fn watch(sender: &str, target: &str, prompt: &str) -> PeerWatch {
     Watch::new(sender, None, target, prompt.into(), false).record
 }
 
-struct Case(Desk);
+pub(super) struct Case(pub(super) Desk);
 
 impl Case {
-    async fn new() -> Self {
-        let mut desk = Desk::new("codex").await;
+    pub(super) async fn new() -> Self {
+        Self::on(Desk::new("codex").await).await
+    }
+
+    pub(super) async fn on(mut desk: Desk) -> Self {
         // What is for the session stays in its queue.
         let pause = json!({"type": "set_paused", "paused": true});
         assert!(desk.ask(ACTOR, &pause).await);
@@ -48,11 +51,11 @@ impl Case {
         Self(desk)
     }
 
-    fn state(&self) -> &Arc<AppState> {
+    pub(super) fn state(&self) -> &Arc<AppState> {
         &self.0.fixture.state
     }
 
-    fn store(&self) -> &Store {
+    pub(super) fn store(&self) -> &Store {
         self.state().store.as_ref().unwrap()
     }
 
@@ -86,7 +89,7 @@ impl Case {
         job.settle_for_test(self.state(), self.store()).await
     }
 
-    async fn next_process(&self) {
+    pub(super) async fn next_process(&self) {
         let leases = &self.state().peer_watches.leased;
         leases.about.lock().clear();
         for _ in 0..2 {
@@ -105,7 +108,11 @@ impl Case {
 
     /// The notices in the queue of the session.
     fn queued(&self) -> Vec<String> {
-        let value = self.0.value(ACTOR);
+        self.queued_in(ACTOR)
+    }
+
+    pub(super) fn queued_in(&self, session: &str) -> Vec<String> {
+        let value = self.0.value(session);
         let rows = value["queue"].as_array().unwrap().iter();
         rows.map(|row| row["cmid"].as_str().unwrap().to_owned())
             .collect()

@@ -26,6 +26,7 @@ macro_rules! on_pool {
 /// used it is over and its transcript, read to the end, shows no echo.
 pub const ECHO_UNREADABLE: &str = "echo_unreadable";
 
+pub mod handing_over;
 #[cfg(test)]
 mod tests;
 
@@ -127,7 +128,8 @@ impl Store {
     }
 
     /// End a notice as its session said. Only one without an echo: what the
-    /// transcript shows counts more. Repeating it changes nothing.
+    /// transcript shows counts more, and so does another session that gets it
+    /// ([`handing_over`]). Repeating it changes nothing.
     pub async fn settle_told_notice(
         &self,
         session: &str,
@@ -152,7 +154,7 @@ impl Store {
             "UPDATE {} SET state = $3, reason = $4, \
                  updated_at_ms = CASE WHEN updated_at_ms >= $5 THEN updated_at_ms + 1 ELSE $5 END \
              WHERE parent_session_id = $1 AND completion_id = $2 \
-               AND state = 'enqueued' AND echo_seq IS NULL",
+               AND state = 'enqueued' AND echo_seq IS NULL AND reason IS NULL",
             notice_table(completion_id)
         );
         let changed = on_pool!(self, db => sql::query(&update)

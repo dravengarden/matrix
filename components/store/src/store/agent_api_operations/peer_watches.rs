@@ -632,10 +632,10 @@ impl Store {
     }
 
     /// The peer notices of the main Store that have no end yet, the oldest first, as
-    /// session, ID and text.
+    /// session, ID and text. Not those that are on their way to another session.
     pub async fn open_peer_notices(&self) -> Result<Vec<(String, String, String)>> {
         const OPEN: &str = "SELECT parent_session_id, completion_id, notice_text \
-             FROM peer_notices WHERE state IN ('enqueued', 'accepted') \
+             FROM peer_notices WHERE state IN ('enqueued', 'accepted') AND reason IS NULL \
              ORDER BY created_at_ms, completion_id";
         if self.notices_tell_themselves().await? {
             return Ok(Vec::new());

@@ -9,7 +9,7 @@ use sha2::Digest;
 use super::*;
 use crate::{
     core::WorkOwner,
-    matrix_session_rules::work::{NoticeSource, Role, Work, WorkKind},
+    matrix_session_rules::work::{Command, NoticeSource, Role, Work, WorkKind},
     server::{
         managed_calls::moved_session::{
             Admitted, Recorded, admit as admit_with, end,
@@ -24,6 +24,8 @@ use crate::{
     },
 };
 
+pub(super) mod relay;
+
 /// Between two looks at all leases and notices.
 const ROUND: Duration = Duration::from_secs(30);
 
@@ -34,6 +36,8 @@ pub(super) struct Leases {
     about: parking_lot::Mutex<HashSet<String>>,
     /// Somebody deletes the sender, so nobody looks at the target any more.
     given_up: parking_lot::Mutex<HashSet<String>>,
+    /// Held while a notice goes to another session.
+    relaying: tokio::sync::Mutex<()>,
 }
 
 struct About<'a>(&'a Leases, String);
@@ -296,6 +300,7 @@ pub(super) async fn changed(state: &AppState, sessions: &[&str]) {
 
 /// All leases of watches, and all peer notices that wait.
 pub(in crate::server) async fn follow_all(state: &AppState) {
+    relay::go_on(state).await;
     let sessions = async {
         let store = state.store.as_ref().context("there is no Store")?;
         let Some(actors) = state.session_maintenance.commands.actors() else {
