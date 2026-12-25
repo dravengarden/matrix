@@ -212,7 +212,7 @@ Every path that can carry a prompt, and when the limit covers it:
 | Path | Before the first move | Before the mass move |
 | --- | --- | --- |
 | Queue of a session actor, with its notices, wakeups and calls | **Yes** | Yes |
-| The same session after it went back to the Hub | **Yes, while it is held**: the Hub obeys the hold | Yes |
+| The same session after it went back to the Hub | **It does not go back while its prompts are held**, with the reason `automatic_prompts_held`. After the release: no, as today | Yes |
 | Queue of any other Hub session (`dispatch_one`): notices, wakeups, scheduled drafts, call rounds | No, as today | Yes |
 | Prompts that a Pack asks for (`automation.start_run`, swarms) | No, as today: one at a time with a pause | Yes |
 | Direct prompts: automations, workflows, external intake, local session API, start of a call | No, as today | Yes |
@@ -359,7 +359,7 @@ limits, because the writer applies them.
 | Slice | Content | Before |
 | --- | --- | --- |
 | 0 | The fix of the known loop, which exists on a branch; bounded test helpers | The first move |
-| 1 | Lanes, Home and new actors; attempts; automatic prompts of session actors, with a person's prompt passing them and the Hub obeying their hold; one wake for all overdue timers of a session; alarm; operator command; tests below | The first move |
+| 1 | Lanes, Home and new actors; attempts; automatic prompts of session actors, with a person's prompt passing them, and no way back to the Hub while they are held; one wake for all overdue timers of a session; alarm; operator command; tests below | The first move |
 | 2 | Format 14: R1, R2 and the floor | The first move |
 | 3 | Permits on every prompt path; count of start commands with its alarm; hourly report; search for livelocks of the four kinds | The mass move |
 | 4 | Declared connections, retry function, button, limit on start commands | Later, or before the first business actor in TypeScript |
