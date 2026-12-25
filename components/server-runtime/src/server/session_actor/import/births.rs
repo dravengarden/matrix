@@ -82,7 +82,7 @@ impl<B: PoolBackend, E: ActorPackExecutor> Moves<'_, B, E> {
             if let Err(error) = kept.await {
                 // Nothing comes from it until the repetition has asked again.
                 aside.back();
-                return Err(error.into());
+                return Err(error);
             }
             aside.to_ledger([]);
             let import = self.born(session, plan, generation).await?;

@@ -101,6 +101,7 @@ const OWN: &[(&str, Why, &str)] = &[
     ("src/core/session_broadcast.rs", Asks, "derive_session_meta"),
     ("src/core/session_continuation.rs", Continuation, "begin_cancel_handoff commit_cancel_handoff_memory take_sole_queued queued_message has_movable_drafts handoff_queue_cancellable begin_transfer_pending_on_replace begin_restore_drafts_on_cancel_replay commit_transfer_pending_memory begin_cancel_handoff_with_restore commit_cancel_handoff_memory_with_restore"),
     ("src/core/session_continuation.rs", Asks, "copy_drafts_for_fork"),
+    ("src/core/session_continuation/fork_start.rs", Asks, "fork_drafts"),
     ("src/core/session_continuation/handoff_work.rs", Continuation, "undelivered_notice_rows"),
     ("src/core/session_continuation/transfer_helpers.rs", Continuation, "plan_movable_drafts plan_movable_queue take_live_drafts_by_ids take_live_queue_by_ids"),
     ("src/core/session_leaving.rs", Stored, "held known look_at_leaving is_same left_for_actor"),
