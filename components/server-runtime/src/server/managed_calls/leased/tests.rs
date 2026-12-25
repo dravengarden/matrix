@@ -452,7 +452,7 @@ async fn a_notice_given_back_before_its_row_ends_is_settled_once_and_not_sent() 
     case.ends(ACTOR, "call-1").await;
     case.next_process().await;
     let notice = completion_id_for_call("call-1");
-    assert_eq!(case.queued(), [notice.clone()]);
+    assert_eq!(case.queued(), std::slice::from_ref(&notice));
 
     let back = Command::Untell { notice };
     let answer = moved_session::Desk::give(&desk(case.state()), ACTOR, back).await;
