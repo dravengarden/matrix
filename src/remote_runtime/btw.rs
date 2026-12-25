@@ -6,6 +6,7 @@ use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+const UNSUPPORTED: &str = "Side questions do not work in this session.";
 const NOT_RUNNING: &str = "This session is not running now.";
 const STOP_UNCONFIRMED: &str = "The provider did not confirm the stop.";
 const CONNECTION_LOST: &str =
@@ -64,7 +65,7 @@ fn ending(event: &BtwEventPayload) -> Option<Ending> {
             "This provider cannot stop a side question." | STOP_UNCONFIRMED => None,
             "This provider needs you to sign in again." => Some(Ending::SignInRejected),
             NOT_RUNNING
-            | "Side questions do not work in this session."
+            | UNSUPPORTED
             | "Too many side questions are running."
             | "The usage limit is reached. Try again later." => Some(Ending::Failed),
             _ => Some(Ending::Unclear),
@@ -232,11 +233,10 @@ pub(super) fn admit(shared: &Shared, command: CoreCommand) -> Option<CoreCommand
     };
     let gate = shared.btw.gate.lock().clone();
     let admitted = live_worker(shared, session_id)
-        .filter(|worker| {
-            worker.worker_epoch == *worker_epoch && available(shared, worker).is_some()
-        })
+        .filter(|worker| worker.worker_epoch == *worker_epoch)
         .ok_or_else(|| NOT_RUNNING.to_owned())
-        .and_then(|_| {
+        .and_then(|worker| {
+            offered(shared, &worker).ok_or(UNSUPPORTED)?;
             let gate = gate.ok_or(NOT_ADMITTED)?;
             gate(session_id, request_id, conversation_id)
         });
@@ -269,17 +269,7 @@ fn live_worker(shared: &Shared, session: &str) -> Option<WorkerSnapshot> {
     })
 }
 
-pub(super) fn available(shared: &Shared, worker: &WorkerSnapshot) -> Option<BtwCapabilities> {
-    worker.btw.filter(|c| {
-        c.supported
-            && shared.protocol.load(Ordering::Acquire) >= BTW_PROTOCOL_VERSION
-            && worker.has_connected_owner()
-            && !worker.drain_requested
-            && matches!(worker.state, WorkerState::Running | WorkerState::Busy)
-    })
-}
-
-/// What a client may offer. The Claude Code launcher refuses the provider's
+/// What the Controller may offer and send. The Claude Code launcher refuses the provider's
 /// side-question control in an execution-bound session, although the adapter
 /// still advertises it, so every question there would fail.
 pub(super) fn offered(shared: &Shared, worker: &WorkerSnapshot) -> Option<BtwCapabilities> {
@@ -290,7 +280,14 @@ pub(super) fn offered(shared: &Shared, worker: &WorkerSnapshot) -> Option<BtwCap
                 .as_ref()
                 .is_some_and(|binding| !binding.is_colocated())
     });
-    available(shared, worker).filter(|_| !refused)
+    worker.btw.filter(|c| {
+        !refused
+            && c.supported
+            && shared.protocol.load(Ordering::Acquire) >= BTW_PROTOCOL_VERSION
+            && worker.has_connected_owner()
+            && !worker.drain_requested
+            && matches!(worker.state, WorkerState::Running | WorkerState::Busy)
+    })
 }
 
 impl RemoteRuntime {
@@ -302,8 +299,7 @@ impl RemoteRuntime {
     pub(crate) fn btw(&self, session: &str, cmd: AgentCommand) -> Result<(), String> {
         let shared = &self.shared;
         let worker = live_worker(shared, session).ok_or(NOT_RUNNING)?;
-        let caps =
-            available(shared, &worker).ok_or("Side questions do not work in this session.")?;
+        let caps = offered(shared, &worker).ok_or(UNSUPPORTED)?;
         let (kind, id, request, conversation) = match &cmd {
             AgentCommand::BtwAsk {
                 command_id,
@@ -435,6 +431,150 @@ pub(super) fn deliver(
 mod tests {
     use super::*;
     use crate::core::{Hub, Outbound, SessionOrigin};
+
+    fn bound_claude() -> Arc<RemoteRuntime> {
+        let hub = Hub::new();
+        let mut worker = super::super::tests::snapshot("s");
+        let binding = crate::execution_environment::fixture();
+        let target = binding.decode().unwrap();
+        hub.pin_test_runtime(&format!("claude-code={}", target.runtime.machine_id));
+        let mut behavior = crate::provider_behavior::legacy_behavior("claude-code");
+        let execution = serde_json::json!({
+            "interface": "jsonrpc_v1",
+            "executor_digests": [target.environment.executor_digest],
+        });
+        behavior.execution = Some(serde_json::from_value(execution).unwrap());
+        let launch = worker.launch.as_mut().unwrap();
+        launch.provider = "claude-code".into();
+        launch.cwd = target.runtime.cwd;
+        launch.provider_version = "1.0.0".into();
+        launch.provider_generation_digest = format!("sha256:{}", "a".repeat(64));
+        launch.provider_behavior = Some(behavior);
+        launch.execution_binding = Some(binding.clone());
+        hub.create_session(crate::core::SessionRegistration {
+            id: "s".into(),
+            provider: launch.provider.clone(),
+            provider_version: launch.provider_version.clone(),
+            provider_generation_digest: launch.provider_generation_digest.clone(),
+            provider_account_id: crate::provider_account::ProviderAccountId::default(),
+            provider_auth_generation: None,
+            provider_behavior: launch.provider_behavior.clone(),
+            machine_id: target.runtime.machine_id,
+            workspace_id: None,
+            workspace_name: None,
+            workspace_source_path: None,
+            execution_binding: Some(binding),
+            cwd: launch.cwd.clone(),
+            title: "session".into(),
+            origin: SessionOrigin::Web,
+            system: false,
+            owner_user_id: None,
+            owner_username: None,
+        });
+        worker.btw = Some(BtwCapabilities {
+            supported: true,
+            streaming: true,
+            multi_turn: true,
+            cancel: true,
+            promote_native: false,
+        });
+        hub.set_current_turn_support("s", false, worker.btw);
+        let runtime = RemoteRuntime::for_test(hub, vec![worker]);
+        runtime.connect_for_test();
+        runtime
+            .shared
+            .protocol
+            .store(BTW_PROTOCOL_VERSION, Ordering::Release);
+        assert!(live_worker(&runtime.shared, "s").is_some());
+        runtime
+    }
+
+    #[tokio::test]
+    async fn btw_bound_claude_refuses_a_waiting_write() {
+        let runtime = bound_claude();
+        let shared = &runtime.shared;
+        runtime.set_btw_controls(Arc::new(|_, _, _| Ok(())), Arc::new(|_| {}));
+        let mut events = shared.hub.subscribe();
+        shared.btw.live.lock().pending.insert(
+            "cmd".into(),
+            Pending {
+                kind: Kind::Ask,
+                session: "s".into(),
+                request: "r".into(),
+                conversation: "c".into(),
+            },
+        );
+        let queued = CoreCommand::BtwAsk {
+            session_id: "s".into(),
+            worker_epoch: "epoch-1".into(),
+            command_id: "cmd".into(),
+            request_id: "r".into(),
+            conversation_id: "c".into(),
+            question: "why?".into(),
+            history: vec![],
+        };
+        assert!(admit(shared, queued).is_none());
+        assert!(matches!(
+            events.try_recv().unwrap().outbound(),
+            Outbound::BtwEvent { event: BtwEventPayload::Error { message }, .. }
+                if message == "Side questions do not work in this session."
+        ));
+    }
+
+    #[tokio::test]
+    async fn btw_bound_claude_global_refresh() {
+        let runtime = bound_claude();
+        runtime.refresh_wrap_up_steering();
+        let info = runtime.shared.hub.session_info("s").unwrap();
+        assert!(info.meta.btw.is_none());
+    }
+
+    #[tokio::test]
+    async fn btw_bound_claude_session_refresh() {
+        let runtime = bound_claude();
+        runtime
+            .shared
+            .workers
+            .lock()
+            .get_mut("s")
+            .unwrap()
+            .wrap_up_steering = true;
+        runtime.refresh_session_wrap_up_steering("s");
+        let info = runtime.shared.hub.session_info("s").unwrap();
+        assert!(info.meta.btw.is_none());
+    }
+
+    #[tokio::test]
+    async fn btw_bound_claude_capability_event() {
+        let runtime = bound_claude();
+        let mut worker = live_worker(&runtime.shared, "s").unwrap();
+        runtime
+            .shared
+            .apply_wrap_up_capability_update("s", &serde_json::json!({}), &mut worker);
+        let info = runtime.shared.hub.session_info("s").unwrap();
+        assert!(info.meta.btw.is_none());
+    }
+
+    #[tokio::test]
+    async fn btw_bound_claude_refuses_before_dispatch() {
+        let runtime = bound_claude();
+        let mut wire = runtime.shared.btw.attach();
+        let result = runtime.btw(
+            "s",
+            AgentCommand::BtwAsk {
+                command_id: "cmd".into(),
+                request_id: "r".into(),
+                conversation_id: "c".into(),
+                question: "why?".into(),
+                history: vec![],
+            },
+        );
+        assert!(wire.try_recv().is_err());
+        assert_eq!(
+            result.unwrap_err(),
+            "Side questions do not work in this session."
+        );
+    }
 
     #[tokio::test]
     async fn btw_is_not_offered_where_the_claude_launcher_refuses_it() {

@@ -654,3 +654,45 @@ async fn a_side_question_is_never_repeated_and_starts_no_worker() {
     machine.settled().await;
     assert_eq!((machine.asked_aside(), machine.launches()), (1, launches));
 }
+
+#[tokio::test]
+async fn bound_claude_refuses_a_stale_side_question_without_asking_the_machine() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let controller = two_used(&machine, directory.path()).await;
+    let state = controller.state();
+    let runtime = state.runtime_router.runtime(MACHINE).unwrap();
+    let mut worker = runtime.worker_snapshot(FIRST).unwrap();
+    let mut meta = state.hub.session_info(FIRST).unwrap().meta;
+    meta.id = "bound".into();
+    let mut binding = crate::execution_environment::fixture().decode().unwrap();
+    binding.runtime.machine_id.clone_from(&meta.machine_id);
+    binding.runtime.cwd.clone_from(&meta.cwd);
+    binding.environment.machine_id = "executor".into();
+    let mut behavior = crate::provider_behavior::legacy_behavior("claude-code");
+    let execution = serde_json::json!({
+        "interface": "jsonrpc_v1",
+        "executor_digests": [binding.environment.executor_digest],
+    });
+    behavior.execution = Some(serde_json::from_value(execution).unwrap());
+    meta.provider_behavior = Some(behavior);
+    meta.execution_binding = Some(crate::execution_environment::ExecutionBinding::from_record(
+        serde_json::to_value(binding).unwrap(),
+    ));
+    meta.require_runtime_launch().unwrap();
+    worker.session_id.clone_from(&meta.id);
+    let launch = worker.launch.as_mut().unwrap();
+    launch.session_id.clone_from(&meta.id);
+    launch.execution_binding.clone_from(&meta.execution_binding);
+    launch.provider_behavior.clone_from(&meta.provider_behavior);
+    assert!(state.hub.project_persisted_session(meta));
+    assert!(state.hub.matches_runtime_snapshot_binding(&worker));
+    let bound = crate::remote_runtime::RemoteRuntime::for_test(state.hub.clone(), vec![worker]);
+    bound.connect_for_test();
+    state.runtime_router.install(MACHINE.into(), bound);
+    assert_eq!(
+        ask(state, "bound", "one").as_deref(),
+        Some("Side questions do not work in this session.")
+    );
+    assert_eq!(machine.asked_aside(), 0);
+}

@@ -8,8 +8,12 @@ turn, transcript or queue entry, and a page refresh forgets it.
 The phone shows a compact card sheet and the desktop a floating panel; both use
 the same content. The card closes by its Close button, the scrim, a drag or
 Escape, and closing keeps the conversation. Clear ends it. A question appears as
-a message when it is sent, with a pending row below it. A failed question stays,
-with a plain reason and a Retry button that only a person presses.
+a message when it is sent, with a pending row below it. A failed question stays
+in its usual bubble. Only the row below shows the error, with a Retry button
+that only a person presses. If support disappears, the buttons that open the
+panel, the shortcut and `/btw` disappear too. An open panel keeps its draft,
+disables the input and shows "Side questions do not work in this session."
+without Retry.
 
 ## Failures
 
@@ -99,8 +103,10 @@ The Claude Code adapter advertises side questions, but in an execution-bound
 session the launcher (`allowedControl` in `plugins/claude-code/runtime/launch.mjs`)
 answers the `side_question` control with "Execution configuration is owned by
 Matrix". Every question would fail before it reaches the provider, so the
-Controller does not offer the feature there (`offered` in
-`src/remote_runtime/btw.rs`). Colocated and unbound sessions keep it. Remove the
+Controller uses the same rule (`offered` in `src/remote_runtime/btw.rs`) for
+snapshots, capability updates and refreshes, when a client asks, and just
+before writing to the Machine. A stale client hears "Side questions do not
+work in this session." Colocated and unbound sessions keep the feature. Remove the
 exception when the launcher admits the control or withdraws the capability.
 
 ## DeepSeek releases
