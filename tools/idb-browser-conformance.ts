@@ -58,6 +58,7 @@ const ENTRIES: Readonly<Record<string, [string, number, string?]>> = {
   "draft-documents": ["runDraftDocumentsBrowserConformance", 12],
   "editor-plugin-sandbox": ["runEditorPluginSandboxBrowserConformance", 4],
   "managed-calls": ["runManagedCallsBrowserConformance", 16],
+  "child-resume": ["runChildResumeBrowserConformance", 4, "managed-calls"],
   "background-line": ["runBackgroundLineBrowserConformance", 6, "background-tasks"],
   "background-tasks": ["runBackgroundTasksBrowserConformance", 12],
   "session-maintenance": ["runSessionMaintenanceBrowserConformance", 9],
