@@ -31,9 +31,17 @@ CREATE TABLE IF NOT EXISTS guard_alarms (
     count INTEGER NOT NULL, pending INTEGER NOT NULL, held_at_ms INTEGER NOT NULL,
     -- 0: it went on, and would have waited.
     enforced INTEGER NOT NULL CHECK(enforced IN (0,1)),
-    told_at_ms INTEGER
+    -- 1: only the owner lets it go on. 0: it does so by itself.
+    waits INTEGER NOT NULL CHECK(waits IN (0,1)),
+    -- The row of guard_holds. NULL: nothing is held, so nothing says when it ends.
+    hold INTEGER,
+    -- Written in the commit that removes the hold.
+    ended_at_ms INTEGER,
+    told_at_ms INTEGER, end_told_at_ms INTEGER
 ) STRICT;
-CREATE INDEX IF NOT EXISTS guard_alarms_untold ON guard_alarms(id) WHERE told_at_ms IS NULL;
+CREATE INDEX IF NOT EXISTS guard_alarms_untold ON guard_alarms(id)
+    WHERE told_at_ms IS NULL OR (ended_at_ms IS NOT NULL AND end_told_at_ms IS NULL);
+CREATE INDEX IF NOT EXISTS guard_alarms_open ON guard_alarms(hold) WHERE ended_at_ms IS NULL;
 -- Tries of an entry that were nobody's failure, such as a Pack that is away.
 CREATE TABLE IF NOT EXISTS guard_tries (
     delivery INTEGER PRIMARY KEY, unavailable INTEGER NOT NULL CHECK(unavailable>0)

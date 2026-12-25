@@ -18,6 +18,7 @@ use std::{
 };
 use tempfile::tempdir;
 
+mod alarms;
 mod core_rows;
 mod delivery;
 mod guard;

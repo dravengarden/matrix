@@ -1,0 +1,602 @@
+//! The receiver is a fake. Nothing leaves the test.
+use std::sync::mpsc;
+
+use futures::future::BoxFuture;
+use parking_lot::Mutex;
+use serde_json::{Value, json};
+
+use super::*;
+use crate::actor_ledger::{HomeWriter, RecoveryEvidence, Startup};
+
+/// A session that must never be seen outside.
+const SESSION: &str = "sess-secret";
+
+#[derive(Clone, Copy)]
+enum Does {
+    Says(Answer),
+    /// It takes the alarm, and its answer is lost.
+    TakesAndHangs,
+}
+
+const UNREACHABLE: Does = Does::Says(Answer::Retry(NotNow::Unreachable));
+
+#[derive(Default)]
+pub(in crate::actor_runtime) struct Fake {
+    /// Once it is empty, everything is accepted.
+    script: Mutex<VecDeque<Does>>,
+    /// Every alarm that was offered.
+    got: Mutex<Vec<Value>>,
+}
+
+impl Fake {
+    fn new(script: impl IntoIterator<Item = Does>) -> Arc<Self> {
+        Arc::new(Self {
+            script: Mutex::new(script.into_iter().collect()),
+            got: Mutex::default(),
+        })
+    }
+
+    pub(in crate::actor_runtime) fn got(&self) -> Vec<Value> {
+        self.got.lock().clone()
+    }
+
+    fn ids(&self) -> Vec<Value> {
+        self.got().iter().map(|alarm| alarm["id"].clone()).collect()
+    }
+}
+
+impl Receiver for Fake {
+    fn deliver<'a>(&'a self, alarm: &'a Alarm) -> BoxFuture<'a, Answer> {
+        Box::pin(async move {
+            self.got.lock().push(serde_json::to_value(alarm).unwrap());
+            let next = self.script.lock().pop_front();
+            match next.unwrap_or(Does::Says(Answer::Accepted)) {
+                Does::Says(answer) => answer,
+                Does::TakesAndHangs => std::future::pending().await,
+            }
+        })
+    }
+}
+
+struct Home {
+    ledger: Ledger,
+    _dir: tempfile::TempDir,
+}
+
+/// An alarm of the messages between a session and its notices.
+fn row() -> OwedAlarm {
+    OwedAlarm {
+        id: 0,
+        reason: "lane".into(),
+        operation: "notices>session".into(),
+        session_id: Some(SESSION.into()),
+        count: 600,
+        pending: 14,
+        held_at_ms: 1_766_600_000_000,
+        enforced: true,
+        waits: true,
+        ended_at_ms: None,
+    }
+}
+
+impl Home {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let evidence = RecoveryEvidence {
+            deleted: &[],
+            revoked: &[],
+        };
+        let writer = HomeWriter::open(dir.path(), 10, 1 << 20, Startup::Live, evidence).unwrap();
+        Self {
+            ledger: Ledger::start(writer),
+            _dir: dir,
+        }
+    }
+
+    fn raise(&self, row: &OwedAlarm) -> i64 {
+        let row = row.clone();
+        self.ledger
+            .write(WriteClass::Control, move |home| home.raise_alarm(&row))
+            .unwrap()
+    }
+
+    fn owed(&self) -> Vec<i64> {
+        let owed = self.ledger.read(|db| owed_alarms(db, OWED)).unwrap();
+        owed.iter().map(|alarm| alarm.id).collect()
+    }
+
+    /// The task as a start of the process makes it.
+    fn teller(&self, fake: &Arc<Fake>) -> Teller {
+        let receiver: Arc<dyn Receiver> = fake.clone();
+        Teller::new(self.ledger.clone(), Some(receiver), "home-1", nowhere())
+    }
+
+    fn watchdog(&self, fake: &Arc<Fake>) -> Watchdog {
+        let receiver: Arc<dyn Receiver> = fake.clone();
+        Watchdog {
+            stuck: Duration::from_millis(50),
+            ..Watchdog::new(self.ledger.clone(), Some(receiver), "home-1", nowhere())
+        }
+    }
+
+    /// The writer does nothing until the sender is dropped.
+    fn block(&self) -> mpsc::Sender<()> {
+        let (go, wait) = mpsc::channel::<()>();
+        let (begun, begins) = mpsc::channel();
+        let ledger = self.ledger.clone();
+        std::thread::spawn(move || {
+            ledger.write(WriteClass::Control, move |_| {
+                begun.send(()).ok();
+                wait.recv().ok();
+                Ok(())
+            })
+        });
+        begins.recv().unwrap();
+        go
+    }
+}
+
+fn nowhere() -> Incidents {
+    Incidents {
+        store: None,
+        server: Handle::current(),
+    }
+}
+
+async fn marked(teller: &mut Teller, now: Instant) {
+    while !teller.unmarked.is_empty() {
+        teller.mark(now).await;
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+}
+
+#[tokio::test]
+async fn an_alarm_is_handed_over_once_and_says_no_name() {
+    let (home, fake) = (Home::new(), Fake::new([]));
+    home.raise(&row());
+    let mut teller = home.teller(&fake);
+    let now = Instant::now();
+    teller.pass(now).await;
+    marked(&mut teller, now).await;
+    teller.pass(now + HOUR).await;
+    assert!(home.owed().is_empty());
+    let got = fake.got();
+    assert_eq!(got.len(), 1);
+    let mut alarm = got[0].clone();
+    assert!(!alarm.to_string().contains(SESSION));
+    for id in ["id", "incident"] {
+        let id = alarm.as_object_mut().unwrap().remove(id).unwrap();
+        assert!(uuid::Uuid::parse_str(id.as_str().unwrap()).is_ok());
+    }
+    assert_eq!(
+        alarm,
+        json!({
+            "v": 1, "home": "home-1", "priority": "P2", "kind": "work_held",
+            "state": "opened", "target": {"type": "session", "alias": "1"},
+            "reason": "lane", "work": "waits", "counts": {"pending": 14},
+            "opened_at": "2025-12-24T18:13:20.000Z", "at": "2025-12-24T18:13:20.000Z",
+        })
+    );
+}
+
+#[test]
+fn the_priority_says_whether_someone_has_to_act() {
+    let of = |reason: &str, enforced, waits| {
+        let row = OwedAlarm {
+            reason: reason.into(),
+            enforced,
+            waits,
+            ..row()
+        };
+        let alarm = Alarm::of(&row, "home-1");
+        (alarm.priority, serde_json::to_value(alarm.work).unwrap())
+    };
+    assert_eq!(of("home", true, false), (Priority::P1, json!("slowed")));
+    assert_eq!(of("lane", true, true), (Priority::P2, json!("waits")));
+    assert_eq!(of("lane", true, false), (Priority::P3, json!("slowed")));
+    for reason in ["new_actors", "prompts", "attempts", "failed_turns"] {
+        assert_eq!(of(reason, true, true), (Priority::P2, json!("waits")));
+    }
+    for reason in ["home", "lane", "prompts"] {
+        assert_eq!(of(reason, false, true), (Priority::P3, json!("counted")));
+    }
+}
+
+#[tokio::test]
+async fn an_alarm_is_offered_until_it_is_accepted_and_not_in_a_burst() {
+    let (home, fake) = (Home::new(), Fake::new([UNREACHABLE; 9]));
+    home.raise(&row());
+    home.raise(&row());
+    let mut teller = home.teller(&fake);
+    let mut now = Instant::now();
+    let mut waits = Vec::new();
+    while !home.owed().is_empty() {
+        let before = fake.got().len();
+        teller.pass(now).await;
+        marked(&mut teller, now).await;
+        match &teller.again {
+            Some(again) => {
+                assert_eq!(fake.got().len(), before + 1, "one try, then a pause");
+                teller.pass(again.at - Duration::from_millis(1)).await;
+                assert_eq!(fake.got().len(), before + 1, "not before its time");
+                waits.push(again_in(&teller, now));
+                now = teller.again.as_ref().unwrap().at;
+            }
+            None => assert!(home.owed().is_empty()),
+        }
+    }
+    assert_eq!(waits, [5, 10, 20, 40, 80, 160, 300, 300, 300]);
+    assert_eq!(fake.got().len(), 11);
+}
+
+fn again_in(teller: &Teller, now: Instant) -> u64 {
+    (teller.again.as_ref().unwrap().at - now).as_secs()
+}
+
+#[tokio::test]
+async fn a_restart_offers_it_again_with_the_same_id() {
+    let (home, fake) = (Home::new(), Fake::new([UNREACHABLE]));
+    home.raise(&row());
+    home.teller(&fake).pass(Instant::now()).await;
+    assert_eq!(home.owed().len(), 1);
+
+    // It is accepted, and the process dies before the ledger knows.
+    let go = home.block();
+    let mut teller = home.teller(&fake);
+    let now = Instant::now();
+    teller.pass(now).await;
+    teller.pass(now + HOUR).await;
+    assert_eq!(fake.got().len(), 2, "only the mark is tried again");
+    teller.marking.take().unwrap().1.abort();
+    drop(teller);
+    drop(go);
+    // The abandoned mark may have been stored; take it back, as if it was not.
+    home.ledger
+        .write(WriteClass::Control, |home| home.forget_alarms_told())
+        .unwrap();
+
+    let mut teller = home.teller(&fake);
+    teller.pass(now).await;
+    marked(&mut teller, now).await;
+    assert!(home.owed().is_empty());
+    let ids = fake.ids();
+    assert_eq!(ids.len(), 3);
+    assert!(ids.iter().all(|id| *id == ids[0]), "{ids:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lost_answer_is_not_an_acceptance() {
+    let fake = Fake::new([Does::TakesAndHangs]);
+    let alarm = Alarm::of(&row(), "home-1");
+    assert_eq!(
+        offer(fake.as_ref(), &alarm).await,
+        Answer::Retry(NotNow::Timeout)
+    );
+}
+
+#[tokio::test]
+async fn a_rejected_alarm_stays_and_does_not_hold_the_others_up() {
+    let bad = Does::Says(Answer::Rejected(Never::Invalid));
+    let (home, fake) = (Home::new(), Fake::new([bad]));
+    let first = home.raise(&row());
+    home.raise(&row());
+    let mut teller = home.teller(&fake);
+    let now = Instant::now();
+    teller.pass(now).await;
+    marked(&mut teller, now).await;
+    assert_eq!(home.owed(), [first]);
+    teller.pass(now + HOUR - Duration::from_secs(1)).await;
+    assert_eq!(fake.got().len(), 2);
+    teller.pass(now + HOUR).await;
+    marked(&mut teller, now).await;
+    assert!(home.owed().is_empty());
+}
+
+#[tokio::test]
+async fn one_that_never_gets_an_answer_goes_behind_the_others() {
+    let (home, fake) = (Home::new(), Fake::new([UNREACHABLE]));
+    let first = home.raise(&row());
+    let second = home.raise(&row());
+    let mut teller = home.teller(&fake);
+    let now = Instant::now();
+    teller.pass(now).await;
+    teller.pass(now + POLL).await;
+    let order: Vec<_> = fake
+        .got()
+        .iter()
+        .map(|alarm| alarm["target"]["alias"].clone())
+        .collect();
+    assert_eq!(
+        order,
+        [first, second, first].map(|id| json!(id.to_string()))
+    );
+}
+
+#[tokio::test]
+async fn an_hour_has_a_limit_and_the_most_urgent_goes_first() {
+    let (home, fake) = (Home::new(), Fake::new([]));
+    for _ in 0..CALLS + 3 {
+        home.raise(&row());
+    }
+    let mut teller = home.teller(&fake);
+    let now = Instant::now();
+    teller.pass(now).await;
+    marked(&mut teller, now).await;
+    assert_eq!(home.owed().len(), 3, "they stay owed");
+    home.raise(&OwedAlarm {
+        reason: "home".into(),
+        session_id: None,
+        ..row()
+    });
+    teller.pass(now + POLL).await;
+    marked(&mut teller, now).await;
+    assert_eq!(fake.got().last().unwrap()["priority"], "P1");
+    assert_eq!(home.owed().len(), 3);
+    teller.pass(now + HOUR).await;
+    marked(&mut teller, now).await;
+    assert!(home.owed().is_empty());
+}
+
+#[tokio::test]
+async fn without_a_receiver_everything_stays_owed() {
+    let home = Home::new();
+    home.raise(&row());
+    let mut teller = Teller::new(home.ledger.clone(), None, "home-1", nowhere());
+    teller.pass(Instant::now()).await;
+    assert_eq!(home.owed().len(), 1);
+
+    // A later start has one.
+    let fake = Fake::new([]);
+    let mut teller = home.teller(&fake);
+    teller.pass(Instant::now()).await;
+    assert_eq!(fake.got().len(), 1);
+}
+
+#[tokio::test]
+async fn a_stuck_writer_is_told_without_the_ledger() {
+    let (home, fake) = (Home::new(), Fake::new([UNREACHABLE]));
+    let mut watchdog = home.watchdog(&fake);
+    let now = Instant::now();
+    watchdog.pass(now).await;
+    assert!(fake.got().is_empty(), "an idle writer is not stuck");
+
+    home.raise(&row());
+    let go = home.block();
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    // The task that reads and marks alarms does not get through, and does not hang.
+    let mut teller = home.teller(&Fake::new([]));
+    let pass = tokio::time::timeout(LIMIT * 2, teller.pass(now));
+    pass.await.unwrap();
+    assert!(!teller.unmarked.is_empty());
+
+    watchdog.pass(now).await;
+    watchdog.pass(now + Duration::from_secs(1)).await;
+    assert_eq!(fake.got().len(), 1, "not before the next try");
+    watchdog.pass(now + POLL).await;
+    watchdog.pass(now + HOUR * 2).await;
+    let got = fake.got();
+    assert_eq!(got.len(), 2, "one stall is one alarm");
+    assert_eq!(got[0], got[1]);
+    assert_eq!(got[0]["kind"], "writer_stuck");
+    assert_eq!(got[0]["priority"], "P1");
+
+    // It ends after an hour without another stop, and only once.
+    drop(go);
+    home.raise(&row());
+    let goes_on = now + HOUR * 2;
+    watchdog.pass(goes_on + HOUR - POLL).await;
+    assert_eq!(fake.got().len(), 2);
+    watchdog.pass(goes_on + HOUR).await;
+    watchdog.pass(goes_on + HOUR * 5).await;
+    let got = fake.got();
+    assert_eq!(got.len(), 3);
+    assert_eq!(got[2]["state"], "resolved");
+    assert_eq!(got[2]["incident"], got[0]["incident"]);
+    assert_ne!(got[2]["id"], got[0]["id"]);
+}
+
+/// Both sides of the files, as the host makes them.
+struct Files {
+    directory: tempfile::TempDir,
+    list: Arc<list::List>,
+}
+
+impl Files {
+    fn new() -> Self {
+        let files = Self::without_directories();
+        for name in ["owed", "stored"] {
+            std::fs::create_dir(files.directory.path().join(name)).unwrap();
+        }
+        files
+    }
+
+    fn without_directories() -> Self {
+        let directory = tempfile::tempdir().unwrap();
+        let list = Arc::new(list::List::new(directory.path()));
+        Self { directory, list }
+    }
+
+    fn teller(&self, home: &Home) -> Teller {
+        let receiver: Arc<dyn Receiver> = self.list.clone();
+        Teller::new(home.ledger.clone(), Some(receiver), "home-1", nowhere())
+    }
+
+    fn owed(&self) -> Value {
+        let text = std::fs::read(self.directory.path().join("owed/list.json")).unwrap();
+        serde_json::from_slice(&text).unwrap()
+    }
+
+    fn incidents(&self) -> Vec<(String, String)> {
+        let owed = self.owed();
+        let alarms = owed["alarms"].as_array().unwrap();
+        let word = |value: &Value| value.as_str().unwrap().to_owned();
+        alarms
+            .iter()
+            .map(|it| (word(&it["incident"]), word(&it["state"])))
+            .collect()
+    }
+
+    fn store(&self, pairs: &[(String, String)]) {
+        let pairs: Vec<_> = pairs
+            .iter()
+            .map(|(incident, state)| json!({"incident": incident, "state": state}))
+            .collect();
+        self.store_text(&json!({"v": 1, "takes": true, "stored": pairs}).to_string());
+    }
+
+    fn store_text(&self, text: &str) {
+        std::fs::write(self.directory.path().join("stored/list.json"), text).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn an_alarm_lies_ready_until_the_host_says_that_it_is_stored() {
+    let (home, files) = (Home::new(), Files::new());
+    let hold = home
+        .ledger
+        .write(WriteClass::Control, |home| {
+            home.enforce_guard()?;
+            home.use_up("automation:x", crate::actor_ledger::Source::Wakes)
+        })
+        .and_then(|()| home.ledger.read(crate::actor_ledger::holds))
+        .unwrap()
+        .remove(0);
+    let mut teller = files.teller(&home);
+    let now = Instant::now();
+    // An hour of looks: it is no failure, so there is no pause and no limit.
+    for step in 0..CALLS + 10 {
+        teller.pass(now + POLL * u32::try_from(step).unwrap()).await;
+        assert!(teller.again.is_none());
+        assert_eq!(files.incidents().len(), 1);
+    }
+    let shown = files.owed();
+    assert_eq!(shown["more"], 0);
+    assert!(shown["read_at_ms"].is_i64() && shown["written_at_ms"].is_i64());
+    assert_eq!(shown["alarms"][0]["priority"], "P2");
+    assert_eq!(shown["alarms"][0]["work"], "waits");
+
+    // A name that Matrix does not have, a state that has not come, and a broken file.
+    let begun = files.incidents().remove(0);
+    let resolved = (begun.0.clone(), "resolved".to_owned());
+    files.store(&[("other".into(), "opened".into()), resolved.clone()]);
+    teller.pass(now).await;
+    files.store_text("{");
+    teller.pass(now).await;
+    teller.pass(now).await;
+    assert_eq!(home.owed().len(), 1);
+
+    files.store(std::slice::from_ref(&begun));
+    teller.pass(now).await;
+    teller.pass(now).await;
+    marked(&mut teller, now).await;
+    teller.pass(now).await;
+    assert!(home.owed().is_empty() && files.incidents().is_empty());
+    let holds = home.ledger.read(crate::actor_ledger::holds).unwrap();
+    assert_eq!(holds.len(), 1, "it still waits for the owner");
+
+    home.ledger
+        .write(WriteClass::Control, move |home| home.release_hold(hold.id))
+        .unwrap();
+    // A restart: the end comes with the same incident.
+    let mut teller = files.teller(&home);
+    teller.pass(now).await;
+    assert_eq!(files.incidents(), std::slice::from_ref(&resolved));
+    files.store(&[resolved]);
+    teller.pass(now).await;
+    teller.pass(now).await;
+    marked(&mut teller, now).await;
+    teller.pass(now).await;
+    assert!(home.owed().is_empty() && files.incidents().is_empty());
+}
+
+#[tokio::test]
+async fn the_list_has_the_most_urgent_first_and_says_what_it_leaves_out() {
+    let (home, files) = (Home::new(), Files::new());
+    let of = |reason: &str, waits| OwedAlarm {
+        reason: reason.into(),
+        waits,
+        ..row()
+    };
+    for _ in 0..110 {
+        home.raise(&of("lane", false));
+    }
+    home.raise(&of("lane", true));
+    home.raise(&of("home", false));
+    files.teller(&home).pass(Instant::now()).await;
+    let owed = files.owed();
+    let alarms = owed["alarms"].as_array().unwrap();
+    let priorities: Vec<_> = alarms[..3].iter().map(|it| &it["priority"]).collect();
+    assert_eq!(priorities, ["P1", "P2", "P3"]);
+    assert_eq!((alarms.len(), &owed["more"]), (100, &json!(12)));
+    assert!(!owed.to_string().contains(SESSION));
+}
+
+#[tokio::test]
+async fn without_the_directories_alarms_stay_owed_and_come_later() {
+    let (home, files) = (Home::new(), Files::without_directories());
+    home.raise(&row());
+    let mut teller = files.teller(&home);
+    teller.pass(Instant::now()).await;
+    assert_eq!(home.owed().len(), 1);
+    assert_eq!(files.directory.path().read_dir().unwrap().count(), 0);
+    std::fs::create_dir(files.directory.path().join("owed")).unwrap();
+    teller.pass(Instant::now()).await;
+    assert_eq!(files.incidents().len(), 1);
+}
+
+#[tokio::test]
+async fn a_stuck_writer_is_in_the_list_while_the_ledger_is_not_read() {
+    let (home, files) = (Home::new(), Files::new());
+    let go = home.block();
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    let receiver: Arc<dyn Receiver> = files.list.clone();
+    let mut watchdog = Watchdog {
+        stuck: Duration::from_millis(50),
+        ..Watchdog::new(home.ledger.clone(), Some(receiver), "home-1", nowhere())
+    };
+    watchdog.pass(Instant::now()).await;
+    let owed = files.owed();
+    assert_eq!(owed["read_at_ms"], Value::Null);
+    assert_eq!(owed["alarms"][0]["kind"], "writer_stuck");
+    assert_eq!(owed["writer_works"], false);
+    files.store(&files.incidents());
+    watchdog.pass(Instant::now()).await;
+    watchdog.pass(Instant::now()).await;
+    assert!(files.incidents().is_empty());
+    // It goes on, but its own alarm is open for an hour more.
+    drop(go);
+    home.raise(&row());
+    watchdog.pass(Instant::now()).await;
+    assert_eq!(files.owed()["writer_works"], false);
+}
+
+/// The alarm of the process before may still be open outside.
+#[tokio::test]
+async fn a_new_process_says_that_the_writer_works_only_after_a_write() {
+    let (home, files) = (Home::new(), Files::new());
+    let receiver: Arc<dyn Receiver> = files.list.clone();
+    let mut watchdog = Watchdog::new(home.ledger.clone(), Some(receiver), "home-1", nowhere());
+    let mut works = async || {
+        watchdog.pass(Instant::now()).await;
+        files.owed()["writer_works"].as_bool().unwrap()
+    };
+    assert!(!works().await, "it has only started");
+    // What is refused, and what changes nothing.
+    let refused = home
+        .ledger
+        .write::<()>(WriteClass::Control, |_| anyhow::bail!("refused"));
+    assert!(refused.is_err());
+    home.ledger
+        .write(WriteClass::Control, |home| {
+            home.alarms_told(&[(1, false)], 1)
+        })
+        .unwrap();
+    assert!(!works().await);
+    home.raise(&row());
+    let written = async {
+        while !works().await {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    };
+    tokio::time::timeout(LIMIT, written).await.unwrap();
+}
