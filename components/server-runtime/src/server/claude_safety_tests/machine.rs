@@ -84,6 +84,11 @@ struct State {
     confirms_cancels: bool,
     /// The command of the last one.
     lost_prompt: Option<String>,
+    /// Every prompt is refused, for this reason.
+    refuses: Option<&'static str>,
+    refusals: usize,
+    /// When each of them was refused, with its message ID.
+    refused_at: Vec<(String, Instant)>,
     /// Keep every event of a worker from the Controller until it connects anew.
     holds_events: bool,
     /// Still answer commands while it does.
@@ -257,6 +262,27 @@ impl Machine {
 
     pub(super) fn lose_prompts(&self, lose: bool) {
         self.0.lock().loses_prompts = lose;
+    }
+
+    /// Refuse (or stop refusing) every prompt, and say so twice.
+    pub(super) fn refuse_prompts(&self, reason: Option<&'static str>) {
+        self.0.lock().refuses = reason;
+    }
+
+    pub(super) fn refusals(&self) -> usize {
+        self.0.lock().refusals
+    }
+
+    /// When the prompt `id` was refused.
+    pub(super) fn refused_at(&self, id: &str) -> Vec<Instant> {
+        let state = self.0.lock();
+        let of = state.refused_at.iter().filter(|(refused, _)| refused == id);
+        of.map(|(_, at)| *at).collect()
+    }
+
+    /// The agent of `session` has failed, and the Controller has not heard it.
+    pub(super) fn crash_unheard(&self, session: &str) {
+        self.0.lock().workers.get_mut(session).unwrap().crashed = true;
     }
 
     pub(super) fn lost_prompt(&self) -> Option<String> {
@@ -825,6 +851,21 @@ fn command_received(state: &mut State, command: CoreCommand) {
                 .filter_map(|block| block["text"].as_str())
                 .collect::<Vec<_>>()
                 .join("\n");
+            if let Some(reason) = state.refuses {
+                state.refusals += 1;
+                let id = cmid.unwrap_or_default();
+                state.refused_at.push((id, Instant::now()));
+                for _ in 0..2 {
+                    state.send(Frame::CommandAck {
+                        busy: None,
+                        session_id: session_id.clone(),
+                        command_id: command_id.clone(),
+                        accepted: false,
+                        reason: Some(reason.into()),
+                    });
+                }
+                return;
+            }
             // The broker hands no prompt to a worker that has crashed.
             if state.workers.get(&session_id).is_some_and(|w| w.crashed) {
                 return state.send(Frame::CommandAck {

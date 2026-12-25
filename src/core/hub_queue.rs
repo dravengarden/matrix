@@ -17,6 +17,8 @@ pub use drafts::{
 };
 mod explicit_intent;
 mod missed_timers;
+mod refused_notices;
+pub(in crate::core) use refused_notices::Refused;
 mod retry;
 pub use retry::Retry;
 mod returned_cancels;
@@ -404,9 +406,15 @@ impl Hub {
             let Some(s) = sessions.get_mut(session_id) else {
                 return;
             };
+            let by_person = trigger.is_some_and(crate::prompt_origin::RequestCaller::is_person);
+            let requested = manual && trigger.is_some();
+            let Some(passed) = self.pass_refused_notices(s, by_person, requested) else {
+                return;
+            };
             if let Some(expected) = expected_head_id
                 && s.queue.first().is_none_or(|head| head.id != expected)
             {
+                refused_notices::undo_pass(s, passed);
                 return;
             }
             let by = match (manual, trigger, retry) {
@@ -419,6 +427,7 @@ impl Hub {
             let revive =
                 allow_revive || (s.exit_flags.may_revive() && s.meta.status == Status::Exited);
             if self.drain_decision(session_id, s, by, revive) != queue::Decision::Dispatch {
+                refused_notices::undo_pass(s, passed);
                 return;
             }
             let head = s.queue.first();
@@ -431,6 +440,7 @@ impl Hub {
             };
             let cmid = head.and_then(|head| head.cmid.as_deref());
             if !by_owner && let Start::Waits { tell } = self.start_unasked(s, cmid, true) {
+                refused_notices::undo_pass(s, passed);
                 drop(sessions);
                 self.tell_automatic_hold(session_id, tell);
                 if manual && trigger.is_some() {

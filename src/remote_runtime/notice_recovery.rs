@@ -946,6 +946,7 @@ pub(super) async fn apply_validated_undelivered_requeue(
         ),
         UndeliveredRequeue::Pending(mut preview, rx) => match rx.await {
             Ok(Ok(true)) => {
+                hub.note_notice_refused(&pending.session_id, &pending.cmid);
                 hub.commit_undelivered_notice_requeue(&mut preview);
                 hub.broadcast_error(Some(pending.session_id), pending.error);
                 Ok(())

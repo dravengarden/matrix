@@ -207,8 +207,9 @@ impl Hub {
             }
             if duplicate.is_some() {
                 // fall through to the addressed confirmation below
-            } else if Self::placement(s, wired, true, true, false, || context_allows)
-                == queue::Placement::Direct
+            } else if Self::placement(s, wired, true, true, self.only_refused_notices(s), || {
+                context_allows
+            }) == queue::Placement::Direct
             {
                 if !initiator.is_owner() {
                     self.start_unasked(s, row.cmid.as_deref(), true);
@@ -416,7 +417,7 @@ impl Hub {
                 initiator: Some(initiator.clone()),
                 explicit: None,
             };
-            let passes = self.passes_notices(s, &dispatch_origin);
+            let passes = self.passes_notices(s, &dispatch_origin) || self.only_refused_notices(s);
             let mut placed = Self::placement(s, wired, front, false, passes, || {
                 duplicate.is_none() && self.context_allows_dispatch(session_id, row.cmid.as_deref())
             });
@@ -512,6 +513,7 @@ impl Hub {
                     head.cmid.as_deref() == Some(completion_id)
                         && !self.is_row_withdrawing(session_id, &head.id)
                 }) && !self.is_notice_withdrawing(session_id, completion_id)
+                    && !self.notice_waits(session_id, Some(completion_id))
                     && self.context_allows_dispatch(session_id, Some(completion_id))
             };
             let (gate, facts) = (Self::gate(s), Self::queue_facts(s));
