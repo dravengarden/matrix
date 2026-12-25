@@ -161,7 +161,8 @@ pub fn export(sides: &Sides<'_>, now_ms: i64) -> Result<Back> {
     let restart = state.restart.as_ref().map_or(Value::Null, |one| json!(one));
     let settings = [
         // The Hub stores "no" here as well, and it means the same as nothing.
-        (keys::SESSION_QUEUE_PAUSED_PREFIX, json!(state.paused)),
+        (keys::SESSION_QUEUE_PAUSED_PREFIX, json!(state.is_paused())),
+        (keys::SESSION_PAUSE_REASON_PREFIX, json!(state.pause_reason)),
         (keys::SESSION_HIBERNATED_PREFIX, flag(state.stop.hibernated)),
         (keys::SESSION_FAILURE_HOLD_PREFIX, flag(state.stop.failed)),
         (keys::SESSION_STOP_ASKED_PREFIX, flag(state.stop_asked)),

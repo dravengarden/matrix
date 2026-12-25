@@ -2,6 +2,7 @@
 //! and the superagent ask of it.
 
 use matrix_session_rules::queue::Drain;
+use matrix_session_rules::request::Request;
 use matrix_session_rules::session::{
     Command, Context, Effect, Event, Facts, Identity, Input, Kind, New, Origin, Refusal, Release,
     Session, Stage, State, Text,
@@ -230,10 +231,127 @@ fn a_session_that_a_person_left_to_its_actor_sends_nothing_before_they_resume() 
             };
             assert_eq!(sent(&decide(&held, drain).unwrap()), [""; 0], "{by:?}");
         }
-        let resumed = decide(&held, Command::Pause { on: false }).unwrap();
+        let program = decide(&held, Command::Pause { on: false });
+        assert_eq!(program, Err(Refusal::NeedsPerson));
+        let resumed = decide(&held, Command::PersonResumes).unwrap();
+        assert!(!resumed.state.is_paused());
         // The other one waits until its own prompt has an end.
         assert_eq!(sent(&resumed).len(), usize::from(stage.is_none()));
     }
+}
+
+/// Whatever asks: a request is only one of a person.
+#[test]
+fn only_a_person_sends_past_the_pause_of_a_settled_session() {
+    let held = after([Command::AfterHold]);
+    let mut held = decide(&held, submit("b")).unwrap().state;
+    assert_eq!((held.queue.len(), held.sent.is_none()), (1, true));
+    let programs = [
+        Origin::Automation,
+        Origin::Peer {
+            from_session: "other".into(),
+        },
+        Origin::controller("schedule"),
+        Origin::controller("superagent"),
+    ];
+    let first = |id: &str, by: &Origin| Command::SubmitFirst {
+        new: new(id),
+        origin: Some(by.clone()),
+        by: by.clone(),
+        now: true,
+    };
+    let send_now = |by: &Origin| Command::SendNow {
+        id: "b".into(),
+        by: by.clone(),
+        command: None,
+    };
+    for by in &programs {
+        let needs_person = Err(Refusal::NeedsPerson);
+        assert_eq!(decide(&held, send_now(by)), needs_person, "{by:?}");
+        assert_eq!(decide(&held, first("c", by)), needs_person, "{by:?}");
+        let hold = Command::HoldDelivery {
+            operation: "c-d".into(),
+        };
+        let interrupts = decide(&held, hold).unwrap().state;
+        let replace = Command::ReplaceTurn {
+            new: new("d"),
+            by: by.clone(),
+        };
+        assert_eq!(decide(&interrupts, replace), needs_person, "{by:?}");
+        let supervise = Command::Supervise {
+            new: New {
+                kind: Kind::Supervised,
+                ..new("s")
+            },
+            by: by.clone(),
+            pair: true,
+        };
+        assert_eq!(decide(&held, supervise), Err(Refusal::NotIdle), "{by:?}");
+        let mut queued = submit("e");
+        if let Command::Submit {
+            by: sender, front, ..
+        } = &mut queued
+        {
+            (*sender, *front) = (by.clone(), true);
+        }
+        assert_eq!(sent(&decide(&held, queued).unwrap()), [""; 0], "{by:?}");
+        // A request that somebody left on the row is one of that sender.
+        let mut asked = held.clone();
+        asked.queue[0].by = Some(by.clone());
+        asked.queue[0].request = Some(Request { command: None });
+        let repeat = Command::Drain {
+            by: Drain::RepeatedRequest,
+            row: None,
+            revive: true,
+        };
+        assert_eq!(sent(&decide(&asked, repeat).unwrap()), [""; 0], "{by:?}");
+    }
+    assert_eq!(
+        sent(&decide(&held, send_now(&Origin::Owner)).unwrap()),
+        ["b"]
+    );
+    assert_eq!(
+        sent(&decide(&held, first("c", &Origin::Owner)).unwrap()),
+        ["c"]
+    );
+
+    // An ordinary pause stays as it was.
+    held.pause_reason = None;
+    for by in &programs {
+        assert_eq!(sent(&decide(&held, send_now(by)).unwrap()), ["b"], "{by:?}");
+    }
+    let resumed = decide(&held, Command::Pause { on: false }).unwrap();
+    assert_eq!(sent(&resumed), ["b"]);
+}
+
+/// A later release may have more reasons, and an older one has none.
+#[test]
+fn an_unknown_reason_of_a_pause_waits_for_a_person_as_well() {
+    let held = after([Command::AfterHold]);
+    let mut stored = serde_json::to_value(&held).unwrap();
+    assert_eq!(stored["pause_reason"], "may_have_been_sent");
+    for unknown in [
+        serde_json::json!("a later reason"),
+        serde_json::json!({"new": [1, null]}),
+        serde_json::json!(false),
+    ] {
+        stored["pause_reason"] = unknown;
+        let read: State = serde_json::from_value(stored.clone()).unwrap();
+        assert_eq!(read, held);
+    }
+    stored["paused"] = false.into();
+    let read: State = serde_json::from_value(stored.clone()).unwrap();
+    assert!(read.is_paused() && read.queue_facts().paused);
+    stored["paused"] = true.into();
+    stored.as_object_mut().unwrap().remove("pause_reason");
+    let read: State = serde_json::from_value(stored).unwrap();
+    assert!(read.paused && read.pause_reason.is_none());
+    let before = after([Command::Pause { on: true }]);
+    let before = serde_json::to_value(before).unwrap();
+    assert!(
+        before.get("pause_reason").is_none(),
+        "nothing new is written"
+    );
 }
 
 /// H3 and H17.

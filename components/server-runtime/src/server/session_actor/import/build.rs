@@ -13,8 +13,8 @@ use crate::{
         request::{self, Receipts, Request},
         restart::Interruption,
         session::{
-            CameBack, Delivery, Editor, Identity, Item, Kind, Origin, Schedule, Session, Settings,
-            State, Wakeup,
+            CameBack, Delivery, Editor, Identity, Item, Kind, Origin, PauseReason, Schedule,
+            Session, Settings, State, Wakeup,
         },
         snapshot, stop,
     },
@@ -45,6 +45,10 @@ fn flag(stored: &StoredSession, prefix: &str) -> bool {
     setting(stored, prefix) == Some(&Value::Bool(true))
 }
 
+fn waits_for_person(stored: &StoredSession) -> bool {
+    setting(stored, keys::SESSION_PAUSE_REASON_PREFIX).is_some()
+}
+
 /// What the two sides say differently.
 #[must_use]
 pub fn differences(sides: &Sides<'_>) -> Vec<Refusal> {
@@ -73,7 +77,9 @@ pub fn differences(sides: &Sides<'_>) -> Vec<Refusal> {
             "options_differ",
         ),
         (
-            flag(stored, keys::SESSION_QUEUE_PAUSED_PREFIX) == hub.paused,
+            // The reason alone pauses, whatever an older release wrote.
+            (flag(stored, keys::SESSION_QUEUE_PAUSED_PREFIX) || waits_for_person(stored))
+                == hub.paused,
             "pause_differs",
         ),
         (flags == hub.stop, "stop_differs"),
@@ -258,6 +264,7 @@ pub fn import(sides: &Sides<'_>, generation: u64, now_ms: i64) -> Result<Import>
         restart: restart.cloned().map(serde_json::from_value).transpose()?,
         requests,
         paused: hub.paused,
+        pause_reason: waits_for_person(stored).then_some(PauseReason::MayHaveBeenSent),
         settings: Settings {
             title: Some(hub.title.clone()),
             preferences: Some(hub.config_preferences.clone()),

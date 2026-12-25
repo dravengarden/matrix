@@ -10,6 +10,7 @@ use crate::prompt_origin::PromptDispatchRecord;
 /// The settings that an actor takes over.
 const SETTINGS: &[&str] = &[
     keys::SESSION_QUEUE_PAUSED_PREFIX,
+    keys::SESSION_PAUSE_REASON_PREFIX,
     keys::SESSION_HIBERNATED_PREFIX,
     keys::SESSION_FAILURE_HOLD_PREFIX,
     keys::SESSION_STOP_ASKED_PREFIX,
@@ -226,6 +227,7 @@ impl Hub {
             self.set_setting(format!("{prefix}{session_id}"), value);
         }
         let hold = self.restored_delivery_hold(session_id);
+        let needs_person = self.restored_pause_reason(session_id);
         let timers: Vec<(String, i64)> = {
             let mut sessions = self.inner.sessions.lock();
             let Some(s) = sessions.get_mut(session_id) else {
@@ -239,7 +241,8 @@ impl Hub {
             if let Some(preferences) = back.config_preferences {
                 s.config_preferences = preferences;
             }
-            s.meta.paused = back.paused;
+            s.meta.paused = back.paused || needs_person;
+            s.pause_needs_person = needs_person;
             s.exit_flags = back.stop;
             s.delivery_hold = hold;
             let (row, token) = back.editing.unzip();

@@ -1,6 +1,7 @@
 //! Native current-turn delivery. Admission survives disconnects and crashes;
 //! an unresolved admission is observation-only, never a replay instruction.
 use super::*;
+use crate::core::PAUSE_NEEDS_A_PERSON;
 use crate::store::agent_api_operations::Admission;
 use std::time::Duration;
 
@@ -186,6 +187,9 @@ pub fn begin(
     if state.hub.is_cmid_reserved_for_recovery(session, &cmid) {
         return Err("operation id is reserved by an active recovery draft activation".into());
     }
+    if state.hub.needs_person(session, caller) {
+        return Err(PAUSE_NEEDS_A_PERSON.into());
+    }
     let origin = crate::prompt_origin::DeliveryOrigin::from_caller(caller);
     if state
         .hub
@@ -329,6 +333,9 @@ pub(super) async fn interrupt_once(
     let operation = request.operation.as_deref().expect("validated operation");
     if build_prompt_blocks(&request.text, &request.content).is_none() {
         return refuse("empty prompt");
+    }
+    if state.hub.needs_person(session, caller) {
+        return refuse(PAUSE_NEEDS_A_PERSON);
     }
     // Before any hold or cancellation: the replacement could only park.
     if let Some(refusal) =

@@ -33,6 +33,7 @@ session_mcp_bindings:
 session_mcp_default:
 session_output_pause:
 session_owner_turn_lost:
+session_pause_reason:
 session_pending_undelivered_notices:
 session_provider_auth_recovery:
 session_provider_auto_update:

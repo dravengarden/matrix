@@ -487,7 +487,11 @@ impl Client<'_> {
                 return done;
             }
         }
-        self.done(self.give("pause", Rule::Pause { on }).await)
+        let rule = match (on, self.caller.is_person()) {
+            (false, true) => Rule::PersonResumes,
+            _ => Rule::Pause { on },
+        };
+        self.done(self.give("pause", rule).await)
     }
 
     async fn retry(&self, resolved: Option<(String, DeliveryOrigin)>) -> bool {

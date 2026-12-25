@@ -14,6 +14,7 @@ mod left_out;
 mod open;
 mod residency;
 mod retry;
+pub mod settled_pause;
 use clear::clear_conversation;
 
 /// Commands that are rejected at the client-command gateway when targeting an
@@ -972,6 +973,10 @@ pub async fn prehandle_command(
         && let Some(done) = settle_replayed_submit(state, session_id, cmid.as_deref()).await
     {
         return Some(done);
+    }
+    let (session, cmid) = (session_id_for_err.as_deref(), authored_cmid.as_deref());
+    if settled_pause::refuse(state, caller, cmd, session, cmid) {
+        return Some(false);
     }
     if let Some(session) = actor::concerned(state, cmd, session_id_for_err.as_deref()) {
         return actor::handle(state, principal, caller, command_trace, held, cmd, session).await;
