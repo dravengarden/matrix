@@ -76,6 +76,9 @@ pub fn legacy_behavior(id: &str) -> cowboy_provider_sdk::ProviderBehaviorContrac
 }
 
 #[cfg(test)]
+mod oldest_reader;
+
+#[cfg(test)]
 mod tests {
     use super::{
         is_native_session_restore_timeout, is_provider_auth_required_error,

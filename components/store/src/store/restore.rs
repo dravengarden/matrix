@@ -35,6 +35,8 @@ pub struct RestoreIndexRow {
     /// Why the transcript cannot be read now. What this row says about it is
     /// then not known, and the session gets no tail.
     pub unavailable: Option<String>,
+    /// It has a Provider behavior that this release cannot read.
+    pub behavior_unreadable: bool,
 }
 
 /// A loaded bounded canonical transcript. An empty vector here really means
@@ -360,6 +362,9 @@ impl PostgresStorage {
                 awaiting_provider_recovery: row.awaiting_provider_recovery,
                 first_event_seq: row.first_event_seq.and_then(|seq| u64::try_from(seq).ok()),
                 last_event_seq: row.last_event_seq.and_then(|seq| u64::try_from(seq).ok()),
+                behavior_unreadable: session_metadata::is_behavior_unreadable(
+                    row.provider_behavior.as_ref(),
+                ),
                 meta: row.into_meta(account_id),
                 event_count,
                 next_seq,

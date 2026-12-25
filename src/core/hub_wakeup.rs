@@ -92,10 +92,23 @@ impl Hub {
     /// The same with the time of the wakeup. An actor hears of it by a report,
     /// which is repeated until it is stored.
     pub fn schedule_wakeup_at(&self, session_id: &str, fire_at_ms: i64, prompt: String) {
+        self.schedule_asked_wakeup(session_id, fire_at_ms, prompt, None);
+    }
+
+    /// The same for the request `asked` of a worker, which an actor hears once
+    /// however often the worker repeats it.
+    pub fn schedule_asked_wakeup(
+        &self,
+        session_id: &str,
+        fire_at_ms: i64,
+        prompt: String,
+        asked: Option<crate::matrix_session_rules::session::Asked>,
+    ) {
         if self.actor_has_rows(session_id) {
             let rule = crate::matrix_session_rules::session::Command::ArmWakeup {
                 id: format!("w-{}", uuid::Uuid::new_v4().simple()),
                 at_ms: fire_at_ms,
+                asked,
             };
             let late = super::Late {
                 rule: rule.clone(),

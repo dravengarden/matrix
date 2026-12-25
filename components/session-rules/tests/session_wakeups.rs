@@ -3,7 +3,7 @@
 
 use matrix_session_rules::schedule::MAX_UNATTENDED;
 use matrix_session_rules::session::{
-    Command, Context, Effect, Event, Facts, Identity, Input, Kind, Origin, Refusal, Release,
+    Asked, Command, Context, Effect, Event, Facts, Identity, Input, Kind, Origin, Refusal, Release,
     Session, State, Text,
 };
 use matrix_session_rules::{Now, Outcome, Rules, Status, trash};
@@ -28,7 +28,19 @@ fn decide(state: &State, command: Command) -> Outcome<State, Event, Effect> {
 
 fn arm(id: &str, at_ms: i64) -> Command {
     let id = id.to_owned();
-    Command::ArmWakeup { id, at_ms }
+    let asked = None;
+    Command::ArmWakeup { id, at_ms, asked }
+}
+
+fn asked(id: &str, epoch: &str, seq: u64) -> Command {
+    Command::ArmWakeup {
+        id: id.to_owned(),
+        at_ms: AT,
+        asked: Some(Asked {
+            epoch: epoch.to_owned(),
+            seq,
+        }),
+    }
 }
 
 fn due(id: &str, at_ms: i64) -> Command {
@@ -220,4 +232,25 @@ fn an_edited_wakeup_keeps_its_message_id() {
         (Some("wake-2000"), Kind::Timer)
     );
     assert_eq!(row.origin, Some(Origin::Owner));
+}
+
+/// A worker repeats a request that nobody acknowledged, also after the wakeup
+/// that it asked for has been sent.
+#[test]
+fn a_repeated_request_arms_no_second_wakeup() {
+    let new = State::new(Identity::default(), Status::Running);
+    let armed = decide(&new, asked("w", "one", 7)).state;
+    let again = decide(&armed, asked("x", "one", 7));
+    assert_eq!((again.state, again.effects.len()), (armed.clone(), 0));
+
+    let sent = decide(&armed, due("w", AT)).state;
+    assert_eq!(sent.wakeup, None);
+    let again = decide(&sent, asked("x", "one", 7));
+    assert_eq!((again.state, again.effects.len()), (sent.clone(), 0));
+
+    // A later request of this worker counts, and so does one of the next worker.
+    for next in [asked("x", "one", 8), asked("x", "two", 1)] {
+        let wakeup = decide(&sent, next).state.wakeup.unwrap();
+        assert_eq!(wakeup.id, "x");
+    }
 }

@@ -729,7 +729,14 @@ impl Pair {
         // A time of its own, and so a message ID of its own.
         let at_ms = self.now + ahead + i64::try_from(self.count).unwrap();
         self.hub.schedule_wakeup_at(S, at_ms, text.clone());
-        self.actor(Command::ArmWakeup { id, at_ms }, Some(&text))
+        self.actor(
+            Command::ArmWakeup {
+                id,
+                at_ms,
+                asked: None,
+            },
+            Some(&text),
+        )
     }
 
     fn wakes(&mut self) -> Option<String> {
@@ -837,7 +844,14 @@ impl Pair {
         // Nothing is armed there.
         let armed = (self.state.wakeup.clone(), self.armed);
         let (id, text) = (self.fresh("w"), self.fresh("text "));
-        self.actor(Command::ArmWakeup { id, at_ms }, Some(&text));
+        self.actor(
+            Command::ArmWakeup {
+                id,
+                at_ms,
+                asked: None,
+            },
+            Some(&text),
+        );
         assert_eq!((self.state.wakeup.clone(), self.armed), armed);
         assert!(settle(&self.hub, trash::Command::Restore));
         let timers = {

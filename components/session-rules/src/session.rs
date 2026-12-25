@@ -34,7 +34,7 @@ pub use leases::{Ask as LeaseAsk, Lease, Stage as LeaseStage};
 pub use notices::{Row as NoticeRow, Told};
 pub use pausing::PauseReason;
 pub use transfers::{Ask, HeldDraft};
-pub use wakeups::Wakeup;
+pub use wakeups::{Asked, Wakeup};
 pub use wrapping::Refusal as WrapUpRefusal;
 
 /// What does not change while the session exists.
@@ -162,6 +162,10 @@ pub struct State {
     /// The wakeup that the agent asked for.
     #[serde(default)]
     pub wakeup: Option<Wakeup>,
+    /// The last request for one that was heard. A worker repeats what nobody
+    /// acknowledged, also after the wakeup is gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked: Option<Asked>,
     /// The wakeups since the owner's last turn. See [`super::schedule::unattended`].
     #[serde(default)]
     pub unattended: u32,
@@ -211,6 +215,7 @@ impl State {
             notices: Vec::new(),
             clear_generation: 0,
             wakeup: None,
+            asked: None,
             unattended: 0,
             supervisor: None,
         }
@@ -663,6 +668,8 @@ pub enum Command {
     ArmWakeup {
         id: String,
         at_ms: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        asked: Option<Asked>,
     },
     /// `cmid` is the message ID that its prompt gets.
     WakeupDue {

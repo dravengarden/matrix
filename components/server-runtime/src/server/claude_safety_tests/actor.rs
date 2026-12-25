@@ -12,6 +12,7 @@ mod settled_pause;
 mod slow_retry;
 mod supervised;
 mod unseen;
+mod wakeups;
 
 use std::{
     collections::VecDeque,

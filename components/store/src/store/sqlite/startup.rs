@@ -46,6 +46,10 @@ impl SqliteSessionRow {
     fn into_meta(self, account_id: crate::provider_account::ProviderAccountId) -> SessionMeta {
         let last_usage =
             crate::store::session_metadata::decode_last_usage(self.last_usage, &self.id);
+        let provider_behavior = crate::store::session_metadata::decode_provider_behavior(
+            self.provider_behavior,
+            &self.id,
+        );
         SessionMeta {
             active_agent_no: u32::try_from(self.active_agent_no).unwrap_or(1),
             agent_count: u32::try_from(self.agent_count).unwrap_or(1).max(1),
@@ -71,9 +75,7 @@ impl SqliteSessionRow {
                 .provider_auth_generation
                 .and_then(|value| u64::try_from(value).ok()),
             provider_account_id: account_id,
-            provider_behavior: self
-                .provider_behavior
-                .and_then(|value| serde_json::from_value(value).ok()),
+            provider_behavior,
             machine_id: self.machine_id,
             workspace_id: self.workspace_id,
             workspace_name: self.workspace_name,
@@ -169,6 +171,9 @@ impl SqliteStorage {
             awaiting_provider_recovery: facts.awaiting_provider_recovery,
             first_event_seq: facts.first_event_seq,
             last_event_seq: facts.last_event_seq,
+            behavior_unreadable: crate::store::session_metadata::is_behavior_unreadable(
+                row.provider_behavior.as_ref(),
+            ),
             meta: row.into_meta(account_id),
             event_count: facts.event_count,
             next_seq,

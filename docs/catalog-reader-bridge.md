@@ -19,6 +19,16 @@ Providers or admit remote execution. Establish it in the active, next-transactio
 recovery and cold roles before publishing the SDK successor. A built candidate
 is not evidence of an activated production floor.
 
+## Stored Provider behavior
+
+Each session stores the signed behavior of its Provider, and an earlier
+Controller may start on the same database. So a new field or variant of
+`ProviderBehaviorContract` is read by one release and written by a later one.
+`components/store/src/provider_behavior/oldest_reader.rs` has a copy of what the
+oldest release reads that may still start, and fails when a first-party Provider
+stores more. A session with a behavior that a release cannot read is kept as it
+is, is not launched, and has one `provider_behavior_unreadable` incident.
+
 ## Historical outer-envelope bridge
 
 The separate bridge branch is a narrow backport onto deployed Matrix revision
