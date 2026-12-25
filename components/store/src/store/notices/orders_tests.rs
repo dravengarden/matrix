@@ -165,11 +165,10 @@ async fn an_end_that_is_not_noted_leaves_no_half_view() {
         }
         has(&host.store, "m1").await.unwrap_err();
         // Not one of them was noted alone.
-        let marks = "SELECT count(*) FROM agent_api_operations WHERE owner_user_id='matrix.moved'
-            AND operation_id IN ('calls','tasks','workflows','watches','notices')
-            AND request_hash LIKE 'moving%'";
-        let marks: i64 = host.db.query_row(marks, [], |row| row.get(0)).unwrap();
-        assert_eq!(marks, 5, "{to:?}");
+        for (name, _) in places {
+            let mark = host.store.mark(name).await.unwrap().unwrap();
+            assert!(mark.starts_with("moving:"), "{to:?} {name}: {mark}");
+        }
         host.main("DROP TRIGGER broken");
         drop(host);
 
