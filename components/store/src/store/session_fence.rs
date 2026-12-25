@@ -58,7 +58,7 @@ pub(in crate::store) const HAS_LEFT: &str = "SELECT EXISTS(SELECT 1 FROM setting
 /// The code and the text of a refusal of new work.
 pub const HAS_MOVED: &str = "session_has_moved";
 pub const NO_NEW_WORK: &str = "this session has moved to the new session store, which cannot \
-     start calls, subagents, workflows or watches yet; nothing was started";
+     start calls, subagents or workflows yet; nothing was started";
 /// No command either, because only the actor of a session grants a lease.
 pub const NOBODY_HAS_IT: &str = "this session is moving, or somebody has to look at it first; \
      no command was started";

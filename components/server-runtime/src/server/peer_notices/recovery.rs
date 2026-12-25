@@ -161,8 +161,19 @@ where
 /// Admit the new watch under the `[sender, target]` session locks. `None`
 /// means the Store stayed unavailable and the watch runs without confirmed
 /// restart recovery; a refusal means the watch must not start at all.
-pub(super) async fn persist(store: &Store, record: &PeerWatch) -> Option<PeerWatchAdmission> {
-    match retry(|| store.admit_peer_watch(record, PeerWatchAdmissionMode::Live)).await {
+pub(super) async fn persist(
+    state: &AppState,
+    store: &Store,
+    record: &PeerWatch,
+) -> Option<PeerWatchAdmission> {
+    let live = PeerWatchAdmissionMode::Live;
+    let admitted = if leased::is_all_of_the_hub(state, record) {
+        retry(|| store.admit_peer_watch(record, live)).await
+    } else {
+        // A lease that failed half-way ends, and is not granted again.
+        leased::admit(state, store, record, live).await
+    };
+    match admitted {
         Ok(admission) => Some(admission),
         Err(error) => {
             tracing::warn!(sender = %record.sender, target = %record.target, %error, "peer watch will run without confirmed restart recovery");
@@ -461,9 +472,7 @@ pub(super) async fn capture_live(
                 }
                 // Re-admission of an existing obligation: the sender must still
                 // be live, the target only has to exist.
-                if store
-                    .admit_peer_watch(record, PeerWatchAdmissionMode::Recovery)
-                    .await?
+                if leased::admit(state, store, record, PeerWatchAdmissionMode::Recovery).await?
                     != PeerWatchAdmission::Admitted
                 {
                     return Ok::<_, anyhow::Error>(false);

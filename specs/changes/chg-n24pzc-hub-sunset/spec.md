@@ -1078,18 +1078,18 @@ follows the rules for a timer found late.
 | A changed queue, draft list, title or option in `sessions` | Status, folder, Trash, workspace, usage, Provider release of the session |
 | The deletion of its row | Transcript, and the evidence of prompts in `prompt_dispatches` |
 | A new or changed row in `session_draft_transfers` and `scheduled_wakeups` | Their deletion: all were settled before the move |
-| New work: a call, approval, command, subagent, swarm, workflow, workflow agent or watch that names the session in any part | What is there: it can change, end, be told and go |
+| New work: a call, approval, command, subagent, swarm, workflow or workflow agent that names the session in any part. A watch without a lease | What is there: it can change, end, be told and go |
 | | Settings. The Hub still notes how a worker stopped; the way back writes them from the actor's state |
 
 - Only the transaction that writes the rows anew, or removes the session, passes. It
   takes the mark away and puts it back before it commits, so nobody else sees the
   session without one.
-- The refusal of new work holds until calls, notices, watches, tasks and workflows are
-  written to the ledger. Until then they are in the main Store, and at their end the
+- The refusal of new work holds until calls, tasks and workflows are written to the
+  ledger. Commands and watches start with a lease of the actor. Until then they are in the main Store, and at their end the
   Hub's queue would refuse to tell a session that is with an actor. So nothing begins.
-  Whoever asks hears `session_has_moved` before anything has started. A watch is
-  refused after its prompt was queued, and the answer says that no notice will come. A
-  handoff leaves an open watch where it is and tries again. A lease for a swarm or for
+  Whoever asks hears `session_has_moved` before anything has started. A watch that
+  the actor refuses is refused after its prompt was queued, and the answer says that no
+  notice will come. A handoff leaves such a watch where it is and tries again. A lease for a swarm or for
   the run of an automation is refused by the function that takes it; the table itself
   is not fenced, because its owner writes it anew at a start for work that did start.
 - The move writes its mark first and reads the open work after that. So it sees what
@@ -3858,16 +3858,51 @@ be with the Hub or with an actor, so there are four pairs. The row stays in
 - **Nobody has the session** (it is held or on its way): the watch waits, whichever of
   the two it is. Nothing is concluded from a target that is not there, and no row goes.
 - **Replaced.** The successor grants its lease before the row names it. If it cannot,
-  the watch stays with the old one, and its end is passed on from there. A notice that
-  waits at an actor is copied to the successor first and then taken back, as the Hub
-  does it.
+  the watch stays with the old one, and its end is passed on from there.
+- **A notice that waits at the actor of a replaced session** goes over in this order,
+  so that never two agents get it. The row says who gets it and keeps the text. The
+  session gives it back. The successor gets its copy. The row ends as `handed_off`. If
+  the notice was on its way already, the session says `Late`; then it stays, and nobody
+  else gets it. If its agent has read the result before the session gives it back, the
+  row ends as read. If a person takes it out of the queue in that moment, the successor
+  still gets it: both look the same to the session. A start and each round go on from the row, also if the owner continues
+  in the old session by then. If the successor was deleted before it had the copy, the
+  next one gets it, or else the old session itself, under a new ID. Such a row does not
+  move to the ledger before this is over.
 - **The way back** is refused as long as the session has a lease (`work`), is the sender
   of a watch (`watch`), or has a notice that waits (`notice`). It goes on when the turn of
   the target has ended and the notice is settled, or after a day, when every watch ends.
 - **A deletion for good** drops the watches that the session has. Those of others that
   watch it stay as they are, and only its lease for them ends, so that it can come back
   first. When the Hub has deleted it, they hear so as today. If the deletion is refused
-  after all, they go on and nothing false was said.
+  after all, they go on, hear the end of the turn, and nothing false was said. A notice
+  that is on its way to a successor arrives there first.
+
+Built for watches:
+
+- Verified-by: `test:components/store/src/store/session_fence_tests.rs::a_watch_passes_the_fence_only_with_the_lease_of_each_actor`
+- Verified-by: `test:components/server-runtime/src/server/peer_notices/leased/tests.rs::a_watch_has_a_lease_of_the_actor_only_and_its_end_is_told_once`
+- Verified-by: `test:components/server-runtime/src/server/peer_notices/leased/tests.rs::a_crash_at_any_step_of_a_new_watch_leaves_both_or_nothing`
+- Verified-by: `test:components/server-runtime/src/server/peer_notices/leased/tests.rs::a_crash_while_an_end_is_told_tells_it_once`
+- Verified-by: `test:components/server-runtime/src/server/peer_notices/leased/tests.rs::a_watch_waits_while_one_of_its_sessions_is_held_or_moves`
+- Verified-by: `test:components/server-runtime/src/server/peer_notices/leased/tests.rs::a_notice_waits_until_the_session_has_an_actor_again`
+- Verified-by: `test:components/server-runtime/src/server/peer_notices/leased/tests.rs::a_watch_whose_lease_is_over_goes_on`
+- Verified-by: `test:components/server-runtime/src/server/peer_notices/leased/tests.rs::a_reminder_is_told_and_taken_back`
+- Verified-by: `test:components/server-runtime/src/server/peer_notices/leased/tests.rs::a_watch_moves_to_an_actor_that_takes_over`
+- Verified-by: `test:components/server-runtime/src/server/peer_notices/leased/tests.rs::a_deletion_drops_only_the_watches_that_the_session_has`
+- Verified-by: `test:components/server-runtime/src/server/peer_notices/leased/relay/tests.rs::a_notice_goes_to_the_session_that_took_over`
+- Verified-by: `test:components/server-runtime/src/server/peer_notices/leased/relay/tests.rs::a_crash_at_any_step_of_a_relay_neither_loses_nor_doubles_the_notice`
+- Verified-by: `test:components/server-runtime/src/server/peer_notices/leased/relay/tests.rs::a_notice_that_is_on_its_way_stays`
+- Verified-by: `test:components/server-runtime/src/server/peer_notices/leased/relay/tests.rs::a_notice_that_was_given_back_goes_over_although_the_old_session_goes_on`
+- Verified-by: `test:components/server-runtime/src/server/peer_notices/leased/relay/tests.rs::a_notice_that_nobody_else_can_get_comes_back`
+- Verified-by: `test:components/server-runtime/src/server/peer_notices/leased/relay/tests.rs::a_notice_that_the_owner_removed_goes_nowhere`
+- Verified-by: `test:components/server-runtime/src/server/peer_notices/leased/relay/tests.rs::a_notice_that_was_read_meanwhile_goes_nowhere`
+- Verified-by: `test:components/server-runtime/src/server/peer_notices/leased/relay/tests.rs::a_deletion_first_ends_what_is_on_its_way`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/watches.rs::a_target_whose_deletion_was_refused_is_still_watched`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/watches.rs::the_hub_watches_the_hub_as_before`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/watches.rs::an_actor_watches_the_hub`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/watches.rs::the_hub_watches_an_actor`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/watches.rs::an_actor_watches_an_actor`
 
 **The format `WORK` after that.** Decided by the coordinator on 2026-12-24: notices,
 watches, tasks, calls and workflows are one format, because the end of a work and its

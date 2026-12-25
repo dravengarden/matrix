@@ -248,7 +248,7 @@ pub(in crate::server) async fn start_watch_for_test(
     let watch = Watch::new(sender.into(), owner, target.into(), prompt.into(), false);
     let store = state.store.as_ref().unwrap();
     assert_eq!(
-        recovery::persist(store, &watch.record).await,
+        recovery::persist(state, store, &watch.record).await,
         Some(PeerWatchAdmission::Admitted)
     );
     let registration =

@@ -107,6 +107,11 @@ pub(super) fn is_given_up(state: &AppState, record: &PeerWatch) -> bool {
     !given_up.is_empty() && given_up.contains(&work(record).id)
 }
 
+pub(super) fn is_all_of_the_hub(state: &AppState, record: &PeerWatch) -> bool {
+    let hub = |session: &String| state.hub.work_owner(session) == WorkOwner::Hub;
+    hub(&record.sender) && hub(&record.target)
+}
+
 /// Record a watch that every session with an actor has agreed to.
 pub(super) async fn admit(
     state: &AppState,

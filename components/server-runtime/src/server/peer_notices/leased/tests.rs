@@ -31,6 +31,22 @@ fn watch(sender: &str, target: &str, prompt: &str) -> PeerWatch {
     Watch::new(sender, None, target, prompt.into(), false).record
 }
 
+/// A watch of an earlier Controller, asked for as an agent does it. Whether it was
+/// admitted.
+pub(in crate::server) async fn watch_from_before(
+    state: &AppState,
+    sender: &str,
+    target: &str,
+    prompt: &str,
+) -> bool {
+    let mut record = watch(sender, target, prompt);
+    let info = state.hub.session_info(sender).unwrap();
+    record.owner = info.meta.owner_user_id;
+    record.generation = "an earlier one".into();
+    let store = state.store.as_ref().unwrap();
+    recovery::persist(state, store, &record).await == Some(PeerWatchAdmission::Admitted)
+}
+
 pub(super) struct Case(pub(super) Desk);
 
 impl Case {

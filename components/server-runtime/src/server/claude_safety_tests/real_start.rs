@@ -34,6 +34,7 @@ use crate::store::fixtures::transcript_gate;
 
 mod commands;
 mod sessions;
+mod watches;
 
 /// What `serve` stops at its end.
 pub(super) struct Served {

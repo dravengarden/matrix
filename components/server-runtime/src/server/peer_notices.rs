@@ -590,7 +590,7 @@ async fn start_new_watch(
     // Admit under the `[sender, target]` session locks first: a watch is
     // never started for a sender or target that Trash already took.
     if let Some(store) = &state.store {
-        let refusal = match recovery::persist(store, &watch.record).await {
+        let refusal = match recovery::persist(state, store, &watch.record).await {
             Some(PeerWatchAdmission::SenderUnavailable) => Some("sender_unavailable"),
             Some(PeerWatchAdmission::TargetUnavailable) => Some("target_unavailable"),
             Some(PeerWatchAdmission::Admitted) => None,
