@@ -5,7 +5,7 @@ import {
   EditOutlined,
   Undo,
 } from "@mui/icons-material";
-import { memo, Suspense, useRef, useState } from "react";
+import { memo, Suspense, useRef, useState, useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
 import {
   type Attachment,
@@ -27,6 +27,8 @@ import { pendingEditLiveText, pendingRowVisibleText } from "../pendingEditLifecy
 import {
   clearPendingEdit,
   getPendingEdit,
+  onPendingEditEncodesSettled,
+  pendingEditAwaitingBytes,
   pendingEditEncoding,
   setPendingEdit,
 } from "../pendingEditStore";
@@ -248,7 +250,13 @@ function usePendingRowEditModel(props: PendingRowProps) {
   const seedText = pendingRowVisibleText(message.text, committedText);
   const seedAttachments = committedAttachments ?? message.attachments;
   const [editAttachments, setEditAttachments] = useState<Attachment[]>(recoveredEdit?.attachments ?? message.attachments);
-  const editAttachmentsPending = editAttachments.some((attachment) => attachment.pending);
+  // After a reload the recovered text is there before its images are read back
+  // from IndexedDB. Saving in between would store the row without them.
+  const awaitingBytes = useSyncExternalStore(
+    onPendingEditEncodesSettled,
+    () => pendingEditAwaitingBytes(sessionId, kind, message.id),
+  );
+  const editAttachmentsPending = awaitingBytes || editAttachments.some((attachment) => attachment.pending);
   const [overlayOpen, setOverlayOpen] = useState(false);
   const [confirmDiscardEdit, setConfirmDiscardEdit] = useState(false);
   const { editorRef, overlayEditorRef, editFileInputRef, rowRef, suppressEditTapUntilRef } =
@@ -307,7 +315,11 @@ function usePendingRowEditModel(props: PendingRowProps) {
     onEditDone();
   };
   const persistEdit = async (): Promise<boolean> => {
-    if (message.schedule || editAttachmentsPending || pendingEditEncoding(sessionId, kind, message.id)) return false;
+    if (
+      message.schedule || editAttachmentsPending ||
+      pendingEditEncoding(sessionId, kind, message.id) ||
+      pendingEditAwaitingBytes(sessionId, kind, message.id)
+    ) return false;
     const text = pendingEditLiveText(
       overlayEditorRef.current?.getValue() ?? editorRef.current?.getValue(),
       editTextRef.current,
