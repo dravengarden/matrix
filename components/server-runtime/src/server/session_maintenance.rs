@@ -380,11 +380,14 @@ fn start_waits(
     state: &Arc<AppState>,
     meta: &crate::core::SessionMeta,
     take: bool,
-    unasked: bool,
+    asked: crate::core::Asked,
 ) -> bool {
-    let reason = provider_accounts::controls::start_wait(&state.accounts, meta, take, unasked);
+    let reason = provider_accounts::controls::start_wait(&state.accounts, meta, take, asked);
     if let Some(reason) = reason {
         wait(&state.hub, &meta.id, reason);
+        if reason == wait_reason::CRASH_LOOP && state.supervisor.has_live_worker(&meta.id) {
+            state.hub.pass_unasked(&meta.id);
+        }
     }
     reason.is_some()
 }
@@ -435,6 +438,14 @@ pub fn memory_wait(state: &AppState, machine: &str) -> Option<&'static str> {
         .count() as u64;
     (headroom < WAKE_HEADROOM.saturating_add(starting.saturating_mul(512 << 20)))
         .then_some(wait_reason::MEMORY)
+}
+
+/// The runner of a call or a workflow waits to start its child, which has no
+/// prompt yet. It shows why.
+fn child_waits(state: &Arc<AppState>, meta: &crate::core::SessionMeta, queued: usize) -> bool {
+    queued == 0
+        && (state.hub.is_managed_child(&meta.id) || state.hub.is_orchestrated_child(&meta.id))
+        && provider_accounts::controls::start_held(&state.accounts, &meta.id, false).is_some()
 }
 
 fn admit(state: &Arc<AppState>, session: &str) -> Result<Box<dyn Send>, String> {
@@ -535,16 +546,17 @@ fn retry_waiting_sessions(
             wait(&state.hub, &meta.id, wait_reason::STOPPED);
             continue;
         }
-        if wait_ended(&state.hub, meta, queued, retry, explicit) {
+        if child_waits(state, meta, queued) || wait_ended(&state.hub, meta, queued, retry, explicit)
+        {
             continue;
         }
         if retries_wait(meta, retry, explicit) {
             if cut_off(state, meta) {
                 provider_accounts::controls::cut_off(&state.accounts, meta);
             }
-            let unasked = match actor {
-                None => state.hub.unasked_head(&meta.id),
-                Some(_) => head.is_some_and(ActorHead::unasked),
+            let asked = match actor {
+                None => state.hub.asked_head(&meta.id),
+                Some(_) => head.map_or(crate::core::Asked::Other, ActorHead::asked),
             };
             let stays = |head: &ActorHead| {
                 !head.goes(waits)
@@ -553,7 +565,7 @@ fn retry_waiting_sessions(
             };
             if retry_blocked(state, meta, explicit)
                 || head.is_some_and(stays)
-                || start_waits(state, meta, false, unasked)
+                || start_waits(state, meta, false, asked)
             {
                 continue;
             }
@@ -574,7 +586,7 @@ fn retry_waiting_sessions(
                     continue;
                 }
             }
-            if start_waits(state, meta, true, unasked) {
+            if start_waits(state, meta, true, asked) {
                 continue;
             }
             if let Some(head) = head {

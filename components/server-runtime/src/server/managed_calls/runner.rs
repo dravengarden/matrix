@@ -9,7 +9,8 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::super::AppState;
-use super::super::provider_accounts::retirement;
+use super::super::provider_accounts::{self, retirement};
+use super::super::session_maintenance;
 use super::coordinator::{child_runtime_pinned, execution_action, runtime_readiness};
 use super::selection::reviewer_family_allowed;
 use crate::core::Status;
@@ -250,7 +251,7 @@ async fn next_step(
     let step = async {
         match record.state {
             State::Queued => claim(state, store, record).await,
-            State::Starting => launch(state, store, record).await,
+            State::Starting => launch_when_free(state, store, record).await,
             State::Running | State::WaitingInput | State::Stopping => {
                 observe(state, store, record, follow).await
             }
@@ -532,13 +533,35 @@ async fn launch_source(
     source.map(|_| None).map_err(|_| RETRY)
 }
 
+/// The child of a cancelled call that waits to start never does.
+async fn withdraw_held(state: &AppState, store: &Store, record: &Record) {
+    let child = record.child_session_id.as_str();
+    if provider_accounts::controls::start_held(&state.accounts, child, false).is_none() {
+        return;
+    }
+    let input = store.managed_call_input(&record.placement.parent_session_id, &record.call_id);
+    if let Ok(Some(request)) = input.await {
+        release_refused_child(state, record, &request);
+    }
+    session_maintenance::clear_wait(&state.hub, child);
+}
+
+async fn launch_when_free(state: &Arc<AppState>, store: &Store, record: &Record) -> Step {
+    if record.cancel_requested_at_ms.is_some() {
+        withdraw_held(state, store, record).await;
+    } else if configuration::held(state, &record.child_session_id) {
+        return Step::Wait(Duration::from_secs(2));
+    }
+    launch(state, store, record).await
+}
+
 async fn launch(state: &Arc<AppState>, store: &Store, record: &Record) -> Step {
     if record.cancel_requested_at_ms.is_some() {
         // The launch outcome may already exist; observe it while stopping.
         advance(state, store, record, |next| next.state = State::Stopping).await;
         return Step::Again;
     }
-    match launch_source(store, record, now_ms()).await {
+    match launch_source(store, record, configuration::launch_time(state, record)).await {
         Ok(Some(original)) => return reuse_source(state, store, record, &original).await,
         Ok(None) => {}
         Err(RETRY) => return Step::Wait(POLL),
@@ -1451,6 +1474,27 @@ fn settle(state: &AppState, record: &Record) {
     if state.supervisor.has_live_worker(&record.child_session_id) {
         let _ = state.supervisor.hibernate_session(&record.child_session_id);
     }
+}
+
+/// What starting the child of `record` says, as `launch` does before its prompt.
+#[cfg(test)]
+pub async fn start_child(state: &AppState, record: &Record) -> Result<(), &'static str> {
+    let store = state.store.as_ref().unwrap();
+    let ready = configuration::ready(state, store, record, None).await;
+    ready.map_err(|failure| failure.code)
+}
+
+/// One step of a call that is starting.
+#[cfg(test)]
+pub async fn starting_step(state: &Arc<AppState>, record: &Record) {
+    let store = state.store.clone().unwrap();
+    launch_when_free(state, &store, record).await;
+}
+
+/// Whether the launch of `record` has run out of time, as `launch` sees it.
+#[cfg(test)]
+pub fn launch_expired(state: &AppState, record: &Record) -> bool {
+    configuration::launch_time(state, record) - record.created_at_ms > LAUNCH_DEADLINE_MS
 }
 
 #[cfg(test)]

@@ -923,6 +923,19 @@ pub(super) async fn finalize_creation(
     Ok(())
 }
 
+/// The ID is known before the session exists, so that nothing can start it before
+/// the Controller knows who made it. `at_once`: it starts without a prompt.
+pub(in crate::server) fn new_session_id(
+    state: &AppState,
+    authenticated: &AuthenticatedProductRequest,
+    reserved: Option<String>,
+    at_once: bool,
+) -> String {
+    let id = reserved.unwrap_or_else(|| super::session_create_replay::session_id(state));
+    provider_accounts::controls::opened_by_hand(&state.accounts, authenticated, &id, at_once);
+    id
+}
+
 async fn create_new_session(
     state: Arc<AppState>,
     authenticated: AuthenticatedProductRequest,
@@ -1007,10 +1020,8 @@ async fn create_new_session(
             .into_response();
     }
     let cwd = req.cwd.take();
-    let session_id = req
-        .reserved_id
-        .take()
-        .unwrap_or_else(|| crate::server::session_create_replay::session_id(&state));
+    let reserved = req.reserved_id.take();
+    let session_id = new_session_id(&state, &authenticated, reserved, req.system);
     if web_session_is_missing_machine(&req.machine_id, &req.origin) {
         return (
             StatusCode::CONFLICT,

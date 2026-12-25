@@ -13,9 +13,6 @@ pub fn start(state: &Arc<AppState>) {
     if let Some(controls) = of(state) {
         let now = controls.env.now_ms();
         let brake = controls.cache.crash_brake.get();
-        if let Some(brake) = brake {
-            brake.begin(now, &state.hub.session_list());
-        }
         for pace in controls.cache.claude_paces.both() {
             pace.begin(now, brake.map(super::crash_brake::Brake::until));
         }
@@ -58,6 +55,7 @@ pub fn start(state: &Arc<AppState>) {
             if *state.shutdown.borrow() {
                 return;
             }
+            super::crash_brake::forget_started(&state);
             if let Some(controls) = of(&state) {
                 drop(state);
                 controls.tick().await;

@@ -178,12 +178,19 @@ the outage are not delayed either. Other providers are not spaced here.
 
 This spacing is kept in memory, so by itself it sets no limit to what a
 Controller starts that crashes again and again. After two unplanned starts
-within 10 minutes, the sessions of named Claude accounts that existed start no
-worker until the process has run for 10 minutes. Wakeups, scheduled drafts and
-completion notices do not go to a running worker either, and no automation
-starts a run on Claude. What a person sends to a running worker goes out, and
-running turns go on. A prompt that has to wait stays in the queue and shows why.
-Afterwards all of it starts in turn, as after an outage.
+within 10 minutes, the sessions of named Claude accounts start no worker until
+the process has run for 10 minutes. That includes the new sessions of agents,
+calls, workflows and automations, and every session whose maker is not certain.
+Wakeups, scheduled drafts and completion notices do not go to a running worker
+either, and no automation starts a run on Claude. What a person or another agent
+sends to a running worker goes out, and running turns go on. What has to wait
+shows why, can be cancelled and waits on after a restart. Afterwards all of it
+starts in turn, as after an outage. A call does not run out of time meanwhile.
+
+Only a person who is signed in at a browser or an app starts a worker during the
+loop: once, with the first prompt that a person sends to a session made by hand.
+The normal admission of the account applies. A device credential, such as that of
+the command line, is no proof, because a program can use it too.
 
 A start is planned if somebody asked the process before to stop (SIGTERM or
 SIGINT). That process writes this down as soon as it is asked. A machine that
@@ -225,6 +232,10 @@ runs on the single Machine that host policy pins.
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/crash_loop.rs::what_waited_during_a_loop_leaves_once_and_in_turn_afterwards`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/crash_loop.rs::planned_restarts_hold_nothing_back`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/crash_loop.rs::a_clock_that_goes_back_does_not_release_the_brake`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/crash_loop.rs::only_a_session_that_a_person_opens_by_hand_starts_during_a_loop`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/crash_loop.rs::a_new_session_that_waits_leaves_once_or_is_cancelled`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/crash_loop.rs::a_call_waits_with_the_worker_of_its_child`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/crash_loop.rs::a_call_that_waits_can_be_cancelled`
 - Verified-by: `test:components/server-accounts/src/server/provider_accounts/controls/crash_brake.rs::a_record_that_cannot_be_used_brakes`
 - Verified-by: `test:components/server/tests/controller_lifecycle.rs::only_a_start_after_a_kill_is_unplanned`
 - Verified-by: `test:src/project_placement.rs::controller_rejects_repeated_anthropic_pins_before_rollback`

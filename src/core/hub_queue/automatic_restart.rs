@@ -26,6 +26,29 @@ pub fn is_unasked(cmid: &str) -> bool {
     is_timer(cmid) || crate::agent_model::is_tracked_notice_cmid(cmid)
 }
 
+/// Who wants a prompt to leave.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asked {
+    Person,
+    /// An agent, a call, an automation, or somebody who is not known.
+    Other,
+    /// See [`is_unasked`].
+    Nobody,
+}
+
+impl Asked {
+    #[must_use]
+    pub fn of(cmid: Option<&str>, by: Option<&crate::prompt_origin::DeliveryOrigin>) -> Self {
+        if cmid.is_some_and(is_unasked) {
+            Self::Nobody
+        } else if by.is_some_and(crate::prompt_origin::DeliveryOrigin::is_owner) {
+            Self::Person
+        } else {
+            Self::Other
+        }
+    }
+}
+
 /// What a start nobody asked for has to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::core) enum Start {
@@ -37,14 +60,34 @@ pub(in crate::core) enum Start {
 }
 
 impl Hub {
-    /// Whether nobody asked for the first prompt in the queue.
+    /// Who wants the first prompt in the queue to leave.
     #[must_use]
-    pub fn unasked_head(&self, session: &str) -> bool {
+    pub fn asked_head(&self, session: &str) -> Asked {
         self.inspect_session(session, |s| {
-            let head = s.queue.first().and_then(|head| head.cmid.as_deref());
-            head.is_some_and(is_unasked)
+            let head = s.queue.first();
+            head.map(|head| Asked::of(head.cmid.as_deref(), head.initiator.as_ref()))
         })
-        .unwrap_or_default()
+        .flatten()
+        .unwrap_or(Asked::Other)
+    }
+
+    /// Automatic prompts wait: the first one that somebody asked for passes them.
+    pub fn pass_unasked(&self, session: &str) {
+        let passes = self.inspect_session(session, |s| {
+            let asked = |row: &QueuedMessage| Asked::of(row.cmid.as_deref(), None);
+            let row = s.queue.iter().position(|row| asked(row) != Asked::Nobody)?;
+            (row > 0).then(|| s.queue[row].id.clone())
+        });
+        if let Some(row) = passes.flatten() {
+            self.reorder_queue(session, &[row]);
+        }
+    }
+
+    /// The same for a prompt that is on its way to the worker.
+    #[must_use]
+    pub fn asked_dispatch(&self, session: &str, cmid: Option<&str>) -> Asked {
+        let record = cmid.and_then(|cmid| self.prompt_dispatch_record(session, cmid));
+        Asked::of(cmid, record.map(|record| record.trigger).as_ref())
     }
 
     fn automatic_restart(&self, session_id: &str) -> Option<Restart> {

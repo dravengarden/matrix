@@ -2,7 +2,9 @@
 //! For the Hub it must do what it did before there were actors.
 use super::{actor_queues::*, *};
 use crate::{
-    core::DispatchReq, matrix_session_rules::queue::Drain, prompt_origin::RequestCaller,
+    core::{Asked, DispatchReq},
+    matrix_session_rules::queue::Drain,
+    prompt_origin::RequestCaller,
     server::peer_notices::tests::fixture,
 };
 use tokio::sync::mpsc;
@@ -40,7 +42,8 @@ fn retry_before(state: &Arc<AppState>, sessions: &[crate::core::SessionMeta]) {
             if cut_off(state, meta) {
                 provider_accounts::controls::cut_off(&state.accounts, meta);
             }
-            if retry_blocked(state, meta, explicit) || start_waits(state, meta, false, false) {
+            if retry_blocked(state, meta, explicit) || start_waits(state, meta, false, Asked::Other)
+            {
                 continue;
             }
             if holds_worker_slot(&state.runtime_router, meta) {
@@ -60,7 +63,7 @@ fn retry_before(state: &Arc<AppState>, sessions: &[crate::core::SessionMeta]) {
                     continue;
                 }
             }
-            if start_waits(state, meta, true, false) {
+            if start_waits(state, meta, true, Asked::Other) {
                 continue;
             }
             if explicit {

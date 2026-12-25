@@ -48,7 +48,9 @@ pub use claude::{
     send_gate, start_wait,
 };
 pub use claude_restore::files_observed;
-pub use crash_brake::{Starts, Uptime, braked, start_brake};
+pub use crash_brake::{
+    Starts, Uptime, brake_ended_ms, braked, opened_by_hand, start_brake, start_held,
+};
 pub use dispatch::{before_dispatch, handoff};
 pub use quota::{
     ConfirmedQuotaHold, QuotaHoldCheck, account_has_active_issue, account_is_stopped,
@@ -713,8 +715,8 @@ pub fn handoff_refusal(state: &Arc<AppState>, session: &str, cmid: Option<&str>)
                 .and_then(|controls| controls.handoff_reason(&meta))
         })
         .or_else(|| {
-            let unasked = cmid.is_some_and(crate::core::is_unasked);
-            start_wait(state, &meta, true, unasked).map(str::to_owned)
+            let asked = state.hub.asked_dispatch(session, cmid);
+            start_wait(state, &meta, true, asked).map(str::to_owned)
         });
     reason.map(|reason| wait(&reason))
 }

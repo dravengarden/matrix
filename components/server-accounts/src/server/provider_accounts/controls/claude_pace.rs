@@ -109,10 +109,14 @@ impl State {
     /// session has its first start in turn, whatever happened before.
     fn release_brake(&mut self) {
         let now = Instant::now();
-        let (Some((at_ms, _)), Some(end)) = (self.started, self.brake.take_if(|end| *end <= now))
+        let (Some((at_ms, began)), Some(end)) =
+            (self.started, self.brake.take_if(|end| *end <= now))
         else {
             return;
         };
+        // Also the sessions that were made during the brake.
+        let held = end.saturating_duration_since(began).as_millis();
+        let at_ms = at_ms.saturating_add(i64::try_from(held).unwrap_or(i64::MAX));
         self.started = Some((at_ms, end));
         for account in self.accounts.values_mut() {
             let cut_off = account.recovery.as_ref().map(|it| it.round.at_ms);

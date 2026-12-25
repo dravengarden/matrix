@@ -3,7 +3,7 @@
 //! [`super::claude_pace`] keeps starts apart, but it does not count them over
 //! processes: a Controller that crashes again and again could start one more
 //! after each crash, for as long as work waits. So each start is recorded, and
-//! after two unplanned ones shortly after each other nothing that waits starts
+//! after two unplanned ones shortly after each other nothing starts by itself
 //! until this process has run for [`WINDOW`]. It only delays.
 //!
 //! The record is a file of its own beside the main Store, which could be what
@@ -11,11 +11,11 @@
 //! happens during the stop. The start after it is planned, and every other one
 //! is not. No time of day is used: a machine that sets its clock, or starts
 //! with a wrong one, changes nothing.
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read as _, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, ensure};
@@ -24,6 +24,8 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 
 use super::{AppState, Cache, SessionMeta, claude};
+use crate::core::Asked;
+use crate::server::AuthenticatedProductRequest;
 
 /// Unplanned starts this close count together, and a process that ran this
 /// long has ended the loop.
@@ -235,7 +237,7 @@ impl Starts {
         if self.brakes {
             let brake = Brake {
                 until: self.settled,
-                sessions: OnceLock::new(),
+                by_hand: parking_lot::Mutex::default(),
             };
             // A process starts once.
             let _ = state.account_controls.crash_brake.set(brake);
@@ -246,18 +248,12 @@ impl Starts {
 /// The brake of this process.
 pub(super) struct Brake {
     until: Instant,
-    /// When the process began to serve, and the sessions that existed.
-    sessions: OnceLock<(i64, HashSet<String>)>,
+    /// The sessions that a person made by hand since, until their first worker
+    /// runs. `true`: that person has sent a prompt, so it may start.
+    by_hand: parking_lot::Mutex<HashMap<String, bool>>,
 }
 
 impl Brake {
-    /// Sessions made later are not held, like those that `claude_pace` does not
-    /// space. The time of day alone would miss one made before the clock went back.
-    pub(super) fn begin(&self, now_ms: i64, sessions: &[SessionMeta]) {
-        let sessions = sessions.iter().map(|meta| meta.id.clone()).collect();
-        let _ = self.sessions.set((now_ms, sessions));
-    }
-
     pub(super) const fn until(&self) -> Instant {
         self.until
     }
@@ -267,10 +263,18 @@ impl Brake {
         (!rest.is_zero()).then_some(rest)
     }
 
-    fn existed(&self, meta: &SessionMeta) -> bool {
-        self.sessions.get().is_none_or(|(now_ms, sessions)| {
-            sessions.contains(&meta.id) || meta.created_at_ms.is_none_or(|at| at <= *now_ms)
-        })
+    /// Whether a person may start `session` now. `take` when it starts.
+    fn admits(&self, session: &str, take: bool) -> bool {
+        let mut by_hand = self.by_hand.lock();
+        let Some(starts) = by_hand.get_mut(session) else {
+            return false;
+        };
+        *starts |= take;
+        true
+    }
+
+    fn starts(&self, session: &str) -> bool {
+        self.by_hand.lock().get(session) == Some(&true)
     }
 }
 
@@ -281,11 +285,75 @@ impl Cache {
     }
 }
 
+fn active<'a>(state: &'a AppState, meta: &SessionMeta) -> Option<&'a Brake> {
+    let brake = state.account_controls.crash_brake.get()?;
+    (claude::holds(meta) && brake.rest().is_some()).then_some(brake)
+}
+
 /// Whether the session of `meta` may not start a worker now.
 pub fn braked(state: &AppState, meta: &SessionMeta) -> bool {
-    claude::holds(meta)
-        && (state.account_controls.crash_brake.get())
-            .is_some_and(|brake| brake.rest().is_some() && brake.existed(meta))
+    active(state, meta).is_some_and(|brake| !brake.starts(&meta.id))
+}
+
+/// Whether a prompt that `asked` wants to send waits for the end of the loop. A
+/// running worker takes what somebody asked for. Only a person starts one, with
+/// the first prompt of a session made by hand. `take` when it leaves now.
+pub(super) fn holds_back(state: &AppState, meta: &SessionMeta, take: bool, asked: Asked) -> bool {
+    let Some(brake) = active(state, meta) else {
+        return false;
+    };
+    if state.supervisor.has_live_worker(&meta.id) {
+        return asked == Asked::Nobody;
+    }
+    asked != Asked::Person || !brake.admits(&meta.id, take)
+}
+
+/// `session` is about to be made for `auth`. Only a person who is signed in at a
+/// browser or an app makes it by hand; programs can have any other credential of
+/// a person. `at_once`: it starts without a prompt.
+pub fn opened_by_hand(
+    state: &AppState,
+    auth: &AuthenticatedProductRequest,
+    session: &str,
+    at_once: bool,
+) {
+    if let Some(brake) = state.account_controls.crash_brake.get()
+        && auth.is_signed_in_person()
+    {
+        brake.by_hand.lock().insert(session.to_owned(), at_once);
+    }
+}
+
+/// A session is new only until its first worker runs.
+pub(super) fn forget_started(state: &AppState) {
+    if let Some(brake) = state.account_controls.crash_brake.get() {
+        let sessions: Vec<_> = brake.by_hand.lock().keys().cloned().collect();
+        for session in sessions {
+            if state.supervisor.has_live_worker(&session) {
+                brake.by_hand.lock().remove(&session);
+            }
+        }
+    }
+}
+
+/// Why a program that starts the worker of `session` itself, without a prompt in
+/// its queue, has to wait: for the end of a crash loop, and then for its turn.
+/// `take` when it starts now. `None` in a process that began without a loop.
+pub fn start_held(state: &Arc<AppState>, session: &str, take: bool) -> Option<&'static str> {
+    state.account_controls.crash_brake.get()?;
+    let meta = state.hub.session_info(session)?.meta;
+    if state.supervisor.has_live_worker(session) {
+        return None;
+    }
+    claude::start_wait(state, &meta, take, Asked::Other)
+}
+
+/// When this process released what a crash loop held back, or `now_ms` if it
+/// still holds it. `None` without a loop.
+pub fn brake_ended_ms(state: &AppState, now_ms: i64) -> Option<i64> {
+    let brake = state.account_controls.crash_brake.get()?;
+    let since = Instant::now().saturating_duration_since(brake.until);
+    Some(now_ms - i64::try_from(since.as_millis()).unwrap_or(i64::MAX))
 }
 
 /// The same for the transport, which knows the workers.

@@ -9,7 +9,6 @@
 //! `clear`. The sessions of a released account start in turn, and so do those of
 //! an account whose Controller or Machine was away (`claude_pace`).
 use super::claude_pace::{Pace, Runs};
-use super::crash_brake::braked;
 use super::reconcile::TICK;
 use super::*;
 use crate::account_controls::claude_hold::{self, ClaudeRefusal};
@@ -97,18 +96,18 @@ pub fn hold_reason(state: &Arc<AppState>, session: &str) -> Option<String> {
 /// started just now. `take` starts it. The Machine write asks its own pace
 /// again; what that would refuse stays in the queue, where a restart finds it.
 ///
-/// In a crash loop nothing starts a worker, and a prompt that nobody asked for
-/// (`unasked`) does not go to a running one either (`crash_brake`).
+/// In a crash loop only a person starts a worker, in a session made by hand
+/// (`crash_brake`).
 pub fn start_wait(
     state: &Arc<AppState>,
     meta: &SessionMeta,
     take: bool,
-    unasked: bool,
+    asked: crate::core::Asked,
 ) -> Option<&'static str> {
     if !holds(meta) {
         return None;
     }
-    if braked(state, meta) && (unasked || !state.supervisor.has_live_worker(&meta.id)) {
+    if crash_brake::holds_back(state, meta, take, asked) {
         return Some(wait_reason::CRASH_LOOP);
     }
     let controls = of(state)?;
