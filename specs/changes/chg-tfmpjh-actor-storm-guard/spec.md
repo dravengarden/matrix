@@ -5,6 +5,8 @@ that serves sessions, other Rust actors and Packs with 16 places each.
 
 ## Context
 
+The other pitfalls of the actor model met so far are in [pitfalls.md](pitfalls.md).
+
 In a test, two actors kept each other busy for ever. Every turn succeeded, so
 the limit of ten failed attempts and the daily budget for effects never applied.
 The log grew and nobody was told.
@@ -29,12 +31,9 @@ day. A limit of 600 turns a minute would never see it.
 | Measured on one live installation | Value | What it cannot show |
 | --- | --- | --- |
 | Actor ledger, 3.6 days | 362 turns; at most 4 in a second, 5 a minute and 39 an hour for one actor; no message, wake or effect at all | Sessions are not actors yet, so this says nothing about normal message rates |
-| Agent turns, 30 days (15,211) | Per session at most 12 in 10 min, 33 an hour, 120 a day. Whole Home 9 a minute | How many actor turns one agent turn makes. This design assumes at most 20 |
-| Prompts sent, 28 days (7,548 rows that are left) | Per session at most 12 in 10 min, 36 an hour, 132 a day. Per account 21 / 69 / 438. Per Claude account 14 / 53 / 441 | Rows of deleted sessions may be missing |
-| Agent turns per account, 30 days | 22 in 10 min, 61 an hour, 449 a day | |
-| Worker starts | Not measured | No table counts them |
-
-Windows are fixed clock windows, so a sliding window can hold up to twice as much.
+| Agent turns, 30 days (15,211), clock windows | Per session at most 12 in 10 min, 33 an hour, 120 a day. Whole Home 9 a minute | How many actor turns one agent turn makes. This design assumes at most 20 |
+| Prompts sent, 28 days (7,548 rows), highest sliding window of 10 min / 1 h / 24 h | Per session 13 / 38 / 146. Per account 21 / 72 / 577. Per Claude account 18 / 55 / 446 | Rows of deleted sessions are missing |
+| Worker starts | Not measured | No table was found that counts them |
 
 ## Options & Trade-offs
 
@@ -117,8 +116,8 @@ cause is known.
 The ledger's writer thread decides inside the commit, so there is no race and no
 half state.
 
-1. A turn whose cost exceeds the balance still commits its state. The actor's
-   additions since the budget was last full are counted per connection: recipient,
+1. A background turn whose cost exceeds the balance still commits its state. The
+   actor's additions since the budget was last full are counted per connection: recipient,
    own wake, or kind of effect. Each connection with a quarter or more of them is
    cut. If none has that much, all background connections of this actor are cut.
 2. A message or wake on a cut connection is stored as **parked**, with the error
@@ -130,6 +129,9 @@ half state.
    a cut, so that a cut does not starve its other work.
 4. A cut connection keeps at most 100 parked entries. A turn that would add
    more is not committed. Its input waits 5 minutes, without counting as a failure.
+
+In the loop above, the message and the wake each make half of the additions of
+`notices:X`, so both are cut. The session actor is not touched.
 
 Nothing is dropped. A cut can leave the other side waiting, just as a parked entry
 does today; the alarm says so. A person can still send, stop and read, because
@@ -156,13 +158,14 @@ timers) are held.
 
 | Automatic, sliding window | 10 min | 1 h | 24 h |
 | --- | --- | --- | --- |
-| Prompts per session | 20 | 60 | 240 |
-| Prompts per account | 40 | 120 | 900 |
-| Prompts per Claude account | 24 | 90 | 800 |
+| Prompts per session | 25 | 75 | 300 |
+| Prompts per account | 40 | 140 | 1,100 |
+| Prompts per Claude account | 36 | 110 | 900 |
 | Worker starts per session, provisional | 6 | 24 | 60 |
 | Worker starts per account, provisional | 20 | 60 | 240 |
 
-- The prompt numbers are about twice the measured peak. All present gates,
+- The prompt numbers are about twice the highest sliding window measured, owner
+  included. All present gates,
   spacing and account holds stay and are asked first. So a Claude account can
   only ever get less than today.
 - An owner's message passes the table, once per client message ID, up to twice
@@ -185,6 +188,9 @@ timers) are held.
   back release leaves every cut entry alone, but it does not count.
 - Therefore **the first live session moves only when the rollback target
   contains slice 1 as well**, enforced like the present floors.
+- Balances use the monotonic clock, so a jump of the wall clock neither refills
+  nor empties them. Only the rebuild below reads stored times; a time in the
+  future counts as now.
 - Balances live in the writer's memory. They change only when a commit
   succeeds. On an actor's first background turn after a start, the balance is
   rebuilt from its last turns (`log` by actor and revision, `seen_ops` for time
@@ -282,8 +288,8 @@ in a day. It finds slow storms and needs no new code.
 6. **Search for livelocks.** A seeded test runs real actors with a virtual clock,
    random order, crashes and refusals. Then it stops all input, leaves each outside
    condition as it is (for example, a session that never becomes free), and lets
-   24 hours pass. Each actor may then add at most 300 entries, which is about one
-   in 5 minutes. The loop above makes 86,400. The seed is printed, and seeds
+   24 hours pass. Each open item (a notice, a lease, a task) may then add at most 300
+   entries, about one in 5 minutes. The loop above makes 130,000. The seed is printed, and seeds
    that failed are kept.
 7. **The gate** runs 5 and 200 seeds of 6. A nightly run takes more seeds.
 
@@ -324,7 +330,7 @@ Each protection has a test that fails when only that protection is taken out:
 | Cut of a connection only | A person sends to a session whose notices are cut, and its turn ends |
 | Reading the cuts at the start | A storm, a kill, a restart: the loop does not go on |
 | Home pace | A chain that creates a new actor each turn stays at 10 a second, and an owner command commits as fast as without it |
-| Ceiling | The budgets switched off in the test, a storm that asks for prompts: the fake Machine gets 20 and no more |
+| Ceiling | The budgets switched off in the test, a storm that asks for prompts: the fake Machine gets 25 and no more |
 | Restore of the counts | The same with a restart after each prompt |
 | Alarm outside the runtime | All 48 places busy and the storm running: the push is handed over within 30 s, once |
 | Release per build | Same build started ten times: nothing is released |
