@@ -169,7 +169,7 @@ async fn change(store: &Store, home: &Arc<HomeAdmissionHttpService>, round: usiz
     let reply = actors.give::<NoticeActor>("a", watch).await.unwrap();
     assert_eq!(reply, notice_actor::Reply::Done);
     // The turn that heard of the third command ends. Then the agent of `a` hears of the
-    // second one.
+    // second one, and that turn ends too.
     let mut steps = vec![rules::Step::TurnEnd {
         seq: 8,
         completed: true,
@@ -180,10 +180,14 @@ async fn change(store: &Store, home: &Arc<HomeAdmissionHttpService>, round: usiz
             cmid: Some(NOTICE.into()),
             proven: true,
         });
+        steps.push(rules::Step::TurnEnd {
+            seq: 10,
+            completed: true,
+        });
     }
     let follow = notice_actor::Command::Follow {
         from: 0,
-        next: 10,
+        next: 11,
         steps,
         known: Vec::new(),
         over: Vec::new(),
