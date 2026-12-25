@@ -361,8 +361,9 @@ reached in that time; the log says so. A display in the client is not part of th
 
 A second, independent task watches the writer in memory only: work that waits or runs, and
 the last successful commit. After 30 s without one its alarm is in the same file, also while
-the ledger cannot be read. It ends after an hour without another stop. A restart of Matrix
-forgets it, and then a person closes the episode. If the whole process is dead, the
+the ledger cannot be read. It ends after an hour without another stop. After a restart of
+Matrix the control plane ends it, as soon as the file says that the new process has changed
+the ledger and committed that. A restart alone ends nothing. If the whole process is dead, the
 missing health check is the alarm of the control plane.
 
 An alarm has closed words, numbers and times only: no session, account, title or message.
