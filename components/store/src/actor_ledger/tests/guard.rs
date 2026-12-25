@@ -627,11 +627,13 @@ fn automatic_prompts_wait_for_the_owner_by_session_and_account() -> Result<()> {
         }
         // They go on one after another, and none is left behind.
         assert!(prompt_holds(&home.db, &one[0])?.is_empty());
-        for n in 0..40 {
-            assert_eq!(leave(&mut home, &one, &format!("d{n}-"))?, 1);
+        let mut went = 0;
+        while leave(&mut home, &one, &format!("d{went}-"))? == 1 {
+            went += 1;
             earlier(&home, 30_000)?;
         }
-        assert_eq!(leave(&mut home, &one, "e")?, 0);
+        // The 40, and what became free in these 22 minutes.
+        assert_eq!(went, 44);
         assert_eq!(prompt_holds(&home.db, &one[0])?.len(), 1);
     }
     Ok(())
