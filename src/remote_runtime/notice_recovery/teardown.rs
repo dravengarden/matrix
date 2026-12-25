@@ -364,6 +364,7 @@ pub(in crate::remote_runtime) fn requeue_rejected_command(
     shared
         .hub
         .broadcast_error(Some(session_id.to_owned()), reason);
+    shared.hub.note_notice_refused(session_id, &cid);
     let store = shared
         .native_store
         .lock()
