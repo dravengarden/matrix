@@ -573,3 +573,42 @@ test("active cache follows model activity rather than tool progress", () => {
   assertEquals(deriveCacheGlanceCue(active, null, 0, false, 46 * 60_000)?.status, "Expiring");
   assertEquals(deriveCacheGlanceCue(active, null, 0, false, 56 * 60_000)?.status, "Cold");
 });
+
+test("cache cue follows renewal, first output, a long tool call and turn end", () => {
+  const idle = baseResponse({ idle_ms: 61 * 60_000 });
+  assertEquals(deriveCacheGlanceCue(idle)?.status, "Cold");
+  const busy = {
+    ...idle,
+    active_turn: true,
+    idle_ms: 0,
+    model_idle_ms: idle.idle_ms,
+    modelActivityInTurn: false,
+  };
+  const waiting = deriveCacheGlanceCue(busy);
+  assertEquals(waiting?.shortLabel, "Active");
+  assertEquals(waiting?.status, "Unknown");
+  assertEquals(waiting?.window, "Turn active · Waiting for model activity");
+  assertEquals(waiting?.advisory, undefined);
+  assertEquals(deriveCacheWindowState(busy).progressPercent, null);
+  const due = {
+    ...busy,
+    strategy: { ...busy.strategy, rollover: { ...busy.strategy.rollover, due: true } },
+  };
+  assertEquals(deriveCacheGlanceCue(due)?.shortLabel, "Active");
+  const answered = { ...due, modelActivityInTurn: true, model_idle_ms: 0 };
+  assertEquals(deriveCacheGlanceCue(answered)?.status, "Warm");
+  const tool = deriveCacheGlanceCue(answered, null, 0, false, 6 * 60_000);
+  assertEquals(tool?.shortLabel, "54m");
+  assert(!tool?.window.includes("next send"));
+  assertEquals(deriveCacheGlanceCue(answered, null, 0, false, 61 * 60_000)?.status, "Cold");
+  assertEquals(deriveCacheGlanceCue(baseResponse({ idle_ms: 0 }))?.status, "Warm");
+});
+
+test("inside-window prompts wait for evidence and idle restarts retain their clock", () => {
+  const idle = baseResponse({ idle_ms: 120_000, model_idle_ms: null });
+  assertEquals(deriveCacheGlanceCue(idle)?.shortLabel, "58m");
+  const busy = { ...idle, active_turn: true, modelActivityInTurn: false, model_idle_ms: 120_000 };
+  assertEquals(deriveCacheGlanceCue(busy)?.shortLabel, "Active");
+  assertEquals(deriveCacheGlanceCue({ ...idle, active_turn: true })?.shortLabel, "Active");
+  assertEquals(deriveCacheGlanceCue({ ...idle, idle_ms: null })?.status, "Unknown");
+});
