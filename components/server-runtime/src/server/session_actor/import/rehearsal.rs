@@ -152,7 +152,14 @@ fn at<E: Into<anyhow::Error>>(step: &'static str) -> impl FnOnce(E) -> Failed {
 /// script shows nothing else.
 async fn caught<T>(step: &'static str, work: impl Future<Output = T>) -> Result<T, Failed> {
     let done = AssertUnwindSafe(work).catch_unwind().await;
-    done.map_err(|_| step.into())
+    done.map_err(|panic| {
+        let text = panic.downcast_ref::<String>().map(String::as_str);
+        let text = text.or_else(|| panic.downcast_ref::<&str>().copied());
+        at(step)(anyhow::anyhow!(
+            "{}",
+            text.unwrap_or("panic without a text")
+        ))
+    })
 }
 
 /// Only letters, so that the script knows the form of every line.

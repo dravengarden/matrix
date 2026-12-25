@@ -302,10 +302,13 @@ fields = { submitted_code = "string" }
     await writeFile(rule, "// old rule\n");
     const git = async (...args: string[]) => {
       const out = await new Command("git", { cwd: root, args }).output();
-      assert(out.success);
+      assert(out.success, new TextDecoder().decode(out.stderr));
       return new TextDecoder().decode(out.stdout).trim();
     };
     await git("init", "-q", "-b", "main");
+    // The merge below needs an identity too, and a CI job has none of its own.
+    await git("config", "user.name", "Fixture");
+    await git("config", "user.email", "fixture@example.invalid");
     await git("add", ".");
     await git(
       "-c",
@@ -412,7 +415,7 @@ test("closed approvals cannot authorize rule edits after their integration", asy
   try {
     const git = async (...args: string[]) => {
       const out = await new Command("git", { cwd: root, args }).output();
-      assert(out.success);
+      assert(out.success, new TextDecoder().decode(out.stderr));
       return new TextDecoder().decode(out.stdout).trim();
     };
     const commit = async (message: string, ...trailers: string[]) => {
@@ -508,7 +511,9 @@ fields = {}
 });
 
 test("routed evaluator reads the explicit review root from a separate launch directory", async () => {
-  const temp = await mkdtemp(join(tmpdir(), "signal-review-root-"));
+  // The evaluator reads every directory above the root. A CI job may pass
+  // through those above its TMPDIR, but not read them.
+  const temp = await mkdtemp("/tmp/signal-review-root-");
   try {
     const root = join(temp, "review-root");
     const cwd = join(temp, "package");
@@ -547,7 +552,7 @@ fields = { submitted_code = "string" }
     );
     const git = async (...args: string[]) => {
       const out = await new Command("git", { cwd: root, args }).output();
-      assert(out.success);
+      assert(out.success, new TextDecoder().decode(out.stderr));
       return new TextDecoder().decode(out.stdout).trim();
     };
     await git("init", "-q", "-b", "main");
@@ -578,7 +583,7 @@ fields = { submitted_code = "string" }
       clearEnv: true,
       env: { PATH: process.env.PATH ?? "" },
     }).output();
-    assert(result.success);
+    assert(result.success, new TextDecoder().decode(result.stderr));
     const report = JSON.parse(new TextDecoder().decode(result.stdout));
     assertEquals(report.kinds, ["emit_site_removed"]);
     assertEquals(report.reduction_count, 1);
