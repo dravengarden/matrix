@@ -261,7 +261,11 @@ async fn an_update_waits_for_a_prompt_and_its_turn_and_repeats_neither() {
             }
         })
         .await;
-        assert!(hub.session_has_in_flight_prompt(session), "{session}");
+        // An actor keeps it first and tells the Hub then.
+        until("the Hub hears that it is on its way", || {
+            hub.session_has_in_flight_prompt(session)
+        })
+        .await;
         test.round().await;
         assert!(test.waits(), "{session}");
         assert_eq!(test.release(), "1.0.0");
