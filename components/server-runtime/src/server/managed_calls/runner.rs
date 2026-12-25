@@ -21,12 +21,14 @@ use crate::managed_calls::{Conversation, OutputFormat, Request};
 use crate::server::agents::policy::{RESUME_RETRY as RETRY, resume_child};
 use crate::store::Store;
 
+mod actor_child;
 mod configuration;
 pub(super) mod lost_prompt;
 pub mod outcome;
 mod recovery;
 mod refused_child;
 mod registration;
+use actor_child::Place;
 pub use recovery::recover;
 use refused_child::release_refused_child;
 use registration::{classify_registration_error, reserve_child};
@@ -40,6 +42,7 @@ const STOP_GRACE_MS: i64 = 60 * 1000;
 const PROMPT_RECOVERY_MS: i64 = 15 * 1000;
 const MAX_RESULT_TEXT: usize = 900 * 1024;
 
+#[derive(Debug)]
 enum Step {
     Again,
     Wait(Duration),
@@ -157,9 +160,13 @@ async fn advance_record(
         // a crash in between would otherwise leave a row no runner owns, which
         // could later run on the child. If the write fails, the still-active
         // call resubmits its prompt through ordinary recovery.
-        let _ = state
-            .hub
-            .discard_managed_prompt(&next.child_session_id, &next.call_id);
+        if let Err(step) = actor_child::take_back(state, &next).await {
+            // The callers come back at once.
+            if let Step::Wait(pause) = step {
+                tokio::time::sleep(pause).await;
+            }
+            return None;
+        }
     }
     match store.advance_managed_call(previous, &next).await {
         Ok(advanced) => {
@@ -405,6 +412,18 @@ async fn claim(state: &Arc<AppState>, store: &Store, record: &Record) -> Step {
         super::p10_gate::ClaimGateDecision::Fail(code) => {
             advance(state, store, record, fail(code, None)).await;
             return Step::Again;
+        }
+    }
+    match store.managed_call_may_start(record).await {
+        Ok(true) => {}
+        Ok(false) => {
+            advance(state, store, record, fail("parent_unavailable", None)).await;
+            return Step::Again;
+        }
+        Err(error) => {
+            let error = format!("{error:#}");
+            tracing::warn!(call = record.call_id, error, "a call waits for its session");
+            return Step::Wait(POLL);
         }
     }
     match ledger
@@ -658,9 +677,10 @@ async fn launch(state: &Arc<AppState>, store: &Store, record: &Record) -> Step {
         {
             return step;
         }
-        state
-            .hub
-            .submit_managed_prompt(child, &record.call_id, request.prompt());
+        if !actor_child::given(state, store, &running, &request).await {
+            let hub = &state.hub;
+            hub.submit_managed_prompt(child, &record.call_id, request.prompt());
+        }
     }
     Step::Again
 }
@@ -1246,6 +1266,10 @@ async fn observe(
         }
         return Step::Again;
     }
+    let (cursor, place) = match actor_child::find(state, store, record, cursor).await {
+        Ok(found) => found,
+        Err(step) => return step,
+    };
     let Some(turn) = state.hub.managed_turn(child, cursor) else {
         let cancelled = record.state == State::Stopping;
         advance(state, store, record, move |next| {
@@ -1292,26 +1316,36 @@ async fn observe(
         // Stop only this exact child worker; its turn never confirmed.
         state.supervisor.delete_session(child);
     }
-    if record.state == State::Running
-        && !turn.prompted
-        && elapsed > PROMPT_RECOVERY_MS
-        && let Ok(Some(request)) = store
-            .managed_call_input(&record.placement.parent_session_id, &record.call_id)
-            .await
-    {
-        if let Some(step) = lost_prompt::settle(state, store, record, follow).await {
-            return step;
-        }
-        // The cursor was recorded but no trace of the prompt exists: the
-        // previous Controller stopped between the two. Same message id.
-        // A replacement worker must confirm the original preset again before
-        // this recovery path may send anything to the native model.
-        if let Err(step) = reconfirm(state, store, record, &request).await {
-            return step;
-        }
-        state
-            .hub
-            .submit_managed_prompt(child, &record.call_id, request.prompt());
+    if record.state == State::Running && !turn.prompted && elapsed > PROMPT_RECOVERY_MS {
+        return resubmit(state, store, record, place, follow).await;
+    }
+    Step::Wait(POLL)
+}
+
+/// The cursor was recorded, and no trace of the prompt exists.
+async fn resubmit(
+    state: &AppState,
+    store: &Store,
+    record: &Record,
+    place: Place,
+    follow: &mut lost_prompt::Follow,
+) -> Step {
+    let input = store.managed_call_input(&record.placement.parent_session_id, &record.call_id);
+    let (Ok(Some(request)), Place::Open | Place::Unconfirmed) = (input.await, place) else {
+        return Step::Wait(POLL);
+    };
+    if let Some(step) = lost_prompt::settle(state, store, record, place, follow).await {
+        return step;
+    }
+    // The previous Controller stopped between the two. Same message id.
+    // A replacement worker must confirm the original preset again before
+    // this recovery path may send anything to the native model.
+    if let Err(step) = reconfirm(state, store, record, &request).await {
+        return step;
+    }
+    if !actor_child::given(state, store, record, &request).await {
+        let hub = &state.hub;
+        hub.submit_managed_prompt(&record.child_session_id, &record.call_id, request.prompt());
     }
     Step::Wait(POLL)
 }
@@ -1331,11 +1365,10 @@ async fn withdraw_unstarted(state: &AppState, store: &Store, record: &Record) ->
     }
     // Only positive evidence counts: absent echoes are no proof, since the
     // bounded hot log may have evicted a finished turn's echo.
-    if !state
-        .hub
-        .discard_managed_prompt(&record.child_session_id, &record.call_id)
-    {
-        return None;
+    match actor_child::take_back(state, record).await {
+        Ok(true) => {}
+        Ok(false) => return None,
+        Err(step) => return Some(step),
     }
     if !cancelled {
         let code = retired.unwrap_or("review_model_not_allowed");

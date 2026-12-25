@@ -7,8 +7,13 @@ use std::collections::HashMap;
 use crate::matrix_session_rules::work::{Command as ToSession, NoticeSource, Role, Work, WorkKind};
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
-use super::{Because, Change, Entry, PREFIX, Reply, Turn, Wake, wave};
+use super::{
+    Because, Change, Entry, PREFIX, Reply, Turn, Wake,
+    replaced::{Owed, Relay},
+    wave,
+};
 use crate::actor_ledger::Connection;
 use crate::actor_runtime::{ActorInput, Delivered};
 use crate::store::notices::{
@@ -16,58 +21,12 @@ use crate::store::notices::{
     watches::{self as rows, MOST, Reminders, Watch},
 };
 
+pub use rows::Command;
+
 const LONGEST_MS: i64 = 24 * 60 * 60 * 1_000;
 const MOST_REMINDERS: usize = 3;
 /// For a lease that is kept in the same turn.
 const LEASE_MS: i64 = 60_000;
-
-/// `target` and `prompt` name one watch of the session.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "watch", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Command {
-    /// Both sessions hold a lease for [`work`], and keep it after this.
-    Begin {
-        target: String,
-        prompt: String,
-        owner: Option<String>,
-        kind: String,
-        sender_born_ms: Option<i64>,
-        target_born_ms: Option<i64>,
-        /// Of the conversation of this session.
-        clear_generation: u64,
-    },
-    /// The call that is still waiting gets the result.
-    Offer { target: String, prompt: String },
-    /// The turn has ended, and this is what to say.
-    Settle {
-        target: String,
-        prompt: String,
-        text: String,
-        may_wait: bool,
-    },
-    /// There is nothing to say.
-    Drop { target: String, prompt: String },
-    /// The target shows no activity. Without a text, somebody else was told.
-    Remind {
-        target: String,
-        prompt: String,
-        text: Option<String>,
-    },
-    /// It shows activity again.
-    Active { target: String, prompt: String },
-    /// The user wrote to this session, or another target needs the user: no
-    /// result waits any longer.
-    Flush,
-    /// Matrix has restarted. Nobody waits for the others any more, and each watch
-    /// ends a day after it began, wherever its row comes from.
-    Resume,
-    /// Another session took over the work of this one.
-    Move {
-        target: String,
-        prompt: String,
-        to: String,
-    },
-}
 
 /// From `notices:<sender>` to the notices of the session that took over.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -76,13 +35,42 @@ pub struct Moved {
     moved: Watch,
 }
 
+/// The answer to it: the watch with this lease has a row here, or needs none.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Taken {
+    taken: String,
+}
+
+/// A watch that this session gave away, until the other one has it. The own lease
+/// stays as long, so the session is not purged with the message on its way.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Leaving {
+    pub to: String,
+    /// As it was here.
+    watch: Watch,
+}
+
+fn is_taken(payload: &Value) -> bool {
+    payload.get("taken").is_some()
+}
+
 /// What the watches of a session have to decide about.
 #[derive(Debug, Clone)]
 pub(super) enum Event {
     Command(Command),
-    Moved(Watch),
+    Moved {
+        from: String,
+        watch: Watch,
+    },
+    Taken {
+        by: String,
+        work: String,
+    },
     /// The session that was to take it over is gone.
     Back(Watch),
+    /// The one that gave it away is gone, and waits for no answer.
+    Nothing,
     Wave,
     Expire {
         target: String,
@@ -97,18 +85,29 @@ impl Event {
                 Some(Self::Command(command.clone()))
             }
             ActorInput::Delivered(Delivered::Message { from, payload })
-                if from.starts_with(PREFIX) =>
+                if from.starts_with(PREFIX) && !Relay::is(payload) =>
             {
-                Some(Self::Moved(Moved::deserialize(payload)?.moved))
+                let from = from[PREFIX.len()..].to_owned();
+                Some(if is_taken(payload) {
+                    let work = Taken::deserialize(payload)?.taken;
+                    Self::Taken { by: from, work }
+                } else {
+                    let watch = Moved::deserialize(payload)?.moved;
+                    Self::Moved { from, watch }
+                })
             }
             ActorInput::Delivered(Delivered::Undelivered {
                 recipient, payload, ..
-            }) if recipient.starts_with(PREFIX) => {
-                Some(Self::Back(Moved::deserialize(payload)?.moved))
+            }) if recipient.starts_with(PREFIX) && !Relay::is(payload) => {
+                Some(if is_taken(payload) {
+                    Self::Nothing
+                } else {
+                    Self::Back(Moved::deserialize(payload)?.moved)
+                })
             }
             ActorInput::Delivered(Delivered::Wake { payload, .. }) => {
                 match Wake::deserialize(payload)? {
-                    Wake::Again { .. } => None,
+                    Wake::Again { .. } | Wake::Owed => None,
                     Wake::Wave => Some(Self::Wave),
                     Wake::Expire { target, prompt } => Some(Self::Expire { target, prompt }),
                 }
@@ -129,8 +128,11 @@ impl Event {
                 | Command::Move { target, prompt, .. },
             )
             | Self::Expire { target, prompt } => Some((target, prompt)),
-            Self::Moved(watch) | Self::Back(watch) => Some((&watch.target, &watch.prompt)),
-            Self::Command(Command::Flush | Command::Resume) | Self::Wave => None,
+            Self::Moved { watch, .. } | Self::Back(watch) => Some((&watch.target, &watch.prompt)),
+            Self::Command(Command::Flush | Command::Resume)
+            | Self::Wave
+            | Self::Taken { .. }
+            | Self::Nothing => None,
         }
     }
 }
@@ -211,27 +213,29 @@ impl Turn<'_> {
             .and_then(|key| facts.all.iter().position(|watch| is(watch, key)));
         match event {
             Event::Command(begin @ Command::Begin { .. }) => return self.begin(begin, at, &facts),
-            Event::Moved(watch) => {
-                let work = lease(&watch);
-                if at.is_some() {
-                    // This session asks for the same turn already.
-                    return self.say_to(&watch.target, ToSession::End { work });
+            Event::Moved { from, watch } => return self.arrives(&from, watch, at.is_some()),
+            Event::Taken { by, work } => {
+                let is = |one: &Leaving| one.to == by && one.watch.work == work;
+                if let Some(gone) = self.left_behind(is)? {
+                    self.say(ToSession::End { work: lease(&gone) })?;
                 }
-                self.hold(work)?;
-                self.expire(&watch)?;
-                // It began long ago: a full Home takes it too.
-                self.changes.push(Change::PutWatch(watch));
                 return Ok(());
             }
             Event::Back(watch) => {
-                if at.is_some() {
+                let Some(own) = self.left_behind(|one| one.watch.work == watch.work)? else {
                     return Ok(());
+                };
+                if at.is_some() {
+                    // The session asked for the same turn again.
+                    let work = lease(&own);
+                    self.say(ToSession::End { work: work.clone() })?;
+                    return self.say_to(&own.target, ToSession::End { work });
                 }
-                self.hold(lease(&watch))?;
-                self.expire(&watch)?;
-                self.changes.push(Change::PutWatch(watch));
+                self.expire(&own)?;
+                self.changes.push(Change::PutWatch(own));
                 return Ok(());
             }
+            Event::Nothing => return Ok(()),
             Event::Command(Command::Flush) => return self.release(&mut facts),
             Event::Command(Command::Resume) => {
                 for watch in facts.all.iter().filter(|watch| watch.result.is_none()) {
@@ -296,13 +300,16 @@ impl Turn<'_> {
                 }
                 Ok(())
             }
-            Event::Command(Command::Move { to, .. }) => self.move_to(at, &to, &mut facts),
+            Event::Command(Command::Move { to, born_ms, .. }) => {
+                self.move_to(at, (&to, born_ms), &mut facts)
+            }
             other => bail!("not about one watch: {other:?}"),
         }
     }
 
     pub(super) fn forget(&mut self, facts: Facts) -> Result<()> {
         self.changes.push(Change::Forget);
+        self.state.leaving.clear();
         for watch in &facts.all {
             self.remove(watch)?;
         }
@@ -313,6 +320,7 @@ impl Turn<'_> {
         let Command::Begin {
             target,
             prompt,
+            work,
             owner,
             kind,
             sender_born_ms,
@@ -322,7 +330,14 @@ impl Turn<'_> {
         else {
             bail!("not a new watch")
         };
-        if at.is_some() {
+        if let Some(at) = at {
+            // The first one stays. A repeat of it is not a second one.
+            if facts.all[at].work != work {
+                let kind = WorkKind::Watch;
+                let work = Work { kind, id: work };
+                self.say_to(&target, ToSession::End { work: work.clone() })?;
+                self.say(ToSession::End { work })?;
+            }
             return Ok(());
         }
         if facts.everywhere >= MOST {
@@ -331,7 +346,7 @@ impl Turn<'_> {
         }
         self.state.clear_generation = self.state.clear_generation.max(clear_generation);
         let watch = Watch {
-            work: work(self.session, &target, &prompt).id,
+            work,
             target,
             prompt,
             owner,
@@ -354,6 +369,43 @@ impl Turn<'_> {
             prompt: watch.prompt.clone(),
         };
         self.wake(watch.started_at_ms.saturating_add(LONGEST_MS), &expire)
+    }
+
+    /// The watch of another session comes here. It stays there until this one says
+    /// that it has it.
+    fn arrives(&mut self, from: &str, watch: Watch, has_one: bool) -> Result<()> {
+        let work = lease(&watch);
+        let taken = serde_json::to_value(Taken {
+            taken: watch.work.clone(),
+        })?;
+        self.out.messages.push((format!("{PREFIX}{from}"), taken));
+        // It comes back before the word that it arrived, so the lease never ended.
+        let holds = (self.left_behind(|one| one.watch.work == watch.work)?).is_some();
+        if has_one {
+            // This session asks for the same turn already.
+            if holds {
+                self.say(ToSession::End { work: work.clone() })?;
+            }
+            return self.say_to(&watch.target, ToSession::End { work });
+        }
+        if !holds {
+            self.hold(work)?;
+        }
+        self.expire(&watch)?;
+        // It began long ago: a full Home takes it too.
+        self.changes.push(Change::PutWatch(watch));
+        Ok(())
+    }
+
+    /// One watch less is on its way.
+    fn left_behind(&mut self, is: impl Fn(&Leaving) -> bool) -> Result<Option<Watch>> {
+        let Some(at) = self.state.leaving.iter().position(is) else {
+            return Ok(None);
+        };
+        if self.state.owed != Owed::default() {
+            self.wake(self.call.now_ms, &Wake::Owed)?;
+        }
+        Ok(Some(self.state.leaving.remove(at).watch))
     }
 
     /// The watch came from another session, which had the lease until now.
@@ -470,7 +522,14 @@ impl Turn<'_> {
         }
         self.changes.push(Change::PutWatch(watch.clone()));
         match text {
-            Some(text) => self.tell_about(notice, text, None, facts),
+            Some(text) => {
+                self.tell_about(notice, text, None, facts)?;
+                // It is not passed on: the watch moves, and reminds again.
+                if let Some(Change::Insert(entry)) = self.changes.last_mut() {
+                    entry.kept = None;
+                }
+                Ok(())
+            }
             None => Ok(()),
         }
     }
@@ -485,22 +544,27 @@ impl Turn<'_> {
         Ok(())
     }
 
-    fn move_to(&mut self, at: usize, to: &str, facts: &mut Facts) -> Result<()> {
+    fn move_to(&mut self, at: usize, (to, born_ms): (&str, i64), facts: &mut Facts) -> Result<()> {
         // A target that stays idle is reported to the new session.
         if !facts.all[at].reminders.standing.is_empty() {
             self.take_reminders_back(at, facts)?;
             facts.all[at].reminders.idle = false;
         }
-        let watch = facts.all.remove(at);
+        let own = facts.all.remove(at);
         self.changes.push(Change::RemoveWatch {
-            target: watch.target.clone(),
-            prompt: watch.prompt.clone(),
+            target: own.target.clone(),
+            prompt: own.prompt.clone(),
         });
-        self.say(ToSession::End {
-            work: lease(&watch),
-        })?;
-        let moved = serde_json::to_value(Moved { moved: watch })?;
+        let moved = Watch {
+            sender_born_ms: Some(born_ms),
+            ..own.clone()
+        };
+        let moved = serde_json::to_value(Moved { moved })?;
         self.out.messages.push((format!("{PREFIX}{to}"), moved));
+        self.state.leaving.push(Leaving {
+            to: to.to_owned(),
+            watch: own,
+        });
         self.release_if_last(facts)
     }
 }

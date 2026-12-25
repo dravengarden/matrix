@@ -42,7 +42,7 @@ impl Host {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("home");
         std::fs::create_dir(&home).unwrap();
-        floor(dir.path(), ledger_format::WORKFLOWS);
+        floor(dir.path(), ledger_format::WORK);
         let file = dir.path().join("main.sqlite");
         let url = format!("sqlite://{}?mode=rwc", file.display());
         let store = Store::connect(&url, dir.path().join("artifacts"))
@@ -137,11 +137,8 @@ async fn settled_notices_move_with_every_column() {
         ids,
         ["call-notice:b", "workflow-notice:w", "session-notice:p"]
     );
-    assert!(
-        host.ledger
-            .read(|db| one(db, "other", "call-notice:b"))
-            .is_err()
-    );
+    let other = host.ledger.read(|db| one(db, "other", "call-notice:b"));
+    assert_eq!(other.unwrap(), None);
 
     // The old rows stay as they are, and a deleted session takes them along.
     assert_eq!(host.writable(), [false, false]);
@@ -286,10 +283,10 @@ async fn notices_are_held_only_before_anything_has_one() {
 async fn a_move_that_fails_leaves_the_main_store_as_it_was() {
     let host = Host::new().await;
     host.db.execute_batch(OPEN).unwrap();
-    floor(host.dir.path(), ledger_format::WORKFLOWS - 1);
+    floor(host.dir.path(), ledger_format::WORK - 1);
     assert!(host.move_there().await.is_err());
     assert_eq!(host.writable(), [true, true]);
-    floor(host.dir.path(), ledger_format::WORKFLOWS);
+    floor(host.dir.path(), ledger_format::WORK);
     for point in ["after the mark", "before the ledger commit"] {
         assert!(failing_at(point, host.move_there()).await.is_err());
         assert_eq!(host.writable(), [true, true], "{point}");

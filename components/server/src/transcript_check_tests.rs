@@ -39,7 +39,7 @@ async fn the_check_counts_by_provider_and_changes_nothing() {
         said,
         json!({
             "schema": 1,
-            "movable_providers": ["codex"],
+            "movable_providers": ["codex", "antigravity"],
             "providers": {
                 "codex": sum(2, 2, json!({})),
                 "claude-code": sum(1, 0, json!({"provider": 1})),

@@ -30,7 +30,13 @@ use super::{
     session_fence::{self, MARK},
     sqlite::SqliteStorage,
 };
-use crate::actor_ledger::Ledger;
+use crate::{actor_ledger::Ledger, ledger_format};
+use hold::Look;
+
+pub mod births;
+mod hold;
+mod settle;
+pub use settle::Side;
 
 /// A purge keeps a session with a mark: its actor has to go first.
 pub(super) const NO_MARK: &str = " AND NOT EXISTS (SELECT 1 FROM settings AS mark \
@@ -59,6 +65,8 @@ pub(super) struct AtStart {
     left_out: parking_lot::RwLock<Option<BTreeMap<String, LeftOut>>>,
     /// This Controller runs the actors of sessions.
     runs_actors: AtomicBool,
+    /// Why no session at all may act, see [`hold`].
+    hold: parking_lot::RwLock<Option<String>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,16 +91,19 @@ fn owner_of((owner, generation): (String, u64)) -> Result<Owner> {
     }
 }
 
-/// Every session that the ledger knows. None: there is no ledger.
-fn read_owners(home: &Path) -> Result<Option<Owners>> {
+/// Every session that the ledger knows, and whether it is in use with sessions.
+/// None: there is no ledger.
+fn read_owners(home: &Path) -> Result<Option<(Owners, bool)>> {
     let path = home.join("home.sqlite3");
     if !path.try_exists()? {
         return Ok(None);
     }
     let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     db.busy_timeout(Duration::from_secs(5))?;
+    let reader = ledger_format::required_reader(&db)?;
+    let in_use = reader.is_some_and(|reader| reader >= ledger_format::SESSIONS);
     if !has_owners(&db)? {
-        return Ok(Some(Owners::new()));
+        return Ok(Some((Owners::new(), in_use)));
     }
     let mut query = db.prepare("SELECT session_id, owner, generation FROM core_session_owners")?;
     let rows = query.query_map([], |row| Ok((row.get(0)?, (row.get(1)?, row.get(2)?))))?;
@@ -100,7 +111,9 @@ fn read_owners(home: &Path) -> Result<Option<Owners>> {
         let (id, owner) = row?;
         Ok((id, owner_of(owner)?))
     });
-    owners.collect::<Result<_>>().map(Some)
+    let owners = owners.collect::<Result<Owners>>()?;
+    let has_sessions = in_use || !owners.is_empty();
+    Ok(Some((owners, has_sessions)))
 }
 
 /// The owner in the open ledger, and how often the session has moved to it.
@@ -194,6 +207,42 @@ fn compare(mark: Option<&Mark>, owner: Option<Owner>) -> Verdict {
     }
 }
 
+/// It reads before it writes. SQLite refuses that at once, without waiting, when
+/// another connection has written since the read.
+async fn begin(db: &SqliteStorage) -> Result<sqlx::Transaction<'static, sqlx::Sqlite>> {
+    Ok(sql::begin_with(&db.pool, "BEGIN IMMEDIATE").await?)
+}
+
+/// The only place that changes a mark, so that the fence is always there.
+async fn write_mark(
+    db: &mut sqlx::SqliteConnection,
+    session_id: &str,
+    mark: Option<&Mark>,
+) -> Result<()> {
+    let key = format!("{MARK}{session_id}");
+    let query = match mark {
+        Some(mark) => {
+            // The start may write the first mark that this Store ever had.
+            session_fence::install(db).await?;
+            sql::query(
+                "INSERT INTO settings (key, value) VALUES ($1, $2) \
+                     ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            )
+            .bind(key)
+            .bind(serde_json::to_string(mark)?)
+        }
+        None => sql::query("DELETE FROM settings WHERE key=$1").bind(key),
+    };
+    query
+        .execute(&mut *db)
+        .await
+        .context("write the mark of a moved session")?;
+    if mark.is_none() {
+        settle::forget_pause(db, session_id).await?;
+    }
+    Ok(())
+}
+
 impl Store {
     fn marks_in(&self) -> Result<&SqliteStorage> {
         match &self.backend {
@@ -222,28 +271,8 @@ impl Store {
     }
 
     async fn mark_session(&self, session_id: &str, mark: Option<&Mark>) -> Result<()> {
-        let db = self.marks_in()?;
-        let key = format!("{MARK}{session_id}");
-        // It reads first. A deferred transaction would fail at once when
-        // another connection writes in between.
-        let mut tx = sql::begin_with(&db.pool, "BEGIN IMMEDIATE").await?;
-        let query = match mark {
-            Some(mark) => {
-                // The start may write the first mark that this Store ever had.
-                session_fence::install(&mut tx).await?;
-                sql::query(
-                    "INSERT INTO settings (key, value) VALUES ($1, $2) \
-                     ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                )
-                .bind(key)
-                .bind(serde_json::to_string(mark)?)
-            }
-            None => sql::query("DELETE FROM settings WHERE key=$1").bind(key),
-        };
-        query
-            .execute(&mut *tx)
-            .await
-            .context("write the mark of a moved session")?;
+        let mut tx = begin(self.marks_in()?).await?;
+        write_mark(&mut tx, session_id, mark).await?;
         sql::commit(tx).await?;
         Ok(())
     }
@@ -265,10 +294,9 @@ impl Store {
         let db = self.marks_in()?;
         let (owner, before) = ask(ledger, session_id).await?;
         ensure!(owner == Owner::Hub, "an actor has this session already");
+        self.end_release().await?;
         let generation = before + 1;
-        // It reads first. A deferred transaction would fail at once when
-        // another connection writes in between.
-        let mut tx = sql::begin_with(&db.pool, "BEGIN IMMEDIATE").await?;
+        let mut tx = begin(db).await?;
         session_fence::install(&mut tx).await?;
         let marked = sql::query(
             "INSERT INTO settings (key, value) VALUES ($1, $2) ON CONFLICT(key) DO NOTHING",
@@ -368,25 +396,46 @@ impl Store {
     /// Compare the marks with the ledger, before anything reads a session.
     /// `home` is the state directory of the configured Home. A ledger that
     /// cannot be read makes the sessions with a mark unavailable, not the start.
+    /// `floor` is the reader floor of the host: see [`hold`].
     ///
     /// # Errors
     /// When the marks cannot be read. Without them every session may be an old
     /// one.
-    pub async fn settle_session_marks(&self, home: Option<PathBuf>) -> Result<()> {
+    pub async fn settle_session_marks(
+        &self,
+        home: Option<PathBuf>,
+        floor: Option<&Path>,
+    ) -> Result<()> {
+        let births = self.settle_births().await?;
         let marks = self.session_marks().await?;
-        let owners = match (&self.backend, home) {
-            (StorageBackend::Sqlite(_), Some(home)) => {
-                match spawn_blocking(move || read_owners(&home)).await? {
-                    Ok(Some(owners)) => Ok(owners),
-                    Ok(None) => Err("there is no ledger".to_owned()),
-                    Err(error) => Err(format!("the ledger cannot be read: {error:#}")),
+        // A Store that never had a ledger is no evidence of anything.
+        let sqlite = matches!(self.backend, StorageBackend::Sqlite(_));
+        let unreadable = |reason: String, gone| Look::Unreadable { reason, gone };
+        let (owners, look) = match home.filter(|_| sqlite) {
+            Some(home) => match spawn_blocking(move || read_owners(&home)).await? {
+                Ok(Some((owners, has_sessions))) => (owners, Look::Readable { has_sessions }),
+                Ok(None) => (
+                    Owners::new(),
+                    unreadable("there is no ledger".to_owned(), true),
+                ),
+                Err(error) => {
+                    let reason = format!("the ledger cannot be read: {error:#}");
+                    (Owners::new(), unreadable(reason, false))
                 }
-            }
-            _ => Err("no ledger is configured".to_owned()),
+            },
+            None => (
+                Owners::new(),
+                unreadable("no ledger is configured".to_owned(), true),
+            ),
         };
+        if sqlite {
+            self.settle_hold(&look, floor)
+                .await
+                .context("whether any session may act")?;
+        }
         let mut left_out = BTreeMap::new();
-        match owners {
-            Err(reason) => {
+        match look {
+            Look::Unreadable { reason, .. } => {
                 for (id, mark) in marks {
                     let reason = match mark {
                         Mark::Held { reason } => reason,
@@ -395,10 +444,16 @@ impl Store {
                     left_out.insert(id, LeftOut::Unavailable(reason));
                 }
             }
-            Ok(owners) => {
+            Look::Readable { .. } => {
                 let ids: HashSet<&String> = marks.keys().chain(owners.keys()).collect();
                 for id in ids {
-                    let verdict = compare(marks.get(id), owners.get(id).copied());
+                    let (mark, owner) = (marks.get(id), owners.get(id).copied());
+                    if births.contains(id) && births::may_finish(mark, owner) {
+                        // The start finishes it once the ledger is open.
+                        left_out.insert(id.clone(), LeftOut::Moved { generation: 1 });
+                        continue;
+                    }
+                    let verdict = compare(mark, owner);
                     let mut out = verdict.left_out;
                     let changed = match verdict.change {
                         Change::Nothing => Ok(()),
@@ -436,7 +491,8 @@ impl Store {
     /// Whether this session is one of an actor that this Controller runs.
     #[must_use]
     pub fn is_run_by_actor(&self, left_out: &LeftOut) -> bool {
-        let runs = self.moved.sessions.runs_actors.load(Ordering::Relaxed);
+        let runs = self.moved.sessions.runs_actors.load(Ordering::Relaxed)
+            && self.every_session_held().is_none();
         runs && matches!(left_out, LeftOut::Moved { .. })
     }
 

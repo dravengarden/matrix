@@ -260,6 +260,11 @@ impl<D> Default for Place<D> {
 }
 
 impl<D: Domain> Place<D> {
+    /// Where it is, unless it moves just now.
+    pub(in crate::store) fn source(&self) -> Option<tokio::sync::RwLockReadGuard<'_, Source>> {
+        self.source.try_read().ok()
+    }
+
     /// Store an Object in the open Home. It stays as long as its reference
     /// lives, also before a row holds it.
     pub(in crate::store) async fn stage(&self, bytes: Vec<u8>) -> Result<ObjectRef> {
@@ -286,9 +291,12 @@ pub(in crate::store) struct Places {
     pub(super) notices: super::notices::start::Notices,
     pub(super) watches: Place<super::notices::watches::WatchTables>,
     pub(super) tasks: Place<super::tasks::TaskTables>,
+    pub(super) new_work: Commands<dyn super::notices::new_work::NewWork>,
     pub(super) task_commands: Commands<dyn super::tasks::TaskCommands>,
     pub(super) workflows: Place<super::workflows::ledger::WorkflowTables>,
     pub(super) workflow_commands: Commands<dyn super::workflows::ledger::WorkflowCommands>,
+    /// Held during each admission of a child, see `child_capacity`.
+    pub(super) admissions: Mutex<()>,
     /// Held while the actors are told of Clears.
     pub(super) clears: Mutex<()>,
     pub(super) calls: super::managed_calls::place::Calls,

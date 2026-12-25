@@ -856,6 +856,8 @@ mod tests {
         );
     }
 
+    use crate::matrix_session_rules::work;
+
     /// The way to the actors, with the answers that the test wants.
     #[derive(Default)]
     struct Actor {
@@ -897,6 +899,22 @@ mod tests {
         }
 
         fn settle_moves(&self) -> matrix_codeact_runtime::BoxFuture<'_, anyhow::Result<()>> {
+            unreachable!()
+        }
+
+        fn work<'a>(
+            &'a self,
+            _: &'a str,
+            _: work::Command,
+        ) -> matrix_codeact_runtime::BoxFuture<'a, anyhow::Result<Option<work::Answer>>> {
+            unreachable!()
+        }
+
+        fn look<'a>(
+            &'a self,
+            _: &'a str,
+            _: work::Look,
+        ) -> matrix_codeact_runtime::BoxFuture<'a, anyhow::Result<work::Seen>> {
             unreachable!()
         }
 

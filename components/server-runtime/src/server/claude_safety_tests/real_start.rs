@@ -33,6 +33,10 @@ use crate::server::{RuntimeHealth, open_persistence, peer_notices, provider_acco
 use crate::store::fixtures::transcript_gate;
 
 mod sessions;
+mod unmoved;
+
+/// Which releases the host lets in. Without this file no session moves.
+const SESSIONS_FLOOR: &str = "sessions-floor.json";
 
 /// What `serve` stops at its end.
 pub(super) struct Served {
@@ -76,9 +80,7 @@ async fn serve_as(dir: &Path, machine: &Machine, moves: bool, actors: bool) -> H
     if !moves {
         lifetime.move_nothing();
     }
-    if actors {
-        lifetime.run_session_actors();
-    }
+    lifetime.set_session_actors(actors);
     let auth = provider_accounts::retirement::open_provider_auth(&args.data_dir).unwrap();
     let health = Arc::new(RuntimeHealth::default());
     let opened = open_persistence(
@@ -112,7 +114,8 @@ async fn serve_as(dir: &Path, machine: &Machine, moves: bool, actors: bool) -> H
     store.connect_incidents(&ledger).await.unwrap();
     lifetime.connect_ledger(Some(&home), &fixture.state).await;
     if let Some(sessions) = &home.service.sessions {
-        let effects = sessions.begin(&fixture.state, EffectHandlers::default());
+        let gate = transcript_gate(dir);
+        let effects = sessions.begin(&fixture.state, EffectHandlers::default(), gate);
         let effects = effects.await;
         home.service.start_actors(effects, shutdown.clone()).await;
         let (state, gate) = (
@@ -124,6 +127,9 @@ async fn serve_as(dir: &Path, machine: &Machine, moves: bool, actors: bool) -> H
         let absent = crate::server::startup_tasks::RUNTIME_RECONCILIATION_MACHINE_ABSENCE_LIMIT;
         let returns = Returns::begin_after(state, Arc::clone(sessions), gate, absent).await;
         returns.unwrap();
+        let gate = crate::session_rows::Gate::switched(dir.join(SESSIONS_FLOOR));
+        let births = &state.session_maintenance.births;
+        births.install(Arc::clone(sessions), gate, transcript_gate(dir));
     }
     let stops = (stop, shutdown, watch::channel(false).0);
     let writer = tokio::spawn(async {});

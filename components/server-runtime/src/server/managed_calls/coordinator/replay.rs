@@ -8,6 +8,7 @@ use super::{envelope, error, wait_started};
 use crate::managed_calls::lifecycle::Record;
 use crate::managed_calls::service::Ledger;
 use crate::managed_calls::{Conversation, Request};
+use crate::store::session_fence::HAS_MOVED;
 
 use super::super::super::AppState;
 use super::super::super::agent_tools;
@@ -99,14 +100,19 @@ pub async fn admit_error(
     {
         return replay(state, ledger, &original, submitted, request, deadline).await;
     }
-    let code = if text.contains("conflict") {
+    error(refusal_code(text), "not_submitted")
+}
+
+fn refusal_code(text: &str) -> &'static str {
+    if text.contains("conflict") {
         "request_conflict"
+    } else if text.contains(HAS_MOVED) {
+        HAS_MOVED
     } else if text.contains("unavailable or incompatible") || text.contains("not owned") {
         "conversation_unavailable"
     } else {
         "conversation_busy"
-    };
-    error(code, "not_submitted")
+    }
 }
 
 /// The original call of a repeated request id, even if the Provider has since
@@ -169,6 +175,21 @@ mod tests {
             "preset":preset,"selection":selection
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn a_refused_admission_names_its_reason() {
+        for (text, code) in [
+            ("managed call request conflict", "request_conflict"),
+            (HAS_MOVED, HAS_MOVED),
+            (
+                "managed child unavailable or incompatible",
+                "conversation_unavailable",
+            ),
+            ("UNIQUE constraint failed", "conversation_busy"),
+        ] {
+            assert_eq!(refusal_code(text), code, "{text}");
+        }
     }
 
     #[test]

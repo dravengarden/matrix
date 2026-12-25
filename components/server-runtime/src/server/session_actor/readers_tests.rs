@@ -101,11 +101,12 @@ const OWN: &[(&str, Why, &str)] = &[
     ("src/core/session_broadcast.rs", Asks, "derive_session_meta"),
     ("src/core/session_continuation.rs", Continuation, "begin_cancel_handoff commit_cancel_handoff_memory take_sole_queued queued_message has_movable_drafts handoff_queue_cancellable begin_transfer_pending_on_replace begin_restore_drafts_on_cancel_replay commit_transfer_pending_memory begin_cancel_handoff_with_restore commit_cancel_handoff_memory_with_restore"),
     ("src/core/session_continuation.rs", Asks, "copy_drafts_for_fork"),
+    ("src/core/session_continuation/fork_start.rs", Asks, "fork_drafts"),
     ("src/core/session_continuation/handoff_work.rs", Continuation, "undelivered_notice_rows"),
     ("src/core/session_continuation/transfer_helpers.rs", Continuation, "plan_movable_drafts plan_movable_queue take_live_drafts_by_ids take_live_queue_by_ids"),
     ("src/core/session_leaving.rs", Stored, "held known look_at_leaving is_same left_for_actor"),
-    ("src/core/session_leaving.rs", Restore, "returned_from_actor"),
-    ("src/core/session_trash.rs", Within, "drop"),
+    ("src/core/session_leaving.rs", Restore, "returned_from_actor lift_actor_fence"),
+    ("src/core/session_trash.rs", Within, "give_up_trash"),
     ("src/core/session_trash.rs", Asks, "reserve_trash_items_inner"),
     ("src/core/startup_failure.rs", Asks, "can_auto_trash_startup_failure"),
     ("src/core/stored_queue.rs", Asks, "publish_stored_rows queue_resync"),
@@ -116,6 +117,12 @@ const OWN: &[(&str, Why, &str)] = &[
 const STORED: &[(&str, &str)] = &[
     // A child that never started, whose actor does not retire it.
     ("components/store/src/store/session_trash.rs", "SELECT"),
+    // Counts for a person who settles what a start left out. No text.
+    ("components/store/src/store/session_marks/hold.rs", "SELECT"),
+    (
+        "components/store/src/store/session_marks/settle.rs",
+        "SELECT",
+    ),
     // Notices of a session at a start, which move with the leases.
     (
         "components/server-runtime/src/server/managed_calls/notice_delivery.rs",

@@ -44,6 +44,16 @@ fn state(dir: &Path) -> PathBuf {
     dir.join("state")
 }
 
+/// The record of the host. Most tests have none.
+fn floor(dir: &Path) -> PathBuf {
+    dir.join("floor.json")
+}
+
+fn set_floor(dir: &Path, reader: u32) {
+    let record = json!({"schema": 1, "readerSchema": reader});
+    std::fs::write(floor(dir), record.to_string()).unwrap();
+}
+
 fn main_db(dir: &Path) -> Connection {
     let db = Connection::open(dir.join("main.sqlite")).unwrap();
     db.busy_timeout(Duration::from_secs(5)).unwrap();
@@ -51,16 +61,23 @@ fn main_db(dir: &Path) -> Connection {
 }
 
 async fn try_start(dir: &Path) -> anyhow::Result<Running> {
+    start_with(dir, false).await
+}
+
+/// `actors`: as a release that runs the actors of sessions.
+async fn start_with(dir: &Path, actors: bool) -> anyhow::Result<Running> {
     let mut args = ServeArgs::test_plugin_check(&dir.join("data"));
     let config = dir.join("home.json");
     std::fs::write(&config, json!({"state_dir": state(dir)}).to_string())?;
     std::fs::create_dir_all(state(dir))?;
     std::fs::create_dir_all(&args.data_dir)?;
     args.home_admission_config = Some(config);
+    args.ledger_reader_floor = Some(floor(dir));
     let main = dir.join("main.sqlite");
     args.database_url = Some(format!("sqlite://{}?mode=rwc", main.display()));
     let plugins = PluginDir::open(&args.data_dir)?;
     let mut lifetime = PersistenceLifetime::default();
+    lifetime.set_session_actors(actors);
     lifetime.install_lock(ControllerLock::acquire(&plugins)?);
     let identity = crate::service_identity::load_or_create(&args.data_dir)?;
     let auth = provider_accounts::retirement::open_provider_auth(&args.data_dir)?;
@@ -267,6 +284,61 @@ async fn take(store: &crate::store::Store, ledger: &Ledger) -> anyhow::Result<()
     store.move_session(ledger, S, import).await
 }
 
+/// What the Store says to a new command of `S`: nothing, or why not.
+async fn command(store: &crate::store::Store, id: &str) -> Option<&'static str> {
+    use crate::store::background_commands::{
+        AdmitBackgroundCommand, AdmitBackgroundCommandOutcome as Outcome,
+    };
+    let new = AdmitBackgroundCommand {
+        command_id: id.into(),
+        session_id: S.into(),
+        owner_user_id: "owner".into(),
+        provider_account_id: String::new(),
+        target_machine_id: "host-a".into(),
+        operation_id: id.into(),
+        args_hash: "h".into(),
+        expected_clear_generation: None,
+        command_preview: "run".into(),
+        cwd: "/tmp".into(),
+        deadline_ms: 100,
+        now_ms: 1,
+    };
+    match store.admit_background_command(new).await.unwrap() {
+        Outcome::Admitted(_) => None,
+        Outcome::Refused { code, .. } => Some(code),
+        Outcome::Replayed(_) => panic!("{id} is new"),
+    }
+}
+
+/// Whatever mark is there. A move reads the open work after its mark, so it sees
+/// what came before, and nothing comes behind it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_begins_no_work_from_its_mark_until_it_is_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let running = start(dir).await;
+    seed(&running, dir).await;
+    let (store, ledger) = (&running.store, ledger(dir).await);
+    let left = Some("session_has_moved");
+    let import = |_| async {
+        assert_eq!(mark_state(dir).as_deref(), Some("moving"));
+        assert_eq!(command(store, "moving").await, left);
+        commit(&ledger, |tx| session_rows::take(tx, S)).await
+    };
+    store.move_session(&ledger, S, import).await.unwrap();
+    assert_eq!(mark_state(dir).as_deref(), Some("moved"));
+    assert_eq!(command(store, "moved").await, left);
+    let moved = mark(dir).unwrap().to_string();
+    set_mark(dir, Some(r#"{"state":"held","reason":"a test"}"#));
+    assert_eq!(command(store, "held").await, left);
+    set_mark(dir, Some(&moved));
+    give_back(store, &ledger, dir).await.unwrap();
+    assert_eq!(mark(dir), None);
+    assert_eq!(command(store, "back").await, None);
+    drop(ledger);
+    running.stop().await;
+}
+
 /// `S` goes back with a queue that the main Store never saw.
 async fn give_back(store: &crate::store::Store, ledger: &Ledger, dir: &Path) -> anyhow::Result<()> {
     let export = async {
@@ -377,11 +449,18 @@ async fn without_the_ledger_only_the_moved_session_is_unavailable() {
     let old = rows_of(dir);
     let moved = mark(dir);
     hide(dir);
-    for (broken, other) in [(false, OTHERS[0]), (true, OTHERS[1])] {
+    // No release that moves sessions has run on this host.
+    set_floor(dir, matrix_server_runtime::ledger_format::SESSIONS - 1);
+    for (broken, actors, other) in [
+        (false, false, OTHERS[0]),
+        (false, true, OTHERS[1]),
+        (true, false, OTHERS[3]),
+        (true, true, OTHERS[4]),
+    ] {
         if broken {
             std::fs::write(state(dir).join("home.sqlite3"), "no database").unwrap();
         }
-        let mut running = start(dir).await;
+        let mut running = start_with(dir, actors).await.unwrap();
         let reason = running.left_out(other).await;
         assert!(reason.contains("ledger"), "{reason}");
         assert!(running.hub.actor_may_act(S).is_err());
@@ -395,6 +474,60 @@ async fn without_the_ledger_only_the_moved_session_is_unavailable() {
     assert_eq!(running.hub.actor_may_act(S), Ok(()));
     running.stop().await;
     assert_eq!(rows_of(dir), old);
+}
+
+/// A backup can have the marks of some sessions and not of those that moved after
+/// it. So a mark is no sign that the others are the Hub's.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_the_ledger_a_mark_does_not_free_the_other_sessions() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    imported(dir).await;
+    let (old, moved) = (rows_of(dir), mark(dir));
+    hide(dir);
+    set_floor(dir, matrix_server_runtime::ledger_format::SESSIONS);
+    for (broken, actors) in [(false, false), (false, true), (true, false), (true, true)] {
+        if broken {
+            std::fs::write(state(dir).join("home.sqlite3"), "no database").unwrap();
+        }
+        let mut running = start_with(dir, actors).await.unwrap();
+        running.held_beside(S).await;
+        let shown = running.store.show_hold().await.unwrap();
+        assert_eq!(shown["hub"]["marked_as_moved"], 1, "{shown}");
+        running.stop().await;
+        assert_eq!(rows_of(dir), old, "{broken} {actors}");
+        assert_eq!(mark(dir), moved);
+    }
+
+    // The ledger is back, and with it every session.
+    bring_back(dir);
+    let mut running = start(dir).await;
+    assert_eq!(setting(dir, "session_ledger:hold"), None);
+    running.left_out(OTHERS[2]).await;
+    assert_eq!(running.hub.actor_may_act(S), Ok(()));
+    running.stop().await;
+
+    // A person may free the others, but never the one with a mark.
+    hide(dir);
+    let running = start(dir).await;
+    running
+        .store
+        .release_every_session(&person())
+        .await
+        .unwrap();
+    running.stop().await;
+    let mut running = start(dir).await;
+    running.left_out(OTHERS[0]).await;
+    assert!(running.hub.actor_may_act(S).is_err());
+    running.stop().await;
+
+    // That was about this accident only.
+    bring_back(dir);
+    start(dir).await.stop().await;
+    hide(dir);
+    let mut running = start(dir).await;
+    running.held_beside(S).await;
+    running.stop().await;
 }
 
 /// A start tells who has the session, or holds it where a person sees it.
@@ -502,16 +635,23 @@ async fn a_failed_move_leaves_one_owner() {
         .unwrap();
     assert_eq!(mark_state(dir).as_deref(), Some("moved"));
 
+    // Its actor has still to pause, as long as it is the one that has it.
+    let ask = "INSERT INTO settings(key,value) VALUES('session_ledger:pause_actor:'||?,'7')";
+    main_db(dir).execute(ask, [S]).unwrap();
+    let asked = [(S.to_owned(), "7".to_owned())];
     for point in ["after the session export", "after the return mark"] {
         let failed = faults::failing_at(point, give_back(store, &ledger, dir));
         assert!(failed.await.is_err(), "{point}");
         assert_eq!(mark_state(dir).as_deref(), Some("moved"), "{point}");
+        let still = store.actors_to_pause().await.unwrap();
+        assert_eq!(still, asked, "{point}");
     }
     let point = "after the return commit";
     faults::failing_at(point, give_back(store, &ledger, dir))
         .await
         .unwrap();
     assert_eq!(mark(dir), None);
+    assert!(store.actors_to_pause().await.unwrap().is_empty());
     running.stop().await;
 }
 
@@ -585,4 +725,446 @@ async fn a_kill_at_any_step_leaves_the_session_with_one_owner() {
             }
         }
     }
+}
+
+fn person() -> serde_json::Value {
+    json!({"kind": "admin", "account": "a-person"})
+}
+
+fn setting(dir: &Path, key: &str) -> Option<String> {
+    let query = "SELECT value FROM settings WHERE key GLOB ? ORDER BY key DESC LIMIT 1";
+    let mut settings = vec![main_db(dir).query_row(query, [key], |row| row.get(0))];
+    settings.remove(0).ok()
+}
+
+/// A Controller that moved `S`, and whose main Store was then restored alone: it
+/// has every session, and no mark. `S` has an overdue wakeup, a queue and an
+/// overdue draft.
+async fn restored_alone(dir: &Path) {
+    imported(dir).await;
+    set_mark(dir, None);
+    let draft = json!([{"id": "draft", "text": "later", "cmid": "scheduled-draft",
+        "schedule": {"fire_at_ms": 1, "delivery": "back"}}]);
+    let query = "UPDATE sessions SET drafts=? WHERE id=?";
+    let changed = main_db(dir).execute(query, [&draft.to_string(), S]);
+    assert_eq!(changed.unwrap(), 1);
+}
+
+impl Running {
+    /// Whatever anybody asks for, nothing leaves, and every session is there.
+    async fn all_held(&mut self) {
+        let hub = &self.hub;
+        assert!(hub.session_info(S).is_some(), "{S} can be read");
+        self.held_beside("").await;
+    }
+
+    /// The same, but `marked` has its mark, so only its row is shown.
+    async fn held_beside(&mut self, marked: &str) {
+        let hub = &self.hub;
+        for id in [S].into_iter().chain(OTHERS).filter(|id| *id != marked) {
+            assert!(hub.session_info(id).is_some(), "{id} can be read");
+            assert!(hub.ensure_resident(id, "test").await.unwrap());
+            assert!(hub.is_left_out(id) && hub.actor_may_act(id).is_err());
+            let cmid = Some(format!("to-{id}"));
+            let person = RequestCaller::Person;
+            hub.submit(id, "text".to_owned(), Vec::new(), cmid, &person);
+            hub.drain_now(id, &person);
+            hub.set_paused(id, false);
+        }
+        for id in [S].into_iter().chain(OTHERS) {
+            assert!(hub.is_left_out(id) && hub.actor_may_act(id).is_err());
+        }
+        assert!(self.reason().unwrap().contains("ledger"));
+        let next = tokio::time::timeout(Duration::from_millis(500), self.dispatched.recv());
+        assert!(next.await.is_err(), "nothing leaves");
+    }
+
+    /// The dispatcher gets this prompt, and no other one.
+    async fn sends(&mut self, id: &str) {
+        let person = RequestCaller::Person;
+        assert!(self.hub.ensure_resident(id, "test").await.unwrap());
+        let cmid = Some(format!("to-{id}"));
+        self.hub
+            .submit(id, "text".to_owned(), Vec::new(), cmid, &person);
+        let next = tokio::time::timeout(Duration::from_secs(10), self.dispatched.recv());
+        assert_eq!(next.await.unwrap().unwrap().session_id, id);
+        self.sends_nothing().await;
+    }
+
+    async fn sends_nothing(&mut self) {
+        let next = tokio::time::timeout(Duration::from_millis(500), self.dispatched.recv());
+        assert!(next.await.is_err(), "nothing else leaves");
+    }
+}
+
+/// The main Store was restored without its marks, and the ledger is not there.
+/// Only the host still knows that sessions have moved.
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_leaves_while_nobody_knows_which_sessions_moved() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    restored_alone(dir).await;
+    let all = |dir: &Path| {
+        let db = main_db(dir);
+        let mut query = db.prepare("SELECT quote(id)||quote(queue)||quote(drafts)||quote(status) FROM sessions ORDER BY id").unwrap();
+        let rows = query.query_map([], |row| row.get::<_, String>(0)).unwrap();
+        rows.collect::<Result<Vec<_>, _>>().unwrap()
+    };
+    let (old, rows) = (rows_of(dir), all(dir));
+    hide(dir);
+    set_floor(dir, matrix_server_runtime::ledger_format::SESSIONS);
+    for actors in [false, true] {
+        let mut running = start_with(dir, actors).await.unwrap();
+        running.all_held().await;
+        assert_eq!(running.hub.awaited_actors(), []);
+        running.stop().await;
+        let now = (rows_of(dir), all(dir));
+        assert_eq!(now, (old.clone(), rows.clone()), "{actors}");
+    }
+
+    // A later start changes nothing, also when the floor is gone, and also with
+    // the empty ledger that a Home makes.
+    std::fs::remove_file(floor(dir)).unwrap();
+    drop(ledger(dir).await);
+    let mut running = start(dir).await;
+    running.all_held().await;
+    assert_eq!(running.store.purge_deleted(0).await.unwrap(), 0);
+    running.stop().await;
+    assert_eq!((rows_of(dir), all(dir)), (old.clone(), rows));
+
+    // With the right ledger only the session that moved is held.
+    bring_back(dir);
+    let mut running = start(dir).await;
+    running.left_out(OTHERS[0]).await;
+    running.stop().await;
+    assert_eq!(mark_state(dir).as_deref(), Some("held"));
+    assert_eq!(rows_of(dir), old);
+    assert_eq!(setting(dir, "session_ledger:hold"), None);
+}
+
+/// The messages of errors.
+#[derive(Clone, Default)]
+struct Log(Arc<std::sync::Mutex<Vec<String>>>);
+
+impl tracing::Subscriber for Log {
+    fn enabled(&self, about: &tracing::Metadata<'_>) -> bool {
+        *about.level() == tracing::Level::ERROR
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::Id {
+        tracing::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::Id, _: &tracing::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        event.record(&mut Message(self));
+    }
+    fn enter(&self, _: &tracing::Id) {}
+    fn exit(&self, _: &tracing::Id) {}
+}
+
+struct Message<'a>(&'a Log);
+
+impl tracing::field::Visit for Message<'_> {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" {
+            self.0.0.lock().unwrap().push(format!("{value:?}"));
+        }
+    }
+}
+
+/// One line of the log, and the reason at each session.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_that_holds_every_session_says_why_and_what_to_do() {
+    let floor = matrix_server_runtime::ledger_format::SESSIONS;
+    let named = format!("the ledger floor of this host is {floor}");
+    for (damaged, why) in [
+        (false, "there is no ledger"),
+        (true, "the ledger cannot be read"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let running = start(dir).await;
+        seed(&running, dir).await;
+        running.stop().await;
+        std::fs::remove_dir_all(state(dir)).unwrap();
+        if damaged {
+            std::fs::create_dir_all(state(dir)).unwrap();
+            std::fs::write(state(dir).join("home.sqlite3"), "no database").unwrap();
+        }
+        set_floor(dir, floor);
+        let log = Log::default();
+        let guard = tracing::subscriber::set_default(log.clone());
+        let running = start(dir).await;
+        drop(guard);
+        let mut lines = log.0.lock().unwrap().clone();
+        lines.retain(|line| line.contains("held"));
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        let shown = running.hub.session_list_for_client(|_| true);
+        assert_eq!(shown.len(), 6);
+        let shown = shown
+            .into_iter()
+            .map(|row| row.history_unavailable.unwrap());
+        for said in shown.chain(lines) {
+            for part in [
+                "all sessions are held",
+                why,
+                &named,
+                "Nothing is sent, and nothing is lost",
+                "`matrix operator session-hold`",
+                "Then restart the Controller",
+            ] {
+                assert!(said.contains(part), "{part}: {said}");
+            }
+        }
+        running.stop().await;
+    }
+}
+
+/// Today's hosts are at a lower floor. They start as before.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_floor_without_sessions_holds_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    set_floor(dir, matrix_server_runtime::ledger_format::SESSIONS - 1);
+    let running = start(dir).await;
+    seed(&running, dir).await;
+    running.stop().await;
+    let running = start(dir).await;
+    assert_eq!(queue(&running, dir), [PERSON]);
+    assert_eq!(running.store.every_session_held(), None);
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_releases_every_session_until_the_next_one_moves() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let running = start(dir).await;
+    seed(&running, dir).await;
+    assert!(
+        running
+            .store
+            .release_every_session(&person())
+            .await
+            .is_err()
+    );
+    running.stop().await;
+    std::fs::remove_dir_all(state(dir)).unwrap();
+    set_floor(dir, matrix_server_runtime::ledger_format::SESSIONS);
+    let mut running = start(dir).await;
+    running.all_held().await;
+    let shown = running.store.show_hold().await.unwrap();
+    assert_eq!(shown["hub"]["sessions"], 6, "{shown}");
+    assert_eq!(shown["hub"]["sessions_with_a_queue"], 1, "{shown}");
+    running
+        .store
+        .release_every_session(&person())
+        .await
+        .unwrap();
+    // Not before the next start.
+    running.all_held().await;
+    running.stop().await;
+    let running = start(dir).await;
+    assert_eq!(running.store.every_session_held(), None);
+    assert_eq!(queue(&running, dir), [PERSON]);
+    let ledger = ledger(dir).await;
+    take(&running.store, &ledger).await.unwrap();
+    drop(ledger);
+    running.stop().await;
+    // The same accident once more: nobody has decided about it.
+    set_mark(dir, None);
+    std::fs::remove_dir_all(state(dir)).unwrap();
+    let mut running = start(dir).await;
+    running.all_held().await;
+    running.stop().await;
+}
+
+/// `S` as a start holds it, with one prompt of its actor that may have left.
+async fn held(dir: &Path) -> (Running, Ledger) {
+    restored_alone(dir).await;
+    held_as_it_is(dir).await
+}
+
+async fn held_as_it_is(dir: &Path) -> (Running, Ledger) {
+    start(dir).await.stop().await;
+    assert_eq!(mark_state(dir).as_deref(), Some("held"));
+    let ledger = ledger(dir).await;
+    let uncertain = commit(&ledger, |tx| {
+        tx.execute(
+            "INSERT INTO core_session_prompts(session_id,generation,epoch,item_id,cmid,origin,
+                 sender,effect_id,stage,left_at_ms,changed_at_ms)
+             VALUES(?,1,1,'item','may-have-left','{}','{}','effect','leaving',7,7)",
+            [S],
+        )?;
+        tx.execute(
+            "INSERT INTO core_session_items(session_id,item_id,body) VALUES(?,'waits','a secret')",
+            [S],
+        )?;
+        Ok(())
+    });
+    uncertain.await.unwrap();
+    (start(dir).await, ledger)
+}
+
+fn in_ledger(ledger: &Ledger, query: &'static str) -> Vec<String> {
+    let rows = ledger.read(|db| {
+        let mut query = db.prepare(query)?;
+        let rows = query.query_map([S], |row| row.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    });
+    rows.unwrap()
+}
+
+const OWNER: &str = "SELECT owner||' '||generation FROM core_session_owners WHERE session_id=?";
+const PROMPTS: &str = "SELECT cmid||' '||stage FROM core_session_prompts WHERE session_id=?";
+const ITEMS: &str = "SELECT body FROM core_session_items WHERE session_id=?";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_gives_a_held_session_to_the_hub() {
+    use crate::store::session_marks::Side;
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let (mut running, ledger) = held(dir).await;
+    let store = &running.store;
+    let old = rows_of(dir);
+    let shown = store.show_held_session(&ledger, S).await.unwrap();
+    assert_eq!(shown["mark"]["state"], "held", "{shown}");
+    assert_eq!(shown["hub"]["queued"], 3, "{shown}");
+    assert_eq!(shown["hub"]["drafts"], 1, "{shown}");
+    assert!(shown["hub"]["transcript_error"].is_null(), "{shown}");
+    assert_eq!(shown["actor"]["queued_and_drafts"], 1, "{shown}");
+    let last = json!({"id": "may-have-left", "at_ms": 7});
+    assert_eq!(shown["actor"]["last_sent"], last, "{shown}");
+    let unknown = json!(["may-have-left"]);
+    assert_eq!(shown["actor"]["unknown_whether_sent"], unknown, "{shown}");
+    for text in ["wake up", "a secret", "\"later\""] {
+        assert!(!shown.to_string().contains(text), "{text}: {shown}");
+    }
+
+    // The ledger decides first. Until the main Store has it too, it is held.
+    let settle = |keep| store.settle_held_session(&ledger, S, keep, &PERSON_JSON);
+    let failed = faults::failing_at("after the settled owner", settle(Side::Hub));
+    assert!(failed.await.is_err());
+    assert_eq!(mark_state(dir).as_deref(), Some("held"));
+    assert!(settle(Side::Actor).await.is_err(), "no actor has it now");
+    settle(Side::Hub).await.unwrap();
+    assert!(settle(Side::Hub).await.is_err(), "it is settled");
+    assert_eq!(in_ledger(&ledger, OWNER), ["hub 1"]);
+    assert_eq!(in_ledger(&ledger, PROMPTS), ["may-have-left parked"]);
+    assert_eq!(in_ledger(&ledger, ITEMS), ["a secret"]);
+    let decision = setting(dir, "session_ledger:decision:sess-moves:*").unwrap();
+    let decision: serde_json::Value = serde_json::from_str(&decision).unwrap();
+    assert_eq!(decision["kept"], "hub");
+    assert_eq!(decision["by"], person());
+    assert_eq!(decision["seen"]["hub"]["queued"], 3);
+    running.left_out(OTHERS[0]).await;
+    running.stop().await;
+    let kept = |row: &String| {
+        !row.contains("session_ledger:decision") && !row.contains("session_queue_paused")
+    };
+    let now: Vec<_> = rows_of(dir).into_iter().filter(kept).collect();
+    assert_eq!(now, old);
+
+    // It is back, and its queue, wakeup and draft wait for a person.
+    let mut running = start(dir).await;
+    assert_eq!(queue(&running, dir)[0], PERSON);
+    assert!(running.hub.session_info(S).unwrap().meta.paused);
+    assert!(running.hub.ensure_resident(S, "test").await.unwrap());
+    running.sends_nothing().await;
+    running.sends(OTHERS[1]).await;
+    running.stop().await;
+}
+
+/// "Send now" had to wait when the session was held. It passes a pause, but the
+/// person did not know yet what the actor has sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_from_before_does_not_pass_the_pause_of_a_settled_session() {
+    use crate::store::session_marks::Side;
+    // Today the row has the request. Before that, the wait of the session named it.
+    for on_row in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        restored_alone(dir).await;
+        // Once it is held, nobody can change its rows any more.
+        let db = main_db(dir);
+        let wait = if on_row {
+            let query = "UPDATE sessions SET queue=json_set(queue, '$[0].explicit',
+                         json('{\"command\":\"send-now\"}')) WHERE id=?";
+            assert_eq!(db.execute(query, [S]).unwrap(), 1);
+            json!({"since": 1, "reason": "waiting for memory"})
+        } else {
+            json!({"since": 1, "reason": "waiting for memory", "explicit": true,
+                "cmid": "send-now"})
+        };
+        let query = "INSERT INTO settings(key, value) VALUES(?, ?)";
+        let key = format!("session_resource_wait:{S}");
+        db.execute(query, [&key, &wait.to_string()]).unwrap();
+        let (running, ledger) = held_as_it_is(dir).await;
+        let store = &running.store;
+        let settled = store.settle_held_session(&ledger, S, Side::Hub, &PERSON_JSON);
+        settled.await.unwrap();
+        running.stop().await;
+
+        let mut running = start(dir).await;
+        let hub = running.hub.clone();
+        assert!(hub.ensure_resident(S, "test").await.unwrap());
+        assert_eq!(
+            queue(&running, dir)[0],
+            PERSON,
+            "{on_row}: it is still there"
+        );
+        assert!(!hub.explicit_wait(S), "{on_row}");
+        assert_eq!(hub.held_send_replay(S, "send-now"), Some(false), "{on_row}");
+        // What the maintenance does with a prompt that waits.
+        hub.retry_explicit_wait(S);
+        hub.retry_connected_head(S, None);
+        running.sends_nothing().await;
+        running.stop().await;
+    }
+}
+
+static PERSON_JSON: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLock::new(person);
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_leaves_a_held_session_to_its_actor() {
+    use crate::store::session_marks::Side;
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let (running, ledger) = held(dir).await;
+    let old = rows_of(dir);
+    let store = &running.store;
+    let settle = |id| store.settle_held_session(&ledger, id, Side::Actor, &PERSON_JSON);
+    assert!(settle(OTHERS[0]).await.is_err(), "the Hub has it");
+    settle(S).await.unwrap();
+    // Not before the next start.
+    assert!(running.hub.actor_may_act(S).is_err());
+    running.stop().await;
+    assert_eq!(mark(dir), Some(json!({"state": "moved", "generation": 1})));
+    assert_eq!(in_ledger(&ledger, OWNER), ["actor 1"]);
+    let paused = setting(dir, "session_ledger:pause_actor:sess-moves");
+    let paused = paused.expect("the actor has to pause");
+    assert_eq!(in_ledger(&ledger, PROMPTS), ["may-have-left leaving"]);
+    let mut running = start(dir).await;
+    running.left_out(OTHERS[1]).await;
+    assert_eq!(running.hub.actor_may_act(S), Ok(()));
+    // Its queue waits for a person, until the ledger says so itself.
+    let asked = [(S.to_owned(), paused.clone())];
+    let store = &running.store;
+    assert_eq!(store.actors_to_pause().await.unwrap(), asked);
+    // An answer to an earlier request does not end this one.
+    store.actor_has_paused(S, "1").await.unwrap();
+    assert_eq!(store.actors_to_pause().await.unwrap(), asked);
+    for _ in 0..2 {
+        store.actor_has_paused(S, &paused).await.unwrap();
+        assert!(store.actors_to_pause().await.unwrap().is_empty());
+    }
+    // Nothing contradicts any more.
+    let again = running
+        .store
+        .settle_held_session(&ledger, S, Side::Hub, &PERSON_JSON);
+    assert!(again.await.is_err());
+    running.stop().await;
+    let decided = |row: &String| row.contains("session_ledger:decision");
+    let (decision, now): (Vec<_>, Vec<_>) = rows_of(dir).into_iter().partition(decided);
+    assert_eq!((decision.len(), now), (1, old));
 }

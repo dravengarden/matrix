@@ -51,7 +51,22 @@ async fn retarget(
     record: &mut PeerWatch,
     successor: &str,
 ) -> Retarget {
-    if let Some(store) = &state.store {
+    let moved = in_ledger::moved(state).await;
+    if moved.is_none() {
+        return Retarget::Later;
+    }
+    if let (Some(store), Some(true)) = (&state.store, moved) {
+        // If the new session has the same watch already, its actor keeps that one.
+        match in_ledger::hand_over(&state.hub, store, record, successor).await {
+            Ok(Some(born_ms)) => record.sender_created_at_ms = Some(born_ms),
+            Ok(None) => return Retarget::Later,
+            Err(error) => {
+                let error = format!("{error:#}");
+                tracing::warn!(sender = %record.sender, successor, error, "peer watch handoff will retry");
+                return Retarget::Later;
+            }
+        }
+    } else if let Some(store) = &state.store {
         let outcome = match store.retarget_peer_watch(record, successor).await {
             // A watch whose restart record is gone gets one for its new sender.
             Ok(PeerWatchRetarget::Missing) => {
@@ -182,6 +197,16 @@ pub(in crate::server) async fn relay_notices(
         tracing::info!(from = %source, to = successor, cmid, "completion notice moved with its replaced session");
     }
     Ok(!state.hub.has_runtime_ledger_notice_queued(source))
+}
+
+#[cfg(test)]
+pub(super) async fn moves_for_test(
+    state: &AppState,
+    registration: &registry::Registration,
+    record: &mut PeerWatch,
+    successor: &str,
+) -> bool {
+    retarget(state, registration, record, successor).await == Retarget::Moved
 }
 
 /// A running completion watch, as a delegation leaves one.

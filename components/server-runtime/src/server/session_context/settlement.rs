@@ -62,6 +62,7 @@ async fn pass(state: &Arc<AppState>, known: &mut HashSet<String>) {
     for id in known.difference(&current) {
         state.hub.resume_handoff_held_work(id);
     }
+    passing::follow_all(state).await;
     *known = current;
 }
 
@@ -109,7 +110,7 @@ async fn settle(state: &Arc<AppState>, id: &str) {
     };
     // A completion held for its siblings would otherwise wait for a wave of
     // watches that just left.
-    state.peer_watches.flush_for_sender(id);
+    super::super::peer_notices::in_ledger::flush_for_sender(state, id);
     let relayed = match super::super::peer_notices::handoff::relay_notices(state, id, &successor)
         .await
     {
@@ -119,6 +120,7 @@ async fn settle(state: &Arc<AppState>, id: &str) {
             false
         }
     };
+    let relayed = passing::follow(state, id).await && relayed;
     let woken = state.hub.move_wakeup(id, &successor);
     let Ok(context) = crate::session_context::read(&state.hub, id) else {
         return;
@@ -244,4 +246,4 @@ pub(super) async fn return_work(state: &Arc<AppState>, id: &str) -> Option<Strin
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

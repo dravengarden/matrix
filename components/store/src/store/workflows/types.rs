@@ -469,6 +469,8 @@ pub enum AdmitWorkflowOutcome {
     OperationConflict,
     AccountStopped,
     ParentMissingOrTrashed,
+    /// Its actor cannot start one yet.
+    ParentHasMoved,
     SessionConcurrencyLimit,
     MachineConcurrencyLimit,
 }

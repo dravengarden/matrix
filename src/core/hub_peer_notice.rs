@@ -317,6 +317,9 @@ impl Hub {
         cmid: &str,
         text: &str,
     ) -> Option<PeerNoticeQueueWrite> {
+        if self.refuses_actor(sender, None) {
+            return None;
+        }
         let mut sessions = self.inner.sessions.lock();
         let session = sessions.get_mut(sender)?;
         if session.meta.closing || session.meta.owner_user_id.as_deref() != owner {

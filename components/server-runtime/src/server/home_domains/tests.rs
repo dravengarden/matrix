@@ -63,7 +63,15 @@ async fn connected(
 ) -> Arc<HomeDomains> {
     let deliveries = Arc::<Deliveries>::default();
     let home = &home.service;
-    let domains = connect(Some(store), placement, files, &deliveries, home).await;
+    let domains = connect(
+        Some(store),
+        placement,
+        files,
+        &deliveries,
+        home,
+        Arc::default(),
+    )
+    .await;
     deliveries.connect(Some(store), Some(home)).await.unwrap();
     domains.unwrap()
 }

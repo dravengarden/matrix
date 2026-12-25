@@ -26,6 +26,7 @@ use crate::machine_protocol::workflow::{
     Response as MachineWorkflowResponse, TerminalReport,
 };
 use crate::store::NoticeDeliveryState;
+use crate::store::session_fence::{HAS_MOVED, NO_NEW_WORK};
 use crate::store::workflows::{
     AdmitWorkflow, AdmitWorkflowOutcome, SYNC_WAIT_LEASE_MS, SettleWorkflowTerminal,
     WorkflowCleanupState, WorkflowHandoffState, WorkflowRecord, WorkflowState,
@@ -670,6 +671,9 @@ async fn admit_start_workflow_record(
                 "parent session is missing or trashed",
             ));
         }
+        AdmitWorkflowOutcome::ParentHasMoved => {
+            return Err(WorkflowError::new(HAS_MOVED, NO_NEW_WORK));
+        }
         AdmitWorkflowOutcome::SessionConcurrencyLimit => {
             return Err(WorkflowError::new(
                 "session_workflow_limit",
@@ -974,6 +978,9 @@ pub async fn submit_workflow_notice_if_enqueued(
     let Some(store) = state.store.as_ref() else {
         return;
     };
+    if !matches!(store.notices_tell_themselves().await, Ok(false)) {
+        return;
+    }
     let _commit_guard = state.hub.pending_commit_lock(parent_session_id).await;
     let Ok(Some(notice)) = store
         .workflow_notice(parent_session_id, completion_id)

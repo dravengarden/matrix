@@ -34,9 +34,13 @@ pub struct Coordinator {
     /// The queues that session actors keep. Nothing sets it outside tests yet.
     pub actors: actor_queues::Source,
     /// The way to those actors for what clients ask.
-    pub commands: super::actor_commands::Source,
+    pub commands: std::sync::Arc<super::actor_commands::Source>,
     /// The way back to the Hub for what those actors cannot do.
     pub returns: super::session_actor::returning::Source,
+    /// For new sessions that begin at those actors.
+    pub births: super::session_births::Source,
+    /// Who the notices of replaced sessions go to.
+    pub handoffs: super::session_context::passing::Handoffs,
 }
 
 impl Coordinator {
@@ -629,7 +633,7 @@ pub fn start(state: &Arc<AppState>) {
             if *state.shutdown.borrow() {
                 return;
             }
-            let sessions = state.hub.session_list();
+            let mut sessions = state.hub.session_list();
             let mut projection = std::collections::BTreeMap::<String, usize>::new();
             for session in &sessions {
                 if holds_worker_slot(&state.runtime_router, session) {
@@ -640,6 +644,8 @@ pub fn start(state: &Arc<AppState>) {
                 state.machine_snapshots.publish().await;
                 last_projection = projection;
             }
+            // Their waits stay in the main Store too, for whoever has them later.
+            sessions.retain(|session| !state.hub.is_left_out(&session.id));
             retry_sessions(&state, &sessions).await;
             let capacities = state.session_maintenance.capacities.read().clone();
             for (machine, capacity) in capacities {

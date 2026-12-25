@@ -5,8 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
-    Command, Known, Refused, Reply, SessionActor, Text, Turn, dispatch, done, load, prompt_effect,
-    timers,
+    Command, Known, Refused, Reply, SessionActor, Text, Turn, dispatch, done, prompt_effect, timers,
 };
 use crate::{
     actor_ledger::{Connection, CoreTx},
@@ -14,7 +13,8 @@ use crate::{
     core::MANAGED_CALL_CMID_PREFIX,
     matrix_session_rules::{
         session::{
-            Command as Rule, Context, Event, Facts, Input, LeaseAsk, NoticeRow, Refusal, State,
+            Command as Rule, Context, Event, Facts, Input, LeaseAsk, NoticeRow, Refusal, Sent,
+            Stage, State,
         },
         work::{Answer, Command as ToSession, LeaseState, NoticeState, Refusal as NoWork, Work},
     },
@@ -38,14 +38,17 @@ struct Ended {
 }
 
 impl Ended {
-    /// Only a clear word counts as "not sent".
-    fn rule(&self, epoch: u64) -> Rule {
+    /// Only a clear word counts as "not sent", and only for a prompt that still
+    /// `leaves`: the actor of a held session already knows that it may have left
+    /// before this ledger was copied, which the lane cannot see.
+    fn rule(&self, epoch: u64, leaves: bool) -> Rule {
         let says = |name| self.result.get(name).and_then(Value::as_bool);
         match self.outcome.as_str() {
             "applied" => Rule::Delivered {
                 epoch,
                 from_seq: self.result.get(dispatch::FROM_SEQ).and_then(Value::as_u64),
             },
+            _ if !leaves => Rule::Unconfirmed { epoch },
             "not_applied" if says(dispatch::DROPPED) == Some(true) => Rule::Dropped { epoch },
             "not_applied" => Rule::Returned {
                 epoch,
@@ -69,19 +72,61 @@ pub(super) struct LeaseDue {
 #[serde(untagged)]
 enum Woken {
     Draft(timers::Due),
+    Wakeup(timers::WakeupDue),
     Lease(LeaseDue),
+}
+
+/// What becomes of a timer that comes due while the Trash has the session, or
+/// before the actor has heard of the restore.
+enum InTrash {
+    /// The move there is only reserved, or it is being deleted, which may fail.
+    Later(Box<Decision<Value, Reply>>),
+    Kept,
+}
+
+/// When such a timer comes again. Nobody tells the actor of the end.
+const RESERVED_MS: i64 = 2_000;
+
+impl SessionActor {
+    fn in_trash(
+        &self,
+        due: &Woken,
+        payload: &Value,
+        now_ms: i64,
+        state: &State,
+    ) -> Option<InTrash> {
+        // Without a Hub the end of the reservation arms the timers again.
+        let trash = &state.trash;
+        if self.hub.is_none() || matches!(due, Woken::Lease(_)) {
+            return None;
+        }
+        if !trash.closing && (trash.trashed.is_some() || state.restored) {
+            return Some(InTrash::Kept);
+        }
+        (trash.moving || trash.closing).then(|| {
+            let mut later = Decision::keep(done());
+            later.wakes = vec![(now_ms + RESERVED_MS, payload.clone())];
+            InTrash::Later(Box::new(later))
+        })
+    }
 }
 
 impl Woken {
     const fn generation(&self) -> u64 {
         match self {
             Self::Draft(due) => due.generation,
+            Self::Wakeup(due) => due.generation,
             Self::Lease(due) => due.generation,
         }
     }
 
-    fn rule(self) -> Rule {
+    fn rule(self, session: &str) -> Rule {
         match self {
+            Self::Wakeup(due) => Rule::WakeupDue {
+                cmid: timers::wakeup_cmid(session, due.at_ms),
+                id: due.wakeup,
+                at_ms: due.at_ms,
+            },
             Self::Draft(due) => Rule::DraftDue {
                 id: due.draft,
                 at_ms: Some(due.at_ms),
@@ -166,6 +211,17 @@ pub(super) fn asked(input: &ActorInput<Command>) -> Result<Option<ToSession>> {
         }
         _ => None,
     })
+}
+
+/// The message ID of a wakeup whose time has come.
+pub(super) fn wakes_as(session: &str, input: &ActorInput<Command>) -> Option<String> {
+    let ActorInput::Delivered(Delivered::Wake { payload, .. }) = input else {
+        return None;
+    };
+    match Woken::deserialize(payload).ok()? {
+        Woken::Wakeup(due) => Some(timers::wakeup_cmid(session, due.at_ms)),
+        _ => None,
+    }
 }
 
 /// The message ID of the one prompt of a call.
@@ -347,7 +403,7 @@ impl SessionActor {
         delivered: Delivered,
         known: Known,
     ) -> Result<Decision<Value, Reply>> {
-        let facts = Facts {
+        let mut facts = Facts {
             open: false,
             unread: false,
             context: Context::Open,
@@ -362,7 +418,7 @@ impl SessionActor {
                 id,
                 generation,
                 now_ms,
-                before: load(state)?,
+                before: self.before(id, state)?,
             })
         };
         let (turn, command, text) = match delivered {
@@ -374,12 +430,35 @@ impl SessionActor {
                     return Ok(Decision::keep(done()));
                 };
                 let turn = turn(generation, None)?;
+                match self.in_trash(&due, &payload, now_ms, &turn.before) {
+                    Some(InTrash::Later(later)) => return Ok(*later),
+                    // As in the Hub: it is kept, and only a person sends it.
+                    Some(InTrash::Kept) => {
+                        let hub = self.hub.as_ref();
+                        if hub.is_some_and(|hub| hub.handoff_successor(id).is_some()) {
+                            facts.context = Context::TakenOver;
+                        }
+                        let command = Rule::KeepMissed;
+                        return turn.decide(Input { facts, command }, None, None, None);
+                    }
+                    None => {}
+                }
                 if let Woken::Draft(due) = &due
                     && let Some(later) = self.waits_its_turn(id, now_ms, due, &turn.before)?
                 {
                     return Ok(later);
                 }
-                (turn, due.rule(), None)
+                if let Woken::Wakeup(due) = &due {
+                    if let Some(later) = self.wakeup_waits(id, now_ms, due, &turn.before)? {
+                        return Ok(later);
+                    }
+                    // It belongs to the session that took over.
+                    let hub = self.hub.as_ref();
+                    if hub.is_some_and(|hub| hub.handoff_successor(id).is_some()) {
+                        facts.context = Context::TakenOver;
+                    }
+                }
+                (turn, due.rule(id), None)
             }
             Delivered::Effect { payload } => {
                 let ended = Ended::deserialize(&payload)?;
@@ -390,7 +469,11 @@ impl SessionActor {
                 else {
                     return Ok(Decision::keep(done()));
                 };
-                (turn(generation, None)?, ended.rule(epoch), None)
+                let turn = turn(generation, None)?;
+                let sent = turn.before.sent.as_ref();
+                let leaves = |sent: &Sent| sent.epoch == epoch && sent.stage == Stage::Leaving;
+                let rule = ended.rule(epoch, sent.is_some_and(leaves));
+                (turn, rule, None)
             }
             Delivered::Message { from, payload } => {
                 let command = Message::deserialize(&payload)?.command;
@@ -400,7 +483,13 @@ impl SessionActor {
                 }
                 // The Hub has it now, and whoever moves it takes care of them.
                 let Some(generation) = known.generation else {
-                    return refuse(id, &command, NoWork::Reserved);
+                    return match command {
+                        ToSession::Untell { notice } => {
+                            let used = facts.known.contains(&notice);
+                            taken_back(id, notice, known.work.notice, used, now_ms)
+                        }
+                        command => refuse(id, &command, NoWork::Reserved),
+                    };
                 };
                 let (rule, text) = known.work.rule(command.clone(), true);
                 (turn(generation, Some(command))?, rule, text)
@@ -420,6 +509,48 @@ impl SessionActor {
             decided => decided,
         }
     }
+}
+
+/// Take a notice back while the Hub has the session. It got every notice that moved
+/// through this actor, or never. And it came back only once nothing could happen to
+/// one of them any more. So the row says all. Without one it was never told, unless
+/// its message ID was `used`: then it may have arrived.
+fn taken_back(
+    id: &str,
+    notice: String,
+    row: Option<NoticeRow>,
+    used: bool,
+    now_ms: i64,
+) -> Result<Decision<Value, Reply>> {
+    let mut decision = Decision::keep(done());
+    let row = row.unwrap_or_else(|| {
+        // It is remembered, so that a later `Tell` queues nothing.
+        let row = NoticeRow {
+            state: if used {
+                NoticeState::Unconfirmed
+            } else {
+                NoticeState::Withdrawn
+            },
+            revision: 1,
+            untold: true,
+            reports: true,
+            clear_generation: 0,
+            from_seq: None,
+        };
+        let (session, notice) = (id.to_owned(), notice.clone());
+        decision.rows = Some(Box::new(move |home, _| {
+            home.core::<SessionTables, _>(|tx| set_notice(tx, &session, &notice, row, now_ms))
+        }));
+        row
+    });
+    let answer = match row.state {
+        NoticeState::Withdrawn | NoticeState::Dropped => Answer::Withdrawn,
+        _ => Answer::Late,
+    };
+    let report = answered(&ToSession::Untell { notice }, answer, row.revision);
+    let report = report.map(|report| say(id, &report)).transpose()?;
+    decision.messages = report.into_iter().collect();
+    Ok(decision)
 }
 
 /// Nothing is stored, and whoever told a notice asks again.

@@ -1,7 +1,14 @@
 use std::collections::BTreeSet;
 
 use super::*;
-use crate::store::{StorageBackend, Store, fixtures::session};
+use crate::store::{
+    ApprovalScopeKind, NewApproval, RecordApprovalOutcome, StorageBackend, Store,
+    agent_api_operations::peer_watches::{
+        PeerWatch, PeerWatchAdmission, PeerWatchAdmissionMode, PeerWatchRetarget,
+    },
+    fixtures::session,
+    subagents::{AdmitSubagentStart, AdmitSubagentStartOutcome, SubagentWorkspaceMode},
+};
 
 const ROWS: &str = "UPDATE sessions SET queue='[{}]', title='new' WHERE id=";
 
@@ -60,7 +67,9 @@ async fn only_what_the_owner_of_the_queue_decides_is_fenced() {
     let on = "SELECT DISTINCT tbl_name FROM sqlite_schema \
               WHERE type='trigger' AND instr(sql, 'session_ledger:session:')";
     let on: BTreeSet<_> = names(&store, on).await.into_iter().collect();
-    let fenced = TABLES.into_iter().chain(["sessions"]).map(str::to_owned);
+    let work = WORK.iter().map(|(table, _)| *table);
+    let fenced = TABLES.into_iter().chain(["sessions"]).chain(work);
+    let fenced = fenced.map(str::to_owned);
     assert_eq!(on, fenced.collect());
 }
 
@@ -144,9 +153,144 @@ fn everything_that_moves_is_fenced() {
 
     let tables = FOUND.iter().filter(|(_, _, is)| *is == Rows::Moves);
     let moves: BTreeSet<_> = tables.map(|(name, _, _)| *name).collect();
-    // The Hub goes on writing the evidence of prompts. An open wakeup refuses
-    // the move, and a new one must not come behind it.
+    // The Hub goes on writing the evidence of prompts.
     let mut closed = moves.clone();
-    assert!(closed.remove("prompt_dispatches") && closed.insert("scheduled_wakeups"));
+    assert!(closed.remove("prompt_dispatches"));
     assert_eq!(closed, BTreeSet::from(TABLES));
+}
+
+/// Every row that keeps a session from moving is refused as new work, or named
+/// here with its reason.
+#[tokio::test]
+async fn new_work_is_fenced_wherever_a_session_has_a_part_in_it() {
+    use crate::store::session_export::{Rows, TABLES as FOUND};
+    let still_written = |table: &str| {
+        // How the work ended. That must never get lost.
+        table.ends_with("_notices")
+            // Its owner writes it anew for work that did start.
+            || table == "session_work_leases"
+    };
+    let work = FOUND.iter().filter(|(_, _, is)| *is == Rows::Work);
+    let work: BTreeSet<_> = work
+        .map(|(table, column, _)| (*table, *column))
+        .filter(|(table, _)| !still_written(table))
+        .collect();
+    let all = WORK.iter();
+    let all = all.flat_map(|(table, columns)| columns.iter().map(|column| (*table, *column)));
+    let fenced: BTreeSet<_> = all.collect();
+    assert_eq!(work, fenced);
+
+    let (store, _dir) = with_sessions().await;
+    store.fence_session_for_test("moved").await.unwrap();
+    for (table, column) in &fenced {
+        // The other columns are empty. The fence speaks before they do.
+        for id in ["moved", "stays"] {
+            let new = format!("INSERT INTO {table} ({column}) VALUES ('{id}')");
+            assert_eq!(refused(&store, &new).await, id == "moved", "{new}");
+        }
+        // What is there can change, end and go.
+        let on = format!(
+            "SELECT upper(sql) FROM sqlite_schema WHERE type='trigger' AND tbl_name='{table}' \
+             AND instr(sql, 'session_ledger:session:')"
+        );
+        for trigger in names(&store, &on).await {
+            let handoff = "BEFORE UPDATE OF SENDER ON PEER_WATCHES";
+            let new = format!("BEFORE INSERT ON {}", table.to_uppercase());
+            assert!(
+                trigger.contains(&new) || trigger.contains(handoff),
+                "{trigger}"
+            );
+        }
+    }
+}
+
+fn watch(sender: &str, target: &str, prompt: &str) -> PeerWatch {
+    PeerWatch {
+        sender: sender.into(),
+        target: target.into(),
+        prompt: prompt.into(),
+        owner: None,
+        kind: "submit".into(),
+        started_at_ms: 1,
+        generation: "g".into(),
+        sender_created_at_ms: None,
+        target_created_at_ms: None,
+        terminal: None,
+        reminders: String::new(),
+    }
+}
+
+/// The callers hear a reason, and not the error of a trigger.
+#[tokio::test]
+async fn whoever_asks_for_new_work_hears_that_the_session_has_moved() {
+    let (store, _dir) = with_sessions().await;
+    store.insert_session(&session("third")).await.unwrap();
+    let approval = |id: &str| NewApproval {
+        approval_id: format!("apr-{id}"),
+        parent_session_id: "moved".into(),
+        request_id: id.into(),
+        scope_kind: ApprovalScopeKind::Policy,
+        scope_value: "codex".into(),
+        request_fingerprint: "fp".into(),
+        agent: "codex".into(),
+        purpose_json: "{}".into(),
+        summary: "look".into(),
+        reason: "policy".into(),
+        preset: None,
+        deferred_call_json: None,
+        expires_at_ms: 100,
+        now_ms: 1,
+    };
+    let subagent = |id: &str| AdmitSubagentStart {
+        subagent_id: format!("sub-{id}"),
+        parent_session_id: "moved".into(),
+        child_session_id: format!("child-{id}"),
+        operation_id: id.into(),
+        args_hash: "h".into(),
+        owner_user_id: "owner".into(),
+        provider_account_id: String::new(),
+        runtime_machine_id: "host-a".into(),
+        target_machine_id: "host-a".into(),
+        type_name: "research".into(),
+        role: "reader".into(),
+        workspace_mode: SubagentWorkspaceMode::Share,
+        model: None,
+        enable_write_tools: false,
+        enable_mcp_tools: false,
+        prompt_preview: "look".into(),
+        clear_generation: 0,
+        now_ms: 1,
+    };
+    let live = PeerWatchAdmissionMode::Live;
+    let first = store.admit_subagent_start(subagent("a")).await.unwrap();
+    assert!(matches!(first, AdmitSubagentStartOutcome::Admitted(_)));
+    let old = watch("stays", "third", "p");
+    let first = store.admit_peer_watch(&old, live).await.unwrap();
+    assert_eq!(first, PeerWatchAdmission::Admitted);
+
+    store.fence_session_for_test("moved").await.unwrap();
+    let again = store.admit_subagent_start(subagent("a")).await.unwrap();
+    assert!(matches!(again, AdmitSubagentStartOutcome::Replayed(_)));
+    let new = store.admit_subagent_start(subagent("b")).await.unwrap();
+    assert!(matches!(new, AdmitSubagentStartOutcome::ParentHasMoved));
+    let new = store.record_pending_approval(&approval("a")).await.unwrap();
+    assert_eq!(new, RecordApprovalOutcome::ParentHasMoved);
+    assert!(!store.take_work_lease("moved", "swarm", "s").await.unwrap());
+    for (new, refused) in [
+        (
+            watch("moved", "stays", "p"),
+            PeerWatchAdmission::SenderUnavailable,
+        ),
+        (
+            watch("stays", "moved", "p"),
+            PeerWatchAdmission::TargetUnavailable,
+        ),
+    ] {
+        assert_eq!(store.admit_peer_watch(&new, live).await.unwrap(), refused);
+    }
+    // The watch stays with the session that has it, and the handoff asks again.
+    let given = store.retarget_peer_watch(&old, "moved").await.unwrap();
+    assert_eq!(given, PeerWatchRetarget::Unavailable);
+    let there = store.peer_watch_exists("stays", "third", "p", "g").await;
+    assert!(there.unwrap());
 }

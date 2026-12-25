@@ -52,6 +52,7 @@ pub mod actor_settings;
 pub mod colocated_preparation;
 pub mod send_delivery;
 pub mod session_actor;
+pub mod session_births;
 pub mod session_configuration;
 pub mod session_context;
 pub mod session_create_replay;
@@ -1080,6 +1081,9 @@ pub struct NewSessionRequest {
     /// Only a native fork may keep its source's older auth generation.
     #[serde(skip)]
     pub retained_auth_generation: Option<u64>,
+    /// What a fork, a successor or a continued automation begins with.
+    #[serde(skip)]
+    pub seed: session_births::Seed,
     #[serde(default)]
     pub provider: String,
     #[serde(default)]

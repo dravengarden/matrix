@@ -1,8 +1,9 @@
 //! The restart record for a peer completion watch.
 use super::{StorageBackend, Store};
 use crate::prompt_origin::DeliveryOrigin;
-use crate::store::notices::watches::WatchTables;
+use crate::store::notices::watches::{self, WatchTables};
 use crate::store::observed_sql as sql;
+use crate::store::session_fence::HAS_LEFT;
 use crate::store::transcript_steps::{PROMPT, TURN_END};
 use crate::store::transcripts::{Find, Read, Row};
 use anyhow::Result;
@@ -38,9 +39,10 @@ pub enum PeerWatchAdmissionMode {
 pub enum PeerWatchAdmission {
     /// Recorded (or already present) with both exact session births.
     Admitted,
-    /// The sender is missing, trashed or soft-deleted.
+    /// The sender is missing, trashed, soft-deleted or has moved to an actor.
     SenderUnavailable,
-    /// The target is missing or soft-deleted (or trashed for live admission).
+    /// The target is missing, soft-deleted or has moved to an actor (or trashed
+    /// for live admission).
     TargetUnavailable,
 }
 
@@ -53,7 +55,8 @@ pub enum PeerWatchRetarget {
     Duplicate,
     /// No unsettled record exists for the old sender.
     Missing,
-    /// The new sender is missing, trashed or deleted; nothing changed.
+    /// The new sender is missing, trashed, deleted or has moved to an actor;
+    /// nothing changed.
     Unavailable,
 }
 
@@ -121,6 +124,11 @@ impl Store {
         watch: &PeerWatch,
         mode: PeerWatchAdmissionMode,
     ) -> Result<PeerWatchAdmission> {
+        if self.watches_have_moved().await? {
+            // What is open there is never lost, so nobody has to admit it again.
+            anyhow::ensure!(mode == PeerWatchAdmissionMode::Live, "the ledger has it");
+            return self.moved.new_work.get()?.watch(watch).await;
+        }
         let _here = self.change_in_main::<WatchTables>().await?;
         let mut ids = vec![watch.sender.as_str(), watch.target.as_str()];
         ids.sort_unstable();
@@ -164,6 +172,20 @@ impl Store {
                     sql::rollback(tx).await?;
                     return Ok(PeerWatchAdmission::TargetUnavailable);
                 };
+                // An actor cannot keep a watch of the main Store yet, nor end one.
+                for (session, refused) in [
+                    (&watch.sender, PeerWatchAdmission::SenderUnavailable),
+                    (&watch.target, PeerWatchAdmission::TargetUnavailable),
+                ] {
+                    let left: bool = sql::query_scalar(HAS_LEFT)
+                        .bind(session)
+                        .fetch_one(&mut *tx)
+                        .await?;
+                    if left {
+                        sql::rollback(tx).await?;
+                        return Ok(refused);
+                    }
+                }
                 sql::query(INSERT_WATCH)
                     .bind(&watch.sender)
                     .bind(&watch.target)
@@ -233,6 +255,14 @@ impl Store {
                     sql::rollback(tx).await?;
                     return Ok(PeerWatchRetarget::Unavailable);
                 };
+                let left: bool = sql::query_scalar(HAS_LEFT)
+                    .bind(sender)
+                    .fetch_one(&mut *tx)
+                    .await?;
+                if left {
+                    sql::rollback(tx).await?;
+                    return Ok(PeerWatchRetarget::Unavailable);
+                }
                 let duplicate: Option<i64> = sql::query_scalar(
                     "SELECT started_at_ms FROM peer_watches \
                      WHERE sender=$1 AND target=$2 AND prompt=$3 AND generation=$4",
@@ -382,8 +412,8 @@ impl Store {
         Ok(())
     }
 
-    /// Whether the main Store still has it. Never after the move: the actors have
-    /// the watches then, and nobody else settles one.
+    /// Whether it is still there. In the ledger there is one for each prompt, of
+    /// whichever Controller.
     pub async fn peer_watch_exists(
         &self,
         sender: &str,
@@ -392,8 +422,10 @@ impl Store {
         generation: &str,
     ) -> Result<bool> {
         let stay = self.stay::<WatchTables>().await?;
-        if stay.home().is_some() {
-            return Ok(false);
+        if let Some(home) = stay.home() {
+            let of = [sender, target, prompt].map(ToOwned::to_owned);
+            let read = move |db: &_| watches::exists(db, of.each_ref().map(String::as_str));
+            return home.read::<WatchTables, _>(read).await;
         }
         let sql = "SELECT 1 FROM peer_watches WHERE sender=$1 AND target=$2 AND prompt=$3 AND generation=$4";
         macro_rules! exists {
@@ -561,12 +593,12 @@ impl Store {
         Ok(found.map(|(at_ms, returned)| (at_ms, returned != 0)))
     }
 
-    /// What this Controller takes over from the last one: nothing after the move,
-    /// when the actors go on with the watches themselves.
+    /// The watches that this Controller takes over from the last one. Of those in the
+    /// ledger only the open ones: their actors go on with the results.
     pub async fn peer_watches_before_generation(&self, generation: &str) -> Result<Vec<PeerWatch>> {
         let stay = self.stay::<WatchTables>().await?;
-        if stay.home().is_some() {
-            return Ok(Vec::new());
+        if let Some(home) = stay.home() {
+            return home.read::<WatchTables, _>(watches::open).await;
         }
         let mut all = self.peer_watches().await?;
         all.retain(|watch| watch.generation != generation);

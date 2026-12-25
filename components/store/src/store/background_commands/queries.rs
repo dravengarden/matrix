@@ -2,6 +2,7 @@
 //! and `background_command_notices`.
 
 use crate::store::observed_sql as sql;
+use crate::store::session_fence::{HAS_LEFT, HAS_MOVED, NO_NEW_WORK};
 use anyhow::Result;
 
 use super::rules::{CWD_MAX_BYTES, Counts, over_limit};
@@ -184,6 +185,18 @@ macro_rules! bg_impl {
                     });
                 }
 
+                let left: bool = sql::query_scalar(HAS_LEFT)
+                    .bind(&req.session_id)
+                    .fetch_one(&mut *tx)
+                    .await?;
+                if left {
+                    sql::rollback(tx).await?;
+                    return Ok(AdmitBackgroundCommandOutcome::Refused {
+                        code: HAS_MOVED,
+                        message: NO_NEW_WORK.to_owned(),
+                    });
+                }
+
                 let clear_gen: i64 = sql::query_scalar(
                     "SELECT generation FROM session_widget_clears WHERE session_id = $1",
                 )
@@ -264,6 +277,28 @@ macro_rules! bg_impl {
                     .fetch_one(&mut **tx)
                     .await?
                     .decode()
+            }
+
+            /// Why the account may not start a command now.
+            pub(super) async fn account_refusal(
+                &self,
+                owner_user_id: &str,
+                provider_account_id: &str,
+            ) -> Result<Option<(&'static str, String)>> {
+                let mut tx = sql::labeled_begin(&self.pool, $begin_sql, "background_commands::account_refusal").await?;
+                let checked = Self::check_account_admission_tx(
+                    &mut tx,
+                    owner_user_id,
+                    provider_account_id,
+                )
+                .await?;
+                sql::rollback(tx).await?;
+                Ok(checked.and_then(|outcome| match outcome {
+                    AdmitBackgroundCommandOutcome::Refused { code, message } => {
+                        Some((code, message))
+                    }
+                    _ => None,
+                }))
             }
 
             async fn check_account_admission_tx(

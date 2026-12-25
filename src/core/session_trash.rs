@@ -47,34 +47,40 @@ pub struct PendingTrash {
 impl Drop for PendingTrash {
     fn drop(&mut self) {
         if let Some(inner) = self.fence.hub.upgrade() {
-            let mut due = Vec::new();
-            let mut wakeups = Vec::new();
-            {
-                let mut sessions = inner.sessions.lock();
-                for id in &self.result.sessions {
-                    if let Some(session) = sessions.get_mut(id) {
-                        let given_up = session.settle_trash(Command::GiveUp);
-                        if given_up.is_ok_and(|events| events.contains(&Event::WorkResumed)) {
-                            let now = chrono::Utc::now().timestamp_millis();
-                            due.extend(session.drafts.iter().filter_map(|draft| {
-                                let schedule = draft.schedule.as_ref()?;
-                                (schedule.fire_at_ms <= now)
-                                    .then(|| (id.clone(), draft.id.clone(), schedule.fire_at_ms))
-                            }));
-                            let wakeup = session.committed_wakeup.clone();
-                            let wakeup = wakeup.filter(|(_, at, _)| *at <= now);
-                            wakeups.extend(wakeup.map(|wakeup| (id.clone(), wakeup)));
-                        }
+            Hub { inner }.give_up_trash(&self.result.sessions);
+        }
+    }
+}
+
+impl Hub {
+    /// These sessions stay after all, and what came due meanwhile is due now.
+    pub(in crate::core) fn give_up_trash(&self, ids: &[String]) {
+        let mut due = Vec::new();
+        let mut wakeups = Vec::new();
+        {
+            let mut sessions = self.inner.sessions.lock();
+            for id in ids {
+                if let Some(session) = sessions.get_mut(id) {
+                    let given_up = session.settle_trash(Command::GiveUp);
+                    if given_up.is_ok_and(|events| events.contains(&Event::WorkResumed)) {
+                        let now = chrono::Utc::now().timestamp_millis();
+                        due.extend(session.drafts.iter().filter_map(|draft| {
+                            let schedule = draft.schedule.as_ref()?;
+                            (schedule.fire_at_ms <= now)
+                                .then(|| (id.clone(), draft.id.clone(), schedule.fire_at_ms))
+                        }));
+                        let wakeup = session.committed_wakeup.clone();
+                        let wakeup = wakeup.filter(|(_, at, _)| *at <= now);
+                        wakeups.extend(wakeup.map(|wakeup| (id.clone(), wakeup)));
                     }
                 }
             }
-            let hub = Hub { inner };
-            for (id, draft, fire_at) in due {
-                hub.arm_draft_timer(&id, &draft, fire_at);
-            }
-            for (id, (generation, fire_at, prompt)) in wakeups {
-                hub.arm_wakeup_timer(&id, generation, fire_at, prompt);
-            }
+        }
+        for (id, draft, fire_at) in due {
+            self.arm_draft_timer(&id, &draft, fire_at);
+        }
+        for (id, (generation, fire_at, prompt)) in wakeups {
+            self.arm_wakeup_timer(&id, generation, fire_at, prompt);
         }
     }
 }
@@ -141,7 +147,10 @@ impl Session {
     }
 
     /// Decide `command` and install the result; a refusal changes nothing.
-    fn settle_trash(&mut self, command: Command) -> Result<Vec<Event>, Refusal> {
+    pub(in crate::core) fn settle_trash(
+        &mut self,
+        command: Command,
+    ) -> Result<Vec<Event>, Refusal> {
         let decided = trash::Trash::decide(&self.trash_state(), command, rule_now())?;
         self.install_trash(decided.state);
         Ok(decided.events)
@@ -279,6 +288,14 @@ impl Hub {
             .lock()
             .get(session_id)
             .is_some_and(|session| session.trash_state().refuses_work())
+    }
+
+    /// What the actor of the session has to go by in this turn. The Hub keeps the
+    /// marks, whoever has the queue. None: there is no such session here.
+    #[must_use]
+    pub fn trash_facts(&self, session_id: &str) -> Option<trash::State> {
+        let sessions = self.inner.sessions.lock();
+        sessions.get(session_id).map(Session::trash_state)
     }
 
     /// Close the last ingress race: a caller may have passed the server's
@@ -541,6 +558,13 @@ impl Hub {
                 .expect("one committed Trash projection");
             self.reproject_sidebar_parents(&mut sessions, before, None);
         }
+        // An actor that has seen it in the Trash knows a restore when it sees one.
+        for id in &pending.result.sessions {
+            self.tell_actor(
+                id,
+                crate::matrix_session_rules::session::Command::KeepMissed,
+            );
+        }
         if durable {
             self.broadcast_trash(&pending.result.sessions);
         } else {
@@ -688,6 +712,11 @@ impl Hub {
         self.persist_trash(&restored.sessions, None, pins, folders_by_owner, Vec::new());
         for (id, timers) in timers {
             self.settle_timers(&id, timers);
+            // Its actor has the timers, and one may still wait its turn.
+            self.tell_actor(
+                &id,
+                crate::matrix_session_rules::session::Command::KeepMissed,
+            );
         }
         Ok(restored)
     }

@@ -1,6 +1,6 @@
 //! Parent-scoped immutable admission and compare-and-set lifecycle persistence.
 
-mod approvals;
+pub mod approvals;
 mod history;
 pub mod ledger;
 mod notice_delivery;
@@ -12,6 +12,7 @@ use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
 use crate::managed_calls::Request;
 use crate::managed_calls::lifecycle::{Record, State};
 use crate::store::observed_sql as sql;
+use crate::store::session_fence::{HAS_LEFT, HAS_MOVED};
 use anyhow::{Result, ensure};
 pub use approvals::{
     ApprovalDecision, ApprovalDecisionInput, ApprovalLookup, ApprovalNoticeInput,
@@ -29,6 +30,7 @@ pub use notice_delivery::{
 pub(in crate::store) use notice_delivery::{
     clear_calls_on_transcript_clear_pg, clear_calls_on_transcript_clear_sqlite,
     echo_origin_compatible, kind_key, kind_table, project_events_pg, project_events_sqlite,
+    trusted_origin_list,
 };
 pub use peer_approval_notices::{
     ApprovalNoticeOutcome, ApprovalNoticeRecord, IrrecoverableReason, NewPeerNotice,
@@ -306,6 +308,13 @@ macro_rules! implementation {
                     "SELECT trashed_at_ms FROM sessions WHERE id = $1", $for_share,
                 )).bind(&record.placement.parent_session_id).fetch_optional(&mut *tx).await?;
                 ensure!(leased || state.flatten().is_none(), "parent session is in Trash");
+                for (session, refusal) in [
+                    (&record.placement.parent_session_id, HAS_MOVED),
+                    (&record.child_session_id, "managed child unavailable or incompatible"),
+                ] {
+                    let left: bool = sql::query_scalar(HAS_LEFT).bind(session).fetch_one(&mut *tx).await?;
+                    ensure!(!left, refusal);
+                }
                 sql::query("INSERT INTO managed_agent_calls (call_id, parent_session_id, request_id, revision, document, document_sha256, request_document, child_session_id, state, owner_turn, request_notify_parent) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) ON CONFLICT DO NOTHING")
                     .bind(&record.call_id).bind(&record.placement.parent_session_id).bind(&record.request_id)
                     .bind(i64::try_from(record.revision)?).bind(&document).bind(checksum(&document))

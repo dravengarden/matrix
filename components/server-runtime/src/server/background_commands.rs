@@ -3,6 +3,8 @@
 
 pub mod reconcile;
 pub mod rules;
+pub mod start;
+pub mod start_effect;
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -10,7 +12,7 @@ use std::time::Duration;
 
 use parking_lot::Mutex;
 
-use super::AppState;
+use super::{AppState, task_actor::starts::Starts};
 use crate::machine_control::background_command::{
     BackgroundCommandRpcError, stop_session_background_commands,
 };
@@ -49,6 +51,8 @@ pub struct Coordinator {
     /// restored with active/unconfirmed rows), used to route synchronous local
     /// `session_trash::delete_now` through async `StopScope(Session)` confirmation.
     sessions_with_bg: Mutex<HashSet<String>>,
+    /// Whole starts for the actors of commands, once these have moved.
+    starts: Starts,
 }
 
 impl Coordinator {
@@ -287,6 +291,16 @@ pub async fn start_command(
     state
         .background_commands
         .note_session_active(&admitted.session_id);
+    match store.background_commands_have_moved().await {
+        Ok(false) => {}
+        Ok(true) => return start::through_actor(state, store, admitted, params).await,
+        // Nothing was asked yet, and the next question to the Machine ends it.
+        Err(err) => {
+            let id = &admitted.command_id;
+            state.background_commands.clear_inflight(id);
+            return Err(CommandError::Internal(format!("{err:#}")));
+        }
+    }
     let (tx, rx) = tokio::sync::oneshot::channel();
     spawn_detached_start(Arc::clone(state), admitted.clone(), params, tx);
 
@@ -696,6 +710,9 @@ pub async fn submit_bg_notice_if_enqueued(state: &Arc<AppState>, record: &Backgr
     let Some(store) = state.store.as_ref() else {
         return;
     };
+    if !matches!(store.notices_tell_themselves().await, Ok(false)) {
+        return;
+    }
     let parent = &record.session_id;
     let completion_id = completion_id_for_bg_command(&record.command_id);
     let _commit_guard = state.hub.pending_commit_lock(parent).await;

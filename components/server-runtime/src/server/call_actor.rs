@@ -25,6 +25,8 @@ use crate::store::{
     notices::ledger as notice_rows,
 };
 
+pub mod approvals;
+
 pub const PREFIX: &str = "call:";
 
 #[derive(Clone, Serialize, Deserialize)]

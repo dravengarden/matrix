@@ -106,7 +106,8 @@ struct Asked {
 impl Asked {
     async fn new() -> Self {
         let api = Arc::new(UnusedAgentApi);
-        let pins = ["antigravity=hawk".to_owned()];
+        let machine = crate::store::fixtures::session("wraps-up").machine_id;
+        let pins = [format!("antigravity={machine}")];
         let fixture = Fixture::with_pins(api, Hub::new(), "service-test", None, None, &pins).await;
         // The worker of a named account needs a login, which no test has.
         let desk = Desk::with(fixture, "default", "antigravity").await;

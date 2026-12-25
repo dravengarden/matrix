@@ -295,6 +295,11 @@ enum OperatorCommand {
         /// End the run after the session that it is moving.
         #[arg(long, conflicts_with = "to")]
         stop: bool,
+        /// Say where new sessions of this Provider begin: `codex on` at their
+        /// actors, `codex off` in the Hub. It changes no session that exists.
+        #[arg(long, num_args = 2, value_names = ["PROVIDER", "on|off"],
+              conflicts_with_all = ["to", "stop"])]
+        begin: Vec<String>,
     },
     /// Delete a session whose history stays broken after a restart. A session
     /// that can go on, or be deleted as any other, is refused.
@@ -304,6 +309,24 @@ enum OperatorCommand {
         /// Confirm that output which was never stored is lost.
         #[arg(long, required = true)]
         lose_unstored_output: bool,
+    },
+    /// Show what the main Store and the ledger have of a session that a start
+    /// left out because they contradict each other. With --keep, settle it:
+    /// nothing is deleted or sent, and it comes back at the next start.
+    HeldSession {
+        #[arg(long)]
+        session: String,
+        /// `hub` for the rows of the main Store, whose queue then waits for you,
+        /// or `actor` for the ledger.
+        #[arg(long, value_parser = ["hub", "actor"])]
+        keep: Option<String>,
+    },
+    /// Show why no session sends anything: the ledger with their actors is gone.
+    /// With --keep hub, from the next start on the main Store is right about
+    /// every session. What an actor has sent since can then be sent again.
+    SessionHold {
+        #[arg(long, value_parser = ["hub"])]
+        keep: Option<String>,
     },
     /// Read Machine runtime policies and the preferred AI Machine.
     ProjectPolicies,
@@ -647,7 +670,8 @@ pub async fn run(args: OperatorArgs) -> Result<()> {
             sessions,
             count,
             stop,
-        } => moves("session-moves", to, sessions, count, stop),
+            begin,
+        } => begins(&begin)?.unwrap_or_else(|| moves("session-moves", to, sessions, count, stop)),
         OperatorCommand::DeleteBrokenSession {
             session,
             lose_unstored_output,
@@ -657,6 +681,8 @@ pub async fn run(args: OperatorArgs) -> Result<()> {
             Some(json!({"lose_unstored_output": lose_unstored_output})),
             None,
         ),
+        OperatorCommand::HeldSession { session, keep } => held_session(session, keep),
+        OperatorCommand::SessionHold { keep } => shown_or_kept(vec!["session-hold".into()], keep),
         OperatorCommand::ProjectPolicies => (
             reqwest::Method::GET,
             vec!["project-policies".into()],
@@ -897,6 +923,23 @@ fn home_domains(domain: Option<String>, to: Option<String>, accept: Option<Strin
     (reqwest::Method::POST, path, Some(body), None)
 }
 
+fn held_session(session: String, keep: Option<String>) -> Request {
+    shown_or_kept(vec!["sessions".into(), session, "held".into()], keep)
+}
+
+/// Without a side nothing is settled.
+fn shown_or_kept(path: Vec<String>, keep: Option<String>) -> Request {
+    match keep {
+        Some(keep) => (
+            reqwest::Method::POST,
+            path,
+            Some(json!({"keep": keep})),
+            None,
+        ),
+        None => (reqwest::Method::GET, path, None, None),
+    }
+}
+
 /// Without a number the old copies are only counted.
 fn deleted_drafts(erase: Option<usize>) -> Request {
     let mut path = vec!["deleted-drafts".into()];
@@ -931,6 +974,21 @@ fn moves(
             (reqwest::Method::GET, path, None, None)
         }
     }
+}
+
+/// `--begin codex on`, if it was given.
+fn begins(given: &[String]) -> Result<Option<Request>> {
+    let [provider, state] = given else {
+        return Ok(None);
+    };
+    let on = match state.as_str() {
+        "on" => true,
+        "off" => false,
+        _ => bail!("say on or off"),
+    };
+    let path = vec!["session-moves".into(), "begin".into()];
+    let body = json!({"provider": provider, "on": on});
+    Ok(Some((reqwest::Method::POST, path, Some(body), None)))
 }
 
 mod converge;

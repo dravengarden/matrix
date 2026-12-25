@@ -1,14 +1,18 @@
 //! One session as the main Store has it, for the move to its actor
 //! ([`crate::session_import`]). Only [`give_back`] writes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{Column as _, Row as _, SqliteConnection, TypeInfo as _, ValueRef as _};
 
-use super::{SqliteStorage, StorageBackend, Store, sql};
+use super::{
+    SqliteStorage, StorageBackend, Store,
+    session_work::{MOVED, MovedWork, work_here},
+    sql,
+};
 use crate::delivery_origin::DeliveryOrigin;
 use crate::model::QueuedMessage;
 
@@ -16,12 +20,18 @@ use crate::model::QueuedMessage;
 mod fixtures;
 pub mod give_back;
 
+/// The Providers whose sessions may move to an actor. A session counts with every
+/// Provider that it ever used. This list is not that of the transcripts, which
+/// move earlier: a Provider there says nothing about its prompts.
+pub const PROVIDERS: &[&str] = &["codex"];
+
 /// Why a session stays where it is.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Refusal {
     NoSession,
     Deleted,
-    InTrash,
+    /// It is in the Trash, and its deletion was asked for.
+    WaitingDeletion,
     /// A session of Matrix itself.
     System,
     /// It uses, or used, a Provider that may not move.
@@ -33,13 +43,10 @@ pub enum Refusal {
     AgentAdvance,
     Duplicate,
     ProviderTransition,
-    AccountStop,
     AutomationRun,
     WorktreeDeletion,
-    /// A row in `session_work`, by its kind.
+    /// Work that is open, by its kind.
     Work(String),
-    /// The actor has no place for a wakeup that the agent asked for.
-    Wakeup,
     DraftTransfer,
     /// A completion notice waits among its prompts.
     Notice,
@@ -75,7 +82,7 @@ impl Refusal {
         match self {
             Self::NoSession => "no_session",
             Self::Deleted => "deleted",
-            Self::InTrash => "in_trash",
+            Self::WaitingDeletion => "waiting_deletion",
             Self::System => "system",
             Self::Provider => "provider",
             Self::Transcript => "transcript",
@@ -83,11 +90,9 @@ impl Refusal {
             Self::AgentAdvance => "agent_advance",
             Self::Duplicate => "duplicate",
             Self::ProviderTransition => "provider_transition",
-            Self::AccountStop => "account_stop",
             Self::AutomationRun => "automation_run",
             Self::WorktreeDeletion => "worktree_deletion",
             Self::Work(_) => "work",
-            Self::Wakeup => "wakeup",
             Self::DraftTransfer => "draft_transfer",
             Self::Notice => "notice",
             Self::PromptInFlight => "prompt_in_flight",
@@ -127,8 +132,8 @@ impl std::fmt::Display for Refusal {
 pub enum Rows {
     /// The actor gets them.
     Moves,
-    /// The view `session_work` lists those that are open, and one of them
-    /// refuses the move.
+    /// The view `session_work` lists those that are open, or the ledger has them
+    /// ([`MovedWork`]). One of them refuses the move.
     Work,
     /// One that matches this condition refuses the move.
     Open(Refusal, &'static str),
@@ -195,16 +200,10 @@ pub const TABLES: &[(&str, &str, Rows)] = {
         ("peer_watches", "sender", Work),
         ("peer_watches", "target", Work),
         ("prompt_dispatches", "session_id", Moves),
-        (
-            "provider_account_agent_stops",
-            "session_id",
-            Open(Refusal::AccountStop, "TRUE"),
-        ),
-        (
-            "provider_account_stops",
-            "session_id",
-            Open(Refusal::AccountStop, "TRUE"),
-        ),
+        // Kept for good as the proof that a worker of the account ended. Whether the
+        // account lets a prompt leave is asked again for each one.
+        ("provider_account_agent_stops", "session_id", Stays),
+        ("provider_account_stops", "session_id", Stays),
         (
             "provider_session_transitions",
             "session_id",
@@ -214,11 +213,7 @@ pub const TABLES: &[(&str, &str, Rows)] = {
         ("provider_usage_events", "session_attribution", Other),
         ("route_receipts", "parent_session_id", Stays),
         ("runtime_incidents", "session_id", Stays),
-        (
-            "scheduled_wakeups",
-            "session_id",
-            Open(Refusal::Wakeup, "TRUE"),
-        ),
+        ("scheduled_wakeups", "session_id", Moves),
         ("session_active_spec", "session_id", Stays),
         (
             "session_agent_advances",
@@ -228,6 +223,8 @@ pub const TABLES: &[(&str, &str, Rows)] = {
         ("session_agent_segments", "session_id", Stays),
         ("session_agents", "session_id", Stays),
         ("session_agents", "agent_session_id", Other),
+        // Only until its actor has it.
+        ("session_births", "session_id", Stays),
         ("session_cache_events", "session_id", Stays),
         ("session_cache_events", "native_session_id", Other),
         ("session_draft_transfers", "session_id", Moves),
@@ -342,6 +339,8 @@ pub struct StoredSession {
     /// Oldest first.
     pub dispatches: Vec<Dispatch>,
     pub transfers: Vec<Transfer>,
+    /// When the agent wants to be woken, and with which words.
+    pub wakeup: Option<(i64, String)>,
     /// The Clear generation of its widgets.
     pub clear_generation: i64,
     /// What rows of other tables have against a move.
@@ -389,18 +388,25 @@ impl Store {
     /// Outside SQLite, or when a row cannot be read.
     pub async fn stored_session(&self, session: &str) -> Result<Option<StoredSession>> {
         let db = self.session_source()?;
+        let moved = self.work_in_ledger(session).await?;
         let mut tx = sql::begin(&db.pool).await?;
-        let found = read(&mut tx, session).await?;
+        let found = read(&mut tx, session, &moved).await?;
         sql::rollback(tx).await?;
         Ok(found)
     }
+
+    /// Read before the transaction. Also an approval that has run out, like the view.
+    async fn work_in_ledger(&self, session: &str) -> Result<MovedWork> {
+        let work = self.moved_work(Some(session), i64::MIN).await;
+        work.context("read the work of a session in the ledger")
+    }
 }
 
-/// The same in a transaction of the caller, such as the one that sets the
-/// fence.
-pub(in crate::store) async fn read(
+/// The same in a transaction of the caller. `moved` is its work in the ledger.
+async fn read(
     db: &mut SqliteConnection,
     session: &str,
+    moved: &MovedWork,
 ) -> Result<Option<StoredSession>> {
     let row = sql::query("SELECT * FROM sessions WHERE id=$1")
         .bind(session)
@@ -441,6 +447,12 @@ pub(in crate::store) async fn read(
             .fetch_optional(&mut *db)
             .await
             .context("read the Clear generation of a session")?;
+    let wakeup =
+        sql::query_as("SELECT fire_at_ms, prompt FROM scheduled_wakeups WHERE session_id=$1")
+            .bind(session)
+            .fetch_optional(&mut *db)
+            .await
+            .context("read the wakeup of a session")?;
     Ok(Some(StoredSession {
         id: session.to_owned(),
         columns,
@@ -448,8 +460,9 @@ pub(in crate::store) async fn read(
         providers,
         dispatches: dispatches(db, session).await?,
         transfers: transfers(db, session).await?,
+        wakeup,
         clear_generation: clear_generation.unwrap_or(0),
-        open: open(db, session).await?,
+        open: open(db, session, moved).await?,
     }))
 }
 
@@ -511,7 +524,7 @@ async fn transfers(db: &mut SqliteConnection, session: &str) -> Result<Vec<Trans
     Ok(rows.into_iter().map(transfer).collect())
 }
 
-async fn open(db: &mut SqliteConnection, session: &str) -> Result<Vec<Refusal>> {
+async fn open(db: &mut SqliteConnection, session: &str, moved: &MovedWork) -> Result<Vec<Refusal>> {
     let mut found = Vec::new();
     for (table, column, rows) in TABLES {
         let Rows::Open(refusal, condition) = rows else {
@@ -527,15 +540,26 @@ async fn open(db: &mut SqliteConnection, session: &str) -> Result<Vec<Refusal>> 
             found.push(refusal.clone());
         }
     }
-    let work: Vec<String> = sql::query_scalar(
-        "SELECT DISTINCT work_kind FROM session_work
-         WHERE session_id=$1 AND work_kind<>'scheduled_wakeup' ORDER BY 1",
-    )
+    let domains: i64 = sql::query_scalar(&format!("SELECT {MOVED}"))
+        .fetch_one(&mut *db)
+        .await
+        .context("count what the ledger has")?;
+    ensure!(
+        domains == moved.domains,
+        "work has moved to the ledger meanwhile"
+    );
+    let here: Vec<String> = sql::query_scalar(concat!(
+        "SELECT work_kind FROM session_work AS work
+         WHERE session_id=$1 AND work_kind<>'scheduled_wakeup'",
+        work_here!()
+    ))
     .bind(session)
     .fetch_all(&mut *db)
     .await
     .context("read the work of a session")?;
-    found.extend(work.into_iter().map(Refusal::Work));
+    let there = moved.rows.iter().map(|row| row.work_kind.clone());
+    let kinds: BTreeSet<_> = here.into_iter().chain(there).collect();
+    found.extend(kinds.into_iter().map(Refusal::Work));
     Ok(found)
 }
 

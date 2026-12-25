@@ -300,7 +300,7 @@ macro_rules! workflow_agent_queries_impl {
                     });
                 }
                 if let Some(rejection) =
-                    $check_caps_fn(&mut tx, &req.runtime_machine_id, 1, 1).await?
+                    $check_caps_fn(&mut tx, &req.runtime_machine_id, 1, 1, None).await?
                 {
                     let progressing = matches!(rejection, MachineChildCapRejection::TotalLimit)
                         && $has_progressing_fn(&mut tx, &req.runtime_machine_id).await?;
@@ -455,7 +455,7 @@ macro_rules! workflow_agent_queries_impl {
                     });
                 }
 
-                if $check_caps_fn(&mut tx, &req.runtime_machine_id, 1, 0)
+                if $check_caps_fn(&mut tx, &req.runtime_machine_id, 1, 0, None)
                     .await?
                     .is_some()
                 {

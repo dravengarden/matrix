@@ -4,7 +4,7 @@
 use anyhow::{Context as _, Result, bail, ensure};
 use rusqlite::{OptionalExtension as _, params};
 
-use super::approvals::{self, ManagedCallApproval as Approval};
+use super::approvals::{self, ManagedCallApproval as Approval, steps::Asked};
 use super::{Record, Request, Row, StorageBackend, Store, checksum, rules, sql};
 use crate::{
     actor_ledger::{Connection, CoreTables, CoreTx},
@@ -494,6 +494,32 @@ fn insert_approval(tx: &Tx<'_>, approval: &Approval) -> Result<()> {
     Ok(())
 }
 
+/// Make the approvals of this parent `after`, if they still are `before`.
+///
+/// # Errors
+/// When they were changed meanwhile, or are of another parent.
+pub fn change_approvals(tx: &Tx<'_>, parent: &str, before: &Asked, after: &Asked) -> Result<()> {
+    let now = approval_reads::of_parent(tx, parent)?;
+    ensure!(now == *before, "the approvals were changed meanwhile");
+    // Those that are over make room first.
+    let delete = "DELETE FROM core_calls_approvals WHERE approval=?";
+    for old in &before.approvals {
+        if !after.approvals.contains(old) {
+            tx.prepare_cached(delete)?.execute([&old.approval_id])?;
+        }
+    }
+    for new in &after.approvals {
+        ensure!(new.parent_session_id == parent, "asked of another session");
+        if !before.approvals.contains(new) {
+            insert_approval(tx, new)?;
+        }
+    }
+    let sql = "INSERT INTO core_calls_prompts VALUES(?1,?2)
+        ON CONFLICT(parent) DO UPDATE SET revision=?2";
+    tx.execute(sql, params![parent, after.revision])?;
+    Ok(())
+}
+
 fn all_approvals(db: &Connection) -> Result<Vec<Approval>> {
     let mut query = db.prepare("SELECT entry FROM core_calls_approvals ORDER BY approval")?;
     let entries = query.query_map([], |row| row.get::<_, String>(0))?;
@@ -503,7 +529,7 @@ fn all_approvals(db: &Connection) -> Result<Vec<Approval>> {
 }
 
 impl Domain for CallTables {
-    const FORMAT: u32 = ledger_format::CALLS;
+    const FORMAT: u32 = ledger_format::WORK;
     type Rows = Rows;
 
     fn place(store: &Store) -> &Place<Self> {

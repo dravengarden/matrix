@@ -66,6 +66,11 @@ impl Gate {
         self.open.send_replace(open);
     }
 
+    /// Every prompt that has left a queue, also those of timers.
+    pub(super) fn all_left(&self) -> Vec<Option<String>> {
+        self.left.lock().clone()
+    }
+
     /// How often `id` has left the queue.
     pub(super) fn left(&self, id: &str) -> usize {
         let left = self.left.lock();
@@ -88,7 +93,7 @@ pub(super) struct HubController {
     pub(super) served: Option<Served>,
 }
 
-fn registration(provider: &str, session: &str) -> SessionRegistration {
+pub(super) fn registration(provider: &str, session: &str) -> SessionRegistration {
     SessionRegistration {
         id: session.into(),
         provider: provider.into(),

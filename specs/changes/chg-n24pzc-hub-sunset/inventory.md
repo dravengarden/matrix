@@ -66,6 +66,7 @@ follow in Stage 8.
 | `_sqlx_migrations` | Ends with the main Store | 11 |
 | `session_reservations` | `session`, as its reservation; new for the library | 8 |
 | `session_draft_transfers` | `session`, its answers to draft transfers; new for the library | 8 |
+| `session_births` | What the actor of a new session gets, until it has it; ends with the main Store | 11 |
 | `session_purges` | Proof that a missing session was purged; ends with the main Store | 11 |
 | `library_moved` | The mark of switch B: refuses writes to the old rows of the library; ends with the main Store | 11 |
 | `session_work_leases` | `session`, as its leases; new for the runs of automations | 9 |
@@ -323,8 +324,8 @@ only), preferences (moved), notifications (built, not in use).
 | Agent API receipts | `agent_api_operations` | 4930 | Design in [domains.md](domains.md#agent-api-receipts): rows of the parent session. The code |
 | Subagents | `subagent_sessions`, `subagent_turns`, `subagent_notices`, `subagent_events` | 77k events | Design in [domains.md](domains.md#subagents). The code |
 | Experiments | `experiments` and four tables | 3 | Design in [domains.md](domains.md#experiments). The code |
-| Widgets and pinned documents | `session_widgets` and six tables, `session_doc_snapshots`, `session_pinned_docs` | 12, 60, 46 | Pinned documents are in the ledger (`principal`) since 2026-12-24. Widgets are designed: with `session`. Clear and purge change them in the session's transaction |
-| Incidents | `runtime_incidents` | 7729 | Built (12). Moves by the command |
+| Widgets and pinned documents | `session_widgets` and six tables, `session_doc_snapshots`, `session_pinned_docs` | 12, 60, 46 | Pinned documents are in the ledger (`principal`) since 2026-12-24. Widgets move all at once by a command, after the last session |
+| Incidents | `runtime_incidents` | 7729 | In the ledger (12) since 2026-12-24 |
 | Task acknowledgements | `task_acknowledgements` | 9 | Built in `principal`, not in use. Needs a reader of `ACKNOWLEDGEMENTS` first |
 | Notification outbox | `notification_intents` | 900 a week | The deliveries are in the ledger since 2026-12-24. Of the outbox: its writers are the event batch and calls. It ends with them and is nobody's step yet |
 | Push subscriptions | `web_push_subscriptions`, capabilities | 0 | A Core table. The sign-in session owns a subscription, so with auth |

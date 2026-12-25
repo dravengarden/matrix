@@ -21,6 +21,7 @@ use super::{
 };
 use crate::managed_calls::{OutputFormat, Request, review};
 use crate::server::AppState;
+use crate::store::session_fence;
 use crate::store::{
     ApprovalDecisionInput, ApprovalLookup, ApprovalNoticeInput, ApprovalNoticeOutcome,
     ApprovalScopeKind, ApprovalState, DecideApprovalOutcome, DeferredDispatchState,
@@ -239,6 +240,9 @@ async fn gate(
         Ok(RecordApprovalOutcome::Conflict(row)) => Ok((Gate::Conflict, Some(row.approval_id))),
         Ok(RecordApprovalOutcome::ParentUnavailable) => {
             Err(error("session_unavailable", "not_submitted"))
+        }
+        Ok(RecordApprovalOutcome::ParentHasMoved) => {
+            Err(error(session_fence::HAS_MOVED, "not_submitted"))
         }
     }
 }

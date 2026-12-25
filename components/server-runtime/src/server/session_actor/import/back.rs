@@ -8,6 +8,7 @@ use crate::{
         Now, Rules as _, Status,
         request::TARGET_REASON,
         session::{Command as Rule, Context, Facts, Input, Session, Stage, State},
+        trash,
     },
     model::{QueuedMessage, settings_keys as keys},
     server::session_actor::{shown, sought},
@@ -33,19 +34,12 @@ pub fn refusals(state: &State) -> Vec<Refusal> {
             state.sent.is_none() && !state.flight.free(),
             "prompt_in_flight",
         ),
-        (
-            state.trash != crate::matrix_session_rules::trash::State::default(),
-            "in_trash",
-        ),
         (state.reserved_by.is_some(), "reserved"),
         (state.clear.is_some(), "clear_pending"),
         (state.moving, "handoff"),
         (state.fork_staging, "fork_staging"),
-        (state.delivery_hold.is_some(), "delivery_hold"),
-        (!state.deferred.is_empty(), "deferred_draft"),
         (!state.steered.is_empty(), "steer"),
         (!state.held_drafts.is_empty(), "draft_transfer"),
-        (state.editing.is_some(), "editing"),
         (state.has_leases(), "work"),
         (!state.notices.is_empty(), "notice"),
         (state.supervisor.is_some(), "supervisor"),
@@ -60,22 +54,26 @@ fn park(session: &str, generation: u64, state: &State, now_ms: i64) -> Result<St
     let Some(sent) = &state.sent else {
         return Ok(state.clone());
     };
-    let input = Input {
-        facts: Facts {
-            open: false,
-            unread: true,
-            context: Context::Held { except: None },
-            known: Vec::new(),
-        },
-        command: Rule::NoTrace {
-            epoch: sent.epoch,
-            absent: sought(session, generation, sent),
-        },
+    let no_trace = Rule::NoTrace {
+        epoch: sent.epoch,
+        absent: sought(session, generation, sent),
     };
-    let out =
-        Session::decide(state, input, Now::from_unix_ms(now_ms)).map_err(super::super::Refused)?;
-    ensure!(out.state.sent.is_none(), "a prompt is still on its way");
-    Ok(out.state)
+    let state = decided(state, no_trace, now_ms)?;
+    ensure!(state.sent.is_none(), "a prompt is still on its way");
+    Ok(state)
+}
+
+/// What the rules make of the state, while nothing can leave.
+fn decided(state: &State, command: Rule, now_ms: i64) -> Result<State> {
+    let facts = Facts {
+        open: false,
+        unread: true,
+        context: Context::Held { except: None },
+        known: Vec::new(),
+    };
+    let input = Input { facts, command };
+    let out = Session::decide(state, input, Now::from_unix_ms(now_ms));
+    Ok(out.map_err(super::super::Refused)?.state)
 }
 
 fn rows(state: &State, texts: &shown::Texts) -> Result<(Vec<QueuedMessage>, Vec<QueuedMessage>)> {
@@ -88,6 +86,19 @@ fn rows(state: &State, texts: &shown::Texts) -> Result<(Vec<QueuedMessage>, Vec<
         rows.collect::<Result<Vec<_>>>()
     };
     Ok((give(shown.queue)?, give(shown.drafts)?))
+}
+
+/// The open row by the ID that the Hub has for it, and its token.
+pub fn editing(state: &State, drafts: &[QueuedMessage]) -> Option<(String, Option<String>)> {
+    let open = state.editing.as_ref()?;
+    let recovery = format!("{}{}", build::RECOVERY, open.id);
+    let is_recovery = drafts.iter().any(|draft| draft.id == recovery);
+    let row = if is_recovery {
+        recovery
+    } else {
+        open.id.clone()
+    };
+    Some((row, open.token.clone()))
 }
 
 /// The wait that the Hub reads of a queue. The one from before the move stays
@@ -125,6 +136,8 @@ fn wait(state: &State, old: Option<&Value>, now_ms: i64) -> Value {
 pub struct Sides<'a> {
     pub generation: u64,
     pub state: &'a State,
+    /// What the Hub says of the Trash.
+    pub trash: trash::State,
     pub texts: &'a shown::Texts,
     pub records: &'a stored_back::Records,
     /// The old rows in the main Store.
@@ -137,7 +150,11 @@ pub struct Sides<'a> {
 pub fn export(sides: &Sides<'_>, now_ms: i64) -> Result<Back> {
     let stored = sides.stored;
     super::Stays::check((refusals(sides.state).into_iter()).chain(stored_back::open(stored)))?;
-    let state = park(&stored.id, sides.generation, sides.state, now_ms)?;
+    let mut state = park(&stored.id, sides.generation, sides.state, now_ms)?;
+    state.in_trash(sides.trash.clone());
+    if state.restored {
+        state = decided(&state, Rule::KeepMissed, now_ms)?;
+    }
     let (queue, drafts) = rows(&state, sides.texts)?;
     let old = |prefix: &str| stored.settings.get(prefix).filter(|value| !value.is_null());
     let flag = |on: bool| if on { json!(true) } else { Value::Null };
@@ -149,6 +166,10 @@ pub fn export(sides: &Sides<'_>, now_ms: i64) -> Result<Back> {
         (keys::SESSION_FAILURE_HOLD_PREFIX, flag(state.stop.failed)),
         (keys::SESSION_STOP_ASKED_PREFIX, flag(state.stop_asked)),
         (keys::SESSION_AUTOMATIC_RESTART_PREFIX, restart),
+        (
+            keys::SESSION_DELIVERY_HOLD_PREFIX,
+            json!(state.delivery_hold),
+        ),
         (
             keys::SESSION_RESOURCE_WAIT_PREFIX,
             wait(&state, old(keys::SESSION_RESOURCE_WAIT_PREFIX), now_ms),
@@ -172,7 +193,12 @@ pub fn export(sides: &Sides<'_>, now_ms: i64) -> Result<Back> {
     let all: Vec<_> = queue.iter().chain(&drafts).collect();
     let dispatches = stored_back::dispatches(sides.records, stored, &all, sides.echoes)
         .context("the records of its prompts")?;
+    let wakeup = state.wakeup.as_ref().map(|held| {
+        let text = sides.texts.get(&held.id).context("a wakeup has no text")?;
+        anyhow::Ok((held.at_ms, text.text.clone()))
+    });
     Ok(Back {
+        wakeup: wakeup.transpose()?,
         queue,
         drafts,
         title: state.settings.title.clone(),

@@ -102,8 +102,11 @@ pub(super) async fn locate_transcripts(args: &ServeArgs, store: &Store) -> anyho
 /// reads a session row. A ledger that cannot be read now makes its sessions
 /// unavailable, not the start.
 pub(super) async fn settle_session_marks(args: &ServeArgs, store: &Store) -> anyhow::Result<()> {
-    let settled = store.settle_session_marks(home_directory(args)?).await;
-    settled.context("finding the sessions that moved to an actor")
+    let floor = args.ledger_reader_floor.as_deref();
+    store
+        .settle_session_marks(home_directory(args)?, floor)
+        .await
+        .context("finding the sessions that moved to an actor")
 }
 
 /// Tell the Hub which sessions have their transcript in the ledger, before it

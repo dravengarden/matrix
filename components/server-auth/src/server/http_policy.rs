@@ -144,6 +144,10 @@ fn operator_diagnostics(path: &str) -> bool {
     ) || path.starts_with("/api/logs/")
 }
 
+pub fn creates_session(method: &Method, path: &str) -> bool {
+    matches!(path, "/api/sessions" | "/api/execution-sessions") && method == Method::POST
+}
+
 pub fn classify_route(method: &Method, path: &str) -> RouteAuth {
     if public_route(path) {
         return RouteAuth::Public;
@@ -262,7 +266,7 @@ pub fn classify_route(method: &Method, path: &str) -> RouteAuth {
     {
         return RouteAuth::Public;
     }
-    if matches!(path, "/api/sessions" | "/api/execution-sessions") && method == Method::POST {
+    if creates_session(method, path) {
         return RouteAuth::ProductOperator;
     }
     // Content-free durable-state counts of one Machine, for operators and AI
@@ -828,11 +832,33 @@ pub fn authorize_session_route(
     if matches!(
         classify_route(method, path),
         RouteAuth::ProductSessionMutate
-    ) && !principal.can_mutate(owner)
-    {
-        return Err(StatusCode::FORBIDDEN);
+    ) {
+        if !principal.can_mutate(owner) {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        // It can be read, and its actor is not there to take anything.
+        if hub.is_left_out(&session_id) {
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
+        }
     }
     Ok(())
+}
+
+/// The answer to a refused request about a session. Only somebody who may see
+/// the session gets `SERVICE_UNAVAILABLE`, so the reason tells nobody else that
+/// it exists.
+pub fn session_refusal(hub: &Hub, status: StatusCode, path: &str) -> Response {
+    let reason = (status == StatusCode::SERVICE_UNAVAILABLE)
+        .then(|| {
+            let raw = session_id_from_path(path)?;
+            let id = percent_encoding::percent_decode_str(raw).decode_utf8();
+            hub.left_out_reason(&id.ok()?)
+        })
+        .flatten();
+    match reason {
+        Some(reason) => (status, reason).into_response(),
+        None => status.into_response(),
+    }
 }
 
 pub async fn hash_product_password(password: String) -> Result<String, String> {

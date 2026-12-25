@@ -1,6 +1,8 @@
 //! A continuation remains beside its source in both sidebar orderings.
+mod fork_start;
 mod handoff_work;
 mod transfer_helpers;
+pub use fork_start::{COPY, FORK, marked_title};
 pub(in crate::core) use transfer_helpers::HandoffFences;
 pub use transfer_helpers::{AdmittedQueuedConsume, CancelHandoffBegin, PendingTransferBegin};
 
@@ -10,9 +12,9 @@ use crate::session_folders::{FolderActor, defaults::DefaultKey};
 use serde_json::json;
 use transfer_helpers::{
     DRAFTS_NOT_READ, MOVED_COPY, append_dedup, draft_is_reserved, has_row_or_cmid,
-    mark_dirty_if_diverged, plan_fork_draft_copies, plan_movable_drafts, plan_movable_queue,
-    prepare_moved_draft, queue_row_is_non_movable, sessions_accept_pending_transfer,
-    take_live_drafts_by_ids, take_live_queue_by_ids, waits_as_notice,
+    mark_dirty_if_diverged, plan_movable_drafts, plan_movable_queue, prepare_moved_draft,
+    queue_row_is_non_movable, sessions_accept_pending_transfer, take_live_drafts_by_ids,
+    take_live_queue_by_ids, waits_as_notice,
 };
 
 impl Hub {
@@ -835,17 +837,7 @@ impl Hub {
             if !sessions_accept_pending_transfer(&sessions, source, destination, false) {
                 return Ok(0);
             }
-            let drafts = if self.actor_has_rows(source) {
-                (self.actor_drafts_for_fork(source)).ok_or(DRAFTS_NOT_READ)?
-            } else {
-                let claims = self.inner.notice_claims.lock();
-                let Some(src) = sessions.get(source) else {
-                    return Ok(0);
-                };
-                let free = |it: &&QueuedMessage| !draft_is_reserved(src, &claims, source, &it.id);
-                src.drafts.iter().filter(free).cloned().collect()
-            };
-            let copies = plan_fork_draft_copies(drafts, source, &mover, || self.next_qid());
+            let copies = self.fork_drafts(&sessions, source, &mover)?;
             if copies.is_empty() {
                 return Ok(0);
             }
@@ -882,12 +874,7 @@ impl Hub {
         actor: &FolderActor,
     ) -> Result<(), String> {
         let title = self.place_beside(source, destination, true, actor, Beside::Source)?;
-        let title = if title.ends_with(" (fork)") {
-            title
-        } else {
-            format!("{title} (fork)")
-        };
-        self.rename_session(destination, title);
+        self.rename_session(destination, marked_title(&title, FORK));
         Ok(())
     }
 
@@ -901,12 +888,7 @@ impl Hub {
         actor: &FolderActor,
     ) -> Result<(), String> {
         let title = self.place_beside(source, destination, true, actor, Beside::Source)?;
-        let title = if title.ends_with(" (copy)") {
-            title
-        } else {
-            format!("{title} (copy)")
-        };
-        self.rename_session(destination, title);
+        self.rename_session(destination, marked_title(&title, COPY));
         Ok(())
     }
 

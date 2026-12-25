@@ -16,7 +16,7 @@ use crate::{
 
 pub(super) async fn import(store: &Store, host: &Host, dir: &Path) -> Result<()> {
     let floor = dir.join("floor.json");
-    let text = json!({"schema": 1, "readerSchema": ledger_format::WORKFLOWS});
+    let text = json!({"schema": 1, "readerSchema": ledger_format::WORK});
     std::fs::write(&floor, text.to_string())?;
     let hold = store.hold_notices()?;
     store

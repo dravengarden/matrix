@@ -19,18 +19,13 @@ use crate::model::settings_keys as keys;
 use crate::session_rows::{self as rows, ClientId, NewPrompt, PromptKey, SessionTables, Stage};
 use crate::store::in_flight_prompts::PersistedInFlightState;
 pub use crate::store::session_export::{
-    Dispatch, Refusal, StoredSession, Transfer, give_back::Back,
+    Dispatch, PROVIDERS, Refusal, StoredSession, Transfer, give_back::Back,
 };
 use crate::store::transcript_source::staying;
 
 pub mod back;
 #[cfg(test)]
 mod tests;
-
-/// The Providers whose sessions may move to an actor. A session counts with every
-/// Provider that it ever used. This list is not that of the transcripts, which
-/// move earlier: a Provider there says nothing about its prompts.
-pub const PROVIDERS: &[&str] = &["codex"];
 
 /// The prompts of the Hub's time. The first generation of an actor is 1.
 const HUB: u64 = 0;
@@ -56,6 +51,8 @@ pub enum Shape {
     Receipts,
     /// Why the head of the queue waits.
     Wait,
+    /// Of a message that ended the turn before it.
+    Operation,
     /// The one start after a failure that nobody asked for.
     Restart,
 }
@@ -86,7 +83,8 @@ pub const SETTINGS: &[(&str, Setting)] = {
         ),
         (
             keys::SESSION_DELIVERY_HOLD_PREFIX,
-            Settled(|value| open(value, Refusal::DeliveryHold)),
+            // The caller asks whether the message that set it is over.
+            Moves(Shape::Operation),
         ),
         (
             keys::SESSION_PENDING_UNDELIVERED_NOTICES_PREFIX,
@@ -104,25 +102,21 @@ pub const SETTINGS: &[(&str, Setting)] = {
             keys::SESSION_OUTPUT_PAUSE_PREFIX,
             Settled(|value| open(value, Refusal::OutputPaused)),
         ),
-        (
-            keys::SESSION_SOL_DELEGATION_PREFIX,
-            Settled(|value| open(value, Refusal::Delegation)),
-        ),
-        (
-            keys::SESSION_SOL_DELEGATION_DELIVERY_PREFIX,
-            Settled(|value| open(value, Refusal::Delegation)),
-        ),
-        (
-            keys::SESSION_TRASHED_WITH_PREFIX,
-            Settled(|value| open(value, Refusal::InTrash)),
-        ),
+        // What the native context still has of a retired guidance. The Hub reads and
+        // settles it for an actor's session as well, since every prompt leaves
+        // through its dispatcher.
+        (keys::SESSION_SOL_DELEGATION_PREFIX, Stays),
+        (keys::SESSION_SOL_DELEGATION_DELIVERY_PREFIX, Stays),
+        // The Hub has the Trash, also for the session of an actor.
+        (keys::SESSION_TRASHED_WITH_PREFIX, Stays),
         (
             keys::SESSION_WAITING_MOVES_PREFIX,
             Settled(|value| open(value, Refusal::DraftTransfer)),
         ),
+        // Somebody wants it deleted, and that ends here.
         (
             keys::SESSION_WAITING_DELETION_PREFIX,
-            Settled(|value| open(value, Refusal::InTrash)),
+            Settled(|value| open(value, Refusal::WaitingDeletion)),
         ),
         // Only a mark for one time in the Trash. After its return it says nothing.
         (keys::SESSION_TRASH_KEPT_PREFIX, Stays),
@@ -197,8 +191,8 @@ pub const COLUMNS: &[(&str, Column)] = &[
     ("created_at_ms", Column::Moves),
     ("provider", Column::Checked),
     ("deleted_at_ms", Column::Checked),
-    ("trashed_at_ms", Column::Checked),
-    ("purge_after_at_ms", Column::Checked),
+    ("trashed_at_ms", Column::Stays),
+    ("purge_after_at_ms", Column::Stays),
     ("system", Column::Checked),
     ("machine_id", Column::Stays),
     ("workspace_id", Column::Stays),
@@ -293,6 +287,9 @@ impl Shape {
         };
         match self {
             Self::Flag => value.is_boolean(),
+            Self::Operation => value
+                .as_str()
+                .is_some_and(|operation| !operation.is_empty()),
             Self::Ids => all(&Value::is_string),
             Self::Receipts => all(&|entry| {
                 entry.is_string()
@@ -335,9 +332,6 @@ pub fn refusals(stored: &StoredSession) -> Vec<Refusal> {
     if !column("deleted_at_ms").is_null() {
         found.insert(Refusal::Deleted);
     }
-    if !column("trashed_at_ms").is_null() || !column("purge_after_at_ms").is_null() {
-        found.insert(Refusal::InTrash);
-    }
     if column("system").as_i64() != Some(0) {
         found.insert(Refusal::System);
     }
@@ -378,6 +372,9 @@ pub fn refusals(stored: &StoredSession) -> Vec<Refusal> {
             if cmids.any(|cmid| is_tracked_notice_cmid(cmid)) {
                 found.insert(Refusal::Notice);
             }
+            if queue.iter().chain(&drafts).any(|row| guided(stored, row)) {
+                found.insert(Refusal::Delegation);
+            }
             if waits_for_agent(stored, &queue) {
                 found.insert(Refusal::WaitsForAgent);
             }
@@ -387,6 +384,18 @@ pub fn refusals(stored: &StoredSession) -> Vec<Refusal> {
         }
     }
     found.into_iter().collect()
+}
+
+/// The row still has the retired guidance that was added for its first dispatch. The
+/// Hub takes it off by the message ID, and an actor sends under another one.
+fn guided(stored: &StoredSession, row: &QueuedMessage) -> bool {
+    let claim = (stored
+        .settings
+        .get(keys::SESSION_SOL_DELEGATION_DELIVERY_PREFIX))
+    .and_then(|delivery| delivery.get("claimed"));
+    let of = |key: &str| claim.and_then(|claim| claim.get(key)?.as_str());
+    let last = row.content.last().and_then(|block| block["text"].as_str());
+    row.cmid.is_some() && row.cmid.as_deref() == of("cmid") && last.is_some() && last == of("text")
 }
 
 /// The first message of a continuation is still in the queue.

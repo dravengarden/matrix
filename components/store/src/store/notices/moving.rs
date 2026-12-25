@@ -6,6 +6,7 @@ use anyhow::{Result, ensure};
 
 use super::{
     ledger::{MOVES, NoticeTables},
+    new_work::NewWork,
     start::{NoticeCommands, NoticeHold},
     watches::WatchTables,
 };
@@ -30,6 +31,7 @@ pub struct WorkCommands {
     pub tasks: Arc<dyn TaskCommands>,
     pub workflows: Arc<dyn WorkflowCommands>,
     pub notices: Arc<dyn NoticeCommands>,
+    pub new: Arc<dyn NewWork>,
 }
 
 impl Store {
@@ -44,6 +46,7 @@ impl Store {
         self.moved.task_commands.set(commands.tasks);
         self.moved.workflow_commands.set(commands.workflows);
         self.moved.notices.connect(commands.notices);
+        self.moved.new_work.set(commands.new);
         self.connect_notice_rows(ledger).await?;
         self.settle_moved_work().await
     }

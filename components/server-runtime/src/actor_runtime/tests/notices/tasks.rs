@@ -7,7 +7,8 @@ use futures::future::BoxFuture;
 use parking_lot::Mutex;
 use tokio::sync::watch;
 
-mod browsers;
+pub(super) mod browsers;
+mod through;
 
 use super::*;
 use crate::actor_ledger::EffectOutcome;
@@ -18,7 +19,7 @@ use crate::server::background_commands::rules;
 use crate::server::task_actor::{
     self, TaskActor,
     commands::{Begin, Command as Task, NotStarted, START, Seen, Started},
-    starts::Starts,
+    starts::{Start as KeptStart, Starts},
 };
 use crate::store::background_commands::{
     AdmitBackgroundCommand, AdmitBackgroundCommandOutcome as Admitted, BackgroundCleanupState,
@@ -169,6 +170,8 @@ fn begin_as(session: &str, operation: &str, args: &str) -> Begin {
         operation: operation.into(),
         args_hash: args.into(),
         clear_generation: 0,
+        expected_clear_generation: None,
+        refused: None,
         preview: format!("run {operation}"),
         cwd: "/tmp".into(),
         deadline_ms: 50,
@@ -618,6 +621,7 @@ fn the_caller_sees_no_more_than_the_record() {
             3,
         ),
         starting: false,
+        changed: false,
         replayed: false,
     };
     assert_eq!(seen.record.command_preview.len(), 512);
@@ -638,7 +642,7 @@ impl EffectHandler for Sender {
             let id = request.payload["command"].as_str().unwrap();
             let (outcome, result) = match self.starts.take(id) {
                 Ok(start) => {
-                    self.sent.lock().push(start);
+                    self.sent.lock().push(start.command);
                     let started = Started {
                         started_at_ms: 11,
                         deadline_ms: 99,
@@ -682,7 +686,14 @@ async fn a_cut_command_is_never_started() -> Result<()> {
         if id == "bg-unsent" {
             run_starts(&host, sender.clone()).await?;
         }
-        sender.starts.keep(id, start(id));
+        let kept = KeptStart {
+            owner: "owner".into(),
+            account: String::new(),
+            machine: "host-b".into(),
+            command: start(id),
+            caller: tokio::sync::oneshot::channel().0,
+        };
+        sender.starts.keep(id, kept);
         let begin = Begin {
             preview: text.clone(),
             ..begin_as("s", id, "a")

@@ -3,12 +3,11 @@
 //! Machine confirmed. An unfinished deletion or Clear data request stays in the
 //! row with its ID, so repeating it on the Machine is the same request.
 use anyhow::{Result, bail};
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use super::{Decided, Reply};
 use crate::actor_ledger::Connection;
 use crate::actor_runtime::Decision;
+pub use crate::store::tasks::steps::{Answer, Change, Command, Folder, Request};
 use crate::store::{
     standalone_browsers::{MAX_BROWSERS, NewBrowser, Update, row_value},
     tasks::{
@@ -17,104 +16,10 @@ use crate::store::{
     },
 };
 
-/// A change that the owner asked for. The same request gets the same answer.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Request {
-    pub operation: String,
-    pub hash: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Command {
-    /// Nobody else finds the browser.
-    pub owner: String,
-    pub change: Change,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "do", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Change {
-    Create {
-        request: Request,
-        label: String,
-        machine: String,
-        instance: String,
-        start_url: Option<String>,
-        folder: Option<String>,
-        position: i64,
-    },
-    /// What is left out stays.
-    Update {
-        request: Request,
-        revision: u64,
-        label: Option<String>,
-        folder: Option<Folder>,
-        position: Option<i64>,
-    },
-    /// Begin to delete it. It goes away once the Machine has confirmed.
-    Delete {
-        request: Request,
-        revision: u64,
-    },
-    /// The Machine has confirmed this deletion.
-    Deleted {
-        revoke_operation: String,
-    },
-    /// Begin to clear its data.
-    Reset {
-        request: String,
-        profile_revision: u64,
-    },
-    /// The Machine has answered this request.
-    ResetSettled {
-        request: String,
-        profile_revision: Option<u64>,
-    },
-    Profile {
-        revision: u64,
-    },
-    /// The one visit of its start page. Only the first one may go there.
-    ClaimStart,
-}
-
-/// None is the top level.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Folder {
-    pub id: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "result", content = "value", rename_all = "snake_case")]
-pub enum Answer {
-    /// Done now, or by the same request before.
-    Done(Value),
-    Refused(String),
-    /// It has another revision than the owner knew.
-    Conflict(Box<Browser>),
-    /// Whether this was the first.
-    Claimed(bool),
-    /// The browser with the request that is pending.
-    Pending(Box<Browser>),
-}
-
 pub struct Facts {
     browser: Option<Browser>,
     receipt: Option<Receipt>,
     count: usize,
-}
-
-impl Change {
-    const fn request(&self) -> Option<&Request> {
-        match self {
-            Self::Create { request, .. }
-            | Self::Update { request, .. }
-            | Self::Delete { request, .. } => Some(request),
-            _ => None,
-        }
-    }
 }
 
 pub(super) fn facts(

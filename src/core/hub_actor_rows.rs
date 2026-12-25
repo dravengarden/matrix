@@ -27,8 +27,8 @@ pub struct ActorRows {
     pub drafts: Vec<ActorRow>,
     /// The prompt on its way. No client sees it, but it may come back.
     pub sent: Option<ActorRow>,
-    /// Drafts that another session is asked to take. No client sees them
-    /// either, and they may come back.
+    /// Drafts that another session is asked to take, and the wakeup of the
+    /// agent. No client sees them either, and they may come to the lists.
     pub offered: Vec<ActorRow>,
     pub editing: Option<String>,
     pub editing_token: Option<String>,
@@ -345,6 +345,8 @@ impl Hub {
     /// Whoever held this item of an actor for editing is gone. The report is
     /// repeated until the actor has it.
     pub fn release_actor_edit(&self, session_id: &str, id: String, epoch: u64) {
+        // The Hub may have given it out before the session went to its actor.
+        let id = id.strip_prefix(RECOVERY).map_or(id.clone(), str::to_owned);
         self.tell_actor(session_id, session::Command::AbandonEdit { id, epoch });
     }
 

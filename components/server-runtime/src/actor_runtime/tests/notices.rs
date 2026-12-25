@@ -15,20 +15,25 @@ use crate::actor_ledger::Connection;
 use crate::matrix_session_rules::work::{
     Answer, Command as ToSession, NoticeSource, NoticeState, Refusal, Work, WorkKind,
 };
+use crate::server::notice_actor::replaced::Answer as HandoffAnswer;
 use crate::server::notice_actor::watches::{self, Command as Watches};
 use crate::server::notice_actor::{Because, Command, Message, NoticeActor, Notices, Reply, Report};
 use crate::store::NoticeDeliveryState as State;
+use crate::store::notices::handoffs::Handoff;
 use crate::store::notices::ledger::{self as rows, Entry, NoticeTables};
 use crate::store::notices::rules::Step;
-use crate::store::notices::start::{NoticeCommands, Verdict};
+use crate::store::notices::start::{Followed, NoticeCommands, Page, Verdict};
 use crate::store::notices::watches::{MOST, WatchTables};
 
 const ACTOR: &str = "notices:s";
 const SESSION: &str = "session:s";
 
 pub(crate) mod calls;
+mod follow;
 mod moved;
-mod session;
+mod new_work;
+mod replaced;
+pub(crate) mod session;
 mod tasks;
 mod workflows;
 
@@ -47,6 +52,10 @@ pub(crate) struct Sessions {
     /// The leases that it was asked for.
     held: BTreeSet<String>,
     pub(crate) ended: BTreeSet<String>,
+    /// Another session took over, so it starts no turn for a notice.
+    replaced: bool,
+    /// What its notices said about that.
+    answers: Vec<HandoffAnswer>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -84,6 +93,11 @@ enum Does {
     Clear,
     /// The worker that was to get this notice is lost.
     Lose(String),
+    Replace {
+        by: Option<String>,
+        revision: u64,
+    },
+    Drain(u64),
 }
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -160,10 +174,12 @@ impl Sessions {
 
     fn advance(&mut self, how: How, nth: usize) -> Option<Report> {
         use NoticeState::{Sending, Sent, Unconfirmed, Waiting, Withdrawn};
+        let stays = self.replaced;
         let mut open: Vec<_> = self
             .notices
             .iter_mut()
             .filter(|(_, held)| matches!(held.state, Waiting | Sending | Sent { turn_over: false }))
+            .filter(|(_, held)| !stays || held.state != Waiting)
             .collect();
         // Counted from the last one.
         let back = nth.checked_rem(open.len())?;
@@ -245,7 +261,23 @@ impl RustActor for FakeSession {
         let mut all = state.unwrap_or_default();
         let id = call.actor.trim_start_matches("session:").to_owned();
         let notices = format!("notices:{id}");
+        let mut says = Vec::new();
         let reports = match input {
+            ActorInput::Command(Does::Replace { by, revision }) => {
+                all.replaced = by.is_some();
+                says.push(json!(Command::Replaced { by, revision }));
+                Vec::new()
+            }
+            ActorInput::Command(Does::Drain(revision)) => {
+                says.push(json!(Command::Drain { revision }));
+                Vec::new()
+            }
+            ActorInput::Delivered(Delivered::Message { payload, .. })
+                if payload.get("handoff").is_some() =>
+            {
+                all.answers.push(serde_json::from_value(payload)?);
+                Vec::new()
+            }
             ActorInput::Command(Does::Refuse(reason)) => {
                 all.refuse = reason;
                 Vec::new()
@@ -286,8 +318,8 @@ impl RustActor for FakeSession {
             ActorInput::Delivered(other) => panic!("{other:?}"),
         };
         let mut decision = Decision::change(all, ());
-        for report in reports {
-            decision.messages.push((notices.clone(), json!(report)));
+        for say in reports.iter().map(|report| json!(report)).chain(says) {
+            decision.messages.push((notices.clone(), say));
         }
         Ok(decision)
     }
@@ -318,10 +350,14 @@ async fn give_to(host: &Host, actor: &str, op: &str, command: &Command) -> Resul
 }
 
 async fn session_does(host: &Host, op: &str, does: Does) -> Result<()> {
+    session_does_as(host, SESSION, op, does).await
+}
+
+async fn session_does_as(host: &Host, session: &str, op: &str, does: Does) -> Result<()> {
     let turn = Turn {
         component: Some("fake-session"),
         input: json!(does),
-        ..request(host.ledger().epoch(), SESSION, op, 0)
+        ..request(host.ledger().epoch(), session, op, 0)
     };
     host.turn_reply(&turn, None).await?;
     Ok(())
@@ -347,6 +383,24 @@ impl NoticeCommands for Decides {
             clear_generation: generation,
         };
         Box::pin(async move { self.give(session, &command).await.map(drop) })
+    }
+
+    fn follow<'a>(&'a self, session: &'a str, page: Page) -> Said<'a, Followed> {
+        let command = Command::from(page);
+        Box::pin(async move { self.give(session, &command).await?.followed() })
+    }
+
+    fn watch<'a>(&'a self, session: &'a str, command: Watches) -> Said<'a, ()> {
+        let command = Command::Watch(command);
+        Box::pin(async move {
+            assert_eq!(self.give(session, &command).await?, Reply::Done);
+            Ok(())
+        })
+    }
+
+    fn handoff<'a>(&'a self, session: &'a str, handoff: Handoff) -> Said<'a, bool> {
+        let command = Command::from(handoff);
+        Box::pin(async move { Ok(self.give(session, &command).await? == Reply::Done) })
     }
 }
 
@@ -382,11 +436,11 @@ fn due_now(host: &Host) -> Result<()> {
 }
 
 /// The transcript settles only IDs of notices.
-fn id(n: usize) -> String {
+pub(crate) fn id(n: usize) -> String {
     format!("call-notice:{n}")
 }
 
-fn tell(n: usize, clear_generation: u64) -> Command {
+pub(crate) fn tell(n: usize, clear_generation: u64) -> Command {
     Command::Tell {
         notice: id(n),
         subject: format!("c{n}"),
@@ -585,8 +639,8 @@ async fn the_transcript_is_read_without_a_gap() -> Result<()> {
         seq: 4,
         completed: true,
     };
-    let gap = give(&host, "f0", &follow(3, 5, vec![], &[])).await;
-    assert!(gap.is_err());
+    let gap = give(&host, "f0", &follow(3, 5, vec![], &[])).await?;
+    assert_eq!(gap, Reply::Behind { next: 0 });
     give(&host, "f1", &follow(0, 4, vec![echo.clone()], &[])).await?;
     // Read again from an earlier row: its echo stays the first one.
     give(&host, "f2", &follow(0, 5, vec![echo, end], &[])).await?;
@@ -649,6 +703,7 @@ fn begin(target: &str, prompt: &str) -> Watches {
     Watches::Begin {
         target: target.into(),
         prompt: prompt.into(),
+        work: watches::work("s", target, prompt).id,
         owner: Some("owner".into()),
         kind: "submit".into(),
         sender_born_ms: Some(1),
@@ -759,6 +814,7 @@ async fn a_result_is_told_once() -> Result<()> {
                                 target,
                                 prompt,
                                 to: to.into(),
+                                born_ms: 7,
                             }
                         }
                     };
@@ -815,7 +871,7 @@ async fn a_result_is_told_once() -> Result<()> {
                 let told = (texts(own, text), texts(other, text));
                 assert_eq!(told, (1, 0), "seed {seed}: {text} of {}", one.prompt);
             }
-            let work = watches::work("a", &one.target, &one.prompt).id;
+            let work = watches::work("s", &one.target, &one.prompt).id;
             let target = session(&host, &format!("session:{}", one.target));
             assert!(target.ended.contains(&work), "seed {seed}: {}", one.prompt);
             assert!(own.ended.contains(&work), "seed {seed}: {}", one.prompt);
@@ -907,6 +963,7 @@ async fn an_idle_target_is_told_once() -> Result<()> {
         target,
         prompt,
         to: "b".into(),
+        born_ms: 7,
     };
     give(&host, "m", &Command::Watch(moved)).await?;
     settle(&host).await?;
@@ -951,18 +1008,77 @@ async fn a_watch_is_not_lost_on_its_way() -> Result<()> {
         target: "t".into(),
         prompt: "p".into(),
         to: "gone".into(),
+        born_ms: 7,
     };
     give(&host, "m", &Command::Watch(moved)).await?;
     assert_eq!(count(&host), 0);
     settle(&host).await?;
     assert_eq!(count(&host), 1);
-    assert_eq!(sessions(&host).held.len(), 1, "it has its lease again");
+    let work = watches::work("s", "t", "p").id;
+    assert!(!sessions(&host).ended.contains(&work), "it has its lease");
     give(&host, "gone", &Command::Forget).await?;
     settle(&host).await?;
     assert_eq!(count(&host), 0);
-    let work = watches::work("s", "t", "p").id;
     assert!(session(&host, "session:t").ended.contains(&work));
     host.shutdown().await?;
+    Ok(())
+}
+
+/// A session is purged as soon as its notices say that nothing is on its way. The
+/// ledger then drops every message that it sent and nobody took yet.
+#[tokio::test]
+async fn a_purge_after_a_move_loses_no_watch() -> Result<()> {
+    for by_session in [false, true] {
+        let dir = tempdir()?;
+        let host = home(dir.path()).await?;
+        for n in 0..2 {
+            let begin = Command::Watch(begin("t", &format!("p{n}")));
+            give(&host, &format!("b{n}"), &begin).await?;
+            let moved = Command::Watch(Watches::Move {
+                target: "t".into(),
+                prompt: format!("p{n}"),
+                to: "b".into(),
+                born_ms: 7,
+            });
+            give(&host, &format!("m{n}"), &moved).await?;
+        }
+        if by_session {
+            session_does(&host, "drain", Does::Drain(1)).await?;
+        }
+        let mut waited = 0;
+        loop {
+            let may_go = if by_session {
+                let drained = HandoffAnswer::Drained { revision: 1 };
+                sessions(&host).answers.contains(&drained)
+            } else {
+                let drain = Command::Drain { revision: 1 };
+                give(&host, &format!("d{waited}"), &drain).await? == Reply::Done
+            };
+            if may_go {
+                break;
+            }
+            if count(&host) == 0 {
+                assert!(sessions(&host).ended.is_empty(), "it holds its leases");
+            }
+            waited += 1;
+            assert!(waited < 100, "it never ends");
+            due_now(&host)?;
+            host.deliver_due().await?;
+        }
+        host.replay_journal(RecoveryEvidence {
+            deleted: &[ACTOR, SESSION],
+            revoked: &[],
+        })?;
+        settle(&host).await?;
+        assert_eq!(
+            host.scalar("SELECT count(*) FROM core_watches_rows WHERE sender='b'"),
+            2,
+            "by the session: {by_session}"
+        );
+        assert_eq!(session(&host, "session:b").held.len(), 2);
+        assert!(session(&host, "session:t").ended.is_empty());
+        host.shutdown().await?;
+    }
     Ok(())
 }
 
@@ -1009,6 +1125,7 @@ async fn a_full_home_takes_watches_that_move() -> Result<()> {
                 target: "t".into(),
                 prompt: format!("p{n}"),
                 to: to.into(),
+                born_ms: 7,
             });
             give(&host, &format!("m{n}"), &moved).await?;
             let other = begin(MOST + n);

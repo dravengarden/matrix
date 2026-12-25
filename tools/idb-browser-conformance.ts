@@ -37,7 +37,7 @@ const ENTRIES: Readonly<Record<string, [string, number, string?]>> = {
   "workspace-picker": ["runWorkspacePickerBrowserConformance", 11],
   "project-placement": ["runProjectPlacementBrowserConformance", 15],
   "sign-in": ["runSignInBrowserConformance", 5],
-  "desktop-composer": ["runDesktopComposerBrowserConformance", 36],
+  "desktop-composer": ["runDesktopComposerBrowserConformance", 37],
   "desktop-composer-ime": ["runComposerImeBrowserConformance", 3, "desktop-composer"],
   "continuity-followups": ["runContinuityFollowupsBrowserConformance", 1, "desktop-viewport"],
   "successor-switch": ["runSuccessorSwitchBrowserConformance", 4, "desktop-viewport"],

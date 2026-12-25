@@ -189,6 +189,16 @@ impl SessionActor {
         hub.actor_may_act(id).map_err(anyhow::Error::msg)
     }
 
+    /// The state as this turn finds it. The Hub knows whether the session is in the
+    /// Trash or on its way there, and an older answer in the state never counts.
+    fn before(&self, id: &str, state: Option<Value>) -> Result<State> {
+        let mut state = load(state)?;
+        if let Some(trash) = self.hub.as_ref().and_then(|hub| hub.trash_facts(id)) {
+            state.in_trash(trash);
+        }
+        Ok(state)
+    }
+
     fn supervise(
         &self,
         id: &str,
@@ -215,7 +225,7 @@ impl SessionActor {
             id,
             generation: known.generation.context("the Hub has this session")?,
             now_ms,
-            before: load(state)?,
+            before: self.before(id, state)?,
             supervision: Some(supervision),
             asked: None,
             by_message: false,
@@ -314,6 +324,7 @@ pub(crate) fn view(session: &str, generation: Option<u64>, state: &State) -> Act
         stop_asked: state.stop_asked,
         settings: state.settings.clone(),
         clear: state.clear.clone(),
+        wakeup: state.wakeup.as_ref().map(|held| held.at_ms),
     }
 }
 
@@ -361,10 +372,14 @@ impl RustActor for SessionActor {
                 || rows::used(db, id, cmid, Use::Ever)?;
             known.messages.extend(taken.then(|| cmid.clone()));
         }
+        if let Some(cmid) = inbox::wakes_as(id, input) {
+            let taken = rows::command(db, id, ClientId::Message(&cmid))?.is_some()
+                || rows::used(db, id, &cmid, Use::Ever)?;
+            known.messages.extend(taken.then_some(cmid));
+        }
         if let Some(command) = inbox::asked(input)? {
             known.work = inbox::Rows::read(db, id, &command)?;
-            let new = matches!(command, ToSession::Tell { .. } | ToSession::Round { .. });
-            if let Some(notice) = &inbox::told(&command).filter(|_| new) {
+            if let Some(notice) = &inbox::told(&command) {
                 let taken = rows::command(db, id, ClientId::Message(notice))?.is_some()
                     || rows::used(db, id, notice, Use::Ever)?;
                 known.messages.extend(taken.then(|| notice.clone()));
@@ -503,7 +518,7 @@ impl RustActor for SessionActor {
                     id,
                     generation: known.generation.context("the Hub has this session")?,
                     now_ms: call.now_ms,
-                    before: load(state)?,
+                    before: self.before(id, state)?,
                 };
                 turn.may_be(&rule)?;
                 // The row says it, and not the caller.
@@ -558,7 +573,7 @@ impl RustActor for SessionActor {
                     id,
                     generation: known.generation.context("the Hub has this session")?,
                     now_ms: call.now_ms,
-                    before: load(state)?,
+                    before: self.before(id, state)?,
                 };
                 let (rule, text) = known.work.rule(command, false);
                 let input = Input {
@@ -824,6 +839,27 @@ impl Turn<'_> {
         new.cmid.clone().filter(|_| has)
     }
 
+    /// The wake of a scheduled draft.
+    fn wake(&self, draft: String, at_ms: i64) -> Result<Value> {
+        Ok(serde_json::to_value(timers::Due {
+            draft,
+            at_ms,
+            generation: self.generation,
+            late: at_ms <= self.now_ms,
+        })?)
+    }
+
+    /// The wake of the wakeup that the agent asked for.
+    fn wakeup(&self, state: &State, at_ms: i64) -> Result<Value> {
+        let held = state.wakeup.as_ref().context("no wakeup is held")?;
+        Ok(serde_json::to_value(timers::WakeupDue {
+            wakeup: held.id.clone(),
+            at_ms,
+            generation: self.generation,
+            late: at_ms <= self.now_ms,
+        })?)
+    }
+
     fn decide(
         self,
         input: Input,
@@ -837,6 +873,11 @@ impl Turn<'_> {
             _ => rows::Stage::Ended,
         };
         let inherited = matches!(input.command, Rule::Inherited { .. });
+        let arms = matches!(input.command, Rule::ArmWakeup { .. });
+        let woken = match &input.command {
+            Rule::WakeupDue { cmid, .. } => Some(cmid.clone()),
+            _ => None,
+        };
         // One that came back late has its text with it.
         let late = match &input.command {
             Rule::CameBack { epoch, parked, .. } => Some((
@@ -862,7 +903,7 @@ impl Turn<'_> {
                 Effect::Put { id } => {
                     let fits = encoded.len() <= snapshot::MAX_BYTES - RESERVED_BYTES;
                     let full = Refused(Refusal::Work(NoWork::Full));
-                    ensure!(fits || self.asked.is_none(), full);
+                    ensure!(fits || (self.asked.is_none() && !arms), full);
                     ensure!(
                         fits || late.is_some() || inherited,
                         "the session has too many prompts and drafts"
@@ -879,15 +920,8 @@ impl Turn<'_> {
                     effects.push(effect);
                     changes.push(row);
                 }
-                Effect::Wake { id, at_ms } => {
-                    let due = timers::Due {
-                        draft: id,
-                        at_ms,
-                        generation: self.generation,
-                        late: at_ms <= self.now_ms,
-                    };
-                    wakes.push((at_ms, serde_json::to_value(due)?));
-                }
+                Effect::Wake { id, at_ms } => wakes.push((at_ms, self.wake(id, at_ms)?)),
+                Effect::WakeUp { at_ms } => wakes.push((at_ms, self.wakeup(&out.state, at_ms)?)),
                 Effect::Notice { notice, row } => changes.push(Change::Notice { notice, row }),
                 Effect::WakeLease { work, at_ms } => {
                     let generation = self.generation;
@@ -916,7 +950,13 @@ impl Turn<'_> {
             stage,
             turn: None,
         }));
-        let message = message.filter(|_| !twice);
+        // It is taken only once the wakeup is a prompt.
+        let became = |cmid: &String| {
+            let is = |item: &Item| item.cmid.as_ref() == Some(cmid);
+            out.state.queue.iter().any(is)
+                || out.state.sent.as_ref().is_some_and(|sent| is(&sent.item))
+        };
+        let message = message.or(woken.filter(became)).filter(|_| !twice);
         changes.extend(message.map(|id| Change::Message { id }));
         changes.extend(request.map(|id| {
             Change::Request {

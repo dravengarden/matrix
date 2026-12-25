@@ -8,7 +8,7 @@
 //! session rollover.
 
 use super::{PostgresStorage, Result, SqliteStorage, StorageBackend, Store};
-use crate::agent_model::{CALL_NOTICE_PREFIX, is_tracked_notice_cmid};
+use crate::agent_model::{BG_COMMAND_NOTICE_PREFIX, CALL_NOTICE_PREFIX, is_tracked_notice_cmid};
 use crate::model::QueuedMessage;
 use crate::store::ledger_place::from_place;
 use crate::store::notices::{
@@ -16,6 +16,7 @@ use crate::store::notices::{
     reads as rows,
 };
 use crate::store::observed_sql as sql;
+use crate::store::tasks::steps::Step;
 use crate::store::transcript_steps::Claim;
 use crate::store::transcripts::Within;
 use anyhow::{Context as _, ensure};
@@ -39,7 +40,7 @@ use tables::{
 };
 pub(in crate::store) use tables::{
     accept_echo_sql, echo_origin_compatible, kind_key, kind_table, notice_kind_or_call,
-    notice_table,
+    notice_table, trusted_origin_list,
 };
 pub use told::ECHO_UNREADABLE;
 
@@ -498,6 +499,18 @@ impl Store {
         echo_seq: Option<u64>,
         now_ms: i64,
     ) -> Result<bool> {
+        let read = match reason {
+            "result_read" => Some(Step::Read),
+            "stopped_by_caller" => Some(Step::StoppedByCaller),
+            _ => None,
+        };
+        if let Some(command) = completion_id.strip_prefix(BG_COMMAND_NOTICE_PREFIX)
+            && let Some(read) = read
+            && let Some(there) = self.moved_command(command, read).await?
+        {
+            // Its actor takes the notice back.
+            return Ok(there.is_some());
+        }
         let _here = self
             .change_notice_in_main(notice_kind_or_call(completion_id))
             .await?;

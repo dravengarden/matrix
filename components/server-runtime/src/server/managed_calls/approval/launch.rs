@@ -113,6 +113,12 @@ pub(super) async fn enqueue_notice(
     outcome: ApprovalNoticeOutcome,
     text: &str,
 ) {
+    if let Some(store) = &state.store
+        && !matches!(store.notices_tell_themselves().await, Ok(false))
+    {
+        // The parent hears of it from its notices, or after the next start.
+        return;
+    }
     let parent = &row.parent_session_id;
     let Some(owner) = state
         .hub

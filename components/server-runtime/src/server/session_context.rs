@@ -2,12 +2,14 @@
 //! effects; only an explicit, revision-fenced send can consume them.
 use super::*;
 use crate::core::SessionInfo;
+use crate::server::session_births::{Place, Seed};
 use crate::session_context::{Context, Delivery, Injection, Link, NextAgent, Source};
 
 mod cancel;
 pub(super) mod fork;
-mod inheritance;
+pub(super) mod inheritance;
 pub mod lineage;
+pub mod passing;
 pub mod rollover;
 pub mod settlement;
 pub use cancel::cancel;
@@ -472,8 +474,19 @@ pub fn apply_overrides(
     config: &serde_json::Map<String, serde_json::Value>,
     owner_authorized: bool,
 ) -> Result<(), String> {
+    // The actor of a new session began with them.
+    choose(&state.hub, destination, config, owner_authorized)
+}
+
+/// Save these choices. `hub` has the session.
+pub fn choose(
+    hub: &Hub,
+    destination: &str,
+    config: &serde_json::Map<String, serde_json::Value>,
+    owner_authorized: bool,
+) -> Result<(), String> {
     for (config_id, value) in config {
-        state.hub.set_owner_config_preference(
+        hub.set_owner_config_preference(
             destination,
             config_id.clone(),
             value.clone(),
@@ -752,7 +765,7 @@ fn advance_applied(context: &mut Context) -> Result<(), String> {
     Ok(())
 }
 
-async fn creation_error(response: Response) -> String {
+pub async fn creation_error(response: Response) -> String {
     let status = response.status();
     let fallback = format!("Session creation refused (HTTP {})", status.as_u16());
     let Ok(bytes) = axum::body::to_bytes(response.into_body(), 4096).await else {
@@ -880,6 +893,11 @@ async fn prepare_target(
             context_sources: vec![],
             reserved_id: Some(target_id.clone()),
             retained_auth_generation: None,
+            // What waits in the source follows, by a transaction of the main Store.
+            seed: Seed {
+                place: Place::Hub,
+                ..Seed::default()
+            },
         };
         let response = crate::server::agents::policy::CONTINUATION
             .scope(
@@ -1462,6 +1480,10 @@ pub async fn continue_here(
                 Err("No session continues this one".to_owned())
             }
         });
+    if result.is_ok() {
+        // What it says is not lost: the settlement goes on with it.
+        passing::follow(&state, &id).await;
+    }
     match result {
         Ok(()) => Json(serde_json::json!({
             "session": state.hub.session_info(&id).map(|info| info.meta.for_client()),

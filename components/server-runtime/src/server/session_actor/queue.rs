@@ -94,6 +94,11 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Queues<B, E> {
                 heads.insert(session, None);
                 continue;
             }
+            // Nothing leaves there, and a restore brings it back here.
+            if hub.session_is_trashed(&session) {
+                heads.insert(session, None);
+                continue;
+            }
             let state = host.actor_state(&format!("{PREFIX}{session}"), scope)?;
             // One session that cannot be read must not stop the others.
             let first = match load(state) {

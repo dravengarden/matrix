@@ -27,13 +27,13 @@ use crate::machine_protocol::{
     FORK_WORKSPACE_MODE_PROTOCOL_VERSION, MachineWorkspace, SUBAGENT_LAUNCH_POLICY_PROTOCOL_VERSION,
 };
 use crate::runtime_wire::{SubagentLaunchPolicy, SwarmLaunchPolicy};
-use crate::store::NoticeDeliveryState;
 use crate::store::subagents::{
     AdmitSubagentStart, AdmitSubagentStartOutcome, AdmitSubagentTurn, AdmitSubagentTurnOutcome,
     SubagentDefinitionRecord, SubagentSessionRecord, SubagentState, SubagentStopTarget,
     SubagentTurnState, SubagentWorkspaceMode, UpsertSubagentDefinition,
     UpsertSubagentDefinitionOutcome, completion_id_for_subagent_turn,
 };
+use crate::store::{NoticeDeliveryState, session_fence as fence};
 use crate::supervisor::SessionOwner;
 pub const SUBAGENT_UPDATE: &str = "cowboy_subagent";
 
@@ -485,6 +485,9 @@ fn map_start_outcome(
             "account_unavailable",
             "provider account is disabled, suspended, or revoking",
         )),
+        AdmitSubagentStartOutcome::ParentHasMoved => {
+            Err(SubagentError::new(fence::HAS_MOVED, fence::NO_NEW_WORK))
+        }
         AdmitSubagentStartOutcome::ParentActiveLimit => Err(SubagentError::new(
             "parent_active_limit",
             "maximum 4 active durable subagents per parent reached",
