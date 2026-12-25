@@ -334,15 +334,15 @@ pub(in crate::store) fn open_read_only(home: &Path) -> Result<Option<Connection>
 }
 
 /// What the ledger under `home` says of the domain, through the open one if there is
-/// one: `None` without a file, else like `says`.
-fn look<D: Domain>(home: &Path, ledger: Option<&Ledger>) -> Result<Option<Option<bool>>> {
+/// one: whether there is a ledger at all, and then like `says`.
+fn look<D: Domain>(home: &Path, ledger: Option<&Ledger>) -> Result<(bool, Option<bool>)> {
     let table = moved_table::<D>();
-    match ledger {
-        Some(ledger) => ledger.read(|db| says(db, &table)).map(Some),
-        None => {
-            let db = open_read_only(home)?;
-            db.map(|db| says(&db, &table)).transpose()
-        }
+    if let Some(ledger) = ledger {
+        return Ok((true, ledger.read(|db| says(db, &table))?));
+    }
+    match open_read_only(home)? {
+        Some(db) => Ok((true, says(&db, &table)?)),
+        None => Ok((false, None)),
     }
 }
 
@@ -650,10 +650,10 @@ impl Store {
                 let ledger = ledger.get().cloned();
                 spawn_blocking(move || look::<D>(&home, ledger.as_ref())).await?
             }
-            None => Ok(None),
+            None => Ok((false, None)),
         };
-        let any_ledger = matches!(&found, Ok(Some(_)));
-        Ok(match (found.map(Option::flatten), mark.as_deref(), home) {
+        let any_ledger = matches!(&found, Ok((true, _)));
+        Ok(match (found.map(|(_, said)| said), mark.as_deref(), home) {
             (Ok(Some(true)), mark, Some(path)) => {
                 if mark != Some(MOVED) {
                     self.set_moved_mark::<D>(Some(MOVED)).await?;

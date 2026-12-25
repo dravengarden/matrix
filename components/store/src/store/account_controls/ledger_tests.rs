@@ -491,7 +491,7 @@ async fn a_killed_move_leaves_all_holds_in_one_place() {
 }
 
 /// The main Store as a copy from before the move has it: no mark and no guard.
-async fn older_copy(dir: &Path) {
+fn older_copy(dir: &Path) {
     let guards = "SELECT name FROM sqlite_schema WHERE type='trigger' AND name GLOB '*_moved_*'
         AND tbl_name IN ('provider_account_controls','provider_account_fences',
                          'provider_account_restores','provider_account_unobserved_files')";
@@ -544,7 +544,7 @@ async fn a_restored_main_store_takes_no_change_of_the_old_holds() {
             DomainPlace::Unreadable,
         ),
     ] {
-        older_copy(dir).await;
+        older_copy(dir);
         // A process that does not look for a ledger.
         let other = main_store(dir).await;
         let next = main_store(dir).await;
