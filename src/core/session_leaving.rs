@@ -76,6 +76,10 @@ impl Leaving {
             rule_status: rule_status(status),
             interrupted_by_restart: false,
             stop: stop::State::default(),
+            editing: None,
+            editing_epoch: 0,
+            wakeup: None,
+            unattended: 0,
             settings: Vec::new(),
             awaited: BTreeSet::new(),
         }
