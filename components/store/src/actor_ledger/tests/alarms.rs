@@ -124,6 +124,30 @@ fn a_slowed_lane_that_goes_quiet_ends_once_and_the_next_storm_is_told_again() ->
 }
 
 #[test]
+fn a_note_ends_by_itself_even_where_a_hold_would_wait_for_the_owner() -> Result<()> {
+    let dir = tempdir()?;
+    let mut home = open(dir.path())?;
+    let use_all = |home: &mut HomeWriter| -> Result<()> {
+        home.use_up("session:x", Source::Actor("notices:x".into()))?;
+        for _ in 0..40 {
+            guard::prompts::charge(&home.db, "session:x", now_ms())?;
+        }
+        Ok(())
+    };
+    // The ledger is not marked for the guard, so nothing waits.
+    use_all(&mut home)?;
+    assert_eq!(home.end_recovered_holds(now_ms())?, 0);
+    let day = 24 * 3_600_000;
+    assert_eq!(home.end_recovered_holds(now_ms() + day)?, 2);
+
+    home.enforce_guard()?;
+    use_all(&mut home)?;
+    assert_eq!(home.end_recovered_holds(now_ms() + day)?, 0);
+    assert_eq!(guard::holds(&home.db)?.len(), 2);
+    Ok(())
+}
+
+#[test]
 fn a_recovery_by_use_ends_the_note_and_the_hold() -> Result<()> {
     let dir = tempdir()?;
     let mut home = open(dir.path())?;

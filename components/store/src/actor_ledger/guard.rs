@@ -637,9 +637,9 @@ fn end_alarms(tx: &Connection, hold: i64, now: i64) -> Result<()> {
     Ok(())
 }
 
-/// Holds that are over although nobody has used their lane since: they go on by
-/// themselves, and at least half of the balance is back, as [`Balance::charge`] asks for.
-/// What waits for the owner is never one of them.
+/// Holds that are over although nobody has used their lane since: at least half of the
+/// balance is back, and they go on by themselves or were only noted, as
+/// [`Balance::charge`] asks for. What waits for the owner is never one of them.
 ///
 /// # Errors
 /// When the ledger cannot be read.
@@ -648,15 +648,18 @@ pub fn recovered_holds(db: &Connection, now: i64) -> Result<Vec<i64>> {
     // The whole Home first, so that a long list does not keep it.
     for hold in select(
         db,
-        &format!("WHERE until_ms<={now} ORDER BY actor,id LIMIT 1000"),
+        &format!("WHERE until_ms<={now} OR enforced=0 ORDER BY actor,id LIMIT 1000"),
     )? {
         let limit = match hold.reason {
             HoldReason::Home => HOME,
+            HoldReason::NewActors => NEW_ACTORS,
+            HoldReason::Prompts => prompts::limit(&hold.actor),
             HoldReason::Lane => match Source::parse(&hold.source) {
                 Some(source) => source.limit(),
                 None => continue,
             },
-            _ => continue,
+            // They hold nothing.
+            HoldReason::Attempts | HoldReason::FailedTurns => continue,
         };
         let used = used(db, (&hold.actor, &hold.source), limit, now)?;
         if used < limit.points * POINT / 2 {
