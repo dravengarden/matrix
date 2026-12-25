@@ -3,7 +3,7 @@ import { Box, ButtonBase, Typography } from "@mui/material";
 import ChevronRight from "@mui/icons-material/ChevronRight";
 import ExpandMore from "@mui/icons-material/ExpandMore";
 import PendingActionsOutlined from "@mui/icons-material/PendingActionsOutlined";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect } from "react";
 import { useArrivalPressGuard } from "../arrivalPressGuard";
 import { haptic } from "../haptic";
 import {
@@ -23,6 +23,7 @@ import {
   uiSize,
   useUiTokens,
 } from "../ui";
+import { useSettledState } from "../settledState";
 import { DelegatedInputRows } from "../transcript/DelegatedInputRows";
 import {
   type DelegatedInput,
@@ -203,7 +204,7 @@ export function DelegatedInputsStrip({
 }): React.JSX.Element | null {
   const inputs = useDelegatedInputs(sessionId);
   const pressGuard = useArrivalPressGuard(delegatedInputsIdentity(inputs));
-  const [dismissedKeysBySession, setDismissedKeysBySession] = useState<
+  const [dismissedKeysBySession, setDismissedKeysBySession] = useSettledState<
     Record<string, ReadonlySet<string>>
   >({});
 

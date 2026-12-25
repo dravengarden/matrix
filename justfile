@@ -147,6 +147,14 @@ desktop-keyboard-acceptance ENDPOINT OUT:
 desktop-perf-profile ENDPOINT="http://127.0.0.1:9222" OUT="/tmp/cowboy-desktop-perf" *DATA:
     bun tools/desktop-perf-profile.ts "{{ENDPOINT}}" "{{OUT}}" {{DATA}}
 
+# Desktop WebKit click and typing latency in the pinned Playwright WebKit, with
+# the commits behind each click. No bundle measures this checkout; to compare,
+# pass label=fixture.js pairs, which alternate. Waits for a quiet host and
+# fails when a run was noisy. Options: tools/webkit-perf-lab.ts.
+[positional-arguments]
+webkit-perf-lab *ARGS:
+    bun tools/webkit-perf-lab.ts "$@"
+
 desktop-performance-ab ENDPOINT OUT:
     bun tools/desktop-performance-ab.ts "{{ENDPOINT}}" "{{OUT}}"
 

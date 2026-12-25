@@ -17,6 +17,7 @@ import { desktopRecentItems, recordDesktopVisit, useDesktopVisits } from "../des
 import { sessionsRailGroups } from "../desktop/sessionsRailGroups";
 import {
   desktopRootKey,
+  desktopTabs,
   normalizeDesktopTabs,
   pruneDesktopTabs,
   updateDesktopTabs,
@@ -157,6 +158,41 @@ function useWorkspacePinProjection(surface: "desktop" | "touch", folders: Sessio
   return { docs, workspacePins, workspaceDocs };
 }
 
+/** Opens a tab for the item on screen, right of the tab it was reached from. */
+function useDesktopTabArrival({
+  surface,
+  sessionsForView,
+  parents,
+  pendingCreatedSession,
+  workspaceItemKey,
+  tabOpenedFrom,
+}: {
+  surface: "desktop" | "touch";
+  sessionsForView: SessionMeta[];
+  parents: ReadonlyMap<string, string>;
+  pendingCreatedSession: SessionMeta | null;
+  workspaceItemKey: string | null;
+  tabOpenedFrom: React.MutableRefObject<string | null>;
+}): (id: string) => void {
+  const openTab = (key: string): void => {
+    const from = tabOpenedFrom.current ? desktopRootKey(tabOpenedFrom.current, parents) : null;
+    tabOpenedFrom.current = key;
+    if (from === key && desktopTabs().tabs.some((tab) => tab.key === key)) return;
+    updateDesktopTabs((state) => withDesktopTab(normalizeDesktopTabs(state, parents), key, from, { activeWorkKeys: currentTabWork(parents, pendingCreatedSession) }));
+  };
+  useLayoutEffect(() => {
+    if (surface === "desktop" && workspaceItemKey) openTab(workspaceItemKey);
+  }, [surface, workspaceItemKey, parents, pendingCreatedSession]);
+  // A pick opens its tab and visit with the selection, so one render shows all
+  // three. The effects cover every other arrival and find nothing left to do.
+  return (id: string): void => {
+    if (surface !== "desktop" || !sessionsForView.some((session) => session.id === id)) return;
+    const key = desktopRootKey(id, parents);
+    openTab(key);
+    recordDesktopVisit(key);
+  };
+}
+
 export function useAppDesktopTabsAndVisits(args: {
   surface: "desktop" | "touch";
   sessions: SessionMeta[];
@@ -240,16 +276,9 @@ export function useAppDesktopTabsAndVisits(args: {
       updateDesktopTabs((state) => normalizeDesktopTabs(state, parents));
     }
   }, [surface, parents, desktopTabState]);
-  useLayoutEffect(() => {
-    if (surface !== "desktop" || !workspaceItemKey) return;
-    const from = tabOpenedFrom.current ? desktopRootKey(tabOpenedFrom.current, parents) : null;
-    if (from === workspaceItemKey && desktopTabState.tabs.some((tab) => tab.key === workspaceItemKey)) {
-      tabOpenedFrom.current = workspaceItemKey;
-      return;
-    }
-    tabOpenedFrom.current = workspaceItemKey;
-    updateDesktopTabs((state) => withDesktopTab(normalizeDesktopTabs(state, parents), workspaceItemKey, from, { activeWorkKeys: currentTabWork(parents, pendingCreatedSession) }));
-  }, [surface, workspaceItemKey, parents, pendingCreatedSession]);
+  const arriveAtSession = useDesktopTabArrival({
+    surface, sessionsForView, parents, pendingCreatedSession, workspaceItemKey, tabOpenedFrom,
+  });
   const workspaceItemExists = useCallback(
     (key: string): boolean => {
       if (isEvalsTabKey(key)) return true;
@@ -304,5 +333,6 @@ export function useAppDesktopTabsAndVisits(args: {
     desktopTabItems,
     desktopVisitKeys,
     tabOpenedFrom,
+    arriveAtSession,
   };
 }

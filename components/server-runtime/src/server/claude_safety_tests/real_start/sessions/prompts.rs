@@ -416,6 +416,13 @@ fn a_prompt_that_no_frame_had_waits_in_the_queue_after_a_lost_connection() {
     process(async {
         let controller = runs(dir, &machine).await;
         record_without_a_worker(&controller, dir, &machine).await;
+        // This case loses the connection while the Controller can still record
+        // the result. The separate kill test covers a crash before settlement.
+        controller.disconnect();
+        until("the disconnected launch settles", async || {
+            in_ledger(dir).execution == "Stopped"
+        })
+        .await;
         controller.end(End::Crash).await;
     });
     gone(dir);

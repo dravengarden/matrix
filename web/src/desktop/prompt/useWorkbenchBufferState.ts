@@ -5,6 +5,7 @@ import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } fro
 import type { QueuedMessage } from "../../store/types";
 import { confirmedPending, notify, waitForPendingEdit } from "../useDesktopStoreControllers";
 import { recoverPendingEditId } from "../../pendingEditStore";
+import { useSettledState } from "../../settledState";
 import { setActiveVimOwner } from "../../vimModeStore";
 import { fireLabel } from "../../scheduleTime";
 import type { DesktopPendingBufferHandle } from "../DesktopPendingBufferEditor";
@@ -365,7 +366,7 @@ function useResolvedBuffer(
     [activeBuffer, drafts, queue],
   );
   useEffect(() => {
-    setActiveBuffer({ kind: "new" });
+    setActiveBuffer((buffer) => (buffer.kind === "new" ? buffer : { kind: "new" }));
     resetPending();
   }, [sessionId]);
   useEffect(() => {
@@ -400,8 +401,8 @@ export function useWorkbenchBufferState({
   closingRef: React.RefObject<boolean>;
   companion: Pick<ReturnType<typeof usePromptCompanion>, "returnToCompose" | "returnFromEdit">;
 }) {
-  const [activeBuffer, setActiveBuffer] = useState<DesktopPromptBuffer>({ kind: "new" });
-  const [pendingSwitch, setPendingSwitch] = useState<{
+  const [activeBuffer, setActiveBuffer] = useSettledState<DesktopPromptBuffer>({ kind: "new" });
+  const [pendingSwitch, setPendingSwitch] = useSettledState<{
     buffer: DesktopPromptBuffer;
     insertAfter: boolean;
     handle: DesktopPendingBufferHandle;

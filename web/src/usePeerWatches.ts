@@ -10,6 +10,7 @@ import {
 } from "./api/peerWatchesApi";
 import { peerWatchReads } from "./peerWatchReads";
 import type { SessionAwaiting, SessionMeta } from "./protocol";
+import { jsonValueEqual } from "./sessionIdentity";
 import { type State, useConnected, useStoreSelector } from "./store";
 
 const EMPTY: readonly PeerWatch[] = [];
@@ -42,7 +43,9 @@ function start(sessionId: string): Subscription {
       return last.watches;
     },
     (watches) => {
-      subscription.snapshot = last.watches === watches ? last : EMPTY_SNAPSHOT;
+      const next = last.watches === watches ? last : EMPTY_SNAPSHOT;
+      if (jsonValueEqual(subscription.snapshot, next)) return;
+      subscription.snapshot = next;
       for (const listener of subscription.listeners) listener();
     },
   );
