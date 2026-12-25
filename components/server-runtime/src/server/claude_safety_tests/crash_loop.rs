@@ -38,7 +38,7 @@ const ONE_START: Duration = Duration::from_secs(18);
 /// Between two starts, less what a busy host may lose.
 const APART: Duration = Duration::from_secs(14);
 /// Longer than any case here.
-const LONG: Duration = Duration::from_secs(600);
+pub(super) const LONG: Duration = Duration::from_secs(600);
 
 fn uptime(boot: &str, seconds: u64) -> Uptime {
     Uptime {
@@ -63,7 +63,7 @@ async fn with_overdue_wakeups(directory: &Path, machine: &Machine) -> HubControl
     controller
 }
 
-fn shows_the_loop(controller: &HubController, session: &str) -> bool {
+pub(super) fn shows_the_loop(controller: &HubController, session: &str) -> bool {
     let meta = controller.hub().session_info(session).unwrap().meta;
     meta.resource_wait.as_deref() == Some(CRASH_LOOP)
         && meta.resource_wait_kind == Some(ResourceWaitKind::Transient)
@@ -140,7 +140,7 @@ async fn say_as(controller: &HubController, caller: &RequestCaller, session: &st
 }
 
 /// This process crashed twice before, and has nothing to do.
-async fn looping(directory: &Path, machine: &Machine, run: Duration) -> HubController {
+pub(super) async fn looping(directory: &Path, machine: &Machine, run: Duration) -> HubController {
     for second in 0..2 {
         let controller = start(directory, machine, uptime("a", second), LONG).await;
         controller.end(End::Crash).await;
@@ -149,7 +149,7 @@ async fn looping(directory: &Path, machine: &Machine, run: Duration) -> HubContr
 }
 
 /// `browser`: the credential is the login cookie of a person.
-fn signed_in(caller: RequestCaller, browser: bool) -> AuthenticatedProductRequest {
+pub(super) fn signed_in(caller: RequestCaller, browser: bool) -> AuthenticatedProductRequest {
     let cookie = ProductUserSession {
         token_hash: "token".into(),
         session_id: "browser".into(),

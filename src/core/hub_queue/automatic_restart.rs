@@ -101,11 +101,15 @@ impl Hub {
         });
     }
 
-    /// The same for a prompt that is on its way to the worker.
+    /// The same for a prompt that is on its way to the worker. That of an actor is
+    /// no person's: it keeps its ID, but nothing says how it came.
     #[must_use]
     pub fn asked_dispatch(&self, session: &str, cmid: Option<&str>) -> Asked {
         let record = cmid.and_then(|cmid| self.prompt_dispatch_record(session, cmid));
-        Asked::of(cmid, record.map(|record| record.trigger).as_ref())
+        match Asked::of(cmid, record.map(|record| record.trigger).as_ref()) {
+            Asked::Person(id) if self.actor_carries(session, &id) => Asked::Other,
+            asked => asked,
+        }
     }
 
     /// `row` is admitted now: remember it if a person sends it by hand.

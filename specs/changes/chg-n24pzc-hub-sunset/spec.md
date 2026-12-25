@@ -1418,6 +1418,7 @@ back at once.
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/prompts.rs::a_prompt_whose_outcome_is_missing_or_unreadable_never_leaves_by_itself`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/actor/after_restarts.rs::prompts_that_never_left_start_in_turn_after_a_restart`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/actor/after_restarts.rs::prompts_that_never_left_wait_for_the_hold_after_a_restart`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/actor/after_restarts.rs::prompts_that_never_left_wait_for_the_end_of_a_crash_loop`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/prompts.rs::a_prompt_whose_record_is_refused_leaves_once_after_a_restart_alike_in_the_hub`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/prompts.rs::a_prompt_returned_by_a_lost_connection_meets_a_live_worker_alike_in_the_hub`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/prompts.rs::a_resume_wakes_only_a_sleeping_worker_alike_in_the_hub_and_with_an_actor`

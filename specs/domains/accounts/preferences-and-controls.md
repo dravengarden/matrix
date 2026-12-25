@@ -248,6 +248,8 @@ runs on the single Machine that host policy pins.
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/crash_loop.rs::a_planned_restart_does_not_end_a_loop_early`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/crash_loop.rs::a_call_waits_with_the_worker_of_its_child`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/crash_loop.rs::a_call_that_waits_can_be_cancelled`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/actor/after_restarts.rs::prompts_that_never_left_wait_for_the_end_of_a_crash_loop`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/actor/after_restarts.rs::an_actor_starts_nothing_by_hand_in_a_crash_loop`
 - Verified-by: `test:components/server-accounts/src/server/provider_accounts/controls/crash_brake.rs::a_record_that_cannot_be_used_brakes`
 - Verified-by: `test:components/server/tests/controller_lifecycle.rs::only_a_start_after_a_kill_is_unplanned`
 - Verified-by: `test:src/project_placement.rs::controller_rejects_repeated_anthropic_pins_before_rollback`
