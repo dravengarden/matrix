@@ -287,7 +287,7 @@ impl Store {
         self.finish_provider_grant(owner, intent, generation).await
     }
 
-    async fn finish_provider_grant(
+    pub(super) async fn finish_provider_grant(
         &self,
         owner: &str,
         intent: &Receipt,

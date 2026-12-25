@@ -20,6 +20,9 @@ pub mod portable;
 pub mod revocation;
 pub mod transitions;
 
+#[cfg(test)]
+mod contract_tests;
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 #[allow(clippy::struct_excessive_bools)] // Independent, versioned admission facts.
