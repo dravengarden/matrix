@@ -743,6 +743,7 @@
   "components/server-runtime/src/server/managed_calls/approval/durable.rs": {
     "call:mark_approval_admitted": 1,
     "call:mark_approval_policy_applied": 1,
+    "call:record_approval_of_actor": 1,
     "call:record_pending_approval": 1,
     "setting:SESSION_TOOLS_PREFIX": 1
   },
@@ -753,6 +754,11 @@
   },
   "components/server-runtime/src/server/managed_calls/approval/recovery.rs": {
     "call:record_occurrence": 1
+  },
+  "components/server-runtime/src/server/managed_calls/approval/waiting_launch.rs": {
+    "call:push": 1,
+    "call:withdraw_approvals_of_deleted": 1,
+    "call:withdraw_deferred_approval": 1
   },
   "components/server-runtime/src/server/managed_calls/coordinator.rs": {
     "call:clear_epoch": 1,
@@ -778,6 +784,10 @@
     "setting:SESSION_CREATED_BY_PREFIX": 2,
     "setting:SESSION_SPAWNED_FROM_PREFIX": 2,
     "setting:SESSION_TURN_GRANTS_PREFIX": 1
+  },
+  "components/server-runtime/src/server/managed_calls/leased.rs": {
+    "call:admit_launched_managed_call": 1,
+    "call:admit_leased_managed_call": 1
   },
   "components/server-runtime/src/server/managed_calls/moved_session.rs": {
     "call:settle_after_turn": 1,
@@ -905,7 +915,6 @@
     "ordering:pending_commit_lock": 1
   },
   "components/server-runtime/src/server/peer_notices/handoff.rs": {
-    "call:admit_peer_watch": 1,
     "call:remove_queued_by_cmid": 1,
     "call:submit_peer_notice": 1
   },
@@ -916,8 +925,14 @@
   "components/server-runtime/src/server/peer_notices/inline.rs": {
     "call:arm_startup_cleanup": 1
   },
+  "components/server-runtime/src/server/peer_notices/leased.rs": {
+    "call:admit_leased_peer_watch": 1,
+    "call:admit_peer_watch": 1,
+    "call:delete_peer_watch": 2,
+    "call:record_told_peer_notice": 1
+  },
   "components/server-runtime/src/server/peer_notices/recovery.rs": {
-    "call:admit_peer_watch": 2,
+    "call:admit_peer_watch": 1,
     "call:delete_peer_watch": 2,
     "call:drain_peer_notice": 1,
     "call:note_startup_failure_cleanup": 1,
@@ -1622,6 +1637,7 @@
     "call:move_receipts_as": 2
   },
   "components/store/src/store/agent_api_operations/peer_watches.rs": {
+    "call:admit_leased_peer_watch": 1,
     "call:update_peer_watch": 2
   },
   "components/store/src/store/agents.rs": {
@@ -1971,12 +1987,18 @@
     "ordering:folders": 2
   },
   "components/store/src/store/managed_calls/approvals.rs": {
-    "call:bump_revision": 5,
+    "call:bump_revision": 6,
     "call:insert_approval_notice": 2,
+    "call:record_pending_approval": 1,
+    "call:withdraw_all_moved": 1,
+    "call:withdraw_moved": 1,
     "sql:delete_from:managed_call_approvals": 1,
     "sql:insert_into:managed_call_approval_revisions": 2,
     "sql:insert_into:managed_call_approvals": 1,
-    "sql:update:managed_call_approvals": 8
+    "sql:update:managed_call_approvals": 9
+  },
+  "components/store/src/store/managed_calls/approvals/steps.rs": {
+    "call:take_all_back": 1
   },
   "components/store/src/store/managed_calls/notice_delivery.rs": {
     "call:update_pending": 2,
@@ -2001,6 +2023,7 @@
     "sql:update:sessions": 2
   },
   "components/store/src/store/managed_calls/place.rs": {
+    "call:admit_in_home": 2,
     "call:admit_managed_call_in_turn": 1
   },
   "components/store/src/store/memory_settings_migration.rs": {
@@ -2449,7 +2472,7 @@
     "sql:delete_from:settings": 2,
     "sql:insert_into:settings": 1,
     "sql:update:session_folders": 1,
-    "sql:update:sessions": 2
+    "sql:update:sessions": 3
   },
   "components/store/src/store/session_trash/marks.rs": {
     "call:write_trash_state": 1,
@@ -3030,6 +3053,7 @@
   "src/core/hub_queue/missed_timers.rs": {
     "call:arm_draft_timer": 1,
     "call:arm_wakeup_timer": 1,
+    "call:persist_steer_reservations": 1,
     "call:publish_pending_snapshot": 1,
     "call:settle_timers": 1,
     "ordering:sessions": 1
@@ -3358,6 +3382,7 @@
     "call:reserve_trash_items": 1,
     "call:reserve_trash_items_inner": 3,
     "call:restore_items_checked": 1,
+    "call:settle_restored": 1,
     "call:settle_timers": 1,
     "call:settle_trash": 4,
     "call:sync_broadcast": 3,

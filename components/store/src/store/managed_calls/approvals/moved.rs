@@ -10,6 +10,9 @@ use crate::store::{
     managed_calls::ledger::{CallTables, approval_reads as rows},
 };
 
+/// The commit of a withdrawal says so when it finds a call for the same request.
+pub(in crate::store::managed_calls) const CALL_WAS_FASTER: &str = "the call was recorded meanwhile";
+
 /// The answer of the actor. `None`: the parent does not take it.
 type Answer = Option<Reply>;
 
@@ -125,6 +128,45 @@ impl Store {
                 Some(other) => bail!("the approvals answered {other:?}"),
             },
         )
+    }
+
+    /// A call that was recorded at the same moment makes the actor look again.
+    pub(super) async fn withdraw_moved(
+        &self,
+        parent: &str,
+        approval: &str,
+        notice: &ApprovalNoticeInput,
+        now_ms: i64,
+    ) -> Result<DeferredSettlement> {
+        let step = || Step::Withdraw {
+            approval: approval.into(),
+            notice: notice.clone(),
+        };
+        let answer = match self.tell_approvals(parent, true, now_ms, step()).await {
+            Err(error) if format!("{error:#}").contains(CALL_WAS_FASTER) => {
+                self.tell_approvals(parent, true, now_ms, step()).await?
+            }
+            answer => answer?,
+        };
+        Ok(match answer {
+            None => DeferredSettlement::ParentUnavailable,
+            Some(Reply::Done { changed: true }) => DeferredSettlement::Settled,
+            Some(Reply::Done { changed: false }) => DeferredSettlement::NotPending,
+            Some(other) => bail!("the approvals answered {other:?}"),
+        })
+    }
+
+    pub(super) async fn withdraw_all_moved(
+        &self,
+        parent: &str,
+        now_ms: i64,
+    ) -> Result<Vec<String>> {
+        let step = Step::WithdrawAll;
+        match self.tell_approvals(parent, false, now_ms, step).await? {
+            None => Ok(Vec::new()),
+            Some(Reply::Withdrawn { approvals }) => Ok(approvals),
+            Some(other) => bail!("the approvals answered {other:?}"),
+        }
     }
 
     pub(super) async fn expire_moved(&self, now_ms: i64) -> Result<Vec<String>> {

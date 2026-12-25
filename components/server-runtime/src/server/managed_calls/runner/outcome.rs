@@ -5,7 +5,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::{AppState, Step, Store, advance, deliver_images, output_schema, result_value};
-use crate::core::{Hub, ManagedTurn, SessionMeta};
+use crate::core::{Hub, ManagedTurn, SessionMeta, WorkOwner};
 use crate::managed_calls::lifecycle::{CallError, Record, State};
 use crate::store::agent_api_operations::peer_watches::PeerWatch;
 use crate::store::eval_facts::{
@@ -488,9 +488,10 @@ pub(in crate::server) fn record_executor(
 /// closing gets none; the durable completion ledger and call-scoped id absorb
 /// repeated submissions across restarts and native session rollover.
 pub(in crate::server::managed_calls) async fn notify_parent(
-    state: &super::AppState,
+    state: &std::sync::Arc<super::AppState>,
     record: &Record,
 ) {
+    super::super::leased::ended(state, record);
     notify_parent_in(&state.hub, state.store.as_ref(), record).await;
 }
 
@@ -499,7 +500,9 @@ pub(in crate::server::managed_calls) async fn notify_parent_in(
     store: Option<&crate::store::Store>,
     record: &Record,
 ) {
-    if !super::super::wait_observation::wants_notice(record) {
+    if !super::super::wait_observation::wants_notice(record)
+        || hub.work_owner(&record.placement.parent_session_id) != WorkOwner::Hub
+    {
         return;
     }
     // A call in the ledger told its parent together with its end.
@@ -548,10 +551,14 @@ pub(in crate::server::managed_calls) async fn on_result_read_in(
     store: Option<&crate::store::Store>,
     record: &Record,
 ) -> anyhow::Result<()> {
-    if !record.state.terminal() || !super::super::wait_observation::wants_notice(record) {
+    let parent = &record.placement.parent_session_id;
+    // An actor is asked for its notice (`leased::result_read`).
+    if !record.state.terminal()
+        || !super::super::wait_observation::wants_notice(record)
+        || hub.work_owner(parent) != WorkOwner::Hub
+    {
         return Ok(());
     }
-    let parent = &record.placement.parent_session_id;
     let completion_id = crate::store::completion_id_for_call(&record.call_id);
     // Finding 12: serialize durable consumption and exact queue removal with
     // non-delivery requeues and runner admission under `pending_commit_lock`.

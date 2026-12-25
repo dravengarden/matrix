@@ -951,8 +951,8 @@ pub async fn continue_run(
         .and_then(|s| crate::provider_account::ProviderAccountId::try_from(s.to_owned()).ok());
     let runtime_machine_id = (rev.runtime_machine_id != rev.execution_machine_id)
         .then(|| rev.runtime_machine_id.clone());
-    let cwd =
-        (!rev.workspace_canonical_path.is_empty()).then(|| rev.workspace_canonical_path.clone());
+    // A creation knows a project by its ID.
+    let cwd = (!rev.workspace_id.is_empty()).then(|| rev.workspace_id.clone());
     let title = format!("Continue: {}", auto.title);
     let seed_text = format!(
         "Continuing from Automation `{}` (run `{}` · state: `{}`)\n\nHeadline: {}\n\n{}",

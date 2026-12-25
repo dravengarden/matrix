@@ -15,7 +15,7 @@ mod placement;
 pub(super) mod placement_tests;
 mod push;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;

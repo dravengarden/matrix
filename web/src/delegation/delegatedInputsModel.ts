@@ -152,7 +152,7 @@ export function delegatedCallChoices(input: CallApprovalInput): (DelegatedChoice
       ? approval.requests === 1 ? "Allow once" : "Allow these calls"
       : decision === "session"
       ? "Allow for this task"
-      : "Deny",
+      : approval.reason === "launch_waiting" ? "Cancel" : "Deny",
     reject: decision === "decline",
   }));
 }
