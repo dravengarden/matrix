@@ -1,0 +1,44 @@
+{
+  "actorId": "code-observations:sample",
+  "initialState": null,
+  "turns": [
+    {
+      "nowMs": 1,
+      "opId": "page",
+      "input": {
+        "facts": [
+          {
+            "tag": "summary",
+            "files": []
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "summary",
+            "value": {
+              "coverage": "agent_observed_files",
+              "state": "unobserved",
+              "tracked": 0,
+              "observed": 0,
+              "counts": null,
+              "files": []
+            }
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 2,
+      "opId": "bad",
+      "input": {
+        "facts": [
+          {}
+        ]
+      },
+      "expect": "refuse"
+    }
+  ]
+}
