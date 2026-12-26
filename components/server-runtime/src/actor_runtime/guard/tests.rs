@@ -820,9 +820,9 @@ async fn the_owner_is_told_of_holds_only_what_the_next_process_knows() {
     let told = files.incidents();
     assert_eq!(told.len(), 1);
     files.store(&told);
-    for step in 3..6 {
-        doubts.pass(now + STUCK * step).await;
-    }
+    // The first look finds that it is stored, and the next one takes it from the list.
+    doubts.pass(now + STUCK * 3).await;
+    doubts.pass(now + STUCK * 3).await;
     assert!(files.incidents().is_empty());
 
     let shown = store.holds_doubt().await.unwrap().unwrap();
@@ -830,10 +830,10 @@ async fn the_owner_is_told_of_holds_only_what_the_next_process_knows() {
     let settled = store.settle_holds(crate::store::Keep::Main, accept, &[], 1);
     settled.await.unwrap();
     store.execute_for_test(refuse).await.unwrap();
-    doubts.pass(now + STUCK * 6).await;
+    doubts.pass(now + STUCK * 4).await;
     assert!(files.incidents().is_empty(), "the end is not noted");
     store.execute_for_test(works).await.unwrap();
-    doubts.pass(now + STUCK * 7).await;
+    doubts.pass(now + STUCK * 5).await;
     let ended = vec![(told[0].0.clone(), "resolved".to_owned())];
     assert_eq!(files.incidents(), ended);
 }

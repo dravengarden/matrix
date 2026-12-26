@@ -87,6 +87,8 @@ pub(in crate::store) trait Settle: Domain<Rows: serde::Serialize> {
     /// Remove every row, and the one in `core_<NAME>_moved`, with all that the ledger
     /// still wanted to do for them.
     fn clear(tx: &CoreTx<'_, Self>) -> Result<()>;
+    /// What this process has to know besides, before anybody can use the rows again.
+    fn settled(_store: &Store, _keep: Keep) {}
 }
 
 /// What the ledger has.
@@ -220,6 +222,13 @@ impl Store {
         }))
     }
 
+    /// The rows of the ledger, also of one that is in doubt. `None` if it has none, or
+    /// cannot be read.
+    pub(in crate::store) async fn rows_in_ledger<D: Settle>(&self) -> Result<Option<D::Rows>> {
+        let both = self.both_sides::<D>().await?.ok();
+        Ok(both.and_then(|both| both.home).map(|home| home.rows))
+    }
+
     /// What a person has to choose from, `None` while there is nothing to choose.
     /// `accept` stands for exactly these rows. Works without an open Home.
     pub(in crate::store) async fn doubt<D: Settle>(&self, with: &D::With) -> Result<Option<Value>> {
@@ -255,7 +264,8 @@ impl Store {
     }
 
     /// What a person has chosen last: the side, the generation of the ledger's rows,
-    /// `accept`, the time, and in `both_sides` the file with the rows from before. It says nothing about whether the choice was completed.
+    /// `accept`, the time, and in `both_sides` the file with the rows from before. It says
+    /// nothing about whether the choice was completed.
     pub(in crate::store) async fn last_choice<D: Settle>(&self) -> Result<Option<Value>> {
         let StorageBackend::Sqlite(db) = &self.backend else {
             return Ok(None);
@@ -331,13 +341,15 @@ impl Store {
             choice["both_sides"] = path.display().to_string().into();
         }
         self.note_choice::<D>(choice).await?;
-        *place = match keep {
+        let settled = match keep {
             Keep::Main => {
                 self.settle_on_main(both, rows).await?;
                 Source::Main
             }
             Keep::Home => Source::Home(self.settle_on_home(both, rows).await?),
         };
+        D::settled(self, keep);
+        *place = settled;
         tracing::warn!(domain = D::NAME, ?keep, "a person has settled a domain");
         Ok(())
     }

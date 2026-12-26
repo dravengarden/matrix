@@ -131,15 +131,8 @@ fn definition() -> crate::store::reader_floor::AgentRevision {
     .unwrap()
 }
 
-async fn settle(
-    store: &Store,
-    home: &OpenedHomeAdmission,
-    keep: Keep,
-    accept: &Value,
-) -> Result<()> {
-    let ledger = home.service.ledger().await.unwrap();
-    let accept = accept.as_str().unwrap();
-    Box::pin(store.settle_catalog(&ledger, keep, accept)).await
+async fn settle(store: &Store, keep: Keep, accept: &Value) -> Result<()> {
+    Box::pin(store.settle_catalog(keep, accept.as_str().unwrap())).await
 }
 
 fn names(list: &Value) -> Vec<&str> {
@@ -160,16 +153,16 @@ async fn an_older_ledger_takes_no_agent_away() {
         ledger_rows(dir),
     );
     for _ in 0..2 {
-        let (store, home) = start(dir).await;
+        let (store, _home) = start(dir).await;
         let difference = is_refused(&store).await;
         assert_eq!(names(&difference["home"]["loses"]["agents"]), ["new"]);
         assert_eq!(difference["home"]["loses"]["bound_sessions"], 1);
         assert_eq!(names(&difference["main"]["loses"]["agents"]), [""; 0]);
         assert_eq!(difference["main"]["loses"]["bound_sessions"], 0);
         // Neither without having seen it, nor against a session.
-        let blind = settle(&store, &home, Keep::Main, &json!("x")).await;
+        let blind = settle(&store, Keep::Main, &json!("x")).await;
         assert!(blind.unwrap_err().to_string().contains("look at them"));
-        let error = settle(&store, &home, Keep::Home, &difference["accept"]).await;
+        let error = settle(&store, Keep::Home, &difference["accept"]).await;
         let error = error.unwrap_err().to_string();
         assert!(error.contains("1 sessions are bound"), "{error}");
         assert!(store.main_catalog().await.unwrap() == main);
@@ -178,7 +171,7 @@ async fn an_older_ledger_takes_no_agent_away() {
     }
     let (store, home) = start(dir).await;
     let difference = is_refused(&store).await;
-    settle(&store, &home, Keep::Main, &difference["accept"])
+    settle(&store, Keep::Main, &difference["accept"])
         .await
         .unwrap();
     assert_eq!(store.catalog_domain_place().await, DomainPlace::Main);
@@ -317,7 +310,7 @@ async fn a_main_store_from_before_the_move_asks_a_person() {
     assert_eq!(difference["files"]["main"]["status"], "restored", "{from}");
     assert_eq!(names(&difference["home"]["loses"]["agents"]), [""; 0]);
     assert_eq!(names(&difference["main"]["loses"]["agents"]), ["new"]);
-    settle(&store, &home, Keep::Home, &difference["accept"])
+    settle(&store, Keep::Home, &difference["accept"])
         .await
         .unwrap();
     assert!(ledger_rows(dir) == ledger, "{from}");
@@ -337,10 +330,10 @@ async fn an_agent_without_sessions_is_lost_only_by_choice() {
     let dir = dir.path();
     let agent = two_backups(dir, false).await;
     restore(dir, None, Some("early"));
-    let (store, home) = start(dir).await;
+    let (store, _home) = start(dir).await;
     let difference = is_refused(&store).await;
     assert_eq!(names(&difference["home"]["loses"]["agents"]), ["new"]);
-    settle(&store, &home, Keep::Home, &difference["accept"])
+    settle(&store, Keep::Home, &difference["accept"])
         .await
         .unwrap();
     assert!(store.agent(OWNER, &agent).await.unwrap().is_none());
@@ -357,9 +350,9 @@ async fn a_ledger_from_before_the_move_is_lost_until_a_person_chooses() {
     assert_eq!(store.catalog_domain_place().await, DomainPlace::Lost);
     assert!(store.agents(OWNER).await.is_err());
     let difference = store.catalog_difference().await.unwrap().unwrap();
-    let to_home = settle(&store, &home, Keep::Home, &difference["accept"]).await;
+    let to_home = settle(&store, Keep::Home, &difference["accept"]).await;
     assert!(to_home.is_err());
-    settle(&store, &home, Keep::Main, &difference["accept"])
+    settle(&store, Keep::Main, &difference["accept"])
         .await
         .unwrap();
     assert!(store.agent(OWNER, &agent).await.unwrap().is_some());

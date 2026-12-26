@@ -3896,13 +3896,14 @@ and in the mark of the main Store, behind a colon.
   A row that was deleted in between stops the way back, and the ledger gives it back.
   A choice after a restore is compared in the same way with what the person saw.
 - **An end that cannot be noted** makes the catalog unavailable until the next start,
-  which finds out where it is. Nobody can choose a side until then.
+  which finds out where it is. A choice until then cannot change what was decided.
 - **A ledger without rows** ends a move only if it is the one of that move. It notes the
   generation (`core_begun_moves`) before the mark. An older copy does not have it, so a
   person decides.
-- **Choosing the main Store.** Until the ledger has agreed, the mark is one that fits to no
-  ledger, so a start asks again. What the ledger still owes goes in the commit that
-  removes its rows, and not before.
+- **Choosing a side** works as for every other domain, see "The same choice for every
+  other domain". No row of either side changes. The main Store can always go on; the
+  ledger cannot if a session of the main Store is bound to an Agent that it lacks. What
+  the ledger still owes goes in the commit that removes its rows, and not before.
 
 PostgreSQL has no such fence. No installation there has moved its catalog.
 
@@ -3912,8 +3913,8 @@ PostgreSQL has no such fence. No installation there has moved its catalog.
 - Verified-by: `test:components/server-runtime/src/server/catalog/tests/restored/orders.rs::a_choice_does_not_cover_a_row_that_is_deleted_afterwards`
 - Verified-by: `test:components/server-runtime/src/server/catalog/tests/restored/orders.rs::no_row_of_the_catalog_is_added_or_changed_during_a_move`
 - Verified-by: `test:components/server-runtime/src/server/catalog/tests/restored/orders.rs::an_older_empty_ledger_does_not_end_a_move`
-- Verified-by: `test:components/server-runtime/src/server/catalog/tests/restored/orders.rs::a_killed_choice_is_made_again_or_is_over`
-- Verified-by: `test:components/server-runtime/src/server/catalog/tests/restored/orders.rs::a_failed_choice_changes_nothing`
+- Verified-by: `test:components/server-runtime/src/server/catalog/tests/restored/orders.rs::a_killed_choice_is_made_again`
+- Verified-by: `test:components/server-runtime/src/server/catalog/tests/restored/orders.rs::a_failed_choice_changes_no_row`
 - Verified-by: `test:components/server-runtime/src/server/catalog/tests/restored/orders.rs::an_end_that_is_not_noted_closes_the_catalog`
 - Verified-by: `test:components/server-runtime/src/server/catalog/tests/restored/orders.rs::a_killed_way_back_leaves_all_rows_or_none`
 
@@ -5903,13 +5904,17 @@ loses, and `accept`. The choice is
 
 ##### The same choice for every other domain, and the purge of a session
 
-Every domain that moves with a generation uses the choice above, except the catalog,
-which has its own because the main Store keeps a copy of it that follows.
+Every domain that moves with a generation uses the choice above, also the catalog.
+No domain with this choice moves on a host before the purge of a session and an end date
+also reach the files in `before-choices`.
 
 - A person can always go on with one side. A domain refuses a choice only while work goes
   on that ends by itself, never for what its rows say. If both sides have different rows
   of one ID, the kept side goes on. What has begun there becomes uncertain, and nothing
   repeats it.
+- No such domain moves, in either direction, unless the main Store refuses every change of
+  all its tables while both stores have the rows. Domains that move together all have
+  generations.
 - Before anything changes, the main Store notes the choice with the generation, and a
   file in `before-choices` beside the ledger gets the rows of both sides. A person removes
   it. It is in no backup of Matrix, and a later purge of a session does not change it.
@@ -5920,6 +5925,9 @@ which has its own because the main Store keeps a copy of it that follows.
   Store has noted the purge. Without that note, or with an actor, they stay.
 - Verified-by: `test:components/store/src/store/ledger_place/model_tests.rs::a_person_can_always_choose_one_side`
 - Verified-by: `test:components/store/src/store/ledger_place/model_tests.rs::a_choice_is_refused_after_a_change_and_during_work`
+- Verified-by: `test:components/store/src/store/ledger_place/model_tests.rs::no_domain_has_forgotten_a_table`
+- Verified-by: `test:components/store/src/store/ledger_place/model_tests.rs::a_domain_does_not_move_with_another_fence`
+- Verified-by: `test:components/store/src/store/ledger_place/model_tests.rs::a_domain_without_generations_takes_no_other_along`
 - Verified-by: `test:components/store/src/store/ledger_place/model_tests.rs::a_purge_goes_through_after_the_move`
 - Verified-by: `test:components/store/src/store/ledger_place/model_tests.rs::a_purge_goes_through_after_a_choice`
 - Verified-by: `test:components/store/src/store/ledger_place/model_tests.rs::rows_stay_without_a_purge_and_with_an_actor`
