@@ -198,7 +198,7 @@ async fn prepare<D: Domain>(
     store.set_mark(&preparation::<D>(), Some(&token)).await
 }
 
-fn check(store: &Store) -> Result<()> {
+fn observed(store: &Store) -> Result<(Option<i64>, Option<i64>)> {
     ensure!(
         matches!(store.backend, StorageBackend::Sqlite(_)),
         "SQLite required"
@@ -207,17 +207,31 @@ fn check(store: &Store) -> Result<()> {
         !store.reset_timers_may_run(),
         "reset timers already started"
     );
-    for file in [DataFile::Main, DataFile::Ledger] {
-        ensure!(
-            !store.origins.restored_since(file, None),
-            "unobserved or restored database requires operator reconciliation"
-        );
-    }
-    Ok(())
+    let epoch = |file| {
+        store
+            .origins
+            .last_restore(file)
+            .context("unobserved database")
+    };
+    Ok((epoch(DataFile::Main)?, epoch(DataFile::Ledger)?))
+}
+
+fn restore_key<D: Domain>() -> String {
+    format!("{}_restore", D::NAME)
 }
 
 async fn locate<D: Back<Rows = Rows>>(store: &Store, ledger: &Ledger) -> Result<Location> {
-    check(store)?;
+    let current = observed(store)?;
+    let recorded = store.mark(&restore_key::<D>()).await?;
+    let reviewed: (Option<i64>, Option<i64>) = recorded
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()?
+        .unwrap_or_default();
+    ensure!(
+        current == reviewed,
+        "restored database requires operator reconciliation"
+    );
     let look = ledger.clone();
     let (path, there, returned, prepared) = tokio::task::spawn_blocking(move || {
         look.read(|db| {
@@ -336,6 +350,30 @@ async fn give_back<D: Back<Rows = Rows>>(store: &Store, ledger: &Ledger) -> Resu
 }
 
 impl Group {
+    /// Explicit operator acknowledgement after reconciling this group's rows.
+    /// Both epochs must still match the files reviewed. This records evidence
+    /// only. It never changes a schedule, the timer gate or the independent
+    /// withdrawal check in `restored_resets`. Ownership must still be verified.
+    pub async fn acknowledge_restore(
+        self,
+        store: &Store,
+        main: Option<i64>,
+        ledger: Option<i64>,
+    ) -> Result<()> {
+        let _guard = store.quota_admission.startup.lock().await;
+        ensure!(
+            main.is_some() || ledger.is_some(),
+            "no restore to acknowledge"
+        );
+        ensure!(observed(store)? == (main, ledger), "restore epochs changed");
+        let key = match self {
+            Self::Resets => restore_key::<Resets>(),
+            Self::Admission => restore_key::<Admission>(),
+        };
+        let value = serde_json::to_string(&(main, ledger))?;
+        store.set_mark(&key, Some(&value)).await
+    }
+
     /// Read the committed owner before any timer or admission. Refuse a
     /// restored or unobserved file until a person reconciles it.
     pub async fn locate(self, store: &Store, ledger: &Ledger) -> Result<Location> {

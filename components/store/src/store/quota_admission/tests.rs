@@ -478,19 +478,58 @@ async fn killed_transfers_can_move_again() -> Result<()> {
 
 #[tokio::test]
 async fn recorded_restores_allow_only_the_reviewed_epochs() -> Result<()> {
-    let start = Start::new().await?;
-    start.store.origins.suppose(DataFile::Main, Some(7));
-    let group = Group::Resets;
-    assert!(group.locate(&start.store, &start.ledger).await.is_err());
-    start
-        .store
-        .set_mark("quota_actions_restore", Some("[7,null]"))
-        .await?;
-    assert_eq!(
-        group.locate(&start.store, &start.ledger).await?,
-        Location::Main
-    );
-    start.store.origins.suppose(DataFile::Main, Some(8));
-    assert!(group.locate(&start.store, &start.ledger).await.is_err());
+    for group in [Group::Resets, Group::Admission] {
+        let start = Start::new().await?;
+        let rows = start.rows(group).await?;
+        let store = &start.store;
+        let ledger = &start.ledger;
+        store.origins.suppose(DataFile::Main, Some(7));
+        assert!(group.locate(store, ledger).await.is_err());
+        assert!(
+            group
+                .acknowledge_restore(store, Some(6), None)
+                .await
+                .is_err()
+        );
+        group.acknowledge_restore(store, Some(7), None).await?;
+        assert_eq!(group.locate(store, ledger).await?, Location::Main);
+        let reopened = Start::open(start.dir.path(), "main").await?;
+        reopened.origins.suppose(DataFile::Main, Some(7));
+        assert_eq!(group.locate(&reopened, ledger).await?, Location::Main);
+        assert_eq!(start.rows(group).await?, rows);
+        assert!(!store.reset_timers_may_run());
+        let withdrawals: i64 = start.db.query_row(
+            "SELECT count(*) FROM settings WHERE key='reset_schedules:restore'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(withdrawals, 0);
+        start.import(group).await?;
+        store.origins.suppose(DataFile::Ledger, Some(3));
+        assert!(group.locate(store, ledger).await.is_err());
+        assert!(group.export(store, ledger).await.is_err());
+        group.acknowledge_restore(store, Some(7), Some(3)).await?;
+        assert_eq!(
+            group.locate(store, ledger).await?,
+            Location::Home(rows.clone())
+        );
+        group.export(store, ledger).await?;
+        assert_eq!(start.rows(group).await?, rows);
+        store.origins.suppose(DataFile::Main, Some(8));
+        assert!(group.locate(store, ledger).await.is_err());
+        assert!(
+            group
+                .acknowledge_restore(store, Some(7), Some(3))
+                .await
+                .is_err()
+        );
+        store.origins.forget(DataFile::Ledger);
+        assert!(
+            group
+                .acknowledge_restore(store, Some(8), None)
+                .await
+                .is_err()
+        );
+    }
     Ok(())
 }
