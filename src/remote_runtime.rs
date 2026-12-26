@@ -43,6 +43,8 @@ mod context_fence_tests;
 mod declarations;
 mod deferred_notice_receipts;
 #[cfg(test)]
+mod late_echo_tests;
+#[cfg(test)]
 mod moved_output_tests;
 #[cfg(test)]
 mod restart_replay_tests;
