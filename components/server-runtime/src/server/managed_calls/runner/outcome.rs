@@ -69,9 +69,11 @@ pub(super) async fn finish_turn(
                 )
         });
     let mut result = result_value(&turn.final_text, stop_reason, parsed.as_ref());
-    if release {
-        super::super::release::bind(record, &mut result);
-    }
+    let binding_error = if release {
+        super::super::release::bind(record, &mut result)
+    } else {
+        None
+    };
     // A structured review whose verdict was dropped for size is never
     // completed, whether or not it is base-scoped.
     let truncated_review = (scoped_review || (wants_schema && record.purpose.is_review()))
@@ -108,7 +110,8 @@ pub(super) async fn finish_turn(
         image_error,
         wants_schema && parsed.is_none(),
         incomplete_review,
-    );
+    )
+    .or(binding_error);
     advance(state, store, record, move |next| {
         next.result = Some(result);
         apply_turn_outcome(next, code, error);
