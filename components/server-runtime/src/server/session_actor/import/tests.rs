@@ -56,6 +56,7 @@ mod delegation;
 mod editing;
 mod held_prompts;
 mod holds;
+mod providers;
 mod trash;
 mod wakeups;
 
@@ -63,7 +64,7 @@ const S: &str = "sess-1";
 const SCOPE: &str = "owner/session";
 const DUE: i64 = 4_000_000_000_000;
 
-pub(super) struct Desk {
+pub(in crate::server) struct Desk {
     pub store: Store,
     pub hub: Hub,
     pub host: Arc<Host>,
@@ -135,7 +136,7 @@ fn rows_of(rows: &[Value]) -> Vec<QueuedMessage> {
 
 /// What a session has when it wants to move.
 #[derive(Default)]
-pub(super) struct Seed {
+pub(in crate::server) struct Seed {
     queue: Vec<Value>,
     drafts: Vec<Value>,
     settings: Vec<(&'static str, Value)>,
@@ -144,17 +145,21 @@ pub(super) struct Seed {
 
 impl Desk {
     pub async fn new(seed: Seed) -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        let desk = Self::for_provider(tempfile::tempdir().unwrap(), "codex").await;
+        desk.seed(seed).await;
+        desk
+    }
+
+    async fn for_provider(dir: tempfile::TempDir, provider: &str) -> Self {
         let store = store(dir.path()).await;
         let machine = "INSERT OR IGNORE INTO
             machines(id,display_name,connection_mode,platform,architecture)
             VALUES ('local','Local','outbound_wss','linux','x86_64')";
         store.execute_for_test(machine).await.unwrap();
         let desk = Self::open(store, dir).await;
-        desk.create(S, "codex").await;
+        desk.create(S, provider).await;
         let runtime = RemoteRuntime::for_test(desk.hub.clone(), vec![worker(S, "running")]);
         desk.router.install("local".into(), runtime);
-        desk.seed(seed).await;
         desk
     }
 
@@ -174,7 +179,7 @@ impl Desk {
 
     /// The Store as a second start sees it, with the ledger of this test, until
     /// every session is there. No Machine connects.
-    pub async fn start(&self, copy: &Path) -> Start {
+    pub(super) async fn start(&self, copy: &Path) -> Start {
         self.flushed().await;
         let clock = Instant::now();
         let store = store(copy).await;
@@ -527,6 +532,13 @@ const REPEATS: &[&str] = &[
     "removed",
     "recovery-lost",
 ];
+
+#[tokio::test]
+async fn edge_view_follows_both_directions() {
+    let desk = Desk::new(full()).await;
+    crate::server::client_ws::edge_view::tests::round_trip(desk.moves(), S).await;
+    desk.end().await;
+}
 
 #[tokio::test]
 async fn a_session_goes_to_its_actor_and_back_without_a_change() {

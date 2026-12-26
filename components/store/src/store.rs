@@ -129,6 +129,7 @@ pub use managed_calls::{
 };
 mod card_reads;
 mod creation_receipts;
+pub use creation_receipts::home::ReceiptDomain;
 pub mod operation_probe;
 pub mod portolan;
 pub mod preferences;
