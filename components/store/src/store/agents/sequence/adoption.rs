@@ -20,11 +20,10 @@ async fn everything(store: &Store) -> Vec<String> {
         "SELECT id||'|'||folder_revision||'|'||defaults_json FROM session_folders ORDER BY id",
         "SELECT proof_id||'|'||operation_id||'|'||digest FROM portolan_approvals ORDER BY 1",
     ] {
-        let found: Vec<String> = match &store.backend {
-            StorageBackend::Postgres(db) => sql::query_scalar(query).fetch_all(&db.pool).await,
-            StorageBackend::Sqlite(db) => sql::query_scalar(query).fetch_all(&db.pool).await,
-        }
-        .unwrap();
+        let found: Vec<String> = sql::query_scalar(query)
+            .fetch_all(&store.sqlite().pool)
+            .await
+            .unwrap();
         lines.extend(found);
     }
     lines

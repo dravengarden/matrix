@@ -11,7 +11,7 @@ use std::sync::atomic::Ordering;
 
 use anyhow::{Context as _, Result};
 
-use super::{StorageBackend, Store, sql};
+use super::{Store, sql};
 use crate::file_origin::DataFile;
 
 /// The last restore of the main Store that the schedules have dealt with.
@@ -130,9 +130,7 @@ impl Store {
             return Ok(Some(ResetNotice::Paused(message)));
         }
         // Only an SQLite Store withdraws after a restore.
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            return Ok(None);
-        };
+        let db = self.sqlite();
         if scheduled {
             return Ok(None);
         }
@@ -152,9 +150,7 @@ impl Store {
     /// `None` if the file should have been observed and was not.
     async fn withdraw_restored_resets(&self, now_ms: i64) -> Result<Option<Vec<String>>> {
         // Nobody can observe PostgreSQL.
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            return Ok(Some(Vec::new()));
-        };
+        let db = self.sqlite();
         let Some(last_restore) = self.origins.last_restore(DataFile::Main) else {
             // Nor a Store in memory, but that has no copy to restore.
             let in_memory = db.durable_database_path().is_none();
@@ -198,9 +194,7 @@ impl Store {
     }
 
     async fn log_stopped_resets(&self, message: &str, now_ms: i64) -> Result<()> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            return Ok(());
-        };
+        let db = self.sqlite();
         let mut tx = sql::immediate(&db.pool, "settings::stopped_resets").await?;
         log(&mut tx, ("failed", message), now_ms).await?;
         Ok(sql::commit(tx).await?)

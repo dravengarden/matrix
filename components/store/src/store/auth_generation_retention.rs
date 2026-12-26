@@ -1,6 +1,6 @@
 //! Account-scoped credential retention snapshots. These are pins and
 //! supersession evidence, not session admission or a login operation.
-use super::{StorageBackend, Store};
+use super::Store;
 use crate::provider_account::ProviderAccountId;
 use crate::store::observed_sql as sql;
 use anyhow::{Context as _, Result, ensure};
@@ -28,10 +28,8 @@ impl Store {
                    UNION SELECT s.machine_id, a.provider, a.provider_account_id, a.provider_auth_generation \
                    FROM session_agents a JOIN sessions s ON s.id=a.session_id \
                    WHERE a.provider_auth_generation IS NOT NULL";
-        let rows: Vec<(String, String, String, i64)> = match &self.backend {
-            StorageBackend::Postgres(db) => sql::query_as(sql).fetch_all(&db.pool).await?,
-            StorageBackend::Sqlite(db) => sql::query_as(sql).fetch_all(&db.pool).await?,
-        };
+        let rows: Vec<(String, String, String, i64)> =
+            sql::query_as(sql).fetch_all(&self.sqlite().pool).await?;
         rows.into_iter()
             .map(|(machine, provider, account, generation)| {
                 let generation = u64::try_from(generation)?;
@@ -55,10 +53,8 @@ impl Store {
         &self,
     ) -> Result<Vec<NativeAuthRetentionSnapshot>> {
         let sql = "SELECT owner_user_id, account_id, machine_id FROM provider_native_generations";
-        let scopes: Vec<(String, String, String)> = match &self.backend {
-            StorageBackend::Postgres(db) => sql::query_as(sql).fetch_all(&db.pool).await?,
-            StorageBackend::Sqlite(db) => sql::query_as(sql).fetch_all(&db.pool).await?,
-        };
+        let scopes: Vec<(String, String, String)> =
+            sql::query_as(sql).fetch_all(&self.sqlite().pool).await?;
         let mut snapshots = Vec::with_capacity(scopes.len());
         for (owner, account, machine_id) in scopes {
             let account_id: ProviderAccountId = account.parse().map_err(anyhow::Error::msg)?;
@@ -234,24 +230,12 @@ mod tests {
         });
         let query = "UPDATE provider_login_operations SET value=$1 WHERE owner_user_id=$2 AND operation_id='first'";
         let encoded = serde_json::to_string(&first).unwrap();
-        match &store.backend {
-            StorageBackend::Postgres(db) => {
-                sql::query(query)
-                    .bind(&encoded)
-                    .bind(owner)
-                    .execute(&db.pool)
-                    .await
-                    .unwrap();
-            }
-            StorageBackend::Sqlite(db) => {
-                sql::query(query)
-                    .bind(&encoded)
-                    .bind(owner)
-                    .execute(&db.pool)
-                    .await
-                    .unwrap();
-            }
-        }
+        sql::query(query)
+            .bind(&encoded)
+            .bind(owner)
+            .execute(&store.sqlite().pool)
+            .await
+            .unwrap();
         let current = NativeAuthRetentionSnapshot {
             machine_id: "hawk".into(),
             provider_id: "claude-code".into(),

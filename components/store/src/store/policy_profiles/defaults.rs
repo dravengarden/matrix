@@ -2,7 +2,7 @@
 //! truth for routing, including ordering, null resets and effort defaults.
 use super::{EffectivePolicy, Floor, Input, registry::Resource, snapshot::canonical};
 use crate::store::{
-    PostgresStorage, SqliteStorage, StorageBackend, Store,
+    SqliteStorage, Store,
     agents::{home::change::Change, source::ProfileHead},
     observed_sql as sql,
     portolan::defaults,
@@ -61,84 +61,78 @@ pub fn project([tools, _, budget]: &[Value; 3]) -> Result<EffectivePolicy> {
 
 const HEAD: &str = "SELECT revision,payload,digest FROM policy_profiles WHERE owner_user_id=$1 AND id=$2 ORDER BY revision DESC LIMIT 1";
 
-macro_rules! shadow {
-    ($storage:ty,$backend:ty) => {
-        impl $storage {
-            /// Returns the change of the catalog, if there is one.
-            pub(in crate::store) async fn shadow_defaults(
-                &self,
-                tx: &mut sqlx::Transaction<'_, $backend>,
-                owner: &str,
-                provider: &str,
-            ) -> Result<Option<Change>> {
-                let id = identity(owner, provider)?;
-                let mut values = [Value::Null, Value::Null, Value::Null];
-                let mut revisions = [0i64; 3];
-                for (i, key) in defaults::keys(provider).into_iter().enumerate() {
-                    if let Some((revision, value)) =
-                        sql::query_as("SELECT revision,value FROM settings WHERE key=$1")
-                            .bind(key)
-                            .fetch_optional(&mut **tx)
-                            .await?
-                    {
-                        revisions[i] = revision;
-                        values[i] = value;
-                    }
-                }
-                let content = crate::digest::hex_sha256(canonical(&values)?.as_bytes());
-                let resolved = defaults::effective(provider, values)?;
-                let resource = Resource::Defaults {
-                    revisions,
-                    content,
-                    policy: project(&resolved)?,
-                };
-                let prior: Option<(i64, String, String)> = sql::query_as(HEAD)
-                    .bind(owner)
-                    .bind(&id)
+impl SqliteStorage {
+    /// Returns the change of the catalog, if there is one.
+    pub(in crate::store) async fn shadow_defaults(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        owner: &str,
+        provider: &str,
+    ) -> Result<Option<Change>> {
+        let id = identity(owner, provider)?;
+        let mut values = [Value::Null, Value::Null, Value::Null];
+        let mut revisions = [0i64; 3];
+        for (i, key) in defaults::keys(provider).into_iter().enumerate() {
+            if let Some((revision, value)) =
+                sql::query_as("SELECT revision,value FROM settings WHERE key=$1")
+                    .bind(key)
                     .fetch_optional(&mut **tx)
-                    .await?;
-                let expected = if let Some((n, payload, digest)) = prior {
-                    ensure!(
-                        crate::digest::hex_sha256(payload.as_bytes()) == digest,
-                        "invalid defaults profile"
-                    );
-                    let (
-                        1,
-                        Resource::Defaults {
-                            revisions: previous,
-                            ..
-                        },
-                    ) = serde_json::from_str::<(u8, Resource)>(&payload)?
-                    else {
-                        anyhow::bail!("invalid defaults profile")
-                    };
-                    if previous == revisions {
-                        ensure!(
-                            resource.payload()? == (digest, payload),
-                            "defaults parity mismatch"
-                        );
-                        return Ok(None);
-                    }
-                    if previous.iter().zip(revisions).any(|(old, new)| *old > new) {
-                        return Ok(None);
-                    }
-                    n
-                } else {
-                    0
-                };
-                self.append_resource(tx, owner, &resource, Some((&id, expected)), false)
-                    .await?;
-                Ok(Some(Change::Defaults {
-                    id,
-                    resource: Box::new(resource),
-                    expected,
-                }))
+                    .await?
+            {
+                revisions[i] = revision;
+                values[i] = value;
             }
         }
-    };
+        let content = crate::digest::hex_sha256(canonical(&values)?.as_bytes());
+        let resolved = defaults::effective(provider, values)?;
+        let resource = Resource::Defaults {
+            revisions,
+            content,
+            policy: project(&resolved)?,
+        };
+        let prior: Option<(i64, String, String)> = sql::query_as(HEAD)
+            .bind(owner)
+            .bind(&id)
+            .fetch_optional(&mut **tx)
+            .await?;
+        let expected = if let Some((n, payload, digest)) = prior {
+            ensure!(
+                crate::digest::hex_sha256(payload.as_bytes()) == digest,
+                "invalid defaults profile"
+            );
+            let (
+                1,
+                Resource::Defaults {
+                    revisions: previous,
+                    ..
+                },
+            ) = serde_json::from_str::<(u8, Resource)>(&payload)?
+            else {
+                anyhow::bail!("invalid defaults profile")
+            };
+            if previous == revisions {
+                ensure!(
+                    resource.payload()? == (digest, payload),
+                    "defaults parity mismatch"
+                );
+                return Ok(None);
+            }
+            if previous.iter().zip(revisions).any(|(old, new)| *old > new) {
+                return Ok(None);
+            }
+            n
+        } else {
+            0
+        };
+        self.append_resource(tx, owner, &resource, Some((&id, expected)), false)
+            .await?;
+        Ok(Some(Change::Defaults {
+            id,
+            resource: Box::new(resource),
+            expected,
+        }))
+    }
 }
-shadow!(PostgresStorage, sqlx::Postgres);
-shadow!(SqliteStorage, sqlx::Sqlite);
 
 impl Store {
     /// Let the profile in the ledger follow the defaults of a provider, which
@@ -150,20 +144,21 @@ impl Store {
         provider: &str,
     ) -> Result<()> {
         let turn = self.change_catalog().await?;
-        macro_rules! follow {
-            ($db:expr) => {{
-                let mut tx = $db
-                    .policy_write_tx("policy_profiles::follow_defaults")
+        {
+            let mut tx = self
+                .sqlite()
+                .policy_write_tx("policy_profiles::follow_defaults")
+                .await?;
+            if let Some(change) = self
+                .sqlite()
+                .shadow_defaults(&mut tx, owner, provider)
+                .await?
+            {
+                self.sqlite()
+                    .commit_catalog(tx, &turn, owner, change, &[])
                     .await?;
-                if let Some(change) = $db.shadow_defaults(&mut tx, owner, provider).await? {
-                    $db.commit_catalog(tx, &turn, owner, change, &[]).await?;
-                }
-            }};
-        }
-        match &self.backend {
-            StorageBackend::Postgres(db) => follow!(db),
-            StorageBackend::Sqlite(db) => follow!(db),
-        }
+            }
+        };
         Ok(())
     }
 

@@ -20,7 +20,7 @@ use crate::{
     actor_ledger::{Connection, CoreTables, CoreTx, Ledger, ObjectRef},
     ledger_format,
     store::{
-        StorageBackend, Store,
+        Store,
         ledger_place::{Domain, DomainPlace, Home, LedgerUnavailable, Place, Return, has, main},
         session_presence::Missing,
     },

@@ -18,7 +18,7 @@ use crate::{
     actor_ledger::{Connection, CoreTables, CoreTx, Ledger},
     ledger_format,
     store::{
-        StorageBackend, Store,
+        Store,
         ledger_place::{Domain, Home, Place, main},
         observed_sql as sql,
     },

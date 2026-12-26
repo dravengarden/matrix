@@ -119,7 +119,7 @@ Source: `components/sqlite-observe/src/{hooks,timeout,origin}.rs`,
 
 - Verified-by: `test:components/sqlite-observe/src/tests.rs::sqlite_observe_count_based_schedule`
 - Verified-by: `test:components/sqlite-observe/src/tests.rs::sqlite_observe_matches_bundled_default_retry_count`
-- Verified-by: `test:components/sqlite-observe/src/tests.rs::sqlite_observe_no_store_pragma_can_replace_the_handler`
+- Verified-by: `test:tools/source-scans/sqlite_observe.rs::sqlite_observe_no_store_pragma_can_replace_the_handler`
 - Verified-by: `test:components/sqlite-observe/src/tests.rs::sqlite_observe_busy_without_handler_is_counted`
 - Verified-by: `test:components/sqlite-observe/src/tests.rs::sqlite_observe_process_counters_are_not_drained_with_pools`
 - Verified-by: `test:components/sqlite-observe/src/tests.rs::sqlite_observe_slow_acquire_carries_source_callsite`

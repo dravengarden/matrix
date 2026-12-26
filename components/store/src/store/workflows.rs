@@ -17,7 +17,7 @@ use anyhow::{Context as _, Result};
 
 use super::transcripts::Find;
 use super::{
-    StorageBackend, Store,
+    Store,
     ledger_place::from_place,
     notices::{ledger::NoticeTables, reads as notices},
 };
@@ -159,10 +159,7 @@ pub(in crate::store) async fn clear_on_transcript_clear_sqlite(
 
 macro_rules! dispatch {
     ($store:expr, $method:ident($($arg:expr),* $(,)?)) => {
-        match &$store.backend {
-            StorageBackend::Postgres(db) => db.$method($($arg),*).await,
-            StorageBackend::Sqlite(db) => db.$method($($arg),*).await,
-        }
+        $store.sqlite().$method($($arg),*).await
     };
 }
 

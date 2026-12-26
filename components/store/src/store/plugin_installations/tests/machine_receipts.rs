@@ -350,9 +350,7 @@ async fn applied_receipt_survives_repeated_cold_open_without_finishing_or_renewi
                     .is_err()
             );
         }
-        let StorageBackend::Sqlite(db) = &store.backend else {
-            unreachable!()
-        };
+        let db = store.sqlite();
         db.pool.close().await;
     }
 }
@@ -379,9 +377,7 @@ async fn invalid_receipts_fail_closed_without_rewriting_any_progress() {
             .record_plugin_install_receipt(&intent, &saved_receipt)
             .await
             .unwrap();
-        let StorageBackend::Sqlite(db) = &store.backend else {
-            unreachable!()
-        };
+        let db = store.sqlite();
         match corruption {
             "missing" => {
                 sql::query("UPDATE plugin_install_operations SET machine_receipt = NULL, machine_receipt_sha256 = NULL").execute(&db.pool).await.unwrap();

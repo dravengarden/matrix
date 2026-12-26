@@ -11,7 +11,7 @@ use crate::store::observed_sql as sql;
 use anyhow::{Context as _, Result, ensure};
 
 use super::{
-    StorageBackend, Store,
+    Store,
     ledger_place::from_place,
     notices::{ledger::NoticeTables, reads as notices},
     tasks::{TaskTables, commands as rows, steps::Step},
@@ -108,10 +108,7 @@ pub(in crate::store) async fn clear_on_transcript_clear_sqlite(
 
 macro_rules! dispatch {
     ($store:expr, $method:ident($($arg:expr),* $(,)?)) => {
-        match &$store.backend {
-            StorageBackend::Postgres(db) => db.$method($($arg),*).await,
-            StorageBackend::Sqlite(db) => db.$method($($arg),*).await,
-        }
+        $store.sqlite().$method($($arg),*).await
     };
 }
 
@@ -374,10 +371,7 @@ impl Store {
         const OPEN: &str = "SELECT parent_session_id, command_id FROM background_command_notices \
              WHERE state IN ('enqueued', 'accepted') ORDER BY created_at_ms, completion_id";
         let _here = self.change_in_main::<NoticeTables>().await?;
-        Ok(match &self.backend {
-            StorageBackend::Postgres(db) => sql::query_as(OPEN).fetch_all(&db.pool).await?,
-            StorageBackend::Sqlite(db) => sql::query_as(OPEN).fetch_all(&db.pool).await?,
-        })
+        Ok(sql::query_as(OPEN).fetch_all(&self.sqlite().pool).await?)
     }
 
     pub async fn unsettled_background_command_notices_page(

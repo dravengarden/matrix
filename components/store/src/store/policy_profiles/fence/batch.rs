@@ -36,24 +36,14 @@ impl Store {
 
     async fn read_evidences(&self) -> Result<Evidences> {
         const PENDING: &str = "SELECT session_id FROM session_policy_intents";
-        macro_rules! read {
-            ($db:expr, $evidence:expr) => {{
-                let mut tx = sql::begin(&$db.pool).await?;
-                let pending: Vec<String> = sql::query_scalar(PENDING).fetch_all(&mut *tx).await?;
-                let rows: Vec<Evidence> = sql::query_as($evidence).fetch_all(&mut *tx).await?;
-                sql::rollback(tx).await?;
-                (pending, rows)
-            }};
-        }
-        let (pending, evidences) = match &self.backend {
-            StorageBackend::Postgres(db) => read!(
-                db,
-                evidence!(
-                    "round(extract(epoch FROM s.created_at) * 1000)::bigint",
-                    all
-                )
-            ),
-            StorageBackend::Sqlite(db) => read!(db, evidence!("s.created_at_ms", all)),
+        let (pending, evidences) = {
+            let mut tx = sql::begin(&self.sqlite().pool).await?;
+            let pending: Vec<String> = sql::query_scalar(PENDING).fetch_all(&mut *tx).await?;
+            let rows: Vec<Evidence> = sql::query_as(evidence!("s.created_at_ms", all))
+                .fetch_all(&mut *tx)
+                .await?;
+            sql::rollback(tx).await?;
+            (pending, rows)
         };
         let mut rows: HashMap<String, Vec<Evidence>> = HashMap::with_capacity(evidences.len());
         for row in evidences {
@@ -104,25 +94,12 @@ mod tests {
         for id in ids {
             let meta = crate::store::fixtures::session(id);
             store.insert_session(&meta).await.unwrap();
-            macro_rules! origin {
-                ($db:expr, $stamp:literal) => {
-                    sql::query_as(concat!(
-                        "SELECT machine_id, ",
-                        $stamp,
-                        " FROM sessions WHERE id = $1"
-                    ))
+            let (placement, incarnation): (String, i64) =
+                sql::query_as("SELECT machine_id, created_at_ms FROM sessions WHERE id = $1")
                     .bind(id)
-                    .fetch_one(&$db.pool)
+                    .fetch_one(&store.sqlite().pool)
                     .await
-                    .unwrap()
-                };
-            }
-            let (placement, incarnation): (String, i64) = match &store.backend {
-                StorageBackend::Postgres(db) => {
-                    origin!(db, "round(extract(epoch FROM created_at) * 1000)::bigint")
-                }
-                StorageBackend::Sqlite(db) => origin!(db, "created_at_ms"),
-            };
+                    .unwrap();
             let scope = Scope {
                 owner: "local".into(),
                 session: (*id).to_owned(),

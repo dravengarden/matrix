@@ -26,9 +26,7 @@ async fn fixture(store: &Store) -> Evidence {
         .await
         .unwrap();
     grant.recipient_fingerprint = crate::digest::hex_sha256(key.as_bytes());
-    let StorageBackend::Sqlite(db) = &store.backend else {
-        panic!("SQLite fixture")
-    };
+    let db = store.sqlite();
     sql::query(
         "UPDATE provider_account_grants SET value=$3 WHERE owner_user_id=$1 AND operation_id=$2",
     )
@@ -66,9 +64,7 @@ async fn remote_wipe_receipt_rejects_reenrollment_before_first_record() {
         .await
         .unwrap();
     let evidence = fixture(&store).await;
-    let StorageBackend::Sqlite(db) = &store.backend else {
-        panic!("SQLite fixture")
-    };
+    let db = store.sqlite();
     sql::query("UPDATE machines SET encryption_public_key='replacement' WHERE id=$1")
         .bind(&evidence.machine_id)
         .execute(&db.pool)
@@ -140,9 +136,7 @@ async fn remote_wipe_receipt_is_scoped_idempotent_and_survives_restart() {
     let store = Store::connect(&url, dir.path().join("artifacts"))
         .await
         .unwrap();
-    let StorageBackend::Sqlite(db) = &store.backend else {
-        panic!("SQLite fixture")
-    };
+    let db = store.sqlite();
     sql::query("UPDATE machines SET encryption_public_key='changed' WHERE id=$1")
         .bind(&evidence.machine_id)
         .execute(&db.pool)

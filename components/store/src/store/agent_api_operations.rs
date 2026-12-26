@@ -1,7 +1,7 @@
 //! Durable submission receipts, not a second domain transaction manager.
 //! They are in the main Store, or in the Home ledger.
 use super::{
-    StorageBackend, Store,
+    Store,
     ledger_place::{main, receipts_here},
 };
 use crate::store::observed_sql as sql;
@@ -427,9 +427,7 @@ mod tests {
             )
             .await
             .unwrap();
-        if let StorageBackend::Sqlite(db) = &store.backend {
-            db.pool.close().await;
-        }
+        store.sqlite().pool.close().await;
         drop(store);
         let store = Store::connect(&url, directory.path().join("artifacts"))
             .await
