@@ -1138,11 +1138,11 @@ impl Store {
                 let mut tx = sql::begin(&db.pool).await?;
                 let snapshot =
                     read_snapshot_tx!(tx, query, SQLITE_SESSION_SQL, SQLITE_ACTIVE_AGENT_SQL);
+                sql::commit(tx).await?;
                 // A single main-Store snapshot cannot include holds from another database.
                 if query.pi_dispatch_operation_id.is_some() {
                     self.still_in_main::<Holds>().await?;
                 }
-                sql::commit(tx).await?;
                 Ok(snapshot)
             }
         }

@@ -56,6 +56,9 @@ pub(in crate::store) trait Domain: CoreTables + Sized {
     /// `core_<NAME>_moved` has it as `generation`, and the mark behind a colon. A
     /// ledger with another one than the mark is not the one of the last move.
     const REPEATS: bool = false;
+    /// A single domain with permanent keys records its generation even
+    /// before import, so an unrelated empty ledger cannot cancel the move.
+    const PREPARE: bool = false;
     /// Those that only move together with it, and itself. See `fit_together`.
     const TOGETHER: &'static [&'static str] = &[];
     /// All rows that move.
@@ -195,6 +198,7 @@ pub(in crate::store) struct Leaving<'a> {
     place: RwLockWriteGuard<'a, Source>,
     opened: Opened,
     repeats: bool,
+    prepared: Option<String>,
     has: fn(&Connection) -> Result<bool>,
     rows: fn(&Store) -> Read<'_>,
 }
@@ -961,7 +965,25 @@ impl Store {
             "rollback_release_unverified"
         );
         match self.leave::<D>(ledger).await? {
-            Some(leaving) => {
+            Some(mut leaving) => {
+                if D::PREPARE {
+                    let generation = uuid::Uuid::new_v4().simple().to_string();
+                    let next = generation.clone();
+                    let floor = floor.to_owned();
+                    ledger
+                        .core::<D, _>(WriteClass::Control, move |tx| {
+                            ensure!(!has::<D>(tx)?, "already moved");
+                            ledger_format::mark_as(tx, &floor, D::FORMAT, writes)?;
+                            let query = format!(
+                                "INSERT OR REPLACE INTO core_{}_prepared VALUES(1,?)",
+                                D::NAME
+                            );
+                            tx.execute(&query, [next])?;
+                            Ok(())
+                        })
+                        .await?;
+                    leaving.prepared = Some(generation);
+                }
                 self.move_together(vec![leaving], home, ledger, floor, writes, None)
                     .await
             }
@@ -992,6 +1014,7 @@ impl Store {
             place,
             opened,
             repeats: D::REPEATS,
+            prepared: None,
             has: has::<D>,
             rows: rows_of::<D>,
         }))
@@ -1010,7 +1033,12 @@ impl Store {
     ) -> Result<()> {
         let repeats = all.iter().all(|one| one.repeats);
         let names: Vec<_> = all.iter().map(|one| one.name).collect();
-        let generation = repeats.then(|| uuid::Uuid::new_v4().simple().to_string());
+        let generation = repeats.then(|| {
+            all[0]
+                .prepared
+                .take()
+                .unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string())
+        });
         let import = self.import(&all, ledger, (floor, writes), last, generation.clone());
         let failure = import.await.err();
         let looks: Vec<_> = all.iter().map(|one| one.has).collect();

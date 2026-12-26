@@ -32,6 +32,8 @@ impl CoreTables for Keys {
         ) STRICT;
         CREATE TABLE core_birth_moved(singleton INTEGER PRIMARY KEY CHECK(singleton=1),
             generation TEXT NOT NULL DEFAULT '', at_ms INTEGER NOT NULL) STRICT;
+        CREATE TABLE core_birth_prepared(singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+            generation TEXT NOT NULL) STRICT;
         CREATE TABLE core_birth_returned(singleton INTEGER PRIMARY KEY CHECK(singleton=1),
             generation TEXT NOT NULL) STRICT;
         CREATE TRIGGER core_birth_note_return AFTER DELETE ON core_birth_moved

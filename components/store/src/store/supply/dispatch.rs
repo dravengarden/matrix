@@ -21,7 +21,9 @@ impl CoreTables for Holds {
     ) STRICT;
     CREATE TABLE core_dispatch_moved(singleton INTEGER PRIMARY KEY CHECK(singleton=1),
         generation TEXT NOT NULL DEFAULT '', at_ms INTEGER NOT NULL) STRICT;
-    CREATE TABLE core_dispatch_returned(singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+    CREATE TABLE core_dispatch_prepared(singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+            generation TEXT NOT NULL) STRICT;
+        CREATE TABLE core_dispatch_returned(singleton INTEGER PRIMARY KEY CHECK(singleton=1),
         generation TEXT NOT NULL) STRICT;
     CREATE TRIGGER core_dispatch_note_return AFTER DELETE ON core_dispatch_moved
     BEGIN INSERT OR REPLACE INTO core_dispatch_returned VALUES(1,OLD.generation); END;"];

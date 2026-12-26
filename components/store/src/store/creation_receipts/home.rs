@@ -27,6 +27,7 @@ type Reservations = Vec<(String, String, String, String)>;
 impl Domain for Keys {
     const FORMAT: u32 = ledger_format::SESSION_BIRTHS;
     const REPEATS: bool = true;
+    const PREPARE: bool = true;
     type Rows = Claims;
 
     fn place(store: &Store) -> &Place<Self> {
@@ -55,6 +56,7 @@ impl Domain for Keys {
     }
 
     fn write(tx: &CoreTx<'_, Self>, rows: &Claims, now: i64) -> Result<()> {
+        tx.execute("DELETE FROM core_birth_prepared", [])?;
         let mut put = tx.prepare("INSERT INTO core_birth_receipts VALUES(?,?,?,?)")?;
         for (key, value, revision, at) in rows {
             put.execute(params![key, value, revision, at])?;
@@ -93,6 +95,7 @@ impl Back for Keys {
 impl Domain for Holds {
     const FORMAT: u32 = ledger_format::DISPATCH_HOLDS;
     const REPEATS: bool = true;
+    const PREPARE: bool = true;
     type Rows = Reservations;
     fn place(store: &Store) -> &Place<Self> {
         &store.moved.dispatch_holds
@@ -125,6 +128,7 @@ impl Domain for Holds {
     }
 
     fn write(tx: &CoreTx<'_, Self>, rows: &Reservations, now: i64) -> Result<()> {
+        tx.execute("DELETE FROM core_dispatch_prepared", [])?;
         let mut put = tx.prepare("INSERT INTO core_dispatch_holds VALUES(?,?,?,?)")?;
         for (owner, op, recipient, proof) in rows {
             put.execute(params![owner, op, recipient, proof])?;
@@ -180,6 +184,7 @@ async fn fence_settings(store: &Store) -> Result<()> {
 /// A restored main Store from before a completed return has no current
 /// mark. Require the return generation as well, even for an empty set.
 async fn check_return<D: Back>(store: &Store, ledger: &Ledger) -> Result<()> {
+    let current = store.moved_mark::<D>().await?;
     let returned = store.mark(&format!("{}.returned", D::NAME)).await?;
     let ledger = ledger.clone();
     tokio::task::spawn_blocking(move || {
@@ -187,6 +192,22 @@ async fn check_return<D: Back>(store: &Store, ledger: &Ledger) -> Result<()> {
             let table = format!("core_{}_returned", D::NAME);
             if says(db, &format!("core_{}_moved", D::NAME))? == Some(true) {
                 return Ok(());
+            }
+            if let Some(mark) = current
+                && Some(&mark) != returned.as_ref()
+            {
+                let prepared: String = db.query_row(
+                    &format!(
+                        "SELECT generation FROM core_{}_prepared WHERE singleton=1",
+                        D::NAME
+                    ),
+                    [],
+                    |r| r.get(0),
+                )?;
+                ensure!(
+                    mark == format!("moving:{prepared}"),
+                    "unproven empty receipt ledger"
+                );
             }
             let last: Option<String> = if says(db, &table)?.is_some() {
                 db.query_row(

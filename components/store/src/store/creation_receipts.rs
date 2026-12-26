@@ -67,10 +67,7 @@ impl Store {
                 })
                 .await;
         }
-        if matches!(&self.backend, StorageBackend::Sqlite(_)) {
-            self.still_in_main::<Keys>().await?;
-        }
-        Ok(match &self.backend {
+        let result = match &self.backend {
             StorageBackend::Postgres(db) => {
                 sql::query_scalar("SELECT value FROM settings WHERE key=$1")
                     .bind(key)
@@ -85,7 +82,11 @@ impl Store {
                     .map(|s| serde_json::from_str(&s))
                     .transpose()?
             }
-        })
+        };
+        if matches!(&self.backend, StorageBackend::Sqlite(_)) {
+            self.still_in_main::<Keys>().await?;
+        }
+        Ok(result)
     }
     pub async fn finish_creation(
         &self,

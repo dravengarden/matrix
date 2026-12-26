@@ -253,10 +253,14 @@ async fn copy_only_creation_keys_and_recover_the_pending_claim_once() {
         Some(Store::creation_not_started())
     );
     // The Hub setting allowlist intentionally hides unrelated private keys.
-    let StorageBackend::Sqlite(db) = &p.store.backend else { unreachable!() };
-    let unrelated:String=sql::query_scalar("SELECT value FROM settings WHERE key='unrelated'")
-        .fetch_one(&db.pool).await.unwrap();
-    assert_eq!(unrelated,"2");
+    let StorageBackend::Sqlite(db) = &p.store.backend else {
+        unreachable!()
+    };
+    let unrelated: String = sql::query_scalar("SELECT value FROM settings WHERE key='unrelated'")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(unrelated, "2");
     assert!(!p.store.claim_creation("seal", &pending).await.unwrap());
 }
 
@@ -387,5 +391,31 @@ async fn crash_at_each_move_and_return_step_keeps_one_owner() {
                 p.verify(domain).await;
             }
         }
+    }
+}
+
+#[tokio::test]
+async fn an_empty_ledger_of_another_move_does_not_clear_a_moving_mark() {
+    for (domain, name) in [(Pi, "pi"), (Births, "birth")] {
+        let mut dirs = Vec::new();
+        for _ in 0..2 {
+            let dir = tempfile::tempdir().unwrap();
+            let p = Pair::open(dir.path()).await;
+            p.seed().await;
+            drop(p);
+            kill(dir.path(), &format!("{name}/move"), "after the mark");
+            dirs.push(dir);
+        }
+        let main = main_store(dirs[0].path()).await;
+        let wrong = Pair::open(dirs[1].path()).await;
+        assert!(
+            domain
+                .locate(&main, &wrong.home, &wrong.ledger)
+                .await
+                .is_err()
+        );
+        let right = Pair::open(dirs[0].path()).await;
+        assert_eq!(right.locate(domain).await.unwrap(), DomainPlace::Main);
+        right.verify(domain).await;
     }
 }
