@@ -384,6 +384,22 @@ fn killed(dir: &Path, to: &str, point: &str) {
     assert_eq!(status.signal(), Some(9), "{to}, {point}: {status}");
 }
 
+/// Overlap quiet periods only across independent directories and Machines.
+/// Each case owns a succession of runtimes, so keep at most two cases active.
+fn in_pairs<T: Send>(cases: impl IntoIterator<Item = T>, run: impl Fn(T) + Sync) {
+    let mut cases = cases.into_iter();
+    while let Some(first) = cases.next() {
+        let Some(second) = cases.next() else {
+            run(first);
+            break;
+        };
+        std::thread::scope(|scope| {
+            scope.spawn(|| run(first));
+            run(second);
+        });
+    }
+}
+
 /// Whatever step a kill hits, one side has the session with everything in it,
 /// nothing is sent, and the same move works afterwards.
 #[test]
@@ -399,7 +415,8 @@ fn a_kill_at_any_step_of_a_move_leaves_a_whole_session() {
         ("after the return commit", false),
     ];
     let steps = there.map(|step| ("home", step)).into_iter();
-    for (to, (point, actor)) in steps.chain(back.map(|step| ("main", step))) {
+    let steps = steps.chain(back.map(|step| ("main", step)));
+    in_pairs(steps, |(to, (point, actor))| {
         let directory = tempfile::tempdir().unwrap();
         let (dir, machine) = (directory.path(), Machine::default());
         process(seeded(dir, &machine));
@@ -436,7 +453,7 @@ fn a_kill_at_any_step_of_a_move_leaves_a_whole_session() {
             controller.end(End::Release).await;
         });
         gone(dir);
-    }
+    });
 }
 
 /// Ask for the draft as a client does. Whether it has moved.
