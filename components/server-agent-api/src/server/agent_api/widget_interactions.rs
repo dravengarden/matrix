@@ -6,7 +6,7 @@
 //! a retried tap is the same prompt and the queue drops the duplicate.
 use super::*;
 use crate::store::session_widgets::StoredWidget;
-use crate::store::session_widgets::interactions::StoredInteraction;
+use crate::store::session_widgets::interactions::{RECOVERY_WINDOW_MS, StoredInteraction};
 use crate::store::session_widgets::order::OrderedWidgetWrite;
 use crate::widgets::interactions::{self, Decided};
 use axum::Json;
@@ -17,9 +17,6 @@ use sha2::{Digest as _, Sha256};
 
 /// Interaction records `widgets.read` returns, newest first.
 const READ_INTERACTIONS: i64 = 20;
-/// How long a recorded decision may wait for its prompt to be re-queued
-/// after a Controller restart.
-const RECOVERY_WINDOW_MS: i64 = 24 * 60 * 60 * 1000;
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -143,7 +140,8 @@ pub(super) async fn recent(
 
 /// Decisions recorded before a Controller restart whose prompt never
 /// reached the transcript are queued again under their own `cmid`, the
-/// guarantee the browser outbox gives a typed message. Each is admitted
+/// guarantee the browser outbox gives a typed message. The Home actor keeps
+/// held or expired decisions as drafts for the owner. Each is admitted
 /// under the transcript generation it was recorded in and queued only under
 /// its session's widget write order once the store confirms, against that
 /// generation, that it is still deliverable: a Clear since it was recorded
@@ -180,7 +178,7 @@ async fn recover_pending_decisions(
     actors: Option<&Arc<AppState>>,
 ) -> bool {
     let mut settled = true;
-    let pending = match store.undelivered_widget_decisions(since).await {
+    let pending = match store.widget_decisions_for_recovery(since).await {
         Ok(pending) => pending,
         Err(error) => {
             tracing::warn!(%error, "widget decision recovery unavailable");
@@ -208,7 +206,7 @@ async fn recover_pending_decisions(
         }
         match store.widget_prompt_deliverable(&write, &cmid).await {
             Ok(true) => {
-                tracing::info!(session = %session_id, %cmid, "re-queued an undelivered widget decision");
+                tracing::info!(session = %session_id, %cmid, "recovering an undelivered widget decision");
                 if admission.movement().is_some() {
                     settled &= match actors {
                         Some(state) => {

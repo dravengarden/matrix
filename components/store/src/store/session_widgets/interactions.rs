@@ -13,6 +13,9 @@ use crate::store::transcripts::Find;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
+/// A recovered click older than this needs an explicit send by its owner.
+pub const RECOVERY_WINDOW_MS: i64 = 24 * 60 * 60 * 1000;
+
 /// Schema of the documents that widget interactions refer to.
 pub(super) const DOCUMENT_SCHEMA: &str = "cowboy.widget/1";
 
@@ -234,6 +237,23 @@ impl Store {
         &self,
         since_ms: i64,
     ) -> Result<Vec<(super::order::WidgetAdmission, String, String)>> {
+        self.pending_decisions(since_ms, since_ms).await
+    }
+
+    /// Main can only requeue recent clicks. The Home actor can also preserve
+    /// older ones as recovery drafts, so it needs every pending click.
+    pub async fn widget_decisions_for_recovery(
+        &self,
+        since_ms: i64,
+    ) -> Result<Vec<(WidgetAdmission, String, String)>> {
+        self.pending_decisions(since_ms, i64::MIN).await
+    }
+
+    async fn pending_decisions(
+        &self,
+        since_ms: i64,
+        home_since_ms: i64,
+    ) -> Result<Vec<(WidgetAdmission, String, String)>> {
         let stay = self.stay::<WidgetTables>().await?;
         if let Some(owner) = stay.home() {
             let (movement, clicks) = owner
@@ -242,7 +262,7 @@ impl Store {
                         db.query_row("SELECT generation FROM core_widgets_moved", [], |row| {
                             row.get(0)
                         })?;
-                    Ok((movement, home::undelivered(db, since_ms)?))
+                    Ok((movement, home::undelivered(db, home_since_ms)?))
                 })
                 .await?;
             let mut pending = Vec::new();

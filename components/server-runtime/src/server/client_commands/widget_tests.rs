@@ -154,6 +154,10 @@ use crate::{
 };
 
 async fn pending(desk: &mut Desk) -> WidgetAdmission {
+    pending_at(desk, chrono::Utc::now().timestamp_millis(), "yes").await
+}
+
+async fn pending_at(desk: &mut Desk, at: i64, text: &str) -> WidgetAdmission {
     let ledger = desk.host.ledger();
     ledger.install_core::<WidgetTables>().unwrap();
     ledger
@@ -187,8 +191,8 @@ async fn pending(desk: &mut Desk) -> WidgetAdmission {
             group_key: "n".into(),
             signature: "seen".into(),
             labels: vec!["yes".into()],
-            message: "yes".into(),
-            created_at_ms: 2,
+            message: text.into(),
+            created_at_ms: at,
         },
     }))
     .await;
@@ -251,8 +255,22 @@ async fn a_home_click_respects_stop_pause_and_provider_fence() {
             }
         }
         let effects = desk.scalar("SELECT count(*) FROM effects");
-        assert!(!recover(&desk.fixture.state, &admission).await, "{hold}");
-        assert_eq!(copies(&desk.state()), 0, "{hold}");
+        let parked = hold != "fence";
+        assert_eq!(
+            recover(&desk.fixture.state, &admission).await,
+            parked,
+            "{hold}"
+        );
+        let state = desk.state();
+        assert!(state.sent.is_none() && state.queue.is_empty());
+        if parked {
+            assert_eq!(state.drafts.len(), 1);
+            assert_eq!(desk.value(ACTOR)["drafts"][0]["text"], "yes");
+            assert_eq!(state.stop_asked, hold == "stop");
+            assert_eq!(state.is_paused(), hold == "pause");
+        } else {
+            assert!(state.drafts.is_empty());
+        }
         assert_eq!(
             desk.scalar("SELECT count(*) FROM effects"),
             effects,
@@ -264,9 +282,49 @@ async fn a_home_click_respects_stop_pause_and_provider_fence() {
                 .read(|db| home::undelivered(db, 0))
                 .unwrap()
                 .len(),
-            1
+            usize::from(!parked)
         );
     }
+}
+
+#[tokio::test]
+async fn an_expired_widget_click_is_a_full_text_owner_only_draft() {
+    let mut desk = Desk::new("codex").await;
+    let text = "First line\nKeep the whole decision ✓ ".repeat(200);
+    let at = chrono::Utc::now().timestamp_millis() - 25 * HOUR;
+    let admission = pending_at(&mut desk, at, &text).await;
+    for _ in 0..2 {
+        assert!(
+            super::super::recover_widget(
+                &desk.fixture.state,
+                &admission,
+                text.clone(),
+                CLICK.into(),
+            )
+            .await
+        );
+        assert_eq!(desk.ids(ACTOR, "drafts").len(), 1);
+        assert_eq!(desk.value(ACTOR)["drafts"][0]["text"], text);
+        assert!(desk.state().queue.is_empty() && desk.state().sent.is_none());
+    }
+    assert!(
+        desk.host
+            .ledger()
+            .read(|db| home::undelivered(db, 0))
+            .unwrap()
+            .is_empty()
+    );
+    let id = desk.ids(ACTOR, "drafts").remove(0);
+    assert!(id.starts_with("recovery-"));
+    let send = |cmid: &str| json!({"type":"activate_draft", "id":id, "cmid":cmid});
+    desk.ask_as(ACTOR, &RequestCaller::Automation, &send("automatic"))
+        .await;
+    assert_eq!(desk.scalar("SELECT count(*) FROM effects"), 0);
+    assert_eq!(desk.value(ACTOR)["drafts"][0]["text"], text);
+    assert!(desk.ask(ACTOR, &send("by-hand")).await);
+    assert!(desk.ids(ACTOR, "drafts").is_empty());
+    assert_eq!(desk.scalar("SELECT count(*) FROM effects"), 1);
+    desk.host.shutdown().await.unwrap();
 }
 
 const SAVED: &str = "MATRIX_TEST_WIDGET_ACTOR_HOME";

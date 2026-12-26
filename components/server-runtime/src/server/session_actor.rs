@@ -152,6 +152,7 @@ pub struct Known {
     /// None while the Hub decides about this session.
     generation: Option<u64>,
     messages: Vec<String>,
+    widget_at: Option<i64>,
     /// The request was taken before, and whether it waits.
     request: Option<bool>,
     /// Of every item, if the command asks for them.
@@ -392,6 +393,7 @@ impl RustActor for SessionActor {
             prompts_held: prompts_held(db, &self.payer(id))?,
             brings_hold: false,
             messages: Vec::new(),
+            widget_at: None,
             request: None,
             texts: shown::Texts::new(),
             ended: false,
@@ -404,8 +406,14 @@ impl RustActor for SessionActor {
             if !matches!(write.action, widgets::Action::Clear) {
                 crate::store::session_widgets::home::check_documents(db, &self.cas, id)?;
             }
-            if let Some(submit) = write.submit() {
-                return self.facts(db, call, &ActorInput::Command(submit));
+            if let widgets::Action::Deliver { cmid, .. } = &write.action {
+                // Submit and a saved recovery draft claim the same original ID.
+                let taken = rows::command(db, id, ClientId::Message(cmid))?.is_some()
+                    || rows::used(db, id, cmid, Use::Ever)?;
+                known.messages.extend(taken.then(|| cmid.clone()));
+                let record = crate::store::session_widgets::home::interaction(db, id, cmid)?
+                    .context("missing widget click")?;
+                known.widget_at = Some(record.created_at_ms);
             }
         }
         if let ActorInput::Command(Command::Show) = input {
@@ -889,6 +897,11 @@ struct Turn<'a> {
 impl Turn<'_> {
     /// What the rules cannot know: the message IDs of the attempts.
     fn may_be(&self, rule: &Rule) -> Result<()> {
+        if let Rule::SendDraft { id, by, .. } = rule
+            && id.starts_with(widgets::HELD)
+        {
+            ensure!(by.is_owner(), Refused(Refusal::Controlled));
+        }
         // Only the Controller names a message as a notice, or as that of a call.
         let own_words = match rule {
             Rule::Submit { managed: true, .. } => false,

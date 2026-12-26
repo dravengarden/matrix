@@ -613,6 +613,27 @@ async fn retire_child() -> Result<()> {
 }
 
 #[tokio::test]
+async fn home_recovery_keeps_clicks_past_the_automatic_send_window() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let h = Host::open(dir.path()).await?;
+    h.seed().await?;
+    let since = super::super::interactions::RECOVERY_WINDOW_MS + 2;
+    assert!(
+        h.store
+            .widget_decisions_for_recovery(since)
+            .await?
+            .is_empty()
+    );
+    h.take().await?;
+    let pending = h.store.widget_decisions_for_recovery(since).await?;
+    assert_eq!(pending.len(), 1);
+    let (admission, cmid, message) = &pending[0];
+    assert!(admission.movement().is_some());
+    assert_eq!((cmid.as_str(), message.as_str()), ("c", "yes"));
+    Ok(())
+}
+
+#[tokio::test]
 async fn unreadable_transcript_does_not_block_other_home_clicks() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let h = Host::open(dir.path()).await?;

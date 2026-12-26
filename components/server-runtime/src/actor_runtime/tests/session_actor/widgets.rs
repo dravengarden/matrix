@@ -38,7 +38,7 @@ async fn widget_delivery_settles_only_with_the_prompt() -> Result<()> {
             signature: "seen".into(),
             labels: vec!["yes".into()],
             message: "yes".into(),
-            created_at_ms: 2,
+            created_at_ms: now_ms(),
         },
     });
     give(&host, "click", &click).await?;

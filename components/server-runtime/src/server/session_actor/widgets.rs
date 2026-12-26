@@ -5,8 +5,10 @@ use crate::actor_ledger::CoreTx;
 use crate::store::session_widgets::{
     PublishOutcome, UpdateOutcome,
     home::{self, WidgetTables},
-    interactions::StoredInteraction,
+    interactions::{RECOVERY_WINDOW_MS, StoredInteraction},
 };
+
+pub(super) const HELD: &str = "held-widget-";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -63,7 +65,7 @@ impl Write {
         Ok(())
     }
 
-    pub(super) fn submit(&self) -> Option<Command> {
+    fn delivery(&self, draft: bool) -> Result<Command> {
         let Action::Deliver {
             cmid,
             message,
@@ -73,10 +75,23 @@ impl Write {
             context,
         } = &self.action
         else {
-            return None;
+            bail!("missing widget delivery");
         };
-        Some(Command::Decide {
-            rule: Rule::Submit {
+        let by = Origin::Owner;
+        let rule = if draft {
+            // The saved-draft path claims the original cmid, skips bulk send
+            // and scheduling, and requires a new ID for explicit resend.
+            Rule::AddDraft {
+                new: New {
+                    id: format!("{HELD}{item}"),
+                    cmid: Some(format!("{SAVED}{cmid}")),
+                    kind: Kind::Recovery,
+                    text: Given::Given,
+                },
+                by,
+            }
+        } else {
+            Rule::Submit {
                 new: New {
                     id: item.clone(),
                     cmid: Some(cmid.clone()),
@@ -84,10 +99,13 @@ impl Write {
                     text: Given::Given,
                 },
                 origin: Some(Origin::Owner),
-                by: Origin::Owner,
+                by,
                 front: false,
                 managed: false,
-            },
+            }
+        };
+        Ok(Command::Decide {
+            rule,
             open: *open,
             unread: *unread,
             context: context.clone(),
@@ -166,15 +184,14 @@ impl SessionActor {
     ) -> Result<Decision<Value, Reply>> {
         let generation = known.generation.context("the Hub has this session")?;
         let id = session(call.actor)?.to_owned();
-        let mut decision = if let Some(command) = write.submit() {
-            // A replay is not a new owner turn that may lift a Stop or pause.
+        let mut decision = if matches!(write.action, Action::Deliver { .. }) {
+            let at = known.widget_at.context("missing widget click time")?;
             let before = self.before(&id, state.clone())?;
-            ensure!(
-                !before.stop_asked
-                    && !before.is_paused()
-                    && !before.restart.as_ref().is_some_and(|restart| restart.held),
-                "widget recovery is held"
-            );
+            let draft = at < call.now_ms.saturating_sub(RECOVERY_WINDOW_MS)
+                || before.stop_asked
+                || before.is_paused()
+                || before.restart.as_ref().is_some_and(|restart| restart.held);
+            let command = write.delivery(draft)?;
             self.apply(call, state, ActorInput::Command(command), known)?
         } else {
             self.before(&id, state)?;

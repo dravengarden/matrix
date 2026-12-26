@@ -12,6 +12,7 @@ fn decided(desk: &Desk) -> Decision<Value, Reply> {
     let known = Known {
         generation: Some(1),
         messages: Vec::new(),
+        widget_at: None,
         request: None,
         texts: shown::Texts::new(),
         prompts_held: false,
