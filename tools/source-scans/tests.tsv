@@ -1,5 +1,7 @@
 matrix-server-runtime	server::session_actor::holds_tests::every_hold_names_its_place_and_its_test	source_scans::holds::every_hold_names_its_place_and_its_test
 matrix-server-runtime	server::session_actor::holds_tests::no_new_place_gives_a_prompt_to_the_dispatcher	source_scans::holds::no_new_place_gives_a_prompt_to_the_dispatcher
+matrix-server-runtime	server::session_actor::readers_tests::every_reader_of_the_hubs_queue_knows_of_the_actors	source_scans::readers_tests::every_reader_of_the_hubs_queue_knows_of_the_actors
+matrix-server-runtime	server::session_actor::readers_tests::whoever_answers_for_an_actor_asks_for_its_view	source_scans::readers_tests::whoever_answers_for_an_actor_asks_for_its_view
 matrix-store	store::account_controls::tests::only_these_files_name_the_hold_tables	source_scans::account_controls::only_these_files_name_the_hold_tables
 matrix-store	store::agent_api_operations::receipts_tests::the_statements_on_receipts_are_in_known_files	source_scans::receipts::the_statements_on_receipts_are_in_known_files
 matrix-store	store::agents::sequence::tests::only_these_files_name_the_catalog_tables	source_scans::agents::only_these_files_name_the_catalog_tables

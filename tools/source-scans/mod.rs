@@ -24,6 +24,7 @@ mod machines;
 mod observed_sql;
 mod p10_management;
 mod preferences;
+mod readers_tests;
 mod receipts;
 mod reset_actions;
 mod session_agents;
