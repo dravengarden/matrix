@@ -105,7 +105,8 @@ fn seed(dir: &Path, paused: bool) -> Result<HomeWriter> {
             &[],
         )?;
         tx.execute(
-            "INSERT INTO core_session_workers VALUES('s','worker',1,NULL,NULL,NULL,'current',1)",
+            "INSERT INTO core_session_workers(session_id, epoch, agent_no, state, changed_at_ms, cwd, login_counts)
+             VALUES('s','worker',1,'current',1,'/work',0)",
             [],
         )?;
         rows::put_item(
@@ -212,6 +213,7 @@ use crate::provider_account::ProviderAccountId;
 use tokio::sync::RwLock;
 
 struct Fake {
+    provider: String,
     ownership: Arc<RwLock<()>>,
     starts: AtomicUsize,
     ledger: Ledger,
@@ -221,16 +223,19 @@ struct Fake {
     mode: Mode,
 }
 
-struct Prepared(ProviderAccountId);
+struct Prepared {
+    provider: String,
+    account: ProviderAccountId,
+}
 impl ports::Identity for Prepared {
     fn session(&self) -> &str {
         "s"
     }
     fn provider(&self) -> &str {
-        "codex"
+        &self.provider
     }
     fn account(&self) -> &ProviderAccountId {
-        &self.0
+        &self.account
     }
 }
 
@@ -267,18 +272,13 @@ impl Ports for Fake {
         self.ownership.clone()
     }
     fn line(&self, _: &str) -> Option<Line> {
-        let provider = if self.mode == Mode::Claude {
-            "claude-code"
-        } else {
-            "codex"
-        };
         let account = if self.mode == Mode::Named {
             named()
         } else {
             ProviderAccountId::default()
         };
         Some(Line {
-            provider: provider.into(),
+            provider: self.provider.clone(),
             account: account.as_str().into(),
         })
     }
@@ -315,11 +315,14 @@ impl Ports for Fake {
                 .await
                 .unwrap();
         }
-        Ok(Prepared(if self.mode == Mode::NamedAtPrepare {
-            named()
-        } else {
-            ProviderAccountId::default()
-        }))
+        Ok(Prepared {
+            provider: self.provider.clone(),
+            account: if self.mode == Mode::NamedAtPrepare {
+                named()
+            } else {
+                ProviderAccountId::default()
+            },
+        })
     }
     async fn admit_dispatch(&self, _: &str) -> Result<(), Refusal> {
         if self.mode == Mode::Policy {
@@ -378,10 +381,7 @@ impl Transport for Fake {
             if mode == Mode::OutdatedAtGate {
                 ledger
                     .core::<rows::SessionTables, _>(WriteClass::Control, |tx| {
-                        tx.execute(
-                            "UPDATE core_session_bindings SET provider_auth_generation=2",
-                            [],
-                        )?;
+                        tx.execute("UPDATE core_session_bindings SET cwd='/new'", [])?;
                         Ok(())
                     })
                     .await
@@ -442,6 +442,12 @@ fn handler(home: HomeWriter, dir: &Path, mode: Mode) -> Direct<Fake> {
         ledger: ledger.clone(),
         floor: dir.join("floor"),
         transport: Arc::new(Fake {
+            provider: if mode == Mode::Claude {
+                "claude-code"
+            } else {
+                "codex"
+            }
+            .into(),
             ownership: Arc::new(RwLock::new(())),
             starts: AtomicUsize::new(0),
             ledger,
@@ -508,6 +514,10 @@ async fn refuses_claude_named_accounts_and_pause_and_rechecks_final_gates() -> R
             let reply = result?;
             assert_eq!(reply.outcome, EffectOutcome::NotApplied);
             assert_eq!(reply.result[UNSTARTED], true);
+            if mode == Mode::Expired {
+                assert_eq!(reply.result["reason"], "handoff expired");
+                assert_eq!(d.transport.starts.load(Ordering::SeqCst), 0);
+            }
             if matches!(mode, Mode::Hold | Mode::Spacing | Mode::Limit) {
                 assert_eq!(reply.result[ACCOUNT_REFUSED], true);
                 assert_eq!(reply.result[PASSES], true);
@@ -703,6 +713,7 @@ async fn old_worker_left_running_after_reload_or_sign_in_gets_no_prompt() -> Res
     for change in [
         "UPDATE core_session_bindings SET revision=revision+1, provider_version='next'",
         "UPDATE core_session_bindings SET revision=revision+1, provider_generation_digest='new'",
+        "UPDATE core_session_bindings SET revision=revision+1, cwd='/new'",
         "UPDATE core_session_bindings SET revision=revision+1, provider_auth_generation=2",
         "UPDATE core_session_bindings SET revision=revision+1, agent_no=2",
     ] {
@@ -710,6 +721,9 @@ async fn old_worker_left_running_after_reload_or_sign_in_gets_no_prompt() -> Res
         let path = dir.path();
         let mut home = seed(path, false)?;
         home.core::<rows::SessionTables, _>(|tx| {
+            if change.contains("provider_auth_generation") {
+                tx.execute("UPDATE core_session_workers SET login_counts=1", [])?;
+            }
             tx.execute(change, [])?;
             let workers = binding::workers(tx, "s")?;
             assert_eq!(workers.get("worker"), Some(Epoch::Outdated));
@@ -722,5 +736,70 @@ async fn old_worker_left_running_after_reload_or_sign_in_gets_no_prompt() -> Res
         assert_eq!(d.transport.starts.load(Ordering::SeqCst), 0);
         assert!(!path.join("frames").exists());
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_codex_of_all_provider_manifests_reaches_admission_and_handoff() -> Result<()> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
+    let mut providers = std::collections::BTreeSet::new();
+    for plugin in fs::read_dir(root)? {
+        let manifest = plugin?.path().join("provider.json");
+        if !manifest.try_exists()? {
+            continue;
+        }
+        let document: Value = serde_json::from_slice(&fs::read(&manifest)?)?;
+        let id = document["id"].as_str().unwrap();
+        assert!(providers.insert(id.to_owned()), "duplicate provider {id}");
+        let dir = tempfile::tempdir()?;
+        let path = dir.path();
+        let mut d = handler(seed(path, false)?, path, Mode::Normal);
+        Arc::get_mut(&mut d.transport).unwrap().provider = id.to_owned();
+        let reply = send(&d).await?;
+        let allowed = id == "codex";
+        let expected = if allowed {
+            EffectOutcome::Applied
+        } else {
+            EffectOutcome::NotApplied
+        };
+        assert_eq!(reply.outcome, expected, "{id}");
+        assert_eq!(
+            d.transport.admissions.load(Ordering::SeqCst),
+            usize::from(allowed),
+            "{id}"
+        );
+        assert_eq!(
+            d.transport.starts.load(Ordering::SeqCst),
+            usize::from(allowed),
+            "{id}"
+        );
+        assert_eq!(path.join("frames").exists(), allowed, "{id}");
+    }
+    for id in [
+        "codex",
+        "claude-code",
+        "claude-deepseek",
+        "matrix-pi-anthropic",
+    ] {
+        assert!(providers.contains(id), "missing manifest for {id}");
+    }
+    assert_eq!(handoff::PROVIDERS, &["codex"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn default_worker_ignores_login_generation() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut home = seed(dir.path(), false)?;
+    home.core::<rows::SessionTables, _>(|tx| {
+        tx.execute(
+            "UPDATE core_session_bindings SET provider_auth_generation=2",
+            [],
+        )?;
+        assert_eq!(binding::workers(tx, "s")?.current(), Some("worker"));
+        Ok(())
+    })?;
+    let d = handler(home, dir.path(), Mode::Normal);
+    assert_eq!(send(&d).await?.outcome, EffectOutcome::Applied);
     Ok(())
 }

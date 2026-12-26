@@ -14,7 +14,7 @@ use crate::{
     actor_ledger::{Connection, CoreTables, WriteClass},
     ledger_format,
     matrix_session_rules::session::Stage,
-    remote_runtime::handoff::{FinalGate, Handoff, NotWritten, Outcome},
+    remote_runtime::handoff::{self, FinalGate, Handoff, NotWritten, Outcome},
     server::client_commands::build_prompt_blocks,
 };
 use anyhow::{Context as _, Result, bail, ensure};
@@ -62,7 +62,7 @@ impl<T: Ports> Direct<T> {
             unknown: None,
         };
         let line = self.transport.line(&e.session).ok_or_else(unsupported)?;
-        if line.provider != "codex"
+        if !handoff::PROVIDERS.contains(&line.provider.as_str())
             || line.account != crate::provider_account::ProviderAccountId::default().as_str()
         {
             return Err(unsupported());
