@@ -748,10 +748,16 @@ async fn unreadable_choice_does_not_block_widget_start_or_return() -> Result<()>
     // The maintenance pass still reports the file and leaves it for a person.
     let error = h.store.forget_purged_session_rows().await.unwrap_err();
     assert!(format!("{error:#}").contains("another-domain.json"));
+
+    // A second purge after locate has to finish during return itself.
+    h.db.execute_batch("PRAGMA foreign_keys=ON; DELETE FROM sessions WHERE id='b';")?;
+    assert_eq!(h.ledger.read(WidgetTables::sessions)?, ["b"]);
     h.back().await?;
     assert_eq!(h.start().await?, DomainPlace::Main);
-    let sql = "SELECT group_concat(session_id) FROM session_widgets";
-    assert_eq!(h.db.query_row(sql, [], |r| r.get::<_, String>(0))?, "b");
+    for table in SESSION_TABLES {
+        let sql = format!("SELECT count(*) FROM {table}");
+        assert_eq!(h.db.query_row(&sql, [], |r| r.get::<_, i64>(0))?, 0);
+    }
     assert_eq!(std::fs::read(file)?, broken);
     Ok(())
 }
