@@ -5,11 +5,11 @@ use super::*;
 use crate::store::managed_calls::ledger::CallTables;
 use serde_json::{Value, json};
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, serde::Serialize)]
 pub(in crate::store) struct Rows {
-    intents: Vec<Value>,
-    receipts: Vec<Value>,
-    returned: Option<String>,
+    pub(super) intents: Vec<Value>,
+    pub(super) receipts: Vec<Value>,
+    pub(super) returned: Option<String>,
 }
 
 const INTENTS: &str = "json_object('dedupe_key',dedupe_key,'owner_user_id',owner_user_id,
@@ -26,38 +26,20 @@ fn rows(db: &Connection, query: &str) -> Result<Vec<Value>> {
     rows.map(|text| Ok(serde_json::from_str(&text?)?)).collect()
 }
 
-async fn receipts(store: &Store, pool: &sqlx::SqlitePool) -> Result<Vec<Value>> {
-    let query = format!(
-        "SELECT {RECEIPTS},
-        EXISTS(SELECT 1 FROM sessions WHERE id=r.parent_session_id),
+async fn validate_receipts(store: &Store) -> Result<()> {
+    let query = "SELECT r.execution_id,r.parent_session_id,r.execution_kind,
         EXISTS(SELECT 1 FROM sessions WHERE id=r.execution_id),
         EXISTS(SELECT 1 FROM managed_agent_calls WHERE call_id=r.execution_id
                AND parent_session_id=r.parent_session_id)
-        FROM route_receipts r ORDER BY execution_id"
-    );
-    let all: Vec<(String, bool, bool, bool)> = sql::query_as(&query).fetch_all(pool).await?;
-    let mut kept = Vec::new();
-    let mut skipped = 0;
+        FROM route_receipts r JOIN sessions s ON s.id=r.parent_session_id";
+    let all: Vec<(String, String, String, bool, bool)> =
+        sql::query_as(query).fetch_all(pool(store)?).await?;
     let calls = store.stay::<CallTables>().await?;
-    for (text, parent, session, call) in all {
-        if !parent {
-            skipped += 1;
-            continue;
-        }
-        let row: Value = serde_json::from_str(&text)?;
-        let id = row["execution_id"]
-            .as_str()
-            .context("missing execution id")?;
-        let found = if row["execution_kind"] == "delegation" {
+    for (id, parent, kind, session, call) in all {
+        let found = if kind == "delegation" {
             session
         } else if let Some(home) = calls.home() {
-            let key = (
-                id.to_owned(),
-                row["parent_session_id"]
-                    .as_str()
-                    .context("missing parent")?
-                    .to_owned(),
-            );
+            let key = (id.clone(), parent);
             home.read::<CallTables, _>(move |db| {
                 Ok(db.query_row(
                     "SELECT EXISTS(SELECT 1 FROM core_calls_records WHERE call=? AND parent=?)",
@@ -70,16 +52,38 @@ async fn receipts(store: &Store, pool: &sqlx::SqlitePool) -> Result<Vec<Value>> 
             call
         };
         ensure!(found, "route receipt {id} has no execution");
-        kept.push(row);
     }
-    tracing::info!(skipped, "route receipts without a parent kept in main");
-    Ok(kept)
+    Ok(())
 }
 
 impl Domain for Outbox {
     const FORMAT: u32 = ledger_format::OUTBOX;
     const REPEATS: bool = true;
+    const GUARDED: &'static [&'static str] = &[
+        "notification_intents",
+        "route_receipts",
+        "notification_deliveries",
+    ];
+    const WITH_SESSION: bool = true;
+    const COPY_IN_DOUBT: bool = true;
+    const COMMAND: &'static str = "matrix operator home-domains";
     type Rows = Rows;
+
+    fn main_tables() -> Vec<String> {
+        Self::GUARDED
+            .iter()
+            .copied()
+            .chain(["outbox_returned"])
+            .map(String::from)
+            .collect()
+    }
+
+    async fn condition(store: &Store) -> Result<crate::store::ledger_place::Condition> {
+        // A move checks references. A person settling an older copy must
+        // still be able to inspect and choose either side.
+        validate_receipts(store).await?;
+        Ok(Box::new(|_| Ok(())))
+    }
 
     fn place(store: &Store) -> &Place<Self> {
         &store.moved.outbox
@@ -93,9 +97,21 @@ impl Domain for Outbox {
             .iter()
             .map(|text| serde_json::from_str(text))
             .collect::<Result<_, _>>()?;
+        let query = format!(
+            "SELECT {RECEIPTS}, EXISTS(SELECT 1 FROM sessions WHERE id=r.parent_session_id)
+            FROM route_receipts r ORDER BY execution_id"
+        );
+        let all: Vec<(String, bool)> = sql::query_as(&query).fetch_all(pool).await?;
+        let skipped = all.iter().filter(|(_, parent)| !parent).count();
+        tracing::info!(skipped, "route receipts without a parent kept in main");
+        let receipts = all
+            .into_iter()
+            .filter(|(_, parent)| *parent)
+            .map(|(text, _)| serde_json::from_str(&text))
+            .collect::<Result<_, _>>()?;
         Ok(Rows {
             intents,
-            receipts: receipts(store, pool).await?,
+            receipts,
             returned: main_return(pool).await?,
         })
     }
@@ -141,7 +157,13 @@ impl Domain for Outbox {
                 [row.to_string()],
             )?;
         }
-        ready(tx)?;
+        if rows
+            .intents
+            .iter()
+            .any(|row| row["state"] == "pending" && row["expanded_at_ms"].is_null())
+        {
+            ready(tx)?;
+        }
         tx.execute(
             "INSERT INTO core_outbox_moved(singleton,at_ms) VALUES(1,?)",
             [at],

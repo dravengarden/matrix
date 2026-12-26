@@ -377,7 +377,7 @@ macro_rules! implementation {
             }
 
             async fn prune_notifications(&self, created_before_ms: i64) -> Result<()> {
-                sql::query("DELETE FROM notification_intents WHERE created_at_ms < $1")
+                sql::query("DELETE FROM notification_intents WHERE created_at_ms < $1 AND (expanded_at_ms IS NULL OR expanded_at_ms <> -1)")
                     .bind(created_before_ms)
                     .execute(&self.pool)
                     .await

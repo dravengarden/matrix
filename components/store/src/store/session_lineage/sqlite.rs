@@ -804,6 +804,16 @@ pub(in crate::store) async fn purge_deleted_sqlite(
         // Same transaction as the session DELETE: exactly the purged set.
         let purged_json =
             serde_json::to_string(&actually_purged.iter().map(|(id, _)| id).collect::<Vec<_>>())?;
+        // Unlike intents, old route receipts have no cascading session key.
+        // Only a moved outbox has retained copies to purge here.
+        sql::query("DELETE FROM route_receipts WHERE EXISTS (
+            SELECT 1 FROM agent_api_operations WHERE owner_user_id='matrix.moved'
+            AND parent_session_id='' AND operation_id='outbox' AND request_hash LIKE 'moved:%')
+            AND (parent_session_id IN (SELECT value FROM json_each(?1))
+            OR (execution_kind='delegation' AND execution_id IN (SELECT value FROM json_each(?1))))")
+            .bind(&purged_json)
+            .execute(&mut *tx)
+            .await?;
         sql::query(
             "DELETE FROM prompt_dispatches WHERE session_id IN (SELECT value FROM json_each(?1))",
         )

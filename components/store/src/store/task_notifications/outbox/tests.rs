@@ -278,14 +278,17 @@ async fn both_tables_are_fenced_before_reading_rows() -> Result<()> {
                 format!("INSERT OR IGNORE INTO {table} SELECT * FROM {table}"),
             ] {
                 let e = db.execute(&change, []).unwrap_err();
-                assert!(e.to_string().contains("have moved"), "{e}");
+                assert!(
+                    e.to_string().contains("have moved") || e.to_string().contains("are moving"),
+                    "{e}"
+                );
             }
         }
     };
     meanwhile_at("after the mark", probe, h.move_to(DomainPlace::Home)).await?;
     h.check(DomainPlace::Home).await?;
     assert!(
-        h.db.execute("DELETE FROM notification_intents", [])
+        h.db.execute("UPDATE notification_intents SET state=state", [])
             .is_err()
     );
     h.move_to(DomainPlace::Main).await?;
@@ -469,4 +472,85 @@ async fn interrupted_audience_is_visible_and_never_reoffered() -> Result<()> {
         1
     );
     Ok(())
+}
+
+#[tokio::test]
+async fn outbox_choice_survives_interruptions() {
+    use crate::store::ledger_place::choice_tests::{Restored, a_choice_always_works};
+    a_choice_always_works(&Restored::<Outbox> {
+        main: |store| {
+            Box::pin(async move {
+                store.execute_for_test(RETURN_TABLE).await?;
+                store.insert_session(&session("a")).await?;
+                store
+                    .execute_for_test(
+                        "INSERT INTO notification_intents
+                VALUES('k','owner','a','input','','',1,10,'pending',5,1)",
+                    )
+                    .await?;
+                store
+                    .write_route_receipt("a", "a", "delegation", &json!({"route":"first"}))
+                    .await
+            })
+        },
+        later: |tx| {
+            tx.execute("UPDATE core_outbox_intents SET state='resolved'", [])?;
+            Ok(())
+        },
+        also_reads: &["sessions", "managed_agent_calls"],
+        with: || None,
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_restored_pending_occurrence_stays_on_hold_after_choosing_main() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let h = Host::new(dir.path()).await?;
+    h.copy("old")?;
+    h.move_to(DomainPlace::Home).await?;
+    h.store
+        .finish_intent(&occurrence(1).dedupe_key, "resolved")
+        .await?;
+    drop(h);
+    let h = restore(dir.path()).await?;
+    assert!(h.locate().await.is_err());
+    let shown = h.store.outbox_difference().await?.unwrap();
+    let accept = shown["accept"].as_str().unwrap();
+    h.store
+        .settle::<Outbox>(crate::store::Keep::Main, accept, &None)
+        .await?;
+    h.store.prune_notifications(i64::MAX).await?;
+    assert_eq!(h.locate().await?, DomainPlace::Main);
+    assert!(h.store.due_intents(i64::MAX, 1).await?.is_empty());
+    assert!(
+        !h.store
+            .record_occurrence_inserted(&occurrence(1), 20)
+            .await?
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn purge_forgets_only_that_sessions_evidence() -> Result<()> {
+    use crate::store::session_lineage::purge_list::SessionRows;
+    let dir = tempfile::tempdir()?;
+    let h = Host::new(dir.path()).await?;
+    h.ledger
+        .install_core::<crate::session_rows::SessionTables>()?;
+    h.store.delete_session("child").await?;
+    h.move_to(DomainPlace::Home).await?;
+    assert_eq!(h.store.purge_deleted(-1).await?, 1);
+    let main_count: i64 =
+        h.db.query_row("SELECT count(*) FROM route_receipts", [], |row| row.get(0))?;
+    assert_eq!(main_count, 0);
+    assert_eq!(h.store.forget_purged_session_rows().await?, 1);
+    assert_eq!(h.store.forget_purged_session_rows().await?, 0);
+    h.ledger
+        .core::<Outbox, _>(WriteClass::Control, |tx| {
+            assert_eq!(Outbox::sessions(tx)?, ["parent"]);
+            crate::store::session_lineage::purge_list::forget(tx, "parent")?;
+            ensure_empty(tx)
+        })
+        .await
 }

@@ -161,6 +161,7 @@ impl Store {
             "{} are not in the ledger",
             D::NAME
         );
+        self.fence::<D>().await?;
         Ok(Returning {
             name: D::NAME,
             place,

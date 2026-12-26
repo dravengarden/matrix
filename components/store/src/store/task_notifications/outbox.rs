@@ -17,6 +17,7 @@ use std::path::Path;
 
 pub(super) mod access;
 mod rows;
+mod settle;
 #[cfg(test)]
 mod tests;
 
@@ -40,10 +41,7 @@ impl CoreTables for Outbox {
         ) STRICT;
         CREATE TABLE core_outbox_moved(
             singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-            at_ms INTEGER NOT NULL, generation TEXT NOT NULL DEFAULT '', return_id TEXT
-        ) STRICT;
-        CREATE TABLE core_outbox_prepared(
-            singleton INTEGER PRIMARY KEY CHECK(singleton=1), generation TEXT NOT NULL
+            at_ms INTEGER NOT NULL, generation TEXT NOT NULL DEFAULT '', return_id TEXT, restored INTEGER
         ) STRICT;
         CREATE TABLE core_outbox_returned(
             singleton INTEGER PRIMARY KEY CHECK(singleton=1), generation TEXT NOT NULL
@@ -58,13 +56,8 @@ fn pool(store: &Store) -> Result<&sqlx::SqlitePool> {
     Ok(&db.pool)
 }
 
-fn generation(db: &Connection) -> Result<String> {
-    let value: String = db.query_row("SELECT generation FROM core_outbox_moved", [], |row| {
-        row.get(0)
-    })?;
-    ensure!(!value.is_empty(), "missing outbox generation");
-    Ok(value)
-}
+const RETURN_TABLE: &str = "CREATE TABLE IF NOT EXISTS outbox_returned(
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1), generation TEXT NOT NULL) STRICT";
 
 fn return_id(db: &Connection) -> Result<String> {
     Ok(
@@ -109,7 +102,7 @@ fn ensure_empty(db: &Connection) -> Result<()> {
 
 // Neither moving nor returning may schedule an audience again. An interrupted
 // handoff has to be reconciled by the delivery owner before changing places.
-fn ready(db: &Connection) -> Result<()> {
+fn delivery_ready(db: &Connection) -> Result<()> {
     ensure!(
         says(db, "core_notifications_moved")? == Some(true),
         "move notification deliveries first"
@@ -124,6 +117,11 @@ fn ready(db: &Connection) -> Result<()> {
     if let Some(push) = claimed {
         bail!("uncertain notification push {push} requires reconciliation");
     }
+    Ok(())
+}
+
+fn ready(db: &Connection) -> Result<()> {
+    delivery_ready(db)?;
     let taken: Option<String> = db
         .query_row(
             "SELECT i.dedupe_key FROM core_outbox_intents i JOIN core_notifications_intents n
@@ -151,44 +149,23 @@ impl Store {
     }
 
     async fn check_outbox(&self, home: &Path, ledger: &Ledger) -> Result<()> {
+        self.locate_domain::<Outbox>(Some(home.to_owned())).await?;
+        self.connect_domain::<Outbox>(ledger).await?;
+        // The shared generation check covers the active move. Even after a
+        // return has cleared it, a backup must match the committed return.
         let returned = main_return(pool(self)?).await?;
-        let mark = self.moved_mark::<Outbox>().await?;
         let look = ledger.clone();
         tokio::task::spawn_blocking(move || {
             look.read(|db| {
                 match says(db, "core_outbox_moved")? {
-                    None => ensure!(
-                        returned.is_none() && mark.is_none(),
-                        "missing outbox ledger"
-                    ),
-                    Some(true) => {
-                        let active = generation(db)?;
-                        ensure!(
-                            mark.as_deref().and_then(|s| s.split_once(':')).is_some_and(
-                                |(step, id)| matches!(step, "moving" | "moved") && id == active
-                            ),
-                            "outbox generation mismatch"
-                        );
-                        ready(db)?;
-                    }
+                    None => ensure!(returned.is_none(), "missing outbox ledger"),
+                    Some(true) => ready(db)?,
                     Some(false) => {
                         ensure_empty(db)?;
                         ensure!(
                             last_return(db)? == returned,
                             "outbox return generation mismatch"
                         );
-                        if let Some(mark) = mark {
-                            let prepared: String = db.query_row(
-                                "SELECT generation FROM core_outbox_prepared",
-                                [],
-                                |row| row.get(0),
-                            )?;
-                            ensure!(
-                                !prepared.is_empty()
-                                    && mark.strip_prefix("moving:") == Some(prepared.as_str()),
-                                "empty ledger for a different outbox move"
-                            );
-                        }
                         if returned.is_some() {
                             ready(db)?;
                         }
@@ -197,9 +174,7 @@ impl Store {
                 Ok(())
             })
         })
-        .await??;
-        self.locate_domain::<Outbox>(Some(home.to_owned())).await?;
-        self.connect_domain::<Outbox>(ledger).await
+        .await?
     }
 
     /// Only at startup, with delivery stopped. The production writer list
@@ -225,38 +200,10 @@ impl Store {
             return Ok(());
         }
         // This witness is installed only by a future writer, never by a reader.
-        sql::query(
-            "CREATE TABLE IF NOT EXISTS outbox_returned(
-            singleton INTEGER PRIMARY KEY CHECK(singleton=1), generation TEXT NOT NULL) STRICT",
-        )
-        .execute(pool(self)?)
-        .await?;
-        self.fence_moved::<Outbox>(
-            &[
-                "notification_intents",
-                "route_receipts",
-                "outbox_returned",
-                "notification_deliveries",
-            ],
-            &["INSERT", "UPDATE", "DELETE"],
-        )
-        .await?;
-        let Some(mut leaving) = self.leave::<Outbox>(ledger).await? else {
-            return Ok(());
-        };
-        // An empty schema from an unrelated attempt cannot settle a moving mark.
-        let prepared = ledger
-            .core::<Outbox, _>(crate::actor_ledger::WriteClass::Control, |tx| {
-                let id = uuid::Uuid::new_v4().simple().to_string();
-                tx.execute(
-                    "INSERT OR REPLACE INTO core_outbox_prepared VALUES(1,?)",
-                    [&id],
-                )?;
-                Ok(id)
-            })
-            .await?;
-        leaving.prepared = Some(prepared);
-        self.move_together(vec![leaving], home, ledger, floor, writes, None)
+        sql::query(RETURN_TABLE).execute(pool(self)?).await?;
+        let look = ledger.clone();
+        tokio::task::spawn_blocking(move || look.read(delivery_ready)).await??;
+        self.move_domain::<Outbox>(home, ledger, floor, writes)
             .await
     }
 
@@ -275,6 +222,7 @@ impl Store {
         if self.locate_outbox(home, ledger).await? == DomainPlace::Main {
             return Ok(());
         }
+        sql::query(RETURN_TABLE).execute(pool(self)?).await?;
         let back = self.go_back::<Outbox>().await?;
         // A backup made after an abandoned main commit must not match a retry.
         ledger
