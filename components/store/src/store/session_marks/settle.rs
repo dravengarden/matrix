@@ -277,9 +277,10 @@ impl Store {
         let (actor, _) = actor.await?.context("read the session in the ledger")?;
         let left_out = self.left_out_sessions().await?.remove(session);
         // What the person who says "deleted" has to know of, and can copy.
-        let unread = match deleted {
-            true => self.unread_at_purge(ledger, session).await?,
-            false => Value::Null,
+        let unread = if deleted {
+            self.unread_at_purge(ledger, session).await?
+        } else {
+            Value::Null
         };
         Ok(json!({
             "session_id": session,
