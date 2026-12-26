@@ -32,6 +32,7 @@ mod held_change;
 mod prompts;
 mod restored;
 mod settled;
+mod unreadable;
 mod widgets;
 
 mod cancelling;
