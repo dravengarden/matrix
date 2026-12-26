@@ -48,6 +48,7 @@ macro_rules! owned {
     };
 }
 
+mod logout;
 mod recovery;
 
 impl CoreTables for Tables {
@@ -114,6 +115,7 @@ impl Domain for Tables {
     }
 
     fn write(tx: &CoreTx<'_, Self>, rows: &Rows, now: i64) -> Result<()> {
+        logout::check(rows, None)?;
         let mut put = tx.prepare("INSERT INTO core_retained_settings VALUES(?,?,?,?)")?;
         for (key, value, revision, at) in rows {
             put.execute(params![key, value, revision, at])?;
@@ -144,7 +146,9 @@ pub async fn move_home(store: &Store, home: &Path, ledger: &Ledger, floor: &Path
     );
     locate(store, home, ledger).await?;
     // Never let an old release infer the historical boundary from later calls.
-    read(store).await?.cutoff()?;
+    let before = snapshot(store).await?;
+    logout::check(&before, None)?;
+    settings(before)?.cutoff()?;
     store
         .move_domain::<Tables>(home, ledger, floor, writes)
         .await
@@ -188,10 +192,14 @@ pub struct Settings {
 /// # Errors
 /// Refuse unreadable values and uncertain ownership.
 pub async fn read(store: &Store) -> Result<Settings> {
+    settings(snapshot(store).await?)
+}
+
+fn settings(snapshot: Rows) -> Result<Settings> {
     let mut rows = BTreeMap::new();
-    for (key, text, revision, _) in snapshot(store).await? {
+    for (key, text, revision, _) in snapshot {
         let value = if key.starts_with(LOGOUT) {
-            recovery::read_logout(&key, &text)?
+            recovery::read_logout(&text)?
         } else {
             serde_json::from_str(&text)?
         };

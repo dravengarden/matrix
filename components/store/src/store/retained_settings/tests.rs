@@ -33,7 +33,7 @@ fn check_redaction(text: &str) {
         "private-request",
         "private-fingerprint",
     ] {
-        assert!(!text.contains(hidden), "{hidden} in logout evidence");
+        assert!(!text.contains(hidden), "private logout evidence");
     }
 }
 
@@ -66,7 +66,7 @@ async fn seed(store: &Store) -> Result<()> {
         ("agent_tools:example", json!({"enabled":false})),
         ("agent_review_effort:example", json!("medium")),
         ("agent_turn_budget:example", json!(9)),
-        (ACCOUNT, logout(1, "m", "pending")),
+        (ACCOUNT, logout(1, "m", "signed_out")),
         ("provider_update_failure:m:p:one", json!(10)),
         ("provider_update_failure:m:p:two", json!(11)),
         (DORMANT, json!({"first":12,"second":13})),
@@ -134,7 +134,7 @@ impl Pair {
         assert_eq!(settings.failed_at("n", "p", "one"), None);
         assert_eq!(settings.cutoff().unwrap(), 14);
         let record = settings.logout("account").unwrap();
-        assert_eq!(record["targets"][0]["state"], "unconfirmed");
+        assert_eq!(record["targets"][0]["state"], "signed_out");
         assert_eq!(record["targets"][0]["detail"], "lost reply");
         assert_eq!(record["operation_id"], "op1");
         assert_eq!(settings.dormancy().unwrap()["second"], 13);
@@ -183,14 +183,14 @@ async fn one_revision_fences_both_sides_of_renames_and_purge_removes_one_clock()
             .contains_key("first")
     );
     return_main(&p.store).await.unwrap();
-    let pending = logout(1, "m", "pending");
-    assert_private_copies(&p.home, &pending, &pending);
+    let completed = logout(1, "m", "signed_out");
+    assert_private_copies(&p.home, &completed, &completed);
     p.verify().await;
     let rows = Tables::read_main(&p.store).await.unwrap();
     let logout = &rows.iter().find(|r| r.0 == ACCOUNT).unwrap().1;
     assert_eq!(
         serde_json::from_str::<Value>(logout).unwrap()["targets"][0]["state"],
-        "unconfirmed"
+        "signed_out"
     );
     assert!(
         !read(&p.store)
@@ -207,13 +207,13 @@ async fn one_revision_fences_both_sides_of_renames_and_purge_removes_one_clock()
 }
 
 #[tokio::test]
-async fn both_restore_choices_preserve_evidence_and_hold_uncertain_logout() {
+async fn both_restore_choices_preserve_completed_logout_evidence() {
     a_choice_always_works::<Tables>(&Restored {
         main: |store| Box::pin(seed(store)),
         later: |tx| {
             tx.execute(
                 "UPDATE core_retained_settings SET value=? WHERE key=?",
-                params![logout(1, "m", "signed_out").to_string(), ACCOUNT],
+                params![logout(2, "m", "signed_out").to_string(), ACCOUNT],
             )?;
             Ok(())
         },
@@ -241,12 +241,12 @@ async fn a_choice_keeps_only_safe_logout_evidence_in_every_file() {
         settle(&p.store, side, shown["accept"].as_str().unwrap())
             .await
             .unwrap();
-        let pending = logout(1, "m", "pending");
-        assert_private_copies(&p.home, &pending, &pending);
+        let completed = logout(1, "m", "signed_out");
+        assert_private_copies(&p.home, &completed, &completed);
         let record = read(&p.store).await.unwrap();
         let target = &record.logout("account").unwrap()["targets"][0];
-        assert_eq!(target["recipient_fingerprint"], "private-fingerprint");
-        assert_eq!(target["login_request_id"], "private-request");
+        assert!(target["recipient_fingerprint"] == "private-fingerprint");
+        assert!(target["login_request_id"] == "private-request");
     }
 }
 
@@ -263,7 +263,7 @@ fn assert_held(record: &Value) {
 }
 
 #[tokio::test]
-async fn conflicting_operations_show_both_records_and_hold_every_target() {
+async fn conflicting_operations_show_both_records_and_refuse_either_choice() {
     let canonical = crate::account_controls::logout_operation_id("account", 1);
     let mut main = logout(1, "shared", "signed_out");
     main["operation_id"] = json!("other-block");
@@ -296,7 +296,7 @@ async fn conflicting_operations_show_both_records_and_hold_every_target() {
         check_redaction(&shown.to_string());
         for (name, original) in [("main", &main), ("home", &home)] {
             let choice = &shown[name];
-            assert!(choice.get("refused").is_none());
+            assert!(choice["refused"].is_string());
             let before = &choice["rows"]["logouts"][0];
             assert_eq!(before["account"], "account");
             assert_eq!(before["operation_id"], original["operation_id"]);
@@ -306,59 +306,29 @@ async fn conflicting_operations_show_both_records_and_hold_every_target() {
                 before["targets"][0]["state"],
                 original["targets"][0]["state"]
             );
-            let changes = choice["loses"]["changes"].as_array().unwrap();
-            assert_eq!(changes.len(), 2);
-            let change = changes.iter().find(|v| v["side"] == name).unwrap();
-            assert_eq!(change["key"], ACCOUNT);
-            assert_eq!(&change["old"], before);
-            assert_eq!(change["new"]["operation_id"], canonical);
-            assert_held(&change["new"]);
         }
-        settle(&p.store, side, shown["accept"].as_str().unwrap())
-            .await
-            .unwrap();
-        assert_private_copies(&p.home, &main, &home);
-        let settings = read(&p.store).await.unwrap();
-        let record = settings.logout("account").unwrap();
-        assert_eq!(record["operation_id"], canonical);
-        assert_held(record);
-        let targets = record["targets"].as_array().unwrap();
-        assert_eq!(targets.len(), 3);
-        assert_eq!(targets[0]["machine_id"], "shared");
-        assert_eq!(targets[0]["operation_id"], canonical);
         assert!(
-            targets[0]["detail"]
-                .as_str()
-                .unwrap()
-                .contains("earlier-operation")
+            settle(&p.store, side, shown["accept"].as_str().unwrap())
+                .await
+                .is_err()
         );
-        assert_eq!(targets[1]["machine_id"], "only-home");
-        assert_eq!(targets[1]["operation_id"], canonical);
-        assert_eq!(targets[2]["machine_id"], "only-main");
-        assert_eq!(targets[2]["operation_id"], "other-block");
+        assert!(p.locate().await.is_err());
+        assert!(!p.home.join("before-choices").exists());
     }
 }
 
 #[test]
-fn unknown_logout_outcomes_are_held_even_when_only_one_side_has_them() {
+fn unknown_logout_outcomes_block_even_without_another_side() {
     let unknown = logout(1, "m", "unexpected");
     let known = logout(1, "m", "signed_out");
-    let mut outcomes = vec![
-        joined(&unknown, &known).unwrap(),
-        joined(&known, &unknown).unwrap(),
-    ];
-    let rows = vec![(ACCOUNT.to_owned(), unknown.to_string(), 1, 1)];
-    let only = Tables::join(rows, None, &()).unwrap();
-    outcomes.push(serde_json::from_str(&only[0].1).unwrap());
-    for record in &outcomes {
-        assert_held(record);
-        let text = record["targets"][0]["detail"].as_str().unwrap();
-        assert!(text.contains("unexpected") && text.contains("lost reply"));
+    assert!(joined(&unknown, &known).is_err());
+    assert!(joined(&known, &unknown).is_err());
+    for text in [unknown.to_string(), "false".into(), "{".into()] {
+        let rows = vec![(ACCOUNT.to_owned(), text, 1, 1)];
+        assert_eq!(Tables::facts(&rows)["logouts"][0]["invalid"], true);
+        let error = Tables::join(rows, None, &()).unwrap_err();
+        assert_eq!(error.to_string(), "logout evidence unavailable");
     }
-    let invalid = vec![(ACCOUNT.to_owned(), "false".to_owned(), 1, 1)];
-    assert_eq!(Tables::facts(&invalid)["logouts"][0]["invalid"], true);
-    let error = Tables::join(invalid, None, &()).unwrap_err();
-    assert!(error.to_string().contains(ACCOUNT));
 }
 
 fn joined(a: &Value, b: &Value) -> Result<Value> {
@@ -376,45 +346,29 @@ fn joined(a: &Value, b: &Value) -> Result<Value> {
 }
 
 #[test]
-fn newest_block_keeps_uncertain_machine_generations_from_either_side() {
-    let pending = logout(1, "m1", "pending");
+fn only_completed_records_can_follow_the_newest_revision() {
     let done = logout(2, "m1", "signed_out");
-    for (a, b) in [(&pending, &done), (&done, &pending)] {
-        let record = joined(a, b).unwrap();
-        let mut expected = done.clone();
-        expected["targets"] = pending["targets"].clone();
-        expected["targets"][0]["operation_id"] = json!("op1");
-        expected["targets"][0]["state"] = json!("unconfirmed");
-        assert_eq!(record, expected);
-    }
-    let older = logout(1, "m1", "unconfirmed");
-    let newer = logout(2, "m2", "unconfirmed");
-    for (a, b) in [(&older, &newer), (&newer, &older)] {
-        let record = joined(a, b).unwrap();
-        let mut expected = newer.clone();
-        expected["targets"] = json!([newer["targets"][0], older["targets"][0]]);
-        for (i, op) in ["op2", "op1"].into_iter().enumerate() {
-            expected["targets"][i]["operation_id"] = json!(op);
-            expected["targets"][i]["dispatched"] = json!(true);
+    for state in ["pending", "unconfirmed"] {
+        for machine in ["m1", "m2"] {
+            let earlier = logout(1, machine, state);
+            let record = recovery::read_logout(&earlier.to_string()).unwrap();
+            assert_held(&record);
+            assert_eq!(record["targets"][0]["operation_id"], "op1");
+            for (a, b) in [(&earlier, &done), (&done, &earlier)] {
+                assert!(joined(a, b).is_err());
+            }
         }
-        assert_eq!(record, expected);
     }
-    let mut carried = older.clone();
-    carried["targets"][0]["generation"] = json!(41);
-    carried["targets"][0]["operation_id"] = json!("op0");
-    let record = joined(&done, &carried).unwrap();
-    assert_eq!(record["targets"][0]["state"], "signed_out");
-    assert_eq!(record["targets"][1]["operation_id"], "op0");
-    carried["operation_id"] = json!("conflict");
-    // Neither operation matches the derived ID. Both choices must work:
-    // the selected operation stays current and neither generation is released.
-    for (chosen, other) in [(&older, &carried), (&carried, &older)] {
-        let result = joined(chosen, other).unwrap();
-        assert_eq!(result["operation_id"], chosen["operation_id"]);
-        assert_eq!(result["targets"].as_array().unwrap().len(), 2);
-        assert_held(&result);
+    for state in ["failed", "cancelled", "signed_out"] {
+        let earlier = logout(1, "m2", state);
+        for (a, b) in [(&earlier, &done), (&done, &earlier)] {
+            assert!(joined(a, b).unwrap() == done);
+        }
     }
 }
+
+#[path = "refusals.rs"]
+mod refusals;
 
 #[test]
 fn keep_all_failure_holds_and_the_earliest_valid_boundary() {
