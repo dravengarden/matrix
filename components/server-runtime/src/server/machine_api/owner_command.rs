@@ -94,7 +94,6 @@ mod tests {
         admin::AdminRole, client_auth::DeviceAccessIdentity, product_auth::ProductPrincipal,
         prompt_origin::RequestCaller,
     };
-    use base64::Engine as _;
 
     fn auth(role: AdminRole, caller: RequestCaller) -> Extension<AuthenticatedProductRequest> {
         Extension(AuthenticatedProductRequest {

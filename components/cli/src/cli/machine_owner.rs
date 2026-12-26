@@ -83,7 +83,6 @@ impl Target {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::cli::{Cli, Command as CliCommand};
     use clap::Parser as _;
 
