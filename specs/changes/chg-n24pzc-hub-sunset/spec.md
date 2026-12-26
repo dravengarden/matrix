@@ -5212,63 +5212,14 @@ Before it is switched on:
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/calls.rs::a_call_outlives_a_clear`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/calls.rs::a_call_speaks_for_itself`
 
-##### The actor `workflow:<id>`
+##### Retired workflows
 
-Built, and not in use: no Home has it, and no release reads or writes `WORK`
-yet. The code is `components/server-runtime/src/server/workflow_actor.rs`, the rows
-are `components/store/src/store/workflows/ledger.rs`, and the decisions of today's SQL
-are in `workflows/rules.rs`. It is a Rust slot and not a Pack, because the rules
-already work in Rust and a test can compare them with the statements of today.
+The runner and its actor are retired. Keep the original WORK schema readable.
+A move refuses legacy rows that require reconciliation. Startup reports unfinished
+runs and children without launching or closing any of them. An account with
+unconfirmed cleanup keeps its sign-in until a person verifies the stop.
 
-- **It only records and allows.** The host runs the script and the agents as today,
-  and says what happened. The actor has no effects and no wakes, so it can never
-  prompt or start anything.
-- **A start is allowed once.** If the answer of the Machine is lost, nobody asks it to
-  start again. The next question to the Machine tells what became of it.
-- **A prompt of an agent is allowed once per turn.** Today a second request for the
-  same turn is allowed too, but nothing makes one. The other conditions are those of
-  today: the script runs, was not cleared or fenced, and still wants the answer.
-- **The end is one commit:** the end itself, the stop of its agents and the message to
-  `notices:<parent>`. If a caller waits for the result, the text stays in the row until
-  the caller has the result or waits no more. The parent hears of the end from one of
-  the two, never from both. A result that a caller took leaves no notice.
-- **The lease of the parent** ends when nothing is left to clean up.
-- **Limits** are counted over the rows in the turn, and again in its commit. Children
-  that are not agents of a workflow are in other tables, and the host passes their
-  count.
-- **Large bodies stay in rows,** not in Objects. The trajectory and the definitions
-  have columns of their own that a change does not write again.
-
-What moves of the workflows, in the one commit with the notices: workflows, agents,
-receipts of requests, and events. Open ones move in the state that they have, and the
-import sends and starts nothing. Whether the last Controller had asked the Machine to
-start one is not known, so each counts as asked. The move is refused if a caller may
-still take a result, a workflow has a notice but is not over, an agent belongs to
-another session, or an event is missing. The error names every such workflow, its
-session and the reason, so the next attempt needs no guess.
-
-Before it is switched on:
-
-1. The host asks the actor for each change of a workflow that is there. A new one is
-   still refused after the move.
-2. The parent grants a lease before the start (Slice 3), and the import of a session
-   gives it one for each open workflow.
-3. The account is checked in the commit of the caller (Stage 10). Until then the host
-   checks it before.
-4. Subagents and swarms stay in the main Store until Stage 10. The room on a Machine
-   is then counted over both places. Without more, two starts at the same moment could
-   go past the limit. So all admissions of children, in both places, take one lock in
-   the Controller.
-5. The agents are sessions, and move with the sessions.
-
-- Verified-by: `test:components/store/src/store/workflows/rules_tests.rs::the_rules_do_what_the_statements_do`
-- Verified-by: `test:components/store/src/store/workflows/ledger_tests.rs::workflows_move_as_they_are`
-- Verified-by: `test:components/store/src/store/workflows/ledger_tests.rs::what_does_not_fit_is_refused`
-- Verified-by: `test:components/store/src/store/notices/moving_tests.rs::all_that_writes_notices_moves_in_one_commit`
-- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/workflows.rs::a_workflow_does_what_it_does_today`
-- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/workflows.rs::others_take_room_too`
-- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/workflows.rs::a_workflow_speaks_for_itself`
-- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/workflows.rs::a_lost_caller_is_replaced_by_a_notice`
+- Verified-by: `test:components/store/src/store/notices/back_tests.rs::retired_orchestration_reopens_the_original_work_schema`
 
 #### Crash points
 

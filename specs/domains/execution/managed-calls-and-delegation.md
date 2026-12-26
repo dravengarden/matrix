@@ -148,30 +148,20 @@ Source: `components/server-runtime/src/server/swarms.rs`,
 
 - Verified-by: `test:components/server-runtime/src/server/swarms/state.rs::a_worker_sees_no_private_fields_of_its_peers`
 
-### req-e1000j: Workflow results obey the declared closed schema
+### req-e1000j: Retired delegation tools refuse new work
 
-Workflow coordination is Controller-owned; execution is target-hosted.
-Validate supported schema keywords before admission and validate finish
-values against the admitted schema. Bound the canonical finish JSON to
-240 KiB rather than accepting an unbounded tool result.
+Old adapters receive a terminal refusal for workflow and managed background
+subagent requests. Ordinary in-turn subagents remain available.
 
-Source: `components/server-runtime/src/server/workflows.rs`,
-`components/server-runtime/src/server/workflows/schema.rs`.
+- Verified-by: `test:components/server-agent-api/src/server/agent_api/actions.rs::retired_orchestration_adapter_gets_a_terminal_reply`
 
-- Verified-by: `test:components/server-runtime/src/server/workflows/schema.rs::closed_schema_rejects_unsupported_keywords_and_validates_instances`
-- Verified-by: `test:components/server-runtime/src/server/workflows/schema.rs::finish_value_enforces_canonical_240kib_budget`
+### req-e1000q: Unfinished legacy workflows keep their account holds
 
-### req-e1000q: Workflow admission and completion are separately durable
+Startup reports each affected run. Account erasure waits until both the run
+and its children have stopped and cleanup is confirmed.
 
-Admission is idempotent for the same operation and argument digest;
-conflicting arguments fail. The initial state is starting, with a
-separately reserved synchronous wait if requested. Workflow completion
-uses a reserved, typed notice identity rather than a new user prompt.
-
-Source: `components/store/src/store/workflows/`,
-`components/server-runtime/src/server/workflows.rs`.
-
-- Verified-by: `test:components/store/src/store/workflows/tests.rs::sqlite_workflows_lifecycle_and_agents`
+- Verified-by: `test:components/store/src/store/notices/moving_tests.rs::retired_orchestration_blocks_erasure_until_run_and_child_are_confirmed`
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/revocation/pass.rs::retired_orchestration_prevents_early_erasure`
 
 ### req-e1000r: Swarm workers settle as durable subagents
 
