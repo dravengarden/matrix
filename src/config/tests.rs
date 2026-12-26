@@ -1078,6 +1078,21 @@ fn signal_source_catalog_is_absolute_host_wiring_not_agent_policy() {
 }
 
 #[test]
+fn view_release_service_cannot_select_a_host_policy() {
+    for setting in [
+        "upgrade_mode = \"serve\"",
+        "upgrade_root = \"/tmp/view\"",
+        "upgrade_floor = 1",
+    ] {
+        let text = format!("schema = 1\n[views]\n{setting}\n");
+        assert!(
+            !check_text(Scope::Service, &text, None).is_valid(),
+            "{setting}"
+        );
+    }
+}
+
+#[test]
 fn evals_service_settings_gate_modes_and_operator_writes() {
     let defaults = Config::defaults(Scope::Service);
     assert_eq!(defaults.get(&schema::EVALS_MODE), "off");
@@ -1115,20 +1130,5 @@ fn evals_service_settings_gate_modes_and_operator_writes() {
             None,
         );
         assert!(!report.is_valid(), "{setting}");
-    }
-}
-
-#[test]
-fn view_release_service_cannot_select_a_host_policy() {
-    for setting in [
-        "upgrade_mode = \"serve\"",
-        "upgrade_root = \"/tmp/view\"",
-        "upgrade_floor = 1",
-    ] {
-        let text = format!("schema = 1\n[views]\n{setting}\n");
-        assert!(
-            !check_text(Scope::Service, &text, None).is_valid(),
-            "{setting}"
-        );
     }
 }
