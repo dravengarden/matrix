@@ -7,6 +7,7 @@ use std::{marker::PhantomData, path::Path};
 
 #[cfg(test)]
 mod client;
+pub(crate) mod readers;
 
 #[non_exhaustive]
 pub struct Authority<'a>(inner::Authority<'a>);

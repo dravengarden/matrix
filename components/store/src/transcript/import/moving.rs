@@ -63,8 +63,7 @@ pub(super) async fn read<T: Send + 'static>(
     ledger: &Ledger,
     work: impl FnOnce(&Connection, &LocalCas) -> Result<T> + Send + 'static,
 ) -> Result<T> {
-    let ledger = ledger.clone();
-    tokio::task::spawn_blocking(move || ledger.read(|db| work(db, ledger.cas()))).await?
+    crate::ledger::readers::blocking(ledger, work).await
 }
 
 pub(super) async fn asks_moved(ledger: &Ledger, session_id: &str) -> Result<bool> {
