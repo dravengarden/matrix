@@ -1,4 +1,5 @@
 pub(super) fn crash_at(point: &str) {
+    crate::store::preferences::faults::hit(point).expect("ledger crash point");
     if std::env::var("ACTOR_LEDGER_TEST_CRASH").as_deref() == Ok(point) {
         std::process::exit(73);
     }
