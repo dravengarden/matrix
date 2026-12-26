@@ -3,9 +3,9 @@
 use super::access::Access;
 use super::*;
 
-pub(super) const RETURNED: &str = "usage-returned";
+const RETURNED: &str = "usage-returned";
 
-pub(super) fn check(db: &Connection, mark: Option<&str>, returned: Option<&str>) -> Result<bool> {
+fn check(db: &Connection, mark: Option<&str>, returned: Option<&str>) -> Result<bool> {
     let Some(moved) = ledger_place::says(db, "core_usage_moved")? else {
         ensure!(mark.is_none() && returned.is_none(), "missing usage ledger");
         return Ok(false);
@@ -52,7 +52,7 @@ pub(super) fn check(db: &Connection, mark: Option<&str>, returned: Option<&str>)
 }
 
 impl Store {
-    pub(super) async fn machines_for_usage(&self, ledger: &Ledger) -> Result<()> {
+    async fn machines_for_usage(&self, ledger: &Ledger) -> Result<()> {
         let look = ledger.clone();
         let generation = tokio::task::spawn_blocking(move || look.read(require_machines)).await??;
         ensure!(
@@ -122,7 +122,7 @@ impl Store {
         Ok(())
     }
 
-    pub(super) async fn fence_usage(&self) -> Result<()> {
+    async fn fence_usage(&self) -> Result<()> {
         let StorageBackend::Sqlite(db) = &self.backend else {
             bail!("usage requires SQLite")
         };

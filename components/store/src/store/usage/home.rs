@@ -20,7 +20,6 @@ use crate::{
 
 pub(in crate::store) mod access;
 mod moving;
-mod restored;
 #[cfg(test)]
 mod tests;
 
@@ -59,7 +58,7 @@ impl CoreTables for Usage {
     "];
 }
 
-#[derive(Clone, PartialEq, serde::Serialize)]
+#[derive(Clone, PartialEq)]
 pub(in crate::store) struct Rows {
     events: Vec<Value>,
     producers: Vec<Value>,

@@ -4,7 +4,6 @@ use super::*;
 use crate::{
     actor_ledger::{HomeWriter, RecoveryEvidence, Startup},
     store::{
-        agents::home::restored::Keep,
         preferences::faults::{KILL_AT, failing_at},
         usage::validation_tests::event,
     },
@@ -127,18 +126,6 @@ impl<'a> Start<'a> {
                 Some(&self.dir.join("floor")),
             )
             .await;
-    }
-
-    async fn choose(&self, side: Keep, accept: &str) -> Result<()> {
-        self.store
-            .settle_usage(
-                &self.dir.join("home"),
-                &self.ledger,
-                Some(&self.dir.join("floor")),
-                side,
-                accept,
-            )
-            .await
     }
 
     async fn there(&self) {
@@ -309,16 +296,7 @@ async fn child() {
         return;
     };
     let start = Start::new(Path::new(&dir)).await;
-    if let Ok(choice) = std::fs::read_to_string(start.dir.join("choice")) {
-        let (side, accept) = choice.split_once(' ').unwrap();
-        let keep = if side == "home" {
-            Keep::Home
-        } else {
-            Keep::Main
-        };
-        start.start().await;
-        start.choose(keep, accept).await.unwrap();
-    } else if start.dir.join("back").exists() {
+    if start.dir.join("back").exists() {
         start.back().await;
     } else {
         start.there().await;
@@ -491,12 +469,15 @@ async fn retention_expires_old_main_rows_and_return_keeps_recent_events() {
         .unwrap();
 }
 
-async fn restore_pair(root: &Path, keep: Keep) -> String {
-    let old = if keep == Keep::Home {
-        "main.sqlite"
-    } else {
-        "home/home.sqlite3"
-    };
+#[tokio::test]
+async fn either_older_file_closes_usage_without_acknowledging_a_batch() {
+    for old in ["main.sqlite", "home/home.sqlite3"] {
+        let dir = tempfile::tempdir().unwrap();
+        restore_older_file(dir.path(), old).await;
+    }
+}
+
+async fn restore_older_file(root: &Path, old: &str) {
     let snapshot = root.join("snapshot");
     {
         let start = Start::new(root).await;
@@ -511,7 +492,7 @@ async fn restore_pair(root: &Path, keep: Keep) -> String {
             .set_usage_execution_machine("account", None)
             .await
             .unwrap();
-        if keep == Keep::Main {
+        if old == "home/home.sqlite3" {
             start.back().await;
             start.there().await;
         }
@@ -540,55 +521,4 @@ async fn restore_pair(root: &Path, keep: Keep) -> String {
             .await
             .is_err()
     );
-    assert!(restored.choose(keep, "stale").await.is_err());
-    let shown = store
-        .usage_difference(&restored.ledger)
-        .await
-        .unwrap()
-        .unwrap();
-    let accept = shown["accept"].as_str().unwrap().to_owned();
-    if keep == Keep::Main {
-        assert!(restored.choose(Keep::Home, &accept).await.is_err());
-    }
-    accept
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn restored_usage_requires_the_exact_choice_even_across_kills() {
-    for (keep, side, place) in [
-        (Keep::Main, "main", DomainPlace::Main),
-        (Keep::Home, "home", DomainPlace::Home),
-    ] {
-        let mut points = vec!["before usage choice commit", "after usage choice commit"];
-        if keep == Keep::Main {
-            points.push("usage choice in ledger");
-        }
-        for point in points {
-            let dir = tempfile::tempdir().unwrap();
-            let root = dir.path();
-            let accept = restore_pair(root, keep).await;
-            std::fs::write(root.join("choice"), format!("{side} {accept}")).unwrap();
-            kill(root, point);
-            let next = Start::new(root).await;
-            next.start().await;
-            if point != "after usage choice commit" {
-                assert_eq!(next.store.usage_place().await, DomainPlace::Lost);
-            }
-            next.choose(keep, &accept).await.unwrap();
-            assert_eq!(next.locate().await, place);
-            assert!(
-                next.store
-                    .usage_execution_machines()
-                    .await
-                    .unwrap()
-                    .is_empty()
-            );
-            if place == DomainPlace::Home {
-                next.back().await;
-            }
-            next.there().await;
-            next.back().await;
-            assert_eq!(Usage::read_main(&next.store).await.unwrap().events.len(), 1);
-        }
-    }
 }

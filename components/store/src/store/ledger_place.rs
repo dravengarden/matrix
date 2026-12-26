@@ -35,11 +35,11 @@ pub(in crate::store) use together_back::{Back, Table, with};
 /// domain. No user has such an ID.
 pub(in crate::store) const MARKS: &str = "matrix.moved";
 /// The owner is always `MARKS`: no receipt of an operation is written here.
-pub(in crate::store) const PUT_MARK: &str = "INSERT INTO agent_api_operations \
+const PUT_MARK: &str = "INSERT INTO agent_api_operations \
     (owner_user_id,parent_session_id,operation_id,request_hash,created_at_ms) \
     VALUES ($1,'',$2,$3,0) ON CONFLICT (owner_user_id,parent_session_id,operation_id) \
     DO UPDATE SET request_hash=excluded.request_hash";
-pub(in crate::store) const DROP_MARK: &str = "DELETE FROM agent_api_operations \
+const DROP_MARK: &str = "DELETE FROM agent_api_operations \
     WHERE owner_user_id=$1 AND parent_session_id='' AND operation_id=$2";
 /// The ledger tells whether the move, or the way back, has happened.
 pub(in crate::store) const MOVING: &str = "moving";

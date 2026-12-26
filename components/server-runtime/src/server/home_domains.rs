@@ -330,29 +330,11 @@ impl Parts {
     ) -> anyhow::Result<()> {
         if let Some(accept) = accept {
             return match domain {
-                Domain::Catalog | Domain::Usage => {
+                Domain::Catalog => {
                     let keep = match target {
                         Target::Main => Keep::Main,
                         Target::Home => Keep::Home,
                     };
-                    if domain == Domain::Usage {
-                        let home = self
-                            .files
-                            .places
-                            .home
-                            .as_deref()
-                            .context("missing usage Home")?;
-                        return self
-                            .store
-                            .settle_usage(
-                                home,
-                                &self.ledger,
-                                self.files.floor.as_deref(),
-                                keep,
-                                &accept,
-                            )
-                            .await;
-                    }
                     self.store.settle_catalog(&self.ledger, keep, &accept).await
                 }
                 Domain::PinnedDocuments if target == Target::Home => {
@@ -476,12 +458,6 @@ impl HomeDomains {
             });
             let difference = match domain {
                 Domain::Catalog => self.parts.store.catalog_difference().await?,
-                Domain::Usage => {
-                    self.parts
-                        .store
-                        .usage_difference(&self.parts.ledger)
-                        .await?
-                }
                 Domain::PinnedDocuments => self.parts.store.pins_difference().await?,
                 _ => None,
             };
@@ -541,7 +517,7 @@ impl HomeDomains {
         self.run(domain, target, None).await
     }
 
-    /// Go on with the rows of `target`, after a restore that left two copies
+    /// Go on with the rows of `target`, after a restore that left two catalogs
     /// from different times. `accept` is what the status shows for them.
     ///
     /// # Errors
