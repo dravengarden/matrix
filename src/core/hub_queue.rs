@@ -32,7 +32,7 @@ pub use submit::{AutomationDispatchToken, PromptAdmission};
 mod turn_lifecycle;
 
 pub(super) use explicit_intent::ExplicitIntent;
-pub(in crate::core) use explicit_intent::strip_displaced_intents;
+pub(in crate::core) use explicit_intent::{strip_displaced_intents, wait_serial};
 
 /// The wait of a prompt the full dispatch channel returned.
 const DISPATCH_FULL_WAIT: &str = super::wait_reason::DISPATCH_FULL;

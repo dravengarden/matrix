@@ -60,7 +60,7 @@ pub(in crate::store) trait Settle: Domain<Rows: serde::Serialize> {
     /// on that `With` shows and that ends by itself. It is never the answer to what the
     /// rows say, for example that something in them has begun: nothing can end it while
     /// the domain is in doubt, and so nobody could ever choose. It goes on as uncertain.
-    /// Call `model_tests::a_choice_always_works` for each domain.
+    /// Call `choice_tests::a_choice_always_works` for each domain.
     fn join(kept: Self::Rows, other: Option<&Self::Rows>, with: &Self::With) -> Result<Self::Rows>;
     /// What a person has to know about the rows of one side, without a secret.
     fn facts(rows: &Self::Rows) -> Value;
