@@ -231,10 +231,11 @@ impl<T: Ports> Direct<T> {
                 })
                 .map_err(|error| error.to_string())?;
             let result = decision.as_ref().map(|_| ()).map_err(|r| r.reason.clone());
-            report
-                .send(decision)
-                .map_err(|_| "handoff cancelled".to_owned())?;
-            result
+            match report.send(decision) {
+                Ok(()) => result,
+                Err(Ok(())) => Err("handoff cancelled".to_owned()),
+                Err(Err(refusal)) => Err(refusal.reason),
+            }
         });
         let settled = self.transport.hand_off(prompt, gate).outcome().await;
         let e = &flight.expected;
