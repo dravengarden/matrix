@@ -86,14 +86,15 @@ pub enum LeftOut {
 #[derive(Default)]
 pub(super) struct AtStart {
     left_out: parking_lot::RwLock<Option<BTreeMap<String, LeftOut>>>,
-    /// The open ledger, for [`agents`].
-    ledger: std::sync::OnceLock<Ledger>,
+    /// The ledger for [`agents`]. It is there before the purges may go on in it.
+    agents_ledger: OnceLock<Ledger>,
     /// This Controller runs the actors of sessions.
     runs_actors: AtomicBool,
     /// Why no session at all may act, see [`hold`].
     hold: parking_lot::RwLock<Option<String>>,
     /// The file with the reader floor of the host.
     floor: parking_lot::RwLock<Option<PathBuf>>,
+    /// The ledger of the open Home, see [`Store::open_session_ledger`].
     ledger: OnceLock<Ledger>,
 }
 
