@@ -205,11 +205,18 @@ fn delivery_a5_after_a_restore_nothing_leaves_until_a_person_has_released_and_re
                 gets_a_runner(state, MOVED, "ran").await,
                 "{case}: to stop it"
             );
-            send_now(&controller).await;
+            let (queue, _) = hub.queue_and_drafts(MOVED, |_| true).unwrap();
+            let first = queue[0].cmid.clone().unwrap();
+            resume(&controller).await;
+            // A worker that did not go to sleep is started only by an explicit send.
+            if !machine.wait_within(1, Duration::from_secs(5)).await {
+                let send = json!({"type": "request_send_queued", "id": queue[0].id, "cmid": "go"});
+                assert!(asked(&controller, &RequestCaller::Person, send).await);
+            }
             assert!(machine.wait_for(1).await, "{}", controller.explain().await);
             let sent = machine.settled().await;
             let sent: Vec<_> = sent.iter().map(|prompt| prompt.id.as_str()).collect();
-            assert_eq!(sent, ["waits"], "{case}");
+            assert_eq!(sent, [first], "{case}");
             controller.end(End::Release).await;
         });
         gone(dir);
