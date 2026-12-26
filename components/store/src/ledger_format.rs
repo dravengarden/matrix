@@ -86,6 +86,15 @@ pub const AUTH: u32 = 1015;
 /// The holds of the accounts are in the ledger, with the fences owed to Machines and
 /// the restores dealt with.
 pub const HOLDS: u32 = 1016;
+/// Image names and their exact CAS objects.
+///
+/// Before adding this format to `WRITES`, complete both changes.
+/// - In `Settle::copy`, keep image bytes from both sides as files or CAS holders
+///   beside the restore choice. Encoding them all as base64 in one JSON value can
+///   exhaust memory on every attempt and leave the domain closed.
+/// - Bound the work in `ImageReader::open`. It currently reads and hashes every
+///   image at each start.
+pub const IMAGES: u32 = 1024;
 /// Frozen Supply and Portolan rows, each with its own move generation.
 pub const SUPPLY_PORTOLAN: u32 = 1030;
 /// Everything that writes notices.
@@ -118,6 +127,7 @@ const KINDS: &[u32] = &[
     MACHINES,
     AUTH,
     HOLDS,
+    IMAGES,
     SUPPLY_PORTOLAN,
 ];
 
