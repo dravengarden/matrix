@@ -1017,9 +1017,10 @@ async fn an_unreadable_note_hides_only_its_own_texts() {
         format!(r#"UPDATE core_session_items SET body='{{"text":"one"}}' WHERE session_id='{S}'"#);
     older_ledger(dir, &body).await;
     settle_deleted(dir).await;
+    // The table takes only JSON, but this is a number that nothing here can read.
     let damaged = format!(
         "INSERT INTO settings(key, value, updated_at_ms) \
-         VALUES('session_ledger:decision:{OTHER}:1', '{{\"unread\":', 1)"
+         VALUES('session_ledger:decision:{OTHER}:1', '{{\"unread\":1e999}}', 1)"
     );
     main_db(dir).execute(&damaged, []).unwrap();
     let (store, open) = (start(dir).await, ledger(dir).await);
