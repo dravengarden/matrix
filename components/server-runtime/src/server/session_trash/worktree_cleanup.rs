@@ -114,9 +114,9 @@ async fn authorized(state: &AppState, machine: &str, candidate: &WorktreeCandida
                 && incarnation == candidate.incarnation
         }
         Ok(Evidence::ArchivedPurge) => true,
-        Ok(Evidence::Missing) => {
-            // Pre-migration hard purge. Require positive durable deletion
-            // evidence in addition to the execution Machine's ownership proof.
+        Ok(Evidence::Purged) => {
+            // Require positive durable deletion evidence in addition to the
+            // execution Machine's ownership proof.
             candidate.journaled
                 || (candidate.runtime != machine
                     && matches!(
@@ -131,7 +131,9 @@ async fn authorized(state: &AppState, machine: &str, candidate: &WorktreeCandida
                         Some(Response::Terminal { deleted: true })
                     ))
         }
-        Ok(Evidence::LiveOrUnsupported) => false,
+        // The journal of a Machine alone is no proof: a hard stop writes it too, also
+        // for an automation run that lives on, or before an uninstall that is given up.
+        Ok(Evidence::LiveOrUnsupported | Evidence::Missing) => false,
         Err(error) => {
             tracing::warn!(session = %id, %error, "worktree deletion evidence unavailable");
             false
@@ -301,6 +303,40 @@ mod tests {
         }
     }
 
+    /// The backup is from before the session. Its Machine has stopped it for good once,
+    /// as it does with an automation run, and the session lives.
+    #[tokio::test]
+    async fn an_older_main_store_gives_no_worktree_away() {
+        let fixture = document_fixture().await;
+        let state = &fixture.state;
+        let store = state.store.as_ref().unwrap();
+        let candidate = |id: &str| WorktreeCandidate {
+            session_id: id.into(),
+            runtime: "host".into(),
+            incarnation: "incarnation".into(),
+            journaled: true,
+            root_identity: "test".into(),
+        };
+        assert!(!authorized(state, "host", &candidate("sess-unknown")).await);
+        // One whose purge this Store has noted, without a place, still goes.
+        fixture.add("sess-gone", "codex", false).await;
+        store.delete_session("sess-gone").await.unwrap();
+        state.hub.detach_session("sess-gone");
+        store
+            .execute_for_test("UPDATE sessions SET deleted_at_ms=1 WHERE id='sess-gone'")
+            .await
+            .unwrap();
+        assert_eq!(store.purge_deleted(3).await.unwrap(), 1);
+        assert_eq!(
+            store.worktree_deletion("sess-gone").await.unwrap(),
+            Evidence::Purged
+        );
+        assert!(authorized(state, "host", &candidate("sess-gone")).await);
+        let mut other = candidate("sess-gone");
+        other.journaled = false;
+        assert!(!authorized(state, "host", &other).await);
+    }
+
     #[tokio::test]
     async fn deleted_session_worktree_skips_disconnected_and_old_peers() {
         let fixture = document_fixture().await;
@@ -382,7 +418,7 @@ mod tests {
                     if pass == 0 {
                         Evidence::LiveOrUnsupported
                     } else {
-                        Evidence::Missing
+                        Evidence::Purged
                     }
                 );
             }

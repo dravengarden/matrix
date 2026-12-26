@@ -9,7 +9,11 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, PartialEq, Eq)]
 pub enum Evidence {
     LiveOrUnsupported,
+    /// Nothing is known of it. This database can be an older copy, and the session can
+    /// live.
     Missing,
+    /// It was purged, and nobody recorded where its worktree is.
+    Purged,
     ArchivedPurge,
     Deleted {
         runtime: String,
@@ -135,24 +139,30 @@ impl Store {
                 incarnation,
             });
         }
-        let purged: bool = match &self.backend {
+        Ok(if self.says(HISTORICAL, id).await? {
+            Evidence::ArchivedPurge
+        } else if self.says(NOTED, id).await? {
+            Evidence::Purged
+        } else {
+            Evidence::Missing
+        })
+    }
+
+    /// The answer of a query that asks one question about a session.
+    async fn says(&self, query: &str, id: &str) -> Result<bool> {
+        Ok(match &self.backend {
             StorageBackend::Postgres(db) => {
-                sql::query_scalar(HISTORICAL)
+                sql::query_scalar(query)
                     .bind(id)
                     .fetch_one(&db.pool)
                     .await?
             }
             StorageBackend::Sqlite(db) => {
-                sql::query_scalar(HISTORICAL)
+                sql::query_scalar(query)
                     .bind(id)
                     .fetch_one(&db.pool)
                     .await?
             }
-        };
-        Ok(if purged {
-            Evidence::ArchivedPurge
-        } else {
-            Evidence::Missing
         })
     }
 }
@@ -161,6 +171,9 @@ const PUT_SQLITE: &str = "INSERT INTO worktree_deletions \
     (session_id,runtime,execution,incarnation) VALUES (?1,?2,?3,?4) \
     ON CONFLICT(session_id) DO UPDATE SET runtime=excluded.runtime, \
     execution=excluded.execution, incarnation=excluded.incarnation";
+
+/// Written with every purge. A row that is only missing says nothing.
+const NOTED: &str = "SELECT EXISTS (SELECT 1 FROM session_purges WHERE session_id = $1)";
 
 type DeletedRow = (String, Option<String>, String, Option<String>, bool);
 macro_rules! archive {
