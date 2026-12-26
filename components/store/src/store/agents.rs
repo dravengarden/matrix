@@ -1,5 +1,6 @@
 //! Owner-scoped Agent heads. A committed head always names an immutable revision.
 use super::library::{agent_folders::Change, agents::Request};
+use super::provider_accounts::registry_rows::{RegistryRow, RegistryRows as _};
 use super::{
     StorageBackend, Store,
     automations::PRIVATE_REVISIONS,
@@ -7,6 +8,7 @@ use super::{
     provider_accounts::Account,
     reader_floor::{Agent, AgentRevision},
 };
+use crate::store::provider_accounts::identities::rows;
 use anyhow::{Context as _, Result, ensure};
 use home::copy::noting;
 
@@ -317,13 +319,7 @@ impl Store {
     }
 
     pub async fn agent_owners(&self) -> Result<Vec<String>> {
-        Ok(both!(self, db, {
-            sql::query_scalar(
-                "SELECT owner_user_id FROM provider_account_registries ORDER BY owner_user_id",
-            )
-            .fetch_all(&db.pool)
-            .await?
-        }))
+        self.registry_owners().await
     }
 
     pub async fn backfill_account_metadata(
@@ -343,42 +339,32 @@ impl Store {
         // The first portable commit can mark the account without bumping
         // its registry revision. Derive lifecycle under the same owner
         // lock as credential writers, even for delayed receipt replays.
-        let (begin, read) = match &self.backend {
-            StorageBackend::Postgres(_) => (
-                "BEGIN",
-                "SELECT value FROM provider_account_registries WHERE owner_user_id=$1 FOR UPDATE",
-            ),
-            StorageBackend::Sqlite(_) => (
-                "BEGIN IMMEDIATE",
-                "SELECT value FROM provider_account_registries WHERE owner_user_id=$1",
-            ),
+        let begin = match &self.backend {
+            StorageBackend::Postgres(_) => "BEGIN",
+            StorageBackend::Sqlite(_) => "BEGIN IMMEDIATE",
         };
         both!(self, db, {
             let mut tx = sql::labeled_begin(&db.pool, begin, "agents::account_metadata").await?;
-            let value: String = sql::query_scalar(read)
-                .bind(owner)
-                .fetch_one(&mut *tx)
-                .await?;
-            let registry: super::provider_accounts::Registry = serde_json::from_str(&value)?;
+            let registry =
+                RegistryRow::found(tx.registry_row_for_change(owner).await?)?.registry()?;
             let current = registry
                 .accounts
                 .iter()
                 .find(|a| &a.id == id && a.provider_id == provider)
                 .context("account_unavailable")?;
-            sql::query("INSERT INTO account_metadata(owner_user_id,account_id,vendor,kind,credential_schema,custody,credential_lifecycle,identity_version,identity_scope,fingerprint)
-                VALUES ($1,$2,$3,$4,$5,$6,$7,1,$8,$9)
-                ON CONFLICT(owner_user_id,account_id) DO UPDATE SET
-                  custody=CASE WHEN $10 AND excluded.kind='subscription' AND excluded.custody='machine_native'
-                    AND account_metadata.kind='subscription' AND account_metadata.custody='portable'
-                    THEN 'machine_native' ELSE account_metadata.custody END,
-                  credential_lifecycle=CASE WHEN account_metadata.identity_version=1
-                    AND account_metadata.credential_lifecycle IN ('unset','ready')
-                    THEN excluded.credential_lifecycle ELSE account_metadata.credential_lifecycle END,
-                  fingerprint=CASE WHEN account_metadata.identity_version=1
-                    THEN COALESCE(account_metadata.fingerprint,excluded.fingerprint) ELSE account_metadata.fingerprint END")
-                .bind(owner).bind(current.id.as_str()).bind(vendor).bind(kind.as_str()).bind(&method.credential_schema)
-                .bind(custody.as_str()).bind(current.metadata_lifecycle()).bind(&current.provider_id).bind(&current.identity_fingerprint)
-                .bind(method.requires_host_placement_pin).execute(&mut *tx).await?;
+            rows::project_metadata!(
+                &mut *tx,
+                owner,
+                current.id.as_str(),
+                vendor,
+                kind.as_str(),
+                &method.credential_schema,
+                custody.as_str(),
+                current.metadata_lifecycle(),
+                &current.provider_id,
+                &current.identity_fingerprint,
+                method.requires_host_placement_pin
+            );
             sql::commit(tx).await?;
         });
         Ok(())

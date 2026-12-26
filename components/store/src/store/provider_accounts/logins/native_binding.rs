@@ -3,6 +3,7 @@
 use super::{NativeCompletion, Receipt, Registry, Result, StorageBackend, Store};
 use crate::store::observed_sql as sql;
 use crate::store::provider_accounts::Change;
+use crate::store::provider_accounts::registry_rows::{RegistryRow, RegistryRows as _};
 
 impl Store {
     pub async fn bind_native_login_identity(
@@ -20,9 +21,8 @@ impl Store {
         anyhow::ensure!(!profile.account_id.is_default(), "native_account_required");
         macro_rules! bind { ($db:expr, $revoked:literal) => {{
             let mut tx = sql::begin(&$db.pool).await?;
-            let locked = sqlite_observe::query_origin("provider_accounts::native_binding", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
-                .bind(owner).execute(&mut *tx)).await?;
-            anyhow::ensure!(locked.rows_affected() == 1, "account_unavailable");
+            let locked = sqlite_observe::query_origin("provider_accounts::native_binding", tx.lock_registry(owner)).await?;
+            anyhow::ensure!(locked, "account_unavailable");
             let value: String = sql::query_scalar("SELECT value FROM provider_login_operations WHERE owner_user_id=$1 AND operation_id=$2")
                 .bind(owner).bind(operation).fetch_one(&mut *tx).await?;
             let mut receipt: Receipt = serde_json::from_str(&value)?;
@@ -39,9 +39,7 @@ impl Store {
             let recipient: Option<String> = sql::query_scalar("SELECT encryption_public_key FROM machines WHERE id=$1")
                 .bind(&completion.machine_id).fetch_one(&mut *tx).await?;
             anyhow::ensure!(recipient.as_ref().is_some_and(|key| crate::digest::hex_sha256(key.as_bytes()) == completion.recipient_fingerprint), "machine_enrollment_changed");
-            let value: String = sql::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
-                .bind(owner).fetch_one(&mut *tx).await?;
-            let mut registry: Registry = serde_json::from_str(&value)?;
+            let mut registry = RegistryRow::found(tx.registry_row(owner).await?)?.registry()?;
             let account = registry.accounts.iter().find(|account| account.id == profile.account_id
                 && account.provider_id == profile.provider_id && account.available()).ok_or_else(|| anyhow::anyhow!("account_unavailable"))?;
             if let Some(revision) = receipt.native_binding_revision {
@@ -56,8 +54,7 @@ impl Store {
             anyhow::ensure!(registry.revision == expected_revision, "revision_conflict");
             registry.apply(&Change::BindIdentity { id:profile.account_id.clone(), provider_id:profile.provider_id.clone(), identity:profile.identity.clone() })
                 .map_err(anyhow::Error::msg)?;
-            sql::query("UPDATE provider_account_registries SET revision=$1,value=$2 WHERE owner_user_id=$3")
-                .bind(registry.revision).bind(serde_json::to_string(&registry)?).bind(owner).execute(&mut *tx).await?;
+            tx.save_registry(owner, &registry).await?;
             receipt.native_binding_revision = Some(registry.revision);
             sql::query("UPDATE provider_login_operations SET value=$3 WHERE owner_user_id=$1 AND operation_id=$2")
                 .bind(owner).bind(operation).bind(serde_json::to_string(&receipt)?).execute(&mut *tx).await?;

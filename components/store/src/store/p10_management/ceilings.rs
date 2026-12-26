@@ -149,13 +149,7 @@ struct RawCeilingRows {
 }
 
 macro_rules! fetch_ceilings_backend {
-    ($db:expr, $owner:expr, $machines:expr) => {{
-        let reg_rev = sql::query_scalar(
-            "SELECT MAX(revision) FROM provider_account_registries WHERE owner_user_id=$1",
-        )
-        .bind($owner)
-        .fetch_one(&$db.pool)
-        .await?;
+    ($db:expr, $owner:expr, $machines:expr, $reg_rev:expr) => {{
         let offerings = sql::query_as(
             "SELECT id, MAX(revision) FROM offerings \
              WHERE owner_user_id=$1 GROUP BY id ORDER BY id ASC",
@@ -165,7 +159,7 @@ macro_rules! fetch_ceilings_backend {
         .await?;
         RawCeilingRows {
             machines: $machines,
-            reg_rev,
+            reg_rev: $reg_rev,
             offerings,
         }
     }};
@@ -182,9 +176,17 @@ impl Store {
         ensure!(valid_id(owner_user_id), "invalid_owner");
 
         let machines = self.stable_machine_rows().await?;
+        let reg_rev = self
+            .account_registry(owner_user_id)
+            .await?
+            .map(|row| row.revision);
         let raw = match &self.backend {
-            StorageBackend::Postgres(db) => fetch_ceilings_backend!(db, owner_user_id, machines),
-            StorageBackend::Sqlite(db) => fetch_ceilings_backend!(db, owner_user_id, machines),
+            StorageBackend::Postgres(db) => {
+                fetch_ceilings_backend!(db, owner_user_id, machines, reg_rev)
+            }
+            StorageBackend::Sqlite(db) => {
+                fetch_ceilings_backend!(db, owner_user_id, machines, reg_rev)
+            }
         };
 
         let limits = self

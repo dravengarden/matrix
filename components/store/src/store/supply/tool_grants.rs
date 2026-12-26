@@ -2,6 +2,8 @@
 //! on these rows is here (`specs/changes/chg-n24pzc-hub-sunset`, "Moving
 //! accounts, auth and Machines").
 
+use crate::store::provider_accounts::identities::rows;
+use crate::store::provider_accounts::registry_rows::{RegistryRow, RegistryRows as _};
 use sha2::{Digest, Sha256};
 
 use super::extensions::{parse_offering_payload, read_backend, write_backend};
@@ -120,9 +122,10 @@ impl Store {
                 "SELECT COUNT(*) FROM agent_revisions r JOIN agents a ON a.owner_user_id=r.owner_user_id AND a.id=r.agent_id AND a.current_revision=r.revision WHERE r.owner_user_id=$1 AND r.agent_id=$2 AND r.revision=$3 AND NOT a.archived AND a.alias_of IS NULL",
             ).bind(owner).bind(&req.agent.id).bind(req.agent.revision).fetch_one(&mut *tx).await?;
             ensure!(active == 1, "missing or archived agent revision");
+            let vendor: String = rows::account_vendor!(&mut *tx, owner, &req.account_id);
             let payload: String = sql::query_scalar(
-                "SELECT o.payload FROM offerings o JOIN providers p ON p.owner_user_id=o.owner_user_id AND p.id=o.provider_id AND p.revision=o.provider_revision JOIN account_metadata m ON m.owner_user_id=p.owner_user_id AND m.vendor=p.provider_key WHERE o.owner_user_id=$1 AND o.id=$2 AND o.revision=$3 AND m.account_id=$4",
-            ).bind(owner).bind(&req.offering.id).bind(req.offering.revision).bind(&req.account_id).fetch_one(&mut *tx).await?;
+                "SELECT o.payload FROM offerings o JOIN providers p ON p.owner_user_id=o.owner_user_id AND p.id=o.provider_id AND p.revision=o.provider_revision WHERE o.owner_user_id=$1 AND o.id=$2 AND o.revision=$3 AND p.provider_key=$4",
+            ).bind(owner).bind(&req.offering.id).bind(req.offering.revision).bind(&vendor).fetch_one(&mut *tx).await?;
             let Card::Offering {
                 task,
                 protocol,
@@ -187,13 +190,14 @@ impl Store {
                 .fetch_one(&mut *tx)
                 .await?;
                 ensure!(active == 1, "missing or archived agent revision");
+                let vendor: String = rows::account_vendor!(&mut *tx, owner, &req.account_id);
                 let payload: String = sql::query_scalar(
-                    "SELECT o.payload FROM offerings o JOIN providers p ON p.owner_user_id=o.owner_user_id AND p.id=o.provider_id AND p.revision=o.provider_revision JOIN account_metadata m ON m.owner_user_id=p.owner_user_id AND m.vendor=p.provider_key WHERE o.owner_user_id=$1 AND o.id=$2 AND o.revision=$3 AND m.account_id=$4",
+                    "SELECT o.payload FROM offerings o JOIN providers p ON p.owner_user_id=o.owner_user_id AND p.id=o.provider_id AND p.revision=o.provider_revision WHERE o.owner_user_id=$1 AND o.id=$2 AND o.revision=$3 AND p.provider_key=$4",
                 )
                 .bind(owner)
                 .bind(&req.offering.id)
                 .bind(req.offering.revision)
-                .bind(&req.account_id)
+                .bind(&vendor)
                 .fetch_one(&mut *tx)
                 .await?;
                 verify_grant_offering_payload(&payload, req)?;
@@ -297,8 +301,6 @@ impl Store {
         );
         let is_pg = matches!(&self.backend, StorageBackend::Postgres(_));
         let lock = if is_pg { " FOR UPDATE" } else { "" };
-        let reg_sql =
-            format!("SELECT value FROM provider_account_registries WHERE owner_user_id=$1{lock}");
         let grant_sql = format!(
             "SELECT {GRANT_COLS} FROM specialized_tool_grants WHERE owner_user_id=$1 AND grant_id=$2{lock}"
         );
@@ -308,12 +310,8 @@ impl Store {
                     .execute(&mut *tx)
                     .await?;
             }
-            let reg_raw: String = sql::query_scalar(&reg_sql)
-                .bind(owner)
-                .fetch_one(&mut *tx)
-                .await?;
-            let registry: crate::store::provider_accounts::Registry =
-                serde_json::from_str(&reg_raw)?;
+            let registry =
+                RegistryRow::found(tx.registry_row_for_change(owner).await?)?.registry()?;
             ensure!(
                 registry
                     .accounts

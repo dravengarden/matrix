@@ -1,6 +1,7 @@
 //! Single journal sequence shared by owner writers. Never acknowledge an
 //! export until the caller has durably published the corresponding ref.
 use super::auth::push::PushDocuments;
+use super::provider_accounts::registry_rows::RegistryRows as _;
 use super::push_subscriptions::{PushChange, PushEdit, PushSettings};
 use super::{
     PostgresStorage, SqliteStorage, StorageBackend, Store, observed_sql as sql,
@@ -171,8 +172,7 @@ macro_rules! journal {
             async fn lock_registry(
                 tx:&mut sqlx::Transaction<'_,$db>, owner:&str, expected:i64,
             )->Result<Option<String>>{
-                Ok(sql::query_scalar("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1 AND revision=$2 RETURNING value")
-                    .bind(owner).bind(expected).fetch_optional(&mut **tx).await?)
+                Ok(tx.lock_registry_at(owner,expected).await?.map(|row|row.value))
             }
             async fn append_projection(
                 &self, tx:&mut sqlx::Transaction<'_,$db>,edit:Edit<'_>,first:bool,

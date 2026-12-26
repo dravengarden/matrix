@@ -1,7 +1,7 @@
 //! Optional enrichment only. Registry membership and signed methods remain authoritative.
 use super::{Account, Registry, StorageBackend, Store, sql};
-use crate::model::short_id::{TIER_M, is_prefixed_crockford, mint_m};
-use anyhow::{Result, ensure};
+use crate::model::short_id::{TIER_M, is_prefixed_crockford};
+use anyhow::Result;
 use cowboy_provider_sdk::backend::{CredentialKind, legacy_backend};
 use std::collections::BTreeMap;
 
@@ -58,21 +58,6 @@ struct Link {
     quota_pool_id: Option<String>,
     meter_kind: Option<String>,
 }
-
-// Keep the raw link even when a provenance check fails. A broken non-null
-// link must never be mistaken for a pending credential.
-const LINKS: &str = "SELECT m.account_id,m.vendor,m.kind,m.credential_schema,
-    m.credential_lifecycle,m.fingerprint,m.identity_version,m.identity_scope,p.entitlement_id,
-    i.identity_id,i.revision,l.primary_identity_id,i.handle,q.quota_pool_id,q.meter_kind
-    FROM account_metadata m
-    LEFT JOIN provider_accounts p USING(owner_user_id,account_id)
-    LEFT JOIN entitlements e ON e.owner_user_id=m.owner_user_id AND e.entitlement_id=p.entitlement_id
-        AND e.vendor=m.vendor AND e.kind=m.kind AND e.source_account_id=m.account_id
-    LEFT JOIN identities i ON i.owner_user_id=m.owner_user_id AND i.identity_id=e.identity_id
-        AND i.vendor=m.vendor AND i.source_account_id=m.account_id
-    LEFT JOIN identity_links l ON l.owner_user_id=i.owner_user_id AND l.member_identity_id=i.identity_id AND l.vendor=i.vendor
-    LEFT JOIN quota_pools q ON q.owner_user_id=m.owner_user_id AND q.entitlement_id=e.entitlement_id
-    WHERE m.owner_user_id=$1 AND (m.fingerprint IS NULL OR m.fingerprint <> '')";
 
 impl Link {
     fn matches(&self, a: &Account, method: &Method) -> bool {
@@ -152,9 +137,9 @@ fn members(registry: &Registry) -> BTreeMap<&str, Option<&Account>> {
 }
 
 mod overlay;
-mod pools;
+pub(in crate::store) mod rows;
 pub use overlay::IdentityChange;
-pub(super) use overlay::detach_revoked;
+pub(super) use rows::detach_revoked;
 fn verified_groups(
     registry: &Registry,
     rows: &[Link],
@@ -180,56 +165,6 @@ fn verified_groups(
 }
 
 impl Store {
-    pub async fn account_groups(
-        &self,
-        owner: &str,
-        registry: &Registry,
-        method: impl Fn(&str) -> Option<Method>,
-    ) -> Result<BTreeMap<String, Group>> {
-        let query=format!("{LINKS} AND EXISTS (SELECT 1 FROM provider_account_registries r
-            WHERE r.owner_user_id=m.owner_user_id AND r.revision=$2 AND r.value=$3) ORDER BY m.account_id");
-        // Compare the caller's snapshot to the persisted registry semantically:
-        // legacy JSON may omit defaults or have a different field order.
-        let raw: Option<String> = both!(self, db, {
-            sql::query_scalar(
-                "SELECT value FROM provider_account_registries WHERE owner_user_id=$1",
-            )
-            .bind(owner)
-            .fetch_optional(&db.pool)
-            .await?
-        });
-        let Some(raw) = raw else {
-            return Ok(BTreeMap::new());
-        };
-        if &serde_json::from_str::<Registry>(&raw)? != registry {
-            return Ok(BTreeMap::new());
-        }
-        let rows: Vec<Link> = both!(self, db, {
-            sql::query_as(&query)
-                .bind(owner)
-                .bind(registry.revision)
-                .bind(raw)
-                .fetch_all(&db.pool)
-                .await?
-        });
-        let mut groups = verified_groups(registry, &rows, &method);
-        let roots: BTreeMap<_, _> = groups
-            .values()
-            .filter(|g| g.primary_identity_id.is_none())
-            .map(|g| (g.identity_id.clone(), g.vendor.clone()))
-            .collect();
-        for group in groups.values_mut() {
-            if group
-                .primary_identity_id
-                .as_ref()
-                .is_some_and(|id| roots.get(id) != Some(&group.vendor))
-            {
-                group.primary_identity_id = None;
-            }
-        }
-        Ok(groups)
-    }
-
     pub async fn backfill_account_groups(
         &self,
         owner: &str,
@@ -275,104 +210,6 @@ impl Store {
             }
         }
         anyhow::bail!("account registry changed during reconciliation")
-    }
-
-    async fn link_account(
-        &self,
-        owner: &str,
-        revision: i64,
-        account: &Account,
-        method: &Method,
-    ) -> Result<Outcome> {
-        let (begin, lock) = match &self.backend {
-            StorageBackend::Postgres(_) => (
-                "BEGIN",
-                "SELECT value FROM provider_account_registries WHERE owner_user_id=$1 AND revision=$2 FOR UPDATE",
-            ),
-            StorageBackend::Sqlite(_) => (
-                "BEGIN IMMEDIATE",
-                "SELECT value FROM provider_account_registries WHERE owner_user_id=$1 AND revision=$2",
-            ),
-        };
-        let id = account.id.as_str();
-        both!(self, db, {
-            let mut tx = sql::labeled_begin(&db.pool, begin, "identities::link_account").await?;
-            let raw: Option<String> = sql::query_scalar(lock)
-                .bind(owner)
-                .bind(revision)
-                .fetch_optional(&mut *tx)
-                .await?;
-            let Some(raw) = raw else {
-                return Ok(Outcome::Retry);
-            };
-            let registry: Registry = serde_json::from_str(&raw)?;
-            if registry.revision != revision || members(&registry).get(id) != Some(&Some(account)) {
-                return Ok(Outcome::Retry);
-            }
-            let query = format!("{LINKS} AND m.account_id=$2");
-            let rows: Vec<Link> = sql::query_as(&query)
-                .bind(owner)
-                .bind(id)
-                .fetch_all(&mut *tx)
-                .await?;
-            let Some(row) = rows.first().filter(|r| r.matches(account, method)) else {
-                return Ok(Outcome::Deferred);
-            };
-            if row.entitlement_id.is_some() {
-                return Ok(if validated(&rows).is_some() {
-                    Outcome::Complete
-                } else {
-                    Outcome::Inconsistent
-                });
-            }
-            sql::query("INSERT INTO provider_accounts(owner_user_id,account_id) VALUES ($1,$2) ON CONFLICT DO NOTHING")
-                .bind(owner).bind(id).execute(&mut *tx).await?;
-
-            // A natural-key conflict is reusable only after checking provenance.
-            // A primary-key collision leaves no natural-key row, so mint again.
-            macro_rules! resolve {
-                ($prefix:literal,$lookup:literal,[$($key:expr),*],$insert:literal,[$($field:expr),*]) => {{
-                    let mut attempts=0;
-                    loop {
-                        let existing:Option<(String,bool)>=sql::query_as($lookup).bind(owner)$(.bind($key))*.fetch_optional(&mut *tx).await?;
-                        if let Some((key,valid))=existing {
-                            if !valid || !is_prefixed_crockford(&key,$prefix,TIER_M) {return Ok(Outcome::Inconsistent)}
-                            break key
-                        }
-                        attempts+=1;
-                        ensure!(attempts<=8,"group ID collision limit");
-                        let key=mint_m($prefix);
-                        if sql::query($insert).bind(owner).bind(&key)$(.bind($field))*.execute(&mut *tx).await?.rows_affected()==1 {
-                            break key
-                        }
-                    }
-                }};
-            }
-            let identity=resolve!("idn",
-                "SELECT identity_id,vendor=$3 FROM identities WHERE owner_user_id=$1 AND source_account_id=$2",
-                [id,&row.vendor],
-                "INSERT INTO identities(owner_user_id,identity_id,vendor,handle,display_label,source_account_id,revision)
-                    VALUES ($1,$2,$3,$4,$4,$5,1) ON CONFLICT DO NOTHING",
-                [&row.vendor,&account.label,id]);
-            let entitlement=resolve!("ent",
-                "SELECT entitlement_id,(vendor=$3 AND identity_id=$4 AND kind=$5) FROM entitlements WHERE owner_user_id=$1 AND source_account_id=$2",
-                [id,&row.vendor,&identity,&row.kind],
-                "INSERT INTO entitlements(owner_user_id,entitlement_id,identity_id,vendor,kind,source_account_id,revision)
-                    VALUES ($1,$2,$3,$4,$5,$6,1) ON CONFLICT DO NOTHING",
-                [&identity,&row.vendor,&row.kind,id]);
-            resolve!("qpl",
-                "SELECT quota_pool_id,TRUE FROM quota_pools WHERE owner_user_id=$1 AND entitlement_id=$2 AND meter_kind='unknown'",
-                [&entitlement],
-                "INSERT INTO quota_pools(owner_user_id,quota_pool_id,entitlement_id,meter_kind,revision)
-                    VALUES ($1,$2,$3,'unknown',1) ON CONFLICT DO NOTHING",
-                [&entitlement]);
-            if sql::query("UPDATE provider_accounts SET entitlement_id=$3 WHERE owner_user_id=$1 AND account_id=$2 AND entitlement_id IS NULL")
-                .bind(owner).bind(id).bind(entitlement).execute(&mut *tx).await?.rows_affected()!=1 {
-                return Ok(Outcome::Retry);
-            }
-            sql::commit(tx).await?;
-            Ok(Outcome::Linked)
-        })
     }
 }
 

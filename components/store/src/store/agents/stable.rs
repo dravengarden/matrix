@@ -1,5 +1,6 @@
 //! Slugs belong to heads. Neither a catalog refresh nor an Identity edit renames one.
 use super::*;
+use crate::store::provider_accounts::identities::rows;
 
 use serde_json::Value;
 
@@ -63,8 +64,8 @@ impl Store {
         d: &AgentRevision,
     ) -> Result<(String, String, i64)> {
         let (handle, kind, revision): (String, String, i64) = both!(self, db, {
-            sql::query_as("SELECT i.handle,e.kind,i.revision FROM provider_accounts p JOIN entitlements e ON e.owner_user_id=p.owner_user_id AND e.entitlement_id=p.entitlement_id JOIN identities i ON i.owner_user_id=e.owner_user_id AND i.identity_id=e.identity_id AND i.vendor=e.vendor WHERE p.owner_user_id=$1 AND p.account_id=$2 AND i.handle IS NOT NULL")
- .bind(owner).bind(&d.account_id).fetch_optional(&db.pool).await?.context("identity_handle_required")?
+            rows::identity_handle!(&db.pool, owner, &d.account_id)
+                .context("identity_handle_required")?
         });
         Ok((base_slug(&d.runtime, &handle)?, kind, revision))
     }

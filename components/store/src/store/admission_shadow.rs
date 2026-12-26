@@ -6,10 +6,10 @@
 //! `NULL` through an outer join on `session_agents`.
 
 use super::policy_profiles::{EffectivePolicy, Floor, Input, registry::Resource, snapshot::Scope};
-use super::provider_accounts::Registry;
 use super::supply::dispatch::Holds;
 use super::supply::{Card, Evidence, Lineage, Pin, Protocol, Task};
 use super::{StorageBackend, Store, observed_sql as sql};
+use crate::store::provider_accounts::registry_rows::{RegistryRow, RegistryRows as _};
 use anyhow::{Context as _, Result, ensure};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -477,9 +477,6 @@ const AGENT_POLICY_PROFILES_SQL: &str = "SELECT b.resource_id, b.resource_revisi
       AND p.schema_version = 1 \
     ORDER BY b.resource_id";
 
-const ACCOUNT_REGISTRY_SQL: &str =
-    "SELECT revision, value FROM provider_account_registries WHERE owner_user_id = $1";
-
 const PROVIDER_SQL: &str = "SELECT provider_key, descriptor_digest, payload FROM providers \
     WHERE owner_user_id = $1 AND id = $2 AND revision = $3";
 
@@ -598,13 +595,15 @@ fn decode_account_row(
     owner: &str,
     expected_revision: i64,
     account_id: &str,
-    row: Option<(i64, String)>,
+    row: Option<RegistryRow>,
 ) -> Result<Option<AccountShadowRecord>> {
-    let Some((row_revision, value)) = row else {
+    let Some(row) = row else {
         return Ok(None);
     };
-    let registry: Registry =
-        serde_json::from_str(&value).context("decoding provider_account_registries.value")?;
+    let row_revision = row.revision;
+    let registry = row
+        .registry()
+        .context("decoding provider_account_registries.value")?;
     ensure!(
         registry.revision == row_revision,
         "provider_account_registries revision column disagrees with payload"
@@ -789,10 +788,7 @@ macro_rules! read_snapshot_tx {
                 *expected_revision >= 0 && !account_id.is_empty(),
                 "invalid account lookup key"
             );
-            let row: Option<(i64, String)> = sql::query_as(ACCOUNT_REGISTRY_SQL)
-                .bind(owner)
-                .fetch_optional(&mut *$tx)
-                .await?;
+            let row = $tx.registry_row(owner).await?;
             decode_account_row(owner, *expected_revision, account_id, row)?
         } else {
             None
@@ -941,14 +937,7 @@ impl Store {
             expected_revision >= 0 && !account_id.is_empty(),
             "invalid account lookup key"
         );
-        let row: Option<(i64, String)> = read_backend!(
-            self,
-            db,
-            sql::query_as(ACCOUNT_REGISTRY_SQL)
-                .bind(owner)
-                .fetch_optional(&db.pool)
-                .await?
-        );
+        let row = self.account_registry(owner).await?;
         decode_account_row(owner, expected_revision, account_id, row)
     }
 

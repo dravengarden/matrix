@@ -2,6 +2,8 @@
 //! are CAS failures, never upserts. Catalog edits cannot change old edges.
 use super::{StorageBackend, Store, observed_sql as sql};
 use crate::model::short_id;
+use crate::store::provider_accounts::identities::rows;
+use crate::store::provider_accounts::registry_rows::{RegistryRow, RegistryRows as _};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -251,19 +253,14 @@ impl Store {
         write!(self, tx, {
             // Serialize with mutate_provider_accounts on this owner's registry.
             // SQLite holds the writer lock from BEGIN IMMEDIATE.
-            let select = if matches!(&self.backend, StorageBackend::Postgres(_)) {
+            if matches!(&self.backend, StorageBackend::Postgres(_)) {
                 sql::query("SET LOCAL synchronous_commit = on")
                     .execute(&mut *tx)
                     .await?;
-                "SELECT revision,value FROM provider_account_registries WHERE owner_user_id=$1 FOR UPDATE"
-            } else {
-                "SELECT revision,value FROM provider_account_registries WHERE owner_user_id=$1"
-            };
-            let (revision, value): (i64, String) = sql::query_as(select)
-                .bind(owner)
-                .fetch_one(&mut *tx)
-                .await?;
-            let registry: super::provider_accounts::Registry = serde_json::from_str(&value)?;
+            }
+            let row = RegistryRow::found(tx.registry_row_for_change(owner).await?)?;
+            let revision = row.revision;
+            let registry = row.registry()?;
             ensure!(
                 revision == registry_revision
                     && registry.revision == revision
@@ -428,8 +425,9 @@ impl Store {
             let definition: super::reader_floor::AgentRevision = serde_json::from_str(&raw)?;
             definition.validate()?;
             ensure!(definition.runtime == "pi", "incompatible runtime");
+            let vendor: String = rows::account_vendor!(&mut *tx, owner, &definition.account_id);
             for c in choices {
-                let payload:String=sql::query_scalar("SELECT o.payload FROM offerings o JOIN providers p ON p.owner_user_id=o.owner_user_id AND p.id=o.provider_id AND p.revision=o.provider_revision JOIN account_metadata m ON m.owner_user_id=p.owner_user_id AND m.vendor=p.provider_key WHERE o.owner_user_id=$1 AND o.id=$2 AND o.revision=$3 AND m.account_id=$4 AND NOT EXISTS (SELECT 1 FROM custom_endpoints ce WHERE ce.owner_user_id=o.owner_user_id AND ce.provider_key=p.provider_key AND o.provider_revision < (SELECT MAX(p2.revision) FROM providers p2 WHERE p2.owner_user_id=o.owner_user_id AND p2.id=o.provider_id))").bind(owner).bind(&c.offering_id).bind(c.offering_revision).bind(&definition.account_id).fetch_one(&mut *tx).await?;
+                let payload:String=sql::query_scalar("SELECT o.payload FROM offerings o JOIN providers p ON p.owner_user_id=o.owner_user_id AND p.id=o.provider_id AND p.revision=o.provider_revision WHERE o.owner_user_id=$1 AND o.id=$2 AND o.revision=$3 AND p.provider_key=$4 AND NOT EXISTS (SELECT 1 FROM custom_endpoints ce WHERE ce.owner_user_id=o.owner_user_id AND ce.provider_key=p.provider_key AND o.provider_revision < (SELECT MAX(p2.revision) FROM providers p2 WHERE p2.owner_user_id=o.owner_user_id AND p2.id=o.provider_id))").bind(owner).bind(&c.offering_id).bind(c.offering_revision).bind(&vendor).fetch_one(&mut *tx).await?;
                 let card: Card = serde_json::from_str(&payload)?;
                 let Card::Offering {
                     task: Task::Agentic,
@@ -502,6 +500,35 @@ fn resolve(rows: Vec<(String, i64, bool, String)>, selector: Selector<'_>) -> Re
     selected.context("stale or unauthorized offering")
 }
 
+// Reproduce DISTINCT across all provider revisions and the final ordered
+// UNION ALL. Keep at most one page even when many providers share a vendor.
+fn provider_links(
+    accounts: Vec<(String, String)>,
+    providers: Vec<(String, String)>,
+    offerings: Vec<(String, String)>,
+) -> Vec<(String, String)> {
+    let mut by_vendor = BTreeMap::<_, Vec<_>>::new();
+    for (vendor, account) in accounts {
+        by_vendor
+            .entry(vendor)
+            .or_default()
+            .push(format!("account:{account}"));
+    }
+    let mut links: std::collections::BTreeSet<_> = offerings.into_iter().collect();
+    for (provider, vendor) in providers {
+        if links.len() == 4097 && links.last().is_some_and(|(id, _)| id < &provider) {
+            break;
+        }
+        for account in by_vendor.get(&vendor).into_iter().flatten() {
+            links.insert((provider.clone(), account.clone()));
+            if links.len() > 4097 {
+                links.pop_last();
+            }
+        }
+    }
+    links.into_iter().collect()
+}
+
 impl Store {
     /// Bound each source independently. The Card broker rejects an overfull
     /// index before it computes any totals or pages from it.
@@ -509,10 +536,20 @@ impl Store {
         let _copy = self.catalog_copy().await?;
         let query = match facet {
             Facet::Provider => {
-                "SELECT DISTINCT p.id,'account:'||m.account_id FROM providers p JOIN account_metadata m ON m.owner_user_id=p.owner_user_id AND m.vendor=p.provider_key WHERE p.owner_user_id=$1
-                 UNION ALL SELECT provider_id,'offering:'||id FROM offerings o
-                 WHERE owner_user_id=$1 AND revision=(SELECT MAX(revision) FROM offerings h WHERE h.owner_user_id=o.owner_user_id AND h.id=o.id)
-                 ORDER BY 1,2 LIMIT 4097"
+                return read!(self, db, {
+                    let mut tx = sql::begin(&db.pool).await?;
+                    let accounts: Vec<(String, String)> = rows::account_vendors!(&mut *tx, owner);
+                    let providers: Vec<(String, String)> = sql::query_as(
+                        "SELECT DISTINCT id,provider_key FROM providers WHERE owner_user_id=$1 ORDER BY id,provider_key",
+                    ).bind(owner).fetch_all(&mut *tx).await?;
+                    let offerings: Vec<(String, String)> = sql::query_as(
+                        "SELECT provider_id,'offering:'||id FROM offerings o
+                         WHERE owner_user_id=$1 AND revision=(SELECT MAX(revision) FROM offerings h WHERE h.owner_user_id=o.owner_user_id AND h.id=o.id)
+                         ORDER BY 1,2 LIMIT 4097",
+                    ).bind(owner).fetch_all(&mut *tx).await?;
+                    sql::commit(tx).await?;
+                    Ok(provider_links(accounts, providers, offerings))
+                });
             }
             Facet::Model => {
                 "SELECT model_id,'offering:'||id FROM offerings o WHERE owner_user_id=$1 AND revision=(SELECT MAX(revision) FROM offerings h WHERE h.owner_user_id=o.owner_user_id AND h.id=o.id) ORDER BY 1,2 LIMIT 4097"
@@ -1190,6 +1227,18 @@ fn resolve_custom_cas(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn identity_rows_provider_links_preserve_distinct_order_and_limit() {
+        let accounts = (0..4100)
+            .map(|n| ("v".to_owned(), format!("{n:04}")))
+            .collect();
+        let providers = vec![("p".to_owned(), "v".to_owned()); 2];
+        let links = provider_links(accounts, providers, vec![("a".into(), "offering:o".into())]);
+        assert_eq!(links.len(), 4097);
+        assert_eq!(links[0].1, "offering:o");
+        assert_eq!(links[4096].1, "account:4095");
+    }
+
     #[tokio::test]
     async fn supply_catalog_cas_and_owner_scope() -> Result<()> {
         let root = tempfile::tempdir()?;

@@ -1737,7 +1737,6 @@
     "sql:update:session_agents": 1,
     "sql:update:session_folders": 1,
     "main:insert into:agent_revisions:$storage::insert_private_tx:d740221f5833d8bc": 1,
-    "main:insert into:account_metadata:Store::backfill_account_metadata:03f7748771dc6b40": 1,
     "main:update:agents:Store::write_agent_noted:d7476a7a85a59da4": 1,
     "main:insert into:agents:Store::write_agent_noted:70c76346915184bd": 1,
     "main:insert into:agent_revisions:Store::write_agent_noted:d740221f5833d8bc": 1,
@@ -1768,10 +1767,7 @@
     "call:commit_catalog_owing": 1,
     "call:insert_private_tx": 1,
     "call:replace_agent_noted": 2,
-    "sql:update:provider_account_registries": 2,
     "sql:update:session_folders": 1,
-    "main:update:provider_account_registries:Store::replace_agent_noted:a8b1bfcbc68e6c40": 1,
-    "main:update:identities:Store::replace_agent_noted:415a59dfc89385f2": 1,
     "main:update:agents:Store::replace_agent_noted:0d754f0db9fbd64f": 1,
     "main:update:agents:Store::replace_agent_noted:4b76803ede60b4d9": 1,
     "main:insert into:agents:Store::replace_agent_noted:c6b6feac58ab6f4a": 1,
@@ -1780,7 +1776,6 @@
     "main:update:routes:Store::replace_agent_noted:437b900615d3ffa1": 1,
     "main:update:routes:Store::replace_agent_noted:91d577078103068f": 1,
     "main:insert into:agent_replacements:Store::replace_agent_noted:611e6f326f7746f5": 1,
-    "main:update:provider_account_registries:Store::settled_replacement:a8b1bfcbc68e6c40": 1,
     "main:update:agents:Store::settled_replacement:466c60b8690f55ae": 1
   },
   "components/store/src/store/agents/sequence.rs": {
@@ -1886,9 +1881,7 @@
     "call:enqueue_notice_tx": 1,
     "call:insert_admitted_tx": 1,
     "call:write_terminal_tx": 1,
-    "sql:update:provider_account_registries": 1,
     "main:insert into:background_commands:$backend::insert_admitted_tx:05b4d4d718b9c5dc": 1,
-    "main:update:provider_account_registries:$backend::check_account_admission_tx:decdce33e93f4508": 1,
     "main:update:background_commands:$backend::mark_background_command_running:9e3876a070c30dbe": 1,
     "main:update:background_commands:$backend::mark_background_command_stopping:edc49e931afd256c": 1,
     "main:update:background_commands:$backend::settle_background_command:1d8b58d3da3022bb": 1,
@@ -1922,10 +1915,6 @@
   "components/store/src/store/cache_events/place.rs": {
     "sql:insert_into:session_cache_events": 1,
     "main:insert into:session_cache_events:copy:2c50cb90eefdf3be": 1
-  },
-  "components/store/src/store/child_capacity.rs": {
-    "sql:update:provider_account_registries": 2,
-    "main:update:provider_account_registries:check_account_active_sqlite:decdce33e93f4508": 1
   },
   "components/store/src/store/colocated_binding.rs": {
     "sql:update:sessions": 2,
@@ -2573,8 +2562,6 @@
   },
   "components/store/src/store/portolan.rs": {
     "call:push_documents": 1,
-    "sql:update:provider_account_registries": 1,
-    "main:update:provider_account_registries:$storage::lock_registry:e94303a823423a69": 1,
     "main:insert into:portolan_watermark:$storage::append_projection:b14f3a3d5eef1b00": 1,
     "main:insert into:portolan_audit:$storage::append_projection:5b0c0d03f7da31a9": 1,
     "main:insert into:portolan_outbox:$storage::append_projection:3c31f1dd5e98bac8": 1,
@@ -2663,14 +2650,9 @@
     "call:set_default": 1,
     "call:set_enabled": 1,
     "sql:insert_into:provider_account_operations": 1,
-    "sql:insert_into:provider_account_registries": 1,
     "sql:update:provider_account_grants": 2,
-    "sql:update:provider_account_registries": 1,
-    "main:insert into:provider_account_registries:Store::mutate_provider_accounts:d45cbe238726938e": 1,
-    "main:update:account_metadata:Store::mutate_provider_accounts:6e40e6e83770049e": 1,
     "main:update:provider_browser_shares:Store::mutate_provider_accounts:88750ec1838e2f0a": 1,
     "main:delete from:provider_browser_share_members:Store::mutate_provider_accounts:5d133c2a528bc236": 1,
-    "main:update:provider_account_registries:Store::mutate_provider_accounts:d1520b59455c4c7f": 1,
     "main:insert into:provider_account_operations:Store::mutate_provider_accounts:821f8c4548a97b89": 1,
     "main:update:provider_login_operations:Store::mutate_provider_accounts:d847e4d7a0326970": 1,
     "main:update:provider_account_grants:Store::mutate_provider_accounts:1d4db8f6a1f3feeb": 1,
@@ -2680,11 +2662,9 @@
   "components/store/src/store/provider_accounts/browser_placements.rs": {
     "sql:delete_from:provider_account_operations": 1,
     "sql:insert_into:provider_account_operations": 1,
-    "sql:update:provider_account_registries": 1,
     "main:insert into:browser_placements:admit_placement!:2533718f464f676b": 1,
     "main:update:browser_placements:Store::begin_browser_retirement:f185ad9a057ca77d": 1,
     "main:insert into:provider_account_operations:Store::begin_browser_retirement:821f8c4548a97b89": 1,
-    "main:update:provider_account_registries:Store::admit_browser_placement:a8b1bfcbc68e6c40": 1,
     "main:update:browser_placements:Store::record_browser_profile_revision:cc41f410f35bee7d": 1,
     "main:insert into:browser_placements:Store::upsert_browser_placement:7ca5a0a4fb6d9c6d": 1,
     "main:delete from:browser_placements:Store::remove_browser_placement:3cda081375d6f8d7": 1,
@@ -2692,33 +2672,17 @@
     "main:delete from:browser_pending_navigations:Store::remove_browser_placement:ab36f080006840be": 1,
     "main:insert into:browser_placements:Store::admit_browser_placement:24a4022edfe0193a": 1
   },
-  "components/store/src/store/provider_accounts/browser_share_resets.rs": {
-    "sql:update:provider_account_registries": 3,
-    "main:update:provider_account_registries:Store::begin_share_reset:a8b1bfcbc68e6c40": 1,
-    "main:update:provider_browser_shares:Store::begin_share_reset:8e05241a9111dbbd": 1,
-    "main:update:provider_account_registries:Store::finish_share_reset:a8b1bfcbc68e6c40": 1,
-    "main:update:provider_browser_shares:Store::finish_share_reset:399a13e2b6d6e544": 1,
-    "main:delete from:provider_browser_share_members:Store::finish_share_reset:256934e3b1abfd45": 1,
-    "main:insert into:provider_browser_share_members:Store::finish_share_reset:9b232de5d2cd8f97": 1,
-    "main:update:provider_account_registries:Store::finish_share_reset:d1520b59455c4c7f": 1
-  },
   "components/store/src/store/provider_accounts/browser_shares.rs": {
     "call:record_browser_share_revocation_inner": 1,
     "sql:delete_from:provider_account_operations": 1,
     "sql:insert_into:provider_account_operations": 1,
-    "sql:insert_into:provider_account_registries": 1,
-    "sql:update:provider_account_registries": 3,
     "main:delete from:provider_browser_share_bindings:write_bindings!:50485cda107877c2": 1,
     "main:insert into:provider_browser_share_bindings:write_bindings!:0f6903c006044add": 2,
-    "main:insert into:provider_account_registries:Store::mutate_browser_shares:d45cbe238726938e": 1,
     "main:delete from:provider_browser_share_members:Store::mutate_browser_shares:2d340117786d48e5": 1,
     "main:delete from:provider_browser_shares:Store::mutate_browser_shares:497276a6c0541782": 1,
     "main:insert into:provider_browser_shares:Store::mutate_browser_shares:aada43649bc48497": 1,
     "main:insert into:provider_browser_share_members:Store::mutate_browser_shares:9b232de5d2cd8f97": 1,
-    "main:update:provider_account_registries:Store::mutate_browser_shares:d1520b59455c4c7f": 1,
     "main:insert into:provider_account_operations:Store::mutate_browser_shares:821f8c4548a97b89": 1,
-    "main:update:provider_account_registries:Store::admit_shared_browser_placement:a8b1bfcbc68e6c40": 1,
-    "main:update:provider_account_registries:Store::record_browser_share_revocation_inner:a8b1bfcbc68e6c40": 1,
     "main:delete from:browser_placements:Store::record_browser_share_revocation_inner:3cda081375d6f8d7": 1,
     "main:delete from:provider_account_operations:Store::record_browser_share_revocation_inner:de0f6ce71dc4248b": 1,
     "main:delete from:browser_pending_navigations:Store::record_browser_share_revocation_inner:ab36f080006840be": 1,
@@ -2731,76 +2695,66 @@
     "call:finish_provider_grant": 1,
     "sql:insert_into:provider_account_grants": 1,
     "sql:update:provider_account_grants": 1,
-    "sql:update:provider_account_registries": 4,
-    "main:update:provider_account_registries:Store::with_provider_grant_admission_inner:a8b1bfcbc68e6c40": 1,
     "main:update:machines:Store::with_provider_grant_admission_inner:97f651a4a819a817": 1,
-    "main:update:provider_account_registries:Store::prepare_provider_grant:a8b1bfcbc68e6c40": 1,
     "main:update:machines:Store::prepare_provider_grant:97f651a4a819a817": 1,
-    "main:update:provider_account_registries:Store::prepare_provider_grant:d1520b59455c4c7f": 1,
     "main:insert into:provider_account_grants:Store::prepare_provider_grant:7a63be9ec21ebca6": 1,
-    "main:update:provider_account_registries:Store::resolve_provider_grant:a8b1bfcbc68e6c40": 1,
     "main:update:provider_account_grants:Store::resolve_provider_grant:d48d16688af42f82": 1,
     "main:insert into:provider_grant_routes:Store::resolve_provider_grant:9456498bae5c5e90": 1
   },
-  "components/store/src/store/provider_accounts/identities/mod.rs": {
-    "sql:insert_into:provider_accounts": 1,
-    "sql:update:provider_accounts": 1,
+  "components/store/src/store/provider_accounts/identities/rows.rs": {
+    "sql:insert_into:provider_accounts": 2,
+    "sql:update:provider_accounts": 2,
     "main:insert into:provider_accounts:Store::link_account:adfd73000292d3b7": 1,
     "main:insert into:identities:Store::link_account:5951b32cb0a77567": 1,
     "main:insert into:entitlements:Store::link_account:4fa1df57c882a54c": 1,
     "main:insert into:quota_pools:Store::link_account:cf35b10186439d76": 1,
-    "main:update:provider_accounts:Store::link_account:f8084626f13831c4": 1
+    "main:update:provider_accounts:Store::link_account:f8084626f13831c4": 1,
+    "main:delete from:identity_links:Store::change_identity:798a6045c6efbb0f": 1,
+    "main:insert into:identity_links:Store::change_identity:d2626532e58085a2": 1,
+    "main:update:identities:Store::change_identity:f442c1271b7454e2": 1,
+    "main:insert into:identity_link_operations:Store::change_identity:c1cf717908f46db3": 1,
+    "main:delete from:identity_links:detach_revoked!:3ae9bc9f0214c851": 1,
+    "main:insert into:identity_link_operations:detach_revoked!:c1cf717908f46db3": 1,
+    "main:update:identities:detach_revoked!:0b85fe5e90bd2d85": 1,
+    "main:insert into:quota_pools:Store::record_verified_pool:c927ea947fb21b09": 1,
+    "main:insert into:quota_observation_pools:Store::record_verified_pool:f961c6e29094aaee": 1,
+    "main:insert into:provider_accounts:ensure_account_entitlement_tx!:1ce0495b567978e8": 1,
+    "main:insert into:identities:ensure_account_entitlement_tx!:5d9b6135bc633935": 1,
+    "main:insert into:entitlements:ensure_account_entitlement_tx!:c9bd3fd3a904d567": 1,
+    "main:insert into:quota_pools:ensure_account_entitlement_tx!:65b5e2996f5b95ac": 1,
+    "main:update:provider_accounts:ensure_account_entitlement_tx!:f8084626f13831c4": 1,
+    "main:insert into:account_metadata:project_metadata!:03f7748771dc6b40": 1,
+    "main:update:identities:lock_identities!:415a59dfc89385f2": 1,
+    "main:update:account_metadata:set_agent_use!:6e40e6e83770049e": 1,
+    "main:insert into:account_metadata:insert_custom_metadata!:29028041a554a40f": 1
   },
   "components/store/src/store/provider_accounts/legacy_cleanup.rs": {
-    "sql:update:provider_account_registries": 2,
     "sql:update:sessions": 1,
-    "main:update:provider_account_registries:retire_rows!:a8b1bfcbc68e6c40": 1,
-    "main:update:provider_account_registries:retire_rows!:d1520b59455c4c7f": 1,
     "main:update:provider_browser_shares:retire_rows!:2e559462c5300c87": 1,
     "main:delete from:provider_browser_share_members:retire_rows!:012eb6d5a1813f19": 1,
     "main:delete from:provider_legacy_browsers:retire_rows!:cbd44d724208b192": 1,
     "main:update:sessions:Store::settle_retired_intake_registrations:e30f9268d05b2b83": 1,
-    "main:update:provider_account_registries:Store::retire_legacy_card_rows:3676d6674046b7c8": 2,
-    "main:update:provider_account_registries:Store::retire_legacy_card_rows:4e2ee87bb7903a88": 2,
     "main:update:provider_browser_shares:Store::retire_legacy_card_rows:ebeac6d332016548": 2,
     "main:delete from:provider_browser_share_members:Store::retire_legacy_card_rows:3ffca78886b1f1d8": 2,
     "main:delete from:provider_legacy_browsers:Store::retire_legacy_card_rows:ca15dbd7de6058f8": 2
   },
   "components/store/src/store/provider_accounts/logins.rs": {
     "call:claim_login": 3,
-    "sql:update:provider_account_registries": 4,
-    "main:update:provider_account_registries:Store::record_native_login_completion:a8b1bfcbc68e6c40": 1,
     "main:update:machines:Store::record_native_login_completion:97f651a4a819a817": 1,
     "main:update:provider_login_operations:Store::record_native_login_completion:fc064370561dcd2a": 1,
-    "main:update:provider_account_registries:Store::reject_provider_login:a8b1bfcbc68e6c40": 1,
     "main:update:provider_login_operations:Store::reject_provider_login:fc064370561dcd2a": 1,
-    "main:update:provider_account_registries:Store::cancel_provider_login:a8b1bfcbc68e6c40": 1,
     "main:update:provider_login_operations:Store::cancel_provider_login:fc064370561dcd2a": 1,
-    "main:update:provider_account_registries:Store::claim_login:a8b1bfcbc68e6c40": 1,
     "main:insert into:provider_native_generations:Store::claim_login:7932475828a4a0da": 1,
     "main:insert into:provider_login_operations:Store::claim_login:39bb9e1b99be1351": 1
-  },
-  "components/store/src/store/provider_accounts/logins/control_logout.rs": {
-    "sql:update:provider_account_registries": 1,
-    "main:update:provider_account_registries:Store::record_control_logout:a8b1bfcbc68e6c40": 1,
-    "main:update:provider_login_operations:Store::record_control_logout:fc064370561dcd2a": 1
-  },
-  "components/store/src/store/provider_accounts/logins/dispatch.rs": {
-    "sql:update:provider_account_registries": 1,
-    "main:update:provider_account_registries:Store::with_provider_login_dispatch_inner:a8b1bfcbc68e6c40": 1,
-    "main:update:machines:Store::with_provider_login_dispatch_inner:97f651a4a819a817": 1,
-    "main:update:provider_login_operations:Store::with_provider_login_dispatch_inner:fc064370561dcd2a": 1
   },
   "components/store/src/store/provider_accounts/logins/native_admission.rs": {
     "call:commit_native_session_transition_checked": 1,
     "call:insert_native_session_with_enrollment": 2,
     "sql:insert_into:sessions": 1,
-    "sql:update:provider_account_registries": 1,
     "sql:update:sessions": 3,
     "main:insert into:sessions:insert_enrolled_native_session!:70b79f52d1fd199a": 1,
     "main:update:sessions:commit_native_transition!:6fe01f2116329ee1": 1,
     "main:insert into:provider_session_transition_commits:commit_native_transition!:f5aca0f1e1bb00ca": 1,
-    "main:update:provider_account_registries:Store::native_binding_action_inner:a8b1bfcbc68e6c40": 1,
     "main:update:machines:Store::native_binding_action_inner:97f651a4a819a817": 1,
     "main:update:sessions:Store::native_binding_action_inner:d9a4ca08724e04b3": 2,
     "main:update:provider_session_transitions:Store::native_binding_action_inner:380e5723aab47001": 1,
@@ -2810,24 +2764,8 @@
     "main:insert into:provider_session_transition_commits:Store::native_binding_action_inner:2d14d8344d5a16db": 1,
     "main:insert into:sessions:Store::native_binding_action_inner:1e87ccdd5ad3010c": 1
   },
-  "components/store/src/store/provider_accounts/logins/native_binding.rs": {
-    "sql:update:provider_account_registries": 2,
-    "main:update:provider_account_registries:Store::bind_native_login_identity:a8b1bfcbc68e6c40": 1,
-    "main:update:machines:Store::bind_native_login_identity:97f651a4a819a817": 1,
-    "main:update:provider_account_registries:Store::bind_native_login_identity:d1520b59455c4c7f": 1,
-    "main:update:provider_login_operations:Store::bind_native_login_identity:fc064370561dcd2a": 1,
-    "main:insert into:provider_native_login_renewals:Store::bind_native_login_identity:c0a080c5086560db": 1
-  },
-  "components/store/src/store/provider_accounts/logins/native_logout.rs": {
-    "sql:update:provider_account_registries": 1,
-    "main:update:provider_account_registries:Store::native_logout_admission_inner:a8b1bfcbc68e6c40": 1,
-    "main:update:machines:Store::native_logout_admission_inner:97f651a4a819a817": 1,
-    "main:update:provider_login_operations:Store::native_logout_admission_inner:fc064370561dcd2a": 1
-  },
   "components/store/src/store/provider_accounts/logins/renewals.rs": {
     "call:mark_native_login_finalized": 1,
-    "sql:update:provider_account_registries": 1,
-    "main:update:provider_account_registries:Store::record_native_login_renewal:a8b1bfcbc68e6c40": 1,
     "main:insert into:provider_native_login_renewals:Store::record_native_login_renewal:e0207e24cd035d53": 1,
     "main:update:provider_native_login_renewals:Store::clear_native_login_renewal:c10aa6df1951ae1b": 1,
     "main:insert into:provider_native_login_renewals:Store::mark_native_login_finalized:97bb8e8d8251ef47": 1
@@ -2837,37 +2775,37 @@
     "call:record_portable_remote_wipe_inner": 1,
     "sql:insert_into:sessions": 1,
     "sql:update:provider_account_operations": 2,
-    "sql:update:provider_account_registries": 2,
+    "sql:update:provider_account_registries": 1,
     "sql:update:sessions": 1,
-    "main:update:provider_account_registries:LOCK_OWNER:a8b1bfcbc68e6c40": 1,
     "main:update:provider_account_registries:promote_snapshot:24ce1dafbddb3fc9": 1,
     "main:insert into:sessions:insert_portable_session!:70b79f52d1fd199a": 1,
     "main:update:sessions:Store::with_portable_account_inner:d9a4ca08724e04b3": 1,
     "main:update:provider_account_operations:Store::record_portable_local_wipe:db873be23f6152be": 1,
     "main:update:provider_account_operations:Store::record_portable_remote_wipe_inner:db873be23f6152be": 1,
-    "main:update:provider_account_registries:locked_revocation!:a093e80920f1c24d": 1,
-    "main:update:provider_account_registries:Store::with_portable_account_inner:a093e80920f1c24d": 1,
     "main:insert into:sessions:Store::with_portable_account_inner:0b9314b9fe3a5598": 1
   },
   "components/store/src/store/provider_accounts/portable/sign_in.rs": {
     "call:commit_sign_in_with_source": 2,
     "call:commit_subscription_sign_in_inner": 1,
     "call:mark_portable": 1,
-    "sql:update:provider_account_registries": 3,
     "main:update:machines:promotion_admitted!:97f651a4a819a817": 1,
-    "main:update:provider_account_registries:Store::mark_portable:a8b1bfcbc68e6c40": 1,
     "main:update:provider_login_operations:Store::mark_portable:2902db8d929d48e8": 1,
-    "main:update:provider_account_registries:Store::mark_portable:d1520b59455c4c7f": 1,
-    "main:update:provider_account_registries:Store::commit_subscription_sign_in_inner:a8b1bfcbc68e6c40": 1,
     "main:update:provider_login_operations:Store::commit_subscription_sign_in_inner:2902db8d929d48e8": 1,
     "main:update:machines:Store::mark_portable:0b72f7324745b654": 1,
     "main:update:machines:Store::commit_subscription_sign_in_inner:0b72f7324745b654": 1
   },
+  "components/store/src/store/provider_accounts/registry_rows.rs": {
+    "sql:insert_into:provider_account_registries": 2,
+    "sql:update:provider_account_registries": 3,
+    "main:update:provider_account_registries:$connection::lock_registry:a8b1bfcbc68e6c40": 1,
+    "main:update:provider_account_registries:$connection::lock_registry_at:f0ee6badf12f4549": 1,
+    "main:update:provider_account_registries:$connection::save_registry:d1520b59455c4c7f": 1,
+    "main:insert into:provider_account_registries:$connection::open_registry:d45cbe238726938e": 1,
+    "main:insert into:provider_account_registries:$connection::create_registry:1481f099c02f0e9a": 1
+  },
   "components/store/src/store/provider_accounts/revocation/account_removals.rs": {
     "call:record_provider_account_removal_inner": 1,
     "sql:update:provider_account_operations": 1,
-    "sql:update:provider_account_registries": 1,
-    "main:update:provider_account_registries:Store::record_provider_account_removal_inner:a8b1bfcbc68e6c40": 1,
     "main:update:machines:Store::record_provider_account_removal_inner:97f651a4a819a817": 1,
     "main:update:provider_account_operations:Store::record_provider_account_removal_inner:db873be23f6152be": 1
   },
@@ -2889,8 +2827,6 @@
     "call:record_provider_browser_revocation_inner": 1,
     "sql:delete_from:provider_account_operations": 1,
     "sql:update:provider_account_operations": 1,
-    "sql:update:provider_account_registries": 1,
-    "main:update:provider_account_registries:Store::record_provider_browser_revocation_inner:a8b1bfcbc68e6c40": 1,
     "main:update:machines:Store::record_provider_browser_revocation_inner:97f651a4a819a817": 1,
     "main:update:provider_account_operations:Store::record_provider_browser_revocation_inner:db873be23f6152be": 1,
     "main:delete from:browser_placements:Store::record_provider_browser_revocation_inner:3cda081375d6f8d7": 1,
@@ -2899,29 +2835,21 @@
   },
   "components/store/src/store/provider_accounts/revocation/completion.rs": {
     "sql:update:provider_account_operations": 1,
-    "sql:update:provider_account_registries": 1,
-    "main:update:provider_account_registries:Store::complete_provider_revocation:a8b1bfcbc68e6c40": 1,
     "main:update:provider_account_operations:Store::complete_provider_revocation:db873be23f6152be": 1
   },
   "components/store/src/store/provider_accounts/revocation/grant_admission.rs": {
     "sql:update:provider_account_operations": 1,
-    "sql:update:provider_account_registries": 1,
-    "main:update:provider_account_registries:Store::with_grant_cleanup_inner:a8b1bfcbc68e6c40": 1,
     "main:update:provider_account_operations:Store::with_grant_cleanup_inner:db873be23f6152be": 1
   },
   "components/store/src/store/provider_accounts/revocation/login_stops.rs": {
     "call:record_provider_login_stop_inner": 1,
     "sql:update:provider_account_operations": 1,
-    "sql:update:provider_account_registries": 1,
-    "main:update:provider_account_registries:Store::record_provider_login_stop_inner:a8b1bfcbc68e6c40": 1,
     "main:update:machines:Store::record_provider_login_stop_inner:97f651a4a819a817": 1,
     "main:update:provider_account_operations:Store::record_provider_login_stop_inner:db873be23f6152be": 1
   },
   "components/store/src/store/provider_accounts/revocation/remote_wipes.rs": {
     "call:record_provider_remote_wipe_inner": 1,
     "sql:update:provider_account_operations": 1,
-    "sql:update:provider_account_registries": 1,
-    "main:update:provider_account_registries:Store::record_provider_remote_wipe_inner:a8b1bfcbc68e6c40": 1,
     "main:update:machines:Store::record_provider_remote_wipe_inner:97f651a4a819a817": 1,
     "main:update:provider_account_operations:Store::record_provider_remote_wipe_inner:db873be23f6152be": 1
   },
@@ -2930,10 +2858,7 @@
     "call:record_provider_account_stop_inner": 1,
     "sql:insert_into:provider_account_agent_stops": 1,
     "sql:insert_into:provider_account_stops": 1,
-    "sql:update:provider_account_registries": 2,
-    "main:update:provider_account_registries:Store::dispatch_provider_account_stop_inner:a8b1bfcbc68e6c40": 1,
     "main:update:machines:Store::dispatch_provider_account_stop_inner:97f651a4a819a817": 1,
-    "main:update:provider_account_registries:Store::record_provider_account_stop_inner:a8b1bfcbc68e6c40": 1,
     "main:update:machines:Store::record_provider_account_stop_inner:97f651a4a819a817": 1,
     "main:insert into:provider_account_agent_stops:Store::record_provider_account_stop_inner:8c2208eba5fde44c": 1,
     "main:insert into:provider_account_stops:Store::record_provider_account_stop_inner:6d4cba9c03380347": 1
@@ -3494,29 +3419,8 @@
     "main:update:subagent_notices:$backend::withdraw_subagent_notices_up_to:71c9a8055e9140df": 1
   },
   "components/store/src/store/supply/extensions.rs": {
-    "sql:insert_into:provider_account_registries": 1,
-    "sql:insert_into:provider_accounts": 1,
-    "sql:update:provider_account_registries": 1,
-    "sql:update:provider_accounts": 1,
-    "main:insert into:provider_accounts:ensure_account_entitlement_tx!:1ce0495b567978e8": 1,
-    "main:insert into:identities:ensure_account_entitlement_tx!:5d9b6135bc633935": 1,
-    "main:insert into:entitlements:ensure_account_entitlement_tx!:c9bd3fd3a904d567": 1,
-    "main:insert into:quota_pools:ensure_account_entitlement_tx!:65b5e2996f5b95ac": 1,
-    "main:update:provider_accounts:ensure_account_entitlement_tx!:f8084626f13831c4": 1,
-    "main:insert into:offerings:Store::append_offering_with_pin:2c9dba07082247a5": 1,
-    "main:update:provider_account_registries:Store::provision_or_reuse_custom_account:815e5009ed0b94df": 1,
-    "main:insert into:provider_account_registries:Store::provision_or_reuse_custom_account:1481f099c02f0e9a": 1,
-    "main:insert into:account_metadata:Store::provision_or_reuse_custom_account:29028041a554a40f": 1,
-    "main:insert into:provider_accounts:Store::verify_explicit_custom_account:12dc11054e3a5b25": 1,
-    "main:insert into:identities:Store::verify_explicit_custom_account:bd72de3012615e77": 1,
-    "main:insert into:entitlements:Store::verify_explicit_custom_account:2c08abd43bd6eba1": 1,
-    "main:insert into:quota_pools:Store::verify_explicit_custom_account:593b168fad41ad1d": 1,
-    "main:update:provider_accounts:Store::verify_explicit_custom_account:8f154d302cfbf30b": 1,
-    "main:insert into:provider_accounts:Store::provision_or_reuse_custom_account:12dc11054e3a5b25": 2,
-    "main:insert into:identities:Store::provision_or_reuse_custom_account:bd72de3012615e77": 2,
-    "main:insert into:entitlements:Store::provision_or_reuse_custom_account:2c08abd43bd6eba1": 2,
-    "main:insert into:quota_pools:Store::provision_or_reuse_custom_account:593b168fad41ad1d": 2,
-    "main:update:provider_accounts:Store::provision_or_reuse_custom_account:8f154d302cfbf30b": 2
+    "call:create_registry": 1,
+    "main:insert into:offerings:Store::append_offering_with_pin:2c9dba07082247a5": 1
   },
   "components/store/src/store/supply/home.rs": {
     "call:move_domain": 1,
@@ -4968,18 +4872,27 @@
     "main:delete from:browser_pending_navigations:Store::delete_browser_pending_navigation:d527e43a39fd7c4f": 1,
     "main:delete from:browser_pending_navigations:Store::delete_browser_pending_navigations:d527e43a39fd7c4f": 1
   },
-  "components/store/src/store/provider_accounts/identities/overlay.rs": {
-    "main:delete from:identity_links:Store::change_identity:798a6045c6efbb0f": 1,
-    "main:insert into:identity_links:Store::change_identity:d2626532e58085a2": 1,
-    "main:update:identities:Store::change_identity:f442c1271b7454e2": 1,
-    "main:insert into:identity_link_operations:Store::change_identity:c1cf717908f46db3": 1,
-    "main:delete from:identity_links:detach_revoked!:3ae9bc9f0214c851": 1,
-    "main:insert into:identity_link_operations:detach_revoked!:c1cf717908f46db3": 1,
-    "main:update:identities:detach_revoked!:0b85fe5e90bd2d85": 1
+  "components/store/src/store/provider_accounts/browser_share_resets.rs": {
+    "main:update:provider_browser_shares:Store::begin_share_reset:8e05241a9111dbbd": 1,
+    "main:update:provider_browser_shares:Store::finish_share_reset:399a13e2b6d6e544": 1,
+    "main:delete from:provider_browser_share_members:Store::finish_share_reset:256934e3b1abfd45": 1,
+    "main:insert into:provider_browser_share_members:Store::finish_share_reset:9b232de5d2cd8f97": 1
   },
-  "components/store/src/store/provider_accounts/identities/pools.rs": {
-    "main:insert into:quota_pools:Store::record_verified_pool:c927ea947fb21b09": 1,
-    "main:insert into:quota_observation_pools:Store::record_verified_pool:f961c6e29094aaee": 1
+  "components/store/src/store/provider_accounts/logins/control_logout.rs": {
+    "main:update:provider_login_operations:Store::record_control_logout:fc064370561dcd2a": 1
+  },
+  "components/store/src/store/provider_accounts/logins/dispatch.rs": {
+    "main:update:machines:Store::with_provider_login_dispatch_inner:97f651a4a819a817": 1,
+    "main:update:provider_login_operations:Store::with_provider_login_dispatch_inner:fc064370561dcd2a": 1
+  },
+  "components/store/src/store/provider_accounts/logins/native_binding.rs": {
+    "main:update:machines:Store::bind_native_login_identity:97f651a4a819a817": 1,
+    "main:update:provider_login_operations:Store::bind_native_login_identity:fc064370561dcd2a": 1,
+    "main:insert into:provider_native_login_renewals:Store::bind_native_login_identity:c0a080c5086560db": 1
+  },
+  "components/store/src/store/provider_accounts/logins/native_logout.rs": {
+    "main:update:machines:Store::native_logout_admission_inner:97f651a4a819a817": 1,
+    "main:update:provider_login_operations:Store::native_logout_admission_inner:fc064370561dcd2a": 1
   },
   "components/store/src/store/reset_actions.rs": {
     "main:insert into:scheduled_provider_actions:Store::upsert_provider_reset:3f0f450351e390a3": 1,

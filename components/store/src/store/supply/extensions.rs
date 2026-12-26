@@ -9,9 +9,12 @@ use super::{
     BillingMode, Card, ChargeKind, CostProvenance, Evidence, Facet, Lineage, Pin, Protocol,
     StorageBackend, Store, Task, valid_text,
 };
-use crate::model::short_id::{self, TIER_M, is_prefixed_crockford, mint_m};
+use crate::model::short_id;
 use crate::provider_account::ProviderAccountId;
 use crate::store::observed_sql as sql;
+use crate::store::provider_accounts::identities::rows;
+use crate::store::provider_accounts::identities::rows::ensure_account_entitlement_tx;
+use crate::store::provider_accounts::registry_rows::RegistryRows as _;
 use crate::store::provider_accounts::{Account, Registry};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -319,7 +322,7 @@ fn append_new_custom_account(
     owner: &str,
     provider_key: &str,
     label: &str,
-) -> Result<(String, i64, String)> {
+) -> Result<String> {
     let mut chosen = None;
     for attempt in 0..128_u32 {
         let candidate = deterministic_custom_account_id_attempt(owner, provider_key, attempt)?;
@@ -350,7 +353,7 @@ fn append_new_custom_account(
         browser_enabled: false,
         portable_credentials: true,
     });
-    Ok((account_id_str, next_rev, serde_json::to_string(registry)?))
+    Ok(account_id_str)
 }
 
 fn has_disabled_non_revoking_account(registry: &Registry, matching_ids: &[String]) -> bool {
@@ -373,118 +376,6 @@ fn find_reusable_custom_account<'a>(
                 && a.portable_credentials
         })
     })
-}
-
-macro_rules! ensure_account_entitlement_tx {
-    ($tx:expr, $owner:expr, $account_id:expr, $provider_key:expr, $label:expr) => {{
-        sql::query(
-            "INSERT INTO provider_accounts(owner_user_id,account_id) VALUES($1,$2) ON CONFLICT DO NOTHING",
-        )
-        .bind($owner)
-        .bind($account_id)
-        .execute(&mut *$tx)
-        .await?;
-        let existing_ent: Option<String> = sql::query_scalar(
-            "SELECT entitlement_id FROM provider_accounts WHERE owner_user_id=$1 AND account_id=$2",
-        )
-        .bind($owner)
-        .bind($account_id)
-        .fetch_optional(&mut *$tx)
-        .await?
-        .flatten();
-        if let Some(ent) = existing_ent {
-            ent
-        } else {
-            let identity_id = loop {
-                let existing: Option<(String, bool)> = sql::query_as(
-                    "SELECT identity_id, vendor=$3 FROM identities WHERE owner_user_id=$1 AND source_account_id=$2",
-                )
-                .bind($owner)
-                .bind($account_id)
-                .bind($provider_key)
-                .fetch_optional(&mut *$tx)
-                .await?;
-                if let Some((idn, ok)) = existing {
-                    ensure!(ok && is_prefixed_crockford(&idn, "idn", TIER_M), "inconsistent account identity");
-                    break idn;
-                }
-                let idn = mint_m("idn");
-                if sql::query(
-                    "INSERT INTO identities(owner_user_id,identity_id,vendor,handle,display_label,source_account_id,revision) VALUES($1,$2,$3,$4,$4,$5,1) ON CONFLICT DO NOTHING",
-                )
-                .bind($owner)
-                .bind(&idn)
-                .bind($provider_key)
-                .bind($label)
-                .bind($account_id)
-                .execute(&mut *$tx)
-                .await?
-                .rows_affected()
-                    == 1
-                {
-                    break idn;
-                }
-            };
-            let entitlement_id = loop {
-                let existing: Option<(String, bool)> = sql::query_as(
-                    "SELECT entitlement_id, (vendor=$3 AND identity_id=$4 AND kind='api_key') FROM entitlements WHERE owner_user_id=$1 AND source_account_id=$2",
-                )
-                .bind($owner)
-                .bind($account_id)
-                .bind($provider_key)
-                .bind(&identity_id)
-                .fetch_optional(&mut *$tx)
-                .await?;
-                if let Some((ent, ok)) = existing {
-                    ensure!(ok && is_prefixed_crockford(&ent, "ent", TIER_M), "inconsistent account entitlement");
-                    break ent;
-                }
-                let ent = mint_m("ent");
-                if sql::query(
-                    "INSERT INTO entitlements(owner_user_id,entitlement_id,identity_id,vendor,kind,source_account_id,revision) VALUES($1,$2,$3,$4,'api_key',$5,1) ON CONFLICT DO NOTHING",
-                )
-                .bind($owner)
-                .bind(&ent)
-                .bind(&identity_id)
-                .bind($provider_key)
-                .bind($account_id)
-                .execute(&mut *$tx)
-                .await?
-                .rows_affected()
-                    == 1
-                {
-                    break ent;
-                }
-            };
-            let qpl_exists: Option<String> = sql::query_scalar(
-                "SELECT quota_pool_id FROM quota_pools WHERE owner_user_id=$1 AND entitlement_id=$2 AND meter_kind='unknown'",
-            )
-            .bind($owner)
-            .bind(&entitlement_id)
-            .fetch_optional(&mut *$tx)
-            .await?;
-            if qpl_exists.is_none() {
-                let qpl = mint_m("qpl");
-                sql::query(
-                    "INSERT INTO quota_pools(owner_user_id,quota_pool_id,entitlement_id,meter_kind,revision) VALUES($1,$2,$3,'unknown',1) ON CONFLICT DO NOTHING",
-                )
-                .bind($owner)
-                .bind(&qpl)
-                .bind(&entitlement_id)
-                .execute(&mut *$tx)
-                .await?;
-            }
-            sql::query(
-                "UPDATE provider_accounts SET entitlement_id=$3 WHERE owner_user_id=$1 AND account_id=$2 AND entitlement_id IS NULL",
-            )
-            .bind($owner)
-            .bind($account_id)
-            .bind(&entitlement_id)
-            .execute(&mut *$tx)
-            .await?;
-            entitlement_id
-        }
-    }};
 }
 
 impl Store {
@@ -645,29 +536,15 @@ impl Store {
         Ok(read_backend!(
             self,
             db,
-            sql::query_scalar(
-                "SELECT p.entitlement_id FROM provider_accounts p JOIN entitlements e ON e.owner_user_id=p.owner_user_id AND e.entitlement_id=p.entitlement_id WHERE p.owner_user_id=$1 AND p.account_id=$2 AND p.entitlement_id IS NOT NULL",
-            )
-            .bind(owner)
-            .bind(account_id)
-            .fetch_optional(&db.pool)
-            .await?
+            rows::entitlement!(&db.pool, owner, account_id)
         ))
     }
 
     /// Resolve all real durable Entitlement IDs for `owner`, keyed by `account_id`.
     pub async fn account_entitlement_ids(&self, owner: &str) -> Result<BTreeMap<String, String>> {
         ensure!(valid_text(owner), "invalid owner");
-        let rows: Vec<(String, String)> = read_backend!(
-            self,
-            db,
-            sql::query_as(
-                "SELECT p.account_id, p.entitlement_id FROM provider_accounts p JOIN entitlements e ON e.owner_user_id=p.owner_user_id AND e.entitlement_id=p.entitlement_id WHERE p.owner_user_id=$1 AND p.entitlement_id IS NOT NULL ORDER BY p.account_id",
-            )
-            .bind(owner)
-            .fetch_all(&db.pool)
-            .await?
-        );
+        let rows: Vec<(String, String)> =
+            read_backend!(self, db, rows::entitlements!(&db.pool, owner));
         Ok(rows.into_iter().collect())
     }
 
@@ -700,22 +577,13 @@ impl Store {
         provider_key: &str,
         requested_id: &str,
     ) -> Result<EnsuredCustomAccount> {
-        let is_pg = matches!(&self.backend, StorageBackend::Postgres(_));
-        let lock_sql = if is_pg {
-            "SELECT revision,value FROM provider_account_registries WHERE owner_user_id=$1 FOR UPDATE"
-        } else {
-            "SELECT revision,value FROM provider_account_registries WHERE owner_user_id=$1"
-        };
         let ensured;
         write_backend!(self, tx, "supply::verify_explicit_custom_account", {
-            let row: Option<(i64, String)> = sql::query_as(lock_sql)
-                .bind(owner)
-                .fetch_optional(&mut *tx)
-                .await?;
-            let Some((_, raw)) = row else {
+            let row = tx.registry_row_for_change(owner).await?;
+            let Some(row) = row else {
                 bail!("account_unavailable");
             };
-            let registry: Registry = serde_json::from_str(&raw)?;
+            let registry = row.registry()?;
             let Some(acct) = registry.accounts.iter().find(|a| {
                 a.id.as_str() == requested_id
                     && a.provider_id == "matrix-pi"
@@ -724,13 +592,8 @@ impl Store {
             }) else {
                 bail!("account_unavailable");
             };
-            let meta_ok: Option<(String, String, String, String, String)> = sql::query_as(
-                "SELECT vendor,kind,credential_schema,custody,credential_lifecycle FROM account_metadata WHERE owner_user_id=$1 AND account_id=$2",
-            )
-            .bind(owner)
-            .bind(requested_id)
-            .fetch_optional(&mut *tx)
-            .await?;
+            let meta_ok: Option<(String, String, String, String, String)> =
+                rows::custom_metadata!(&mut *tx, owner, requested_id);
             let Some((vendor, kind, schema, custody, lifecycle)) = meta_ok else {
                 bail!("account_provider_mismatch");
             };
@@ -759,29 +622,14 @@ impl Store {
         provider_key: &str,
         label: &str,
     ) -> Result<EnsuredCustomAccount> {
-        let is_pg = matches!(&self.backend, StorageBackend::Postgres(_));
-        let lock_sql = if is_pg {
-            "SELECT revision,value FROM provider_account_registries WHERE owner_user_id=$1 FOR UPDATE"
-        } else {
-            "SELECT revision,value FROM provider_account_registries WHERE owner_user_id=$1"
-        };
         let ensured;
         write_backend!(self, tx, "supply::provision_or_reuse_custom_account", {
-            let row: Option<(i64, String)> = sql::query_as(lock_sql)
-                .bind(owner)
-                .fetch_optional(&mut *tx)
-                .await?;
+            let row = tx.registry_row_for_change(owner).await?;
             let (mut registry, registry_existed) = match row {
-                Some((_, raw)) => (serde_json::from_str::<Registry>(&raw)?, true),
+                Some(row) => (row.registry()?, true),
                 None => (Registry::default(), false),
             };
-            let matching_ids: Vec<String> = sql::query_scalar(
-                "SELECT account_id FROM account_metadata WHERE owner_user_id=$1 AND vendor=$2 AND kind='api_key' AND credential_schema='ordinary-api-key-v1' AND custody='portable' AND credential_lifecycle='ready' ORDER BY account_id",
-            )
-            .bind(owner)
-            .bind(provider_key)
-            .fetch_all(&mut *tx)
-            .await?;
+            let matching_ids: Vec<String> = rows::custom_accounts!(&mut *tx, owner, provider_key);
             if let Some(existing) = find_reusable_custom_account(&registry, &matching_ids) {
                 let existing_id = existing.id.as_str().to_owned();
                 let existing_label = existing.label.clone();
@@ -802,35 +650,14 @@ impl Store {
                     !has_disabled_non_revoking_account(&registry, &matching_ids),
                     "account_unavailable"
                 );
-                let (account_id_str, next_rev, serialized) =
+                let account_id_str =
                     append_new_custom_account(&mut registry, owner, provider_key, label)?;
                 if registry_existed {
-                    sql::query(
-                        "UPDATE provider_account_registries SET revision=$2, value=$3 WHERE owner_user_id=$1",
-                    )
-                    .bind(owner)
-                    .bind(next_rev)
-                    .bind(&serialized)
-                    .execute(&mut *tx)
-                    .await?;
+                    tx.save_registry(owner, &registry).await?;
                 } else {
-                    sql::query(
-                        "INSERT INTO provider_account_registries(owner_user_id,revision,value) VALUES($1,$2,$3)",
-                    )
-                    .bind(owner)
-                    .bind(next_rev)
-                    .bind(&serialized)
-                    .execute(&mut *tx)
-                    .await?;
+                    tx.create_registry(owner, &registry).await?;
                 }
-                sql::query(
-                    "INSERT INTO account_metadata(owner_user_id,account_id,vendor,kind,credential_schema,custody,credential_lifecycle,identity_version,identity_scope,fingerprint,agent_initiated_use) VALUES($1,$2,$3,'api_key','ordinary-api-key-v1','portable','ready',1,'matrix-pi',NULL,NULL)",
-                )
-                .bind(owner)
-                .bind(&account_id_str)
-                .bind(provider_key)
-                .execute(&mut *tx)
-                .await?;
+                rows::insert_custom_metadata!(&mut *tx, owner, &account_id_str, provider_key);
                 let entitlement_id =
                     ensure_account_entitlement_tx!(tx, owner, &account_id_str, provider_key, label);
                 ensured = EnsuredCustomAccount {

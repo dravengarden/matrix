@@ -12,9 +12,10 @@
 //!
 //! A vault credential therefore never exists without a durable revocation
 //! mark, and a failed or rejected candidate never binds an identity.
-use super::{Account, ProviderAccountId, Registry, Result, StorageBackend, Store, bail, ensure};
+use super::{Account, ProviderAccountId, Result, StorageBackend, Store, bail, ensure};
 use crate::provider_account::NativeIdentity;
 use crate::store::observed_sql as sql;
+use crate::store::provider_accounts::registry_rows::{RegistryRow, RegistryRows as _};
 
 /// The login a subscription sign-in commit belongs to.
 #[derive(Clone, Copy, Debug)]
@@ -132,12 +133,9 @@ impl Store {
         };
         macro_rules! mark { ($db:expr, $revoked:literal) => {{
             let mut tx = sql::begin(&$db.pool).await?;
-            let locked = sqlite_observe::query_origin("provider_accounts::sign_in", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
-                .bind(owner).execute(&mut *tx)).await?;
-            ensure!(locked.rows_affected() == 1, "account_unavailable");
-            let value: String = sql::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
-                .bind(owner).fetch_one(&mut *tx).await?;
-            let mut registry: Registry = serde_json::from_str(&value)?;
+            let locked = sqlite_observe::query_origin("provider_accounts::sign_in", tx.lock_registry(owner)).await?;
+            ensure!(locked, "account_unavailable");
+            let mut registry = RegistryRow::found(tx.registry_row(owner).await?)?.registry()?;
             let index = registry.accounts.iter().position(|a| &a.id == account && a.available() && serves(a))
                 .ok_or_else(|| anyhow::anyhow!("account_unavailable"))?;
             let mut admitted = match login {
@@ -172,8 +170,7 @@ impl Store {
             // Marking alone bumps no revision: no owner-visible field changes.
             registry.accounts[index].portable_credentials = true;
             if registry.revision != revision || !marked {
-                sql::query("UPDATE provider_account_registries SET revision=$1,value=$2 WHERE owner_user_id=$3")
-                    .bind(registry.revision).bind(serde_json::to_string(&registry)?).bind(owner).execute(&mut *tx).await?;
+                tx.save_registry(owner, &registry).await?;
             }
             let floor: Option<i64> = sql::query_scalar("SELECT MAX(generation) FROM provider_native_generations WHERE owner_user_id=$1 AND account_id=$2")
                 .bind(owner).bind(account.as_str()).fetch_one(&mut *tx).await?;
@@ -287,12 +284,9 @@ impl Store {
         };
         macro_rules! commit { ($db:expr, $revoked:literal) => {{
             let mut tx = sql::begin(&$db.pool).await?;
-            let locked = sqlite_observe::query_origin("provider_accounts::sign_in", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
-                .bind(owner).execute(&mut *tx)).await?;
-            ensure!(locked.rows_affected() == 1, "account_unavailable");
-            let value: String = sql::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
-                .bind(owner).fetch_one(&mut *tx).await?;
-            let registry: Registry = serde_json::from_str(&value)?;
+            let locked = sqlite_observe::query_origin("provider_accounts::sign_in", tx.lock_registry(owner)).await?;
+            ensure!(locked, "account_unavailable");
+            let registry = RegistryRow::found(tx.registry_row(owner).await?)?.registry()?;
             let current = registry.accounts.iter().find(|a| &a.id == account && a.available())
                 .ok_or_else(|| anyhow::anyhow!("account_unavailable"))?;
             let fingerprint = identity.fingerprint(&current.provider_id).map_err(|code| anyhow::anyhow!(code))?;
