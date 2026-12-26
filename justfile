@@ -1376,6 +1376,10 @@ check:
 model-intel-audit:
     bun .agents/skills/model-intel/scripts/score.ts --audit --strict
 
+# Read-only checks that can share a small slice with a single build lane.
+[private]
+gate-audits: namespace-check public-names-check dependencies
+
 check-gate: toolchain-check
     #!/usr/bin/env bash
     set -euo pipefail
@@ -1399,6 +1403,27 @@ check-gate: toolchain-check
       about="NOT a full gate, compared with the full gate of $base; skipped: $skipped"
       echo "GATE START: web-only gate of $began; $about"
     fi
+    monitor=""
+    # The end of a failed gate: each lane that failed, each test it names and where it panicked, once,
+    # as nextest, bun, cargo test and unittest print them.
+    failed_tests() {
+      local log
+      echo "GATE FAILED:"
+      { grep -v '(exit 0)$' "$logs/times" || true; } 2>/dev/null | sed 's/^[0-9]*s /  lane /'
+      for log in "$logs"/*.log; do
+        [[ -f "$log" ]] || continue
+        sed 's/\x1b\[[0-9;]*m//g' "$log" | awk -v lane="$(basename "${log/post-/}" .log)" '
+          function add(name) { if (!(name in seen)) { seen[name]; if (++n <= 40) print "  " lane ": " substr(name, 1, 240) } }
+          function print_reason(line) { gsub(/ +/, " ", line); if (!(line in told)) { told[line]; if (++reasons <= 12) print "  " lane ": at " substr(line, 1, 240) } }
+          /^ *(FAIL|LEAK-FAIL|TIMEOUT|ABORT|SIG[A-Z0-9]+) +\[[^]]*\]/ { nextest = 1; sub(/^[^]]*\] *(\([^)]*\) *)?/, ""); add($0) }
+          /^\(fail\) / { sub(/ \[[0-9.]+m?s\]$/, ""); add(substr($0, 8)) }
+          !nextest && /^test .* \.\.\. FAILED$/ { add($2) }
+          /^(FAIL|ERROR): / { add($2 " " $3) }
+          reason != "" { print_reason(reason ": " $0); reason = "" }
+          / panicked at / { reason = $0; sub(/.* panicked at /, "", reason); sub(/:$/, "", reason) }
+          END { if (n > 40) print "  " lane ": and " n - 40 " more" }'
+      done
+    }
     cleanup() {
       local status=$? job result=passed
       if ((status != 0)); then result="failed ($status)"; fi
@@ -1407,6 +1432,16 @@ check-gate: toolchain-check
         kill -- "-${job%%:*}" 2>/dev/null || kill "${job%%:*}" 2>/dev/null || true
       done
       { exec 9>&-; } 2>/dev/null || true
+      if [[ -n ${monitor:-} ]]; then
+        kill "$monitor" 2>/dev/null || true
+        wait "$monitor" 2>/dev/null || true
+      fi
+      if [[ ${serial:-0} == 1 ]]; then
+        echo "gate: serialized build lanes at $gate_memory_mib MiB ($tokens tokens)"
+        # Fleet retains only the tail of the job log.
+        if [[ -s "$logs/times" ]]; then sort -nr "$logs/times" | sed -n '1,5p'; fi
+      fi
+      if ((status != 0)); then failed_tests; fi
       rm -rf -- "$logs"
       if [[ "$form" == full ]]; then about="$noted; $about"; fi
       echo "GATE END: $form gate $result, ${began:-a checkout with changes}; $about"
@@ -1419,19 +1454,37 @@ check-gate: toolchain-check
     exec 9<>"$js_fifo"
     # Coordinate the 6 concurrent Cargo lanes through one POSIX FIFO jobserver
     # so they share the CPU quota instead of spawning 6 * nproc rustc jobs.
-    cores="$(bash tools/gate-cores.sh)"
-    tokens=$((cores > 4 ? cores - 4 : 2))
-    printf "%${tokens}s" "" | tr ' ' '+' >&9
-    echo "gate: $cores CPUs, $tokens shared compile jobs"
-    cargo_js="MAKEFLAGS=--jobserver-auth=fifo:$js_fifo"
+    source tools/gate-memory.sh
+    gate_budget "$js_fifo"
+    if ((tokens)); then printf "%${tokens}s" "" | tr ' ' '+' >&9; fi
+    bash tools/gate-memory.test.sh > /dev/null
+    bash tools/gate-tmpdir.test.sh
+    if ((serial)); then
+      bash tools/gate-rustc.test.sh
+      gate_memory_watch "$gate_memory_mib" "$logs/times" &
+      monitor=$!
+    fi
+    timed_lane() {
+      local name="$1" start=$SECONDS status=0
+      shift
+      "$@" 2>&1 | tee "$logs/$name.log" || status=$?
+      echo "$((SECONDS - start))s $name (exit $status)" >>"$logs/times"
+      return "$status"
+    }
     export MATRIX_CHECK_DEDUPE=1
     rm -f target/test-graph/artifacts.json
     background() {
       local name="$1"
       shift
+      # Stream a lone lane so the log identifies the active crate even on OOM.
+      if ((serial)) && [[ "$name" != test-rust-clock && "$name" != gate-audits ]]; then
+        echo "==> $name (serial)"
+        timed_lane "$name" env "$@" just "$name"
+        return
+      fi
       # A process group of its own, so an early failure stops the whole job.
       # The status file lets `reap` see the outcome before the job is collected.
-      setsid bash -c 'SECONDS=0; env "${@:3}" just "$2"; status=$?; echo "($2 took ${SECONDS}s)"; echo "$status" >"$1.status"; exit "$status"' \
+      setsid bash -c 'SECONDS=0; env "${@:3}" just "$2"; status=$?; echo "($2 took ${SECONDS}s)"; echo "${SECONDS}s $2 (exit $status)" >>"${1%/*}/times"; echo "$status" >"$1.status"; exit "$status"' \
         background "$logs/$name" "$name" "$@" >"$logs/$name.log" 2>&1 &
       pending+=("$!:$name")
     }
@@ -1475,23 +1528,29 @@ check-gate: toolchain-check
     background claude-remote-scripts "$cargo_js"
     background test-rust-slices-build "$cargo_js"
     background clippy "$cargo_js"
+    # Keep timing-sensitive script suites and the Web build off the Rust
+    # lanes on small slices. Only overlap the light metadata/source audits.
+    if ((serial)); then background gate-audits; fi
     background release-sources-check "$cargo_js"
+    if ((serial)); then collect_named gate-audits; fi
     background zed-check "$cargo_js"
     background provider-runtime-scripts
     background test-web
     background build-web
-    background dependencies
+    if ((!serial)); then background dependencies; fi
     # The MCP relay is a Cargo workspace of its own (plugins/claude-code/relay).
     background claude-remote-relay "$cargo_js"
     # Antigravity's native facade relay and PreToolUse hook live in their own workspace too.
     background antigravity-remote-relay "$cargo_js"
     background session-rules-check "$cargo_js"
-    just namespace-check
-    just public-names-check
+    if ((!serial)); then
+      just namespace-check
+      just public-names-check
+    fi
     just retained-worker-interface-check failure-signals-check failure-signals-approval-check fmt structure-check docs-index-check protocol-contract-check typecheck model-intel-audit
     just design-check
     reap
-    env "$cargo_js" just evals-stats-oracle
+    timed_lane evals-stats-oracle env "$cargo_js" just evals-stats-oracle
     reap
     just query-benchmark-check idb-conformance-check site-check native-shell-check lint-plugins plugin-check
     reap
@@ -1502,8 +1561,9 @@ check-gate: toolchain-check
     background provider-build-check "$cargo_js"
     collect_named test-graph-build
     export MATRIX_TEST_GRAPH_ARTIFACTS="$PWD/target/test-graph/artifacts.json"
-    just test-rust-halves-check test-rust-sources
-    just composition-check
+    just test-rust-halves-check
+    timed_lane test-rust-sources just test-rust-sources
+    timed_lane composition-check just composition-check
     just evals-registry-check
     reap
     while ((${#pending[@]})); do
@@ -1521,22 +1581,22 @@ check-gate: toolchain-check
       # small post-suites (code-adapter, python, postgres, logs-conformance).
       # One gate names every failing test of both halves.
       main_status=0
-      just test-rust-main || main_status=$?
+      timed_lane test-rust-main just test-rust-main || main_status=$?
       if ((main_status != 0)); then
         collect_named test-rust-clock
         exit "$main_status"
       fi
       reap
-      {{rust_slice_env}} cargo nextest run --cargo-profile {{rust_slice_profile}} {{rust_machine_args}}
+      timed_lane test-rust-machine {{rust_slice_env}} cargo nextest run --cargo-profile {{rust_slice_profile}} {{rust_machine_args}}
     fi
     post_jobs=()
     run_post() {
       local name="$1"; shift
       (
-        SECONDS=0
-        "$@"
-        status=$?
+        SECONDS=0 status=0
+        "$@" || status=$?
         echo "($name took ${SECONDS}s)"
+        echo "${SECONDS}s $name (exit $status)" >>"$logs/times"
         exit "$status"
       ) >"$logs/post-$name.log" 2>&1 &
       post_jobs+=("$!:$name")
@@ -1641,10 +1701,10 @@ warm-lanes:
     js_fifo="$js_dir/jobserver.fifo"
     mkfifo "$js_fifo"
     exec 9<>"$js_fifo"
-    cores="$(bash tools/gate-cores.sh)"
-    tokens=$((cores > 4 ? cores - 4 : 2))
-    printf "%${tokens}s" "" | tr ' ' '+' >&9
-    export MAKEFLAGS="--jobserver-auth=fifo:$js_fifo"
+    source tools/gate-memory.sh
+    gate_budget "$js_fifo"
+    if ((tokens)); then printf "%${tokens}s" "" | tr ' ' '+' >&9; fi
+    export "$cargo_js"
     lane() {
       local log="$js_dir/$1.log" status=0
       SECONDS=0
@@ -1652,13 +1712,9 @@ warm-lanes:
       echo "warm: $1 exit $status after ${SECONDS}s"
       if ((status != 0)); then tail -n 20 "$log"; fi
     }
-    lane test-graph-build &
-    lane clippy &
-    lane test-rust-slices-build &
-    lane release-sources-check &
-    lane zed-check &
-    lane claude-remote-relay &
-    lane antigravity-remote-relay &
+    for name in test-graph-build clippy test-rust-slices-build release-sources-check zed-check claude-remote-relay antigravity-remote-relay; do
+      if ((serial)); then lane "$name"; else lane "$name" & fi
+    done
     wait
 
 # Run RECIPE through the private compiler cache described above.
