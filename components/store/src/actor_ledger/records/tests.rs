@@ -260,6 +260,55 @@ fn replay_one_generation_ahead_does_not_accept_a_restored_copy() -> Result<()> {
 }
 
 #[test]
+fn restore_before_first_import_requires_a_review_of_absence() -> Result<()> {
+    let root = tempdir()?;
+    let copy = tempdir()?;
+    let home = seed(root.path())?;
+    home.checkpoints()
+        .backup()?
+        .vacuum_into(&copy.path().join("home.sqlite3"))?;
+    let mut stale = restored(copy.path(), home.epoch()?)?;
+    let before = stale.db.total_changes();
+    let shown = screen::inspect(&stale.db, "one")?;
+    assert!(shown.missing && shown.in_doubt && !shown.active);
+    assert_eq!(stale.db.total_changes(), before);
+    assert!(
+        stale
+            .core(|tx| screen::forward(tx, "one", "import", None))
+            .is_err()
+    );
+    assert!(stale.core(|tx| screen::accept(tx, "two", &shown)).is_err());
+    stale.core(|tx| screen::accept(tx, "one", &shown))?;
+    drop(stale);
+    let mut resumed = open(copy.path())?;
+    let accepted = screen::inspect(&resumed.db, "one")?;
+    assert_eq!(accepted.generation, shown.generation);
+    assert!(!accepted.missing && !accepted.in_doubt && !accepted.active);
+    assert!(screen::inspect(&resumed.db, "two")?.in_doubt);
+    let first =
+        resumed.core(|tx| screen::forward(tx, "one", "import", Some(&accepted.generation)))?;
+    assert_eq!(
+        screen::read(&resumed.db, "one", &first)?.as_deref(),
+        Some(OLD)
+    );
+    assert!(
+        resumed
+            .core(|tx| screen::accept(tx, "one", &shown))
+            .is_err()
+    );
+    resumed
+        .db
+        .execute("DELETE FROM core_records_heads WHERE owner='one'", [])?;
+    assert!(screen::inspect(&resumed.db, "one").is_err());
+    assert!(
+        resumed
+            .core(|tx| screen::accept(tx, "one", &shown))
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
 fn older_home_is_readable_but_only_the_reviewed_document_can_change() -> Result<()> {
     let root = tempdir()?;
     let old = tempdir()?;

@@ -190,11 +190,21 @@ impl Collection<'_> {
         active: bool,
         previous: Option<&str>,
     ) -> Result<String> {
+        let nonce: String = tx.query_row("SELECT hex(randomblob(16))", [], |r| r.get(0))?;
+        self.record_head(tx, active, previous, &nonce)
+    }
+
+    fn record_head(
+        &self,
+        tx: &CoreTx<'_, Tables>,
+        active: bool,
+        previous: Option<&str>,
+        nonce: &str,
+    ) -> Result<String> {
         let rows = self.indexed(tx)?;
         self.check(&rows)?;
         let encoded = serde_json::to_string(&rows)?;
-        let nonce: String = tx.query_row("SELECT hex(randomblob(16))", [], |r| r.get(0))?;
-        let generation = self.digest(active, &nonce, &encoded, previous)?;
+        let generation = self.digest(active, nonce, &encoded, previous)?;
         tx.execute(
             "INSERT INTO core_records_history VALUES(?,?,?,?,?,?,?)",
             params![

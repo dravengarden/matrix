@@ -8,6 +8,8 @@ use rusqlite::{OptionalExtension, params};
 pub struct Head {
     pub generation: String,
     pub active: bool,
+    /// Review of an absent document proposes an inactive starting point.
+    pub missing: bool,
     /// Absent for generations from before operation tracking.
     pub last_operation: Option<String>,
     pub revision: Option<i64>,
@@ -55,11 +57,17 @@ impl Collection<'_> {
     }
 
     fn current(&self, db: &Connection) -> Result<(String, bool)> {
-        Ok(db.query_row(
-            "SELECT generation,active FROM core_records_heads WHERE component=? AND owner=?",
-            params![self.namespace()?, self.owner],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?)
+        self.find(db)?.context("missing record head")
+    }
+
+    fn find(&self, db: &Connection) -> Result<Option<(String, bool)>> {
+        Ok(db
+            .query_row(
+                "SELECT generation,active FROM core_records_heads WHERE component=? AND owner=?",
+                params![self.namespace()?, self.owner],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
     }
 
     fn version(&self, db: &Connection, generation: &str) -> Result<Option<Version>> {
@@ -146,9 +154,30 @@ impl Collection<'_> {
     }
 
     fn head(&self, db: &Connection) -> Result<Head> {
-        let (generation, active) = self.current(db)?;
-        self.verified_head(db, &generation, active)?;
         let restored = recorded_restore(db)?;
+        let Some((generation, active)) = self.find(db)? else {
+            let epoch = restored.context("missing record head")?;
+            // A lost head must never turn surviving evidence into a fresh document.
+            let remains: bool = db.query_row(
+                "SELECT EXISTS(
+                SELECT 1 FROM core_records_history WHERE component=?1 AND owner=?2
+                UNION ALL SELECT 1 FROM core_records_rows WHERE component=?1 AND owner=?2
+                UNION ALL SELECT 1 FROM core_records_operations WHERE component=?1 AND owner=?2)",
+                params![self.namespace()?, self.owner],
+                |row| row.get(0),
+            )?;
+            ensure!(!remains, "missing head with surviving records");
+            return Ok(Head {
+                generation: self.digest(false, &format!("absent:{epoch}"), "[]", None)?,
+                missing: true,
+                active: false,
+                last_operation: None,
+                revision: None,
+                in_doubt: true,
+                restored,
+            });
+        };
+        self.verified_head(db, &generation, active)?;
         // Only the receipt that produced this head can be the last one.
         let last: Option<(String, Option<i64>)> = db
             .query_row(
@@ -161,6 +190,7 @@ impl Collection<'_> {
         let (last_operation, revision) =
             last.map_or((None, None), |(id, revision)| (Some(id), revision));
         Ok(Head {
+            missing: false,
             last_operation,
             revision,
             generation,
@@ -185,6 +215,13 @@ impl Collection<'_> {
             shown.in_doubt && self.head(tx)? == *shown && !in_doubt(tx, shown.restored)?,
             "record review changed"
         );
+        if shown.missing {
+            // Create the reviewed inactive generation without moving the
+            // source document. A later import must name this generation.
+            let epoch = shown.restored.context("missing restore epoch")?;
+            let generation = self.record_head(tx, false, None, &format!("absent:{epoch}"))?;
+            ensure!(generation == shown.generation, "record review changed");
+        }
         ensure!(
             tx.execute(
                 "UPDATE core_records_heads SET restored=?
