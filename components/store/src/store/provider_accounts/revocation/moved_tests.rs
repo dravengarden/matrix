@@ -531,10 +531,10 @@ async fn a_machine_is_busy_with_whatever_runs_there() {
     revoke(&store, &account).await.unwrap();
     let of_account =
         |row: String| row.replace("'o', 'a'", &format!("'{OWNER}', '{}'", account.as_str()));
-    let command = work::command("one", OTHER, "running", "pending");
+    let command = work::command("one", OTHER, "running", "unconfirmed");
     let command = of_account(command).replace("'hawk'", "'far'");
     store.execute_for_test(&command).await.unwrap();
-    let subagent = work::subagent("two", OTHER, "child", "running", "pending");
+    let subagent = work::subagent("two", OTHER, "child", "running", "unconfirmed");
     let subagent = of_account(subagent).replace("'hawk', 'hawk'", "'near', 'tools'");
     store.execute_for_test(&subagent).await.unwrap();
     let receipt = store.provider_account_receipt(OWNER, "revoke").await;
