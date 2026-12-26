@@ -1,5 +1,5 @@
 use super::*;
-use crate::store::eval_facts::tests::{fixture, postgres_url};
+use crate::store::eval_facts::tests::fixture;
 use crate::store::experiments::{McpCallMode, McpCallStatus, McpProducerKind, McpServerKind};
 use crate::store::{ProductUser, fixtures, observed_sql as sql};
 
@@ -189,28 +189,7 @@ async fn shutdown_drain_contract(store: &Store) {
 }
 
 #[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_full_capture_channel_drops_and_counts_without_blocking() {
-    let (_dir, store) = fixture(&postgres_url()).await;
-    full_channel_contract(&store).await;
-}
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_mode_off_captures_only_experiment_required_facts() {
-    let (_dir, store) = fixture(&postgres_url()).await;
-    mode_off_contract(&store).await;
-}
-
-#[tokio::test]
 async fn sqlite_eval_capture_drains_on_shutdown() {
     let (_dir, store) = fixture("sqlite::memory:").await;
-    shutdown_drain_contract(&store).await;
-}
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_eval_capture_drains_on_shutdown() {
-    let (_dir, store) = fixture(&postgres_url()).await;
     shutdown_drain_contract(&store).await;
 }

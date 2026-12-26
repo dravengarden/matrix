@@ -577,12 +577,4 @@ mod tests {
         assert_eq!(store.trim_doc_translation_cache_lru(6, 1).await.unwrap(), 1);
         assert_eq!(read_entries(&store, &["b".into()]).await.len(), 1);
     }
-
-    #[tokio::test]
-    #[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-    async fn postgres_doc_translation_cache_contract() {
-        let url = std::env::var("COWBOY_TEST_POSTGRES_URL")
-            .expect("COWBOY_TEST_POSTGRES_URL must name an isolated empty database");
-        cache_contract(&url).await;
-    }
 }

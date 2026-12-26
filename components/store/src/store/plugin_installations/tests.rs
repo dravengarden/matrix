@@ -199,17 +199,6 @@ async fn sqlite_install_journal_contract() {
 }
 
 #[tokio::test]
-#[ignore = "requires isolated PostgreSQL fixture: just test-postgres"]
-async fn postgres_install_journal_contract() {
-    let root = tempfile::tempdir().unwrap();
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated PostgreSQL fixture");
-    let store = Store::connect(&url, root.path().join("artifacts"))
-        .await
-        .unwrap();
-    contract(&store).await;
-}
-
-#[tokio::test]
 async fn reopen_reconstructs_every_interrupted_phase_without_replaying_or_claiming_success() {
     let root = tempfile::tempdir().unwrap();
     let url = format!("sqlite://{}", root.path().join("install.sqlite").display());

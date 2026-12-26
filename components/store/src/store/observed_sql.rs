@@ -1,6 +1,5 @@
 //! Store's `SQLx` query boundary. Observe driver errors before anyhow/context
 //! conversions, on every prepared query regardless of its caller or backend.
-//! PostgreSQL bypasses observation.
 use ::sqlx::{
     Database, Encode, Executor, FromRow, Type,
     query::{Query, QueryAs, QueryScalar},

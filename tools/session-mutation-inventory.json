@@ -1020,7 +1020,8 @@
   "components/server-runtime/src/server/session_actor/evidence.rs": {
     "call:park_actor_handoff": 1,
     "call:retire_lost_handoff": 2,
-    "call:settle_actor_prompt": 1
+    "call:settle_actor_prompt": 1,
+    "call:withdraw_echoed_drafts": 1
   },
   "components/server-runtime/src/server/session_actor/import.rs": {
     "call:trash_facts": 1
@@ -1278,7 +1279,7 @@
     "call:take_held_notes": 1
   },
   "components/server-runtime/src/server/startup_restore/residency.rs": {
-    "call:note_runtime_incident": 1,
+    "call:note_runtime_incident": 2,
     "setting:SESSION_CANCELLED_PROMPTS_PREFIX": 1,
     "setting:SESSION_CONTEXT_PREFIX": 1,
     "setting:SESSION_DELIVERY_HOLD_PREFIX": 1,
@@ -1711,7 +1712,8 @@
     "call:repair_main_catalog": 1
   },
   "components/store/src/store/agents/home/restored.rs": {
-    "call:repair_catalog": 1
+    "call:repair_catalog": 1,
+    "call:take_generation": 1
   },
   "components/store/src/store/agents/replacement.rs": {
     "call:commit_catalog_owing": 1,
@@ -2116,18 +2118,19 @@
     "main:insert into:settings:Store::expect_ledger_images:f167edd1c4e303ca": 1
   },
   "components/store/src/store/ledger_place.rs": {
+    "call:clear_refused": 1,
     "call:close_domain": 1,
     "call:move_together": 1,
-    "call:note_end": 1,
+    "call:note_end": 2,
     "call:note_found": 2,
     "call:set_mark": 4,
-    "call:set_marks": 2,
-    "call:set_moved_mark": 8,
+    "call:set_marks": 3,
+    "call:set_moved_mark": 9,
     "call:write_main": 1,
     "main:insert into:agent_api_operations:PUT_MARK:ab8d82bad708b663": 1,
     "main:delete from:agent_api_operations:DROP_MARK:d903f13752b73a19": 1,
     "main:create trigger if not exists:{table}:guards:6fb1cab9be376cfc": 1,
-    "main:create trigger if not exists:{table}:Store::fence_deletions:363f193199020599": 1,
+    "main:create trigger if not exists:{table}:Store::fence_moving:e61f4478807dca3f": 1,
     "main:insert into:agent_api_operations:Store::set_mark:f5963625c5d06bbc": 1,
     "main:delete from:agent_api_operations:Store::set_mark:5e7e3bc95cd49822": 1,
     "main:insert into:agent_api_operations:Store::set_marks:f5963625c5d06bbc": 1,
@@ -3865,6 +3868,7 @@
     "call:finish_in_flight_pending_commit": 4,
     "call:note_dispatched": 1,
     "call:note_gone": 2,
+    "call:note_lost_draft": 1,
     "call:park_ordinary_recovery_draft": 3,
     "call:publish_pending_snapshot": 2,
     "call:record_parked_recovery_cmid": 1,
@@ -3907,6 +3911,7 @@
     "call:record_commit_ack_outcome": 2,
     "call:record_local_stop_attempt_without_store": 1,
     "call:record_stop_attempt_ack_outcome": 2,
+    "call:reload_stands": 2,
     "call:set_setting": 1,
     "ordering:sessions": 11,
     "ordering:settings": 3,
@@ -4121,7 +4126,9 @@
     "call:park_recovery_draft": 1,
     "call:park_with_actor": 1,
     "call:remove_draft_if_unchanged": 1,
-    "call:retire_lost_handoff": 1
+    "call:retire_lost_handoff": 1,
+    "call:withdraw_echoed_draft": 1,
+    "call:withdraw_shown_draft": 1
   },
   "src/core/moved_output.rs": {
     "call:begin_output": 1,

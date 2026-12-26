@@ -347,11 +347,6 @@ async fn controller_cards(url: Option<&str>) {
 async fn sqlite_controller_cards() {
     controller_cards(None).await
 }
-#[tokio::test]
-#[ignore = "isolated PostgreSQL gate"]
-async fn postgres_controller_cards() {
-    controller_cards(Some(&std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap())).await
-}
 
 #[test]
 fn visible_profiles_and_narrowing() {

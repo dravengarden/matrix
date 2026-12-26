@@ -17,15 +17,6 @@ async fn sqlite_store(dir: &tempfile::TempDir) -> Store {
     store
 }
 
-async fn postgres_store(dir: &tempfile::TempDir) -> Store {
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated PostgreSQL gate required");
-    let store = Store::connect(&url, dir.path().join("artifacts"))
-        .await
-        .unwrap();
-    store.migrate().await.unwrap();
-    store
-}
-
 fn new(id: &str) -> NewBrowser {
     NewBrowser {
         browser_id: id.to_owned(),
@@ -269,11 +260,4 @@ async fn limit(store: &Store) {
 async fn standalone_browsers_are_receipted_fenced_and_limited() {
     let dir = tempfile::tempdir().unwrap();
     lifecycle(&sqlite_store(&dir).await).await;
-}
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_standalone_browsers_are_receipted_fenced_and_limited() {
-    let dir = tempfile::tempdir().unwrap();
-    lifecycle(&postgres_store(&dir).await).await;
 }

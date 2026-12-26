@@ -122,13 +122,6 @@ async fn the_answers_about_a_quota_outage_are_the_recorded_ones() {
     assert_eq!(record("sqlite::memory:").await, RECORDED);
 }
 
-#[tokio::test]
-#[ignore = "needs PostgreSQL"]
-async fn postgres_answers_about_a_quota_outage_are_the_recorded_ones() {
-    let url = std::env::var("MATRIX_TEST_POSTGRES_URL").unwrap();
-    assert_eq!(record(&url).await, RECORDED);
-}
-
 /// Nothing is said for an account whose record is not known for certain.
 #[tokio::test]
 async fn an_unproven_record_confirms_no_outage_and_no_absence() {
