@@ -7,6 +7,8 @@ use std::ops::ControlFlow;
 
 mod btw;
 #[cfg(test)]
+mod command_error_tests;
+#[cfg(test)]
 pub(in crate::server) use btw::handle as side_question;
 pub(in crate::server) use btw::send_gate as side_question_gate;
 pub(in crate::server) mod edge_view;
