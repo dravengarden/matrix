@@ -11,6 +11,8 @@ use serde_json::{Value, json};
 use std::{collections::BTreeSet, time::Duration};
 
 const LIMIT: usize = 1024 * 1024;
+const SELECTION_TIMEOUT: Duration = Duration::from_millis(250);
+const QUERY_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -107,15 +109,9 @@ impl Request<'_> {
         Ok(Value::Object(input))
     }
 
-    fn answer(
-        &self,
-        caller: &impl Authority,
-        scope: &str,
-        schema: &Descriptor,
-        selects: bool,
-        state: &Value,
-    ) -> Result<Answer> {
-        self.check(caller, scope, None)?;
+    // Only proposal errors may trigger fallback. Keep authority checks out
+    // of this decoder, including checks of a valid but now forbidden choice.
+    fn decode(&self, schema: &Descriptor, selects: bool, state: &Value) -> Result<Answer> {
         ensure!(schema.answer(state), "invalid answer");
         if !selects {
             return Ok(Answer::Data(state.clone()));
@@ -132,12 +128,23 @@ impl Request<'_> {
                 choice.as_u64().context("invalid position")?,
             )?)
         };
+        self.choice(index)
+    }
+
+    fn choice(&self, index: Option<usize>) -> Result<Answer> {
         let Some(index) = index else {
             return Ok(Answer::Choice(None));
         };
         let candidate = self.allowed.get(index).context("unknown position")?;
-        self.check(caller, scope, Some(&candidate.key))?;
         Ok(Answer::Choice(Some(candidate.key.clone())))
+    }
+
+    fn authorize(&self, caller: &impl Authority, scope: &str, answer: Answer) -> Result<Answer> {
+        self.check(caller, scope, None)?;
+        if let Answer::Choice(Some(key)) = &answer {
+            self.check(caller, scope, Some(key))?;
+        }
+        Ok(answer)
     }
 }
 
@@ -188,28 +195,47 @@ where
         "op_id": key.id, "input": input
     });
     ensure!(serde_json::to_vec(&wire)?.len() <= LIMIT, "oversized turn");
-    let validate = |state: &Value| request.answer(caller, &scope, schema, selects, state);
-    let reader = ledger.clone();
-    let (key, saved) = tokio::task::spawn_blocking(move || {
-        let saved = key.read(&reader);
-        (key, saved)
-    })
-    .await?;
-    if let Some(saved) = saved? {
-        return validate(&saved);
+    let decode = |state: &Value| request.decode(schema, selects, state);
+    let authorize = |answer| request.authorize(caller, &scope, answer);
+    if let Some(saved) = key.read(ledger).await? {
+        return authorize(decode(&saved)?);
     }
     request.check(caller, &scope, None)?;
     for candidate in request.allowed {
         request.check(caller, &scope, Some(&candidate.key))?;
     }
-    let result = tokio::time::timeout(Duration::from_secs(10), execute(wire)).await??;
-    let state = match result {
-        Some(bytes) => Envelope::checked(&bytes, &actor, &key.id)?,
-        None if selects => json!({"choice": null}),
-        None => anyhow::bail!("operation unavailable"),
+    let limit = if selects {
+        SELECTION_TIMEOUT
+    } else {
+        QUERY_TIMEOUT
     };
-    validate(&state)?;
+    let result = tokio::time::timeout(limit, execute(wire)).await;
+    let proposal = match result {
+        Err(error) => Err(("timeout", anyhow::Error::from(error))),
+        Ok(Err(error)) => Err(("transport", error)),
+        Ok(Ok(None)) => Err(("absent", anyhow::anyhow!("operation unavailable"))),
+        Ok(Ok(Some(bytes))) => Envelope::checked(&bytes, &actor, &key.id)
+            .and_then(|state| Ok((decode(&state)?, state)))
+            .map_err(|error| ("invalid_reply", error)),
+    };
+    let (answer, state) = match proposal {
+        Ok(valid) => valid,
+        Err((_, error)) if !selects => return Err(error),
+        Err((reason, _)) => {
+            // A conflicting request or a durable winner can have arrived
+            // while the Pack was running. Ledger failures must propagate.
+            if let Some(saved) = key.read(ledger).await? {
+                return authorize(decode(&saved)?);
+            }
+            let current = authorize(request.choice(request.current)?)?;
+            tracing::warn!(
+                reason,
+                "Pack selection unavailable, retaining current choice"
+            );
+            return Ok(current);
+        }
+    };
+    authorize(answer)?;
     // A concurrent request can have won, or authority changed while waiting.
-    // Only return the durable winner, checked against current rights.
-    validate(&key.commit(ledger, state).await?)
+    authorize(decode(&key.commit(ledger, state).await?)?)
 }

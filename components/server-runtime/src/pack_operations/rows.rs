@@ -16,6 +16,7 @@ pub(super) fn install(ledger: &Ledger) -> Result<()> {
     ledger.install_core::<Replies>()
 }
 
+#[derive(Clone)]
 pub(super) struct Key {
     pub id: String,
     pub digest: String,
@@ -37,8 +38,10 @@ impl Key {
         Ok(Some(serde_json::from_slice(&bytes)?))
     }
 
-    pub fn read(&self, ledger: &Ledger) -> Result<Option<Value>> {
-        ledger.read(|db| self.lookup(db))
+    pub async fn read(&self, ledger: &Ledger) -> Result<Option<Value>> {
+        let reader = ledger.clone();
+        let key = self.clone();
+        tokio::task::spawn_blocking(move || reader.read(|db| key.lookup(db))).await?
     }
 
     pub async fn commit(self, ledger: &Ledger, answer: Value) -> Result<Value> {

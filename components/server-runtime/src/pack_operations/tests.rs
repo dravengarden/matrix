@@ -16,7 +16,7 @@ fn registry() -> Result<Registry> {
     Ok(registry)
 }
 
-fn open(root: &tempfile::TempDir) -> Result<Ledger> {
+fn uninstalled(root: &tempfile::TempDir) -> Result<Ledger> {
     let writer = HomeWriter::open(
         root.path(),
         10,
@@ -27,7 +27,11 @@ fn open(root: &tempfile::TempDir) -> Result<Ledger> {
             revoked: &[],
         },
     )?;
-    let ledger = Ledger::start(writer);
+    Ok(Ledger::start(writer))
+}
+
+fn open(root: &tempfile::TempDir) -> Result<Ledger> {
+    let ledger = uninstalled(root)?;
     Registry::install(&ledger)?;
     Ok(ledger)
 }
@@ -509,4 +513,38 @@ async fn selection_failure_cannot_restore_lost_rights() -> Result<()> {
         }
     }
     assert_empty(&ledger)
+}
+
+#[tokio::test]
+async fn selection_failure_does_not_hide_ledger_errors_or_conflicts() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let ledger = uninstalled(&root)?;
+    let registry = registry()?;
+    let scope = caller("first");
+    let allowed = pool();
+    assert!(
+        registry
+            .route(&ledger, &scope, request(&allowed), unexpected)
+            .await
+            .is_err()
+    );
+    Registry::install(&ledger)?;
+    registry
+        .route(&ledger, &scope, request(&allowed), |wire| async move {
+            Ok(Some(serde_json::to_vec(&reply(
+                &wire,
+                json!({"choice":null}),
+            ))?))
+        })
+        .await?;
+    let changed = Request {
+        now_ms: 2,
+        ..request(&allowed)
+    };
+    let error = registry
+        .route(&ledger, &scope, changed, unexpected)
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_string(), "operation conflict");
+    Ok(())
 }

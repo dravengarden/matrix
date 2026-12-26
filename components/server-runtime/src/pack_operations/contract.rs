@@ -130,8 +130,9 @@ impl Registry {
     }
 
     /// One route for native and MCP callers. The adapter runs the exact
-    /// registered component in isolation. None means it is absent. Transport
-    /// errors and invalid proposals are refusals, never successful defaults.
+    /// registered component in isolation. None means it is absent. If the
+    /// Pack cannot answer, selections keep the reauthorized current choice
+    /// without a receipt. Queries return an error.
     pub async fn route<F, Fut>(
         &self,
         ledger: &Ledger,

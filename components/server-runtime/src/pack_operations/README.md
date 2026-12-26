@@ -23,13 +23,27 @@ the authorized choices and their current eligibility. No reply permits an action
    Any action still goes through the full Rust gate. Other commands return
    only data. Both kinds use the same route and reply journal.
 
+Selections wait up to 250 ms for the Pack. Absence, timeout, transport failure
+or an invalid proposal keeps the Rust default after a fresh rights check.
+The host logs the reason and stores no fallback receipt. A valid null choice
+is a Pack answer and is journaled. Queries keep their 10-second deadline and
+return errors on failure. Denials, conflicts and ledger errors always propagate.
+
 The supported T1 subset is a tagged command union, closed objects, lists,
 nullable types, constants, booleans and safe integers. A new query in this
 subset needs a declaration, a rule and a host grant. A new source of facts
 needs an authorized Rust reader. The first Pack and replay samples live in
 `actors/call-ranking`. Only synthetic facts are used.
 
-Each reply is a single Core row under a scoped operation hash. Repeating the
-same immutable input (including the original time and choice identities)
-rechecks rights and returns the committed winner. No turn creates effects.
-Live ingress, retention, signing and rollout remain separate work.
+## Before activation
+
+- Replies accumulate without a retention limit. Rows contain a scoped hash
+  but no owner or session identifier for deletion. Define retention and a
+  way to remove the relevant replies when an owner or session is deleted.
+- Retries must preserve the original time, ordered allowed set, facts and
+  current position. Reusing an operation ID in the same scope and component
+  with a new time or a changed allowed set produces an operation conflict.
+  An exact replay still requires current rights. Live ingress must preserve
+  those inputs or define new retry semantics before rollout.
+
+No turn creates effects. Live ingress, signing and rollout are separate work.
