@@ -3,11 +3,7 @@
 use crate::{
     actor_ledger::{Connection, CoreTables, CoreTx, Ledger},
     ledger_format::{self, OBSERVATIONS},
-    store::{
-        Keep, Store,
-        by_session::{self, SessionDomain},
-        observed_sql as sql,
-    },
+    store::{Keep, Store, by_session::SessionDomain, observed_sql as sql},
 };
 use anyhow::{Result, ensure};
 use rusqlite::params;
@@ -253,7 +249,7 @@ impl Store {
     /// Read the authoritative snapshot after recovery. None means Main owns it.
     ///
     /// # Errors
-    /// Refuses a missing parent or an unpaired generation.
+    /// Refuses a missing parent, an unpaired generation or a restored ledger copy.
     pub async fn observation_snapshot(&self, id: &str) -> Result<Option<Rows>> {
         let (ledger, pool) = self.by_session::<Observations>()?;
         let stay = self.sessions_stay().await;
@@ -262,14 +258,14 @@ impl Store {
             .fetch_one(pool)
             .await?;
         ensure!(parent == (true, false), "missing observation parent");
-        let Some(generation) = stay.side_of::<Observations>(id).await? else {
+        let Some(here) = stay.side_of::<Observations>(id).await? else {
             return Ok(None);
         };
         let (ledger, id) = (ledger.clone(), id.to_owned());
         tokio::task::spawn_blocking(move || {
             ledger.read(|db| {
                 let tx = db.unchecked_transaction()?;
-                by_session::check::<Observations>(&tx, &id, &generation)?;
+                here.check::<Observations>(&tx)?;
                 Ok(Some(Rows::home(&tx, &id)?))
             })
         })

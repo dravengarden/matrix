@@ -5,7 +5,10 @@ use crate::{
     actor_ledger::{HomeWriter, RecoveryEvidence, Startup, WriteClass},
     session_rows::SessionTables,
     store::{
-        by_session::choice_tests::{Case, a_session_can_always_be_chosen},
+        by_session::{
+            self,
+            choice_tests::{Case, a_session_can_always_be_chosen},
+        },
         fixtures::session,
         preferences::faults::KILL_AT,
     },
@@ -530,4 +533,28 @@ fn a_choice_never_reopens_a_retired_report() {
         Observations::join(current, Some(&exited), &()).unwrap(),
         exited
     );
+}
+
+#[tokio::test]
+async fn observation_reader_refuses_a_snapshot_of_the_same_move() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::new(dir.path()).await;
+    host.transfer(Home).await;
+    let rows = host.read().await.unwrap().unwrap();
+    // Before startup records a restore, only the file itself says it is a copy.
+    let db = Connection::open(dir.path().join("home/home.sqlite3")).unwrap();
+    let live: i64 = db
+        .query_row("PRAGMA application_id", [], |row| row.get(0))
+        .unwrap();
+    db.pragma_update(None, "application_id", crate::file_origin::SNAPSHOT_ID)
+        .unwrap();
+    let refused = host.read().await.unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains(crate::store::ledger_place::OLDER_COPY),
+        "{refused}"
+    );
+    db.pragma_update(None, "application_id", live).unwrap();
+    assert_eq!(host.read().await.unwrap(), Some(rows));
 }
