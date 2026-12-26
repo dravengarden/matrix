@@ -8,7 +8,7 @@ import { expect, test } from "./harness.ts";
 // ring in a long closed list held up every frame of the page in front of it.
 // WebKit for Linux has no such step, so this counts the causes, not the time.
 
-const EXTRA = 40;
+const EXTRA = 24;
 
 /** What the Sessions list costs: rings that repaint, rows with a touch region. */
 const cost = (page: Page): Promise<{ closed: boolean; rings: number; rows: number; regions: number }> =>

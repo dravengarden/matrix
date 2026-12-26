@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::ledger::EvalProjectorState;
-use super::{EvalLedger, canonical_json, is_token48, now_ms, read_ledger, write_ledger};
+use super::{canonical_json, is_token48, now_ms, read_ledger, write_ledger};
 use crate::store::{Store, observed_sql as sql};
 
 /// The last fact that was copied.
@@ -97,12 +97,6 @@ impl Store {
         .bind(limit)
         .fetch_all(pool)
         .await)?)
-    }
-
-    /// Whether one connection makes all writes, so that the times of the
-    /// facts are in the order in which they become visible.
-    pub fn eval_writes_are_serialized(&self) -> bool {
-        matches!(self.eval_ledger(), Ok(EvalLedger::Sqlite(_)))
     }
 
     pub async fn eval_unsent_facts(&self, lane: &str) -> Result<EvalUnsent> {

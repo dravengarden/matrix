@@ -835,6 +835,9 @@ pub(in crate::remote_runtime) fn recover_pending_prompts_on_disconnect(shared: &
                 (shared.hub).broadcast_error(Some(session_id), reason.to_owned());
                 continue;
             }
+            if let Some(cmid) = &cmid {
+                shared.hub.returns_to_wait(&session_id, cmid);
+            }
             requeue_rejected_command(
                 shared,
                 &session_id,
@@ -845,11 +848,11 @@ pub(in crate::remote_runtime) fn recover_pending_prompts_on_disconnect(shared: &
             // sends it again while the session has no worker. The row comes
             // first: a crash in between leaves a queued prompt, never a retry
             // that could send the next prompt past this one.
-            shared.hub.wait_for_dispatch(
-                &session_id,
-                crate::core::MACHINE_CONNECTION_WAIT,
-                cmid.as_deref(),
-            );
+            let wait = crate::core::MACHINE_CONNECTION_WAIT;
+            match &cmid {
+                Some(cmid) => shared.hub.returned_to_wait(&session_id, wait, cmid),
+                None => shared.hub.wait_for_dispatch(&session_id, wait, None),
+            }
         }
     }
 }

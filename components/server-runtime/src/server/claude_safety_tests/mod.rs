@@ -23,7 +23,9 @@ mod left_out;
 mod library;
 mod live_move;
 mod login;
+mod lost_workers;
 mod machine;
+mod moved_holds;
 mod moved_session;
 mod not_stored;
 mod notice_replay;
@@ -38,6 +40,7 @@ mod settled_pause;
 mod trashed_move;
 mod turn;
 mod unreadable;
+mod unreadable_rows;
 mod wakeups;
 mod with_incidents;
 

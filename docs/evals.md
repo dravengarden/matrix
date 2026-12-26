@@ -30,7 +30,7 @@ Account windows without a numeric `usedPercent` are skipped.
 
 ## Facts in Vela
 
-The Controller writes facts to its ledger (`evals.sqlite`, or PostgreSQL), sends
+The Controller writes facts to its ledger (`evals.sqlite`), sends
 them to a Vela collector on the same host, and computes every number of the
 reads below from the facts in Vela. There are no local rollups.
 
@@ -43,9 +43,8 @@ reads below from the facts in Vela. There are no local rollups.
 
 In `monitor` and `full` mode the Controller sends every fact as an OTLP log
 record: service `matrix-evals`, event `matrix.eval.fact`, the envelope as plain
-attributes, dimensions as `dim.<name>` and measures as `measure.<name>`. With
-SQLite a fact is sent a few seconds after the ledger takes it. PostgreSQL has
-concurrent writers, so facts wait one minute there.
+attributes, dimensions as `dim.<name>` and measures as `measure.<name>`. A
+fact is sent a few seconds after the ledger takes it.
 
 A fact that was not sent is never deleted. Without a collector the ledger grows
 without limit. `evals.health` lists the sender as projector `copy.vela`; error

@@ -12,10 +12,6 @@ pub(super) async fn fixture(url: &str) -> (tempfile::TempDir, Store) {
     (dir, store)
 }
 
-pub(super) fn postgres_url() -> String {
-    std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated database URL")
-}
-
 #[test]
 fn every_family_rejects_unknown_dimension_values() {
     for &family in Family::ALL {
@@ -141,31 +137,16 @@ async fn sqlite_eval_ledger_insert_is_idempotent_and_retains_session_ids() {
     let (_dir, store) = fixture("sqlite::memory:").await;
     ledger_insert_contract(&store).await;
 }
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_eval_ledger_insert_is_idempotent_and_retains_session_ids() {
-    let (_dir, store) = fixture(&postgres_url()).await;
-    ledger_insert_contract(&store).await;
-}
 
 async fn reject_projector_checkpoint_in_ledger(store: &Store) {
-    match store.eval_ledger().unwrap() {
-        EvalLedger::Postgres(pool) => {
-            sql::query("ALTER TABLE eval_projector_state ADD CHECK (cursor <> '12')")
-                .execute(pool)
-                .await
-                .unwrap();
-        }
-        EvalLedger::Sqlite(ledger) => {
-            sql::query(
-                "CREATE TRIGGER reject_checkpoint BEFORE UPDATE ON eval_projector_state
-                WHEN NEW.cursor = '12' BEGIN SELECT RAISE(ABORT, 'fixture write error'); END",
-            )
-            .execute(ledger.writer())
-            .await
-            .unwrap();
-        }
-    }
+    let ledger = store.eval_ledger().unwrap();
+    sql::query(
+        "CREATE TRIGGER reject_checkpoint BEFORE UPDATE ON eval_projector_state
+        WHEN NEW.cursor = '12' BEGIN SELECT RAISE(ABORT, 'fixture write error'); END",
+    )
+    .execute(ledger.writer())
+    .await
+    .unwrap();
 }
 
 async fn cursor_advance_contract(store: &Store) {
@@ -304,12 +285,6 @@ async fn sqlite_eval_ledger_advances_cursors_with_facts() {
     let (_dir, store) = fixture("sqlite::memory:").await;
     cursor_advance_contract(&store).await;
 }
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_eval_ledger_advances_cursors_with_facts() {
-    let (_dir, store) = fixture(&postgres_url()).await;
-    cursor_advance_contract(&store).await;
-}
 
 async fn prune_contract(store: &Store) {
     const LANE: &str = "copy.test";
@@ -382,13 +357,6 @@ async fn sqlite_eval_ledger_prunes_only_sent_facts() {
     prune_contract(&store).await;
 }
 
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_eval_ledger_prunes_only_sent_facts() {
-    let (_dir, store) = fixture(&postgres_url()).await;
-    prune_contract(&store).await;
-}
-
 async fn account_window_contract(store: &Store) {
     let first = EvalAccountWindow {
         account_id: "account-a".into(),
@@ -452,12 +420,6 @@ async fn sqlite_eval_account_windows_are_normalized_and_idempotent() {
     let (_dir, store) = fixture("sqlite::memory:").await;
     account_window_contract(&store).await;
 }
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_eval_account_windows_are_normalized_and_idempotent() {
-    let (_dir, store) = fixture(&postgres_url()).await;
-    account_window_contract(&store).await;
-}
 
 async fn digest_and_key_contract(store: &Store) {
     assert!(store.eval_user_text_hmac_key().await.is_err());
@@ -501,12 +463,6 @@ async fn digest_and_key_contract(store: &Store) {
 #[tokio::test]
 async fn sqlite_eval_ledger_interns_digests_and_initializes_key_once() {
     let (_dir, store) = fixture("sqlite::memory:").await;
-    digest_and_key_contract(&store).await;
-}
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_eval_ledger_interns_digests_and_initializes_key_once() {
-    let (_dir, store) = fixture(&postgres_url()).await;
     digest_and_key_contract(&store).await;
 }
 
@@ -590,9 +546,7 @@ async fn sqlite_eval_ledger_refuses_symlinked_database_and_sidecar() {
 async fn writes_get_later_times_when_the_clock_goes_back() {
     let (_dir, store) = fixture("sqlite::memory:").await;
     store.set_evals_mode(EvalsMode::Monitor);
-    let EvalLedger::Sqlite(ledger) = store.eval_ledger().unwrap() else {
-        unreachable!()
-    };
+    let ledger = store.eval_ledger().unwrap();
     let facts = ["a", "b"].map(|label| sample(Family::Turn, 1, label));
     store.insert_eval_facts(&facts[..1]).await.unwrap();
     let ahead = now_ms() + 3_600_000;

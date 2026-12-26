@@ -1,7 +1,7 @@
 //! What Evals reads of the cache events.
 use anyhow::Result;
 
-use super::super::eval_facts::{EvalLedger, read_ledger};
+use super::super::eval_facts::read_ledger;
 use super::{Store, sql};
 
 #[derive(sqlx::FromRow)]

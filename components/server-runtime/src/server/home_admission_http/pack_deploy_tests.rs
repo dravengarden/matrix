@@ -426,6 +426,8 @@ async fn the_quota_hold_pack_repeats_changes_and_survives_restart() -> Result<()
     let bytes = serde_json::to_vec(&cfg)?;
     let opened = start(&bytes).await?;
     http(&opened, DEPLOY, request(&pack, None), StatusCode::OK).await;
+    // It works under the storm guard, whether or not a session has moved.
+    opened.guard().await;
 
     let now = 1_000_000;
     let limits = json!({"rateLimitsByLimitId": {"c": {"limitName": "Claude and GPT models",

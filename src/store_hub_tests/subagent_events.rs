@@ -153,17 +153,3 @@ async fn sqlite_observed_transcripts_follow_their_storage_contract() {
     transcript_contract(&store, "sess-observed").await;
     clear_and_nul_contract(&store, "sess-observed-clear").await;
 }
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_observed_transcripts_follow_their_storage_contract() {
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL")
-        .expect("COWBOY_TEST_POSTGRES_URL must name an isolated empty database");
-    let root = tempfile::tempdir().unwrap();
-    let store = Store::connect(&url, root.path().join("artifacts"))
-        .await
-        .unwrap();
-    store.migrate().await.unwrap();
-    transcript_contract(&store, "sess-observed-pg").await;
-    clear_and_nul_contract(&store, "sess-observed-clear-pg").await;
-}

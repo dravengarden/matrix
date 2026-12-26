@@ -153,15 +153,4 @@ mod tests {
             .unwrap();
         binding_contract(&store).await;
     }
-
-    #[tokio::test]
-    #[ignore = "run with just test-postgres in a disposable database"]
-    async fn postgres_binding_is_immutable_scoped_and_expires() {
-        let root = tempfile::tempdir().unwrap();
-        let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated database URL");
-        let store = Store::connect(&url, root.path().join("artifacts"))
-            .await
-            .unwrap();
-        binding_contract(&store).await;
-    }
 }

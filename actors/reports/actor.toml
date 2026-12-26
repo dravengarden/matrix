@@ -1,0 +1,7 @@
+name = "reports"
+language = "typescript"
+prefix = "reports:"
+spec = "chg-swqe90"
+capabilities = ["read"]
+receives = []
+hot_update = false

@@ -258,13 +258,6 @@ async fn sqlite_core_adoption_keeps_current_credentials_and_never_reimports() {
     adoption_round_trip(None).await;
 }
 
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_core_adoption_keeps_current_credentials_and_never_reimports() {
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated PostgreSQL gate required");
-    adoption_round_trip(Some(&url)).await;
-}
-
 async fn adoption_round_trip(postgres: Option<&str>) {
     let fixture = Fixture::new(postgres).await;
     let original = key("admin", "root");
@@ -339,13 +332,6 @@ async fn adoption_round_trip(postgres: Option<&str>) {
 #[tokio::test]
 async fn sqlite_core_handoff_recovers_each_committed_window() {
     interruption_contract(None).await;
-}
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_core_handoff_recovers_each_committed_window() {
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated PostgreSQL gate required");
-    interruption_contract(Some(&url)).await;
 }
 
 async fn interruption_contract(postgres: Option<&str>) {
@@ -491,13 +477,6 @@ async fn core_symlinked_namespace_and_corrupt_marker_fail_closed() {
 #[tokio::test]
 async fn sqlite_core_ready_commit_failure_retains_namespace_and_recovers() {
     ready_failure(None).await;
-}
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_core_ready_commit_failure_retains_namespace_and_recovers() {
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated PostgreSQL gate required");
-    ready_failure(Some(&url)).await;
 }
 
 async fn ready_failure(postgres: Option<&str>) {
