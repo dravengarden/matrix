@@ -1,0 +1,2 @@
+components/store/src/store/session_lineage/moved_purge/kept.rs	:settings:put_setting decisions:settings:settings remove_kept_texts:settings:put_setting
+components/store/src/store/transcripts/returns.rs	forget_outdated_returns:settings:settings*4

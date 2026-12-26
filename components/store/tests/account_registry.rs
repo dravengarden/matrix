@@ -26,15 +26,27 @@ fn every_registry_access_has_an_owner() {
         owners.insert(file, owner);
         assert!(expected.insert(file.to_owned(), edges.to_owned()).is_none());
     }
-    // Group 6 predates the retained logout owner. Its six
-    // additional files are reviewed separately so the same test checks
-    // the original branch and the integrated tree, without allowing either
-    // spelling of a site on a given tree.
-    if root
-        .join("components/store/src/store/retained_settings.rs")
-        .is_file()
-    {
-        for line in include_str!("registry/retained.tsv").lines() {
+    // Keep the group 6 inventory exact on the original branch. Pin the
+    // additional settings sites on each integration tree as a set, never
+    // as optional lines. Fold these into access.tsv after integration.
+    for (module, additions) in [
+        (
+            "retained_settings.rs",
+            include_str!("registry/retained.tsv"),
+        ),
+        (
+            "session_lineage/moved_purge/kept.rs",
+            include_str!("registry/session_settings.tsv"),
+        ),
+    ] {
+        if !root
+            .join("components/store/src/store")
+            .join(module)
+            .is_file()
+        {
+            continue;
+        }
+        for line in additions.lines() {
             let (file, extra) = line.split_once('\t').unwrap();
             let current = expected.entry(file.to_owned()).or_default();
             let mut edges: Vec<_> = current
