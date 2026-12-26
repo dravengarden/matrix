@@ -6,7 +6,7 @@
 //! all evidence in one Home commit. Only the shared restore decision can
 //! reopen journals whose copies disagree.
 //!
-//! Before enabling the reader, switch native_conversation_purges/queries.rs
+//! Before enabling the reader, switch `native_conversation_purges/queries.rs`
 //! to the authoritative uninstall journal. An open uninstall in the frozen
 //! main copy would otherwise block purges even after Home closes it.
 use std::{collections::BTreeMap, path::Path};
@@ -109,7 +109,8 @@ impl Domain for Tables {
     fn write(tx: &CoreTx<'_, Self>, rows: &Rows, _: i64) -> Result<()> {
         let cas = LocalCas::reader(directory(tx)?);
         rows.write(tx, rows.stage_objects(&cas)?)?;
-        checkpoint("inside the ledger commit")?;
+        #[cfg(test)]
+        super::preferences::faults::hit("inside the ledger commit")?;
         tx.execute(
             "INSERT INTO core_plugin_journals_moved(singleton,digest) VALUES(1,?)",
             [rows.digest()?],
@@ -145,7 +146,7 @@ impl Settle for Tables {
     type With = ();
     const AFTER: &'static str = "Keep the selected evidence unchanged. Open operations stay open. No operation or session starts or resumes.";
 
-    fn join(kept: Rows, _: Option<&Rows>, _: &()) -> Result<Rows> {
+    fn join(kept: Rows, _: Option<&Rows>, (): &()) -> Result<Rows> {
         // Only evidence is authoritative. No row grants permission to dispatch.
         // The shared decision saves both complete snapshots before either changes.
         Ok(kept)
@@ -164,8 +165,13 @@ impl Settle for Tables {
         )
     }
 
-    async fn change_main(_: &mut sqlx::SqliteConnection, _: &Rows) -> Result<()> {
-        bail!("choosing Main must leave its plugin journals unchanged")
+    fn change_main(
+        _: &mut sqlx::SqliteConnection,
+        _: &Rows,
+    ) -> impl Future<Output = Result<()>> + Send {
+        std::future::ready(Err(anyhow::anyhow!(
+            "choosing Main must leave its plugin journals unchanged"
+        )))
     }
 
     fn clear(tx: &CoreTx<'_, Self>) -> Result<()> {
@@ -278,16 +284,12 @@ async fn export(store: &Store, ledger: &Ledger, writes: &[u32]) -> Result<()> {
             ledger,
             Box::new(|db| {
                 release_objects(db)?;
-                checkpoint("inside the ledger commit")
+                #[cfg(test)]
+                super::preferences::faults::hit("inside the ledger commit")?;
+                Ok(())
             }),
         )
         .await
-}
-
-fn checkpoint(_point: &str) -> Result<()> {
-    #[cfg(test)]
-    super::preferences::faults::hit(_point)?;
-    Ok(())
 }
 
 #[cfg(test)]
