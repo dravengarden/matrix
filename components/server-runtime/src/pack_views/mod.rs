@@ -3,6 +3,8 @@
 #![cfg(target_os = "linux")]
 
 mod contract;
+pub(crate) mod reader;
+pub use reader::{Comparisons, Counts};
 mod wire;
 mod worker;
 
@@ -44,7 +46,7 @@ impl Fact {
 pub struct View {
     contract: contract::Contract,
     worker: worker::Worker,
-    slots: Semaphore,
+    slots: std::sync::Arc<Semaphore>,
 }
 
 impl View {
@@ -63,7 +65,7 @@ impl View {
         Ok(Self {
             contract,
             worker,
-            slots: Semaphore::new(2),
+            slots: std::sync::Arc::new(Semaphore::new(2)),
         })
     }
 
