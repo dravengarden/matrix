@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Run from a clean, disposable Matrix worktree, once the ledger users agree.
 
-    python3 tools/move-ledger.py
-    python3 tools/move-ledger.py --check
+    python3 tools/move_ledger.py
+    python3 tools/move_ledger.py --check
 
 Never commits, pushes or changes a database. Re-run on the merged source
 rather than applying a patch made against an older directory. Old branches
@@ -258,6 +258,11 @@ def separate():
                                        binding + "\n" + host + "\n")
 
 
+def check_caller(source, text):
+    require(".of::<" not in text and "LocalCas::reader(" not in text,
+            f"unconverted ledger caller in {source}")
+
+
 def check():
     require(not (SRC / OLD / "ledger.rs").exists(), "old implementation still present")
     require((OUT / OLD / "mod.rs").is_file(), "missing implementation")
@@ -268,10 +273,8 @@ def check():
     subprocess.run(["sha256sum", "--check", "../ledger/schema.sha256"], cwd=OUT / OLD, check=True)
     require(len((OUT / "ledger/api.txt").read_text().splitlines()) <= 300, "review ledger API")
     for source in SRC.rglob("*.rs"):
-        text = source.read_text()
-        require(".of::<" not in text and "LocalCas::reader(" not in text,
-                f"unconverted ledger caller in {source}")
-    print("SQL", hashes(OUT / OLD))
+        check_caller(source, source.read_text())
+    print("SQL", hashes(OUT / OLD), flush=True)
 
 
 def host_records():
@@ -315,7 +318,8 @@ def transform():
                    check=True)
 
 
-def stage():
+@contextlib.contextmanager
+def rehearsal():
     # Match all edit anchors and check the complete result before touching
     # the worktree. Do not copy build output, ignored files or other work.
     paths = ["Cargo.toml", "Cargo.lock", "justfile", "flake.nix", "tools/check-module-layers.ts",
@@ -348,6 +352,11 @@ def stage():
             transform()
             require(hashes(OUT / OLD) == before, "SQL changed")
             check()
+        yield root, original
+
+
+def stage():
+    with rehearsal() as (root, original):
         require(not git("status", "--porcelain"), "worktree changed during dry run")
         result = {p.relative_to(root) for p in root.rglob("*") if p.is_file()}
         for path in sorted(result):
@@ -361,10 +370,14 @@ def stage():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true")
+    parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
     if args.check or DEST.exists():
         check()
         return
+    if args.dry_run:
+        with rehearsal():
+            return
     require(not git("status", "--porcelain"), "use a clean, disposable worktree")
     require(Path(".git").is_file() and Path(".git").read_text().startswith("gitdir:"),
             "use a linked worktree")
