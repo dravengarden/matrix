@@ -2,7 +2,7 @@ use std::{os::unix::process::ExitStatusExt as _, path::PathBuf};
 
 use super::{Destination::*, *};
 use crate::{
-    actor_ledger::{HomeWriter, RecoveryEvidence, Startup},
+    actor_ledger::{HomeWriter, RecoveryEvidence, Startup, WriteClass},
     session_rows::SessionTables,
     store::{
         by_session::{
