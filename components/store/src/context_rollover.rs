@@ -26,11 +26,8 @@ pub const PREFERENCE_SCOPE: &str = "context_rollover";
 pub const DEFAULT_MIN_CONTEXT_TOKENS: u64 = 80_000;
 pub const MIN_CONTEXT_TOKENS_RANGE: std::ops::RangeInclusive<u64> = 8_000..=2_000_000;
 pub const IDLE_MINUTES_RANGE: std::ops::RangeInclusive<u64> = 1..=10_080;
-/// Marker event separating the renewed context from the earlier history.
-pub const MARKER: &str = "context_rolled_over";
-pub const CLEAR_UPDATE: &str = "context_cleared";
-pub const AGENT_SWITCH_UPDATE: &str = "agent_switched";
-pub const BOUNDARY_UPDATES: &[&str] = &[CLEAR_UPDATE, MARKER, AGENT_SWITCH_UPDATE];
+mod boundary_updates;
+pub use boundary_updates::{AGENT_SWITCH_UPDATE, BOUNDARY_UPDATES, CLEAR_UPDATE, MARKER};
 
 #[must_use]
 pub fn is_context_clear(kind: &str) -> bool {
@@ -487,47 +484,4 @@ fn agent_switched_is_a_context_boundary() {
     };
     assert!(is_context_boundary(&marker));
     assert!(!is_context_clear(AGENT_SWITCH_UPDATE));
-}
-
-#[cfg(test)]
-#[test]
-fn no_marker_literal_outside_the_clear_and_boundary_owners() {
-    // Rust release R1 owns these predicates; the web predicate moves in R3.
-    fn scan(root: &std::path::Path, violations: &mut Vec<String>) {
-        for entry in std::fs::read_dir(root).unwrap() {
-            let path = entry.unwrap().path();
-            let name = path.file_name().unwrap().to_string_lossy();
-            if path.is_dir() {
-                if !name.contains("test") && name != "target" {
-                    scan(&path, violations);
-                }
-            } else if path.extension().is_some_and(|ext| ext == "rs") && !name.contains("test") {
-                if path.ends_with("components/store/src/context_rollover.rs")
-                    || path.ends_with("src/migration_policy.rs")
-                {
-                    continue;
-                }
-                let source = std::fs::read_to_string(&path).unwrap();
-                let production = source.split("#[cfg(test)]\nmod tests").next().unwrap();
-                for (number, line) in production.lines().enumerate() {
-                    let line = line.trim_start();
-                    if line.starts_with("//") {
-                        continue;
-                    }
-                    for marker in BOUNDARY_UPDATES {
-                        if line.contains(&format!("\"{marker}\""))
-                            || line.contains(&format!("'{marker}'"))
-                        {
-                            violations.push(format!("{}:{}: {marker}", path.display(), number + 1));
-                        }
-                    }
-                }
-            }
-        }
-    }
-    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut violations = Vec::new();
-    scan(&repo.join("src"), &mut violations);
-    scan(&repo.join("components"), &mut violations);
-    assert!(violations.is_empty(), "{violations:?}");
 }

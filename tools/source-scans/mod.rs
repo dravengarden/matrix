@@ -16,6 +16,7 @@ fn store_src() -> PathBuf {
 mod account_controls;
 mod agents;
 mod auth;
+mod context_rollover;
 mod holds;
 mod hub_subagents;
 mod journals;
@@ -23,6 +24,7 @@ mod library;
 mod machines;
 mod observed_sql;
 mod p10_management;
+mod portolan;
 mod preferences;
 mod readers_tests;
 mod receipts;
