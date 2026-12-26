@@ -251,7 +251,7 @@ async fn registry_join_keeps_related_rows_and_denials_for_either_choice() -> Res
             assert_eq!(joined[name], home[name], "{name}");
         }
         for name in browser::GROUP {
-            assert_eq!(joined[name], selected[name], "{name}");
+            assert_eq!(joined[name], home[name], "{name}");
         }
         let raw = joined["provider_account_registries"][0][2]
             .as_str()
@@ -306,4 +306,91 @@ async fn registry_browser_and_identity_share_one_transaction() -> Result<()> {
             Ok(())
         })
         .await
+}
+
+// Marking the first portable sign-in changes no owner-visible field and
+// saves at the same revision. The owner's other rows still follow the choice.
+#[test]
+fn registry_portable_mark_is_sticky_at_the_same_revision() -> Result<()> {
+    let key = "provider_account_registries";
+    let mut main = related_rows("main", 2);
+    let mut home = related_rows("home", 2);
+    let mut registry = super::super::Registry::default();
+    for label in ["first", "second"] {
+        registry
+            .apply(&super::super::Change::Create {
+                provider_id: "codex".into(),
+                label: label.into(),
+            })
+            .unwrap();
+    }
+    assert_eq!(registry.revision, 2);
+    main.get_mut(key).unwrap()[0][2] = serde_json::to_string(&registry)?.into();
+    registry.accounts[0].portable_credentials = true;
+    let marked = serde_json::to_string_pretty(&registry)?;
+    home.get_mut(key).unwrap()[0][2] = marked.clone().into();
+    for (selected, other) in [(&main, &home), (&home, &main)] {
+        let joined = Tables::join(selected.clone(), Some(other), &())?;
+        assert_eq!(joined[key][0][1], 2);
+        assert_eq!(joined[key][0][2], marked);
+        for name in identity::GROUP.into_iter().chain(browser::GROUP) {
+            assert_eq!(joined[name], selected[name], "{name}");
+        }
+        assert_eq!(Tables::join(joined.clone(), Some(other), &())?, joined);
+    }
+    registry.accounts[0].portable_credentials = false;
+    registry.accounts[1].portable_credentials = true;
+    main.get_mut(key).unwrap()[0][2] = serde_json::to_string(&registry)?.into();
+    let combined = Tables::join(main.clone(), Some(&home), &())?;
+    let both: super::super::Registry = serde_json::from_str(combined[key][0][2].as_str().unwrap())?;
+    assert!(both.accounts.iter().all(|a| a.portable_credentials));
+    registry.accounts[0].label = "different".into();
+    home.get_mut(key).unwrap()[0][2] = serde_json::to_string(&registry)?.into();
+    assert!(Tables::join(main.clone(), Some(&home), &()).is_err());
+    assert!(Tables::join(home, Some(&main), &()).is_err());
+    Ok(())
+}
+
+fn check_copy(selected: &Rows, other: &Rows, table: &str) -> Result<()> {
+    let joined = Tables::join(selected.clone(), Some(other), &())?;
+    let lost = Tables::loses(&joined, &[selected, other]);
+    let dir = tempfile::tempdir()?;
+    let path = copies::write_copy(
+        dir.path(),
+        Tables::NAME,
+        json!({
+            "at_ms":1,"main":Tables::copy(selected)?,"home":Tables::copy(other)?
+        }),
+    )?;
+    assert_eq!(
+        std::fs::metadata(&path)?.permissions().mode() & 0o777,
+        0o600
+    );
+    let saved: Value = serde_json::from_slice(&std::fs::read(path)?)?;
+    assert_eq!(saved["main"], json!(selected));
+    assert_eq!(saved["home"], json!(other));
+    assert_eq!(joined[table], selected[table]);
+    assert!(
+        lost.as_array()
+            .unwrap()
+            .contains(&json!({"side":1,"table":table,"row":0}))
+    );
+    Ok(())
+}
+
+#[test]
+fn registry_displaced_groups_are_named_and_retained_privately() -> Result<()> {
+    let selected = related_rows("selected", 2);
+    let other = related_rows("other", 2);
+    check_copy(&selected, &other, "identities")?;
+    check_copy(&selected, &other, "provider_browser_share_members")
+}
+
+#[test]
+fn registry_unchosen_owner_is_named_and_retained_privately() -> Result<()> {
+    let selected: Rows = TABLES.iter().map(|t| (t.name.into(), Vec::new())).collect();
+    let other = related_rows("other", 2);
+    check_copy(&selected, &other, "provider_account_registries")?;
+    check_copy(&selected, &other, "account_metadata")?;
+    check_copy(&selected, &other, "provider_browser_shares")
 }
