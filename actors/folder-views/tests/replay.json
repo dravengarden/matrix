@@ -1,0 +1,50 @@
+{
+  "actorId": "folder-views:sample",
+  "initialState": null,
+  "turns": [
+    {
+      "nowMs": 1,
+      "opId": "page",
+      "input": {
+        "facts": [
+          {
+            "folders": [],
+            "placement": {
+              "s-1": "gone"
+            },
+            "queries": [
+              {
+                "session": "s-1",
+                "project": null
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "display": [
+              null
+            ],
+            "snapshot": {
+              "folders": [],
+              "placement": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 2,
+      "opId": "bad",
+      "input": {
+        "facts": [
+          {}
+        ]
+      },
+      "expect": "refuse"
+    }
+  ]
+}

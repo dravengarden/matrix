@@ -1899,3 +1899,6 @@ mod tests {
         assert!(!folders.is_trashed("f-a"));
     }
 }
+
+#[cfg(test)]
+mod view_cases;
