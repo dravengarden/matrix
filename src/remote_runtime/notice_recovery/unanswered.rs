@@ -14,8 +14,7 @@ use crate::core::{HandoffOwner, Hub, WorkOwner};
 use crate::remote_runtime::RemoteRuntime;
 use crate::store::{CallNoticeDelivery, PersistedInFlightRow, Store};
 
-const REASON: &str =
-    "Matrix stopped before it knew whether this notice was delivered; retained as draft";
+const REASON: &str = "The agent may already have a notice that nobody confirmed; it is retained as draft. Look in the conversation before you send it.";
 
 /// The ends that put the text elsewhere: a draft, or what a person or its source did.
 const PLACED: [&str; 4] = [

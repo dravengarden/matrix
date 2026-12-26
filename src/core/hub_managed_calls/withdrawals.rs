@@ -78,7 +78,9 @@ impl Hub {
             // Its wait for an answer may have ended while this waited for its turn.
             // The text says nothing: two notices can have the same one. A draft without
             // a name was stored together with the end of its notice.
-            let id = format!("notice-{command}");
+            // The prefix says that the agent may have it: every client shows that with the
+            // draft, and only a person who asks for this draft sends it.
+            let id = format!("recovery-notice-{command}");
             let made = self
                 .inner
                 .lost_drafts

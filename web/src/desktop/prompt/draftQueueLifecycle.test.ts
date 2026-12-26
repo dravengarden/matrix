@@ -471,6 +471,9 @@ test("queue badges describe delivery mode, true queue priority, edit holds and p
   assert.deepEqual(queueRowBadges(row("recovery-q1"), undefined, false, false), [
     { label: "This may already be running.", tone: "warning" },
   ]);
+  assert.deepEqual(queueRowBadges(row("recovery-notice-cmd-1"), undefined, false, false), [
+    { label: "The agent may already have this notice.", tone: "warning" },
+  ]);
   assert.deepEqual(queueRowBadges(row("q1"), undefined, false, false), []);
   assert(
     !queueRowBadges(row("failed", { status: "failed" }), 2, true, false).some(

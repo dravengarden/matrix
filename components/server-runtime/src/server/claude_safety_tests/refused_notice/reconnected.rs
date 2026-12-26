@@ -348,17 +348,29 @@ async fn a_notice_of_the_process_before_waits_without_holding_up_the_start() {
     let _running = begin(&controller);
     controller.reconnect(&machine).await;
     connected_for_long(&controller);
-    // Nobody knows whether the worker still has events to repeat, until it sends one.
+    let before = asked(&machine);
+    // Nobody knows whether the idle worker still has events to repeat.
     for _ in 0..40 {
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(kept(&controller, S), (0, Vec::new(), true));
     }
-    machine.say(S, "later", "Still here.");
+    // It has been quiet for long enough.
+    let runtime = controller.state().runtime_router.runtime(MACHINE).unwrap();
+    runtime.age_quiet_workers(Duration::from_secs(60));
     until("the draft is shown", &controller, || {
         kept(&controller, S).1.len() == 1
     })
     .await;
-    assert!(!kept(&controller, S).2);
+    let (_, drafts, record) = kept(&controller, S);
+    assert!(!record);
+    assert_eq!(asked(&machine), before);
+    // It had the notice after all.
+    machine.echo(S, NOTICE, &drafts[0]);
+    until("the draft goes", &controller, || {
+        kept(&controller, S).1.is_empty()
+    })
+    .await;
+    assert_eq!(asked(&machine), before);
     assert_eq!(
         machine
             .delivered()
@@ -367,6 +379,80 @@ async fn a_notice_of_the_process_before_waits_without_holding_up_the_start() {
             .count(),
         0
     );
+}
+
+/// What a person did with the draft of a notice before its echo came after all.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Then {
+    Edited,
+    Sent,
+    /// Nothing, but Matrix started again.
+    Restarted,
+}
+
+/// The draft says that the agent may have the notice, only a person sends it, and it goes
+/// only while nobody has touched it.
+#[tokio::test]
+async fn the_draft_of_a_notice_belongs_to_a_person() {
+    for then in [Then::Edited, Then::Sent, Then::Restarted] {
+        let directory = tempfile::tempdir().unwrap();
+        let machine = Machine::default();
+        let mut controller = idle_of(CLAUDE, directory.path(), &machine).await;
+        lost(&mut controller, &machine, Worker::Healthy).await;
+        drafted(&controller, S, 1).await;
+        let before = asked(&machine);
+        let text = kept(&controller, S).1.remove(0);
+        // Not even a person who sends all drafts at once.
+        let person = &crate::prompt_origin::RequestCaller::Person;
+        controller.hub().activate_all_drafts(S, person);
+        machine.settled().await;
+        assert_eq!(asked(&machine), before, "{then:?}");
+        let mut expected = vec![text.clone()];
+        match then {
+            Then::Edited => {
+                controller.edit_drafts(S, "in other words");
+                expected = vec!["in other words".to_owned()];
+            }
+            Then::Sent => {
+                let id = marked(&controller);
+                let own = Some("sent-by-a-person".to_owned());
+                controller.hub().activate_draft(S, &id, own, person);
+                until("it leaves", &controller, || {
+                    prompts(&machine) == before.2 + 1
+                })
+                .await;
+                machine.settled().await;
+                expected.clear();
+            }
+            Then::Restarted => {
+                controller.end(End::Crash).await;
+                controller = HubController::start(directory.path(), &machine).await;
+                controller.start_without_gap();
+                machine.settled().await;
+            }
+        }
+        let before = asked(&machine);
+        machine.echo(S, NOTICE, &text);
+        machine.settled().await;
+        rounds(&controller).await;
+        assert_eq!(kept(&controller, S).1, expected, "{then:?}");
+        assert_eq!(asked(&machine), before, "{then:?}");
+        if then != Then::Sent {
+            marked(&controller);
+        }
+    }
+}
+
+/// The ID of the only draft. Its prefix is what clients show as "may already have it".
+fn marked(controller: &HubController) -> String {
+    let (_, drafts) = controller.hub().queue_and_drafts(S, |_| true).unwrap();
+    assert_eq!(drafts.len(), 1);
+    assert!(
+        drafts[0].id.starts_with("recovery-notice-"),
+        "{}",
+        drafts[0].id
+    );
+    drafts[0].id.clone()
 }
 
 /// Its worker ran the notice while Matrix was away, and is idle again. The Machine says so

@@ -10,6 +10,7 @@ use crate::store::{
 };
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 const S: &str = "sess-parent";
 const NOTICE: &str = "call-notice:call-1";
@@ -455,7 +456,7 @@ async fn delivery_a1_x1_the_same_text_of_another_notice_does_not_count() {
         let (queue, drafts) = start.hub.queue_and_drafts(S, |_| true).unwrap();
         assert_eq!(queue.len(), 1);
         let ids: Vec<_> = drafts.iter().map(|draft| draft.id.as_str()).collect();
-        assert_eq!(ids, ["notice-cmd-1", "notice-cmd-3"]);
+        assert_eq!(ids, ["recovery-notice-cmd-1", "recovery-notice-cmd-3"]);
         assert!(!start.record());
     }
 }
@@ -547,6 +548,131 @@ async fn what_a_worker_has_not_repeated_yet_may_be_the_answer() {
     runtime.shared.highwaters.lock().advance(key, 9);
     assert_eq!(start.round(&store, &runtime).await, Left::Nothing);
     assert_eq!(start.drafts().len(), 1);
+}
+
+/// An idle worker after a restart of Matrix: nobody knows what was acknowledged before.
+fn idle_worker() -> crate::runtime_wire::WorkerSnapshot {
+    let mut worker = snapshot(S);
+    worker.state = crate::runtime_wire::WorkerState::Running;
+    worker.current_turn_id = None;
+    worker.last_runtime_seq = 9;
+    worker
+}
+
+const ALMOST: Duration = Duration::from_secs(50);
+
+#[tokio::test]
+async fn an_idle_worker_that_stays_quiet_has_repeated_everything() {
+    for shown in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let (start, store) = first(directory.path()).await;
+        let runtime = connection(&start.hub, vec![idle_worker()]);
+        let ask = async || {
+            let mut look = Look::default();
+            start.ask(&store, &runtime, &mut look, Ok(shown)).await
+        };
+        assert!(waits(ask().await));
+        runtime.age_quiet_workers(ALMOST);
+        assert!(waits(ask().await));
+        // It says something, and may go on.
+        let event = crate::runtime_wire::Frame::WorkerEvent {
+            agent_no: None,
+            session_id: S.into(),
+            worker_epoch: idle_worker().worker_epoch,
+            runtime_seq: 3,
+            event: crate::runtime_wire::RuntimeEvent::Update {
+                update: serde_json::json!({ "sessionUpdate": "usage_update" }),
+                cmid: None,
+            },
+            diagnostics: Vec::new(),
+        };
+        crate::remote_runtime::inventory::defer_worker_event(&runtime.shared, event).unwrap();
+        assert!(waits(ask().await));
+        runtime.age_quiet_workers(ALMOST);
+        assert!(waits(ask().await));
+        assert!(start.drafts().is_empty() && start.record());
+        runtime.age_quiet_workers(ALMOST);
+        assert_eq!(ask().await, Left::Nothing);
+        assert_eq!(start.drafts().len(), usize::from(!shown));
+        assert!(!start.record() && runtime.pending_for_test().is_empty());
+    }
+}
+
+/// Whatever keeps it from being idle can be the notice, however long it is silent.
+#[tokio::test]
+async fn a_worker_that_is_not_idle_is_waited_for_without_a_limit() {
+    use crate::runtime_wire::WorkerState;
+    let directory = tempfile::tempdir().unwrap();
+    let (start, store) = first(directory.path()).await;
+    let (mut runs, mut queued) = (idle_worker(), idle_worker());
+    runs.state = WorkerState::Busy;
+    runs.current_turn_id = Some("turn-1".into());
+    queued.pending_prompt_count = 1;
+    let mut workers = vec![runs, queued];
+    for state in [
+        WorkerState::Busy,
+        WorkerState::Starting,
+        WorkerState::Draining,
+    ] {
+        let mut worker = idle_worker();
+        worker.state = state;
+        workers.push(worker);
+    }
+    for worker in workers {
+        let runtime = connection(&start.hub, vec![worker.clone()]);
+        for _ in 0..3 {
+            assert!(waits(start.round(&store, &runtime).await), "{worker:?}");
+            runtime.age_quiet_workers(10 * ALMOST);
+        }
+        assert!(start.drafts().is_empty() && start.record(), "{worker:?}");
+    }
+}
+
+/// Time that passes while nobody can know anything does not count.
+#[tokio::test]
+async fn the_time_of_an_idle_worker_needs_an_unbroken_connection() {
+    let directory = tempfile::tempdir().unwrap();
+    let (start, store) = first(directory.path()).await;
+    let runtime = connection(&start.hub, vec![idle_worker()]);
+    let shared = &runtime.shared;
+    for missing in [&shared.connected, &shared.inventory_seen] {
+        assert!(waits(start.round(&store, &runtime).await));
+        missing.store(false, Ordering::Release);
+        for _ in 0..3 {
+            runtime.age_quiet_workers(10 * ALMOST);
+            assert!(waits(start.round(&store, &runtime).await));
+        }
+        missing.store(true, Ordering::Release);
+        assert!(waits(start.round(&store, &runtime).await));
+        runtime.age_quiet_workers(ALMOST);
+        assert!(waits(start.round(&store, &runtime).await));
+        // Nobody asked in between.
+        shared.interrupted_reloads.disconnected();
+        assert!(waits(start.round(&store, &runtime).await));
+        runtime.age_quiet_workers(ALMOST);
+        assert!(waits(start.round(&store, &runtime).await));
+    }
+    assert!(start.drafts().is_empty() && start.record());
+    runtime.age_quiet_workers(ALMOST);
+    assert_eq!(start.round(&store, &runtime).await, Left::Nothing);
+    assert_eq!(start.drafts().len(), 1);
+}
+
+/// Output that Matrix has not taken yet can be the answer.
+#[tokio::test]
+async fn missing_output_of_an_idle_worker_is_waited_for_without_a_limit() {
+    let directory = tempfile::tempdir().unwrap();
+    let (start, store) = first(directory.path()).await;
+    let runtime = connection(&start.hub, vec![idle_worker()]);
+    assert!(waits(start.round(&store, &runtime).await));
+    start.hub.keep_output_in_ledger(S);
+    start.hub.hold_output(S, "its rows cannot be stored");
+    assert!(start.hub.misses_output(S));
+    for _ in 0..3 {
+        runtime.age_quiet_workers(10 * ALMOST);
+        assert!(waits(start.round(&store, &runtime).await));
+    }
+    assert!(start.record());
 }
 
 /// A session that moves to its actor is nobody's. The wait ends when the actor has it.
