@@ -84,7 +84,7 @@ async fn single_queue_hold_until_choice() -> Result<()> {
         .await?;
     drop(hold);
     let (old, end) = ending(&host, &store, "a").await?;
-    store.execute_for_test("UPDATE agent_api_operations SET request_hash='moved:old' WHERE owner_user_id='matrix.moved' AND operation_id='outbox'").await?;
+    store.dispute_call_outbox_for_test().await?;
     assert!(store.locate_outbox(path, host.ledger()).await.is_err());
     let command = advance(&old, std::slice::from_ref(&end));
     for op in ["finish", "repeat"] {

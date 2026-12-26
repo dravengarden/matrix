@@ -104,6 +104,10 @@ impl std::error::Error for AwaitingChoice {}
 
 #[cfg(any(test, feature = "test-support"))]
 impl Store {
+    pub async fn dispute_call_outbox_for_test(&self) -> Result<()> {
+        self.set_moved_mark::<Outbox>(Some("moved:old")).await
+    }
+
     pub fn may_write_outbox_for_test(&self) {
         self.moved.write_formats(&[ledger_format::OUTBOX]);
     }
