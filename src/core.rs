@@ -60,6 +60,7 @@ pub use hub_actor_sessions::{
     ACTOR_REFUSAL, ActorFacts, ActorReport, ActorRow, ActorRows, ActorView, ActorWay, Late,
     SessionMark, WorkOwner,
 };
+pub use hub_wakeup::WORKERS_BACK_MS;
 mod hub_dispatch_origin;
 pub use hub_dispatch_origin::RetainedOwnerPrompts;
 mod hub_in_flight;
@@ -3911,15 +3912,11 @@ impl Hub {
             self.observe_provider_auth_recovery_transition(s, was, status);
             s.meta.status = status;
             s.startup_history_only &= !startup_failure::turn_status(status);
-            (settled_update, auto_revive_exit, was != status)
+            let ended = self.reload_ended_by(session_id, status);
+            (settled_update, auto_revive_exit, was != status, ended)
         };
-        let (settled_update, auto_revive_exit, changed) = settled_update;
-        if status != Status::Starting
-            && !(status == Status::Crashed
-                && self.has_active_or_uncertain_provider_reload_rollback(session_id))
-        {
-            self.clear_provider_reload_rollback(session_id);
-        }
+        let (settled_update, auto_revive_exit, changed, ended_reload) = settled_update;
+        self.end_reload(session_id, status, ended_reload);
         if let Some((update, machine, provider, digest)) = settled_update {
             let elapsed_ms = now_ms().saturating_sub(update.started_at_ms);
             if status == Status::Crashed {

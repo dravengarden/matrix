@@ -256,6 +256,12 @@ export function AppMobileSessionsDrawer(
             backfaceVisibility: "hidden",
             isolation: "isolate",
             transform: "translate3d(0, 0, 0)",
+            // The closed list stays mounted behind the page. A ring repaints
+            // its layer every frame, and iOS WebKit then rebuilds the touch
+            // region of every row in it (docs/mobile-spatial-presentation.md §5).
+            "&[aria-hidden='true'] .MuiCircularProgress-root": {
+              animationPlayState: "paused",
+            },
           }}
         >
           <Stack

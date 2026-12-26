@@ -40,6 +40,8 @@ pub struct RestoreIndexRow {
     /// The columns that have something else than this release can read. Here
     /// they look empty, so nothing may be stored over them.
     pub unreadable: Vec<&'static str>,
+    /// It has a Provider behavior that this release cannot read.
+    pub behavior_unreadable: bool,
 }
 
 /// A loaded bounded canonical transcript. An empty vector here really means
@@ -363,6 +365,9 @@ impl PostgresStorage {
                 awaiting_provider_recovery: row.awaiting_provider_recovery,
                 first_event_seq: row.first_event_seq.and_then(|seq| u64::try_from(seq).ok()),
                 last_event_seq: row.last_event_seq.and_then(|seq| u64::try_from(seq).ok()),
+                behavior_unreadable: session_metadata::is_behavior_unreadable(
+                    row.provider_behavior.as_ref(),
+                ),
                 meta: row.into_meta(account_id, last_usage),
                 event_count,
                 next_seq,

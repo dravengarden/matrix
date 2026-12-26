@@ -145,6 +145,9 @@ pub(super) async fn load_restored_sessions(
         .await
         .context("loading persisted session index and live tails")?;
     let index = loaded.iter().map(|row| &row.index).chain(&old);
+    for row in index.clone().filter(|row| row.behavior_unreadable) {
+        report_unreadable_behavior(store, &row.meta).await;
+    }
     for row in index.filter(|row| !row.unreadable.is_empty()) {
         let moved = matches!(left_out.get(&row.meta.id), Some(LeftOut::Moved { .. }));
         let columns = missing(row, moved || hub.is_actor_session(&row.meta.id));
@@ -288,6 +291,33 @@ async fn report_unreadable_columns(store: &Store, session: &str, columns: Vec<&'
     };
     if let Err(error) = store.note_runtime_incident(&incident).await {
         tracing::error!(%session, %error, "an unreadable session was not reported");
+    }
+}
+
+/// The session stays as it is until a release reads its Provider behavior.
+/// There is one incident for it, however often the Controller starts.
+async fn report_unreadable_behavior(store: &Store, meta: &crate::core::SessionMeta) {
+    let now = chrono::Utc::now().timestamp_millis();
+    let incident = crate::store::RuntimeIncidentWrite {
+        id: format!("unreadable-behavior:{}", meta.id),
+        occurred_at_ms: now,
+        source: "controller".to_owned(),
+        classification: "provider_behavior_unreadable".to_owned(),
+        severity: "error".to_owned(),
+        state: "failed".to_owned(),
+        summary: "This release cannot read the stored Provider behavior of the session".to_owned(),
+        fingerprint: "provider_behavior_unreadable".to_owned(),
+        session_id: Some(meta.id.clone()),
+        client_id: None,
+        machine_id: None,
+        trace_id: None,
+        build: Some(env!("CARGO_PKG_VERSION").to_owned()),
+        evidence_start_ms: now,
+        evidence_end_ms: now,
+        detail: serde_json::json!({ "source": "startup" }),
+    };
+    if let Err(error) = store.note_runtime_incident(&incident).await {
+        tracing::error!(session = %meta.id, %error, "an unreadable Provider behavior was not reported");
     }
 }
 

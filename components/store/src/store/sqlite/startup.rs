@@ -19,7 +19,8 @@ struct SqliteSessionRow {
     provider_generation_digest: String,
     provider_auth_generation: Option<i64>,
     provider_account_id: String,
-    provider_behavior: Option<serde_json::Value>,
+    /// As it is stored: the text of one session must not fail the others.
+    provider_behavior: Option<Vec<u8>>,
     machine_id: String,
     workspace_id: Option<String>,
     workspace_name: Option<String>,
@@ -50,7 +51,10 @@ impl SqliteSessionRow {
         account_id: crate::provider_account::ProviderAccountId,
         execution_binding: Option<serde_json::Value>,
         last_usage: Option<crate::agent_model::SessionUsage>,
+        provider_behavior: Option<serde_json::Value>,
     ) -> SessionMeta {
+        let provider_behavior =
+            crate::store::session_metadata::decode_provider_behavior(provider_behavior, &self.id);
         SessionMeta {
             active_agent_no: u32::try_from(self.active_agent_no).unwrap_or(1),
             agent_count: u32::try_from(self.agent_count).unwrap_or(1).max(1),
@@ -76,9 +80,7 @@ impl SqliteSessionRow {
                 .provider_auth_generation
                 .and_then(|value| u64::try_from(value).ok()),
             provider_account_id: account_id,
-            provider_behavior: self
-                .provider_behavior
-                .and_then(|value| serde_json::from_value(value).ok()),
+            provider_behavior,
             machine_id: self.machine_id,
             workspace_id: self.workspace_id,
             workspace_name: self.workspace_name,
@@ -180,13 +182,18 @@ impl SqliteStorage {
             .unwrap_or_else(|| serde_json::json!({}));
         let mobile_review_state = mobile_review_state.unwrap_or_else(|| serde_json::json!({}));
         let folder_id = row.folder_id.clone();
+        let behavior = row.provider_behavior.take();
+        let behavior = behavior.map(|text| crate::store::session_metadata::stored_behavior(&text));
         Some(RestoreIndexRow {
             context_marker: facts.context_marker,
             turn_control_evidence: facts.turn_control_evidence,
             awaiting_provider_recovery: facts.awaiting_provider_recovery,
             first_event_seq: facts.first_event_seq,
             last_event_seq: facts.last_event_seq,
-            meta: row.into_meta(account_id, execution_binding, last_usage),
+            behavior_unreadable: crate::store::session_metadata::is_behavior_unreadable(
+                behavior.as_ref(),
+            ),
+            meta: row.into_meta(account_id, execution_binding, last_usage, behavior),
             event_count: facts.event_count,
             next_seq,
             queue,

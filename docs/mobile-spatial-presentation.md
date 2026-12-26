@@ -397,6 +397,12 @@ Flatten exists to make a swipe cheap. It must not disable the rail.
   `[data-mobile-drawer-surface]`. The session list is also marked
   `data-mobile-overflow-layer`; a global selector freezes row taps and
   busy spinners while the drawer is open.
+- Progress rings in the closed Sessions list are paused
+  (`AppSidebarAndDrawer.tsx`) and run again once it is open. The list stays
+  mounted, and iOS WebKit rebuilds the event region of its whole layer after
+  each repaint in it. The cost grows with every element that has a
+  `touch-action`, also an inherited one, so set none on rows or on the list;
+  only the drag grip needs `none`. Playwright's WebKit has no event regions.
 - Full-width transparent wrappers (`pointer-events: none`) let row taps
   reach the rail. Sliding pieces set `pointer-events: auto`.
 - Menus that can unmount their button use tap coordinates

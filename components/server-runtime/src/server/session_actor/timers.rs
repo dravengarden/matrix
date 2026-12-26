@@ -5,7 +5,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{Reply, SessionActor, State};
-use crate::{actor_runtime::Decision, agent_model::WAKEUP_PREFIX, matrix_session_rules::schedule};
+use crate::{
+    actor_runtime::Decision, agent_model::WAKEUP_PREFIX, core::WORKERS_BACK_MS,
+    matrix_session_rules::schedule,
+};
 
 /// The payload of a wake.
 #[derive(Clone, Serialize, Deserialize)]
@@ -37,8 +40,14 @@ pub(super) fn wakeup_cmid(session: &str, at_ms: i64) -> String {
 
 /// Estimate the first free turn in schedule order. Import arms equal times
 /// in draft order followed by the agent wakeup. A deferred draft has already
-/// taken its turn. This is only a retry time: the Hub checks again on delivery.
-fn retry_at(state: &State, at_ms: i64, position: Option<usize>, until_ms: i64) -> i64 {
+/// taken its turn, and a wakeup takes none when the agent `wakes_itself`. This is
+/// only a retry time: the Hub checks again on delivery.
+fn retry_at(
+    state: &State,
+    wakes_itself: bool,
+    (at_ms, position): (i64, Option<usize>),
+    until_ms: i64,
+) -> i64 {
     let position = position.unwrap_or(state.drafts.len());
     let ahead = state
         .drafts
@@ -52,12 +61,21 @@ fn retry_at(state: &State, at_ms: i64, position: Option<usize>, until_ms: i64) -
                 && !state.deferred.contains(&draft.id)
         })
         .count();
-    let wakeup_first = state.wakeup.as_ref().is_some_and(|held| held.at_ms < at_ms)
+    let wakeup_first = !wakes_itself
+        && state.wakeup.as_ref().is_some_and(|held| held.at_ms < at_ms)
         && schedule::unattended(state.unattended).is_some();
     let turns = i64::try_from(ahead)
         .unwrap_or(i64::MAX)
         .saturating_add(i64::from(wakeup_first));
     until_ms.saturating_add(turns.saturating_mul(schedule::OVERDUE_GAP_MS))
+}
+
+/// Nothing now, but this wake again.
+fn later(until_ms: i64, due: Value) -> Decision<Value, Reply> {
+    let (events, sent) = (Vec::new(), None);
+    let mut wait = Decision::keep(Reply::Done { events, sent });
+    wait.wakes = vec![(until_ms, due)];
+    wait
 }
 
 impl SessionActor {
@@ -74,13 +92,14 @@ impl SessionActor {
             let at_ms = draft.schedule.as_ref().map(|at| at.at_ms);
             draft.id == due.draft && at_ms == Some(due.at_ms)
         });
+        let wakes_itself = self.hub.as_ref().is_some_and(|hub| hub.wakes_itself(id));
         self.turn_of(
             id,
             now_ms,
             (due.at_ms, due.late),
             position.is_some(),
             |late, until_ms| {
-                let until_ms = retry_at(state, due.at_ms, position, until_ms);
+                let until_ms = retry_at(state, wakes_itself, (due.at_ms, position), until_ms);
                 let due = due.clone();
                 Ok((until_ms, serde_json::to_value(Due { late, ..due })?))
             },
@@ -95,17 +114,26 @@ impl SessionActor {
         state: &State,
     ) -> Result<Option<Decision<Value, Reply>>> {
         let held = state.wakeup.as_ref();
+        let held = held.is_some_and(|held| held.id == due.wakeup && held.at_ms == due.at_ms);
         // One that will not be sent takes no turn either.
-        let leaves = held.is_some_and(|held| held.id == due.wakeup && held.at_ms == due.at_ms)
-            && !state.trash.refuses_work()
-            && schedule::unattended(state.unattended).is_some();
+        if held && let Some(hub) = self.hub.as_ref().filter(|hub| hub.wakes_itself(id)) {
+            let known_at_ms = self.started_ms + WORKERS_BACK_MS;
+            let starts = (now_ms < known_at_ms).then_some(known_at_ms);
+            let away = || hub.actor_awaits_machine(id, due.at_ms, now_ms);
+            let Some(until_ms) = starts.or_else(away) else {
+                return Ok(None);
+            };
+            return Ok(Some(later(until_ms, serde_json::to_value(due)?)));
+        }
+        let leaves =
+            held && !state.trash.refuses_work() && schedule::unattended(state.unattended).is_some();
         self.turn_of(
             id,
             now_ms,
             (due.at_ms, due.late),
             leaves,
             |late, until_ms| {
-                let until_ms = retry_at(state, due.at_ms, None, until_ms);
+                let until_ms = retry_at(state, false, (due.at_ms, None), until_ms);
                 let due = due.clone();
                 Ok((until_ms, serde_json::to_value(WakeupDue { late, ..due })?))
             },
@@ -128,10 +156,8 @@ impl SessionActor {
         Ok(match hub.actor_timer(id, at_ms, late, now_ms) {
             schedule::Due::Fire => None,
             schedule::Due::Wait { until_ms } => {
-                let (events, sent) = (Vec::new(), None);
-                let mut wait = Decision::keep(Reply::Done { events, sent });
-                wait.wakes = vec![again(late, until_ms)?];
-                Some(wait)
+                let (until_ms, due) = again(late, until_ms)?;
+                Some(later(until_ms, due))
             }
         })
     }
@@ -152,12 +178,12 @@ mod tests {
         provider_account::ProviderAccountId,
     };
 
-    fn actor(cas: &LocalCas, started_ms: i64) -> SessionActor {
+    fn actor(cas: &LocalCas, provider: &str, started_ms: i64) -> SessionActor {
         let hub = Hub::new();
         let id = "session";
         hub.create_session(SessionRegistration {
             id: id.into(),
-            provider: "codex".into(),
+            provider: provider.into(),
             provider_version: String::new(),
             provider_generation_digest: String::new(),
             provider_account_id: ProviderAccountId::default(),
@@ -182,6 +208,66 @@ mod tests {
         }
     }
 
+    fn draft(id: &str, at_ms: i64) -> Item {
+        Item {
+            id: id.into(),
+            cmid: None,
+            kind: Kind::Prompt,
+            origin: None,
+            by: None,
+            request: None,
+            schedule: Some(Schedule {
+                at_ms,
+                delivery: Delivery::Queue,
+                by: None,
+            }),
+        }
+    }
+
+    /// A draft leaves as if a wakeup that nobody sends were not there. Its
+    /// account still waits after the timer that has just fired.
+    #[tokio::test]
+    async fn a_draft_waits_for_no_wakeup_that_is_not_sent() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let writer = HomeWriter::open(
+            dir.path(),
+            10,
+            DEFAULT_WAL_CAP_FRAMES,
+            Startup::Live,
+            RecoveryEvidence {
+                deleted: &[],
+                revoked: &[],
+            },
+        )?;
+        let now = 100_000;
+        for (provider, turns) in [("claude-code", 1), ("codex", 2)] {
+            let session = actor(writer.cas(), provider, now);
+            let hub = session.hub.as_ref().unwrap();
+            hub.timer_fired(hub.session_account("session").unwrap(), now);
+            let mut state = State::new(Default::default(), Status::Running);
+            state.wakeup = Some(crate::matrix_session_rules::session::Wakeup {
+                id: "w".into(),
+                at_ms: 1,
+            });
+            state.drafts.push(draft("d", 2));
+            let due = Due {
+                draft: "d".into(),
+                at_ms: 2,
+                generation: 1,
+                late: true,
+            };
+            let wait = session.waits_its_turn("session", now, &due, &state)?;
+            let wakes = wait.expect("another timer has just fired").wakes;
+            let until: Vec<_> = wakes.iter().map(|(until, _)| *until).collect();
+            assert_eq!(
+                until,
+                [now + turns * schedule::OVERDUE_GAP_MS],
+                "{provider}"
+            );
+        }
+        Ok(())
+    }
+
     #[tokio::test]
     async fn forty_overdue_drafts_take_linear_wakes() -> Result<()> {
         let dir = tempfile::tempdir()?;
@@ -197,25 +283,13 @@ mod tests {
         )?;
         for interrupted in [false, true] {
             let mut now = 100;
-            let mut session = actor(writer.cas(), now);
+            let mut session = actor(writer.cas(), "codex", now);
             let mut state = State::new(Default::default(), Status::Running);
             let mut pending = BTreeMap::new();
             for i in 0..40 {
                 let id = i.to_string();
                 let at_ms = i / 2;
-                state.drafts.push(Item {
-                    id: id.clone(),
-                    cmid: None,
-                    kind: Kind::Prompt,
-                    origin: None,
-                    by: None,
-                    request: None,
-                    schedule: Some(Schedule {
-                        at_ms,
-                        delivery: Delivery::Queue,
-                        by: None,
-                    }),
-                });
+                state.drafts.push(draft(&id, at_ms));
                 // Old wakes can lack the late flag.
                 let payload = serde_json::json!({"draft": id, "generation": 1, "at_ms": at_ms});
                 pending.insert((at_ms, i), payload);
@@ -262,7 +336,7 @@ mod tests {
                 if interrupted && state.queue.len() == 20 {
                     state.drafts.retain(|draft| draft.id != "27");
                     state = serde_json::from_value(serde_json::to_value(state)?)?;
-                    session = actor(writer.cas(), now);
+                    session = actor(writer.cas(), "codex", now);
                 }
             }
             let expected = (0..40)
