@@ -1895,7 +1895,9 @@
   },
   "components/store/src/store/by_session.rs": {
     "call:write_main": 1,
-    "ordering:sessions": 2
+    "ordering:sessions": 2,
+    "main:create trigger:{text}:fence:c55103ccf4120110": 1,
+    "main:drop trigger if exists:{named}:fence:e51bf9639fece36a": 1
   },
   "components/store/src/store/by_session/settle.rs": {
     "call:write_main": 1
