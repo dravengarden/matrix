@@ -200,6 +200,40 @@ impl Store {
         sql::commit(tx).await.context("finish a return")
     }
 
+    /// An earlier release marked a transcript as moved and forgot its return in two
+    /// commits. A stop between them left both, and then the session could not follow.
+    /// Only a return that is outdated makes this wait for the writer.
+    pub(super) async fn forget_outdated_returns(&self) -> Result<()> {
+        let db = self.sqlite();
+        let outdated: bool = sql::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM settings back \
+             JOIN settings mark ON mark.key = $2 || substr(back.key, length($1) + 1) \
+             WHERE substr(back.key, 1, length($1)) = $1 AND mark.value = $3)",
+        )
+        .bind(returned_key(""))
+        .bind(mark_key(""))
+        .bind(MOVED)
+        .fetch_one(&db.pool)
+        .await
+        .context("look for returns of transcripts that moved again")?;
+        if !outdated {
+            return Ok(());
+        }
+        sql::query(
+            "DELETE FROM settings WHERE substr(key, 1, length($1)) = $1 \
+             AND EXISTS(SELECT 1 FROM settings mark \
+                 WHERE mark.key = $2 || substr(settings.key, length($1) + 1) \
+                 AND mark.value = $3)",
+        )
+        .bind(returned_key(""))
+        .bind(mark_key(""))
+        .bind(MOVED)
+        .execute(&db.pool)
+        .await
+        .context("forget the returns of transcripts that moved again")?;
+        Ok(())
+    }
+
     /// Whether the session came back and did not move again.
     pub(super) async fn has_returned(&self, session_id: &str) -> Result<bool> {
         let db = self.sqlite();
