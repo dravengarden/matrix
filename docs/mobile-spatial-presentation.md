@@ -403,6 +403,11 @@ Flatten exists to make a swipe cheap. It must not disable the rail.
   each repaint in it. The cost grows with every element that has a
   `touch-action`, also an inherited one, so set none on rows or on the list;
   only the drag grip needs `none`. Playwright's WebKit has no event regions.
+- The closed list mounts only the session rows that opening it shows
+  (`useMobileSessionRows.tsx`): those at its scroll position and those around
+  the current session. Gaps keep the height of the others. The open list mounts
+  rows ahead of the reader and drops none until it closes. Code that looks up
+  a session row in this list must name it in `targets` first.
 - Full-width transparent wrappers (`pointer-events: none`) let row taps
   reach the rail. Sliding pieces set `pointer-events: auto`.
 - Menus that can unmount their button use tap coordinates

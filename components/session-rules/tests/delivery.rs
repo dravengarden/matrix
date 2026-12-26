@@ -11,6 +11,7 @@ type Decided = Result<Outcome<State, Event, Effect>, Refusal>;
 
 fn with(state: &State, command: Command, known: &[&str]) -> Decided {
     let facts = Facts {
+        prompts_held: false,
         open: true,
         context: Context::Open,
         unread: false,
@@ -141,6 +142,7 @@ fn the_message_that_ended_the_turn_leaves_once_when_the_end_is_heard() {
 
     // Without a way to the worker it is first, and still asked for.
     let facts = Facts {
+        prompts_held: false,
         open: false,
         context: Context::Open,
         unread: false,
