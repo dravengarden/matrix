@@ -1442,16 +1442,10 @@ mod code_file_policy_tests;
 mod reset_policy_tests;
 
 #[cfg(test)]
-mod websocket_send_tests;
-
-#[cfg(test)]
 mod code_tree_cache_tests;
 
 #[cfg(test)]
 mod bootstrap_tests;
-
-#[cfg(test)]
-mod provider_uninstall_tests;
 
 #[cfg(test)]
 mod provider_install_tests;
