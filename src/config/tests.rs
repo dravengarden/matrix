@@ -1119,23 +1119,9 @@ fn evals_service_settings_gate_modes_and_operator_writes() {
 }
 
 #[test]
-fn view_release_settings_require_an_operator_and_default_to_off() {
-    let config = Config::defaults(Scope::Service);
-    assert_eq!(config.get(&schema::UPGRADE_VIEW_MODE), "off");
-    assert!(config.get(&schema::UPGRADE_VIEW_ROOT).is_empty());
-    for field in Scope::Service
-        .fields()
-        .iter()
-        .filter(|f| f.key.starts_with("views."))
-    {
-        assert_eq!(field.write_class(), ConfigWriteClass::OperatorHostOnly);
+fn view_release_service_cannot_select_a_host_policy() {
+    for setting in ["upgrade_mode = \"serve\"", "upgrade_root = \"/tmp/view\"", "upgrade_floor = 1"] {
+        let text = format!("schema = 1\n[views]\n{setting}\n");
+        assert!(!check_text(Scope::Service, &text, None).is_valid(), "{setting}");
     }
-    assert!(
-        !check_text(
-            Scope::Service,
-            "schema = 1\n[views]\nupgrade_mode = \"yes\"\n",
-            None
-        )
-        .is_valid()
-    );
 }
