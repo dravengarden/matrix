@@ -281,6 +281,22 @@
       ],
       "integrity": "sha256:1501cb02edd1a8ecd9a9152166e0cb417473b6ea91b6413c3f0792b979e0d976",
       "bundle_node": false
+    },
+    "skymote-acp": {
+      "kind": "node_npm",
+      "version": "0.1.0",
+      "package_dir": "packages/skymote-acp",
+      "script": "cowboy-launch.mjs",
+      "launcher": "packages/skymote-acp/launch.mjs",
+      "files": [
+        "bridge.mjs",
+        "output.mjs"
+      ],
+      "probe": [
+        "--version"
+      ],
+      "bundle_node": false,
+      "integrity": "sha256:db2aee3952e195ef2b4a0aa586a94ed3129e91996db6e8509d63bbb7c0470905"
     }
   }
 }

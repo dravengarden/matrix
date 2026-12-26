@@ -913,6 +913,7 @@ provider-runtime-scripts: claude-source-deps
     node --import ./components/provider-runtime/packages/deepseek-harness/test-dsh-stubs.mjs --test components/provider-runtime/packages/deepseek-harness/remote-execution.test.mjs
     bun x --no-install biome format components/provider-runtime/packages/deepseek-harness/launch.mjs components/provider-runtime/packages/deepseek-harness/launch_test.mjs components/provider-runtime/packages/deepseek-harness/execution-descriptor.mjs components/provider-runtime/packages/deepseek-harness/remote-execution.mjs components/provider-runtime/packages/deepseek-harness/remote-fs.mjs components/provider-runtime/packages/deepseek-harness/remote-subprocess.mjs components/provider-runtime/packages/deepseek-harness/remote-execution.test.mjs components/provider-runtime/packages/deepseek-harness/test-dsh-stubs.mjs
     node --test components/provider-runtime/packages/matrix-pi/launch_test.mjs
+    node --test components/provider-runtime/packages/skymote-acp/*.test.mjs
     bun tools/generate-plan-name-table.ts --check
     bun x --no-install biome format tools/generate-plan-name-table.ts
     node --import ./tools/register-memory-client.mjs --test plugins/codex/runtime/launch.test.mjs
