@@ -44,12 +44,15 @@ export class Outbox {
       (SELECT 1 FROM outbox AS e WHERE e.incident = o.incident AND e.position < o.position)`;
   }
 
-  /** The longest due first: a failed attempt goes behind all others that are due. */
+  /**
+   * P1 first, because Hermes takes only some an hour. Then the longest due: a failed
+   * attempt goes behind all others that are due.
+   */
   async deliver(receiverOf: (name: ReceiverName) => Receiver, clock: () => number): Promise<void> {
     const due = rows(
       this.#sql,
       `SELECT position, alarm, receiver, attempts ${this.#waiting()} AND next_ms <= ?
-       ORDER BY next_ms, position LIMIT ${BATCH}`,
+       ORDER BY json_extract(alarm, '$.priority') = 'P1' DESC, next_ms, position LIMIT ${BATCH}`,
       clock(),
     );
     for (const row of due) {

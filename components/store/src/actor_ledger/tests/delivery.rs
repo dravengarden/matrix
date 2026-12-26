@@ -246,6 +246,135 @@ fn an_actor_keeps_its_component_and_only_handled_effects_are_due() -> Result<()>
     Ok(())
 }
 
+/// About a day of failures ends the tries, and proves nothing about the outcome.
+/// Waiting for something known is no try.
+#[test]
+fn an_effect_that_fails_for_a_day_is_held_with_an_unknown_outcome() -> Result<()> {
+    let dir = tempdir()?;
+    let mut home = open(dir.path())?;
+    let epoch = home.epoch()?;
+    let start = Transition {
+        effects: &[START],
+        ..plain(epoch, "op", 0)
+    };
+    home.commit_turn(&start, in_pack(None))?;
+    let now = now_ms();
+    for _ in 0..2 * MOST_TRIES {
+        home.effect_waits("start", now, "not ready")?;
+    }
+    assert_eq!(home.due_effects(HANDLED, now, 9)?[0].attempts, 0);
+    assert!(!home.release_effect("start")?, "nothing holds it");
+
+    let attempt = home.due_effects(HANDLED, now, 9)?[0].attempt.clone();
+    let attempt = home.start_attempt(&attempt)?;
+    home.mark_may_have_sent(&attempt)?;
+    home.worker_lost(&attempt)?;
+    let before = home.effect(AUTH, "start")?;
+    for tried in 0..MOST_TRIES {
+        assert_eq!(home.due_effects(HANDLED, now, 9)?[0].attempts, tried);
+        assert_eq!(alarms(&home)?, []);
+        home.effect_failed("start", now, "no answer")?;
+    }
+    let told = [told("attempts", "effects>user", MOST_TRIES)];
+    assert_eq!(alarms(&home)?, told);
+    drop(home);
+    let mut home = open(dir.path())?;
+    assert!(home.due_effects(HANDLED, i64::MAX, 9)?.is_empty());
+    let held = home.effect(AUTH, "start")?;
+    assert_eq!(held.outcome, EffectOutcome::Unknown);
+    assert_eq!(held.execution, before.execution);
+    let listed = HeldEffect {
+        effect: "start".into(),
+        actor: "user".into(),
+        attempts: MOST_TRIES,
+        error: Some("no answer".into()),
+    };
+    assert_eq!(home.held_effects(9)?, [listed]);
+
+    assert!(home.release_effect("start")?);
+    assert!(!home.release_effect("start")?, "once");
+    let again = home.due_effects(HANDLED, now, 9)?;
+    assert_eq!((again[0].attempts, again[0].sent), (0, true));
+    assert_eq!(home.held_effects(9)?, []);
+    assert_eq!(alarms(&home)?, told, "a release adds none and takes none");
+    Ok(())
+}
+
+type Told = (String, String, i64, bool);
+
+fn told(reason: &str, operation: &str, count: i64) -> Told {
+    (reason.into(), operation.into(), count, true)
+}
+
+/// What the owner is to hear: reason, operation, count and whether it waits.
+fn alarms(home: &HomeWriter) -> Result<Vec<Told>> {
+    let mut query = home
+        .db
+        .prepare("SELECT reason,operation,count,enforced FROM guard_alarms ORDER BY id")?;
+    let rows = query.query_map([], |row| {
+        Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// What cannot be tried waits longer each time, and is parked with one alarm. Its own
+/// failures are counted apart.
+#[test]
+fn an_entry_that_is_never_possible_is_parked_with_one_alarm() -> Result<()> {
+    let dir = tempdir()?;
+    let mut home = open(dir.path())?;
+    let epoch = home.epoch()?;
+    let messages = [Message {
+        recipient: "next",
+        payload: b"1",
+    }];
+    home.commit(&Transition {
+        messages: &messages,
+        ..plain(epoch, "op", 0)
+    })?;
+    let id = home.due_deliveries(i64::MAX, 1)?[0].id;
+    for tried in 1..=MOST_TRIES {
+        let before = now_ms();
+        let parked = home.delivery_unavailable(id, (30_000, 300_000), "no Pack")?;
+        assert_eq!(parked, tried == MOST_TRIES, "{tried}");
+        let due: i64 = scalar(&home, "SELECT due_at_ms FROM deliveries");
+        let delay = [30_000, 60_000, 120_000, 240_000];
+        let delay = delay[..]
+            .get(usize::try_from(tried - 1)?)
+            .unwrap_or(&300_000);
+        assert!(
+            (before + delay..=now_ms() + delay).contains(&due),
+            "{tried}"
+        );
+        if !parked {
+            assert_eq!(home.due_deliveries(i64::MAX, 1)?[0].attempts, 0);
+            assert_eq!(alarms(&home)?, []);
+        }
+    }
+    assert!(!home.delivery_unavailable(id, (1, 1), "late")?);
+    let once = told("attempts", "user>next", MOST_TRIES);
+    assert_eq!(alarms(&home)?, std::slice::from_ref(&once));
+    assert_eq!(
+        home.parked_deliveries(9)?[0].error.as_deref(),
+        Some("not tried after 300 attempts: no Pack")
+    );
+
+    // The operator tries it again: it starts from nothing.
+    assert!(home.resolve_parked(id, true)?);
+    assert!(!home.delivery_unavailable(id, (1, 1), "no Pack")?);
+    // Its own failures have their own limit, and their own alarm.
+    home.delivery_failed(id, 9, 0, false, "refused")?;
+    home.delivery_failed(id, 10, 0, true, "refused")?;
+    home.delivery_failed(id, 11, 0, true, "refused")?;
+    assert_eq!(
+        alarms(&home)?,
+        [once, told("failed_turns", "user>next", 10)]
+    );
+    assert!(home.resolve_parked(id, false)?);
+    assert_eq!(scalar(&home, "SELECT count(*) FROM guard_tries"), 0);
+    Ok(())
+}
+
 /// What the Controller at debd10a42 runs against a ledger: its schema
 /// version gate, its startup writes and its positional inserts. Frozen, so
 /// that a change to this ledger which would break a rollback fails here.

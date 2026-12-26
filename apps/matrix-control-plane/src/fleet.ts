@@ -60,15 +60,17 @@ export class Fleet extends DurableObject<SettingsSource> {
   }
 
   async report(report: Report): Promise<ReportAnswer> {
-    return this.#step((now) => this.#presence.receive(report, now));
+    const { result } = await this.#step((now) => this.#presence.receive(report, now));
+    return result;
   }
 
   /**
    * Called by the cron trigger. It makes the object see new settings, and a Home that never
    * reports, when nobody else would wake it.
    */
-  async look(): Promise<void> {
-    await this.#step((now) => this.#presence.check(now));
+  async look(): Promise<boolean> {
+    const { drained } = await this.#step((now) => this.#presence.check(now));
+    return drained;
   }
 
   /** For the tests, and later for other Workers through a service binding. */
@@ -89,11 +91,11 @@ export class Fleet extends DurableObject<SettingsSource> {
   }
 
   /** Reads the timer first, so that the change and the new timer are stored together. */
-  async #step<T>(action: (now: number) => T): Promise<T> {
+  async #step<T>(action: (now: number) => T): Promise<{ result: T; drained: boolean }> {
     const timer = await this.ctx.storage.getAlarm();
     const result = this.#change(action);
-    await this.#schedule(timer);
-    return result;
+    const drained = await this.#schedule(timer);
+    return { result, drained };
   }
 
   /** An incident and its alarm are stored together or not at all. */
@@ -116,8 +118,11 @@ export class Fleet extends DurableObject<SettingsSource> {
   }
 
   /** The object has one timer: for the next silence or the next attempt to deliver. */
-  async #schedule(stored: number | null): Promise<void> {
-    const at = timerToSet(stored, [this.#presence.nextAt(), this.#outbox.nextAt()]);
+  async #schedule(stored: number | null): Promise<boolean> {
+    // Every nonempty incident queue has a first row, even on a long retry.
+    const next = this.#outbox.nextAt();
+    const at = timerToSet(stored, [this.#presence.nextAt(), next]);
     if (at !== null) await this.ctx.storage.setAlarm(at);
+    return next === null;
   }
 }

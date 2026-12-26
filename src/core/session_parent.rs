@@ -107,6 +107,50 @@ fn eligible(meta: &SessionMeta) -> bool {
                 && !(meta.origin == SessionOrigin::Api && meta.title.starts_with("[External Intake:"))))
 }
 
+fn sidebar_key(id: &str) -> String {
+    format!("{}{id}", settings_keys::SESSION_SIDEBAR_DETACHED_PREFIX)
+}
+
+fn can_attach(sessions: &HashMap<String, Session>, id: &str, parent: &str) -> bool {
+    let Some(child) = sessions.get(id).map(|s| &s.meta) else {
+        return false;
+    };
+    if !eligible(child)
+        || child.owner_user_id.is_none()
+        || child.parent_session_id.is_some()
+        || child.forked_from.is_some()
+        || child.sidebar_parent_id.as_deref().is_some_and(|old| {
+            old != parent && sessions.get(old).is_some_and(|s| eligible(&s.meta))
+        })
+    {
+        return false;
+    }
+    let Some(target) = sessions.get(parent).map(|s| &s.meta) else {
+        return false;
+    };
+    if !eligible(target) || target.owner_user_id != child.owner_user_id {
+        return false;
+    }
+    // Follow even temporarily hidden/detached ancestors so restoring one
+    // cannot close a cycle through the new display edge.
+    let mut seen = HashSet::from([id]);
+    let mut current = Some(parent);
+    while let Some(next) = current {
+        if !seen.insert(next) {
+            return false;
+        }
+        let Some(row) = sessions.get(next).map(|s| &s.meta) else {
+            break;
+        };
+        current = row
+            .sidebar_parent_id
+            .as_deref()
+            .or(row.parent_session_id.as_deref())
+            .or(row.forked_from.as_deref());
+    }
+    true
+}
+
 /// A session as the parent rules see it. `visible` hides rows from one reader.
 fn sidebar_row<'a>(meta: &'a SessionMeta, visible: &impl Fn(&SessionMeta) -> bool) -> Row<'a> {
     Row {
@@ -116,7 +160,12 @@ fn sidebar_row<'a>(meta: &'a SessionMeta, visible: &impl Fn(&SessionMeta) -> boo
             .parent_session_id
             .as_deref()
             .or(meta.forked_from.as_deref()),
-        moved_to: meta.sidebar_parent_id.as_deref(),
+        // A manually filed root has no original edge. Keep it outside
+        // operational walks (Trash membership and peer inputs).
+        moved_to: meta
+            .sidebar_parent_id
+            .as_deref()
+            .filter(|_| meta.parent_session_id.is_some() || meta.forked_from.is_some()),
         hidden: hidden(meta),
         shown: eligible(meta) && visible(meta),
         detached: meta.sidebar_detached,
@@ -338,18 +387,35 @@ impl Hub {
         self.reproject_sidebar_parents(&mut sessions, before, Some(id));
     }
 
-    /// Adopt a detach value after the HTTP writer has persisted it. Do not
-    /// enqueue a duplicate setting write: the ordered HTTP writer owns this key.
-    pub fn project_sidebar_detached(&self, id: &str, detached: bool) -> bool {
+    pub fn can_attach_sidebar(&self, id: &str, parent: &str) -> bool {
+        can_attach(&self.sidebar_sessions(), id, parent)
+    }
+
+    /// The ordered HTTP writer already persisted this preference. A string
+    /// files an independent root, a boolean keeps the original detach format.
+    pub fn project_sidebar_detached(&self, id: &str, preference: impl Into<Value>) -> bool {
+        let preference = preference.into();
         let mut sessions = self.sidebar_sessions();
         let Some(session) = sessions.get(id) else {
             return false;
         };
-        self.inner.settings.lock().insert(
-            format!("{}{id}", settings_keys::SESSION_SIDEBAR_DETACHED_PREFIX),
-            Value::Bool(detached),
-        );
-        if session.meta.sidebar_detached != detached {
+        if let Some(parent) = preference.as_str()
+            && !can_attach(&sessions, id, parent)
+        {
+            return false;
+        }
+        let parent = preference.as_str().map(str::to_owned);
+        let detached = preference.as_bool().unwrap_or(false);
+        self.inner
+            .settings
+            .lock()
+            .insert(sidebar_key(id), preference);
+        if session.meta.parent_session_id.is_none() && session.meta.forked_from.is_none() {
+            let meta = &mut sessions.get_mut(id).expect("locked session").meta;
+            meta.sidebar_detached = detached;
+            meta.sidebar_parent_id = parent;
+            self.broadcast_session_locked(&sessions, id);
+        } else if session.meta.sidebar_detached != detached {
             let before = sidebar_roots(&sessions);
             sessions
                 .get_mut(id)
@@ -432,7 +498,12 @@ impl Hub {
                 .values()
                 .filter_map(|session| {
                     let meta = &session.meta;
-                    let resolved = continuations.resolve(sidebar_row(meta, &|_| true));
+                    let resolved = if meta.parent_session_id.is_none() && meta.forked_from.is_none()
+                    {
+                        settings.get(&sidebar_key(&meta.id)).and_then(Value::as_str)
+                    } else {
+                        continuations.resolve(sidebar_row(meta, &|_| true))
+                    };
                     (resolved != meta.sidebar_parent_id.as_deref())
                         .then(|| (meta.id.clone(), resolved.map(str::to_owned)))
                 })

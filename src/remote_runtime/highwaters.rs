@@ -1007,6 +1007,11 @@ async fn handle_worker_event_in_gate<W: AsyncWrite + Unpin + Send>(
     } else if new && !paused_output::takes(shared, &key, runtime_seq, previous, bytes).await {
         return Ok(());
     }
+    // This one the worker reported after it was found without the turn.
+    let before = runtime_seq.saturating_sub(1);
+    shared
+        .hub
+        .repeated_up_to(&session_id, &worker_epoch, before);
     if new {
         prepare_worker_event(shared, &session_id).await?;
         for attempt in 0..=RETRYABLE_EVENT_BACKOFF_MS.len() {
@@ -1078,6 +1083,7 @@ async fn handle_worker_event_in_gate<W: AsyncWrite + Unpin + Send>(
     {
         return Ok(());
     }
+    shared.hub.repeated_up_to(&key.0, &key.1, runtime_seq);
     let _stage = shared.pump_observation.enter_worker(WorkerStage::Ack);
     acknowledge(shared, writer, key, runtime_seq, moved).await
 }

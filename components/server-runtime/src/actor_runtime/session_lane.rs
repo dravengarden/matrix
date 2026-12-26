@@ -79,6 +79,10 @@ impl Refusals {
 /// refused the prompt. Without it the refusal is lasting.
 pub const PASSES: &str = "passes";
 
+/// Set in the result of a prompt that was refused before anything was asked of a
+/// Machine. Only then does the session get back what it paid.
+pub const UNSTARTED: &str = "unstarted";
+
 /// Why the lane does not even ask the handler.
 struct Stays {
     reason: &'static str,
@@ -100,7 +104,7 @@ impl Stays {
         EffectReply {
             outcome: EffectOutcome::NotApplied,
             actual_minor: 0,
-            result: json!({"reason": self.reason, PASSES: self.passes}),
+            result: json!({"reason": self.reason, PASSES: self.passes, UNSTARTED: true}),
         }
     }
 }

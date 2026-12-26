@@ -15,6 +15,7 @@ type Decided = Result<Outcome<State, Event, Effect>, Refusal>;
 
 fn open() -> Facts {
     Facts {
+        prompts_held: false,
         open: true,
         context: Context::Open,
         unread: false,
@@ -455,6 +456,7 @@ fn an_edited_timer_stays_a_timer() {
 #[test]
 fn nothing_leaves_while_the_controller_sees_no_way() {
     let facts = Facts {
+        prompts_held: false,
         open: false,
         ..open()
     };
@@ -473,6 +475,7 @@ fn nothing_leaves_while_the_controller_sees_no_way() {
 #[test]
 fn nothing_leaves_while_the_history_cannot_be_read() {
     let facts = Facts {
+        prompts_held: false,
         unread: true,
         ..open()
     };
@@ -488,6 +491,7 @@ fn nothing_leaves_while_the_history_cannot_be_read() {
         command: None,
     };
     let facts = Facts {
+        prompts_held: false,
         unread: true,
         ..open()
     };
@@ -975,6 +979,76 @@ fn a_stop_is_over_when_its_turn_ends_or_the_session_starts_anew() {
     assert!(paused.state.stop_asked);
     // Nothing runs, so there is nothing to remember.
     assert!(!after([STOP]).stop_asked);
+}
+
+/// The late answer to a stop ends the turn, not the stop: the prompt that came
+/// back stays, also where it could go on with the execution Machine.
+#[test]
+fn a_stop_that_is_answered_after_the_interruption_waits_for_a_person() {
+    for awaits_target in [false, true] {
+        let mut state = came_back(true, [STOP]);
+        state.requests.awaits_target = awaits_target;
+        let stopped = Command::StatusChanged {
+            to: Status::Interrupted,
+            reason: stop::Reason::Other,
+            by_restart: false,
+        };
+        let end = |normal| Command::TurnEnded { turn: None, normal };
+        for command in [stopped, end(false)] {
+            state = decide(&state, command).unwrap().state;
+        }
+        assert!(state.waits_for_a_person(), "{awaits_target}");
+        assert_eq!(sends(&decide(&state, RETRY).unwrap()), 0);
+        // The turn finished before the stop reached it.
+        assert!(!decide(&state, end(true)).unwrap().state.stop_asked);
+    }
+}
+
+/// A turn that finishes before a stop reaches it lets the queue go on, whether
+/// or not a restart came between.
+#[test]
+fn a_normal_end_after_a_stop_lets_the_queue_go_on_as_without_a_restart() {
+    let status = |to| Command::StatusChanged {
+        to,
+        reason: stop::Reason::Other,
+        by_restart: true,
+    };
+    let automatic = Command::Submit {
+        new: new("w"),
+        origin: Some(Origin::Automation),
+        by: Origin::controller("wakeup"),
+        front: false,
+        managed: false,
+    };
+    let works = [
+        submit("a"),
+        Command::Delivered {
+            epoch: 1,
+            from_seq: None,
+        },
+        status(Status::Busy),
+        automatic,
+        STOP,
+    ];
+    let end = Command::TurnEnded {
+        turn: None,
+        normal: true,
+    };
+    let undisturbed = vec![end.clone()];
+    let in_time = vec![status(Status::Running), end.clone()];
+    let late = vec![status(Status::Interrupted), status(Status::Running), end];
+    for (way, rest) in [undisturbed, in_time, late].into_iter().enumerate() {
+        let mut state = after(works.clone());
+        let mut sent = 0;
+        // The worker is idle after every end.
+        for command in rest.into_iter().chain([status(Status::Running)]) {
+            let outcome = decide(&state, command).unwrap();
+            sent += sends(&outcome);
+            state = outcome.state;
+        }
+        assert_eq!(sent, 1, "{way}: {state:?}");
+        assert!(!state.stop_asked);
+    }
 }
 
 /// H11: until one prompt arrived, only a retry sends the head, whichever it is.

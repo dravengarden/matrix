@@ -1,5 +1,7 @@
 //! Provider release pin reload and target-checked rollback persistence.
 
+mod binding;
+
 use crate::store::observed_sql as sql;
 use anyhow::Context as _;
 
