@@ -409,8 +409,8 @@ Source: `src/core/hub_queue.rs`, `src/core/hub_queue/submit.rs`,
 - Verified-by: `test:src/core/core_tests.rs::queue_pause_survives_restore_and_is_removed_with_the_session`
 - Verified-by: `test:src/core/core_tests.rs::paused_empty_queue_holds_submit_but_explicit_send_once_does_not_resume`
 - Verified-by: `test:src/core/hub_queue/drain_policy_tests.rs::pause_holds_the_auto_drain_but_not_a_manual_send`
-- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/settled.rs::hub`
-- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/settled.rs::actor`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/settled.rs::only_a_person_goes_past_the_pause_of_a_settled_session_in_the_hub`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/settled.rs::only_a_person_goes_past_the_pause_of_a_settled_session_with_an_actor`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/settled.rs::an_unknown_reason_waits_for_a_person_and_keeps_the_session_in_the_hub`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/settled_pause.rs::a_wakeup_of_a_settled_session_waits_for_a_person`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/settled_pause.rs::a_scheduled_draft_of_a_settled_session_waits_for_a_person`

@@ -164,16 +164,14 @@ async fn stored_now(controller: &HubController) {
     assert!(stored.unwrap().unwrap());
 }
 
-mod only_a_person_goes_past_the_pause_of_a_settled_session_alike_in_the_hub {
-    #[test]
-    fn hub() {
-        super::check_pause(false);
-    }
+#[test]
+fn only_a_person_goes_past_the_pause_of_a_settled_session_in_the_hub() {
+    check_pause(false);
+}
 
-    #[test]
-    fn actor() {
-        super::check_pause(true);
-    }
+#[test]
+fn only_a_person_goes_past_the_pause_of_a_settled_session_with_an_actor() {
+    check_pause(true);
 }
 
 fn check_pause(home: bool) {
