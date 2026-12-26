@@ -82,153 +82,33 @@ fn purge_of_a_moved_session_resumes_after_each_kill() -> Result<()> {
 }
 
 #[test]
-fn an_older_main_needs_a_generation_and_an_explicit_ledger_decision() -> Result<()> {
-    use crate::matrix_session_rules::session::Context as Gate;
+fn a_restore_on_either_side_stays_closed_even_with_matching_marks() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let (mut w, _main) = moved(dir.path())?;
-    let mut older = main_db(&dir.path().join("older"))?;
-    w.core::<SessionTables, _>(|tx| {
-        let rows = AT.read(tx)?;
-        let mut context = rows.context()?;
-        context.delivery = Some(crate::session_context::Delivery {
-            operation: "op".into(),
-            session_id: "s".into(),
-            state: "unknown".into(),
-            ..Default::default()
-        });
-        AT.change(tx, &rows, &context)
-    })?;
-    let origins = observed(Some(4), None);
-    let pair = Epochs {
-        main: Some(4),
-        ledger: None,
-    };
-    assert!(moving::recover(&mut w, &mut older, &origins, "s").is_err());
-    for (epochs, at) in [
-        (
-            Epochs {
-                main: Some(3),
-                ledger: None,
-            },
-            AT,
-        ),
-        (pair, FIRST),
+    let (mut w, mut main) = moved(dir.path())?;
+    for origins in [
+        Origins::default(),
+        observed(Some(4), None),
+        observed(None, Some(7)),
     ] {
-        assert!(
-            acknowledge_restore(
-                &mut w,
-                &mut older,
-                &origins,
-                epochs,
-                Place::Actor,
-                at,
-                dir.path()
-            )
-            .is_err()
-        );
+        assert!(moving::recover(&mut w, &mut main, &origins, "s").is_err());
     }
-    for _ in 0..2 {
-        acknowledge_restore(
-            &mut w,
-            &mut older,
-            &origins,
-            pair,
-            Place::Actor,
-            AT,
-            dir.path(),
-        )?;
-    }
-    drop(w);
-    let mut w = writer(dir.path());
-    assert_eq!(
-        moving::recover(&mut w, &mut older, &origins, "s")?,
-        Some(Place::Actor)
-    );
     w.core::<SessionTables, _>(|tx| {
-        assert_eq!(
-            AT.dispatch_context(tx, false, false)?,
-            Gate::Held { except: None }
-        );
+        assert!(AT.read(tx)?.fork()?.is_some());
         assert!(session_rows::all_used(tx, "s")?.is_empty());
         Ok(())
-    })?;
-    origins.suppose(DataFile::Main, Some(5));
-    assert!(moving::recover(&mut w, &mut older, &origins, "s").is_err());
-    Ok(())
+    })
 }
 
 #[test]
-fn a_ledger_missing_its_row_requires_an_explicit_main_decision() -> Result<()> {
+fn recovery_replaces_the_old_delete_guard() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let (mut w, mut main) = moved(dir.path())?;
-    let stored = main_rows(&main, "s")?;
-    w.core::<SessionTables, _>(|tx| {
-        tx.execute("DELETE FROM core_session_context_rows", [])?;
-        Ok(())
-    })?;
-    let origins = observed(None, Some(7));
-    let pair = Epochs {
-        main: None,
-        ledger: Some(7),
-    };
-    assert!(moving::recover(&mut w, &mut main, &origins, "s").is_err());
-    assert!(
-        acknowledge_restore(
-            &mut w,
-            &mut main,
-            &origins,
-            pair,
-            Place::Actor,
-            AT,
-            dir.path()
-        )
-        .is_err()
-    );
-    assert!(
-        acknowledge_restore(
-            &mut w,
-            &mut main,
-            &origins,
-            pair,
-            Place::Main,
-            FIRST,
-            dir.path()
-        )
-        .is_err()
-    );
-    assert!(
-        acknowledge_restore(
-            &mut w,
-            &mut main,
-            &origins,
-            pair,
-            Place::Main,
-            AT,
-            dir.path()
-        )
-        .is_err()
-    );
-    decide(&mut w, &mut main, &origins, pair, Place::Main, AT, |_| {
-        Ok(())
-    })?;
-    assert_eq!(
-        moving::recover(&mut w, &mut main, &origins, "s")?,
-        Some(Place::Main)
-    );
-    assert_eq!(main_rows(&main, "s")?, stored);
-    assert!(
-        acknowledge_restore(
-            &mut w,
-            &mut main,
-            &origins,
-            pair,
-            Place::Actor,
-            AT,
-            dir.path()
-        )
-        .is_err()
-    );
-    origins.suppose(DataFile::Ledger, Some(8));
-    assert!(moving::recover(&mut w, &mut main, &origins, "s").is_err());
+    main.execute_batch(
+        "CREATE TRIGGER session_context_guard_DELETE BEFORE DELETE ON settings
+         BEGIN SELECT RAISE(ABORT,'old guard'); END;",
+    )?;
+    assert!(main.execute("DELETE FROM settings", []).is_err());
+    assert_eq!(super::recover(&mut w, &mut main)?, Place::Actor);
+    assert_eq!(main.execute("DELETE FROM settings", [])?, 2);
     Ok(())
 }

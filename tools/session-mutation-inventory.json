@@ -3343,10 +3343,7 @@
   },
   "src/core/session_continuation/home/moving/recovery.rs": {
     "sql:delete_from:session_context_moves": 1,
-    "sql:delete_from:session_context_restores": 1,
-    "sql:delete_from:settings": 1,
-    "sql:insert_into:session_context_moves": 1,
-    "sql:insert_into:session_context_restores": 1
+    "sql:delete_from:settings": 1
   },
   "src/core/session_fork.rs": {
     "call:set_forked_from": 1,

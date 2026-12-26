@@ -8,9 +8,7 @@ use crate::ledger_format;
 use rusqlite::Transaction;
 
 mod recovery;
-#[cfg(test)]
-pub(super) use recovery::decide;
-pub use recovery::{Epochs, acknowledge_restore, purge, recover};
+pub use recovery::{purge, recover};
 
 const KEYS: [&str; 2] = [keys::SESSION_FORK_PREFIX, keys::SESSION_CONTEXT_PREFIX];
 
@@ -30,23 +28,15 @@ pub(super) fn main_rows(db: &Connection, id: &str) -> Result<Rows> {
 }
 
 fn install(tx: &Transaction<'_>) -> Result<()> {
-    // Replace the earlier all-places DELETE guard once, in the transaction
-    // that installs restore decisions.
-    if !tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='session_context_restores')", [], |r| r.get::<_, bool>(0))? {
-        tx.execute_batch("DROP TRIGGER IF EXISTS session_context_guard_DELETE")?;
-    }
+    // Retire the old DELETE guard in the same transaction as its replacement.
     tx.execute_batch(
-        "CREATE TABLE IF NOT EXISTS session_context_moves(
+        "DROP TRIGGER IF EXISTS session_context_guard_DELETE;
+        CREATE TABLE IF NOT EXISTS session_context_moves(
             session TEXT PRIMARY KEY, owner INTEGER NOT NULL,
             generation TEXT NOT NULL CHECK(length(generation)>0), other TEXT,
             place TEXT NOT NULL CHECK(place IN ('moving','actor','returning','main')),
             CHECK((other IS NOT NULL) = (place IN ('moving','returning'))),
             CHECK(other IS NULL OR (length(other)>0 AND other<>generation))
-        ) STRICT;
-        CREATE TABLE IF NOT EXISTS session_context_restores(
-            session TEXT PRIMARY KEY, main_epoch INTEGER, ledger_epoch INTEGER,
-            source TEXT NOT NULL CHECK(source IN ('main','actor')),
-            generation TEXT NOT NULL, owner INTEGER NOT NULL
         ) STRICT;",
     )?;
     for (op, sides) in [
@@ -65,13 +55,13 @@ fn install(tx: &Transaction<'_>) -> Result<()> {
             }
         }
         let condition = conditions.join(" OR ");
-        let fenced = if op == "DELETE" {
-            "place IN ('moving','returning')"
+        let (guard, fenced) = if op == "DELETE" {
+            ("transfer_DELETE", "place IN ('moving','returning')")
         } else {
-            "place<>'main'"
+            (op, "place<>'main'")
         };
         tx.execute_batch(&format!(
-            "CREATE TRIGGER IF NOT EXISTS session_context_guard_{op} BEFORE {op} ON settings
+            "CREATE TRIGGER IF NOT EXISTS session_context_guard_{guard} BEFORE {op} ON settings
              WHEN EXISTS(SELECT 1 FROM session_context_moves
                          WHERE {fenced} AND ({condition}))
              BEGIN SELECT RAISE(ABORT,'the session context has moved'); END;"
