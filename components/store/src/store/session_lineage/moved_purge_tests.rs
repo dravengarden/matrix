@@ -819,14 +819,19 @@ async fn open_work_in_an_older_ledger_does_not_keep_a_purged_session() {
         effect("e1", 1),
         effect("e3", 3)
     );
-    let message = |id: i64, parked: bool| {
+    let message = |id: i64, parked: bool, (receipt, to): (i64, &str)| {
         format!(
             r#"INSERT INTO deliveries(epoch,kind,receipt,recipient,payload,at_ms,due_at_ms,parked)
-               SELECT epoch,'message',902,'session:{S}',
+               SELECT epoch,'message',{receipt},'session:{to}',
                    CAST('{{"text":"hello {id}"}}' AS BLOB),0,0,{parked} FROM home;"#
         )
     };
-    let messages = format!("{receipt} {} {}", message(1, false), message(2, true));
+    let messages = format!(
+        "{receipt} {} {} {}",
+        message(1, false, (902, S)),
+        message(2, true, (902, S)),
+        message(3, false, (901, OTHER))
+    );
     let due = |ledger: &Ledger| {
         let handled = [("matrix.session", "prompt")];
         ledger.read(|db| db.due_effects(&handled, i64::MAX, 10))
@@ -854,13 +859,15 @@ async fn open_work_in_an_older_ledger_does_not_keep_a_purged_session() {
             assert_eq!(texts.map(|it| &it["payload"]["text"]), ["e1", "e3"]);
         } else {
             let from = format!("session:{OTHER}");
-            let of = |id: i64| json!({"from": from, "payload": {"text": format!("hello {id}")}});
+            let of = |id: i64| json!({"of": from, "payload": {"text": format!("hello {id}")}});
             assert_eq!(unread["messages"], json!([of(1), of(2)]));
-            // Its sender hears that nobody took them.
+            assert_eq!(unread["sent"], json!([of(3)]));
+            // Its sender hears that nobody took them, and gets nothing of the session.
             let told = "SELECT recipient, CAST(payload AS TEXT) FROM deliveries \
-                        WHERE undelivered=1 ORDER BY id";
+                        WHERE kind='message' ORDER BY id";
             let told = open.read(|db| Ok(rows(db, told))).unwrap();
             assert_eq!(told.len(), 2);
+            assert!(told.iter().all(|it| it.contains("matrix.undelivered")));
             assert!(told[0].starts_with(&from) && told[0].contains("hello 1"));
             assert!(told[1].starts_with(&from) && told[1].contains("hello 2"));
         }

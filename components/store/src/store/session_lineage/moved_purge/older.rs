@@ -32,6 +32,7 @@ pub(super) fn close(tx: &Tx<'_>, session: &str, now_ms: i64) -> Result<Value> {
     end_transfers(tx, session, now_ms)?;
     Ok(json!({
         "messages": unfinished.messages,
+        "sent": unfinished.sent,
         "effects": unfinished.effects,
         "items": items,
     }))

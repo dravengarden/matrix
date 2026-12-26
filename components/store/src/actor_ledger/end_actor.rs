@@ -33,8 +33,8 @@ const OPEN: [(&str, &str); 3] = [
 /// Something that waited for an actor when it ended.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct Waited {
-    /// Who had sent it, or the ID of the effect.
-    from: String,
+    /// The other actor of a message, or the ID of the effect.
+    of: String,
     payload: Value,
 }
 
@@ -42,14 +42,16 @@ fn waited(row: &rusqlite::Row<'_>) -> rusqlite::Result<Waited> {
     let payload: Vec<u8> = row.get(1)?;
     let payload = serde_json::from_slice(&payload)
         .unwrap_or_else(|_| String::from_utf8_lossy(&payload).into());
-    let from = row.get(0)?;
-    Ok(Waited { from, payload })
+    let of = row.get(0)?;
+    Ok(Waited { of, payload })
 }
 
 /// What an actor of an older ledger had not done.
 #[derive(Debug, Default, PartialEq, Eq, Serialize)]
 pub(crate) struct Unfinished {
     pub messages: Vec<Waited>,
+    /// Its own messages that nobody has taken. The clean-up drops them.
+    pub sent: Vec<Waited>,
     /// Each may have been sent since, and nobody will know.
     pub effects: Vec<Waited>,
 }
@@ -74,6 +76,10 @@ impl<D: CoreTables> CoreTx<'_, D> {
              WHERE d.recipient=?1 AND l.actor<>?1 AND d.kind='message' AND d.undelivered=0
              ORDER BY d.id",
         )?;
+        let sent = list(
+            "SELECT d.recipient, d.payload FROM deliveries d JOIN log l USING(receipt)
+             WHERE l.actor=?1 AND d.recipient<>?1 AND d.kind='message' ORDER BY d.id",
+        )?;
         let effects = list(
             "SELECT effect_id, payload FROM effects JOIN log USING(receipt)
              WHERE actor=? AND charged IS NULL ORDER BY receipt, effect_id",
@@ -82,7 +88,11 @@ impl<D: CoreTables> CoreTx<'_, D> {
         let query = "SELECT revision FROM actors WHERE actor=?";
         let revision = self.query_row(query, [actor], |row| row.get(0))?;
         self.close_actor(actor, revision)?;
-        Ok(Unfinished { messages, effects })
+        Ok(Unfinished {
+            messages,
+            sent,
+            effects,
+        })
     }
 
     /// End `actor` for good, without a last turn. The caller has read its state at
