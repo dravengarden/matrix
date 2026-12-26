@@ -349,7 +349,7 @@ impl Ports for Fake {
             account: account.as_str().into(),
         })
     }
-    fn from_seq(&self, _: &Connection, _: &str) -> Result<u64> {
+    fn prompt_start_seq(&self, _: &Connection, _: &str) -> Result<u64> {
         Ok(7)
     }
     async fn prepare(

@@ -175,7 +175,7 @@ impl<T: Ports> Direct<T> {
                 if !cfg!(test) {
                     ledger_format::mark_in_use(tx, &floor, ledger_format::PROMPT_SENDS)?;
                 }
-                let seq = ports.from_seq(tx, session)?;
+                let seq = ports.prompt_start_seq(tx, session)?;
                 mark.insert(tx)?;
                 #[cfg(test)]
                 tests::hit("marking")?;

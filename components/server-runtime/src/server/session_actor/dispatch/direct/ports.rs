@@ -69,7 +69,7 @@ pub trait Ports: Send + Sync + 'static {
     /// Ownership changes must take the write side before moving either owner.
     fn ownership(&self, session: &str) -> Arc<RwLock<()>>;
     fn line(&self, session: &str) -> Option<Line>;
-    fn from_seq(&self, db: &Connection, session: &str) -> Result<u64>;
+    fn prompt_start_seq(&self, db: &Connection, session: &str) -> Result<u64>;
     fn prepare(
         &self,
         here: &PromptRows,
