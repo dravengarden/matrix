@@ -6,13 +6,21 @@
 //! Trash after their outcome-aware TTL, and cleanly promote into ordinary human
 //! sessions when a person replies or files them into a workspace folder.
 
-use super::{Hub, settings_keys};
+use super::{Hub, RetainedKey, settings_keys};
 use crate::model::TriggerSessionMeta;
 
 pub mod rules;
 
+const PREFIX: &str = settings_keys::SESSION_TRIGGER_PREFIX;
+
+/// Only available while the queue import leaves the trigger in settings.
+#[must_use]
+pub fn retained_key() -> Option<RetainedKey> {
+    RetainedKey::from_prefix(PREFIX)
+}
+
 fn key(session_id: &str) -> String {
-    format!("{}{session_id}", settings_keys::SESSION_TRIGGER_PREFIX)
+    format!("{PREFIX}{session_id}")
 }
 
 impl Hub {
@@ -71,7 +79,7 @@ impl Hub {
             .settings_snapshot()
             .into_iter()
             .filter_map(|(k, v)| {
-                let id = k.strip_prefix(settings_keys::SESSION_TRIGGER_PREFIX)?;
+                let id = k.strip_prefix(PREFIX)?;
                 if v.is_null() {
                     return None;
                 }

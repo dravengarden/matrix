@@ -1054,8 +1054,7 @@ async fn trigger_actor_handoff_preserves_explicit_intent_and_fences_old_copies()
     assert!(read(&before).is_err());
     desk.moves().to_actor(S).await.unwrap();
     let first = copy().await.unwrap().unwrap();
-    let key =
-        crate::core::settings::RetainedKey::from_prefix(keys::SESSION_TRIGGER_PREFIX).unwrap();
+    let key = crate::core::session_triggers::retained_key().unwrap();
     let [retained] = desk.hub.retained_settings(S, [key]);
     assert_eq!(first.settings.get(key.prefix()), retained.as_ref());
     assert!(read(&before).is_err());

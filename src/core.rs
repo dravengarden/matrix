@@ -10,13 +10,12 @@
 //! serialized `SessionUpdate` JSON ([`Event::Update`]); only the cowboy-specific
 //! events (permission lifecycle, process lifecycle) get their own variants.
 
+use base64::Engine as _;
 use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-
-use base64::Engine as _;
-use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, mpsc};
 
 use crate::persistence::EventReducer;
@@ -62,6 +61,7 @@ pub use hub_actor_sessions::{
     SessionMark, WorkOwner,
 };
 pub use hub_wakeup::WORKERS_BACK_MS;
+use settings::{RetainedKey, Settings};
 mod hub_dispatch_origin;
 pub use hub_dispatch_origin::RetainedOwnerPrompts;
 mod hub_in_flight;
@@ -1779,7 +1779,7 @@ struct HubInner {
     purged_sidebar_continuations:
         Mutex<HashMap<String, crate::matrix_session_rules::parent::Purged>>,
     /// Internal service and session settings restored from the durable table.
-    settings: settings::Settings,
+    settings: Settings,
     rollover_policy_epoch: std::sync::atomic::AtomicU64,
     admin_cardea_issuer: std::sync::OnceLock<Option<String>>,
     product_permissions: Mutex<product_permissions::Observations>,
@@ -1970,7 +1970,7 @@ impl Hub {
                 residency_store: Mutex::new(None),
                 residency_metrics: session_residency::Metrics::default(),
                 reserved_session_ids: Mutex::new(HashSet::new()),
-                settings: settings::Settings::default(),
+                settings: Settings::default(),
                 rollover_policy_epoch: std::sync::atomic::AtomicU64::new(0),
                 context_edits: Mutex::new(HashSet::new()),
                 memory_ceilings: Mutex::default(),

@@ -100,10 +100,8 @@ impl<'a> Member<'a> {
             mark == &serde_json::json!({"state":"moved","generation":generation}),
             "session unavailable"
         );
-        let key = crate::core::settings::RetainedKey::from_prefix(
-            crate::core::settings_keys::SESSION_TRIGGER_PREFIX,
-        )
-        .context("trigger is no longer a retained setting")?;
+        let key = crate::core::session_triggers::retained_key()
+            .context("trigger is no longer a retained setting")?;
         let trigger = stored
             .settings
             .get(key.prefix())
