@@ -43,6 +43,8 @@ mod context_fence_tests;
 mod declarations;
 mod deferred_notice_receipts;
 #[cfg(test)]
+mod late_echo_tests;
+#[cfg(test)]
 mod moved_output_tests;
 pub use deferred_notice_receipts::reconcile_deferred_undelivered_notices_for_machine;
 mod cache_events;

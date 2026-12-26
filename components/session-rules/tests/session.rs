@@ -208,7 +208,7 @@ fn a_prompt_that_is_shown_takes_back_only_a_draft_that_nobody_changed() {
     ]);
     let shown = |cmid: &str, origin: Origin| Command::Shown {
         cmid: cmid.into(),
-        origin,
+        origin: Some(origin),
     };
     let left = |state: &State, command| decide(state, command).unwrap().state.drafts.len();
     assert_eq!(left(&parked, shown("c-a", Origin::Owner)), 0);
@@ -227,6 +227,45 @@ fn a_prompt_that_is_shown_takes_back_only_a_draft_that_nobody_changed() {
     ] {
         let held = decide(&parked, command).unwrap().state;
         assert_eq!(left(&held, shown("c-a", Origin::Owner)), 1);
+    }
+}
+
+/// Its own message ID belonged to another prompt, so it left under another one.
+#[test]
+fn a_draft_goes_when_its_prompt_is_shown_under_the_id_that_it_left_as() {
+    let new = |cmid: Option<&str>| New {
+        id: "attempt".into(),
+        cmid: cmid.map(Into::into),
+        kind: Kind::Prompt,
+        text: Text::Given,
+    };
+    let came_back = |cmid| Command::CameBack {
+        epoch: 9,
+        new: new(cmid),
+        origin: None,
+        by: None,
+        parked: true,
+        stored: None,
+    };
+    let absent = vec!["c-a".into(), "attempt".into()];
+    let no_trace = [
+        submit("a"),
+        Command::Unconfirmed { epoch: 1 },
+        Command::NoTrace { epoch: 1, absent },
+    ];
+    for parked in [
+        after(no_trace),
+        after([came_back(None)]),
+        after([came_back(Some("c-b"))]),
+    ] {
+        assert_eq!(parked.drafts.len(), 1);
+        let shown = |cmid: &str| {
+            let (cmid, origin) = (cmid.into(), None);
+            let next = decide(&parked, Command::Shown { cmid, origin }).unwrap();
+            (next.state.drafts.len(), next.state.untouched.len())
+        };
+        assert_eq!(shown("attempt"), (0, 0));
+        assert_eq!(shown("another"), (1, 1));
     }
 }
 

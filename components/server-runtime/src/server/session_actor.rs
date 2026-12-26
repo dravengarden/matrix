@@ -333,9 +333,8 @@ pub(crate) fn view(session: &str, generation: Option<u64>, state: &State) -> Act
         settings: state.settings.clone(),
         clear: state.clear.clone(),
         wakeup: state.wakeup.as_ref().map(|held| held.at_ms),
-        untouched: (state.drafts.iter())
-            .filter(|item| state.untouched.contains(&item.id))
-            .filter_map(|item| item.cmid.clone())
+        untouched: (state.untouched.iter())
+            .flat_map(|draft| draft.left_as.iter().cloned())
             .collect(),
     }
 }

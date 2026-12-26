@@ -371,7 +371,7 @@ async fn an_open_prompt_waits_for_the_output_that_the_machine_keeps() {
 }
 
 /// Whether anything is left to decide, for the Hub's prompts and the actors'.
-async fn look(actors: &Actors, evidence: &mut Evidence) -> bool {
+pub(super) async fn look(actors: &Actors, evidence: &mut Evidence) -> bool {
     let app = actors.hub.state();
     let settled = |id: &str| {
         let runtime = app.runtime_router.runtime(id);
