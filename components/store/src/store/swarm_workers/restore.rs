@@ -3,20 +3,25 @@
 use super::*;
 use crate::store::{Keep, ledger_place::Settle, session_lineage::purge_list::SessionRows};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 
 impl Settle for Workers {
-    type With = ();
-    const AFTER: &'static str = "Active workers require cleanup. Unfinished turns have unknown outcomes. Pending notices will not be sent again.";
+    type With = BTreeSet<String>;
+    const AFTER: &'static str = "Workers held on either side may still be running, even without a parent. They require confirmed cleanup. Unfinished turns have unknown outcomes. Pending notices will not be sent again.";
 
-    fn join(kept: WorkersView, other: Option<&WorkersView>, (): &()) -> Result<WorkersView> {
-        Ok(rules::uncertain(kept, other))
+    fn join(
+        kept: WorkersView,
+        other: Option<&WorkersView>,
+        parents: &Self::With,
+    ) -> Result<WorkersView> {
+        recovery::uncertain(kept, other, parents).checked()
     }
 
     fn facts(rows: &WorkersView) -> Value {
-        let sessions = rows.sessions.iter().map(|s| {
+        let sessions = rows.all_workers().map(|s| {
             json!({
                 "worker": s.subagent_id, "parent": s.parent_session_id,
-                "child": s.child_session_id, "state": s.state, "cleanup": s.cleanup_state,
+                "child": s.child_session_id, "possibly_running": rules::held(s), "last_turn": s.turn_count, "state": s.state, "cleanup": s.cleanup_state,
             })
         });
         let turns = rows.turns.iter().map(|t| json!({
@@ -42,16 +47,16 @@ impl Settle for Workers {
     fn loses(joined: &WorkersView, sides: &[&WorkersView]) -> Value {
         let lost = sides.iter().map(|side| {
             let sessions = side
-                .sessions
-                .iter()
-                .filter(|s| joined.session(&s.subagent_id) != Some(*s));
+                .all_workers()
+                .filter(|s| !joined.all_workers().any(|kept| kept == *s));
             let turns = side
                 .turns
                 .iter()
                 .filter(|t| joined.turn(&t.subagent_id, t.turn_seq) != Some(*t));
             let notices = side.notices.iter().filter(|n| !joined.notices.contains(n));
             json!({
-                "sessions": sessions.map(|s| &s.subagent_id).collect::<Vec<_>>(),
+                "sessions": sessions.map(|s| (&s.subagent_id,&s.child_session_id)).collect::<Vec<_>>(),
+                "possibly_running": joined.all_workers().filter(|s|rules::held(s)).map(|s|(&s.subagent_id,&s.child_session_id)).collect::<Vec<_>>(),
                 "turns": turns.map(|t| (&t.subagent_id, t.turn_seq)).collect::<Vec<_>>(),
                 "notices": notices.map(|n| &n.completion_id).collect::<Vec<_>>(),
             })
@@ -60,47 +65,15 @@ impl Settle for Workers {
     }
 
     async fn change_main(db: &mut sqlx::SqliteConnection, rows: &WorkersView) -> Result<()> {
-        for s in &rows.sessions {
-            sql::query("UPDATE subagent_sessions SET state=?, cleanup_state=?, killed_at_ms=? WHERE subagent_id=?")
-                .bind(s.state.as_str())
-                .bind(s.cleanup_state.as_str())
-                .bind(s.killed_at_ms)
-                .bind(&s.subagent_id)
-                .execute(&mut *db)
-                .await?;
-        }
-        for t in &rows.turns {
-            let update =
-                "UPDATE subagent_turns SET state=?, error=?, finished_at_ms=?, cancel_state=?,
-                          cancel_operation_id=?, cancel_requested_at_ms=?, cancel_error=?
-                          WHERE subagent_id=? AND turn_seq=?";
-            sql::query(update)
-                .bind(t.state.as_str())
-                .bind(&t.error)
-                .bind(t.finished_at_ms)
-                .bind(&t.cancel_state)
-                .bind(&t.cancel_operation_id)
-                .bind(t.cancel_requested_at_ms)
-                .bind(&t.cancel_error)
-                .bind(&t.subagent_id)
-                .bind(t.turn_seq)
-                .execute(&mut *db)
-                .await?;
-        }
-        for n in &rows.notices {
-            let echo = n.echo_seq.map(i64::try_from).transpose()?;
-            let update = "UPDATE subagent_notices SET state=?, reason=?, dispatch_started_at_ms=?,
-                          dispatch_command_id=?, dispatch_worker_epoch=?, echo_seq=? WHERE completion_id=?";
-            sql::query(update)
-                .bind(n.state.code())
-                .bind(&n.reason)
-                .bind(n.dispatch_started_at_ms)
-                .bind(&n.dispatch_command_id)
-                .bind(&n.dispatch_worker_epoch)
-                .bind(echo)
-                .bind(&n.completion_id)
-                .execute(&mut *db)
-                .await?;
+        // The shared choice transaction has removed the fence. A restored
+        // Main can predate the worker, so an UPDATE alone would lose it.
+        // A parent may have returned since an earlier choice. Replace the
+        // detached set inside this same transaction so it cannot count twice.
+        sql::query("DELETE FROM swarm_worker_cleanup")
+            .execute(&mut *db)
+            .await?;
+        for table in Self::tables(rows)? {
+            crate::store::ledger_place::put_main_rows(db, &table).await?;
         }
         Ok(())
     }
@@ -121,6 +94,19 @@ impl SessionRows for Workers {
         Ok(stmt
             .query_map([], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?)
+    }
+
+    fn defer_after_purge(db: &Connection, session: &str) -> Result<bool> {
+        let mut stmt = db.prepare(
+            "SELECT entry FROM core_swarm_workers_sessions
+            WHERE json_extract(entry,'$.parent_session_id')=?",
+        )?;
+        for row in stmt.query_map([session], |r| r.get::<_, String>(0))? {
+            if rules::held(&rows::decode(&row?)?) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn forget(tx: &CoreTx<'_, Self>, session: &str) -> Result<()> {
@@ -145,15 +131,26 @@ impl SessionRows for Workers {
 }
 
 impl Store {
+    async fn worker_parents(&self) -> Result<BTreeSet<String>> {
+        let StorageBackend::Sqlite(db) = &self.backend else {
+            anyhow::bail!("workers require SQLite")
+        };
+        let ids: Vec<String> = sql::query_scalar("SELECT id FROM sessions")
+            .fetch_all(&db.pool)
+            .await?;
+        Ok(ids.into_iter().collect())
+    }
+
     /// # Errors
     /// When the main rows cannot be inspected.
     pub async fn swarm_workers_doubt(&self) -> Result<Option<Value>> {
-        self.doubt::<Workers>(&()).await
+        self.doubt::<Workers>(&self.worker_parents().await?).await
     }
 
     /// # Errors
     /// The operator must have seen these exact rows on both sides.
     pub async fn settle_swarm_workers(&self, keep: Keep, accept: &str) -> Result<()> {
-        self.settle::<Workers>(keep, accept, &()).await
+        self.settle::<Workers>(keep, accept, &self.worker_parents().await?)
+            .await
     }
 }

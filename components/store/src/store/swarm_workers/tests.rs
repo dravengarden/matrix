@@ -11,6 +11,10 @@ use crate::{
 };
 use std::{fs, os::unix::process::ExitStatusExt as _, process::Command};
 
+fn parents() -> std::collections::BTreeSet<String> {
+    ["parent".to_owned()].into()
+}
+
 async fn open(dir: &Path, name: &str) -> Store {
     let url = format!("sqlite://{}?mode=rwc", dir.join(name).display());
     Store::connect(&url, dir.join("artifacts")).await.unwrap()
@@ -366,6 +370,7 @@ async fn both_restore_choices_survive_interruption() {
     let case = Restored::<Workers> {
         main: |store| {
             Box::pin(async move {
+                rows::prepare(store).await?;
                 store.insert_session(&session("parent")).await?;
                 for statement in SEED.split_terminator(';') {
                     store.execute_for_test(statement).await?;
@@ -395,7 +400,7 @@ async fn both_restore_choices_survive_interruption() {
             tx.execute(update, [serde_json::to_string(notice)?])?;
             Ok(())
         },
-        with: || (),
+        with: parents,
         also_reads: &[],
     };
     a_choice_always_works(&case).await;
@@ -416,11 +421,13 @@ async fn choosing_an_older_copy_does_not_repeat_a_send() {
     let mut only_old = after.clone();
     only_old.notices.clear();
     for (chosen, other) in [(&after, &before), (&before, &only_old)] {
-        let mut rows = Workers::join(chosen.clone(), Some(other), &()).unwrap();
+        let mut rows = Workers::join(chosen.clone(), Some(other), &parents()).unwrap();
         assert_eq!(rows.notices[0].state, NoticeDeliveryState::Unknown);
         assert!(!Delivery::Claim.apply(&mut rows.notices[0], "retry", 12));
+        assert!(Delivery::Accepted(11).apply(&mut rows.notices[0], "once", 13));
+        assert_eq!(rows.notices[0].echo_seq, Some(11));
     }
-    let mut joined = Workers::join(before, Some(&after), &()).unwrap();
+    let mut joined = Workers::join(before, Some(&after), &parents()).unwrap();
     let notice = &mut joined.notices[0];
     assert_eq!(notice.state, NoticeDeliveryState::Unknown);
     assert_eq!(notice.dispatch_command_id.as_deref(), Some("once"));
@@ -595,7 +602,7 @@ async fn restore_holds_unconfirmed_workers_and_keeps_later_cancellation_and_kill
     turn.cancel_requested_at_ms = Some(5);
     turn.cancel_operation_id = Some("cancel".into());
     turn.cancel_state = Some("accepted".into());
-    let held = Workers::join(earlier.clone(), Some(&later), &()).unwrap();
+    let held = Workers::join(earlier.clone(), Some(&later), &parents()).unwrap();
     assert_eq!(held.sessions[0].state, SubagentState::Stopping);
     assert_eq!(held.turns[0].state, SubagentTurnState::Failed);
     assert_eq!(held.turns[0].cancel_operation_id.as_deref(), Some("cancel"));
@@ -607,8 +614,13 @@ async fn restore_holds_unconfirmed_workers_and_keeps_later_cancellation_and_kill
     later.sessions[0].killed_at_ms = Some(6);
     later.turns[0].state = SubagentTurnState::Stopped;
     later.turns[0].finished_at_ms = Some(6);
+    // A kill can settle both histories only when neither has a live hold.
+    let mut earlier = earlier;
+    earlier.sessions[0].state = SubagentState::Failed;
+    earlier.sessions[0].cleanup_state = SubagentCleanupState::Confirmed;
+    earlier.turns[0].state = SubagentTurnState::Failed;
     for (chosen, other) in [(&earlier, &later), (&later, &earlier)] {
-        let joined = Workers::join(chosen.clone(), Some(other), &()).unwrap();
+        let joined = Workers::join(chosen.clone(), Some(other), &parents()).unwrap();
         assert_eq!(joined.sessions[0].state, SubagentState::Killed);
         assert_eq!(joined.sessions[0].killed_at_ms, Some(6));
         assert_eq!(joined.turns[0].state, SubagentTurnState::Stopped);
@@ -616,4 +628,139 @@ async fn restore_holds_unconfirmed_workers_and_keeps_later_cancellation_and_kill
         assert_eq!(joined.capacity("runtime").total, 0);
         assert!(joined.for_revocation("account").is_empty());
     }
+}
+
+#[tokio::test]
+async fn choosing_either_store_keeps_workers_missing_from_the_selected_copy() {
+    use crate::store::{Keep, subagents::SubagentCleanupState};
+    for (keep, missing_parent) in [
+        (Keep::Main, false),
+        (Keep::Main, true),
+        (Keep::Home, false),
+        (Keep::Home, true),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let store = start(dir).await;
+        let db = Connection::open(dir.join("main")).unwrap();
+        db.execute("VACUUM INTO ?", [dir.join("copy").to_str().unwrap()])
+            .unwrap();
+        let copy = Connection::open(dir.join("copy")).unwrap();
+        if keep == Keep::Main || missing_parent {
+            db.execute_batch(SEED).unwrap();
+        } else {
+            copy.execute_batch(SEED).unwrap();
+        }
+        if missing_parent {
+            copy.execute("DELETE FROM sessions WHERE id='parent'", [])
+                .unwrap();
+        }
+        let ledger = ledger(dir);
+        move_in(&store, dir, &ledger).await;
+        drop((store, copy, db));
+        let restored = open(dir, "copy").await;
+        assert!(
+            restored
+                .locate_swarm_workers(Some(dir.join("home")))
+                .await
+                .is_err()
+        );
+        assert!(restored.connect_swarm_workers(&ledger).await.is_err());
+        let shown = restored.swarm_workers_doubt().await.unwrap().unwrap();
+        let side = if keep == Keep::Main { "main" } else { "home" };
+        assert_eq!(shown[side]["loses"][0]["possibly_running"][0][0], "w");
+        restored
+            .settle_swarm_workers(keep, shown["accept"].as_str().unwrap())
+            .await
+            .unwrap();
+        let view = restored.swarm_workers().await.unwrap();
+        assert_eq!(view.capacity("runtime").total, 1);
+        let workers = view.for_revocation("account");
+        assert_eq!(workers.len(), 1);
+        assert_eq!(workers[0].state, SubagentState::Stopping);
+        assert_eq!(workers[0].cleanup_state, SubagentCleanupState::Unconfirmed);
+        if missing_parent {
+            assert_eq!(view.detached.len(), 1);
+            assert!(view.turns.is_empty());
+        } else {
+            assert_eq!(view.turn("w", 1).unwrap().state, SubagentTurnState::Failed);
+        }
+        if keep == Keep::Main {
+            move_in(&restored, dir, &ledger).await;
+        }
+        restored.return_swarm_workers().await.unwrap();
+        assert_eq!(restored.swarm_workers().await.unwrap(), view);
+    }
+}
+
+#[tokio::test]
+async fn a_later_turn_or_unconfirmed_cleanup_overrides_an_old_kill_or_idle() {
+    use crate::store::{ledger_place::Settle, subagents::SubagentCleanupState as Cleanup};
+    let dir = tempfile::tempdir().unwrap();
+    let store = start(dir.path()).await;
+    seed(dir.path());
+    let mut old = store.swarm_workers().await.unwrap();
+    old.turns[0].state = SubagentTurnState::Stopped;
+    let mut later = old.clone();
+    later.sessions[0].active_turn_seq = 2;
+    later.sessions[0].turn_count = 2;
+    let mut next = later.turns[0].clone();
+    next.turn_seq = 2;
+    next.operation_id = "next".into();
+    next.state = SubagentTurnState::Running;
+    later.turns.push(next);
+    for state in [SubagentState::Idle, SubagentState::Killed] {
+        old.sessions[0].state = state;
+        old.sessions[0].cleanup_state = Cleanup::Confirmed;
+        for live in [SubagentState::Running, SubagentState::Killed] {
+            later.sessions[0].state = live;
+            later.sessions[0].cleanup_state = Cleanup::Unconfirmed;
+            for (chosen, other) in [(&old, &later), (&later, &old)] {
+                let joined = Workers::join(chosen.clone(), Some(other), &parents()).unwrap();
+                let worker = joined.session("w").unwrap();
+                assert_eq!(worker.state, SubagentState::Stopping);
+                assert_eq!(worker.cleanup_state, Cleanup::Unconfirmed);
+                assert_eq!((worker.active_turn_seq, worker.turn_count), (2, 2));
+                assert_eq!(
+                    joined.turn("w", 2).unwrap().state,
+                    SubagentTurnState::Failed
+                );
+                assert_eq!(joined.capacity("runtime").total, 1);
+                assert_eq!(joined.for_revocation("account").len(), 1);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn one_open_cleanup_does_not_roll_back_another_parents_purge() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let store = start(dir).await;
+    let db = seed(dir);
+    store.insert_session(&session("second")).await.unwrap();
+    db.execute_batch(
+        "INSERT INTO subagent_sessions
+        (subagent_id,parent_session_id,child_session_id,operation_id,args_hash,owner_user_id,
+        provider_account_id,runtime_machine_id,target_machine_id,type_name,role,workspace_mode,
+        state,cleanup_state,created_at_ms,updated_at_ms)
+        VALUES('done','second','finished','op','hash','owner','account','runtime','target','worker',
+        'review','share','killed','confirmed',1,1)",
+    )
+    .unwrap();
+    let ledger = ledger(dir);
+    ledger
+        .install_core::<crate::session_rows::SessionTables>()
+        .unwrap();
+    for id in ["parent", "second"] {
+        store.delete_session(id).await.unwrap();
+    }
+    move_in(&store, dir, &ledger).await;
+    assert_eq!(store.purge_deleted(-1).await.unwrap(), 2);
+    assert_eq!(store.forget_purged_session_rows().await.unwrap(), 1);
+    assert_eq!(store.forget_purged_session_rows().await.unwrap(), 0);
+    let view = store.swarm_workers().await.unwrap();
+    assert!(view.session("done").is_none());
+    assert_eq!(view.for_revocation("account")[0].subagent_id, "w");
+    assert_eq!(view.capacity("runtime").total, 1);
 }

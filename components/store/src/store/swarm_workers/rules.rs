@@ -21,7 +21,17 @@ pub(super) fn held(s: &Session) -> bool {
 }
 
 impl WorkersView {
+    pub(super) fn all_workers(&self) -> impl Iterator<Item = &Session> {
+        self.sessions.iter().chain(&self.detached)
+    }
+
     pub(super) fn checked(self) -> Result<Self> {
+        ensure!(
+            self.detached
+                .iter()
+                .all(|s| s.state == State::Stopping && s.cleanup_state == Cleanup::Unconfirmed),
+            "invalid detached cleanup"
+        );
         for t in &self.turns {
             ensure!(self.session(&t.subagent_id).is_some(), "orphan worker turn");
         }
@@ -67,8 +77,7 @@ impl WorkersView {
     pub fn capacity(&self, machine: &str) -> Capacity {
         let mut count = Capacity::default();
         for s in self
-            .sessions
-            .iter()
+            .all_workers()
             .filter(|s| s.runtime_machine_id == machine)
         {
             count.active += usize::from(s.state.is_active());
@@ -82,8 +91,7 @@ impl WorkersView {
     #[must_use]
     pub fn for_revocation(&self, account: &str) -> Vec<&Session> {
         let mut workers: Vec<_> = self
-            .sessions
-            .iter()
+            .all_workers()
             .filter(|s| s.provider_account_id == account && held(s))
             .collect();
         workers.sort_by_key(|s| s.created_at_ms);
@@ -190,11 +198,13 @@ impl Delivery {
     pub(super) fn apply(self, n: &mut Notice, command: &str, now: i64) -> bool {
         use NoticeDeliveryState::{Accepted, Consumed, Enqueued, Unknown};
         let unconfirmed = n.state == Unknown && n.reason.as_deref() == Some("dispatch_unconfirmed");
+        let late_echo = unconfirmed
+            || (n.state == Unknown && n.reason.as_deref() == Some("restore_unconfirmed"));
         // Main clears the command when it settles an uncertain dispatch. The
         // transcript still identifies the exact completion, even after a move.
         let by_completion = n.dispatch_command_id.is_none()
             && match self {
-                Self::Accepted(_) => unconfirmed,
+                Self::Accepted(_) => late_echo,
                 Self::Consumed => n.state == Accepted && n.echo_seq.is_some(),
                 _ => false,
             };
@@ -237,7 +247,7 @@ impl Delivery {
                 n.dispatch_worker_epoch = None;
                 n.last_undelivered_key = Some(receipt_key);
             }
-            Self::Accepted(seq) if seq >= 0 && (n.state == Enqueued || unconfirmed) => {
+            Self::Accepted(seq) if seq >= 0 && (n.state == Enqueued || late_echo) => {
                 n.state = Accepted;
                 n.echo_seq.get_or_insert(seq.unsigned_abs());
                 n.reason = None;
@@ -290,121 +300,4 @@ pub(super) fn settle(req: SettleSubagentTurn, s: &mut Session, t: &mut Turn) -> 
         created_at_ms: now,
         updated_at_ms: now,
     })
-}
-
-/// After a restore neither copy can prove that an unacknowledged effect never
-/// ran. Keep the cleanup obligation. Never restart a turn or dispatch a notice.
-pub(super) fn uncertain(mut kept: WorkersView, other: Option<&WorkersView>) -> WorkersView {
-    // A reused ID with a different child or start is not proof of cleanup.
-    let mut matched = std::collections::BTreeSet::new();
-    let mut killed = std::collections::BTreeSet::new();
-    for s in &mut kept.sessions {
-        let prior = other
-            .and_then(|rows| rows.session(&s.subagent_id))
-            .filter(|old| {
-                old.child_session_id == s.child_session_id
-                    && old.parent_session_id == s.parent_session_id
-                    && old.operation_id == s.operation_id
-                    && old.args_hash == s.args_hash
-            });
-        if let Some(old) = prior {
-            matched.insert(s.subagent_id.as_str());
-            if old.state == State::Killed
-                && (s.state != State::Killed || old.cleanup_state == Cleanup::Confirmed)
-            {
-                s.state = State::Killed;
-                s.cleanup_state = old.cleanup_state;
-                s.killed_at_ms = old.killed_at_ms.or(s.killed_at_ms);
-            }
-        }
-        if s.state == State::Killed {
-            killed.insert(s.subagent_id.as_str());
-        } else if s.state.is_active()
-            || (held(s)
-                && prior.is_some_and(|old| old.state.is_active() || old.state == State::Stopping))
-        {
-            s.state = State::Stopping;
-            s.cleanup_state = Cleanup::Unconfirmed;
-        }
-    }
-    for t in &mut kept.turns {
-        let prior = other
-            .and_then(|rows| rows.turn(&t.subagent_id, t.turn_seq))
-            .filter(|old| {
-                matched.contains(t.subagent_id.as_str())
-                    && old.operation_id == t.operation_id
-                    && old.args_hash == t.args_hash
-            });
-        if let Some(old) = prior {
-            if old.state == SubagentTurnState::Stopped {
-                t.state = SubagentTurnState::Stopped;
-                t.finished_at_ms = old.finished_at_ms.or(t.finished_at_ms);
-            }
-            if old.cancel_operation_id.is_some()
-                && (t.cancel_operation_id.is_none()
-                    || (t.cancel_operation_id == old.cancel_operation_id
-                        && old.cancel_state.as_deref() == Some("settled")))
-            {
-                t.cancel_operation_id.clone_from(&old.cancel_operation_id);
-                t.cancel_requested_at_ms = old.cancel_requested_at_ms;
-                t.cancel_error.clone_from(&old.cancel_error);
-            }
-        }
-        if matches!(
-            t.state,
-            SubagentTurnState::Starting | SubagentTurnState::Running
-        ) {
-            if killed.contains(t.subagent_id.as_str()) {
-                t.state = SubagentTurnState::Stopped;
-            } else {
-                t.state = SubagentTurnState::Failed;
-                t.error = Some("worker outcome unknown after restore".into());
-            }
-        }
-        if t.cancel_operation_id.is_some() {
-            t.cancel_state = Some("settled".into());
-        }
-    }
-    for n in &mut kept.notices {
-        if n.state == NoticeDeliveryState::Consumed {
-            continue;
-        }
-        let prior = other.and_then(|rows| {
-            rows.notices.iter().find(|old| {
-                old.completion_id == n.completion_id
-                    && old.parent_session_id == n.parent_session_id
-                    && old.clear_generation == n.clear_generation
-            })
-        });
-        if let Some(old) = prior.filter(|old| old.state == NoticeDeliveryState::Consumed) {
-            n.state = NoticeDeliveryState::Consumed;
-            n.reason.clone_from(&old.reason);
-            n.echo_seq = old.echo_seq.or(n.echo_seq);
-            continue;
-        }
-        if n.state != NoticeDeliveryState::Enqueued {
-            continue;
-        }
-        if killed.contains(n.subagent_id.as_str()) {
-            n.state = NoticeDeliveryState::Consumed;
-            n.reason = Some("subagent_killed".into());
-            continue;
-        }
-        // A later claim may exist only on the side being discarded.
-        if let Some(prior) = prior
-            && n.dispatch_started_at_ms.is_none()
-            && n.dispatch_command_id.is_none()
-            && n.dispatch_worker_epoch.is_none()
-            && n.echo_seq.is_none()
-        {
-            n.dispatch_started_at_ms = prior.dispatch_started_at_ms;
-            n.dispatch_command_id.clone_from(&prior.dispatch_command_id);
-            n.dispatch_worker_epoch
-                .clone_from(&prior.dispatch_worker_epoch);
-            n.echo_seq = prior.echo_seq;
-        }
-        n.state = NoticeDeliveryState::Unknown;
-        n.reason = Some("restore_unconfirmed".into());
-    }
-    kept
 }

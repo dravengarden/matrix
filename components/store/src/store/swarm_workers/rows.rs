@@ -2,7 +2,27 @@ use super::*;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
-pub(super) const MAIN: [&str; 3] = ["subagent_sessions", "subagent_turns", "subagent_notices"];
+pub(super) const MAIN: [&str; 4] = [
+    "subagent_sessions",
+    "subagent_turns",
+    "subagent_notices",
+    "swarm_worker_cleanup",
+];
+
+/// Only a host opening this dark domain needs the fallback for parents that
+/// do not exist in the restored file. Create it before installing guards.
+pub(super) async fn prepare(store: &Store) -> Result<()> {
+    let StorageBackend::Sqlite(db) = &store.backend else {
+        anyhow::bail!("workers require SQLite")
+    };
+    sql::query(
+        "CREATE TABLE IF NOT EXISTS swarm_worker_cleanup(
+        identity TEXT PRIMARY KEY, entry TEXT NOT NULL) STRICT",
+    )
+    .execute(&db.pool)
+    .await?;
+    Ok(())
+}
 
 impl CoreTables for Workers {
     const NAME: &'static str = "swarm_workers";
@@ -38,6 +58,10 @@ impl CoreTables for Workers {
             ON core_swarm_workers_sessions(json_extract(entry,'$.child_session_id'));
         CREATE UNIQUE INDEX core_swarm_workers_turn_operation
             ON core_swarm_workers_turns(id,json_extract(entry,'$.operation_id'));
+    ", "
+        CREATE TABLE core_swarm_workers_cleanup(
+            identity TEXT PRIMARY KEY, entry TEXT NOT NULL
+        ) STRICT;
     "];
 }
 
@@ -109,6 +133,14 @@ impl Domain for Workers {
         };
         let mut tx = sql::begin(&db.pool).await?;
         let rows = WorkersView {
+            detached: sql::query_scalar::<_, String>(
+                "SELECT entry FROM swarm_worker_cleanup ORDER BY identity",
+            )
+            .fetch_all(&mut *tx)
+            .await?
+            .iter()
+            .map(|s| decode(s))
+            .collect::<Result<_>>()?,
             sessions: main_rows(&mut tx, MAIN[0], "subagent_id").await?,
             turns: main_rows(&mut tx, MAIN[1], "subagent_id,turn_seq").await?,
             notices: main_rows(&mut tx, MAIN[2], "completion_id").await?,
@@ -119,6 +151,10 @@ impl Domain for Workers {
 
     fn read(db: &Connection) -> Result<WorkersView> {
         WorkersView {
+            detached: entries(
+                db,
+                "SELECT entry FROM core_swarm_workers_cleanup ORDER BY identity",
+            )?,
             sessions: entries(
                 db,
                 "SELECT entry FROM core_swarm_workers_sessions ORDER BY id",
@@ -136,6 +172,12 @@ impl Domain for Workers {
     }
 
     fn write(tx: &CoreTx<'_, Self>, rows: &WorkersView, at_ms: i64) -> Result<()> {
+        for s in &rows.detached {
+            tx.execute(
+                "INSERT INTO core_swarm_workers_cleanup VALUES(?,?)",
+                rusqlite::params![recovery::identity(s), serde_json::to_string(s)?],
+            )?;
+        }
         for s in &rows.sessions {
             tx.execute(
                 "INSERT INTO core_swarm_workers_sessions VALUES(?,?)",
@@ -172,6 +214,7 @@ impl Back for Workers {
         "core_swarm_workers_notices",
         "core_swarm_workers_turns",
         "core_swarm_workers_sessions",
+        "core_swarm_workers_cleanup",
         "core_swarm_workers_moved",
     ];
     fn for_main(db: &Connection) -> Result<WorkersView> {
@@ -197,6 +240,19 @@ impl Back for Workers {
             table(MAIN[0], &["subagent_id"], &rows.sessions)?,
             table(MAIN[1], &["subagent_id", "turn_seq"], &rows.turns)?,
             table(MAIN[2], &["completion_id"], &rows.notices)?,
+            Table {
+                name: MAIN[3],
+                key: &["identity"],
+                kept: &[],
+                rows: rows
+                    .detached
+                    .iter()
+                    .map(|s| {
+                        let entry = serde_json::to_string(s)?;
+                        Ok(serde_json::json!({"identity": recovery::identity(s), "entry": entry}))
+                    })
+                    .collect::<Result<_>>()?,
+            },
         ])
     }
 }

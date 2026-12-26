@@ -17,6 +17,7 @@ use crate::{
 use anyhow::{Context as _, Result, ensure};
 
 mod changes;
+mod recovery;
 mod restore;
 mod rows;
 mod rules;
@@ -28,9 +29,12 @@ pub use rules::{Cancellation, Delivery};
 
 // Release blocker. These tables hold every durable subagent. Before assigning a
 // released format, route start, new turn, running, stopping (one and all),
-// killed, failed, Clear and notice withdrawal through Home. Include admission,
-// capacity, revocation and atomic queue repair in the same cutover. Moving
-// earlier would fence the only working Stop and Clear implementations.
+// confirmed kill, failed, Clear and notice withdrawal through Home. Confirmed
+// kill must also retire detached cleanup obligations. Wire proven non-delivery
+// to atomic queue repair, and trusted late echoes to both uncertainty reasons.
+// Admission must use the unique parent/operation, child and worker/operation
+// indexes. Route capacity and revocation through this view before fencing Main.
+// No move before session settlement and its purge support are on main.
 const _: () = assert!(
     ledger_format::SWARM_WORKERS >= ledger_format::PROVISIONAL,
     "finish the durable worker lifecycle before releasing Swarm worker storage"
@@ -45,6 +49,8 @@ pub struct WorkersView {
     sessions: Vec<Session>,
     turns: Vec<Turn>,
     notices: Vec<Notice>,
+    // Cleanup only. No parent FK, dispatch, prompt or replayable turn.
+    detached: Vec<Session>,
 }
 
 impl Store {
@@ -64,6 +70,7 @@ impl Store {
     /// # Errors
     /// Missing, unreadable or contradictory move evidence.
     pub async fn locate_swarm_workers(&self, home: Option<PathBuf>) -> Result<()> {
+        rows::prepare(self).await?;
         self.locate_domain::<Workers>(home).await?;
         self.worker_place().await?;
         Ok(())
