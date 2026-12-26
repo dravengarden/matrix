@@ -407,22 +407,19 @@ impl Source<'_> {
         let query = format!(
             "SELECT b.resource_revision,b.agent_id FROM agent_{table} b JOIN agents a ON a.owner_user_id=b.owner_user_id AND a.id=b.agent_id AND a.current_revision=b.agent_revision WHERE b.owner_user_id=$1 AND b.resource_id=$2 AND NOT a.archived ORDER BY b.agent_id,b.resource_revision"
         );
-        match self.place.home() {
-            Some(home) => {
-                let bound = vec![owner.to_owned().into(), id.to_owned().into()];
-                let rows: Vec<(i64, String)> = ledger::fetch_all(home, &query, bound).await?;
-                for (revision, agent) in rows {
-                    each(revision, agent);
-                }
+        if let Some(home) = self.place.home() {
+            let bound = vec![owner.to_owned().into(), id.to_owned().into()];
+            let rows: Vec<(i64, String)> = ledger::fetch_all(home, &query, bound).await?;
+            for (revision, agent) in rows {
+                each(revision, agent);
             }
-            None => {
-                let mut rows = sql::query_as::<_, (i64, String)>(&query)
-                    .bind(owner)
-                    .bind(id)
-                    .fetch(&self.main.pool);
-                while let Some((revision, agent)) = rows.try_next().await? {
-                    each(revision, agent);
-                }
+        } else {
+            let mut rows = sql::query_as::<_, (i64, String)>(&query)
+                .bind(owner)
+                .bind(id)
+                .fetch(&self.main.pool);
+            while let Some((revision, agent)) = rows.try_next().await? {
+                each(revision, agent);
             }
         }
         Ok(())
