@@ -351,6 +351,10 @@ impl Domain for WatchTables {
     /// Each with the session that waits.
     type Rows = Vec<(String, Watch)>;
 
+    fn main_tables() -> Vec<String> {
+        vec!["peer_watches".into()]
+    }
+
     fn place(store: &Store) -> &Place<Self> {
         &store.moved.watches
     }

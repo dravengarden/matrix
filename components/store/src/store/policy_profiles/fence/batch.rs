@@ -244,24 +244,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
-    async fn postgres_batch_answers_like_the_single_reads() {
-        const UNLINK: &str = "DO $$ DECLARE c record; BEGIN FOR c IN SELECT conname FROM pg_constraint WHERE conrelid='session_policy_intents'::regclass AND contype='f' LOOP EXECUTE format('ALTER TABLE session_policy_intents DROP CONSTRAINT %I', c.conname); END LOOP; END $$";
-        let url = std::env::var("MATRIX_TEST_POSTGRES_URL").unwrap();
-        let (_dir, store) = store_at(&url, &MIXED[..6]).await;
-        // Startup reads the same rows through the policy check.
-        store.load_startup_sessions(&HashSet::new()).await.unwrap();
-        second_agent_contract(&store).await;
-        execute(&store, "DELETE FROM session_agents WHERE agent_no=2").await;
-        bad_row_contract(&store, UNLINK).await;
-        let pins = HashSet::new();
-        let refused = store.load_startup_sessions(&pins).await.err().unwrap();
-        assert_eq!(refused.to_string(), "pending_policy_intent");
-        execute(&store, "DELETE FROM session_policy_intents").await;
-        assert!(store.load_startup_sessions(&pins).await.is_err());
-    }
-
-    #[tokio::test]
     async fn a_row_that_does_not_decode_refuses_only_its_own_session() {
         let ids = ["a", "damaged", "z"];
         let (_dir, store) = store(&ids).await;

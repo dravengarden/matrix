@@ -430,43 +430,6 @@ async fn a_catalog_that_cannot_be_read_is_an_error_for_everybody() {
     assert_eq!(store.agent(owner, "agt-old").await.unwrap(), Some(agent));
 }
 
-/// The same with the main Store in PostgreSQL.
-mod postgres {
-    use super::*;
-
-    #[tokio::test(flavor = "multi_thread")]
-    #[ignore = "requires isolated PostgreSQL"]
-    async fn postgres_both_places_give_the_same_answers() {
-        check_both_places_give_the_same_answers().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    #[ignore = "requires isolated PostgreSQL"]
-    async fn postgres_a_change_whose_caller_has_gone_reaches_the_copy() {
-        check_a_change_whose_caller_has_gone_reaches_the_copy().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    #[ignore = "requires isolated PostgreSQL"]
-    async fn postgres_a_copy_that_differs_is_repaired() {
-        check_a_copy_that_differs_is_repaired().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    #[ignore = "requires isolated PostgreSQL"]
-    async fn postgres_a_change_that_only_the_ledger_has_is_finished_at_the_next_use() {
-        let finished = finish(false, 100..101).await;
-        assert!(finished[0] > 3 && finished[1] > 1, "{finished:?}");
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    #[ignore = "requires isolated PostgreSQL"]
-    async fn postgres_a_change_that_only_the_ledger_has_is_finished_at_the_next_start() {
-        let finished = finish(true, 100..101).await;
-        assert!(finished[0] > 3 && finished[1] > 1, "{finished:?}");
-    }
-}
-
 /// Prints counts, digests and times only. The rows are private, so no
 /// assertion may show them.
 #[tokio::test(flavor = "multi_thread")]

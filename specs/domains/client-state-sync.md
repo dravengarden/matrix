@@ -244,7 +244,6 @@ checks `metadata_revision`, and a create expects 0.
   matches the dataset. Every row is owner-scoped.
 
 - Verified-by: `test:components/store/src/store/draft_documents/tests.rs::sqlite_documents_preserve_conflicts_replay_and_ownership`
-- Verified-by: `check:test-postgres`
 - Verified-by: `test:components/store/src/store/draft_documents/tests.rs::draft_trash_purged_op_replay_restore_receipt_and_rollback_collision`
 - Verified-by: `test:components/store/src/store/draft_documents/tests.rs::r3_tombstone_survives_absent_doc_and_offline_write_conflicts_after_rollback`
 - Verified-by: `test:web/src/productSyncDatabase.test.ts::discardDocumentIf keeps an outbox with concurrent pending edits and retires when clean`

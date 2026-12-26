@@ -1,9 +1,7 @@
-//! Where the cache events are: with the facts of Evals. On PostgreSQL that is
-//! the same table as before. On SQLite it is `evals.sqlite`.
+//! Where the cache events are: with the facts of Evals, in `evals.sqlite`.
 use anyhow::{Context as _, Result};
 use sqlx::SqlitePool;
 
-use super::super::StorageBackend;
 use super::super::eval_facts::EvalLedger;
 use super::{RETENTION_MS, Store, sql};
 
@@ -42,12 +40,10 @@ impl Store {
     /// written to the main database in between. The rows there stay until they
     /// expire.
     async fn copy_cache_events(&self, ledger: &EvalLedger) -> Result<()> {
-        if let (StorageBackend::Sqlite(main), EvalLedger::Sqlite(evals)) = (&self.backend, ledger) {
-            let since = chrono::Utc::now().timestamp_millis() - RETENTION_MS;
-            let copied = copy(&main.pool, evals.writer(), since).await?;
-            if copied > 0 {
-                tracing::info!(rows = copied, "copied cache events to evals.sqlite");
-            }
+        let since = chrono::Utc::now().timestamp_millis() - RETENTION_MS;
+        let copied = copy(&self.sqlite().pool, ledger.writer(), since).await?;
+        if copied > 0 {
+            tracing::info!(rows = copied, "copied cache events to evals.sqlite");
         }
         Ok(())
     }
@@ -55,7 +51,7 @@ impl Store {
     /// The first `sess-N` after those of the cache events in `evals.sqlite`.
     /// The backend counts those of its own database.
     pub(in crate::store) async fn next_number_of_cache_events(&self) -> Result<u64> {
-        let Ok(EvalLedger::Sqlite(evals)) = self.eval_ledger() else {
+        let Ok(evals) = self.eval_ledger() else {
             return Ok(1);
         };
         let max: Option<i64> = sql::query_scalar(
