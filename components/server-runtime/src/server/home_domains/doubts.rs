@@ -16,6 +16,7 @@ use crate::{
 pub enum Doubt {
     Holds,
     Machines,
+    Usage,
 }
 
 /// What is in doubt now, by domain. Empty while everything is where it should be.
@@ -23,10 +24,13 @@ pub enum Doubt {
 /// # Errors
 /// When the main Store cannot be read.
 pub async fn shown(store: &Store) -> anyhow::Result<Map<String, Value>> {
-    let doubts = [
+    let mut doubts = vec![
         ("holds", store.holds_doubt().await?),
         ("machines", store.machines_doubt().await?),
     ];
+    if crate::ledger_format::READER >= crate::ledger_format::USAGE {
+        doubts.push(("usage", store.usage_doubt().await?));
+    }
     let doubts = doubts.into_iter().filter_map(|(name, difference)| {
         let shown = json!({"place": "in_doubt", "difference": difference?});
         Some((name.to_owned(), shown))
@@ -56,6 +60,14 @@ pub async fn settle(
     let settled = tokio::spawn(async move {
         match doubt {
             Doubt::Holds => controls::settle_holds(&state.accounts, keep, &accept).await,
+            Doubt::Usage => {
+                state
+                    .store
+                    .as_ref()
+                    .context("no store")?
+                    .settle_usage(keep, &accept)
+                    .await
+            }
             Doubt::Machines => {
                 let store = state.store.as_ref().context("no store")?;
                 store.settle_machines(keep, &accept).await

@@ -75,11 +75,8 @@ pub use auth_generation_retention::{NativeAuthRetentionSnapshot, SessionAuthGene
 pub mod automations;
 pub mod background_commands;
 mod browser_devices;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the first domain comes with its move")
-)]
 mod by_session;
+pub use by_session::{Stay as SessionStay, session_context_home};
 mod cardea_operations;
 pub mod child_capacity;
 mod context_start;
@@ -93,7 +90,13 @@ pub use eval_facts::events_map::sources as eval_sources;
 pub mod experiments;
 pub mod in_flight_prompts;
 mod ledger_images;
+pub use ledger_images::ImageReader;
 mod ledger_place;
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "no writer until session migration ends")
+)]
+mod small_homes;
 pub use in_flight_prompts::{
     InFlightPromptMutation, InFlightPromptOp, PersistedInFlightRow, PersistedInFlightState,
     apply_mutation_to_state, apply_op_to_state, encode_persisted_in_flight_state,
@@ -167,10 +170,12 @@ mod workspace_documents;
 pub use core_security::HandoffPoint;
 pub mod cache_events;
 mod plugin_installations;
+pub mod plugin_journals;
 mod plugin_operations;
 pub use plugin_installations::{InstallJournalFull, InstallNotWritten};
 pub use plugin_operations::PluginOperationPage;
 pub use plugin_operations::UninstallPreEffectRefusal;
+pub mod quota_admission;
 mod reset_actions;
 pub use reset_actions::{ProviderActionLog, ScheduledProviderAction};
 mod read_only;
@@ -1034,6 +1039,7 @@ pub use auth::place::AuthUnavailable;
 pub use auth::{file as auth_file, switch as auth_switch};
 pub mod cardea_v4;
 pub mod library;
+pub mod machine_commands;
 pub mod machines;
 pub mod push_subscriptions;
 #[cfg(test)]

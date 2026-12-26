@@ -70,6 +70,7 @@ impl Started {
             Domain::Library => store.library_place().await,
             Domain::SignIns => store.sign_ins_place(),
             Domain::Work => store.work_place().await,
+            Domain::Usage => store.usage_place().await,
         })
     }
 

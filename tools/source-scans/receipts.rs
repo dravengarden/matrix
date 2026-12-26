@@ -54,8 +54,12 @@ fn the_statements_on_receipts_are_in_known_files() {
             "ledger_tests.rs",
             "ledger_tests.rs",
             "lost_sign_ins.rs",
+            "model_audit_tests.rs",
             // Reads the marks of moved work.
             "moved.rs",
+            "movement.rs",
+            // Checks the Usage move and return marks together.
+            "moving.rs",
             // The catalog's tests, which read and break its own marks.
             "orders.rs",
             "place_tests.rs",
