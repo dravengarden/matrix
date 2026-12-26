@@ -104,13 +104,13 @@ pub(in crate::store) fn archive_copy(
     let at = copy["at_ms"].as_i64().context("a copy without its time")?;
     copy[UNTIL] = at.saturating_add(KEPT_MS).into();
     let manifest = staged.path().join("choice.json");
-    let mut file = fs::File::options()
+    let mut choice = fs::File::options()
         .create_new(true)
         .write(true)
         .mode(0o600)
         .open(&manifest)?;
-    serde_json::to_writer(&mut file, &copy)?;
-    file.sync_all()?;
+    serde_json::to_writer(&mut choice, &copy)?;
+    choice.sync_all()?;
     lease.sync_all()?;
     let path = directory.join(format!("{domain}-{}", uuid::Uuid::new_v4()));
     fs::rename(staged.path(), &path)?;

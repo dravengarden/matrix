@@ -821,7 +821,8 @@ async fn after_delete_sqlite(
 
 /// Delete one session whose purge the ledger has decided. Its rows here can be old, so
 /// nothing about its worktree and its conversations is read from them. `deleted_at_ms` if
-/// it has to be this very deletion.
+/// it has to be this very deletion. The facts of its turns are in another file and are
+/// kept before `tx` begins, see `begin_purge_of`.
 pub(super) async fn delete_decided_sqlite(
     tx: &mut Transaction<'_, Sqlite>,
     id: &str,
@@ -831,7 +832,6 @@ pub(super) async fn delete_decided_sqlite(
 ) -> Result<()> {
     let purging = [id.to_owned()];
     seal_purged_sqlite(tx, &purging, now_ms).await?;
-    crate::store::turn_cache_facts::project_missing_for_session_sqlite(tx, id).await?;
     let purged: Vec<(String, Option<String>)> = sql::query_as(
         "DELETE FROM sessions WHERE id=$1 AND ($2 IS NULL OR deleted_at_ms=$2) \
          RETURNING id, owner_user_id",
