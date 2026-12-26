@@ -31,7 +31,9 @@ mapfile -d '' files < <(find "${roots[@]}" -name node_modules -prune -o -type f 
 tsc -p actors/tsconfig.json
 oxlint --disable-nested-config --type-aware --tsconfig actors/tsconfig.json -c actors/oxlint.json "${files[@]}"
 if [[ -z ${1:-} ]]; then
-  bun test ./contract ./tools/pack-gate ./contracts/actor-sdk-v1 ./tools/replay-supervisor-strategy_test.ts ./actors
+  fixture=components/server-runtime/src/pack_views
+  bun contract/build.ts "$fixture" --check
+  bun test "./$fixture/contract.test.ts" ./contract ./tools/pack-gate ./contracts/actor-sdk-v1 ./tools/replay-supervisor-strategy_test.ts ./actors
 else
   timeout 5s bun test "${packs[0]}"
 fi
