@@ -33,6 +33,9 @@ async fn dispatch_in_places<T, F>(
 {
     let mut dispatches = tokio::task::JoinSet::new();
     loop {
+        // Looked at once: between two looks a session actor can free the last place, and
+        // then neither branch would wait for anything.
+        let free = places.available_permits() > 0;
         let req = tokio::select! {
             biased;
             changed = shutdown.changed() => {
@@ -43,9 +46,9 @@ async fn dispatch_in_places<T, F>(
                 if let Some(Err(error)) = result { tracing::error!(%error, "dispatch task failed"); }
                 continue;
             }
-            req = rx.recv(), if places.available_permits() > 0 => req,
+            req = rx.recv(), if free => req,
             // Only to look again. A place is taken with a prompt in hand.
-            _ = places.acquire(), if places.available_permits() == 0 => continue,
+            _ = places.acquire(), if !free => continue,
         };
         let Some(req) = req else { break };
         // At once, unless a session actor just took the last one. The place
@@ -1400,6 +1403,7 @@ mod sol_delivery_tests {
 #[cfg(test)]
 mod place_tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
     use tokio::sync::Semaphore;
 
@@ -1494,6 +1498,30 @@ mod place_tests {
         fake.task.await.unwrap();
         assert_eq!(fake.started.lock().len(), 40);
         assert_eq!(fake.places.available_permits(), 32);
+    }
+
+    /// Session actors take and free all places all the time, on another thread.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_place_that_comes_free_at_any_moment_wakes_the_dispatcher() {
+        let fake = Fake::start();
+        fake.finish.add_permits(1_000_000);
+        let (places, over) = (Arc::clone(&fake.places), Arc::new(AtomicBool::new(false)));
+        let ended = Arc::clone(&over);
+        let others = std::thread::spawn(move || {
+            while !ended.load(Ordering::Relaxed) {
+                drop(places.try_acquire_many(32));
+            }
+        });
+        let until = tokio::time::Instant::now() + Duration::from_secs(3);
+        let mut slept = false;
+        while !slept && tokio::time::Instant::now() < until {
+            // It holds 100, so this waits only for a dispatcher that sleeps.
+            let sent = tokio::time::timeout(Duration::from_secs(10), fake.tx.send(1));
+            slept = sent.await.is_err();
+        }
+        over.store(true, Ordering::Relaxed);
+        others.join().unwrap();
+        assert!(!slept, "the dispatcher sleeps beside free places");
     }
 
     #[tokio::test(start_paused = true)]
