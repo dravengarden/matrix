@@ -38,11 +38,11 @@ use crate::{
     supervisor::p10::EgressVendor,
 };
 
-/// Prompts read from the ledger at once. Those that wait for their account must not
-/// hide the ones behind them.
-const BATCH: usize = 512;
+/// Prompts read from the ledger at once. If all of them wait for others, twice as many
+/// are read: they must not hide the ones behind them.
+pub(super) const BATCH: usize = 64;
 
-/// Between two looks whether the account has room for another turn.
+/// Between two looks whether the queue of the account lets the prompt leave.
 const LOOK_AGAIN: Duration = Duration::from_secs(1);
 
 /// Least time from a refusal to the next offer, for the session and, when the
@@ -62,14 +62,6 @@ pub const ACCOUNT_REFUSED: &str = "account_refused";
 pub struct Line {
     pub provider: String,
     pub account: String,
-}
-
-/// The queue of an account whose prompts leave one at a time.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AccountQueue {
-    pub account: String,
-    /// Another turn of the account may run now.
-    pub has_room: bool,
 }
 
 /// When a session or an account last refused.
@@ -197,10 +189,9 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
         let mut shutdown = offer.shutdown.clone();
         // Without a place nothing is claimed, so the prompt is still certainly
         // unsent when the process stops here. The same goes for one whose account
-        // has no room; the handler looks again when it has the account's turn.
+        // does not let it leave yet; the handler asks once more.
         let place = loop {
-            let full = (offer.handler.queue(&effect.actor)).is_some_and(|it| !it.has_room);
-            let waits = full && !offer.stale;
+            let waits = !offer.stale && !offer.handler.may_leave(&effect.actor);
             tokio::select! {
                 biased;
                 _ = shutdown.wait_for(|stop| *stop) => return None,
@@ -240,23 +231,25 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
         let mut active = BTreeMap::new();
         // Until everything from before this process went back.
         let mut earlier = true;
+        let mut batch = BATCH;
         loop {
             committed.borrow_and_update();
             let mut wait = POLL;
-            match self.due_effects(&handlers, Lane::Sessions, BATCH).await {
+            match self.due_effects(&handlers, Lane::Sessions, batch).await {
                 Ok(due) => {
                     if earlier && due.is_empty() && running.is_empty() {
                         earlier = false;
                     }
+                    let (more, before) = (due.len() == batch, active.len());
                     for effect in due {
                         let Some(handler) = handlers.get(&effect.component, &effect.kind) else {
                             continue;
                         };
-                        let queue = handler.queue(&effect.actor).map(|it| it.account);
-                        let before = |(actor, _, other): &(String, String, Option<String>)| {
+                        let queue = handler.queue(&effect.actor);
+                        let ahead = |(actor, _, other): &(String, String, Option<String>)| {
                             *actor == effect.actor || queue.is_some() && *other == queue
                         };
-                        if active.values().any(before) {
+                        if active.values().any(ahead) {
                             continue;
                         }
                         let offer = Offer {
@@ -274,6 +267,11 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
                         let task = self.clone().offer(effect, offer, Arc::clone(&places));
                         active.insert(running.spawn(task).id(), who);
                     }
+                    if more && active.len() == before {
+                        batch = batch.saturating_mul(2);
+                        continue;
+                    }
+                    batch = BATCH;
                 }
                 Err(error) => {
                     tracing::error!(%error, "session prompt scheduling failed");

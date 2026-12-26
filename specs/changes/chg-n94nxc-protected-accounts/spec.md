@@ -200,6 +200,10 @@ Waiting for a release is not included.
 release moves sessions and changes the boundary at once. **The first Codex sessions wait
 for none of this.**
 
+**Holds in two releases.** A hold of a provider that only the table names is first read
+and enforced, and stored only by a later release. So the release before the one that
+stores it knows it, and going back loses no hold.
+
 ### Conditions of Stage 8
 
 They are also in chg-n24pzc. Each needs its test before the two refusals for those
@@ -208,7 +212,9 @@ sessions are taken out.
 1. **One account, one queue.** The lane of the actors keeps the rule of chg-n24pzc for
    the whole account and not only for each session: prompts of one protected account
    leave one at a time, in queue order, together with those of the Hub, and never more
-   turns run side by side than the recorded peak. The test uses the real lane, several
+   turns run side by side than the recorded peak. This counts all turns, whoever has
+   them, from when a prompt of an actor waits until its turn ends. An account that only
+   has sessions of the Hub keeps its present rule, without a peak. The test uses the real lane, several
    sessions of one account with workers that already run, and sessions of the Hub beside
    them.
 2. **One reservation for overdue timers.** The scheduler of the Hub and the actors take
@@ -294,7 +300,8 @@ Before protected sessions move, the lane of the actors and the Hub MUST share th
 and the peak of an account, and MUST take the turn of its overdue timers in one step.
 
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/actor/one_queue.rs::prompts_of_actors_wait_for_room_and_keep_their_order`
-- Verified-by: `test:src/core/account_queue_tests.rs::the_prompt_of_an_actor_leaves_alone_and_in_order`
+- Verified-by: `test:src/core/account_queue_tests.rs::prompts_of_both_leave_one_at_a_time_in_order`
+- Verified-by: `test:src/core/account_queue_tests.rs::with_actors_no_more_turns_run_than_before`
 - Verified-by: `test:src/core/hub_wakeup_tests.rs::a_timer_of_the_hub_and_one_of_an_actor_never_fire_together`
 
 ## Verification

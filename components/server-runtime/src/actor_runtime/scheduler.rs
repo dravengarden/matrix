@@ -23,7 +23,7 @@ use super::{
     driver::{IDLE, backoff_ms},
     effects::Sent,
     now_ms,
-    session_lane::{AccountQueue, Line, STOP_WAIT},
+    session_lane::{Line, STOP_WAIT},
 };
 use crate::actor_ledger::{
     Authority, EffectClass, EffectOutcome, ExecutionState, HomeWriter, LedgerReads,
@@ -125,8 +125,13 @@ pub trait EffectHandler: Send + Sync + 'static {
 
     /// The queue of its account, if the prompts of all its sessions leave one at a
     /// time.
-    fn queue(&self, _actor: &str) -> Option<AccountQueue> {
+    fn queue(&self, _actor: &str) -> Option<String> {
         None
+    }
+
+    /// Whether that queue lets its prompt leave now. If not, asking keeps its place.
+    fn may_leave(&self, _actor: &str) -> bool {
+        true
     }
 
     /// Whether an orderly stop waits a few seconds for a running dispatch

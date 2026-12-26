@@ -19,8 +19,7 @@ use super::{PREFIX, Text, inbox};
 use crate::{
     actor_ledger::{EffectOutcome, Ledger, LocalCas},
     actor_runtime::{
-        ACCOUNT_REFUSED, AccountQueue, EffectHandler, EffectReply, EffectRequest, Line, PASSES,
-        UNSTARTED,
+        ACCOUNT_REFUSED, EffectHandler, EffectReply, EffectRequest, Line, PASSES, UNSTARTED,
     },
     core::{
         ATTEMPT_TAKEN, ActorPrompt, ActorPromptEnd, ActorPromptWait, Of, attempt_cmid, wait_reason,
@@ -331,18 +330,7 @@ impl Prompts {
             Ok(text) => text.context("the prompt has no text")?,
             Err(error) => return Ok(refused(&error.to_string())),
         };
-        let mut shutdown = self.state.shutdown.clone();
-        let turn = tokio::select! {
-            biased;
-            _ = shutdown.wait_for(|stop| *stop) => {
-                return Ok(not_offered("the Controller is stopping"));
-            }
-            turn = timeout_at(until, self.state.hub.send_alone(&session)) => turn,
-        };
-        let Ok(turn) = turn else {
-            return Ok(not_offered("other prompts of this account leave first"));
-        };
-        let Some(turn) = turn else {
+        let Some(turn) = self.state.hub.leave_from_actor(&session) else {
             return Ok(not_offered(wait_reason::TURNS_FULL));
         };
         let begun = self.state.hub.begin_actor_prompt(
@@ -406,14 +394,15 @@ impl EffectHandler for Prompts {
         })
     }
 
-    fn queue(&self, actor: &str) -> Option<AccountQueue> {
+    fn queue(&self, actor: &str) -> Option<String> {
         let session = actor.strip_prefix(PREFIX)?;
         let account = self.state.hub.queued_account(session)?;
-        let has_room = self.state.hub.has_room_for_turn(session, &account);
-        Some(AccountQueue {
-            account: format!("{} {}", account.0, account.1),
-            has_room,
-        })
+        Some(format!("{} {}", account.0, account.1))
+    }
+
+    fn may_leave(&self, actor: &str) -> bool {
+        let session = actor.strip_prefix(PREFIX);
+        session.is_none_or(|session| self.state.hub.actor_may_leave(session))
     }
 
     fn dispatch(&self, request: EffectRequest) -> BoxFuture<'_, Result<EffectReply>> {

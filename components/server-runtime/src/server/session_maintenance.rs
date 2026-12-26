@@ -595,8 +595,10 @@ fn retry_waiting_sessions(
             {
                 continue;
             }
+            // Last of all, so that one that cannot go anyway keeps no place there.
+            let in_line = || actor.is_none() && !state.hub.hub_may_leave(&meta.id);
             if holds_worker_slot(&state.runtime_router, meta) {
-                if !runtime_connected(state, &meta.machine_id) {
+                if !runtime_connected(state, &meta.machine_id) || in_line() {
                     continue;
                 }
             } else {
@@ -607,6 +609,7 @@ fn retry_waiting_sessions(
                 if session_reclaim::decisions(&meta.machine_id)
                     .try_lock_owned()
                     .is_err()
+                    || in_line()
                     || !resumed.insert(meta.machine_id.clone())
                 {
                     continue;

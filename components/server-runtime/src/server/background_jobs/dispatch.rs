@@ -21,29 +21,29 @@ pub async fn run_dispatcher(
     tracing::info!("dispatcher shutting down (channel closed)");
 }
 
-/// Send a prompt of the Hub in the queue of its account, if that has one.
+/// Send a prompt of the Hub in the queue of its account, if that has one. One that
+/// has to wait goes back at once: here it would take the place of other accounts.
 async fn dispatch_in_queue(state: Arc<AppState>, req: DispatchReq) {
-    let (hub, session) = (state.hub.clone(), req.session_id.clone());
-    let back = |req: DispatchReq| {
+    let Some(_leaves) = state.hub.leave_from_hub(&req.session_id) else {
+        let reason = format!(
+            "{}{}",
+            session_maintenance::WAIT_PREFIX,
+            wait_reason::TURNS_FULL
+        );
         retain_failed_dispatch(
-            &hub,
+            &state.hub,
             req.session_id,
             req.text,
             req.content,
             req.cmid,
             req.origin,
             req.initiator,
-            &format!(
-                "{}{}",
-                session_maintenance::WAIT_PREFIX,
-                wait_reason::TURNS_FULL
-            ),
+            &reason,
             req.explicit,
         );
+        return;
     };
-    if let Some((_turn, req)) = hub.send_by_hub(&session, req, back).await {
-        dispatch_one(state, req).await;
-    }
+    dispatch_one(state, req).await;
 }
 
 /// Start `send` for each request in order while there is a place, and finish

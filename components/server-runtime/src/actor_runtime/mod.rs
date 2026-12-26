@@ -34,7 +34,7 @@ pub use rust_actor::{
 };
 pub use scheduler::{EffectHandler, EffectHandlers, EffectReply, EffectRequest, Reconciled};
 pub(crate) use session_lane::STOP_WAIT;
-pub use session_lane::{ACCOUNT_REFUSED, AccountQueue, Line, PASSES, UNSTARTED};
+pub use session_lane::{ACCOUNT_REFUSED, Line, PASSES, UNSTARTED};
 
 use anyhow::Result;
 use matrix_codeact_runtime::bluegreen_pool::{

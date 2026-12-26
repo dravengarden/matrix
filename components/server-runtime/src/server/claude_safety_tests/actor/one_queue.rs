@@ -6,8 +6,8 @@ use crate::account_protection::TURNS_SIDE_BY_SIDE;
 
 const UNKNOWN: &str = "invented";
 
-/// Turns of the Hub fill the account. Prompts of actors then leave one by one, in
-/// their order, as turns end.
+/// Turns of the Hub fill the account. Prompts of actors and of the Hub then leave one by
+/// one as turns end, and never more turns run than before.
 #[tokio::test]
 async fn prompts_of_actors_wait_for_room_and_keep_their_order() {
     let directory = tempfile::tempdir().unwrap();
@@ -38,8 +38,12 @@ async fn prompts_of_actors_wait_for_room_and_keep_their_order() {
         give(&actors.host, id, "client", &submit(id)).await;
     }
     tokio::time::sleep(Duration::from_secs(3)).await;
+    actors.hub.add_session_of(UNKNOWN, "late").await;
+    actors.hub.submit("late", "late", "x").await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
     assert_eq!(machine.delivered().len(), full, "beside a full account");
-    for (n, id) in ours.into_iter().enumerate() {
+    // The lane asks for the first prompt of the actors only.
+    for (n, id) in ["a", "late", "b", "c"].into_iter().enumerate() {
         machine.finish(&of_hub[n]);
         assert!(
             machine.wait_for(full + n + 1).await,
@@ -53,4 +57,27 @@ async fn prompts_of_actors_wait_for_room_and_keep_their_order() {
         assert_eq!(machine.running(), full);
     }
     actors.end(End::Release).await;
+}
+
+/// An actor from before its account was protected has the looser rule in its state.
+#[tokio::test]
+async fn an_older_actor_gets_the_rule_of_the_table() {
+    let directory = tempfile::tempdir().unwrap();
+    let hub = HubController::start(directory.path(), &Machine::default()).await;
+    let providers = [("claude-code", true), (UNKNOWN, true), ("codex", false)];
+    for (provider, _) in providers {
+        hub.add_session_of(provider, provider).await;
+    }
+    let old = home(directory.path()).await;
+    for (id, _) in providers {
+        begin(&old, id).await;
+        assert!(!state(&old, id).identity.counts_restarts, "{id}");
+    }
+    drop(old);
+    let host = home_of(directory.path(), Some(hub.hub())).await;
+    for (id, counts) in providers {
+        give(&host, id, "pause", &decide(Rule::Pause { on: true }, None)).await;
+        assert_eq!(state(&host, id).identity.counts_restarts, counts, "{id}");
+    }
+    hub.end(End::Release).await;
 }

@@ -4,7 +4,10 @@ use super::{
     driver::{Actors, actors, mailbox, state},
     *,
 };
-use crate::actor_runtime::{STOP_WAIT, session_lane::AGAIN};
+use crate::actor_runtime::{
+    STOP_WAIT,
+    session_lane::{AGAIN, BATCH},
+};
 use futures::future::BoxFuture;
 use std::sync::atomic::AtomicBool;
 use tokio::{
@@ -39,11 +42,12 @@ impl EffectHandler for Fake {
         })
     }
 
-    fn queue(&self, actor: &str) -> Option<AccountQueue> {
-        actor.starts_with("queued-").then(|| AccountQueue {
-            account: "queued".into(),
-            has_room: !self.0.full.load(Ordering::SeqCst),
-        })
+    fn queue(&self, actor: &str) -> Option<String> {
+        actor.starts_with("queued-").then(|| "queued".into())
+    }
+
+    fn may_leave(&self, actor: &str) -> bool {
+        !actor.starts_with("queued-") || !self.0.full.load(Ordering::SeqCst)
     }
 
     fn dispatch(&self, request: EffectRequest) -> BoxFuture<'_, Result<EffectReply>> {
@@ -434,5 +438,21 @@ async fn a_full_account_waits_in_the_lane() -> Result<()> {
     for id in ["queued-1", "queued-2"] {
         assert_eq!(lane.outcome(id, id).await, "applied");
     }
+    lane.end().await
+}
+
+/// More prompts of a full account wait than are read at once. Another account's comes
+/// after all of them.
+#[tokio::test]
+async fn a_full_account_hides_no_other_one() -> Result<()> {
+    let lane = Lane::start(1).await?;
+    lane.notes.full.store(true, Ordering::SeqCst);
+    for n in 0..BATCH * 3 {
+        let id = format!("queued-{n}");
+        commit(&lane.host, &id, &[(&id, prompt("codex", "q", ""))]).await?;
+    }
+    commit(&lane.host, "free", &[("free", prompt("codex", "a", ""))]).await?;
+    assert_eq!(lane.outcome("free", "free").await, "applied");
+    assert_eq!(lane.asked(), ["free"]);
     lane.end().await
 }
