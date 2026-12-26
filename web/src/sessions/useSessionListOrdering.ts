@@ -25,6 +25,7 @@ import {
   reorderWorkspaceItems,
 } from "../store";
 import { type SortableDrag, useSortable } from "../useSortable";
+import type { RowPlaces } from "./useMobileSessionRows";
 import { type SidebarReading, useDeferredSidebarOrder } from "./useDeferredSidebarOrder";
 
 function siblingFolders(
@@ -46,6 +47,7 @@ export function useSessionListOrdering({
   reading,
   mobileDrawer,
   listRef,
+  placesRef,
   revealMovedRow,
 }: {
   tree: SessionTree;
@@ -55,6 +57,7 @@ export function useSessionListOrdering({
   reading: SidebarReading;
   mobileDrawer: boolean;
   listRef: React.RefObject<HTMLUListElement | null>;
+  placesRef?: React.RefObject<() => RowPlaces>;
   revealMovedRow: (key: string, folder: string | null) => void;
 }) {
   const { order: rowKeys, allowExplicitOrder } = useDeferredSidebarOrder(
@@ -154,6 +157,7 @@ export function useSessionListOrdering({
       applyRowOrder(order, drag.id, projection ? projection.folder : undefined);
     },
     scrollContainer: () => listRef.current,
+    places: () => placesRef?.current(),
     horizontalStep: indentPx + 12,
     dragOffsetX: dragIndentPx,
     optimisticReorder: false,
@@ -168,9 +172,8 @@ export function useSessionListOrdering({
     if (sortable.drag) haptic(8);
   }, [nextDragIndentPx, dropProjection?.folder]);
 
-  const dropFolderName = dropProjection?.folder
-    ? (sessionFolderById(sessionFolders, dropProjection.folder)?.name ?? null)
-    : null;
+  const dropFolder = dropProjection?.folder;
+  const dropFolderName = (dropFolder && sessionFolderById(sessionFolders, dropFolder)?.name) || null;
 
   const dropHighlight = (row: SessionTreeRow, key: string): "header" | "body" | null => {
     const target = dropProjection?.folder;
