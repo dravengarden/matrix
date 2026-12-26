@@ -93,3 +93,11 @@ These always hold:
 - The simplest code that does the work wins: no second way to do the same thing.
 
 - Verified-by: manual:Before a release, read the gate's receipt for the exact commit, and for each part that is switched on the review of it and the list of what was not tested.
+
+### req-cp1a06: A check says what it needs, what it makes and what it proves
+
+Approved on 26 December 2026, for Matrix only for now. Every check declares its inputs,
+its outputs and what it proves. Fleet decides on which machine it runs. An agent may
+improve the scheduling, but may never reduce the required checks.
+
+- Verified-by: manual:In the review of a new or changed check, look for its inputs, its outputs and what it proves. In the review of a scheduling change, compare the list of required checks before and after.

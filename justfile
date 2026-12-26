@@ -1115,17 +1115,21 @@ design-check:
 visual-test *ARGS:
     bun tools/visual-test.ts "$@"
 
+# Check the committed source inventories before the expensive test graph.
+source-scans:
+    bash tools/source-scans/check.sh
+
 # Size ratchet: no production file, function or TSX hook count over its limit
 # may appear or grow (tools/structure-baseline.json). After moving an offender
 # unchanged, record the move with: bun tools/check-structure.ts --update
-structure-check:
+structure-check: source-scans
     bun x --no-install biome format tools/check-structure.ts tools/check-structure_test.ts
     bun test --timeout 60000 ./tools/check-structure_test.ts
     bun tools/check-structure.ts
     bun x --no-install biome format tools/check-module-layers.ts tools/check-module-layers_test.ts
     bun test --timeout 60000 ./tools/check-module-layers_test.ts
     bun tools/check-module-layers.ts
-    bun x --no-install biome format tools/check-session-mutation-inventory.ts tools/check-session-mutation-inventory_test.ts
+    bun x --no-install biome format tools/check-session-mutation-inventory.ts tools/check-session-mutation-inventory_test.ts tools/main-store.ts
     bun test --timeout 60000 tools/check-session-mutation-inventory_test.ts
     bun tools/check-session-mutation-inventory.ts
     bun x --no-install biome format tools/check-session-rules.ts tools/check-session-rules_test.ts
@@ -1388,7 +1392,7 @@ model-intel-audit:
 [private]
 gate-audits: namespace-check public-names-check dependencies
 
-check-gate: toolchain-check
+check-gate: toolchain-check source-scans
     #!/usr/bin/env bash
     set -euo pipefail
     scratch="$(bash tools/gate-tmpdir.sh)"

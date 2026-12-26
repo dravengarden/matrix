@@ -7,9 +7,8 @@ description: Read before changing session agent rows, agent-scoped runtime frame
 A session is a stable conversation served by a sequence of session agents,
 each with its own Provider, account and native conversation. Exactly one
 agent is active; retired agents are permanently stopped but keep their
-native, retention and revocation scope. Until the in-place switch ships,
-every session has one agent and the agent advance runs only from the
-Controller/Machine test harness.
+native, retention and revocation scope. The Controller starts no agent
+advances. Store fixtures and Machine protocol tests still exercise historical multi-agent sessions.
 
 ### req-sg1a01: Session agents mirror the projection until the strict check
 
@@ -147,7 +146,7 @@ held. On a Direct Machine a settled exit receipt for the source's account
 is authoritative. Without one, the exit proof also covers predecessor-era
 workers (req-dx7e2a), and an adopted named worker settles its receipt as
 req-dx7e2b describes. The Machine journals the exit proof with the advance,
-and the Controller stores it with the retired agent. A retired agent is
+and historical Store rows retain it with the retired agent. A retired agent is
 therefore permanently stopped.
 
 The Machine refuses an aborted operation, answers an exact replay with the
@@ -155,20 +154,14 @@ same receipt, and answers pre-effect refusals distinctly. A committed
 advance clears the session's in-memory and staged reset declarations, and
 only the quiescence entries created by stops of the source agent.
 
-The Controller holds an asynchronous per-session advance reservation and
-persists the planned and stop-requested phases before writing the command.
-`AdvanceSessionAgent` requires the Direct era fence protocol; query and
-abort keep protocol 73. The Controller plans a new advance, and moves a
-planned advance to stop-requested, only on a Machine at that protocol or
-later; otherwise the plan stays abortable.
-It persists the Machine receipt on arrival. It aborts only from the planned
-phase or through a durable Machine abort tombstone, never from a read-only
-query, and otherwise commits forward after disconnect or either side's
-restart. The commit flushes buffered writes, then in one transaction
-allocates the marker sequence and writes the new agent, the retirement with
-its exit evidence, the segment, the projection, the `agent_switched` marker
-and the committed phase. Below protocol 73 the Controller launches no
-session whose active agent is not 1.
+The Controller no longer initiates or resumes advances. If an older Store
+contains an unfinished advance, the Controller shows that session as unavailable
+with a reason and restores the others normally. Existing holds take precedence.
+An operator must resolve the advance with a compatible release.
+The Machine still accepts the pinned protocol for older Controllers.
+`AdvanceSessionAgent` requires the Direct era
+fence protocol and query and abort retain protocol 73. Below protocol 73
+the Controller launches no session whose active agent is not 1.
 
 - Verified-by: test:components/machine/src/machine_broker/session_agents.rs::declare_refuses_agent_identity_change_without_advance
 - Verified-by: test:components/machine/src/machine_broker/session_agents.rs::advance_requires_exited_tree_is_idempotent_and_survives_restart
@@ -176,10 +169,9 @@ session whose active agent is not 1.
 - Verified-by: test:components/machine/src/machine_broker/session_agents.rs::first_advance_creates_the_journal_and_abort_without_journal_writes_only_a_tombstone
 - Verified-by: test:components/machine/src/machine_broker/session_agents.rs::abort_tombstone_refuses_a_late_advance_from_an_old_connection
 - Verified-by: test:components/machine/src/machine_broker/session_agents.rs::advance_after_an_in_place_auth_transition_matches_the_current_agent
-- Verified-by: test:src/remote_runtime/session_agent_advance.rs::advance_recovers_after_disconnect_and_either_restart
+- Verified-by: test:components/server-runtime/src/server/startup_restore.rs::unfinished_legacy_advance_holds_only_its_session
 - Verified-by: test:components/store/src/store/session_agents.rs::advance_commit_is_atomic_on_both_backends
 - Verified-by: test:components/wire/src/machine_command_protocol.rs::advance_requires_the_direct_era_fence_protocol_while_query_and_abort_stay_at_73
-- Verified-by: test:src/remote_runtime/session_agent_advance.rs::advance_is_neither_planned_nor_resumed_below_the_direct_era_fence_protocol
 
 ### req-dx7e2a: Direct worker absence proof covers predecessor-era workers
 
@@ -277,16 +269,16 @@ Source: `components/machine/src/machine_broker/session_agents.rs`,
 
 ### req-sg1a08: Placement survives an agent advance
 
-Split bindings and their keepers belong to the session. An advance keeps the
-keeper and never closes it, and it is refused before any effect when the
-target Provider cannot accept the binding's executor. A colocated account
+Split bindings and their keepers belong to the session. Any future advance
+must keep the keeper open and refuse before any effect when the target
+Provider cannot accept the binding's executor. A colocated account
 change rebinds the finalized binding with every marker-attested field
 unchanged. A first move to Antigravity direct-native attests the session's
 existing worktree, dirty or not. It reuses an existing marker only with all
 of its fields, and for an in-place marker also the workspace, source path and
 inode, and refuses a foreign or missing one.
 
-- Verified-by: test:components/server-runtime/src/server/execution/sessions.rs::split_binding_survives_agent_advance_and_close_stays_deletion_only
+- Verified-by: test:components/server-runtime/src/server/agents/policy/resume_tests.rs::pending_recovery_keeps_the_execution_machine_of_its_binding
 - Verified-by: test:components/server-runtime/src/server/colocated_preparation.rs::colocated_account_rebind_keeps_marker_identity
 - Verified-by: test:components/store/src/session_workspace/colocated.rs::attest_existing_dirty_session_worktree
 

@@ -156,3 +156,60 @@ async fn the_end_of_a_reload_spares_the_record_of_the_next() {
         assert_eq!(known(&hub, &mut writes), [None, None, None]);
     }
 }
+
+/// The store answers late to the undoing of a reload. Meanwhile the session has got
+/// another status, so a person could begin another reload, to the same release.
+#[tokio::test]
+async fn a_late_answer_to_an_undo_spares_the_reload_that_came_after() {
+    let late: [fn(&Hub, PreparedProviderReloadRollback, &WorkerSnapshot); 3] = [
+        |hub, undo, old| assert!(!hub.commit_provider_reload_rollback(undo, old)),
+        |hub, undo, _| hub.abort_provider_reload_rollback(undo, true, true),
+        |hub, undo, _| hub.mark_provider_reload_rollback_uncertain(&undo),
+    ];
+    for status in [Status::Running, Status::Crashed] {
+        for (case, answer) in late.iter().enumerate() {
+            let health = Arc::new(crate::core::PersistenceHealth::default());
+            let (sink, _writes) = StoreSink::channel(64, health);
+            let (hub, _runtime, old, _, behavior) = named_reload_fixture(S, Some(sink));
+            let begin = || {
+                let expected = hub.session_info(S).unwrap().meta;
+                let carry = NamedReleaseCarry {
+                    session_id: S.into(),
+                    auth_generation: 2,
+                    version: NEW.0.into(),
+                    digest: NEW.1.into(),
+                };
+                hub.begin_provider_reload(&expected, NEW.0, NEW.1, &behavior, false, Some(&carry))
+            };
+            begin().unwrap();
+            let first = hub.provider_reload_operation(S);
+            let undo = hub.prepare_provider_reload_rollback(
+                S,
+                Some(&old),
+                NEW,
+                first.as_deref(),
+                false,
+                None,
+            );
+            let PrepareProviderReloadRollback::Pending(undo, _answer) = undo else {
+                panic!("no undo");
+            };
+            begin().expect_err("the session still starts");
+            hub.set_status(S, status, None);
+            begin().expect("another reload begins before the store has answered");
+            let second = hub.provider_reload_operation(S);
+            assert!(second.is_some() && first != second);
+
+            answer(&hub, *undo, &old);
+            let meta = hub.session_info(S).unwrap().meta;
+            assert_eq!(
+                (&*meta.provider_version, &*meta.provider_generation_digest),
+                NEW,
+                "{status:?} {case}"
+            );
+            assert!(meta.provider_update.is_some(), "{status:?} {case}");
+            assert_eq!(hub.provider_reload_operation(S), second);
+            assert!(!hub.has_active_or_uncertain_provider_reload_rollback(S));
+        }
+    }
+}

@@ -4,7 +4,7 @@ use matrix_wire::execution_environment::{
     ColocatedBindingV1, ColocatedPendingV1, ExecutionBinding,
 };
 
-use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
+use super::{SqliteStorage, Store};
 use matrix_wire::machine_protocol::colocated::FailureCode;
 use serde::{Deserialize, Serialize};
 
@@ -143,113 +143,103 @@ impl Store {
         candidate: Option<(&ColocatedBindingV1, &ColocatedGeneration)>,
         failure_update: Option<FailureUpdate<'_>>,
     ) -> Result<(ColocatedPreparation, String)> {
-        match &self.backend {
-            StorageBackend::Postgres(db) => {
-                db.prepare_colocated_binding(pending, candidate, failure_update)
-                    .await
-            }
-            StorageBackend::Sqlite(db) => {
-                db.prepare_colocated_binding(pending, candidate, failure_update)
-                    .await
-            }
-        }
+        self.sqlite()
+            .prepare_colocated_binding(pending, candidate, failure_update)
+            .await
     }
 }
 
-macro_rules! queries {
-    ($backend:ty, $begin:literal, $lock:literal, $deleted:literal, $updated:literal, $mirror:path) => {
-        impl $backend {
-            async fn prepare_colocated_binding(
-                &self,
-                pending: &ColocatedPendingV1,
-                candidate: Option<(&ColocatedBindingV1, &ColocatedGeneration)>,
-                failure_update: Option<FailureUpdate<'_>>,
-            ) -> Result<(ColocatedPreparation, String)> {
-                let mut tx = sql::labeled_begin(&self.pool, $begin, "colocated_binding::prepare_colocated_binding").await?;
-                let row: Option<SessionBindingRow> = sql::query_as(concat!(
-                    "SELECT provider, provider_account_id, provider_auth_generation, provider_generation_digest,
+impl SqliteStorage {
+    async fn prepare_colocated_binding(
+        &self,
+        pending: &ColocatedPendingV1,
+        candidate: Option<(&ColocatedBindingV1, &ColocatedGeneration)>,
+        failure_update: Option<FailureUpdate<'_>>,
+    ) -> Result<(ColocatedPreparation, String)> {
+        let mut tx = sql::labeled_begin(
+            &self.pool,
+            "BEGIN IMMEDIATE",
+            "colocated_binding::prepare_colocated_binding",
+        )
+        .await?;
+        let row: Option<SessionBindingRow> = sql::query_as("SELECT provider, provider_account_id, provider_auth_generation, provider_generation_digest,
                             machine_id, workspace_id, workspace_source_path, cwd, execution_binding, trashed_at_ms, colocated_failure, colocated_request_id
-                     FROM sessions WHERE id = $1 AND ", $deleted, " IS NULL", $lock,
-                ))
-                .bind(&pending.session_id)
-                .fetch_optional(&mut *tx)
-                .await?;
-                let request_id = row.as_ref()
-                    .and_then(|row| row.colocated_request_id.clone())
-                    .unwrap_or_else(|| format!("colocated-{}", pending.preparation_id));
-                let current = row.map_or(ColocatedPreparation::Gone, |row| row.preparation(pending, candidate.is_some()));
-                if let Some(update) = failure_update {
-                    let active = matches!(current, ColocatedPreparation::Pending(_) | ColocatedPreparation::GenerationChanged);
-                    let update = match update {
-                        FailureUpdate::Set(failure, expected) if active && request_id == expected =>
-                            Some((Some(sqlx::types::Json(failure)), request_id.clone())),
-                        FailureUpdate::Clear(next) if current == ColocatedPreparation::Failed =>
-                            Some((None, next)),
-                        _ => None,
-                    };
-                    if let Some((failure, next)) = update {
-                        sql::query("UPDATE sessions SET colocated_failure = $2, colocated_request_id = $3 WHERE id = $1")
-                            .bind(&pending.session_id)
-                            .bind(failure)
-                            .bind(next)
-                            .execute(&mut *tx)
-                            .await?;
-                    }
-                    sql::commit(tx).await?;
-                    return Ok((current, request_id));
+                     FROM sessions WHERE id = $1 AND deleted_at_ms IS NULL")
+        .bind(&pending.session_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let request_id = row
+            .as_ref()
+            .and_then(|row| row.colocated_request_id.clone())
+            .unwrap_or_else(|| format!("colocated-{}", pending.preparation_id));
+        let current = row.map_or(ColocatedPreparation::Gone, |row| {
+            row.preparation(pending, candidate.is_some())
+        });
+        if let Some(update) = failure_update {
+            let active = matches!(
+                current,
+                ColocatedPreparation::Pending(_) | ColocatedPreparation::GenerationChanged
+            );
+            let update = match update {
+                FailureUpdate::Set(failure, expected) if active && request_id == expected => {
+                    Some((Some(sqlx::types::Json(failure)), request_id.clone()))
                 }
-                let result = match (current, candidate) {
-                    (ColocatedPreparation::Pending(generation), Some((_, expected_generation)))
-                        if &generation != expected_generation => ColocatedPreparation::GenerationChanged,
-                    (ColocatedPreparation::Pending(_), Some((candidate, _))) => {
-                        let cwd = &candidate.workspace.cwd;
-                        // The selected row remains locked through this update.
-                        // Compare decoded records under the lock so SQLite key order is irrelevant.
-                        let (stored_cwd, stored): (String, sqlx::types::Json<ColocatedBindingV1>) =
-                            sql::query_as(concat!(
-                            "UPDATE sessions SET execution_binding = $2, cwd = $3, colocated_failure = NULL, colocated_request_id = NULL,
-                             title = CASE WHEN title = $4 THEN $5 ELSE title END, ", $updated,
-                            " WHERE id = $1 RETURNING cwd, execution_binding",
-                        ))
-                        .bind(&pending.session_id)
-                        .bind(sqlx::types::Json(candidate))
-                        .bind(cwd)
-                        .bind(format!("antigravity · {}", pending.source_path))
-                        .bind(format!("antigravity · {cwd}"))
-                        .fetch_one(&mut *tx)
-                        .await?;
-                        anyhow::ensure!(stored_cwd == *cwd && stored.0 == *candidate,
-                            "stored colocated workspace differs from the candidate");
-                        $mirror(&mut tx, &pending.session_id).await?;
-                        ColocatedPreparation::Finalized(Box::new(stored.0))
-                    }
-                    (ColocatedPreparation::Finalized(stored), Some((candidate, _)))
-                        if stored.as_ref() != candidate => ColocatedPreparation::Superseded(stored),
-                    (current, _) => current,
-                };
-                sql::commit(tx).await?;
-                Ok((result, request_id))
+                FailureUpdate::Clear(next) if current == ColocatedPreparation::Failed => {
+                    Some((None, next))
+                }
+                _ => None,
+            };
+            if let Some((failure, next)) = update {
+                sql::query("UPDATE sessions SET colocated_failure = $2, colocated_request_id = $3 WHERE id = $1")
+                    .bind(&pending.session_id)
+                    .bind(failure)
+                    .bind(next)
+                    .execute(&mut *tx)
+                    .await?;
             }
+            sql::commit(tx).await?;
+            return Ok((current, request_id));
         }
-    };
+        let result = match (current, candidate) {
+            (ColocatedPreparation::Pending(generation), Some((_, expected_generation)))
+                if &generation != expected_generation =>
+            {
+                ColocatedPreparation::GenerationChanged
+            }
+            (ColocatedPreparation::Pending(_), Some((candidate, _))) => {
+                let cwd = &candidate.workspace.cwd;
+                // The selected row remains locked through this update.
+                // Compare decoded records under the lock so SQLite key order is irrelevant.
+                let (stored_cwd, stored): (String, sqlx::types::Json<ColocatedBindingV1>) =
+                    sql::query_as("UPDATE sessions SET execution_binding = $2, cwd = $3, colocated_failure = NULL, colocated_request_id = NULL,
+                             title = CASE WHEN title = $4 THEN $5 ELSE title END, \
+                        updated_at_ms = CAST(unixepoch('subsec') * 1000 AS INTEGER) \
+                        WHERE id = $1 RETURNING cwd, execution_binding")
+                .bind(&pending.session_id)
+                .bind(sqlx::types::Json(candidate))
+                .bind(cwd)
+                .bind(format!("antigravity · {}", pending.source_path))
+                .bind(format!("antigravity · {cwd}"))
+                .fetch_one(&mut *tx)
+                .await?;
+                anyhow::ensure!(
+                    stored_cwd == *cwd && stored.0 == *candidate,
+                    "stored colocated workspace differs from the candidate"
+                );
+                super::session_agents::mirror_sqlite(&mut tx, &pending.session_id).await?;
+                ColocatedPreparation::Finalized(Box::new(stored.0))
+            }
+            (ColocatedPreparation::Finalized(stored), Some((candidate, _)))
+                if stored.as_ref() != candidate =>
+            {
+                ColocatedPreparation::Superseded(stored)
+            }
+            (current, _) => current,
+        };
+        sql::commit(tx).await?;
+        Ok((result, request_id))
+    }
 }
-
-queries!(
-    PostgresStorage,
-    "BEGIN",
-    " FOR UPDATE",
-    "deleted_at",
-    "updated_at = now()",
-    super::session_agents::mirror_pg
-);
-queries!(
-    SqliteStorage,
-    "BEGIN IMMEDIATE",
-    "",
-    "deleted_at_ms",
-    "updated_at_ms = CAST(unixepoch('subsec') * 1000 AS INTEGER)",
-    super::session_agents::mirror_sqlite
-);
 
 #[cfg(test)]
 mod tests;

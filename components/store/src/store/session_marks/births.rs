@@ -14,11 +14,9 @@ use serde_json::Value;
 #[cfg(any(test, feature = "test-support"))]
 use super::faults;
 use super::{Mark, Owner, Store, ask, begin, hold::now_ms, sql, write_mark};
-use crate::{
-    actor_ledger::Ledger,
-    model::QueuedMessage,
-    store::{StorageBackend, session_export::PROVIDERS},
-};
+use crate::{actor_ledger::Ledger, model::QueuedMessage, store::session_export::PROVIDERS};
+
+pub mod keyed;
 
 /// Why such a session is held. A mark with other words is of another kind, and a
 /// person decides about it.
@@ -77,9 +75,7 @@ impl Store {
     /// # Errors
     /// When the main Store cannot be read.
     pub async fn beginning_at_actors(&self) -> Result<Vec<&'static str>> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            return Ok(Vec::new());
-        };
+        let db = self.sqlite();
         let mut found = Vec::new();
         for &provider in PROVIDERS {
             let query = "SELECT EXISTS(SELECT 1 FROM settings WHERE key=$1 AND value='true')";
@@ -123,6 +119,10 @@ impl Store {
             PROVIDERS.contains(&provider),
             "a session of {provider} does not begin at an actor"
         );
+        self.save_birth(session, serde_json::to_string(plan)?).await
+    }
+
+    async fn save_birth(&self, session: &str, plan: String) -> Result<()> {
         let mut tx = begin(self.marks_in()?).await?;
         let used: bool = sql::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=$1) \
@@ -135,7 +135,7 @@ impl Store {
         ensure!(!used, "there is a session with this ID");
         sql::query("INSERT INTO session_births(session_id,plan,planned_at_ms) VALUES ($1,$2,$3)")
             .bind(session)
-            .bind(serde_json::to_string(plan)?)
+            .bind(plan)
             .bind(now_ms())
             .execute(&mut *tx)
             .await
@@ -163,16 +163,14 @@ impl Store {
     /// # Errors
     /// When the table cannot be read.
     pub async fn births(&self) -> Result<BTreeMap<String, Result<Plan, String>>> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            return Ok(BTreeMap::new());
-        };
+        let db = self.sqlite();
         let rows: Vec<(String, String)> =
             sql::query_as("SELECT session_id, plan FROM session_births")
                 .fetch_all(&db.pool)
                 .await
                 .context("read the sessions that are being created")?;
         let plan = |plan: String| {
-            serde_json::from_str(&plan)
+            keyed::decode(&plan)
                 .map_err(|error| format!("the plan of this session cannot be read: {error}"))
         };
         let rows = rows.into_iter().map(|(id, text)| (id, plan(text)));

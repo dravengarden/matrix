@@ -6,6 +6,9 @@ use std::collections::BTreeMap;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Epoch {
     Current,
+    /// The current one, but the binding changed since it started. It is stored as
+    /// current: it is that again if the change is undone.
+    Outdated,
     /// Another one came after it.
     Ended,
     /// A Clear discarded its conversation, and none came after it.
@@ -15,11 +18,24 @@ pub enum Epoch {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Workers(BTreeMap<String, Epoch>);
 
+/// Whether the launch that a Machine reports is that of the binding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fit {
+    Yes,
+    No,
+    /// No launch was reported.
+    Untold,
+}
+
 /// What a connected worker is to the session. None of these starts anything.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Seen {
     /// It is the session's worker.
     Current,
+    /// It runs on another release, login or directory than the binding has now, as after
+    /// a reload whose stop is still to come. It gets no prompt and nothing it says
+    /// counts. Whoever changed the binding ends it; no prompt does.
+    Outdated,
     /// The worker of a cleared conversation, and none came after it. It gets no
     /// prompt and nothing it says counts. The next prompt that has its admission may
     /// replace it, as one that needs a start.
@@ -48,7 +64,34 @@ impl Seen {
     }
 }
 
+impl Epoch {
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Current | Self::Outdated => "current",
+            Self::Ended => "ended",
+            Self::Cleared => "cleared",
+        }
+    }
+
+    #[must_use]
+    pub fn of(code: &str) -> Option<Self> {
+        let all = [Self::Current, Self::Ended, Self::Cleared];
+        all.into_iter().find(|epoch| epoch.code() == code)
+    }
+}
+
+impl FromIterator<(String, Epoch)> for Workers {
+    fn from_iter<I: IntoIterator<Item = (String, Epoch)>>(all: I) -> Self {
+        Self(all.into_iter().collect())
+    }
+}
+
 impl Workers {
+    pub fn iter(&self) -> impl Iterator<Item = (&str, Epoch)> {
+        self.0.iter().map(|(epoch, state)| (epoch.as_str(), *state))
+    }
+
     #[must_use]
     pub fn get(&self, epoch: &str) -> Option<Epoch> {
         self.0.get(epoch).copied()
@@ -60,14 +103,15 @@ impl Workers {
         all.find_map(|(epoch, state)| (*state == Epoch::Current).then_some(epoch.as_str()))
     }
 
-    /// A Machine reports `epoch` with a connected owner. `fits`: its launch is that
-    /// of the binding. A new one that fits ends the one before, a cleared one too.
-    pub fn connected(&mut self, epoch: &str, fits: bool) -> Seen {
+    /// A Machine reports `epoch` with a connected owner. A new one that fits ends the
+    /// one before, a cleared one too. A known one has to fit all the same.
+    pub fn connected(&mut self, epoch: &str, fit: Fit) -> Seen {
         match self.get(epoch) {
-            Some(Epoch::Current) => Seen::Current,
+            Some(Epoch::Current) if fit != Fit::No => Seen::Current,
+            Some(Epoch::Current | Epoch::Outdated) => Seen::Outdated,
             Some(Epoch::Cleared) => Seen::Replaceable,
             Some(Epoch::Ended) => Seen::Held,
-            None if fits => {
+            None if fit == Fit::Yes => {
                 for state in self.0.values_mut() {
                     *state = Epoch::Ended;
                 }
@@ -81,7 +125,7 @@ impl Workers {
     /// A Clear discards the conversation of the current worker.
     pub fn clear(&mut self) {
         for state in self.0.values_mut() {
-            if *state == Epoch::Current {
+            if matches!(state, Epoch::Current | Epoch::Outdated) {
                 *state = Epoch::Cleared;
             }
         }

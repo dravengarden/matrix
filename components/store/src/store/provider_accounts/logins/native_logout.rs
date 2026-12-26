@@ -1,5 +1,5 @@
 //! Historical native command outcome, not account-wide completion or authority.
-use super::{Receipt, Registry, Result, StorageBackend, Store};
+use super::{Receipt, Registry, Result, Store};
 use crate::store::observed_sql as sql;
 use anyhow::ensure;
 use serde::{Deserialize, Serialize};
@@ -157,17 +157,10 @@ impl Store {
             sql::commit(tx).await?;
             login
         }}; }
-        Ok(match &self.backend {
-            StorageBackend::Postgres(db) => record!(
-                db,
-                "revoked_at",
-                super::super::revocation::agent_stops::all_satisfied_pg
-            ),
-            StorageBackend::Sqlite(db) => record!(
-                db,
-                "revoked_at_ms",
-                super::super::revocation::agent_stops::all_satisfied_sqlite
-            ),
-        })
+        Ok(record!(
+            self.sqlite(),
+            "revoked_at_ms",
+            super::super::revocation::agent_stops::all_satisfied_sqlite
+        ))
     }
 }

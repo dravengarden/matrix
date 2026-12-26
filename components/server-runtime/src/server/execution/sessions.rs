@@ -1349,30 +1349,13 @@ pub fn delete(state: &AppState, session_id: &str) -> Result<(), String> {
     let closures = Arc::clone(&state.execution_closures);
     let bg_store = state.store.clone();
     let bg_coord = Arc::clone(&state.background_commands);
-    let wf_service_id = state.service_id.clone();
     let session_id = session_id.to_owned();
     tokio::spawn(async move {
         let _lifecycle = lifecycle;
-        // Stop and confirm active Target workflows and workflow child agents
-        // BEFORE closing the parent's execution environment so live workflow
-        // and `inherit` child worktree access is fenced first.
-        let wf_stopped = crate::server::workflows::stop_for_session_delete(
-            bg_store.as_ref(),
-            &control,
-            &supervisor,
-            &hub,
-            &wf_service_id,
-            &session_id,
-        )
-        .await;
-        let exec_closed = if wf_stopped {
-            matches!(
-                control.execution_request(&machine, request).await,
-                Ok(Response::Closed)
-            )
-        } else {
-            false
-        };
+        let exec_closed = matches!(
+            control.execution_request(&machine, request).await,
+            Ok(Response::Closed)
+        );
         let bg_stopped = crate::server::background_commands::stop_for_session_delete(
             bg_store.as_ref(),
             &control,
@@ -1386,7 +1369,7 @@ pub fn delete(state: &AppState, session_id: &str) -> Result<(), String> {
                 .mark_all_subagents_stopping_for_parent(&session_id, now_ms)
                 .await;
         }
-        if wf_stopped && exec_closed && bg_stopped {
+        if exec_closed && bg_stopped {
             supervisor.delete_session(&session_id);
             hub.delete_session(&session_id);
         } else if hub
@@ -1710,55 +1693,4 @@ mod preparation_tests {
             ));
         }
     }
-}
-
-#[cfg(test)]
-#[test]
-fn split_binding_survives_agent_advance_and_close_stays_deletion_only() {
-    use crate::remote_runtime::session_agent_advance::retain_split_binding;
-    use crate::store::session_agents::advance::{AgentRef, Target};
-    let hub = crate::core::Hub::new();
-    hub.create_local_session(
-        "fixture".into(),
-        "codex".into(),
-        "/runtime".into(),
-        "fixture".into(),
-        crate::core::SessionOrigin::Web,
-        false,
-    );
-    let mut meta = hub.session_info("fixture").unwrap().meta;
-    let digest = format!("sha256:{}", "a".repeat(64));
-    let binding = serde_json::json!({
-        "schema":1, "id":"binding", "revision":1,
-        "runtime":{"machine_id":"local","cwd":"/runtime"},
-        "environment":{"machine_id":"target","id":"keeper","incarnation":"incarnation","executor_digest":digest,"protocol":1},
-        "workspace":{"id":"repo","worktree_id":"fixture","source_path":"/source","cwd":"/workspace"},
-        "access":"project"
-    });
-    meta.execution_binding = Some(ExecutionBinding::from_record(binding.clone()));
-    let mut behavior = crate::provider_behavior::legacy_behavior("claude-code");
-    behavior.execution = Some(ExecutionBehavior::JsonrpcV1 {
-        executor_digests: std::collections::BTreeSet::from([digest]),
-    });
-    let mut target = Target {
-        identity: AgentRef {
-            agent_no: 2,
-            provider: "claude-code".into(),
-            provider_account_id: "default".into(),
-        },
-        version: "fixture".into(),
-        digest: "fixture".into(),
-        auth_generation: None,
-        behavior: Some(serde_json::to_value(behavior).unwrap()),
-        preferences: serde_json::json!({}),
-        binding: None,
-        native: None,
-    };
-    assert!(retain_split_binding(&meta, &mut target, false).is_err());
-    assert!(retain_split_binding(&meta, &mut target, true).unwrap());
-    // The exact durable keeper identity and workspace survive, not merely
-    // a compatible replacement that could have closed the original.
-    assert_eq!(target.binding, Some(binding));
-    let driver = include_str!("../../../../../src/remote_runtime/session_agent_advance.rs");
-    assert!(!driver.contains("Action::Close"));
 }

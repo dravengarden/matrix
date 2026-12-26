@@ -2,6 +2,7 @@
 //! Locators retain offline/deleted-session work. They are not dispatch authority
 //! or proof that a process stopped, a grant was revoked, or credentials erased.
 use super::{ProviderAccountId, grants, logins};
+use crate::store::session_marks::agents::Moved;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
@@ -14,8 +15,11 @@ mod grant_admission;
 #[cfg(test)]
 pub mod grant_tests;
 pub mod login_stops;
+#[cfg(test)]
+mod moved_tests;
 mod readiness;
 pub mod remote_wipes;
+pub(super) mod unknown_agents;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
@@ -40,6 +44,76 @@ pub struct SessionTarget {
     pub agent_nos: Vec<u32>,
     /// Missing placement must be reconciled; it does not mean no worker exists.
     pub machine_id: Option<String>,
+}
+
+impl SessionTarget {
+    /// Stands for the agents of a session that nobody can say yet. No agent gets this
+    /// number, so its stop is never confirmed. A release that does not know what it means
+    /// can still read the plan. It never completes it and keeps the keys, but it removes the
+    /// browser profile, as in every revocation there.
+    const UNKNOWN: u32 = i32::MAX.unsigned_abs();
+
+    fn unknown(session_id: String) -> Self {
+        Self {
+            session_id,
+            agent_nos: vec![Self::UNKNOWN],
+            machine_id: None,
+        }
+    }
+
+    #[must_use]
+    pub fn is_unknown(&self) -> bool {
+        self.agent_nos == [Self::UNKNOWN]
+    }
+}
+
+/// Whoever stops an agent needs its number. The last one stands for those that nobody knows.
+pub(in crate::store) fn valid_number(number: i64) -> bool {
+    (1..i64::from(i32::MAX)).contains(&number)
+}
+
+/// An agent of the account, with its session and its Machine.
+pub(super) type AgentRow = (String, Option<String>, i64);
+
+/// The agents of an account by the main Store, for `$1` the owner and `$2` the account.
+/// SQLite keeps a number that is too large for an integer as a real one: it is 0 here.
+pub(super) const AGENTS_HERE: &str = "SELECT s.id,s.machine_id,CASE WHEN typeof(a.agent_no)='integer' THEN a.agent_no ELSE 0 END FROM sessions s JOIN session_agents a ON a.session_id=s.id WHERE COALESCE(s.owner_user_id,CASE WHEN s.required_policy_schema=1 THEN 'local' END)=$1 AND a.provider_account_id=$2 UNION SELECT s.id,s.machine_id,1 FROM sessions s WHERE COALESCE(s.owner_user_id,CASE WHEN s.required_policy_schema=1 THEN 'local' END)=$1 AND s.provider_account_id=$2 AND NOT EXISTS(SELECT 1 FROM session_agents a WHERE a.session_id=s.id) ORDER BY 1,3";
+
+/// Those that are really here, and those that are in the ledger. An agent counts by its
+/// own account, also if its session has another one. The agents of a session are unknown
+/// when one that is here has no valid number.
+pub(super) fn all_agents(
+    mut here: Vec<AgentRow>,
+    moved: &mut Moved,
+    account: &ProviderAccountId,
+) -> Vec<AgentRow> {
+    here.retain(|(session, ..)| moved.is_here(session));
+    for (session, _, number) in &here {
+        if !valid_number(*number) {
+            moved.leave_open(session.clone());
+        }
+    }
+    here.retain(|(session, ..)| moved.is_here(session));
+    for (session, machine, agent) in moved.of_account(account.as_str()) {
+        here.push((session.clone(), machine.clone(), agent.agent_no));
+    }
+    here
+}
+
+fn session_targets(agents: Vec<AgentRow>) -> Vec<SessionTarget> {
+    let mut targets = std::collections::BTreeMap::<String, SessionTarget>::new();
+    for (session_id, machine_id, agent_no) in agents {
+        targets
+            .entry(session_id.clone())
+            .or_insert_with(|| SessionTarget {
+                session_id,
+                machine_id,
+                agent_nos: Vec::new(),
+            })
+            .agent_nos
+            .push(u32::try_from(agent_no).expect("valid agent number"));
+    }
+    targets.into_values().collect()
 }
 
 fn legacy_agents() -> Vec<u32> {
@@ -80,36 +154,43 @@ impl Plan {
         self
     }
 
+    pub(super) fn with_unknown(mut self, unknown: impl IntoIterator<Item = String>) -> Self {
+        let unknown = unknown.into_iter().map(SessionTarget::unknown);
+        self.sessions.extend(unknown);
+        self.sort_sessions();
+        self
+    }
+
+    fn sort_sessions(&mut self) {
+        self.sessions
+            .sort_by(|a, b| a.session_id.cmp(&b.session_id));
+    }
+
+    /// Sessions whose agents could not be read yet, or are about to change. The account is
+    /// off, but nothing of it is erased or completed until
+    /// [`Store::find_revoked_agents`](crate::store::Store::find_revoked_agents) has them.
+    pub fn agents_unknown(&self) -> impl Iterator<Item = &str> {
+        let unknown = self.sessions.iter().filter(|target| target.is_unknown());
+        unknown.map(|target| target.session_id.as_str())
+    }
+
+    #[must_use]
+    pub fn has_unknown_agents(&self) -> bool {
+        self.agents_unknown().next().is_some()
+    }
+
     pub(super) fn capture(
         account: &ProviderAccountId,
         logins: Vec<(String, String)>,
         grants: Vec<(String, String)>,
-        sessions: Vec<(String, Option<String>, i32)>,
+        sessions: Vec<AgentRow>,
         browsers: Vec<(String, String)>,
     ) -> Result<Self> {
         let mut plan = Self {
             portable_credentials: false,
             logins: Vec::new(),
             grants: Vec::new(),
-            sessions: sessions
-                .into_iter()
-                .fold(
-                    std::collections::BTreeMap::<String, SessionTarget>::new(),
-                    |mut targets, (session_id, machine_id, agent_no)| {
-                        targets
-                            .entry(session_id.clone())
-                            .or_insert_with(|| SessionTarget {
-                                session_id,
-                                machine_id,
-                                agent_nos: Vec::new(),
-                            })
-                            .agent_nos
-                            .push(u32::try_from(agent_no).expect("positive agent number"));
-                        targets
-                    },
-                )
-                .into_values()
-                .collect(),
+            sessions: session_targets(sessions),
             browsers: browsers
                 .into_iter()
                 .map(|(machine_id, instance_id)| BrowserTarget {
@@ -321,7 +402,7 @@ async fn switch_back_refuses_retired_target_captured_by_pending_revocation() {
     );
     assert!(store.pending_agent_advances().await.unwrap().is_empty());
     // Reverse the interleaving: once the target activation is durably planned,
-    // a new revocation cannot capture stale retirement evidence.
+    // a new revocation cannot capture stale retirement evidence: it waits.
     let (_dir, store, account) = retired_revocation_fixture("sqlite::memory:", true, false).await;
     let to = AgentRef {
         provider_account_id: account.as_str().into(),
@@ -342,10 +423,11 @@ async fn switch_back_refuses_retired_target_captured_by_pending_revocation() {
         )
         .await
         .unwrap();
-    assert_eq!(
-        outcome,
-        super::MutationResult::Invalid("session_agent_advance_pending")
-    );
+    let super::MutationResult::Applied(receipt) = outcome else {
+        panic!("{outcome:?}")
+    };
+    let plan = receipt.revocation.unwrap();
+    assert_eq!(plan.sessions, [SessionTarget::unknown("retired".into())]);
 }
 
 #[cfg(test)]

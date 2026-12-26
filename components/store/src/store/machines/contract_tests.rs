@@ -206,11 +206,7 @@ impl<'a> Registry<'a> {
                 .unwrap();
             return;
         }
-        let expire = if self.store.postgres_pool().is_some() {
-            "UPDATE machine_enrollment_tokens SET expires_at=now()-interval '1 second'"
-        } else {
-            "UPDATE machine_enrollment_tokens SET expires_at_ms=1"
-        };
+        let expire = "UPDATE machine_enrollment_tokens SET expires_at_ms=1";
         self.store.execute_for_test(expire).await.unwrap();
     }
 }
@@ -405,9 +401,9 @@ pub(super) async fn same_answers(store: &Store, home: Option<&Path>) {
     assert!(answers == ANSWERS, "RECORDED\n{answers}END");
 }
 
-async fn opened(url: &str) -> (Store, tempfile::TempDir) {
+async fn opened() -> (Store, tempfile::TempDir) {
     let root = tempfile::tempdir().unwrap();
-    let store = Store::connect(url, root.path().join("artifacts"))
+    let store = Store::connect("sqlite::memory:", root.path().join("artifacts"))
         .await
         .unwrap();
     store.migrate().await.unwrap();
@@ -416,23 +412,6 @@ async fn opened(url: &str) -> (Store, tempfile::TempDir) {
 
 #[tokio::test]
 async fn sqlite_machine_contract() {
-    let (store, _root) = opened("sqlite::memory:").await;
+    let (store, _root) = opened().await;
     same_answers(&store, None).await;
-}
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_machine_registry_contract() {
-    let (_, url) = std::env::vars()
-        .find(|(key, _)| key.ends_with("_TEST_POSTGRES_URL"))
-        .expect("the PostgreSQL gate names an isolated empty database");
-    let (store, _root) = opened(&url).await;
-    let answers = answers(&store, None).await;
-    // PostgreSQL gives the keys of an inventory in an order of its own.
-    let [now, recorded] =
-        [&answers, ANSWERS].map(|text| serde_json::from_str::<Vec<Value>>(text).unwrap());
-    for (now, recorded) in now.iter().zip(&recorded) {
-        assert_eq!(now, recorded);
-    }
-    assert_eq!(now.len(), recorded.len());
 }

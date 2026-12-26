@@ -16,9 +16,12 @@ use super::{
 use crate::delivery_origin::DeliveryOrigin;
 use crate::model::QueuedMessage;
 
+mod details;
 #[cfg(any(test, feature = "test-support"))]
 mod fixtures;
 pub mod give_back;
+#[cfg(any(test, feature = "test-support"))]
+pub mod rehearsal;
 
 /// The Providers whose sessions may move to an actor. A session counts with every
 /// Provider that it ever used. This list is not that of the transcripts, which
@@ -366,10 +369,10 @@ impl StoredSession {
 
 impl Store {
     fn session_source(&self) -> Result<&SqliteStorage> {
-        match &self.backend {
-            StorageBackend::Sqlite(db) => Ok(db),
-            StorageBackend::Postgres(_) => bail!("sessions move only out of SQLite"),
-        }
+        let StorageBackend::Sqlite(db) = &self.backend else {
+            bail!("sessions move only out of SQLite");
+        };
+        Ok(db)
     }
 
     /// Every session in the main Store, those in the Trash too.

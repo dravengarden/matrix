@@ -1,6 +1,6 @@
 use super::super::*;
 use crate::core::{StoreAckSink, StoreAdmission};
-use crate::server::background_jobs::moved_lane::LaneConfig;
+use crate::server::background_jobs::moved_lane::MovedLane;
 use crate::store::SqliteExecutionScope;
 use std::sync::atomic::AtomicBool;
 use tokio::task::{JoinError, JoinHandle};
@@ -70,7 +70,7 @@ pub(super) struct WriterWork {
     store: Store,
     rx: StoreReceiver,
     floors: Vec<(String, u64)>,
-    lane: Option<LaneConfig>,
+    lane: Option<MovedLane>,
     observation: SqliteExecutionScope,
     pub(super) control: WriterControl,
 }
@@ -102,7 +102,7 @@ impl WriterWork {
     }
 
     /// Where the rows of moved sessions go.
-    pub(super) fn with_lane(self, lane: Option<LaneConfig>) -> Self {
+    pub(super) fn with_lane(self, lane: Option<MovedLane>) -> Self {
         Self { lane, ..self }
     }
 

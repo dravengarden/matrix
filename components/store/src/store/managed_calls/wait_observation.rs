@@ -2,7 +2,7 @@
 //! The echo precedes native acceptance. A missing echo can reflect a queue
 //! hold, transcript clear, or write-behind gap.
 use super::{
-    Result, StorageBackend, Store,
+    Result, Store,
     ledger::{CallTables, reads},
 };
 use crate::agent_model::CALL_NOTICE_PREFIX;
@@ -39,23 +39,15 @@ impl Store {
     }
 
     async fn count_call_notices(&self, from_ms: i64, to_ms: i64) -> Result<NoticeReconciliation> {
-        macro_rules! calls {
-            ($db:expr) => {
-                sql::query_as(CALLS)
-                    .bind(from_ms)
-                    .bind(to_ms)
-                    .bind(SCAN_LIMIT + 1)
-                    .fetch_all(&$db.pool)
-                    .await?
-            };
-        }
         let calls: Vec<(String, String)> = from_place!(
             self,
             CallTables,
-            Ok(match &self.backend {
-                StorageBackend::Postgres(db) => calls!(db),
-                StorageBackend::Sqlite(db) => calls!(db),
-            }),
+            Ok(sql::query_as(CALLS)
+                .bind(from_ms)
+                .bind(to_ms)
+                .bind(SCAN_LIMIT + 1)
+                .fetch_all(&self.sqlite().pool)
+                .await?),
             move |db| reads::told_between(db, from_ms, to_ms, SCAN_LIMIT + 1)
         )?;
         let terminal_calls = u64::try_from(calls.len())?;

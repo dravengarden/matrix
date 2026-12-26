@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# Inside the pinned development shell, under the runner's exclusive tree lock.
+# save DIRECTORY after the trusted base's clean test-graph build, while still
+# holding that lock. Use a new directory for every publication.
+# run DIRECTORY COMMAND... in a fresh branch checkout. Pass an absolute command
+# path outside the checkout. The command must operate on the committed snapshot.
+set -euo pipefail
+die() { echo "warm-focus: $*" >&2; exit 2; }
+[[ $# -ge 2 ]] || die 'expected save|run DIRECTORY'
+action=$1 seed=$(realpath -m "$2")
+shift 2
+root=$(pwd -P)
+[[ $(git rev-parse --show-toplevel) == "$root" ]] || die 'run from the checkout root'
+revision=$(git rev-parse HEAD)
+git diff --quiet HEAD -- || die 'commit the snapshot first'
+case "$action" in
+save)
+    [[ -f .git ]] || die "publish from a linked worktree with an external object store"
+    [[ ! -e $seed && -d target/test-graph/debug/build ]] || die 'need a fresh destination and a completed graph'
+    stage=$(mktemp -d -- "$seed.tmp.XXXXXX")
+    trap 'rm -rf -- "$stage"' EXIT
+    # An independent index and HEAD, with objects from the same local bare
+    # repository as future snapshots. Never copy a linked worktree's .git.
+    git clone -q --shared --no-checkout "$(git rev-parse --path-format=absolute --git-common-dir)" "$stage/tree"
+    git -C "$stage/tree" update-ref --no-deref HEAD "$revision"
+    git -C "$stage/tree" read-tree "$revision"
+    # Build scripts watch directories too. Copy complete tracked subtrees so
+    # their mtimes survive. Reject extra files, including ignored inputs.
+    git ls-files --others --exclude=/target/ -z >"$stage/extra"
+    [[ ! -s $stage/extra ]] || die 'publish only from a clean build tree'
+    git ls-tree -z --name-only HEAD | xargs -0 cp -a --reflink=always -t "$stage/tree" --
+    git -C "$stage/tree" diff --quiet HEAD -- || die 'source snapshot mismatch'
+    mkdir "$stage/tree/target"
+    cp -a --reflink=always target/test-graph "$stage/tree/target/"
+    printf '%s\n' "$root" >"$stage/path"
+    touch "$stage/complete"
+    mv -T -- "$stage" "$seed"
+    ;;
+run)
+    [[ $# -gt 0 && -f $seed/complete ]] || die 'missing command or incomplete snapshot'
+    read -r anchor <"$seed/path"
+    [[ -d $anchor && $anchor != / && $anchor != "$root" ]] || die 'invalid build path'
+    mkdir -p target
+    work=$root/target/warm-focus
+    if [[ ! -d $work ]]; then
+        stage=$(mktemp -d target/.warm.XXXXXX)
+        trap 'rm -rf -- "$stage"' EXIT
+        cp -a --reflink=always "$seed/tree" "$stage/tree"
+        # A reflink has a new inode. Refresh stat data by comparing contents
+        # before reset --hard can rewrite every file in the clone.
+        git -C "$stage/tree" update-index --refresh
+        cp "$seed/path" "$stage/path"
+        mv -T -- "$stage" "$work"
+        trap - EXIT
+    fi
+    cmp -s "$seed/path" "$work/path" || die 'build path changed, start a fresh copy'
+    # Only the disposable clone is reset. Checkout rewrites changed files at
+    # the current time, preserving the base times of unchanged inputs.
+    git -C "$work/tree" reset -q --hard
+    git -C "$work/tree" clean -qfdx -e /target/
+    # Store watches existing children individually under package roots.
+    # New plugin paths can otherwise leave the embedded inventory stale.
+    # Invalidate before moving HEAD, including when reusing a branch copy.
+    if ! git -C "$work/tree" diff --quiet HEAD "$revision" -- plugins examples/authentication; then
+        script=$work/tree/components/store/build.rs
+        [[ -f $script && ! -L $script ]] || die 'cannot invalidate plugin inventory'
+        touch -- "$script"
+    fi
+    git -C "$work/tree" checkout -q --detach "$revision"
+    # env!("CARGO_MANIFEST_DIR"), OUT_DIR and absolute dep-info must resolve
+    # to this branch throughout compilation AND test execution.
+    exec bwrap --bind / / --dev-bind /dev /dev --bind "$work/tree" "$anchor" --chdir "$anchor" \
+        --setenv PWD "$anchor" -- "$@"
+    ;;
+*) die 'expected save or run' ;;
+esac

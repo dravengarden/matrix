@@ -414,8 +414,7 @@ the ledger to the main Store in two steps would need a record on both sides for 
 session that nobody uses afterwards. Once new sessions are actors, the rows move
 like drafts between two actors. Until the session is back, the Hub refuses to
 start the new agent, to move the queue in either direction and to take a handoff
-back, before it makes or changes anything. An advance of the agent
-(`reserve_agent_advance`) is refused at its beginning too. An import therefore refuses a session
+back, before it makes or changes anything. An import therefore refuses a session
 whose first message still waits for its new agent.
 
 **Clicks in widgets.** A click in a widget of an actor's session is one prompt to
@@ -1371,23 +1370,17 @@ leaves for the worker that is replaced: once the reload has begun, the Hub refus
 what the actor offers (`begin_actor_prompt`). Tests for both kinds of session:
 `a_live_worker_is_replaced_after_its_turn_and_the_queue_goes_to_the_new_one`,
 `an_update_waits_for_a_prompt_and_its_turn_and_repeats_neither` and
-`a_session_without_a_worker_only_gets_a_new_binding`. An
-advance to another agent is refused for such a session (`reserve_agent_advance`), before
-anything is reserved.
+`a_session_without_a_worker_only_gets_a_new_binding`.
 
-**Before the Hub is deleted: agent advances.** No client, API, command line or job can
-start one. Only tests begin an advance (`AgentAdvanceAction::Begin`); the product only
-resumes one at its start (`recover_session_agent_advances`). On 24 December 2026 the table
-`session_agent_advances` of the live main Store had no row at all, so none is unfinished.
-The refusal therefore holds up no move of a session. Before Stage 11 deletes the Hub, one of
-two things happens. A way through the Hub is not built.
+**Agent advances.** The Controller driver and its recovery loop are retired.
+Only test builds can plan an advance. No client, plugin, CLI or job could
+start one. The only production caller resumed pending rows at startup, and the
+read-only count on 26 December 2026 found zero rows. Restore holds only the affected
+sessions and shows the reason. Existing holds and actor ownership are preserved.
+The Machine protocol, historical readers, execution
+recovery handoff and maintenance reservations stay.
 
-1. Preferred: they are removed as unused, together with the recovery at the start, the
-   reservations of the Hub, the driver and the checks for a pending advance. The count is
-   taken again right before; it must still be 0. The gate and the reservation for
-   maintenance stay: they also serve imports, deletion and recovery. The Machine protocol is
-   pinned, so its commands go in a change of their own.
-2. If a release is to start advances, they first get a path of the actor.
+- Verified-by: `test:components/server-runtime/src/server/startup_restore.rs::unfinished_legacy_advance_holds_only_its_session`
 
 **Back for a command** (`session_actor/returning.rs`). A draft that goes between a
 session with an actor and one of the Hub's is written to `session_waiting_moves:<session>`
@@ -2684,7 +2677,7 @@ A direct write after the move would only reach the rows left behind. A test name
 the files that may contain such SQL.
 
 - Verified-by: `test:components/store/src/store/preferences/sequence.rs::the_answers_of_the_sql_tables_are_unchanged`
-- Verified-by: `test:components/store/src/store/preferences/source.rs::only_these_files_name_the_preference_tables`
+- Verified-by: `test:tools/source-scans/preferences.rs::only_these_files_name_the_preference_tables`
 - Verified-by: `test:components/server-runtime/src/server/principal/tests.rs::the_actor_answers_like_the_tables_over_random_changes`
 - Verified-by: `test:components/server-runtime/src/server/principal/tests.rs::each_preference_decides_the_same_and_closes_when_unreadable`
 - Verified-by: `test:components/server-runtime/src/server/principal/tests.rs::supervisor_choices_are_the_same_in_both_places`
@@ -3237,7 +3230,7 @@ moves at once. Nothing of the session itself moves: no transcript, prompt,
 queue, launch or account. Neither move sends anything to a Machine. Trash of a
 Claude session sends the same single stop to its idle worker as today.
 
-- Verified-by: `test:components/store/src/store/library.rs::only_these_files_name_the_stored_orders`
+- Verified-by: `test:tools/source-scans/library.rs::only_these_files_name_the_stored_orders`
 - Verified-by: `test:components/server-runtime/src/server/library/tests.rs::both_places_give_the_same_sidebar_over_random_changes_and_restarts`
 - Verified-by: `test:components/server-runtime/src/server/library/tests.rs::nothing_moves_before_older_releases_are_refused`
 - Verified-by: `test:components/server-runtime/src/server/library/tests.rs::a_killed_move_leaves_the_orders_in_exactly_one_place`
@@ -3641,7 +3634,7 @@ as unavailable. Without the ledger every method is refused: the rows that a move
 leaves behind never answer.
 
 - Verified-by: `test:components/store/src/store/session_pinned_docs/sequence.rs::the_answers_of_the_pinned_documents_are_unchanged`
-- Verified-by: `test:components/store/src/store/session_pinned_docs/sequence.rs::only_these_files_name_the_tables_of_the_pinned_documents`
+- Verified-by: `test:tools/source-scans/session_pinned_docs.rs::only_these_files_name_the_tables_of_the_pinned_documents`
 - Verified-by: `test:components/server-runtime/src/server/principal/tests/pins.rs::the_recorded_answers_of_the_pinned_documents_come_from_the_ledger_too`
 - Verified-by: `test:components/server-runtime/src/server/principal/tests/pins.rs::a_move_and_the_way_back_change_no_answer_about_pinned_documents`
 - Verified-by: `test:components/server-runtime/src/server/principal/tests/pins.rs::pins_at_the_same_time_do_not_pass_the_limit`
@@ -4276,6 +4269,13 @@ It gets two parts:
 - Verified-by: `test:components/store/src/transcript/tests/deletes.rs::the_store_knows_which_turns_of_moved_sessions_lack_their_facts`
 - Verified-by: `test:components/server/src/model_audit_tests.rs::cache_facts_are_a_number_unknown_or_refused`
 
+With `--controller` and `--home`, the rollover report and periodic audit
+ask `model-audit moved-events` for the transcript fields used in their queries.
+The reports replace all rows of each listed session in a temporary view, even
+when its transcript is empty. Session IDs stay local to the join. The periodic
+audit also asks `model-audit usage` for gateway measurements. An unsettled move
+or mismatched generation makes usage unavailable.
+
 #### Before Stage 9: what Stages 6 to 8 break
 
 Calls stay in the main Store while transcripts and sessions leave it. These must
@@ -4717,6 +4717,50 @@ nothing is open, and only for a request (`components/store/src/store/notices/ask
 - Verified-by: `test:components/store/src/store/notices/orders_tests.rs::an_end_that_is_not_noted_leaves_no_half_view`
 - Verified-by: `test:components/store/src/store/notices/orders_tests.rs::one_mark_that_does_not_fit_closes_all_of_the_work`
 - Verified-by: `test:components/server-runtime/src/server/work_commands/tests/startup.rs::a_controller_start_takes_the_work_there_and_back`
+
+##### Revoking an account of a session with an actor
+
+The agents of a session are in the ledger while an actor has its state, and on the way
+back. Its row in `sessions` still has the owner and the Machine.
+
+- A revocation, and each stop of it, reads those agents from the ledger. It does so in
+  its transaction, after the lock of the owner's account registry. Whoever adds an agent
+  there or changes its account holds the same lock, and never waits for the main Store
+  while it writes the ledger.
+- An agent counts by its own account. A session without agents in the ledger has agent 1
+  with the account of its row.
+- If the ledger is not open, contradicts the mark of a session, or has rows that cannot
+  be read, the account is off all the same, for new prompts, starts and leases, and stays
+  off after a restart. The plan names each such session with an agent number that no agent has,
+  so a release without this rule can read the plan and does not end it. The agents that are known
+  are stopped. Until those sessions are settled the revocation is unfinished, and
+  no credential is erased. The recovery of revocations asks again by itself.
+- The report of the revocation names each such session with the reason: the ledger cannot
+  say its agents, one of them is about to change, or the session was deleted. A deleted one
+  stays open, because nobody can prove any more that its worker has ended.
+- No step that erases something on a Machine begins while one of them is open. This is also
+  true for the browser profile of the account.
+- **Order of the move:** a release with this rule has to be live for one full release
+  before a session with a named account moves to an actor. The release before
+  it does not look for agents in the ledger, so it would leave them out of a new plan. The
+  recovery skips a plan that it cannot read and says so; the account of that plan stays off, and the other revocations go on.
+- A session with a pending advance to the account counts as one with unknown agents: the
+  account is off at once, and the revocation goes on after the advance has ended. An advance
+  that has not reached the Machine cannot go forward any more, only end as aborted. One that
+  has goes on to its commit, and its new agent is stopped. An actor must not begin an
+  advance until that is seen here as well.
+- Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::an_agent_that_only_the_ledger_knows_is_in_the_plan_and_is_stopped`
+- Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::a_moved_session_without_agents_has_the_one_of_its_row`
+- Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::a_closed_ledger_stops_the_account_at_once_and_ends_the_revocation_later`
+- Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::a_session_with_unknown_agents_keeps_the_revocation_open`
+- Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::a_pending_change_to_the_account_stops_it_at_once_and_ends_the_revocation_later`
+- Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::a_deleted_session_with_unknown_agents_is_named`
+- Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::agents_in_a_ledger_that_does_not_fit_the_mark_are_unknown`
+- Verified-by: `test:components/server-accounts/src/server/standalone_browsers/lifecycle_tests.rs::a_profile_of_an_account_stays_while_the_agents_of_a_session_are_unknown`
+- Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::a_plan_that_cannot_be_read_does_not_hold_up_the_others`
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/revocation/sandbox/tests.rs::no_sandbox_is_removed_while_the_agents_of_a_session_are_unknown`
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/revocation.rs::no_cleanup_begins_while_the_agents_of_a_session_are_unknown`
+- Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::a_session_whose_agents_are_here_gives_the_same_plan`
 
 ##### The actor `notices:<session>`
 
@@ -5252,63 +5296,14 @@ Before it is switched on:
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/calls.rs::a_call_outlives_a_clear`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/calls.rs::a_call_speaks_for_itself`
 
-##### The actor `workflow:<id>`
+##### Retired workflows
 
-Built, and not in use: no Home has it, and no release reads or writes `WORK`
-yet. The code is `components/server-runtime/src/server/workflow_actor.rs`, the rows
-are `components/store/src/store/workflows/ledger.rs`, and the decisions of today's SQL
-are in `workflows/rules.rs`. It is a Rust slot and not a Pack, because the rules
-already work in Rust and a test can compare them with the statements of today.
+The runner and its actor are retired. Keep the original WORK schema readable.
+A move refuses legacy rows that require reconciliation. Startup reports unfinished
+runs and children without launching or closing any of them. An account with
+unconfirmed cleanup keeps its sign-in until a person verifies the stop.
 
-- **It only records and allows.** The host runs the script and the agents as today,
-  and says what happened. The actor has no effects and no wakes, so it can never
-  prompt or start anything.
-- **A start is allowed once.** If the answer of the Machine is lost, nobody asks it to
-  start again. The next question to the Machine tells what became of it.
-- **A prompt of an agent is allowed once per turn.** Today a second request for the
-  same turn is allowed too, but nothing makes one. The other conditions are those of
-  today: the script runs, was not cleared or fenced, and still wants the answer.
-- **The end is one commit:** the end itself, the stop of its agents and the message to
-  `notices:<parent>`. If a caller waits for the result, the text stays in the row until
-  the caller has the result or waits no more. The parent hears of the end from one of
-  the two, never from both. A result that a caller took leaves no notice.
-- **The lease of the parent** ends when nothing is left to clean up.
-- **Limits** are counted over the rows in the turn, and again in its commit. Children
-  that are not agents of a workflow are in other tables, and the host passes their
-  count.
-- **Large bodies stay in rows,** not in Objects. The trajectory and the definitions
-  have columns of their own that a change does not write again.
-
-What moves of the workflows, in the one commit with the notices: workflows, agents,
-receipts of requests, and events. Open ones move in the state that they have, and the
-import sends and starts nothing. Whether the last Controller had asked the Machine to
-start one is not known, so each counts as asked. The move is refused if a caller may
-still take a result, a workflow has a notice but is not over, an agent belongs to
-another session, or an event is missing. The error names every such workflow, its
-session and the reason, so the next attempt needs no guess.
-
-Before it is switched on:
-
-1. The host asks the actor for each change of a workflow that is there. A new one is
-   still refused after the move.
-2. The parent grants a lease before the start (Slice 3), and the import of a session
-   gives it one for each open workflow.
-3. The account is checked in the commit of the caller (Stage 10). Until then the host
-   checks it before.
-4. Subagents and swarms stay in the main Store until Stage 10. The room on a Machine
-   is then counted over both places. Without more, two starts at the same moment could
-   go past the limit. So all admissions of children, in both places, take one lock in
-   the Controller.
-5. The agents are sessions, and move with the sessions.
-
-- Verified-by: `test:components/store/src/store/workflows/rules_tests.rs::the_rules_do_what_the_statements_do`
-- Verified-by: `test:components/store/src/store/workflows/ledger_tests.rs::workflows_move_as_they_are`
-- Verified-by: `test:components/store/src/store/workflows/ledger_tests.rs::what_does_not_fit_is_refused`
-- Verified-by: `test:components/store/src/store/notices/moving_tests.rs::all_that_writes_notices_moves_in_one_commit`
-- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/workflows.rs::a_workflow_does_what_it_does_today`
-- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/workflows.rs::others_take_room_too`
-- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/workflows.rs::a_workflow_speaks_for_itself`
-- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/workflows.rs::a_lost_caller_is_replaced_by_a_notice`
+- Verified-by: `test:components/store/src/store/notices/back_tests.rs::retired_orchestration_reopens_the_original_work_schema`
 
 #### Crash points
 
@@ -5960,7 +5955,8 @@ in the ledger are then those of the session, both with the generation of its las
 - A restored ledger asks once for each session that it had at that time. It does not ask
   for one that moves later.
 - Every transaction on its rows in the ledger asks first whether this file is still the
-  one of the move, and not a copy that was put back.
+  one of the move, and not a copy that was put back. The code offers no other way to them,
+  and a check of the sources refuses one.
 - What either side has begun and not ended is held as uncertain after a choice. Nothing
   sends it again.
 - Verified-by: `test:components/store/src/store/by_session/model_tests.rs::one_session_can_always_be_chosen`
@@ -5972,6 +5968,7 @@ in the ledger are then those of the session, both with the generation of its las
 - Verified-by: `test:components/store/src/store/by_session/model_tests.rs::one_operation_asks_for_several_parts_while_a_move_waits`
 - Verified-by: `test:components/store/src/store/by_session/model_tests.rs::a_move_replaces_the_fence_of_another_release`
 - Verified-by: `test:components/store/src/store/by_session/model_tests.rs::an_older_copy_of_the_same_move_answers_no_reader`
+- Verified-by: `test:components/store/src/store/by_session/choice_tests.rs::every_part_reaches_its_rows_through_the_handle`
 
 ##### Who decides by a hold and commits in the main Store
 
@@ -6741,6 +6738,16 @@ A test is deleted only when a crate or ledger test covers the same behavior.
    runs SQLite. Recommended: yes.
 2. **The old main Store file** (2.9 GB) can be deleted after one restore from the
    new backup has worked. Deleting cannot be undone. Recommended: yes, then.
+
+Decided on 26 December 2026:
+
+- **Storage interface.** The Hub is removed first. Then the Store methods that the
+  crates above it call are counted again, and the owner decides whether they get a
+  storage interface. There is no new crate for it now.
+- **Checks on rented machines.** They first run only independent work, such as the Mac
+  checks and the build of the shell formatter to WASM. Their results are advisory and
+  never replace the gate. [req-cp1a06](../../architecture/core-principles.md) goes to
+  other projects only after it has worked for these two.
 
 ## Delta
 

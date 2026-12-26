@@ -2,7 +2,7 @@
 //! does not hydrate the child conversation or read its durable transcript.
 use super::{Envelope, Event, Hub};
 
-const EVENTS: usize = 64;
+pub const EVENTS: usize = 64;
 const MESSAGE_CHARS: usize = 640;
 const PREVIEW_CHARS: usize = 320;
 
@@ -30,7 +30,7 @@ fn compact_line(text: &str) -> String {
         .collect()
 }
 
-fn activity_preview(events: &[Envelope]) -> String {
+pub fn activity_preview(events: &[Envelope]) -> String {
     let mut reversed = Vec::new();
     for event in events.iter().rev().take(EVENTS) {
         let Event::Update { update } = &event.event else {

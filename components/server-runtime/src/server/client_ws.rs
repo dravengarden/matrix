@@ -9,9 +9,9 @@ mod btw;
 #[cfg(test)]
 pub(in crate::server) use btw::handle as side_question;
 pub(in crate::server) use btw::send_gate as side_question_gate;
+pub(in crate::server) mod edge_view;
 mod fanout;
 pub(in crate::server) mod legacy_bootstrap;
-use legacy_bootstrap::send_legacy_snapshots;
 pub(in crate::server) mod resume;
 mod sync_receipts;
 use fanout::*;
@@ -379,7 +379,7 @@ async fn send_bootstrap_messages(
 ) -> Result<(), ()> {
     for message in bootstrap_messages {
         if !lazy_bootstrap && matches!(message, Outbound::BootstrapComplete) {
-            send_legacy_snapshots(state, principal, sink).await?;
+            legacy_bootstrap::send_legacy_snapshots(state, principal, sink).await?;
         }
         if send_json(sink, &message).await.is_err() {
             return Err(());
@@ -1047,11 +1047,6 @@ fn cancel_session_command(
     if caller.is_person() {
         state.hub.lift_automatic_hold(session_id);
     }
-    let st = Arc::clone(state);
-    let sid = session_id.to_owned();
-    tokio::spawn(async move {
-        super::workflows::cancel_workflows_for_parent(&st, &sid, false, "parent_cancelled").await;
-    });
     state.supervisor.send(session_id, AgentCommand::Cancel)
 }
 

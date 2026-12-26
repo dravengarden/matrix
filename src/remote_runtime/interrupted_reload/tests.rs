@@ -177,7 +177,9 @@ async fn an_undo_without_an_answer_keeps_the_session() {
         scene.stored();
         let old = scene.old.clone();
         let hub = scene.hub.clone();
-        let undo = hub.prepare_provider_reload_rollback(S, Some(&old), NEW, false, None);
+        let operation = hub.provider_reload_operation(S);
+        let operation = operation.as_deref();
+        let undo = hub.prepare_provider_reload_rollback(S, Some(&old), NEW, operation, false, None);
         let PrepareProviderReloadRollback::Pending(undo, _answer) = undo else {
             panic!("no undo");
         };

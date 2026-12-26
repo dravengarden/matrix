@@ -3,7 +3,7 @@ use super::{
     registry::{Resource, Selection},
     rules,
 };
-use crate::store::{PostgresStorage, SqliteStorage, Store, observed_sql as sql};
+use crate::store::{SqliteStorage, Store, observed_sql as sql};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -91,28 +91,53 @@ pub(in crate::store) fn bound_document(agent: &str, pins: &[Bound]) -> Result<St
     doc["fields"]["bindings"] = json!(pins);
     Ok(doc.to_string())
 }
-macro_rules! backend {
-($storage:ty,$db:ty)=>{
-impl $storage {
- pub(in crate::store) async fn bound_resources(&self,tx:&mut sqlx::Transaction<'_,$db>,owner:&str,id:&str,n:i64)->Result<Vec<Bound>>{
-    let mut pins=Vec::new();
-    for table in ["policy_profiles","skills","mcp_servers"]{
-        let query=format!("SELECT b.resource_id,b.resource_revision,b.constraints,r.payload,r.digest FROM agent_{table} b JOIN {table} r ON r.owner_user_id=b.owner_user_id AND r.id=b.resource_id AND r.revision=b.resource_revision WHERE b.owner_user_id=$1 AND b.agent_id=$2 AND b.agent_revision=$3 AND r.schema_version=1 ORDER BY b.resource_id");
-        for row in sql::query_as::<_,Row>(&query).bind(owner).bind(id).bind(n).fetch_all(&mut **tx).await?{
-            pins.push(decode(row)?);
+impl SqliteStorage {
+    pub(in crate::store) async fn bound_resources(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        owner: &str,
+        id: &str,
+        n: i64,
+    ) -> Result<Vec<Bound>> {
+        let mut pins = Vec::new();
+        for table in ["policy_profiles", "skills", "mcp_servers"] {
+            let query = format!(
+                "SELECT b.resource_id,b.resource_revision,b.constraints,r.payload,r.digest FROM agent_{table} b JOIN {table} r ON r.owner_user_id=b.owner_user_id AND r.id=b.resource_id AND r.revision=b.resource_revision WHERE b.owner_user_id=$1 AND b.agent_id=$2 AND b.agent_revision=$3 AND r.schema_version=1 ORDER BY b.resource_id"
+            );
+            for row in sql::query_as::<_, Row>(&query)
+                .bind(owner)
+                .bind(id)
+                .bind(n)
+                .fetch_all(&mut **tx)
+                .await?
+            {
+                pins.push(decode(row)?);
+            }
         }
+        Ok(pins)
     }
-    Ok(pins)
- }
- pub(in crate::store) async fn policy_projection(&self,tx:&mut sqlx::Transaction<'_,$db>,owner:&str,id:&str,name:&str,d:&crate::store::reader_floor::AgentRevision)->Result<String>{
-    let revision:i64=sql::query_scalar("SELECT current_revision FROM agents WHERE owner_user_id=$1 AND id=$2").bind(owner).bind(id).fetch_one(&mut **tx).await?;
-    let pins=self.bound_resources(tx,owner,id,revision).await?;
-    bound_document(&crate::store::portolan::agent_projection(id,name,d)?,&pins)
- }
+    pub(in crate::store) async fn policy_projection(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        owner: &str,
+        id: &str,
+        name: &str,
+        d: &crate::store::reader_floor::AgentRevision,
+    ) -> Result<String> {
+        let revision: i64 = sql::query_scalar(
+            "SELECT current_revision FROM agents WHERE owner_user_id=$1 AND id=$2",
+        )
+        .bind(owner)
+        .bind(id)
+        .fetch_one(&mut **tx)
+        .await?;
+        let pins = self.bound_resources(tx, owner, id, revision).await?;
+        bound_document(
+            &crate::store::portolan::agent_projection(id, name, d)?,
+            &pins,
+        )
+    }
 }
-}}
-backend!(PostgresStorage, sqlx::Postgres);
-backend!(SqliteStorage, sqlx::Sqlite);
 
 impl Store {
     pub async fn agent_resources(&self, owner: &str, agent: &str, n: i64) -> Result<Vec<Bound>> {

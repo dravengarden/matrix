@@ -348,7 +348,10 @@ pub fn refusals(stored: &StoredSession) -> Vec<Refusal> {
     if column("system").as_i64() != Some(0) {
         found.insert(Refusal::System);
     }
-    if stored.providers.is_empty() || staying(&stored.providers, PROVIDERS).is_some() {
+    let providers = PROVIDERS;
+    #[cfg(any(test, feature = "test-support"))]
+    let providers = crate::store::session_export::rehearsal::allowed(stored).unwrap_or(providers);
+    if stored.providers.is_empty() || staying(&stored.providers, providers).is_some() {
         found.insert(Refusal::Provider);
     }
     if !stored.settings.contains_key(TRANSCRIPT) {

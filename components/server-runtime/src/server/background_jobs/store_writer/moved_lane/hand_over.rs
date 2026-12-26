@@ -6,7 +6,7 @@ use crate::server::EventReducer;
 
 impl MovedLane {
     /// Take writes in arrival order. What comes back belongs to the queue now.
-    pub fn take_batch(
+    pub(in super::super) fn take_batch(
         &mut self,
         writes: Vec<StoreWrite>,
         reducer: &mut EventReducer,

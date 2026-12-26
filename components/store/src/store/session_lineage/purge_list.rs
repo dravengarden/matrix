@@ -40,6 +40,8 @@ struct Entry {
     forget: fn(&CoreTx<'_, SessionTables>, &str) -> Result<()>,
     /// Each session has marks of its own in the main Store, see `by_session`.
     marks: bool,
+    #[cfg(test)]
+    part: fn() -> &'static str,
 }
 
 /// Add a domain with `entry::<ItsTables>()`, and one whose sessions move one by one with
@@ -81,6 +83,8 @@ const fn entry<D: SessionRows>() -> Entry {
             Ok(())
         },
         marks: false,
+        #[cfg(test)]
+        part: std::any::type_name::<D>,
     }
 }
 
@@ -98,7 +102,19 @@ const fn one_by_one<D: SessionDomain>() -> Entry {
         sessions: |db| by_session::sessions(db, D::NAME),
         forget: |tx, session| by_session::forget(&tx.of::<D>(), session),
         marks: true,
+        #[cfg(test)]
+        part: std::any::type_name::<D>,
     }
+}
+
+/// The name and the type of every part whose sessions move one by one.
+#[cfg(test)]
+pub(in crate::store) fn one_by_one_parts() -> Vec<(&'static str, &'static str)> {
+    let parts = DOMAINS.iter().filter(|domain| domain.marks);
+    let parts = parts.map(|domain| (domain.name, (domain.part)()));
+    parts
+        .map(|(name, part)| (name, part.rsplit("::").next().unwrap_or(part)))
+        .collect()
 }
 
 /// Remove the rows of the session from every domain that this ledger has. For the commit

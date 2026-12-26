@@ -208,8 +208,20 @@ pub(super) fn waits(wait: Option<&Value>, head: Option<&Item>) -> Waits {
 /// # Errors
 /// [`Stays`], or when a row cannot be read.
 pub fn import(sides: &Sides<'_>, generation: u64, now_ms: i64) -> Result<Import> {
+    import_birth(sides, generation, now_ms, false)
+}
+
+pub(super) fn import_birth(
+    sides: &Sides<'_>,
+    generation: u64,
+    now_ms: i64,
+    keyed_system: bool,
+) -> Result<Import> {
     let Sides { stored, hub, .. } = *sides;
     let mut reasons = session_import::refusals(stored);
+    if keyed_system {
+        reasons.retain(|reason| *reason != Refusal::System);
+    }
     reasons.extend(hub.reasons.iter().map(|name| Refusal::Hub(name)));
     reasons.extend(differences(sides));
     let echoed = |cmid: &String| sides.echoes.iter().any(|echo| echo.cmid == *cmid);
@@ -311,6 +323,7 @@ pub fn import(sides: &Sides<'_>, generation: u64, now_ms: i64) -> Result<Import>
         .is_ok_and(|bytes| bytes.len() <= snapshot::MAX_BYTES - super::super::RESERVED_BYTES);
     Stays::check((!fits).then_some(Refusal::Hub("too_many_prompts")))?;
     Ok(Import {
+        birth: None,
         generation,
         state,
         texts,

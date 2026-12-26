@@ -13,7 +13,7 @@
 //!   `finalized_generation < new_generation` until post-binding finalization
 //!   (limiter backoff release & idle stale-worker hibernation) completes.
 
-use super::{ProviderAccountId, Receipt, Result, StorageBackend, Store};
+use super::{ProviderAccountId, Receipt, Result, Store};
 use crate::store::observed_sql as sql;
 use anyhow::ensure;
 
@@ -77,24 +77,12 @@ impl Store {
             return Ok(None);
         }
         let query = "SELECT generation, request_id, reason, observed_at_ms FROM provider_native_login_renewals WHERE owner_user_id=$1 AND account_id=$2 AND machine_id=$3 AND active != 0";
-        let row: Option<(i64, String, String, i64)> = match &self.backend {
-            StorageBackend::Postgres(db) => {
-                sql::query_as(query)
-                    .bind(owner)
-                    .bind(account.as_str())
-                    .bind(machine)
-                    .fetch_optional(&db.pool)
-                    .await?
-            }
-            StorageBackend::Sqlite(db) => {
-                sql::query_as(query)
-                    .bind(owner)
-                    .bind(account.as_str())
-                    .bind(machine)
-                    .fetch_optional(&db.pool)
-                    .await?
-            }
-        };
+        let row: Option<(i64, String, String, i64)> = sql::query_as(query)
+            .bind(owner)
+            .bind(account.as_str())
+            .bind(machine)
+            .fetch_optional(&self.sqlite().pool)
+            .await?;
         let Some((generation, request_id, reason, observed_at_ms)) = row else {
             return Ok(None);
         };
@@ -130,24 +118,12 @@ impl Store {
         }
         let gen_i64 = i64::try_from(new_generation)?;
         let query = "SELECT generation, finalized_generation FROM provider_native_login_renewals WHERE owner_user_id=$1 AND account_id=$2 AND machine_id=$3";
-        let row: Option<(i64, i64)> = match &self.backend {
-            StorageBackend::Postgres(db) => {
-                sql::query_as(query)
-                    .bind(owner)
-                    .bind(account.as_str())
-                    .bind(machine)
-                    .fetch_optional(&db.pool)
-                    .await?
-            }
-            StorageBackend::Sqlite(db) => {
-                sql::query_as(query)
-                    .bind(owner)
-                    .bind(account.as_str())
-                    .bind(machine)
-                    .fetch_optional(&db.pool)
-                    .await?
-            }
-        };
+        let row: Option<(i64, i64)> = sql::query_as(query)
+            .bind(owner)
+            .bind(account.as_str())
+            .bind(machine)
+            .fetch_optional(&self.sqlite().pool)
+            .await?;
         let Some((renewal_gen, finalized_gen)) = row else {
             return Ok(NativeLoginFinalizationState {
                 needs_finalization: true,
@@ -185,63 +161,64 @@ impl Store {
             "invalid_renewal_observation"
         );
         let gen_i64 = i64::try_from(generation)?;
-        macro_rules! record {
-            ($db:expr) => {{
-                let mut tx = sql::begin(&$db.pool).await?;
-                let locked = sqlite_observe::query_origin("provider_accounts::renewals", sql::query(
-                    "UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1",
-                )
-                .bind(owner)
-                .execute(&mut *tx)).await?;
-                if locked.rows_affected() != 1 {
-                    sql::rollback(tx).await?;
-                    return Ok(false);
-                }
-                let latest: Option<i64> = sql::query_scalar(
-                    "SELECT generation FROM provider_native_generations WHERE owner_user_id=$1 AND account_id=$2 AND machine_id=$3",
-                )
-                .bind(owner)
-                .bind(account.as_str())
-                .bind(machine)
-                .fetch_optional(&mut *tx)
-                .await?;
-                let Some(latest) = latest.and_then(|v| u64::try_from(v).ok()) else {
-                    sql::rollback(tx).await?;
-                    return Ok(false);
-                };
-                if generation > latest {
-                    sql::rollback(tx).await?;
-                    return Ok(false);
-                }
-                let values: Vec<String> = sql::query_scalar(
-                    "SELECT value FROM provider_login_operations WHERE owner_user_id=$1",
-                )
+        let mut tx = sql::begin(&self.sqlite().pool).await?;
+        let locked = sqlite_observe::query_origin(
+            "provider_accounts::renewals",
+            sql::query(
+                "UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1",
+            )
+            .bind(owner)
+            .execute(&mut *tx),
+        )
+        .await?;
+        if locked.rows_affected() != 1 {
+            sql::rollback(tx).await?;
+            return Ok(false);
+        }
+        let latest: Option<i64> = sql::query_scalar(
+            "SELECT generation FROM provider_native_generations WHERE owner_user_id=$1 AND account_id=$2 AND machine_id=$3",
+        )
+        .bind(owner)
+        .bind(account.as_str())
+        .bind(machine)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(latest) = latest.and_then(|v| u64::try_from(v).ok()) else {
+            sql::rollback(tx).await?;
+            return Ok(false);
+        };
+        if generation > latest {
+            sql::rollback(tx).await?;
+            return Ok(false);
+        }
+        let values: Vec<String> =
+            sql::query_scalar("SELECT value FROM provider_login_operations WHERE owner_user_id=$1")
                 .bind(owner)
                 .fetch_all(&mut *tx)
                 .await?;
-                if !renewal_target_is_current(&values, account, machine, generation, request_id) {
-                    sql::rollback(tx).await?;
-                    return Ok(false);
-                }
-                let existing: Option<(i64, i64, i64, i64)> = sql::query_as(
-                    "SELECT generation, observed_at_ms, cleared_at_ms, superseded_by_generation FROM provider_native_login_renewals WHERE owner_user_id=$1 AND account_id=$2 AND machine_id=$3",
-                )
-                .bind(owner)
-                .bind(account.as_str())
-                .bind(machine)
-                .fetch_optional(&mut *tx)
-                .await?;
-                if let Some((existing_gen, existing_ts, cleared_ts, superseded_by)) = existing
-                    && (superseded_by > gen_i64
-                        || existing_gen > gen_i64
-                        || (existing_gen == gen_i64
-                            && (existing_ts >= observed_at_ms || cleared_ts >= observed_at_ms)))
-                {
-                    sql::rollback(tx).await?;
-                    return Ok(false);
-                }
-                sql::query(
-                    "INSERT INTO provider_native_login_renewals(owner_user_id, account_id, machine_id, generation, request_id, reason, observed_at_ms, active, cleared_at_ms, superseded_by_generation, finalized_generation) \
+        if !renewal_target_is_current(&values, account, machine, generation, request_id) {
+            sql::rollback(tx).await?;
+            return Ok(false);
+        }
+        let existing: Option<(i64, i64, i64, i64)> = sql::query_as(
+            "SELECT generation, observed_at_ms, cleared_at_ms, superseded_by_generation FROM provider_native_login_renewals WHERE owner_user_id=$1 AND account_id=$2 AND machine_id=$3",
+        )
+        .bind(owner)
+        .bind(account.as_str())
+        .bind(machine)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some((existing_gen, existing_ts, cleared_ts, superseded_by)) = existing
+            && (superseded_by > gen_i64
+                || existing_gen > gen_i64
+                || (existing_gen == gen_i64
+                    && (existing_ts >= observed_at_ms || cleared_ts >= observed_at_ms)))
+        {
+            sql::rollback(tx).await?;
+            return Ok(false);
+        }
+        sql::query(
+            "INSERT INTO provider_native_login_renewals(owner_user_id, account_id, machine_id, generation, request_id, reason, observed_at_ms, active, cleared_at_ms, superseded_by_generation, finalized_generation) \
                      VALUES ($1,$2,$3,$4,$5,$6,$7,1,0,0,0) \
                      ON CONFLICT(owner_user_id, account_id, machine_id) DO UPDATE SET \
                        generation=excluded.generation, \
@@ -250,24 +227,18 @@ impl Store {
                        observed_at_ms=excluded.observed_at_ms, \
                        active=1, \
                        cleared_at_ms=CASE WHEN provider_native_login_renewals.generation < excluded.generation THEN 0 ELSE provider_native_login_renewals.cleared_at_ms END",
-                )
-                .bind(owner)
-                .bind(account.as_str())
-                .bind(machine)
-                .bind(gen_i64)
-                .bind(request_id)
-                .bind(reason)
-                .bind(observed_at_ms)
-                .execute(&mut *tx)
-                .await?;
-                sql::commit(tx).await?;
-                Ok(true)
-            }};
-        }
-        match &self.backend {
-            StorageBackend::Postgres(db) => record!(db),
-            StorageBackend::Sqlite(db) => record!(db),
-        }
+        )
+        .bind(owner)
+        .bind(account.as_str())
+        .bind(machine)
+        .bind(gen_i64)
+        .bind(request_id)
+        .bind(reason)
+        .bind(observed_at_ms)
+        .execute(&mut *tx)
+        .await?;
+        sql::commit(tx).await?;
+        Ok(true)
     }
 
     /// Clear an active renewal observation and advance the monotonic clear
@@ -292,26 +263,15 @@ impl Store {
                      WHERE owner_user_id=$1 AND account_id=$2 AND machine_id=$3 \
                        AND active != 0 \
                        AND (generation < $4 OR (generation = $4 AND observed_at_ms < $5))";
-        let affected = match &self.backend {
-            StorageBackend::Postgres(db) => sql::query(query)
-                .bind(owner)
-                .bind(account.as_str())
-                .bind(machine)
-                .bind(gen_i64)
-                .bind(attempt_started_at_ms)
-                .execute(&db.pool)
-                .await?
-                .rows_affected(),
-            StorageBackend::Sqlite(db) => sql::query(query)
-                .bind(owner)
-                .bind(account.as_str())
-                .bind(machine)
-                .bind(gen_i64)
-                .bind(attempt_started_at_ms)
-                .execute(&db.pool)
-                .await?
-                .rows_affected(),
-        };
+        let affected = sql::query(query)
+            .bind(owner)
+            .bind(account.as_str())
+            .bind(machine)
+            .bind(gen_i64)
+            .bind(attempt_started_at_ms)
+            .execute(&self.sqlite().pool)
+            .await?
+            .rows_affected();
         Ok(affected > 0)
     }
 
@@ -336,24 +296,14 @@ impl Store {
                        active = CASE WHEN provider_native_login_renewals.generation < excluded.finalized_generation THEN 0 ELSE provider_native_login_renewals.active END, \
                        superseded_by_generation = CASE WHEN provider_native_login_renewals.superseded_by_generation < excluded.finalized_generation THEN excluded.finalized_generation ELSE provider_native_login_renewals.superseded_by_generation END, \
                        finalized_generation = CASE WHEN provider_native_login_renewals.finalized_generation < excluded.finalized_generation THEN excluded.finalized_generation ELSE provider_native_login_renewals.finalized_generation END";
-        let affected = match &self.backend {
-            StorageBackend::Postgres(db) => sql::query(query)
-                .bind(owner)
-                .bind(account.as_str())
-                .bind(machine)
-                .bind(gen_i64)
-                .execute(&db.pool)
-                .await?
-                .rows_affected(),
-            StorageBackend::Sqlite(db) => sql::query(query)
-                .bind(owner)
-                .bind(account.as_str())
-                .bind(machine)
-                .bind(gen_i64)
-                .execute(&db.pool)
-                .await?
-                .rows_affected(),
-        };
+        let affected = sql::query(query)
+            .bind(owner)
+            .bind(account.as_str())
+            .bind(machine)
+            .bind(gen_i64)
+            .execute(&self.sqlite().pool)
+            .await?
+            .rows_affected();
         Ok(affected > 0)
     }
 

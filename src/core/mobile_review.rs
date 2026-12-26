@@ -96,7 +96,10 @@ impl Default for MobileReviewState {
 
 impl MobileReviewState {
     pub(super) fn from_stored(value: serde_json::Value) -> Self {
-        let mut state = serde_json::from_value::<Self>(value).unwrap_or_default();
+        Self::normalize(serde_json::from_value(value).unwrap_or_default())
+    }
+
+    fn normalize(mut state: Self) -> Self {
         if state
             .directory
             .as_ref()
@@ -273,5 +276,32 @@ impl MobileReviewState {
             });
         }
         Ok(())
+    }
+}
+
+impl super::Hub {
+    /// Pair the committed document with its sync receipts only if they still
+    /// describe the same state. A pending SQLite write must not confirm an edit.
+    pub fn committed_review(&self, id: &str, stored: &[u8]) -> Option<super::Outbound> {
+        // Unlike live restore, an unreadable document cannot attest to a default review.
+        let state = MobileReviewState::normalize(serde_json::from_slice(stored).ok()?);
+        let value = serde_json::to_value(state).ok()?;
+        let _gate = self.inner.sync_apply_gate.lock();
+        let state = format!("mobile-review:{id}");
+        if self.mobile_review_value(id) != value {
+            return None;
+        }
+        let sync = self.inner.sync.lock();
+        let (version, confirmed) = sync.get(&state).map_or_else(
+            || (0, Vec::new()),
+            |entry| (entry.version, entry.seen.iter().cloned().collect()),
+        );
+        Some(super::Outbound::SyncPatch {
+            state,
+            version,
+            confirmed,
+            value,
+            resync: true,
+        })
     }
 }

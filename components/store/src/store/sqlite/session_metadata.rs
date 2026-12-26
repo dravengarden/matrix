@@ -294,13 +294,12 @@ async fn clear_work(
     calls_before_ms: i64,
     now: i64,
 ) -> Result<()> {
-    use crate::store::{background_commands, managed_calls, notices, workflows};
+    use crate::store::{background_commands, managed_calls, notices};
     if notices::note_work_clear(tx, session, calls_before_ms, now).await? {
         return Ok(());
     }
     managed_calls::clear_calls_on_transcript_clear_sqlite(tx, session, calls_before_ms).await?;
-    background_commands::clear_on_transcript_clear_sqlite(tx, session, now).await?;
-    workflows::clear_on_transcript_clear_sqlite(tx, session, now).await
+    background_commands::clear_on_transcript_clear_sqlite(tx, session, now).await
 }
 
 #[cfg(test)]
@@ -315,9 +314,7 @@ mod tests {
         let url = format!("sqlite://{}?mode=rwc", db.display());
         let store = Store::connect(&url, dir.path().join("artifacts")).await?;
         store.migrate().await?;
-        let StorageBackend::Sqlite(sqlite) = &store.backend else {
-            panic!("expected SQLite backend");
-        };
+        let sqlite = store.sqlite();
         let plan: Vec<(i64, i64, i64, String)> =
             sql::query_as("EXPLAIN QUERY PLAN SELECT count(*) FROM events")
                 .fetch_all(&sqlite.pool)
@@ -393,9 +390,7 @@ mod tests {
         store.insert_session(&s1).await?;
         store.insert_session(&s2).await?;
 
-        let StorageBackend::Sqlite(sqlite) = &store.backend else {
-            panic!("expected SQLite backend");
-        };
+        let sqlite = store.sqlite();
         let s2_updated_before: i64 =
             sql::query_scalar("SELECT updated_at_ms FROM sessions WHERE id = 'sess-2'")
                 .fetch_one(&sqlite.pool)

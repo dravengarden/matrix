@@ -111,11 +111,10 @@ async fn contract(store: &Store) {
     store.commit_plugin_uninstall(&intent).await.unwrap();
     assert!(store.load_all().await.unwrap().is_empty());
     let working = "SELECT COUNT(*) FROM sessions WHERE id = 'sess-701' AND status <> 'exited'";
-    let working: i64 = match &store.backend {
-        StorageBackend::Postgres(db) => sql::query_scalar(working).fetch_one(&db.pool).await,
-        StorageBackend::Sqlite(db) => sql::query_scalar(working).fetch_one(&db.pool).await,
-    }
-    .unwrap();
+    let working: i64 = sql::query_scalar(working)
+        .fetch_one(&store.sqlite().pool)
+        .await
+        .unwrap();
     assert_eq!(working, 0, "a deleted session has ended");
     assert_eq!(
         store
@@ -162,22 +161,10 @@ async fn contract(store: &Store) {
     store.begin_plugin_uninstall(&conflict).await.unwrap();
     // Retention must not erase the before-state references of an unfinished
     // operation, even after their original uninstall purge deadline.
-    match &store.backend {
-        StorageBackend::Postgres(db) => {
-            sql::query(
-                "UPDATE sessions SET purge_after_at = to_timestamp(0) WHERE deleted_at IS NOT NULL",
-            )
-            .execute(&db.pool)
-            .await
-            .unwrap();
-        }
-        StorageBackend::Sqlite(db) => {
-            sql::query("UPDATE sessions SET purge_after_at_ms = 0 WHERE deleted_at_ms IS NOT NULL")
-                .execute(&db.pool)
-                .await
-                .unwrap();
-        }
-    }
+    sql::query("UPDATE sessions SET purge_after_at_ms = 0 WHERE deleted_at_ms IS NOT NULL")
+        .execute(&store.sqlite().pool)
+        .await
+        .unwrap();
     assert_eq!(store.purge_deleted(3).await.unwrap(), 0);
     let recovered = store
         .recover_plugin_uninstalls("service-test")
@@ -227,9 +214,7 @@ async fn contended_sqlite_recovery(pending: bool) {
     if pending {
         store.begin_plugin_uninstall(&intent).await.unwrap();
     }
-    let StorageBackend::Sqlite(db) = &store.backend else {
-        unreachable!()
-    };
+    let db = store.sqlite();
     let mut writer = sql::begin(&db.pool).await.unwrap();
     sql::query("UPDATE plugin_uninstall_operations SET phase = 'stopping_sessions'")
         .execute(&mut *writer)
@@ -270,9 +255,7 @@ async fn sqlite_plugin_uninstall_transaction_contract() {
         .await
         .unwrap();
     contract(&store).await;
-    let StorageBackend::Sqlite(db) = &store.backend else {
-        unreachable!()
-    };
+    let db = store.sqlite();
     let synchronous: i64 = sql::query_scalar("PRAGMA synchronous")
         .fetch_one(&db.pool)
         .await
@@ -327,9 +310,7 @@ async fn sqlite_reopen_preserves_every_interrupted_phase_without_replaying_it() 
             phase
         );
     }
-    let StorageBackend::Sqlite(db) = &store.backend else {
-        unreachable!()
-    };
+    let db = store.sqlite();
     db.pool.close().await;
     drop(store);
     let reopened = Store::connect(&url, root.path().join("artifacts"))
@@ -368,9 +349,7 @@ async fn tampered_or_unknown_evidence_fails_closed_before_recovery() {
     store.migrate().await.unwrap();
     let intent = fixture("tamper");
     store.begin_plugin_uninstall(&intent).await.unwrap();
-    let StorageBackend::Sqlite(db) = &store.backend else {
-        unreachable!()
-    };
+    let db = store.sqlite();
     sql::query("UPDATE plugin_uninstall_operations SET intent = '{}' WHERE operation_id = ?1")
         .bind(&intent.operation_id)
         .execute(&db.pool)

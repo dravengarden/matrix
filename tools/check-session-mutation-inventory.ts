@@ -1,7 +1,16 @@
+// Run with --main-store for the domain and source report (TSV).
 // Phase 1: conservative static inventory of legacy Session mutation edges.
 // It is a discovery/ratchet, not a proof of transaction or admission safety.
 // Later phases replace each legacy edge with a typed authority capability.
 import { readdir, readFile, writeFile } from "node:fs/promises";
+import {
+  type Access,
+  key,
+  mainAccess,
+  migrationAccess,
+  scriptAccess,
+  report,
+} from "./main-store.ts";
 import { join } from "node:path";
 import { measured, rustCode, stripRustTests } from "./check-structure.ts";
 
@@ -25,9 +34,11 @@ function bump(counts: Counts, key: string): void {
 
 // Strip the same test spans as the structure ratchet, but retain original
 // SQL literals in production spans. Offset-preserving lexer is shared.
-export function inventorySource(source: string, writers: Set<string>): Counts {
-  const lexed = rustCode(source);
-  const { code, spans } = stripRustTests(lexed);
+export function inventorySource(
+  source: string,
+  writers: Set<string>,
+  { code, spans } = stripRustTests(rustCode(source)),
+): Counts {
   let production = source;
   for (const [start, end] of spans) {
     production =
@@ -74,27 +85,32 @@ export function inventorySource(source: string, writers: Set<string>): Counts {
   return Object.fromEntries(Object.entries(counts).sort(([a], [b]) => a.localeCompare(b)));
 }
 
-async function files(path: string): Promise<string[]> {
+async function files(path: string, scripts = false): Promise<string[]> {
   const out: string[] = [];
   for (const entry of await readdir(path, { withFileTypes: true })) {
     const child = join(path, entry.name);
     if (entry.isDirectory()) {
       if (!["tests", "fixtures", "target", "node_modules", "vendor"].includes(entry.name)) {
-        out.push(...(await files(child)));
+        out.push(...(await files(child, scripts)));
       }
-    } else if (entry.isFile() && child.endsWith(".rs") && measured(child)) {
+    } else if (
+      entry.isFile() &&
+      (scripts
+        ? /\.(?:ts|py)$/.test(child) && !/(?:^|[_.-])tests?\./.test(entry.name)
+        : child.endsWith(".rs") && measured(child))
+    ) {
       out.push(child);
     }
   }
   return out;
 }
 
-export async function collect(): Promise<Inventory> {
+export async function collect(access: Access[] = []): Promise<Inventory> {
   const paths = await files("src");
   for (const component of await readdir("components", { withFileTypes: true })) {
     if (!component.isDirectory()) continue;
-    if (!/^(store|server|server-.+)$/.test(component.name)) continue;
-    paths.push(...(await files(join("components", component.name, "src"))));
+    const root = join("components", component.name);
+    if ((await readdir(root)).includes("src")) paths.push(...(await files(join(root, "src"))));
   }
   const sources = await Promise.all(
     paths.sort().map(async (path) => [path, await readFile(path, "utf8")] as const),
@@ -111,16 +127,27 @@ export async function collect(): Promise<Inventory> {
   }
   const inventory: Inventory = {};
   for (const [path, source] of sources) {
-    const counts = inventorySource(source, names);
+    const parsed = stripRustTests(rustCode(source));
+    access.push(...mainAccess(path, source, parsed.code));
+    if (!/^(src|components\/(store|server|server-[^/]+))\//.test(path)) continue;
+    const counts = inventorySource(source, names, parsed);
     if (Object.keys(counts).length > 0) inventory[path] = counts;
   }
+  for (const root of ["tools", ".agents/skills/model-intel/scripts"]) {
+    const paths = await files(root, true);
+    for (const path of paths.sort())
+      access.push(...scriptAccess(path, await readFile(path, "utf8")));
+  }
+  access.push(...(await migrationAccess()));
+  for (const edge of access) if (edge.write) bump((inventory[edge.path] ??= {}), key(edge));
   return inventory;
 }
 
-export function growth(actual: Inventory, baseline: Inventory): string[] {
+export function growth(actual: Inventory, baseline: Inventory, mainOnly = false): string[] {
   const errors: string[] = [];
   for (const [path, counts] of Object.entries(actual)) {
     for (const [edge, count] of Object.entries(counts)) {
+      if (mainOnly && !edge.startsWith("main:")) continue;
       const prior = baseline[path]?.[edge] ?? 0;
       if (count > prior) errors.push(`${path}: ${edge} ${prior} -> ${count}`);
     }
@@ -129,21 +156,20 @@ export function growth(actual: Inventory, baseline: Inventory): string[] {
 }
 
 if (import.meta.main) {
-  const actual = await collect();
-  if (process.argv.includes("--snapshot")) {
-    // Explicit inventory update only, reviewed along with the phase.
+  const access: Access[] = [];
+  const actual = await collect(access);
+  const list = process.argv.includes("--main-store");
+  if (list) console.log(report(access));
+  const snapshot = process.argv.includes("--snapshot");
+  const baseline = JSON.parse(await readFile(baselinePath, "utf8")) as Inventory;
+  // A phase snapshot may prune Main writes but must never admit a new one.
+  const errors = growth(actual, baseline, snapshot);
+  if (errors.length) {
+    console.error("New mutation edges (inspect with --main-store):\n" + errors.join("\n"));
+    process.exitCode = 1;
+  } else if (snapshot) {
     await writeFile(baselinePath, `${JSON.stringify(actual, null, 2)}\n`);
-  } else {
-    const baseline = JSON.parse(await readFile(baselinePath, "utf8")) as Inventory;
-    const errors = growth(actual, baseline);
-    if (errors.length) {
-      console.error(
-        "New legacy Session mutation edges (classify and review before updating inventory):\n" +
-          errors.join("\n"),
-      );
-      process.exitCode = 1;
-    } else {
-      console.log(`Session mutation inventory: ${Object.keys(actual).length} files, no growth`);
-    }
+  } else if (!list) {
+    console.log(`Session mutation inventory: ${Object.keys(actual).length} files, no growth`);
   }
 }

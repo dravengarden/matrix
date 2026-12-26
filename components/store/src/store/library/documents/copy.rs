@@ -12,7 +12,7 @@ use super::{
 use crate::{
     actor_ledger::{Connection, CoreTx},
     store::{
-        StorageBackend, Store,
+        Store,
         draft_documents::{DraftDocument, DraftTombstone},
         observed_sql as sql,
     },
@@ -234,18 +234,9 @@ type TombstoneRow = (
 /// Every row of a query, from either database.
 macro_rules! all {
     ($store:expr, $type:ty, $query:literal) => {
-        match &$store.backend {
-            StorageBackend::Postgres(db) => {
-                sql::query_as::<_, $type>($query)
-                    .fetch_all(&db.pool)
-                    .await?
-            }
-            StorageBackend::Sqlite(db) => {
-                sql::query_as::<_, $type>($query)
-                    .fetch_all(&db.pool)
-                    .await?
-            }
-        }
+        sql::query_as::<_, $type>($query)
+            .fetch_all(&$store.sqlite().pool)
+            .await?
     };
 }
 

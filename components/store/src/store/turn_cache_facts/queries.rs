@@ -11,19 +11,16 @@ use std::collections::BTreeMap;
 
 #[path = "break_segments.rs"]
 mod break_segments;
+#[path = "numeric.rs"]
+mod numeric;
 #[path = "transactions.rs"]
 mod transactions;
 #[path = "turns.rs"]
 mod turns;
 #[path = "window.rs"]
 mod window;
-use break_segments::{segment_for_row, session_break_segments};
-#[path = "numeric.rs"]
-mod numeric;
 use numeric::{clamp_safe_json_tokens, combine_limbs, ratio, to_u64};
-use transactions::{
-    begin_read_tx_pg, begin_read_tx_sqlite, begin_write_tx_pg, begin_write_tx_sqlite,
-};
+use transactions::{begin_read_tx_sqlite, begin_write_tx_sqlite};
 
 use turns::{KNOWN_PG, KNOWN_SQLITE, ended, missing};
 use window::Window;
@@ -39,7 +36,7 @@ use crate::agent_model::{Event, TurnUsage};
 use crate::model::Envelope;
 use crate::store::transcript_steps::{SEGMENTS, Segments, TURN_END};
 use crate::store::transcripts::{Find, Within};
-use crate::store::{PostgresStorage, SqliteStorage, StorageBackend, Store};
+use crate::store::{SqliteStorage, Store};
 
 /// Older turns get no fact.
 fn retained_since() -> i64 {
@@ -241,24 +238,24 @@ macro_rules! limb_sum {
 }
 
 macro_rules! agg_select_exprs {
-    ($bool_true:literal) => {
+    () => {
         concat!(
             "CAST(COUNT(*) AS BIGINT) AS total_turns, ",
-            "CAST(COALESCE(SUM(CASE WHEN usage_observed = ", $bool_true, " OR stop_reason NOT IN ('cancelled', 'error') THEN 1 ELSE 0 END), 0) AS BIGINT) AS eligible_turns, ",
-            "CAST(COALESCE(SUM(CASE WHEN usage_observed = ", $bool_true, " THEN 1 ELSE 0 END), 0) AS BIGINT) AS observed_usage_turns, ",
+            "CAST(COALESCE(SUM(CASE WHEN usage_observed = 1 OR stop_reason NOT IN ('cancelled', 'error') THEN 1 ELSE 0 END), 0) AS BIGINT) AS eligible_turns, ",
+            "CAST(COALESCE(SUM(CASE WHEN usage_observed = 1 THEN 1 ELSE 0 END), 0) AS BIGINT) AS observed_usage_turns, ",
             "CAST(COALESCE(SUM(CASE WHEN inclusive_input_tokens IS NOT NULL AND inclusive_input_tokens >= 0 AND cached_read_tokens IS NOT NULL AND cached_read_tokens >= 0 AND cached_read_tokens <= inclusive_input_tokens THEN 1 ELSE 0 END), 0) AS BIGINT) AS observed_cache_turns, ",
             "CAST(COALESCE(SUM(CASE WHEN inclusive_input_tokens IS NOT NULL AND inclusive_input_tokens >= 0 AND cache_write_tokens IS NOT NULL AND cache_write_tokens >= 0 AND cache_write_tokens <= inclusive_input_tokens THEN 1 ELSE 0 END), 0) AS BIGINT) AS observed_cache_write_turns, ",
             "CAST(COALESCE(SUM(CASE WHEN inclusive_input_tokens IS NOT NULL AND inclusive_input_tokens >= 0 AND cached_read_tokens IS NOT NULL AND cached_read_tokens >= 0 AND cache_write_tokens IS NOT NULL AND cache_write_tokens >= 0 AND other_uncached_input_tokens IS NOT NULL AND other_uncached_input_tokens >= 0 AND cached_read_tokens + cache_write_tokens + other_uncached_input_tokens = inclusive_input_tokens THEN 1 ELSE 0 END), 0) AS BIGINT) AS observed_complete_breakdown_turns, ",
             "CAST(COALESCE(SUM(CASE WHEN reasoning_tokens IS NOT NULL AND reasoning_tokens >= 0 THEN 1 ELSE 0 END), 0) AS BIGINT) AS observed_reasoning_turns, ",
-            "CAST(COALESCE(SUM(CASE WHEN renewed = ", $bool_true, " THEN 1 ELSE 0 END), 0) AS BIGINT) AS renewed_turns, ",
-            "CAST(COALESCE(SUM(CASE WHEN compacted = ", $bool_true, " THEN 1 ELSE 0 END), 0) AS BIGINT) AS compacted_turns, ",
-            limb_sum!(concat!("usage_observed = ", $bool_true, " AND inclusive_input_tokens IS NOT NULL AND inclusive_input_tokens >= 0"), "inclusive_input_tokens", "inclusive_input_hi", "inclusive_input_lo"), ", ",
+            "CAST(COALESCE(SUM(CASE WHEN renewed = 1 THEN 1 ELSE 0 END), 0) AS BIGINT) AS renewed_turns, ",
+            "CAST(COALESCE(SUM(CASE WHEN compacted = 1 THEN 1 ELSE 0 END), 0) AS BIGINT) AS compacted_turns, ",
+            limb_sum!("usage_observed = 1 AND inclusive_input_tokens IS NOT NULL AND inclusive_input_tokens >= 0", "inclusive_input_tokens", "inclusive_input_hi", "inclusive_input_lo"), ", ",
             limb_sum!("inclusive_input_tokens IS NOT NULL AND inclusive_input_tokens >= 0 AND cached_read_tokens IS NOT NULL AND cached_read_tokens >= 0 AND cached_read_tokens <= inclusive_input_tokens", "inclusive_input_tokens", "observed_cache_input_hi", "observed_cache_input_lo"), ", ",
             limb_sum!("inclusive_input_tokens IS NOT NULL AND inclusive_input_tokens >= 0 AND cached_read_tokens IS NOT NULL AND cached_read_tokens >= 0 AND cached_read_tokens <= inclusive_input_tokens", "cached_read_tokens", "cached_read_hi", "cached_read_lo"), ", ",
             limb_sum!("inclusive_input_tokens IS NOT NULL AND inclusive_input_tokens >= 0 AND cache_write_tokens IS NOT NULL AND cache_write_tokens >= 0 AND cache_write_tokens <= inclusive_input_tokens", "cache_write_tokens", "cache_write_hi", "cache_write_lo"), ", ",
             limb_sum!("inclusive_input_tokens IS NOT NULL AND inclusive_input_tokens >= 0 AND cached_read_tokens IS NOT NULL AND cached_read_tokens >= 0 AND cached_read_tokens <= inclusive_input_tokens", "inclusive_input_tokens - cached_read_tokens", "uncached_input_hi", "uncached_input_lo"), ", ",
             limb_sum!("inclusive_input_tokens IS NOT NULL AND inclusive_input_tokens >= 0 AND cached_read_tokens IS NOT NULL AND cached_read_tokens >= 0 AND cache_write_tokens IS NOT NULL AND cache_write_tokens >= 0 AND other_uncached_input_tokens IS NOT NULL AND other_uncached_input_tokens >= 0 AND cached_read_tokens + cache_write_tokens + other_uncached_input_tokens = inclusive_input_tokens", "other_uncached_input_tokens", "other_uncached_hi", "other_uncached_lo"), ", ",
-            limb_sum!(concat!("usage_observed = ", $bool_true, " AND output_tokens IS NOT NULL AND output_tokens >= 0"), "output_tokens", "output_hi", "output_lo"), ", ",
+            limb_sum!("usage_observed = 1 AND output_tokens IS NOT NULL AND output_tokens >= 0", "output_tokens", "output_hi", "output_lo"), ", ",
             limb_sum!("reasoning_tokens IS NOT NULL AND reasoning_tokens >= 0", "reasoning_tokens", "reasoning_hi", "reasoning_lo"), ", ",
             "MIN(occurred_at_ms) AS oldest_fact_ms, ",
             "MAX(occurred_at_ms) AS newest_fact_ms"
@@ -345,115 +342,10 @@ macro_rules! impl_turn_cache_backend {
         $project_one_fn:ident,
         $write_fact_fn:ident,
         $session_snapshot_fn:ident,
-        $decode_agg_fn:ident,
-        $decode_turn_fn:ident,
-        $begin_tx_fn:ident,
-        $begin_read_tx_fn:ident,
         $db:ty,
-        $storage:ty,
-        $row_ty:ty,
         $sess_created_expr:literal,
-        $known:expr,
-        $bool_true:literal,
-        $owner_eq_expr:literal
+        $known:expr
     ) => {
-        fn $decode_agg_fn(row: &$row_ty) -> Result<AggRow> {
-            Ok(AggRow {
-                total_turns: row.try_get("total_turns")?,
-                eligible_turns: row.try_get("eligible_turns")?,
-                observed_usage_turns: row.try_get("observed_usage_turns")?,
-                observed_cache_turns: row.try_get("observed_cache_turns")?,
-                observed_cache_write_turns: row.try_get("observed_cache_write_turns")?,
-                observed_complete_breakdown_turns: row
-                    .try_get("observed_complete_breakdown_turns")?,
-                observed_reasoning_turns: row.try_get("observed_reasoning_turns")?,
-                renewed_turns: row.try_get("renewed_turns")?,
-                compacted_turns: row.try_get("compacted_turns")?,
-                inclusive_input_tokens: combine_limbs(
-                    row.try_get("inclusive_input_hi")?,
-                    row.try_get("inclusive_input_lo")?,
-                ),
-                observed_cache_input_tokens: combine_limbs(
-                    row.try_get("observed_cache_input_hi")?,
-                    row.try_get("observed_cache_input_lo")?,
-                ),
-                cached_read_tokens: combine_limbs(
-                    row.try_get("cached_read_hi")?,
-                    row.try_get("cached_read_lo")?,
-                ),
-                cache_write_tokens: combine_limbs(
-                    row.try_get("cache_write_hi")?,
-                    row.try_get("cache_write_lo")?,
-                ),
-                uncached_input_tokens: combine_limbs(
-                    row.try_get("uncached_input_hi")?,
-                    row.try_get("uncached_input_lo")?,
-                ),
-                other_uncached_input_tokens: combine_limbs(
-                    row.try_get("other_uncached_hi")?,
-                    row.try_get("other_uncached_lo")?,
-                ),
-                output_tokens: combine_limbs(
-                    row.try_get("output_hi")?,
-                    row.try_get("output_lo")?,
-                ),
-                reasoning_tokens: combine_limbs(
-                    row.try_get("reasoning_hi")?,
-                    row.try_get("reasoning_lo")?,
-                ),
-                oldest_fact_ms: row.try_get("oldest_fact_ms")?,
-                newest_fact_ms: row.try_get("newest_fact_ms")?,
-            })
-        }
-
-        #[allow(clippy::cast_precision_loss)]
-        fn $decode_turn_fn(row: &$row_ty) -> Result<TurnCacheFact> {
-            let inclusive_raw: Option<i64> = row.try_get("inclusive_input_tokens")?;
-            let cached_raw: Option<i64> = row.try_get("cached_read_tokens")?;
-            let inclusive = inclusive_raw.and_then(|v| u64::try_from(v).ok());
-            let cached = cached_raw.and_then(|v| u64::try_from(v).ok());
-            let uncached = match (inclusive, cached) {
-                (Some(inc), Some(read)) if read <= inc => Some(inc - read),
-                _ => None,
-            };
-            let cached_input_share = match (inclusive, cached) {
-                (Some(inc), Some(read)) if inc > 0 && read <= inc => {
-                    Some(read as f64 / inc as f64)
-                }
-                _ => None,
-            };
-            Ok(TurnCacheFact {
-                turn_end_seq: to_u64(row.try_get::<i64, _>("turn_end_seq")?),
-                occurred_at_ms: row.try_get("occurred_at_ms")?,
-                model: row.try_get("model")?,
-                stop_reason: row.try_get("stop_reason")?,
-                prompt_origin: row.try_get("prompt_origin")?,
-                idle_gap_ms: row.try_get("idle_gap_ms")?,
-                renewed: row.try_get("renewed")?,
-                compacted: row.try_get("compacted")?,
-                usage_observed: row.try_get("usage_observed")?,
-                inclusive_input_tokens: inclusive,
-                cached_read_tokens: cached,
-                cache_write_tokens: row
-                    .try_get::<Option<i64>, _>("cache_write_tokens")?
-                    .and_then(|v| u64::try_from(v).ok()),
-                uncached_input_tokens: uncached,
-                other_uncached_input_tokens: row
-                    .try_get::<Option<i64>, _>("other_uncached_input_tokens")?
-                    .and_then(|v| u64::try_from(v).ok()),
-                output_tokens: row
-                    .try_get::<Option<i64>, _>("output_tokens")?
-                    .and_then(|v| u64::try_from(v).ok()),
-                reasoning_tokens: row
-                    .try_get::<Option<i64>, _>("reasoning_tokens")?
-                    .and_then(|v| u64::try_from(v).ok()),
-                cached_input_share,
-                accounting_source: row.try_get("accounting_source")?,
-                resume_cause: row.try_get("resume_cause")?,
-                break_segment: None,
-            })
-        }
-
         async fn $session_snapshot_fn(
             tx: &mut sqlx::Transaction<'_, $db>,
             session_id: &str,
@@ -739,143 +631,233 @@ macro_rules! impl_turn_cache_backend {
             }
             Ok(inserted)
         }
+    };
+}
 
-        impl $storage {
-            /// Repair any zero-defaulted unmetered `cache_write_tokens` rows
-            /// inserted by an older Controller during a temporary rollback.
-            async fn repair_unmetered_cache_writes(&self) -> Result<()> {
-                let mut tx = $begin_tx_fn(&self.pool).await?;
-                sql::query(
+/// The reads and the repairs of the whole table.
+fn decode_agg_sqlite(row: &sqlx::sqlite::SqliteRow) -> Result<AggRow> {
+    Ok(AggRow {
+        total_turns: row.try_get("total_turns")?,
+        eligible_turns: row.try_get("eligible_turns")?,
+        observed_usage_turns: row.try_get("observed_usage_turns")?,
+        observed_cache_turns: row.try_get("observed_cache_turns")?,
+        observed_cache_write_turns: row.try_get("observed_cache_write_turns")?,
+        observed_complete_breakdown_turns: row.try_get("observed_complete_breakdown_turns")?,
+        observed_reasoning_turns: row.try_get("observed_reasoning_turns")?,
+        renewed_turns: row.try_get("renewed_turns")?,
+        compacted_turns: row.try_get("compacted_turns")?,
+        inclusive_input_tokens: combine_limbs(
+            row.try_get("inclusive_input_hi")?,
+            row.try_get("inclusive_input_lo")?,
+        ),
+        observed_cache_input_tokens: combine_limbs(
+            row.try_get("observed_cache_input_hi")?,
+            row.try_get("observed_cache_input_lo")?,
+        ),
+        cached_read_tokens: combine_limbs(
+            row.try_get("cached_read_hi")?,
+            row.try_get("cached_read_lo")?,
+        ),
+        cache_write_tokens: combine_limbs(
+            row.try_get("cache_write_hi")?,
+            row.try_get("cache_write_lo")?,
+        ),
+        uncached_input_tokens: combine_limbs(
+            row.try_get("uncached_input_hi")?,
+            row.try_get("uncached_input_lo")?,
+        ),
+        other_uncached_input_tokens: combine_limbs(
+            row.try_get("other_uncached_hi")?,
+            row.try_get("other_uncached_lo")?,
+        ),
+        output_tokens: combine_limbs(row.try_get("output_hi")?, row.try_get("output_lo")?),
+        reasoning_tokens: combine_limbs(row.try_get("reasoning_hi")?, row.try_get("reasoning_lo")?),
+        oldest_fact_ms: row.try_get("oldest_fact_ms")?,
+        newest_fact_ms: row.try_get("newest_fact_ms")?,
+    })
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn decode_turn_sqlite(row: &sqlx::sqlite::SqliteRow) -> Result<TurnCacheFact> {
+    let inclusive_raw: Option<i64> = row.try_get("inclusive_input_tokens")?;
+    let cached_raw: Option<i64> = row.try_get("cached_read_tokens")?;
+    let inclusive = inclusive_raw.and_then(|v| u64::try_from(v).ok());
+    let cached = cached_raw.and_then(|v| u64::try_from(v).ok());
+    let uncached = match (inclusive, cached) {
+        (Some(inc), Some(read)) if read <= inc => Some(inc - read),
+        _ => None,
+    };
+    let cached_input_share = match (inclusive, cached) {
+        (Some(inc), Some(read)) if inc > 0 && read <= inc => Some(read as f64 / inc as f64),
+        _ => None,
+    };
+    Ok(TurnCacheFact {
+        turn_end_seq: to_u64(row.try_get::<i64, _>("turn_end_seq")?),
+        occurred_at_ms: row.try_get("occurred_at_ms")?,
+        model: row.try_get("model")?,
+        stop_reason: row.try_get("stop_reason")?,
+        prompt_origin: row.try_get("prompt_origin")?,
+        idle_gap_ms: row.try_get("idle_gap_ms")?,
+        renewed: row.try_get("renewed")?,
+        compacted: row.try_get("compacted")?,
+        usage_observed: row.try_get("usage_observed")?,
+        inclusive_input_tokens: inclusive,
+        cached_read_tokens: cached,
+        cache_write_tokens: row
+            .try_get::<Option<i64>, _>("cache_write_tokens")?
+            .and_then(|v| u64::try_from(v).ok()),
+        uncached_input_tokens: uncached,
+        other_uncached_input_tokens: row
+            .try_get::<Option<i64>, _>("other_uncached_input_tokens")?
+            .and_then(|v| u64::try_from(v).ok()),
+        output_tokens: row
+            .try_get::<Option<i64>, _>("output_tokens")?
+            .and_then(|v| u64::try_from(v).ok()),
+        reasoning_tokens: row
+            .try_get::<Option<i64>, _>("reasoning_tokens")?
+            .and_then(|v| u64::try_from(v).ok()),
+        cached_input_share,
+        accounting_source: row.try_get("accounting_source")?,
+        resume_cause: row.try_get("resume_cause")?,
+        break_segment: None,
+    })
+}
+
+impl SqliteStorage {
+    /// Repair any zero-defaulted unmetered `cache_write_tokens` rows
+    /// inserted by an older Controller during a temporary rollback.
+    async fn repair_unmetered_cache_writes(&self) -> Result<()> {
+        let mut tx = begin_write_tx_sqlite(&self.pool).await?;
+        sql::query(
                     "UPDATE turn_cache_facts                      SET cache_write_tokens = NULL,                          other_uncached_input_tokens = NULL                      WHERE cache_write_tokens = 0                        AND provider IN (                            'codex', 'antigravity', 'claude-deepseek',                            'codex-deepseek', 'deepseek-harness', 'grok'                        )",
                 )
                 .execute(&mut *tx)
                 .await
                 .context("repair unmetered zero cache_write_tokens on startup reconcile")?;
-                sql::commit(tx).await?;
-                Ok(())
+        sql::commit(tx).await?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_lines)]
+    pub(in crate::store) async fn backfill_turn_cache_facts_batch(
+        &self,
+        store: &Store,
+        scan_limit: usize,
+        retention_days: i64,
+    ) -> Result<BackfillProgress> {
+        let limit = scan_limit.clamp(1, 5_000);
+        let state = store.turn_cache_backfill().lock().clone();
+        if state.completed_at_ms.is_some() {
+            return Ok(BackfillProgress {
+                scanned_events: 0,
+                rows_projected: 0,
+                completed: true,
+                cursor_session_id: state.cursor_session_id,
+                cursor_seq: state.cursor_seq,
+            });
+        }
+
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let cutoff_ms = now_ms.saturating_sub(retention_days.max(1).saturating_mul(86_400_000));
+        let scan = store.unprojected_turns(&state, limit, cutoff_ms).await?;
+        let completed = scan.completed;
+        let mut tx = begin_write_tx_sqlite(&self.pool).await?;
+        let mut projected = 0usize;
+        for (session_id, turn) in &scan.turns {
+            let session = session_snapshot_sqlite(&mut tx, session_id, turn.seq).await?;
+            let mode = ProjectionMode::BackfillMissing;
+            if let Some(session) = session
+                && write_fact_sqlite(&mut tx, session_id, &session, turn, mode).await?
+            {
+                projected += 1;
             }
+        }
 
-            #[allow(clippy::too_many_lines)]
-            pub(in crate::store) async fn backfill_turn_cache_facts_batch(
-                &self,
-                store: &Store,
-                scan_limit: usize,
-                retention_days: i64,
-            ) -> Result<BackfillProgress> {
-                let limit = scan_limit.clamp(1, 5_000);
-                let state = store.turn_cache_backfill().lock().clone();
-                if state.completed_at_ms.is_some() {
-                    return Ok(BackfillProgress {
-                        scanned_events: 0,
-                        rows_projected: 0,
-                        completed: true,
-                        cursor_session_id: state.cursor_session_id,
-                        cursor_seq: state.cursor_seq,
-                    });
-                }
+        sql::commit(tx).await?;
+        *store.turn_cache_backfill().lock() = BackfillState {
+            cursor_session_id: scan.cursor.0.clone(),
+            cursor_seq: scan.cursor.1,
+            completed_at_ms: completed.then_some(now_ms),
+        };
 
-                let now_ms = chrono::Utc::now().timestamp_millis();
-                let cutoff_ms =
-                    now_ms.saturating_sub(retention_days.max(1).saturating_mul(86_400_000));
-                let scan = store.unprojected_turns(&state, limit, cutoff_ms).await?;
-                let completed = scan.completed;
-                let mut tx = $begin_tx_fn(&self.pool).await?;
-                let mut projected = 0usize;
-                for (session_id, turn) in &scan.turns {
-                    let session = $session_snapshot_fn(&mut tx, session_id, turn.seq).await?;
-                    let mode = ProjectionMode::BackfillMissing;
-                    if let Some(session) = session
-                        && $write_fact_fn(&mut tx, session_id, &session, turn, mode).await?
-                    {
-                        projected += 1;
-                    }
-                }
+        Ok(BackfillProgress {
+            scanned_events: scan.rows,
+            rows_projected: projected,
+            completed,
+            cursor_session_id: scan.cursor.0,
+            cursor_seq: scan.cursor.1,
+        })
+    }
 
-                sql::commit(tx).await?;
-                *store.turn_cache_backfill().lock() = BackfillState {
-                    cursor_session_id: scan.cursor.0.clone(),
-                    cursor_seq: scan.cursor.1,
-                    completed_at_ms: completed.then_some(now_ms),
-                };
+    async fn write_turn_cache_fact(
+        &self,
+        session_id: &str,
+        turn: &Turn,
+        mode: ProjectionMode,
+    ) -> Result<bool> {
+        let mut tx = begin_write_tx_sqlite(&self.pool).await?;
+        let session = session_snapshot_sqlite(&mut tx, session_id, turn.seq).await?;
+        let written = match session {
+            Some(session) => write_fact_sqlite(&mut tx, session_id, &session, turn, mode).await?,
+            None => false,
+        };
+        sql::commit(tx).await?;
+        Ok(written)
+    }
 
-                Ok(BackfillProgress {
-                    scanned_events: scan.rows,
-                    rows_projected: projected,
-                    completed,
-                    cursor_session_id: scan.cursor.0,
-                    cursor_seq: scan.cursor.1,
-                })
-            }
+    pub(in crate::store) async fn prune_turn_cache_facts(
+        &self,
+        retention_days: i64,
+    ) -> Result<u64> {
+        let cutoff_ms = chrono::Utc::now()
+            .timestamp_millis()
+            .saturating_sub(retention_days.max(1).saturating_mul(86_400_000));
+        let result = sql::query("DELETE FROM turn_cache_facts WHERE occurred_at_ms < $1")
+            .bind(cutoff_ms)
+            .execute(&self.pool)
+            .await
+            .context("prune expired turn_cache_facts")?;
+        Ok(result.rows_affected())
+    }
 
-            async fn write_turn_cache_fact(
-                &self,
-                session_id: &str,
-                turn: &Turn,
-                mode: ProjectionMode,
-            ) -> Result<bool> {
-                let mut tx = $begin_tx_fn(&self.pool).await?;
-                let session = $session_snapshot_fn(&mut tx, session_id, turn.seq).await?;
-                let written = match session {
-                    Some(session) => {
-                        $write_fact_fn(&mut tx, session_id, &session, turn, mode).await?
-                    }
-                    None => false,
-                };
-                sql::commit(tx).await?;
-                Ok(written)
-            }
-
-            pub(in crate::store) async fn prune_turn_cache_facts(
-                &self,
-                retention_days: i64,
-            ) -> Result<u64> {
-                let cutoff_ms = chrono::Utc::now()
-                    .timestamp_millis()
-                    .saturating_sub(retention_days.max(1).saturating_mul(86_400_000));
-                let result = sql::query("DELETE FROM turn_cache_facts WHERE occurred_at_ms < $1")
-                    .bind(cutoff_ms)
-                    .execute(&self.pool)
-                    .await
-                    .context("prune expired turn_cache_facts")?;
-                Ok(result.rows_affected())
-            }
-
-            #[allow(clippy::too_many_arguments)]
-            pub(in crate::store) async fn account_cache_metrics(
-                &self,
-                backfill: &BackfillState,
-                owner_user_id: &str,
-                provider: &str,
-                provider_account_id: &str,
-                from_ms: i64,
-                to_ms: i64,
-                window: &str,
-            ) -> Result<AccountCacheMetrics> {
-                let mut tx = $begin_read_tx_fn(&self.pool).await?;
-                let totals_sql = concat!(
-                    "SELECT ", agg_select_exprs!($bool_true), " \
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::store) async fn account_cache_metrics(
+        &self,
+        backfill: &BackfillState,
+        owner_user_id: &str,
+        provider: &str,
+        provider_account_id: &str,
+        from_ms: i64,
+        to_ms: i64,
+        window: &str,
+    ) -> Result<AccountCacheMetrics> {
+        let mut tx = begin_read_tx_sqlite(&self.pool).await?;
+        let totals_sql = concat!(
+            "SELECT ",
+            agg_select_exprs!(),
+            " \
                      FROM turn_cache_facts \
                      WHERE owner_user_id = $1 \
                        AND provider = $2 \
                        AND provider_account_id = $3 \
                        AND occurred_at_ms >= $4 \
                        AND occurred_at_ms <= $5"
-                );
-                let agg_row = sql::query(totals_sql)
-                    .bind(owner_user_id)
-                    .bind(provider)
-                    .bind(provider_account_id)
-                    .bind(from_ms)
-                    .bind(to_ms)
-                    .fetch_one(&mut *tx)
-                    .await
-                    .context("aggregate account turn_cache_facts")?;
-                let agg = $decode_agg_fn(&agg_row)?;
+        );
+        let agg_row = sql::query(totals_sql)
+            .bind(owner_user_id)
+            .bind(provider)
+            .bind(provider_account_id)
+            .bind(from_ms)
+            .bind(to_ms)
+            .fetch_one(&mut *tx)
+            .await
+            .context("aggregate account turn_cache_facts")?;
+        let agg = decode_agg_sqlite(&agg_row)?;
 
-                let models_sql = concat!(
-                    "SELECT * FROM (SELECT COALESCE(NULLIF(model, ''), 'unknown') AS model_key, ",
-                    agg_select_exprs!($bool_true),
-                    " FROM turn_cache_facts \
+        let models_sql = concat!(
+            "SELECT * FROM (SELECT COALESCE(NULLIF(model, ''), 'unknown') AS model_key, ",
+            agg_select_exprs!(),
+            " FROM turn_cache_facts \
                      WHERE owner_user_id = $1 \
                        AND provider = $2 \
                        AND provider_account_id = $3 \
@@ -884,29 +866,29 @@ macro_rules! impl_turn_cache_backend {
                      GROUP BY model_key) AS grouped \
                      ORDER BY (grouped.inclusive_input_hi * 1073741824.0 + grouped.inclusive_input_lo) DESC, grouped.total_turns DESC, grouped.model_key ASC \
                      LIMIT $6"
-                );
-                let model_rows = sql::query(models_sql)
-                    .bind(owner_user_id)
-                    .bind(provider)
-                    .bind(provider_account_id)
-                    .bind(from_ms)
-                    .bind(to_ms)
-                    .bind(MAX_MODELS_IN_RESPONSE)
-                    .fetch_all(&mut *tx)
-                    .await
-                    .context("aggregate account turn_cache_facts by model")?;
+        );
+        let model_rows = sql::query(models_sql)
+            .bind(owner_user_id)
+            .bind(provider)
+            .bind(provider_account_id)
+            .bind(from_ms)
+            .bind(to_ms)
+            .bind(MAX_MODELS_IN_RESPONSE)
+            .fetch_all(&mut *tx)
+            .await
+            .context("aggregate account turn_cache_facts by model")?;
 
-                let mut by_model = Vec::with_capacity(model_rows.len());
-                for row in &model_rows {
-                    let model: String = row.try_get("model_key")?;
-                    let model_agg = $decode_agg_fn(row)?;
-                    by_model.push(ModelCacheMetrics {
-                        model,
-                        totals: agg_to_totals(&model_agg),
-                    });
-                }
+        let mut by_model = Vec::with_capacity(model_rows.len());
+        for row in &model_rows {
+            let model: String = row.try_get("model_key")?;
+            let model_agg = decode_agg_sqlite(row)?;
+            by_model.push(ModelCacheMetrics {
+                model,
+                totals: agg_to_totals(&model_agg),
+            });
+        }
 
-                let cause_rows: Vec<(String, i64)> = sql::query_as(
+        let cause_rows: Vec<(String, i64)> = sql::query_as(
                     "SELECT resume_cause, CAST(COUNT(*) AS BIGINT)                      FROM turn_cache_facts                      WHERE owner_user_id = $1                        AND provider = $2                        AND provider_account_id = $3                        AND occurred_at_ms >= $4                        AND occurred_at_ms <= $5                        AND resume_cause IS NOT NULL                      GROUP BY resume_cause",
                 )
                 .bind(owner_user_id)
@@ -917,105 +899,102 @@ macro_rules! impl_turn_cache_backend {
                 .fetch_all(&mut *tx)
                 .await
                 .context("aggregate account turn_cache_facts resume_causes")?;
-                let resume_causes: BTreeMap<String, u64> = cause_rows
-                    .into_iter()
-                    .map(|(cause, count)| (cause, to_u64(count)))
-                    .collect();
+        let resume_causes: BTreeMap<String, u64> = cause_rows
+            .into_iter()
+            .map(|(cause, count)| (cause, to_u64(count)))
+            .collect();
 
-                let _ = sql::rollback(tx).await;
-                let totals = agg_to_totals(&agg);
-                let coverage = build_scoped_coverage(&totals, &agg, backfill);
-                Ok(AccountCacheMetrics {
-                    provider: provider.to_owned(),
-                    provider_account_id: provider_account_id.to_owned(),
-                    window: window.to_owned(),
-                    from_ms,
-                    to_ms,
-                    totals,
-                    by_model,
-                    resume_causes,
-                    coverage,
-                })
-            }
+        let _ = sql::rollback(tx).await;
+        let totals = agg_to_totals(&agg);
+        let coverage = build_scoped_coverage(&totals, &agg, backfill);
+        Ok(AccountCacheMetrics {
+            provider: provider.to_owned(),
+            provider_account_id: provider_account_id.to_owned(),
+            window: window.to_owned(),
+            from_ms,
+            to_ms,
+            totals,
+            by_model,
+            resume_causes,
+            coverage,
+        })
+    }
 
-            session_break_segments!($db, $row_ty, $owner_eq_expr);
+    #[allow(clippy::too_many_lines)]
+    pub(in crate::store) async fn session_cache_metrics(
+        &self,
+        backfill: &BackfillState,
+        session_id: &str,
+        owner_user_id: Option<&str>,
+        provider: &str,
+        provider_account_id: &str,
+        recent_turn_limit: usize,
+    ) -> Result<SessionCacheMetrics> {
+        let mut tx = begin_read_tx_sqlite(&self.pool).await?;
+        let created_sql = "SELECT created_at_ms FROM sessions WHERE id = $1";
+        let live_incarnation: Option<i64> = sql::query_scalar(created_sql)
+            .bind(session_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .context("read live session incarnation for cache metrics")?;
 
-            #[allow(clippy::too_many_lines)]
-            pub(in crate::store) async fn session_cache_metrics(
-                &self,
-                backfill: &BackfillState,
-                session_id: &str,
-                owner_user_id: Option<&str>,
-                provider: &str,
-                provider_account_id: &str,
-                recent_turn_limit: usize,
-            ) -> Result<SessionCacheMetrics> {
-                let mut tx = $begin_read_tx_fn(&self.pool).await?;
-                let created_sql = concat!(
-                    "SELECT ", $sess_created_expr, " FROM sessions WHERE id = $1"
-                );
-                let live_incarnation: Option<i64> = sql::query_scalar(created_sql)
-                    .bind(session_id)
-                    .fetch_optional(&mut *tx)
-                    .await
-                    .context("read live session incarnation for cache metrics")?;
-
-                let totals_sql = concat!(
-                    "SELECT ", agg_select_exprs!($bool_true), " \
+        let totals_sql = concat!(
+            "SELECT ",
+            agg_select_exprs!(),
+            " \
                      FROM turn_cache_facts \
                      WHERE session_id = $1 \
                        AND provider = $2 \
                        AND provider_account_id = $3 \
-                       AND ", $owner_eq_expr, " \
+                       AND owner_user_id IS $4 \
                        AND ($5 IS NULL OR session_created_at_ms = $5)"
-                );
-                let agg_row = sql::query(totals_sql)
-                    .bind(session_id)
-                    .bind(provider)
-                    .bind(provider_account_id)
-                    .bind(owner_user_id)
-                    .bind(live_incarnation)
-                    .fetch_one(&mut *tx)
-                    .await
-                    .context("aggregate session turn_cache_facts")?;
-                let agg = $decode_agg_fn(&agg_row)?;
+        );
+        let agg_row = sql::query(totals_sql)
+            .bind(session_id)
+            .bind(provider)
+            .bind(provider_account_id)
+            .bind(owner_user_id)
+            .bind(live_incarnation)
+            .fetch_one(&mut *tx)
+            .await
+            .context("aggregate session turn_cache_facts")?;
+        let agg = decode_agg_sqlite(&agg_row)?;
 
-                let models_sql = concat!(
-                    "SELECT * FROM (SELECT COALESCE(NULLIF(model, ''), 'unknown') AS model_key, ",
-                    agg_select_exprs!($bool_true),
-                    " FROM turn_cache_facts \
+        let models_sql = concat!(
+            "SELECT * FROM (SELECT COALESCE(NULLIF(model, ''), 'unknown') AS model_key, ",
+            agg_select_exprs!(),
+            " FROM turn_cache_facts \
                      WHERE session_id = $1 \
                        AND provider = $2 \
                        AND provider_account_id = $3 \
-                       AND ", $owner_eq_expr, " \
+                       AND owner_user_id IS $4 \
                        AND ($5 IS NULL OR session_created_at_ms = $5) \
                      GROUP BY model_key) AS grouped \
                      ORDER BY (grouped.inclusive_input_hi * 1073741824.0 + grouped.inclusive_input_lo) DESC, grouped.total_turns DESC, grouped.model_key ASC \
                      LIMIT $6"
-                );
-                let model_rows = sql::query(models_sql)
-                    .bind(session_id)
-                    .bind(provider)
-                    .bind(provider_account_id)
-                    .bind(owner_user_id)
-                    .bind(live_incarnation)
-                    .bind(MAX_MODELS_IN_RESPONSE)
-                    .fetch_all(&mut *tx)
-                    .await
-                    .context("aggregate session turn_cache_facts by model")?;
-                let mut by_model = Vec::with_capacity(model_rows.len());
-                for row in &model_rows {
-                    let model: String = row.try_get("model_key")?;
-                    let model_agg = $decode_agg_fn(row)?;
-                    by_model.push(ModelCacheMetrics {
-                        model,
-                        totals: agg_to_totals(&model_agg),
-                    });
-                }
+        );
+        let model_rows = sql::query(models_sql)
+            .bind(session_id)
+            .bind(provider)
+            .bind(provider_account_id)
+            .bind(owner_user_id)
+            .bind(live_incarnation)
+            .bind(MAX_MODELS_IN_RESPONSE)
+            .fetch_all(&mut *tx)
+            .await
+            .context("aggregate session turn_cache_facts by model")?;
+        let mut by_model = Vec::with_capacity(model_rows.len());
+        for row in &model_rows {
+            let model: String = row.try_get("model_key")?;
+            let model_agg = decode_agg_sqlite(row)?;
+            by_model.push(ModelCacheMetrics {
+                model,
+                totals: agg_to_totals(&model_agg),
+            });
+        }
 
-                let limit = i64::try_from(recent_turn_limit.min(MAX_RECENT_TURNS)).unwrap_or(30);
-                let recent_sql = concat!(
-                    "SELECT session_created_at_ms, turn_end_seq, occurred_at_ms, model, stop_reason, prompt_origin, \
+        let limit = i64::try_from(recent_turn_limit.min(MAX_RECENT_TURNS)).unwrap_or(30);
+        let recent_sql = "SELECT session_created_at_ms, turn_end_seq, occurred_at_ms, model, stop_reason, prompt_origin, \
                             idle_gap_ms, renewed, compacted, usage_observed, \
                             inclusive_input_tokens, cached_read_tokens, cache_write_tokens, \
                             other_uncached_input_tokens, output_tokens, reasoning_tokens, \
@@ -1024,65 +1003,67 @@ macro_rules! impl_turn_cache_backend {
                      WHERE session_id = $1 \
                        AND provider = $2 \
                        AND provider_account_id = $3 \
-                       AND ", $owner_eq_expr, " \
+                       AND owner_user_id IS $4 \
                        AND ($5 IS NULL OR session_created_at_ms = $5) \
                      ORDER BY turn_end_seq DESC \
-                     LIMIT $6"
-                );
-                let recent_rows = sql::query(recent_sql)
-                    .bind(session_id)
-                    .bind(provider)
-                    .bind(provider_account_id)
-                    .bind(owner_user_id)
-                    .bind(live_incarnation)
-                    .bind(limit)
-                    .fetch_all(&mut *tx)
-                    .await
-                    .context("query recent session turn_cache_facts")?;
-                let mut recent_turns = Vec::with_capacity(recent_rows.len());
-                for row in &recent_rows {
-                    recent_turns.push($decode_turn_fn(row)?);
-                }
-
-                let break_segments = Self::session_break_segments(
-                    &mut tx, session_id, owner_user_id, provider, provider_account_id,
-                    live_incarnation, &recent_rows, &mut recent_turns,
-                ).await?;
-
-                let cause_sql = concat!(
-                    "SELECT resume_cause, CAST(COUNT(*) AS BIGINT)                      FROM turn_cache_facts                      WHERE session_id = $1                        AND provider = $2                        AND provider_account_id = $3                        AND ", $owner_eq_expr, "                        AND ($5 IS NULL OR session_created_at_ms = $5)                        AND resume_cause IS NOT NULL                      GROUP BY resume_cause"
-                );
-                let cause_rows: Vec<(String, i64)> = sql::query_as(cause_sql)
-                    .bind(session_id)
-                    .bind(provider)
-                    .bind(provider_account_id)
-                    .bind(owner_user_id)
-                    .bind(live_incarnation)
-                    .fetch_all(&mut *tx)
-                    .await
-                    .context("aggregate session turn_cache_facts resume_causes")?;
-                let resume_causes: BTreeMap<String, u64> = cause_rows
-                    .into_iter()
-                    .map(|(cause, count)| (cause, to_u64(count)))
-                    .collect();
-
-                let _ = sql::rollback(tx).await;
-                let totals = agg_to_totals(&agg);
-                let coverage = build_scoped_coverage(&totals, &agg, backfill);
-                Ok(SessionCacheMetrics {
-                    session_id: session_id.to_owned(),
-                    provider: provider.to_owned(),
-                    provider_account_id: provider_account_id.to_owned(),
-                    totals,
-                    by_model,
-                    recent_turns,
-                    break_segments,
-                    resume_causes,
-                    coverage,
-                })
-            }
+                     LIMIT $6";
+        let recent_rows = sql::query(recent_sql)
+            .bind(session_id)
+            .bind(provider)
+            .bind(provider_account_id)
+            .bind(owner_user_id)
+            .bind(live_incarnation)
+            .bind(limit)
+            .fetch_all(&mut *tx)
+            .await
+            .context("query recent session turn_cache_facts")?;
+        let mut recent_turns = Vec::with_capacity(recent_rows.len());
+        for row in &recent_rows {
+            recent_turns.push(decode_turn_sqlite(row)?);
         }
-    };
+
+        let break_segments = Self::session_break_segments(
+            &mut tx,
+            session_id,
+            owner_user_id,
+            provider,
+            provider_account_id,
+            live_incarnation,
+            &recent_rows,
+            &mut recent_turns,
+        )
+        .await?;
+
+        let cause_sql = "SELECT resume_cause, CAST(COUNT(*) AS BIGINT)                      FROM turn_cache_facts                      WHERE session_id = $1                        AND provider = $2                        AND provider_account_id = $3                        AND owner_user_id IS $4                        AND ($5 IS NULL OR session_created_at_ms = $5)                        AND resume_cause IS NOT NULL                      GROUP BY resume_cause";
+        let cause_rows: Vec<(String, i64)> = sql::query_as(cause_sql)
+            .bind(session_id)
+            .bind(provider)
+            .bind(provider_account_id)
+            .bind(owner_user_id)
+            .bind(live_incarnation)
+            .fetch_all(&mut *tx)
+            .await
+            .context("aggregate session turn_cache_facts resume_causes")?;
+        let resume_causes: BTreeMap<String, u64> = cause_rows
+            .into_iter()
+            .map(|(cause, count)| (cause, to_u64(count)))
+            .collect();
+
+        let _ = sql::rollback(tx).await;
+        let totals = agg_to_totals(&agg);
+        let coverage = build_scoped_coverage(&totals, &agg, backfill);
+        Ok(SessionCacheMetrics {
+            session_id: session_id.to_owned(),
+            provider: provider.to_owned(),
+            provider_account_id: provider_account_id.to_owned(),
+            totals,
+            by_model,
+            recent_turns,
+            break_segments,
+            resume_causes,
+            coverage,
+        })
+    }
 }
 
 impl_turn_cache_backend!(
@@ -1091,17 +1072,9 @@ impl_turn_cache_backend!(
     project_turn_end_pg,
     write_fact_pg,
     session_snapshot_pg,
-    decode_agg_pg,
-    decode_turn_pg,
-    begin_write_tx_pg,
-    begin_read_tx_pg,
     sqlx::Postgres,
-    PostgresStorage,
-    sqlx::postgres::PgRow,
     "round(extract(epoch FROM created_at) * 1000)::bigint",
-    KNOWN_PG,
-    "TRUE",
-    "owner_user_id IS NOT DISTINCT FROM $4"
+    KNOWN_PG
 );
 
 impl_turn_cache_backend!(
@@ -1110,17 +1083,9 @@ impl_turn_cache_backend!(
     project_turn_end_sqlite,
     write_fact_sqlite,
     session_snapshot_sqlite,
-    decode_agg_sqlite,
-    decode_turn_sqlite,
-    begin_write_tx_sqlite,
-    begin_read_tx_sqlite,
     sqlx::Sqlite,
-    SqliteStorage,
-    sqlx::sqlite::SqliteRow,
     "created_at_ms",
-    KNOWN_SQLITE,
-    "1",
-    "owner_user_id IS $4"
+    KNOWN_SQLITE
 );
 
 impl Store {
@@ -1129,10 +1094,7 @@ impl Store {
     /// overwriting live-projected facts.
     pub async fn begin_turn_cache_reconcile(&self) -> Result<()> {
         *self.turn_cache_backfill().lock() = BackfillState::default();
-        match &self.backend {
-            StorageBackend::Postgres(db) => db.repair_unmetered_cache_writes().await,
-            StorageBackend::Sqlite(db) => db.repair_unmetered_cache_writes().await,
-        }
+        self.sqlite().repair_unmetered_cache_writes().await
     }
 
     /// Run one bounded keyset-paginated backfill batch from `events` into
@@ -1142,24 +1104,14 @@ impl Store {
         scan_limit: usize,
         retention_days: i64,
     ) -> Result<BackfillProgress> {
-        match &self.backend {
-            StorageBackend::Postgres(db) => {
-                db.backfill_turn_cache_facts_batch(self, scan_limit, retention_days)
-                    .await
-            }
-            StorageBackend::Sqlite(db) => {
-                db.backfill_turn_cache_facts_batch(self, scan_limit, retention_days)
-                    .await
-            }
-        }
+        self.sqlite()
+            .backfill_turn_cache_facts_batch(self, scan_limit, retention_days)
+            .await
     }
 
     /// Delete `turn_cache_facts` older than `retention_days`.
     pub async fn prune_turn_cache_facts(&self, retention_days: i64) -> Result<u64> {
-        match &self.backend {
-            StorageBackend::Postgres(db) => db.prune_turn_cache_facts(retention_days).await,
-            StorageBackend::Sqlite(db) => db.prune_turn_cache_facts(retention_days).await,
-        }
+        self.sqlite().prune_turn_cache_facts(retention_days).await
     }
 
     /// Read SQL-aggregated turn-level cache efficiency metrics strictly scoped
@@ -1174,32 +1126,17 @@ impl Store {
         window: &str,
     ) -> Result<AccountCacheMetrics> {
         let backfill = self.turn_cache_backfill().lock().clone();
-        match &self.backend {
-            StorageBackend::Postgres(db) => {
-                db.account_cache_metrics(
-                    &backfill,
-                    owner_user_id,
-                    provider,
-                    provider_account_id,
-                    from_ms,
-                    to_ms,
-                    window,
-                )
-                .await
-            }
-            StorageBackend::Sqlite(db) => {
-                db.account_cache_metrics(
-                    &backfill,
-                    owner_user_id,
-                    provider,
-                    provider_account_id,
-                    from_ms,
-                    to_ms,
-                    window,
-                )
-                .await
-            }
-        }
+        self.sqlite()
+            .account_cache_metrics(
+                &backfill,
+                owner_user_id,
+                provider,
+                provider_account_id,
+                from_ms,
+                to_ms,
+                window,
+            )
+            .await
     }
 
     /// Read SQL-aggregated turn-level cache efficiency metrics and bounded
@@ -1214,29 +1151,15 @@ impl Store {
         recent_turn_limit: usize,
     ) -> Result<SessionCacheMetrics> {
         let backfill = self.turn_cache_backfill().lock().clone();
-        match &self.backend {
-            StorageBackend::Postgres(db) => {
-                db.session_cache_metrics(
-                    &backfill,
-                    session_id,
-                    owner_user_id,
-                    provider,
-                    provider_account_id,
-                    recent_turn_limit,
-                )
-                .await
-            }
-            StorageBackend::Sqlite(db) => {
-                db.session_cache_metrics(
-                    &backfill,
-                    session_id,
-                    owner_user_id,
-                    provider,
-                    provider_account_id,
-                    recent_turn_limit,
-                )
-                .await
-            }
-        }
+        self.sqlite()
+            .session_cache_metrics(
+                &backfill,
+                session_id,
+                owner_user_id,
+                provider,
+                provider_account_id,
+                recent_turn_limit,
+            )
+            .await
     }
 }

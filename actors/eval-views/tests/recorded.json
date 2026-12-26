@@ -1,0 +1,182 @@
+{
+  "metric": {
+    "summary": {
+      "estimate": 0.5,
+      "ci": [
+        0.32282994005790333,
+        0.6771700599420967
+      ],
+      "ci_method": "delta_logit",
+      "ci_unavailable": null,
+      "n_units": 8,
+      "n_events": 16,
+      "excluded": {
+        "no_session_identity": 0,
+        "measure_absent": 8
+      }
+    },
+    "series": [
+      {
+        "stratum": "claude",
+        "points": [
+          {
+            "bucket_start_ms": 1798243200000,
+            "estimate": 0.5,
+            "ci": [
+              0.2438685780341957,
+              0.7561314219658043
+            ],
+            "ci_unavailable": null,
+            "n_units": 4,
+            "partial": true
+          }
+        ]
+      },
+      {
+        "stratum": "codex",
+        "points": [
+          {
+            "bucket_start_ms": 1798243200000,
+            "estimate": 0.5,
+            "ci": [
+              0.2438685780341957,
+              0.7561314219658043
+            ],
+            "ci_unavailable": null,
+            "n_units": 4,
+            "partial": true
+          }
+        ]
+      }
+    ]
+  },
+  "compare": {
+    "a": {
+      "estimate": 0.5,
+      "ci": [
+        0.2438685780341957,
+        0.7561314219658043
+      ],
+      "ci_method": "delta_logit",
+      "ci_unavailable": null,
+      "n_units": 4,
+      "n_events": 8,
+      "excluded": {
+        "no_session_identity": 0,
+        "measure_absent": 4
+      }
+    },
+    "b": {
+      "estimate": 0.5,
+      "ci": [
+        0.2438685780341957,
+        0.7561314219658043
+      ],
+      "ci_method": "delta_logit",
+      "ci_unavailable": null,
+      "n_units": 4,
+      "n_events": 8,
+      "excluded": {
+        "no_session_identity": 0,
+        "measure_absent": 4
+      }
+    },
+    "difference": {
+      "estimate": 0.0,
+      "ci": [
+        -0.3703983772668733,
+        0.3703983772668733
+      ],
+      "ci_unavailable": null
+    },
+    "relative": {
+      "estimate": 0.0,
+      "ci": [
+        -0.5232660757542827,
+        1.0976061260632715
+      ],
+      "ci_unavailable": null
+    },
+    "shared_units": 0,
+    "observational": true
+  },
+  "drill": [
+    {
+      "value": "claude",
+      "estimate": 0.5,
+      "ci": [
+        0.2438685780341957,
+        0.7561314219658043
+      ],
+      "ci_unavailable": null,
+      "shrunk": null,
+      "shrunk_unavailable": "eb_unsupported",
+      "n_units": 4,
+      "n_events": 8,
+      "excess_share": null
+    },
+    {
+      "value": "codex",
+      "estimate": 0.5,
+      "ci": [
+        0.2438685780341957,
+        0.7561314219658043
+      ],
+      "ci_unavailable": null,
+      "shrunk": null,
+      "shrunk_unavailable": "eb_unsupported",
+      "n_units": 4,
+      "n_events": 8,
+      "excess_share": null
+    }
+  ],
+  "score": {
+    "estimate": 0.5,
+    "ci": [
+      0.367351410962778,
+      0.632648589037222
+    ],
+    "ci_method": "delta_logit",
+    "ci_unavailable": null,
+    "n_units": 14,
+    "n_events": 28,
+    "excluded": {
+      "no_session_identity": 0,
+      "measure_absent": 14
+    },
+    "metric": "evals-cache/cache_hit_ratio",
+    "version": 1,
+    "role": "driver",
+    "unit": "ratio",
+    "direction": "higher_is_better",
+    "lifecycle": "active",
+    "delta": {
+      "previous": {
+        "from_ms": 1797120000000,
+        "to_ms": 1797724800000
+      },
+      "estimate": 0.0,
+      "ci": [
+        0.0,
+        0.0
+      ],
+      "ci_unavailable": null,
+      "relative": {
+        "estimate": 0.0,
+        "ci": [
+          0.0,
+          0.0
+        ],
+        "ci_unavailable": null
+      },
+      "observational": true
+    },
+    "delta_unavailable": null,
+    "coverage": {
+      "projector_lag_ms": 5,
+      "capture_drop_rate": null,
+      "capture_scope": "installation",
+      "excluded_facts": 0
+    }
+  }
+}

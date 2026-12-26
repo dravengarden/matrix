@@ -4,9 +4,8 @@ use super::{Hub, HubInner};
 use crate::model::settings_keys::{
     SESSION_SUBAGENT_PARENT_PREFIX, SESSION_SUBAGENT_POLICY_PREFIX, SESSION_SWARM_IDENTITY_PREFIX,
     SESSION_SWARM_POLICY_PREFIX, SESSION_WORKFLOW_AGENT_IDENTITY_PREFIX,
-    SESSION_WORKFLOW_AGENT_POLICY_PREFIX,
 };
-use crate::runtime_wire::{SubagentLaunchPolicy, SwarmLaunchPolicy, WorkflowAgentLaunchPolicy};
+use crate::runtime_wire::{SubagentLaunchPolicy, SwarmLaunchPolicy};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Weak};
 
@@ -92,20 +91,6 @@ impl Hub {
         });
     }
 
-    /// Notify viewers of `parent_session_id` that a Stage 4 workflow changed.
-    pub fn broadcast_workflow_updated(
-        &self,
-        parent_session_id: &str,
-        workflow_id: &str,
-        state: &str,
-    ) {
-        self.fanout(super::Outbound::WorkflowUpdated {
-            session_id: parent_session_id.to_owned(),
-            workflow_id: workflow_id.to_owned(),
-            state: state.to_owned(),
-        });
-    }
-
     #[must_use]
     pub fn is_swarm_worker(&self, session_id: &str) -> bool {
         self.inner
@@ -170,45 +155,17 @@ impl Hub {
             if let Some(ident) = self.setting(&ident_key).and_then(|value| {
                 serde_json::from_value::<PersistedWorkflowAgentIdentity>(value).ok()
             }) {
-                let policy_key = format!("{SESSION_WORKFLOW_AGENT_POLICY_PREFIX}{}", meta.id);
-                let policy = self.setting(&policy_key).and_then(|value| {
-                    serde_json::from_value::<WorkflowAgentLaunchPolicy>(value).ok()
-                });
                 meta.workflow_id = Some(ident.workflow_id);
                 meta.workflow_parent_id = Some(ident.parent_session_id);
                 meta.workflow_agent_id = Some(ident.agent_id);
-                meta.workflow_agent_policy = policy;
+                meta.workflow_agent_policy = None;
+                meta.closing = true;
             }
         }
     }
 
-    /// Persist and project Stage 4 workflow child agent identity & trusted
-    /// launch policy onto `session_id` before launching the child worker.
-    pub fn set_workflow_agent_identity(&self, session_id: &str, policy: WorkflowAgentLaunchPolicy) {
-        let ident = PersistedWorkflowAgentIdentity {
-            workflow_id: policy.workflow_id.clone(),
-            parent_session_id: policy.parent_session_id.clone(),
-            agent_id: policy.agent_id.clone(),
-        };
-        self.set_setting(
-            format!("{SESSION_WORKFLOW_AGENT_IDENTITY_PREFIX}{session_id}"),
-            serde_json::to_value(&ident).unwrap_or(serde_json::Value::Null),
-        );
-        self.set_setting(
-            format!("{SESSION_WORKFLOW_AGENT_POLICY_PREFIX}{session_id}"),
-            serde_json::to_value(&policy).unwrap_or(serde_json::Value::Null),
-        );
-        let mut sessions = self.inner.sessions.lock();
-        if let Some(s) = sessions.get_mut(session_id) {
-            s.meta.workflow_id = Some(ident.workflow_id);
-            s.meta.workflow_parent_id = Some(ident.parent_session_id);
-            s.meta.workflow_agent_id = Some(ident.agent_id);
-            s.meta.workflow_agent_policy = Some(policy);
-        }
-    }
-
-    /// Restore persisted `session_workflow_agent_identity:` and
-    /// `session_workflow_agent_policy:` onto live sessions at Controller boot.
+    /// Preserve the identity fence. With no workflow runner to attest the old
+    /// policy, the child stays closing just as it did without a durable row.
     pub fn restore_workflow_agent_identities(&self) {
         let sessions = self.session_list();
         for meta in &sessions {
@@ -218,40 +175,13 @@ impl Hub {
             }) else {
                 continue;
             };
-            let policy_key = format!("{SESSION_WORKFLOW_AGENT_POLICY_PREFIX}{}", meta.id);
-            let policy = self
-                .setting(&policy_key)
-                .and_then(|value| serde_json::from_value::<WorkflowAgentLaunchPolicy>(value).ok());
             let mut guard = self.inner.sessions.lock();
             if let Some(s) = guard.get_mut(&meta.id) {
                 s.meta.workflow_id = Some(ident.workflow_id);
                 s.meta.workflow_parent_id = Some(ident.parent_session_id);
                 s.meta.workflow_agent_id = Some(ident.agent_id);
-                s.meta.workflow_agent_policy = policy;
-            }
-        }
-    }
-
-    /// Reconcile restored Hub sessions against authoritative durable
-    /// `workflow_agents` rows at startup (fail-closed).
-    pub fn reconcile_workflow_agent_identities(
-        &self,
-        durable: &[(String, WorkflowAgentLaunchPolicy)],
-    ) {
-        let map: std::collections::HashMap<&str, &WorkflowAgentLaunchPolicy> = durable
-            .iter()
-            .map(|(sid, policy)| (sid.as_str(), policy))
-            .collect();
-        let mut guard = self.inner.sessions.lock();
-        for session in guard.values_mut() {
-            if let Some(&policy) = map.get(session.meta.id.as_str()) {
-                session.meta.workflow_id = Some(policy.workflow_id.clone());
-                session.meta.workflow_parent_id = Some(policy.parent_session_id.clone());
-                session.meta.workflow_agent_id = Some(policy.agent_id.clone());
-                session.meta.workflow_agent_policy = Some(policy.clone());
-            } else if session.meta.workflow_agent_id.is_some() {
-                session.meta.workflow_agent_policy = None;
-                session.meta.closing = true;
+                s.meta.workflow_agent_policy = None;
+                s.meta.closing = true;
             }
         }
     }
@@ -395,72 +325,6 @@ mod tests {
         );
         drop(l1);
         assert!(!hub.has_subagent_start_in_flight("child-1"));
-    }
-
-    /// Ratchet test: forbids raw `is_subagent_child(` or `subagent_parent_id.is_some()` /
-    /// `subagent_parent_id.is_none()` child-gate checks outside `is_orchestrated_child` and
-    /// Stage 2 subagent-specific modules so Stage 2 and Stage 3 child gates can never drift.
-    #[test]
-    fn orchestrated_child_gate_ratchet_forbids_raw_subagent_only_guards() {
-        let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let allowlisted_suffixes = [
-            "components/store/src/model.rs",
-            "src/core/hub_subagents.rs",
-            "components/server-runtime/src/server/subagents.rs",
-            "components/server-runtime/src/server/subagents/reconcile.rs",
-        ];
-        let forbidden = [
-            "is_subagent_child(",
-            "subagent_parent_id.is_some()",
-            "subagent_parent_id.is_none()",
-        ];
-        let mut stack = vec![manifest_dir.join("src"), manifest_dir.join("components")];
-        let mut violations = Vec::new();
-        while let Some(dir) = stack.pop() {
-            let Ok(entries) = std::fs::read_dir(&dir) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    if path.file_name().and_then(|n| n.to_str()) == Some("target") {
-                        continue;
-                    }
-                    stack.push(path);
-                    continue;
-                }
-                if path.extension().and_then(|e| e.to_str()) != Some("rs") {
-                    continue;
-                }
-                let rel = path
-                    .strip_prefix(manifest_dir)
-                    .unwrap_or(&path)
-                    .to_string_lossy()
-                    .replace('\\', "/");
-                if allowlisted_suffixes.iter().any(|s| rel == *s) {
-                    continue;
-                }
-                let Ok(content) = std::fs::read_to_string(&path) else {
-                    continue;
-                };
-                for (lineno, line) in content.lines().enumerate() {
-                    let trimmed = line.trim_start();
-                    if trimmed.starts_with("//") {
-                        continue;
-                    }
-                    for pat in forbidden {
-                        if line.contains(pat) {
-                            violations.push(format!("{rel}:{}: {trimmed}", lineno + 1));
-                        }
-                    }
-                }
-            }
-        }
-        assert!(
-            violations.is_empty(),
-            "Found raw subagent-only gate checks outside allowlist; use `is_orchestrated_child` instead:\n{}",
-            violations.join("\n")
-        );
     }
 
     #[test]
