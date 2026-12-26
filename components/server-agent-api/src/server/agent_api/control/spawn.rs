@@ -343,3 +343,12 @@ mod sidebar_parent_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[test]
+fn nested_forged_parent_is_refused() {
+    for key in ["parent_session_id", "sidebar_parent_id", "parent_relation"] {
+        let mut input = json!({"body":{(key):"forged"}});
+        assert!(Spawn::prepare(&mut input).is_err());
+    }
+}

@@ -286,3 +286,46 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[tokio::test]
+async fn nested_sidebar_repair() {
+    use crate::admin::AdminRole;
+    use crate::server::capability_exposure::test_support::OWNER_ID;
+    use serde_json::json;
+    let fixture = crate::server::peer_notices::tests::fixture().await;
+    let state = &fixture.state;
+    let hub = &state.hub;
+    let mut foreign = fixture.add("root", "codex", false).await;
+    fixture.add("child", "codex", false).await;
+    foreign.id = "other".into();
+    foreign.owner_user_id = Some("different".into());
+    assert!(hub.project_persisted_session(foreign));
+    hub.set_status("child", crate::core::Status::Busy, None);
+    hub.note_turn_started("child", "active");
+    let attach = |id: &str, parent: &str| api_session_sidebar_detach(
+        State(state.clone()),
+        Extension(AuthenticatedProductRequest {
+            principal: ProductPrincipal {user_id: OWNER_ID.into(),username: OWNER_ID.into(),role:AdminRole::Owner},
+            caller: crate::prompt_origin::RequestCaller::Person,
+            cookie_session: None, device_identity: None, permissions: None,
+        }),
+        Path(id.to_owned()),
+        Some(Json(serde_json::from_value(json!({"parent":parent})).unwrap())),
+    );
+    for (id, parent) in [("child","other"),("other","child"),("child","gone"),("child","child")] {
+        assert!(attach(id,parent).await.status().is_client_error(), "{id} -> {parent}");
+    }
+    assert_eq!(attach("child","root").await.status(),StatusCode::NO_CONTENT);
+    assert!(attach("root","child").await.status().is_client_error());
+    let meta = hub.session_info("child").unwrap().meta;
+    assert_eq!(meta.sidebar_parent_id.as_deref(), Some("root"));
+    assert!(meta.parent_session_id.is_none());
+    assert!(hub.sidebar_children("root", |_| true).is_empty());
+    assert_eq!(meta.status,crate::core::Status::Busy);
+    assert!(hub.is_current_or_untracked_turn("child","active"));
+    assert!(!hub.is_current_or_untracked_turn("child","other"));
+    let restored = Hub::new();
+    restore_hub_from_store(state.store.as_ref().unwrap(), &restored).await.unwrap();
+    assert_eq!(restored.session_info("child").unwrap().meta.sidebar_parent_id.as_deref(),Some("root"));
+}
