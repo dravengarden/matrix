@@ -25,7 +25,7 @@ fn time() -> Result<u64> {
         .try_into()?)
 }
 
-pub(super) struct Attempt {
+pub(crate) struct Attempt {
     dir: PathBuf,
     id: String,
     event: Value,
@@ -34,11 +34,32 @@ pub(super) struct Attempt {
 }
 
 impl Attempt {
-    pub fn begin(dir: &Path, action: &str, generation: Option<u64>, reason: &str) -> Result<Self> {
+    pub(super) fn begin(
+        dir: &Path,
+        action: &str,
+        generation: Option<u64>,
+        reason: &str,
+    ) -> Result<Self> {
+        Self::start(dir, action, generation, reason, None)
+    }
+    pub fn mode(dir: &Path, reason: &str, old: &str, new: &str) -> Result<Self> {
+        Self::start(dir, "mode", None, reason, Some((old, new)))
+    }
+    fn start(
+        dir: &Path,
+        action: &str,
+        generation: Option<u64>,
+        reason: &str,
+        modes: Option<(&str, &str)>,
+    ) -> Result<Self> {
         let id = format!("attempt-{:032x}", rand::random::<u128>());
-        let event = json!({"id":id,"started_ms":time()?,"uid":crate::local_operator::uid(),
-            "login_uid":fs::read_to_string("/proc/self/loginuid").ok().and_then(|s|s.trim().parse::<u32>().ok()).filter(|v|*v!=u32::MAX),
+        let mut event = json!({"id":id,"started_ms":time()?,"uid":crate::local_operator::uid(),
+            "login_uid":crate::local_operator::login_uid(),
             "action":action,"expected_generation":generation,"reason":reason});
+        if let Some((old, new)) = modes {
+            event["old_mode"] = json!(old);
+            event["new_mode"] = json!(new);
+        }
         durable(dir, &format!("{id}.intent"), &event)?;
         Ok(Self {
             dir: dir.into(),
@@ -48,7 +69,12 @@ impl Attempt {
             stage: "input",
         })
     }
-    pub fn previous(&mut self, record: &Record, baseline: &Release, policy: &Policy) -> Result<()> {
+    pub(super) fn previous(
+        &mut self,
+        record: &Record,
+        baseline: &Release,
+        policy: &Policy,
+    ) -> Result<()> {
         let old = record.selected(baseline)?;
         self.previous = Some(old.clone());
         self.event["previous"] = json!({"selection":record.selected,"generation":record.generation,
@@ -56,7 +82,12 @@ impl Attempt {
         self.event["generation"] = json!(record.generation);
         Ok(())
     }
-    pub fn candidate(&mut self, release: &Release, claims: &Claims, generation: u64) -> Result<()> {
+    pub(super) fn candidate(
+        &mut self,
+        release: &Release,
+        claims: &Claims,
+        generation: u64,
+    ) -> Result<()> {
         self.event["generation"] = json!(generation);
         self.event["candidate"] = json!(claims);
         durable(

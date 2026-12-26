@@ -113,8 +113,17 @@ struct History {
 
 #[derive(Serialize, Deserialize)]
 enum Boundary {
-    Signed { commit: String, number: u64 },
-    Manual { reason: String },
+    Signed {
+        commit: String,
+        number: u64,
+    },
+    Manual {
+        reason: String,
+        // Earlier journals recorded only the reason.
+        at_ms: Option<u64>,
+        uid: Option<u32>,
+        login_uid: Option<u32>,
+    },
 }
 
 pub struct Journal<'a> {
@@ -534,6 +543,14 @@ impl<'a> Journal<'a> {
         self.history.since = self.history.refusals.len();
         self.history.boundaries.push(Boundary::Manual {
             reason: reason.into(),
+            at_ms: Some(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)?
+                    .as_millis()
+                    .try_into()?,
+            ),
+            uid: Some(crate::local_operator::uid()),
+            login_uid: crate::local_operator::login_uid(),
         });
         self.save()
     }

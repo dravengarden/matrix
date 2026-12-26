@@ -1,7 +1,8 @@
 //! One host-approved stateless component. No HTTP operation can sign or switch.
 use crate::{local_operator, pack_release::Profile, product_auth::ProductPrincipal};
 use anyhow::{Result, ensure};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+mod mode;
 use serde_json::Value;
 use std::{
     path::{Path, PathBuf},
@@ -17,7 +18,7 @@ const BUILD: &str = include_str!("../../../../../tools/pack-gate/view-release.sh
 
 const HOST_FILE: &str = "/etc/matrix/upgrade-view.toml";
 
-#[derive(Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 enum Mode {
     Off,
@@ -25,7 +26,7 @@ enum Mode {
     Serve,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Host {
     mode: Mode,
@@ -92,6 +93,7 @@ fn profile(host: Option<Host>) -> Profile {
 
 pub fn view_release(args: &[String]) -> Result<()> {
     match args {
+        [action, value, reason] if action == "mode" => mode::change(value, reason),
         [action] if action == "check-worker" => profile(None).check_worker(),
         [action] if action == "sign" => profile(None).sign(BUILD),
         [action, rest @ ..]
@@ -118,7 +120,7 @@ pub fn view_release(args: &[String]) -> Result<()> {
             Ok(())
         }
         _ => anyhow::bail!(
-            "view-release sign | status | init|switch|rollback|baseline GENERATION REASON"
+            "view-release sign | status | mode off|shadow|serve REASON | init|switch|rollback|baseline GENERATION REASON"
         ),
     }
 }

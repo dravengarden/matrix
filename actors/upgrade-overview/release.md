@@ -3,8 +3,11 @@
 **Keep signing disabled and the view off until rollout is authorized.**
 The Controller and signer run on the same host. These checks guard against
 mistakes. They cannot protect against a malicious agent with shell access.
-In particular a privileged shell can replace programs and policy, modify the
-journal or obtain the key. Separate service identities limit accidental access.
+The shared login has passwordless sudo. An agent can write the rules, get
+both reviews and request a signature. With sudo it can reset the review
+budget, sign and switch rules without a person. A person and an agent use
+the same login, so these records cannot distinguish them. A privileged
+shell can also change the journal, replace programs or obtain the key.
 
 ## Two reviews of one tree
 
@@ -35,8 +38,8 @@ Before resetting, stop admission and confirm outstanding reviewers have ended.
 The reset settles remaining starts as lost and starts a fresh counting period.
 The signer waits for all pending calls. Cut or malformed answers become
 refusals with the available text presented as a finding requiring an answer. A signed release begins a new counting
-period. Once blocked, only a trusted person can reset the budget. The
-root operator runs `"$controller" view-review-reset "why the calls were abandoned"`
+period. The reset records the time, effective UID, login UID when available
+and reason. The root operator runs `"$controller" view-review-reset "why the calls were abandoned"`
 after stopping new reviews and confirming all earlier calls have ended. The
 command requires the existing Controller journal, records the reason and
 preserves Controller ownership. It never starts a review or erases findings.
@@ -206,6 +209,21 @@ read, traversal and worker execution access. It rejects writable paths.
 The root operator creates `home/` (0755) and atomically publishes its
 public records (0644). Protect durable storage from restoring old records.
 
+After provisioning, use the root command for every mode change. Direct
+file edits bypass the audit. The command replaces the TOML atomically,
+preserving the settings but dropping comments. It records the old and new
+modes, time, effective UID, login UID when available and reason in the
+release directory before replacement, then records the outcome. If the
+intent cannot be written, shadow and serve are refused. Off still proceeds
+and reports the audit failure on stderr. Check the file if an outcome is
+missing.
+
+```sh
+"$controller" view-release mode shadow "compare signed answers"
+"$controller" view-release mode serve "comparison passed"
+"$controller" view-release mode off "return to Rust"
+```
+
 ### Provisioning still required on the host
 
 The group-writable Nix store parent fails the path checks. At installation,
@@ -237,7 +255,7 @@ fails, publication fails. Never fall back to a direct worker launch.
 "$controller" view-release rollback 2 "restore previous rules"
 ```
 
-Each write requires the expected generation and a nonempty reason. After
+Each selection write requires the expected generation and a nonempty reason. After
 preflight, init and switch compare the signed commit with the current main
 tip of the HTTPS remote pinned in `review-record.toml`. A mismatch or a failed
 lookup refuses publication. Rollback and baseline work offline. They select
@@ -276,7 +294,7 @@ Keep the previous host, its directory, public pin, floor and receipts
 intact. Rehearse the return before switching. A new contract in the old
 directory would leave the old Controller without a usable signed release.
 
-**First set `mode = "off"` and verify Rust answers before
+**First run the mode command with `off` and verify Rust answers before
 rolling back the Controller.** Restore the previous host and its matching
 directory and floor while off. Verify status and an authenticated shadow
 comparison before resuming service. Never restore a revoked pin or a
@@ -288,7 +306,7 @@ host with its signed version. Both returns must work without Rust.
 ## First cutover
 
 1. Leave the Rust reader, scope, redaction, admission and cursor authority in
-   place. Under the one-time authorization set `mode = "shadow"`. Signed-in
+   place. Under the one-time authorization use the mode command with `shadow`. Signed-in
    product requests see Rust while a bounded background comparison runs
    on the same cached fleet, history page, offers, unresolved rows and fences.
    The admin-cookie path stays in Rust.

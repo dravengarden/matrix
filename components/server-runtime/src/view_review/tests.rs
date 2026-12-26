@@ -353,6 +353,10 @@ fn review_record_operator_reset_preserves_findings_and_controller_access() -> Re
         }
         assert!(begin(&mut j, 7, "codex").is_err());
     }
+    let file = path.join("reviews.json");
+    let mut legacy: Value = serde_json::from_slice(&fs::read(&file)?)?;
+    legacy["boundaries"] = json!([{"Manual":{"reason":"old reset"}}]);
+    fs::write(&file, serde_json::to_vec(&legacy)?)?;
     assert!(reset_at(path, owner, " ").is_err());
     reset_at(path, owner, "confirmed no running calls")?;
     let meta = fs::metadata(path.join("reviews.json"))?;
@@ -362,8 +366,15 @@ fn review_record_operator_reset_preserves_findings_and_controller_access() -> Re
     assert!(j.pending().is_empty());
     assert_eq!(j.required()?.len(), 2);
     assert!(j.document("{}")?.contains("untrusted finding 1"));
-    assert!(
-        matches!(j.history.boundaries.last(),Some(Boundary::Manual{reason}) if reason=="confirmed no running calls")
+    let entries = serde_json::to_value(&j.history.boundaries)?;
+    assert_eq!(entries[0]["Manual"]["reason"], "old reset");
+    let reset = &entries[1]["Manual"];
+    assert_eq!(reset["reason"], "confirmed no running calls");
+    assert!(reset["at_ms"].as_u64().is_some_and(|n| n > 0));
+    assert_eq!(reset["uid"], owner);
+    assert_eq!(
+        reset.get("login_uid"),
+        Some(&json!(crate::local_operator::login_uid()))
     );
     accept(&mut j, 7, "codex")?;
     accept(&mut j, 7, "claude-code")?;

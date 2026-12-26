@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::{path::Path, sync::Arc};
 
 mod history;
+pub(crate) use history::Attempt;
 mod journal;
 mod operator;
 pub(crate) use operator::Profile;

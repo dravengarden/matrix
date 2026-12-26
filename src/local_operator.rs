@@ -32,6 +32,16 @@ pub fn fixed_credential<const N: usize>(path: &Path) -> Result<zeroize::Zeroizin
 pub const SOCKET_NAME: &str = "control.sock";
 const GRANT_NAME: &str = "grant.json";
 
+/// Linux audit login identity, when the login session has one.
+pub fn login_uid() -> Option<u32> {
+    std::fs::read_to_string("/proc/self/loginuid")
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+        .filter(|v| *v != u32::MAX)
+}
+
 pub fn uid() -> u32 {
     rustix::process::geteuid().as_raw()
 }
@@ -88,6 +98,11 @@ fn trusted_path(path: &Path, root: &Path, owner: u32) -> Result<bool> {
         }
     }
     Ok(true)
+}
+
+#[cfg(target_os = "linux")]
+pub fn encode_host_toml(value: &impl Serialize) -> Result<String> {
+    Ok(toml::to_string(value)?)
 }
 
 #[cfg(target_os = "linux")]
