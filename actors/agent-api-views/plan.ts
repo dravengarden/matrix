@@ -152,7 +152,8 @@ export function plan(command: T_Plan): unknown {
   const kinds = new Set<string>(domains ? [] : [name]);
   if ((q.related === undefined) !== (q.relation === undefined)) return invalid;
   if (q.relation !== undefined) {
-    if (!k.links.some((l) => l.name === q.relation)) return unknownField;
+    if (!catalog.some((x) => x.name === q.relation) || !k.links.some((l) => l.name === q.relation))
+      return unknownField;
     kinds.add(q.relation);
   }
   const card = q.refs !== undefined && q.facet === undefined;

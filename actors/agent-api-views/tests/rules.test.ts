@@ -50,35 +50,48 @@ function plan(query: unknown) {
 // query/tests.rs tasks_v1 uses the same recorded expectations. Rust supplies
 // normalized predicates and maps continuation positions back to scoped tokens.
 test("recorded Rust discovery and predicate cases", () => {
-  const queries: Readonly<Record<string, unknown>> = {
-    "2.1": { filters: [{ field: "state", values: ["ok"] }] },
-    "2.2": { filters: [{ field: "state", values: ["ok", "blocked"] }] },
-    "2.3": { filters: [{ field: "name", prefix: "A." }] },
-    "2.4": { filters: [{ field: "name", gte: "B", lte: "Z" }] },
-    "2.5": { filters: [{ field: "state", not: "blocked" }] },
-    "2.6": { relation: "account", related: [{ field: "state", values: ["ok"] }] },
-    "2.7": { filters: [{ field: "facts.runtime", values: ["x"] }], take: 1 },
-  };
   const cases = decodeCases(raw);
   let checked = 0;
   for (const t of cases) {
-    if (!/^(1|2)\./.test(t.id)) continue;
-    const query = queries[t.id];
-    const result =
-      query === undefined
-        ? plan(t.q)
-        : answer({ tag: "plan", catalog, rows, query: { from: "agent", ...asObject(query) } });
+    if (!/^(1|2)\.|^3\.[678]$|^4\.[5678]$|^5\.[567]$/.test(t.id)) continue;
+    const { ref, where, expand, ...rest } = asObject(t.q);
+    const query = {
+      ...rest,
+      ...(ref === undefined ? {} : { refs: typeof ref === "string" ? [ref] : ref }),
+      ...(where === undefined ? {} : predicates(asObject(where))),
+      ...(expand === undefined
+        ? {}
+        : {
+            expand: Object.entries(asObject(expand)).map(([name, x]) => ({ name, ...asObject(x) })),
+          }),
+    };
+    const result = answer({ tag: "plan", catalog, query, ...("from" in rest ? { rows } : {}) });
     if (result instanceof Refusal) throw new Error(t.id);
     if (t.path === "")
       assert(typeof t.expected === "string" && result.text?.includes(t.expected) === true);
     else if (t.path === "/error") assertEquals(result.error, t.expected);
     else if (t.path === "/total") assertEquals(result.page?.total, t.expected);
     else if (t.path === "/items/0/ref") assertEquals(result.page?.rows[0]?.ref, t.expected);
+    else if (t.path === "/refine/state/0/1")
+      assertEquals(result.page?.states[0]?.count, t.expected);
     else throw new Error(t.id);
     checked++;
   }
-  assertEquals(checked, 16);
+  assertEquals(checked, 26);
 });
+function predicates(where: Readonly<Record<string, unknown>>) {
+  const { link, ...fields } = where;
+  const filters = Object.entries(fields).map(([field, x]) => ({
+    field,
+    ...(record(x) ? x : { values: typeof x === "string" ? [x] : x }),
+  }));
+  if (!record(link)) return { filters };
+  return {
+    filters,
+    relation: link["rel"],
+    related: Object.entries(asObject(link["where"])).map(([field, x]) => ({ field, values: [x] })),
+  };
+}
 function asObject(value: unknown): Readonly<Record<string, unknown>> {
   if (!record(value)) throw new Error("expected object");
   return value;
@@ -115,14 +128,6 @@ test("plan modes, costs, fanout and source restrictions", () => {
     },
   });
   for (const [query, error] of [
-    [{ refs: ["agent:a", "account:b"] }, "invalid_query"],
-    [{ refs: ["agent:a"], select: ["facts.*"] }, "unknown_field"],
-    [{ refs: ["agent:b"], select: ["name", "name"] }, "invalid_query"],
-    [{ from: "agent", source: "proposal/a..b" }, "invalid_query"],
-    [{ from: "agent", source: "commit:HEAD" }, "invalid_query"],
-    [{ refs: ["session:s"], source: "accepted" }, "source_unavailable"],
-    [{ diff: ["live", "accepted"], kind: "agent", expand: [] }, "invalid_query"],
-    [{ refs: ["session:s"], since: 2 }, "invalid_query"],
     [
       { from: "agent", expand: [{ name: "account", take: 2, select: ["name"] }] },
       "query_too_expensive",
@@ -236,4 +241,73 @@ test("closed inputs reject actions, file paths, fractions and oversized text", (
   ])
     assert(answer({ tag: "problem", code: "unknown", ...extra }) instanceof Refusal);
   assert(decodeState({ text: "🦀".repeat(65537) }) instanceof Refusal);
+});
+test("event filters distinguish an update from the public tool aliases", () => {
+  const result = answer({
+    tag: "events",
+    kinds: ["tool_call_update"],
+    window: [],
+    reachedStart: true,
+  });
+  assertEquals(result, {
+    error:
+      'invalid_argument: kinds must be an array of user, agent, tool, plan, permission, turn_end, lifecycle; "tool_call_update" is not one',
+  });
+});
+test("a hidden related kind cannot influence a visible query", () => {
+  assertEquals(
+    answer({
+      tag: "plan",
+      catalog: catalog.slice(0, 1),
+      query: { from: "agent", relation: "account", related: [] },
+    }),
+    { error: "unknown_field" },
+  );
+});
+test("the same raw window with different kind filters never emits hidden chunks", () => {
+  const window = [
+    { seq: 2, kind: "agent", block: "image", text: "hidden" },
+    { seq: 3, kind: "thought", text: "hidden" },
+    { seq: 4, kind: "agent", text: "!" },
+    { seq: 5, kind: "lifecycle", text: "open", detail: "ok" },
+  ];
+  const input = { tag: "events", window, reachedStart: true };
+  assertEquals(answer({ ...input, kinds: ["assistant_message"] }), {
+    transcript: {
+      items: [{ kind: "agent", text: "[image]!", seq: 2, to: 4 }],
+      next: null,
+      more: false,
+      reached_start: true,
+    },
+  });
+  assertEquals(answer({ ...input, kinds: ["lifecycle"] }), {
+    transcript: {
+      items: [{ kind: "lifecycle", text: "open: ok", seq: 5, to: 5 }],
+      next: null,
+      more: false,
+      reached_start: true,
+    },
+  });
+});
+test("continuations count visible rows and order keys by scalar value", () => {
+  const input = {
+    tag: "plan",
+    catalog,
+    query: { from: "agent", select: ["ref"], take: 1 },
+    rows: ["🦀", "\ue000"].map((id) => ({
+      ref: "agent:" + id,
+      rev: "r",
+      kind: "agent",
+      state: "ready",
+    })),
+  };
+  assertEquals(answer(input), {
+    page: {
+      total: 2,
+      take: 1,
+      next: 1,
+      rows: [{ ref: "agent:\ue000", rev: "r" }],
+      states: [{ name: "ready", count: 2 }],
+    },
+  });
 });

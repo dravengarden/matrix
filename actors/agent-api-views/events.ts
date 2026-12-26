@@ -4,7 +4,7 @@ const kinds = ["user", "agent", "tool", "plan", "permission", "turn_end", "lifec
 function normalize(kind: string): string {
   const name = kind.replace(/_message$/, "");
   if (name === "assistant") return "agent";
-  if (name === "tool_call" || name === "tool_use" || name === "tool_call_update") return "tool";
+  if (name === "tool_call" || name === "tool_use") return "tool";
   return name;
 }
 
@@ -35,7 +35,7 @@ function coalesce(window: readonly T_Event[], fold: boolean): readonly Group[] {
   const groups = new Array<Group>();
   const tools = new Map<string, number>();
   for (const e of window) {
-    const kind = normalize(e.kind);
+    const kind = e.kind === "tool_call_update" ? "tool" : normalize(e.kind);
     if (!kinds.includes(kind)) continue;
     const last = groups.at(-1);
     if ((kind === "user" || kind === "agent") && last?.kind === kind) {
