@@ -31,12 +31,12 @@ pub(in crate::store) struct NoteTables;
 impl CoreTables for NoteTables {
     const NAME: &'static str = "notes";
     const STEPS: &'static [&'static str] = &["
-        CREATE TABLE core_note_deliveries(
+        CREATE TABLE core_notes_deliveries(
             id TEXT PRIMARY KEY,
             session_id TEXT NOT NULL,
             state TEXT NOT NULL
         ) STRICT;
-        CREATE TABLE core_note_marks(session_id TEXT PRIMARY KEY, seen TEXT NOT NULL) STRICT;
+        CREATE TABLE core_notes_marks(session_id TEXT PRIMARY KEY, seen TEXT NOT NULL) STRICT;
     "];
 }
 
@@ -111,10 +111,10 @@ impl SessionDomain for NoteTables {
     }
 
     fn read(db: &Connection, session: &str) -> Result<Notes> {
-        let rows = "SELECT id,state FROM core_note_deliveries WHERE session_id=? ORDER BY id";
+        let rows = "SELECT id,state FROM core_notes_deliveries WHERE session_id=? ORDER BY id";
         let mut rows = db.prepare(rows)?;
         let rows = rows.query_map([session], |row| Ok((row.get(0)?, row.get(1)?)))?;
-        let seen = "SELECT seen FROM core_note_marks WHERE session_id=?";
+        let seen = "SELECT seen FROM core_notes_marks WHERE session_id=?";
         Ok(Notes {
             deliveries: rows.collect::<Result<_, _>>()?,
             seen: db.query_row(seen, [session], |row| row.get(0)).optional()?,
@@ -123,18 +123,18 @@ impl SessionDomain for NoteTables {
 
     fn write(tx: &CoreTx<'_, Self>, session: &str, rows: &Notes) -> Result<()> {
         for (id, state) in &rows.deliveries {
-            let row = "INSERT INTO core_note_deliveries VALUES(?,?,?)";
+            let row = "INSERT INTO core_notes_deliveries VALUES(?,?,?)";
             tx.execute(row, params![id, session, state])?;
         }
         if let Some(seen) = &rows.seen {
-            let row = "INSERT INTO core_note_marks VALUES(?,?)";
+            let row = "INSERT INTO core_notes_marks VALUES(?,?)";
             tx.execute(row, [session, seen])?;
         }
         Ok(())
     }
 
     fn clear(tx: &CoreTx<'_, Self>, session: &str) -> Result<()> {
-        for rows in ["core_note_deliveries", "core_note_marks"] {
+        for rows in ["core_notes_deliveries", "core_notes_marks"] {
             tx.execute(&format!("DELETE FROM {rows} WHERE session_id=?"), [session])?;
         }
         Ok(())
@@ -205,7 +205,7 @@ const CASE: Case<NoteTables> = Case {
         })
     },
     later: |tx, session| {
-        let next = "INSERT INTO core_note_deliveries VALUES(?||'-y',?,'preparing')";
+        let next = "INSERT INTO core_notes_deliveries VALUES(?||'-y',?,'preparing')";
         tx.execute(next, [session, session])?;
         Ok(())
     },
@@ -443,7 +443,7 @@ async fn a_purge_goes_through_without_a_choice() {
         ["stays"]
     );
     let rows = ledger.read(|db| {
-        let count = "SELECT count(*) FROM core_note_deliveries";
+        let count = "SELECT count(*) FROM core_notes_deliveries";
         Ok(db.query_row(count, [], |row| row.get::<_, i64>(0))?)
     });
     assert_eq!(rows.unwrap(), 1);
