@@ -52,13 +52,13 @@ pub(in crate::store) type Condition = Box<dyn FnOnce(&Connection) -> Result<()> 
 /// row exactly while the ledger has it.
 pub(in crate::store) trait Domain: CoreTables + Sized {
     const FORMAT: u32;
+    /// A single domain with permanent keys records its generation even
+    /// before import, so an unrelated empty ledger cannot cancel the move.
+    const PREPARE: bool = false;
     /// It can go there and back again and again, so each move there has a generation.
     /// `core_<NAME>_moved` has it as `generation`, and the mark behind a colon. A
     /// ledger with another one than the mark is not the one of the last move.
     const REPEATS: bool = false;
-    /// A single domain with permanent keys records its generation even
-    /// before import, so an unrelated empty ledger cannot cancel the move.
-    const PREPARE: bool = false;
     /// Those that only move together with it, and itself. See `fit_together`.
     const TOGETHER: &'static [&'static str] = &[];
     /// All rows that move.
