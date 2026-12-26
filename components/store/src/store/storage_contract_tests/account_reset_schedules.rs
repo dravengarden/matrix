@@ -1,5 +1,5 @@
 use super::{Store, test_support};
-use crate::store::{StorageBackend, observed_sql as sql};
+use crate::store::observed_sql as sql;
 
 /// A schedule is owner-scoped, replaced in place, deferred and claimed only
 /// under its own key, and claimed exactly once.
@@ -218,9 +218,7 @@ async fn an_unchecked_store_keeps_its_schedules_and_runs_no_timer() {
 
     // A restore is known, but the check fails.
     store.origins().suppose(Main, Some(7));
-    let StorageBackend::Sqlite(db) = &store.backend else {
-        panic!("a Store in a file")
-    };
+    let db = store.sqlite();
     let note = async |value: &str| {
         let noted = sql::query(
             "INSERT INTO settings(key, value, updated_at_ms) \

@@ -51,7 +51,7 @@ mod tests {
         assert_eq!(
             found,
             [
-                // The diagnostic views of PostgreSQL join them with other tables.
+                // Names in statements that the last PostgreSQL part still has.
                 "components/store/src/store.rs",
                 "components/store/src/store/copy.rs",
                 // Names of the tables only. The move of a session leaves them alone.
@@ -59,7 +59,6 @@ mod tests {
                 "components/store/src/store/usage.rs",
                 "components/store/src/store/usage/execution.rs",
                 "components/store/src/store/usage/history.rs",
-                "components/store/src/store/usage/ingest.rs",
                 "components/store/src/store/usage/postgres.rs",
                 "components/store/src/store/usage/sqlite.rs",
             ]

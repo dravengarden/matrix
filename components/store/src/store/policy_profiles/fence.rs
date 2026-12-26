@@ -5,7 +5,7 @@ use super::{
     rules::{self, Admission},
     snapshot::{Scope, Snapshot},
 };
-use crate::store::{StorageBackend, Store, observed_sql as sql};
+use crate::store::{Store, observed_sql as sql};
 use anyhow::{Context as _, Result, ensure};
 
 mod batch;
@@ -18,15 +18,6 @@ impl crate::store::SqliteStorage {
         label: &'static str,
     ) -> Result<sqlx::Transaction<'static, sqlx::Sqlite>> {
         Ok(sql::immediate(&self.pool, label).await?)
-    }
-}
-
-impl crate::store::PostgresStorage {
-    pub(in crate::store) async fn policy_write_tx(
-        &self,
-        _label: &'static str,
-    ) -> Result<sqlx::Transaction<'static, sqlx::Postgres>> {
-        Ok(sql::begin(&self.pool).await?)
     }
 }
 
@@ -126,117 +117,62 @@ impl Reservation {
 impl Store {
     pub async fn registration_intent(&self, session: &str, owner: &str) -> Result<Reservation> {
         const SQL: &str = "SELECT session_id,owner_user_id,agent_id,agent_revision,inputs FROM session_policy_intents WHERE session_id=$1 AND owner_user_id=$2 AND required_policy_schema=1";
-        macro_rules! read {
-            ($db:expr) => {
-                sql::query_as(SQL)
-                    .bind(session)
-                    .bind(owner)
-                    .fetch_one(&$db.pool)
-                    .await?
-            };
-        }
-        Ok(match &self.backend {
-            StorageBackend::Postgres(db) => read!(db),
-            StorageBackend::Sqlite(db) => read!(db),
-        })
+        Ok(sql::query_as(SQL)
+            .bind(session)
+            .bind(owner)
+            .fetch_one(&self.sqlite().pool)
+            .await?)
     }
     pub async fn cancel_session_policy(&self, r: &Reservation) -> Result<()> {
         const SQL: &str = "DELETE FROM session_policy_intents WHERE session_id=$1 AND owner_user_id=$2 AND agent_id=$3 AND agent_revision=$4 AND inputs=$5 AND required_policy_schema=1 AND NOT EXISTS(SELECT 1 FROM sessions WHERE id=$1)";
-        macro_rules! cancel {
-            ($db:expr) => {
-                sql::query(SQL)
-                    .bind(&r.session_id)
-                    .bind(&r.owner_user_id)
-                    .bind(&r.agent_id)
-                    .bind(r.agent_revision)
-                    .bind(&r.inputs)
-                    .execute(&$db.pool)
-                    .await?
-                    .rows_affected()
-            };
-        }
-        match &self.backend {
-            StorageBackend::Postgres(db) => cancel!(db),
-            StorageBackend::Sqlite(db) => cancel!(db),
-        };
+        sql::query(SQL)
+            .bind(&r.session_id)
+            .bind(&r.owner_user_id)
+            .bind(&r.agent_id)
+            .bind(r.agent_revision)
+            .bind(&r.inputs)
+            .execute(&self.sqlite().pool)
+            .await?
+            .rows_affected();
         Ok(())
     }
     /// Only during quiescent Controller startup, before accepting any writers.
     pub(in crate::store) async fn discard_abandoned_intents(&self) -> Result<()> {
         const SQL: &str = "DELETE FROM session_policy_intents WHERE required_policy_schema=1 AND NOT EXISTS(SELECT 1 FROM sessions WHERE sessions.id=session_policy_intents.session_id)";
-        match &self.backend {
-            StorageBackend::Postgres(db) => {
-                sql::query(SQL).execute(&db.pool).await?.rows_affected()
-            }
-            StorageBackend::Sqlite(db) => sql::query(SQL).execute(&db.pool).await?.rows_affected(),
-        };
+        sql::query(SQL)
+            .execute(&self.sqlite().pool)
+            .await?
+            .rows_affected();
         Ok(())
     }
     async fn pending_intent(&self, id: Option<&str>) -> Result<bool> {
-        macro_rules! pending {
-            ($db:expr) => {
-                match id {
-                    Some(session) => {
-                        sql::query_scalar(PENDING_SESSION)
-                            .bind(session)
-                            .fetch_one(&$db.pool)
-                            .await?
-                    }
-                    None => {
-                        sql::query_scalar(PENDING_REGISTERED)
-                            .fetch_one(&$db.pool)
-                            .await?
-                    }
-                }
-            };
-        }
-        Ok(match &self.backend {
-            StorageBackend::Postgres(db) => pending!(db),
-            StorageBackend::Sqlite(db) => pending!(db),
+        Ok(match id {
+            Some(session) => {
+                sql::query_scalar(PENDING_SESSION)
+                    .bind(session)
+                    .fetch_one(&self.sqlite().pool)
+                    .await?
+            }
+            None => {
+                sql::query_scalar(PENDING_REGISTERED)
+                    .fetch_one(&self.sqlite().pool)
+                    .await?
+            }
         })
     }
     pub(in crate::store) async fn verify_policy_index(&self) -> Result<()> {
         // Live Agent advance also reads this index. Leave concurrent registrations intact.
-        let db = match &self.backend {
-            StorageBackend::Sqlite(db) => {
-                return verify_sqlite_policies(&mut *sql::acquire(&db.pool).await?).await;
-            }
-            StorageBackend::Postgres(db) => db,
-        };
-        ensure!(!self.pending_intent(None).await?, "pending_policy_intent");
-        let rows: Vec<Evidence> = sql::query_as(evidence!(
-            "round(extract(epoch FROM s.created_at) * 1000)::bigint",
-            all
-        ))
-        .fetch_all(&db.pool)
-        .await?;
-        for row in rows {
-            row.verify()?;
-        }
-        Ok(())
+        verify_sqlite_policies(&mut *sql::acquire(&self.sqlite().pool).await?).await
     }
     pub async fn frozen_policy(&self, session: &str) -> Result<Option<Snapshot>> {
         ensure!(
             !self.pending_intent(Some(session)).await?,
             "pending_policy_intent"
         );
-        let row = match &self.backend {
-            StorageBackend::Postgres(db) => {
-                sql::query_as::<_, Evidence>(evidence!(
-                    "round(extract(epoch FROM s.created_at) * 1000)::bigint",
-                    one
-                ))
-                .bind(session)
-                .fetch_optional(&db.pool)
-                .await?
-            }
-            StorageBackend::Sqlite(db) => {
-                sql::query_as::<_, Evidence>(evidence!("s.created_at_ms", one))
-                    .bind(session)
-                    .fetch_optional(&db.pool)
-                    .await?
-            }
-        };
+        let row = sql::query_as::<_, Evidence>(evidence!("s.created_at_ms", one))
+            .bind(session)
+            .fetch_optional(&self.sqlite().pool)
+            .await?;
         row.map(Evidence::verify).transpose()
     }
     pub async fn enforce_policy(
@@ -356,48 +292,53 @@ impl Store {
         let mut admission = Admission::new(agent, definition, inputs)?;
         // The intent refers to the catalog in the same database.
         let _copy = self.catalog_copy().await?;
-        macro_rules! reserve {($db:expr)=>{{
-                let mut tx = if session.is_some() {
-                    $db.policy_write_tx("policy_profiles::policy_bundle").await?
-                } else {
-                    sql::begin(&$db.pool).await?
-                };
-                if current {
-                    // A conditional write locks the matching row until commit on
-                    // PostgreSQL and serializes against the SQLite writer too.
-                    let locked=sql::query("UPDATE agents SET current_revision=current_revision WHERE owner_user_id=$1 AND id=$2 AND current_revision=$3 AND NOT archived AND alias_of IS NULL").bind(owner).bind(agent).bind(revision).execute(&mut *tx).await?;
-                    ensure!(locked.rows_affected()==1,"agent_conflict");
-                }
-                if session.is_some() && admission.colocated && admission.inputs.iter().any(|f| f.kind==super::Input::RuntimeMachine && f.id=="local"){
-                    // The legacy local executor is not an enrolled Machine.
-                    // The sessions FK still needs a reserved, offline identity.
-                    sql::query("INSERT INTO machines(id,display_name,connection_mode,platform,architecture,status) VALUES('local','Controller','local',$1,$2,'offline') ON CONFLICT(id) DO NOTHING")
-                        .bind(std::env::consts::OS).bind(std::env::consts::ARCH).execute(&mut *tx).await?;
-                    let compatible:bool=sql::query_scalar("SELECT EXISTS(SELECT 1 FROM machines WHERE id='local' AND connection_mode='local' AND public_key IS NULL)").fetch_one(&mut *tx).await?;
-                    ensure!(compatible,"invalid local machine");
-                }
-                for table in ["policy_profiles", "skills", "mcp_servers"] {
-                    let rows:Vec<rules::Row>=sql::query_as(&format!("SELECT b.resource_id,b.resource_revision,r.payload,r.digest,b.constraints,h.archived FROM agent_{table} b JOIN {table} r ON r.owner_user_id=b.owner_user_id AND r.id=b.resource_id AND r.revision=b.resource_revision JOIN {table} h ON h.owner_user_id=r.owner_user_id AND h.id=r.id AND h.revision=(SELECT MAX(revision) FROM {table} WHERE owner_user_id=r.owner_user_id AND id=r.id) WHERE b.owner_user_id=$1 AND b.agent_id=$2 AND b.agent_revision=$3")).bind(owner).bind(agent).bind(revision).fetch_all(&mut *tx).await?;
-                    for row in rows {
-                        admission.bind(row)?;
-                    }
-                }
-                let (pins,inputs)=admission.finish()?;
-                if let Some(session)=session {
-                let data = canonical(&(&pins, &inputs))?;
-                let result=sql::query("INSERT INTO session_policy_intents(session_id,owner_user_id,agent_id,agent_revision,required_policy_schema,inputs) SELECT $1,$2,$3,$4,1,$5 WHERE NOT EXISTS(SELECT 1 FROM sessions WHERE id=$1) ON CONFLICT(session_id) DO NOTHING").bind(session).bind(owner).bind(agent).bind(revision).bind(&data).execute(&mut *tx).await?;
-                if result.rows_affected()!=1{
-                    let previous:Option<String>=sql::query_scalar("SELECT inputs FROM session_policy_intents WHERE session_id=$1 AND owner_user_id=$2 AND agent_id=$3 AND agent_revision=$4 AND required_policy_schema=1 AND NOT EXISTS(SELECT 1 FROM sessions WHERE id=$1)").bind(session).bind(owner).bind(agent).bind(revision).fetch_optional(&mut *tx).await?;
-                    ensure!(same_reservation(previous.as_deref(),&data)?,"policy intent conflict");
-                }
-                }
-                sql::commit(tx).await?;
-                Ok((pins,inputs))
- }}}
-        match &self.backend {
-            StorageBackend::Postgres(db) => reserve!(db),
-            StorageBackend::Sqlite(db) => reserve!(db),
+        let mut tx = if session.is_some() {
+            self.sqlite()
+                .policy_write_tx("policy_profiles::policy_bundle")
+                .await?
+        } else {
+            sql::begin(&self.sqlite().pool).await?
+        };
+        if current {
+            // A conditional write locks the matching row until commit on
+            // PostgreSQL and serializes against the SQLite writer too.
+            let locked=sql::query("UPDATE agents SET current_revision=current_revision WHERE owner_user_id=$1 AND id=$2 AND current_revision=$3 AND NOT archived AND alias_of IS NULL").bind(owner).bind(agent).bind(revision).execute(&mut *tx).await?;
+            ensure!(locked.rows_affected() == 1, "agent_conflict");
         }
+        if session.is_some()
+            && admission.colocated
+            && admission
+                .inputs
+                .iter()
+                .any(|f| f.kind == super::Input::RuntimeMachine && f.id == "local")
+        {
+            // The legacy local executor is not an enrolled Machine.
+            // The sessions FK still needs a reserved, offline identity.
+            sql::query("INSERT INTO machines(id,display_name,connection_mode,platform,architecture,status) VALUES('local','Controller','local',$1,$2,'offline') ON CONFLICT(id) DO NOTHING")
+                .bind(std::env::consts::OS).bind(std::env::consts::ARCH).execute(&mut *tx).await?;
+            let compatible:bool=sql::query_scalar("SELECT EXISTS(SELECT 1 FROM machines WHERE id='local' AND connection_mode='local' AND public_key IS NULL)").fetch_one(&mut *tx).await?;
+            ensure!(compatible, "invalid local machine");
+        }
+        for table in ["policy_profiles", "skills", "mcp_servers"] {
+            let rows:Vec<rules::Row>=sql::query_as(&format!("SELECT b.resource_id,b.resource_revision,r.payload,r.digest,b.constraints,h.archived FROM agent_{table} b JOIN {table} r ON r.owner_user_id=b.owner_user_id AND r.id=b.resource_id AND r.revision=b.resource_revision JOIN {table} h ON h.owner_user_id=r.owner_user_id AND h.id=r.id AND h.revision=(SELECT MAX(revision) FROM {table} WHERE owner_user_id=r.owner_user_id AND id=r.id) WHERE b.owner_user_id=$1 AND b.agent_id=$2 AND b.agent_revision=$3")).bind(owner).bind(agent).bind(revision).fetch_all(&mut *tx).await?;
+            for row in rows {
+                admission.bind(row)?;
+            }
+        }
+        let (pins, inputs) = admission.finish()?;
+        if let Some(session) = session {
+            let data = canonical(&(&pins, &inputs))?;
+            let result=sql::query("INSERT INTO session_policy_intents(session_id,owner_user_id,agent_id,agent_revision,required_policy_schema,inputs) SELECT $1,$2,$3,$4,1,$5 WHERE NOT EXISTS(SELECT 1 FROM sessions WHERE id=$1) ON CONFLICT(session_id) DO NOTHING").bind(session).bind(owner).bind(agent).bind(revision).bind(&data).execute(&mut *tx).await?;
+            if result.rows_affected() != 1 {
+                let previous:Option<String>=sql::query_scalar("SELECT inputs FROM session_policy_intents WHERE session_id=$1 AND owner_user_id=$2 AND agent_id=$3 AND agent_revision=$4 AND required_policy_schema=1 AND NOT EXISTS(SELECT 1 FROM sessions WHERE id=$1)").bind(session).bind(owner).bind(agent).bind(revision).fetch_optional(&mut *tx).await?;
+                ensure!(
+                    same_reservation(previous.as_deref(), &data)?,
+                    "policy intent conflict"
+                );
+            }
+        }
+        sql::commit(tx).await?;
+        Ok((pins, inputs))
     }
 }
 
@@ -514,25 +455,18 @@ impl Store {
             key.starts_with(crate::model::settings_keys::SESSION_CONTEXT_PREFIX),
             "invalid context key"
         );
-        macro_rules! stage {($db:expr,$statement:literal,$stamp:expr)=>{{
-            let mut tx=$db.policy_write_tx("policy_profiles::stage_context_at_head").await?;
+        Ok({
+            let mut tx = self
+                .sqlite()
+                .policy_write_tx("policy_profiles::stage_context_at_head")
+                .await?;
             let locked=sql::query("UPDATE agents SET current_revision=current_revision WHERE owner_user_id=$1 AND id=$2 AND current_revision=$3 AND NOT archived AND alias_of IS NULL").bind(owner).bind(agent).bind(revision).execute(&mut *tx).await?;
-            if locked.rows_affected()!=1 {return Ok(false)}
-            let saved=sql::query($statement).bind(key).bind(value).bind($stamp).bind(expected).execute(&mut *tx).await?.rows_affected()==1;
+            if locked.rows_affected() != 1 {
+                return Ok(false);
+            }
+            let saved=sql::query("INSERT INTO settings(key,value,updated_at_ms) SELECT ?1,?2,?3 WHERE ?4 IS NULL OR EXISTS(SELECT 1 FROM settings WHERE key=?1) ON CONFLICT(key) DO UPDATE SET revision=settings.revision+1,value=excluded.value,updated_at_ms=excluded.updated_at_ms WHERE settings.value=?4").bind(key).bind(value).bind(chrono::Utc::now().timestamp_millis()).bind(expected).execute(&mut *tx).await?.rows_affected()==1;
             tx.commit().await?;
             saved
-        }}}
-        Ok(match &self.backend {
-            StorageBackend::Postgres(db) => stage!(
-                db,
-                "INSERT INTO settings(key,value,updated_at) SELECT $1,$2,$3 WHERE $4::jsonb IS NULL OR EXISTS(SELECT 1 FROM settings WHERE key=$1) ON CONFLICT(key) DO UPDATE SET revision=settings.revision+1,value=excluded.value,updated_at=excluded.updated_at WHERE settings.value=$4",
-                chrono::Utc::now()
-            ),
-            StorageBackend::Sqlite(db) => stage!(
-                db,
-                "INSERT INTO settings(key,value,updated_at_ms) SELECT ?1,?2,?3 WHERE ?4 IS NULL OR EXISTS(SELECT 1 FROM settings WHERE key=?1) ON CONFLICT(key) DO UPDATE SET revision=settings.revision+1,value=excluded.value,updated_at_ms=excluded.updated_at_ms WHERE settings.value=?4",
-                chrono::Utc::now().timestamp_millis()
-            ),
         })
     }
 }
@@ -549,9 +483,7 @@ mod tests {
         let id = "bound";
         store.insert_session(&session(id)).await?;
         store.insert_session(&session("legacy")).await?;
-        let StorageBackend::Sqlite(db) = &store.backend else {
-            unreachable!()
-        };
+        let db = store.sqlite();
         let incarnation = sql::query_scalar("SELECT created_at_ms FROM sessions WHERE id=$1")
             .bind(id)
             .fetch_one(&db.pool)

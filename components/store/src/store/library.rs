@@ -110,8 +110,6 @@ mod tests {
         assert_eq!(
             found,
             [
-                // Folders and places, for PostgreSQL and for SQLite.
-                "store.rs",
                 "store/agents.rs",
                 "store/agents/home/copy.rs",
                 "store/agents/replacement.rs",
