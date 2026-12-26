@@ -5,16 +5,24 @@ use rusqlite::OptionalExtension as _;
 // A pending operation may already have reached its Machine. Never turn a
 // snapshot into a reason to dispatch, including on return to an older reader.
 pub(super) fn hold(value: &mut Value) -> Result<()> {
+    let operation = value["operation_id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .context("missing logout operation")?
+        .to_owned();
     for target in value["targets"]
         .as_array_mut()
         .context("missing logout targets")?
     {
         match target["state"].as_str() {
-            Some("pending") => {
+            Some("pending" | "unconfirmed") => {
+                if target["operation_id"].as_str().is_none_or(str::is_empty) {
+                    target["operation_id"] = json!(operation);
+                }
                 target["state"] = json!("unconfirmed");
                 target["dispatched"] = json!(true);
             }
-            Some("signed_out" | "failed" | "cancelled" | "unconfirmed") => {}
+            Some("signed_out" | "failed" | "cancelled") => {}
             _ => anyhow::bail!("unknown logout outcome"),
         }
     }
@@ -37,25 +45,51 @@ fn freeze(rows: &mut Rows) -> Result<()> {
 
 impl Settle for Tables {
     type With = ();
-    const AFTER: &'static str = "All defaults follow the chosen side together. Pending logouts become unconfirmed and are never retried. The historical cutoff is copied, never recalculated.";
+    const AFTER: &'static str = "Defaults follow the chosen side together. The newest logout keeps uncertain targets from both sides on hold. Keep the latest update failures and earliest historical cutoff.";
 
     fn join(mut kept: Rows, other: Option<&Rows>, (): &()) -> Result<Rows> {
-        // An older copy may predate a logout or the first anchor. Never erase
-        // that evidence. An unresolved logout takes precedence over a stale answer.
         for row in other.into_iter().flatten() {
-            if row.0 != SINCE && !row.0.starts_with(LOGOUT) {
+            let logout = row.0.starts_with(LOGOUT);
+            if !logout && row.0 != SINCE && !row.0.starts_with(FAILURE) {
                 continue;
             }
             match kept.binary_search_by(|r| r.0.cmp(&row.0)) {
                 Err(i) => kept.insert(i, row.clone()),
-                Ok(i) if row.0.starts_with(LOGOUT) && uncertain(row)? && !uncertain(&kept[i])? => {
-                    kept[i].clone_from(row);
+                Ok(i) if logout => merge_logout(&mut kept[i], row)?,
+                Ok(i) => {
+                    let a = number(&kept[i]);
+                    let b = number(row);
+                    if b.is_some_and(|n| {
+                        a.is_none_or(|old| if row.0 == SINCE { n < old } else { n > old })
+                    }) {
+                        kept[i].clone_from(row);
+                    }
                 }
-                Ok(_) => {}
             }
         }
         freeze(&mut kept)?;
         Ok(kept)
+    }
+
+    // The operational record stays intact. A private evidence file must
+    // never contain login request IDs or hashes of Machine keys.
+    fn copy(rows: &Rows) -> Result<Value> {
+        let mut copy = rows.clone();
+        for (key, text, _, _) in &mut copy {
+            if key.starts_with(LOGOUT) {
+                let mut record: Value = serde_json::from_str(text)?;
+                for target in record["targets"]
+                    .as_array_mut()
+                    .context("missing logout targets")?
+                {
+                    let fields = target.as_object_mut().context("invalid logout target")?;
+                    fields.remove("recipient_fingerprint");
+                    fields.remove("login_request_id");
+                }
+                *text = serde_json::to_string(&record)?;
+            }
+        }
+        Ok(serde_json::to_value(copy)?)
     }
 
     fn facts(rows: &Rows) -> Value {
@@ -92,13 +126,52 @@ impl Settle for Tables {
     }
 }
 
-fn uncertain(row: &Row) -> Result<bool> {
-    let record: Value = serde_json::from_str(&row.1)?;
-    Ok(record["targets"]
+fn number(row: &Row) -> Option<i64> {
+    serde_json::from_str::<i64>(&row.1).ok().filter(|n| *n >= 0)
+}
+
+// The record operation makes a retry of the current block idempotent.
+// A target may still belong to an earlier block on the same Machine.
+fn merge_logout(kept: &mut Row, other: &Row) -> Result<()> {
+    let decode = |row: &Row| -> Result<_> {
+        let mut record: Value = serde_json::from_str(&row.1)?;
+        let revision = record["revision"]
+            .as_i64()
+            .context("missing control revision")?;
+        hold(&mut record)?;
+        Ok((revision, record))
+    };
+    let (a, mut base) = decode(kept)?;
+    let (b, mut previous) = decode(other)?;
+    ensure!(
+        a != b || base["operation_id"] == previous["operation_id"],
+        "different logout operations for one control revision"
+    );
+    if b > a {
+        kept.clone_from(other);
+        std::mem::swap(&mut base, &mut previous);
+    }
+    let targets = base["targets"]
+        .as_array_mut()
+        .context("missing logout targets")?;
+    for target in previous["targets"]
         .as_array()
         .context("missing logout targets")?
-        .iter()
-        .any(|t| matches!(t["state"].as_str(), Some("pending" | "unconfirmed"))))
+    {
+        if target["state"] != "unconfirmed" {
+            continue;
+        }
+        let same = targets.iter_mut().find(|t| {
+            t["machine_id"] == target["machine_id"] && t["generation"] == target["generation"]
+        });
+        match same {
+            Some(current) if current["state"] == "unconfirmed" => {}
+            Some(current) => current.clone_from(target),
+            None => targets.push(target.clone()),
+        }
+    }
+    kept.1 = serde_json::to_string(&base)?;
+    Ok(())
 }
 
 impl Return for Tables {
@@ -113,7 +186,7 @@ impl Return for Tables {
         if rows != old || rows != original {
             let home = Self::place(store).looked().context("missing Home")?;
             let copy = json!({"domain":Self::NAME,"at_ms":chrono::Utc::now().timestamp_millis(),
-                "main":old,"home":original});
+                "main":Self::copy(&old)?,"home":Self::copy(&original)?});
             tokio::task::spawn_blocking(move || write_copy(&home, Self::NAME, copy)).await??;
         }
         transfer::settle::give_back::<Self>(store, rows).await
@@ -149,7 +222,8 @@ fn clocks(db: &Connection) -> Result<BTreeMap<String, i64>> {
 }
 
 // The setting itself is global, so keep DELETE fenced even after the move.
-// A session purge removes only its entry in the authoritative map.
+// A session purge removes only its entry in the authoritative map. The
+// fenced session_dormant_since in Main keeps its ID and time until return.
 impl SessionRows for Tables {
     fn sessions(db: &Connection) -> Result<Vec<String>> {
         Ok(clocks(db)?.into_keys().collect())
