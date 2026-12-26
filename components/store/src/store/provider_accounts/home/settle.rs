@@ -81,7 +81,12 @@ fn reconcile(table: &Table, kept: &mut Vec<Row>, other: &[Row]) -> Result<()> {
     for (j, row) in other.iter().enumerate() {
         let key = table.key(row);
         let Some(&i) = index.get(&key) else {
-            if journal || table.name == "provider_native_generations" {
+            if journal
+                || matches!(
+                    table.name,
+                    "provider_native_generations" | "provider_native_login_renewals"
+                )
+            {
                 index.insert(key, kept.len());
                 kept.push(row.clone());
             }
@@ -91,11 +96,15 @@ fn reconcile(table: &Table, kept: &mut Vec<Row>, other: &[Row]) -> Result<()> {
         if own == row {
             continue;
         }
-        ensure!(
-            !journal,
-            "conflicting {} evidence in selected row {i} and other row {j}",
-            table.name
-        );
+        if journal || table.name == "provider_native_login_renewals" {
+            super::operations::merge(table, own, row).with_context(|| {
+                format!(
+                    "conflicting {} evidence in selected row {i} and other row {j}",
+                    table.name
+                )
+            })?;
+            continue;
+        }
         let left = version(table, own)?;
         let right = version(table, row)?;
         if table.name == "provider_account_registries" {
@@ -120,7 +129,7 @@ fn reconcile(table: &Table, kept: &mut Vec<Row>, other: &[Row]) -> Result<()> {
 
 impl Settle for Tables {
     type With = ();
-    const AFTER: &'static str = "Both copies are retained privately. Conflicting operations require investigation. No sign-in or revocation is restarted.";
+    const AFTER: &'static str = "Both copies are retained privately. Accounts missing in the older registry are disabled. Conflicting operations require investigation. No sign-in or revocation is restarted.";
 
     fn join(mut kept: Rows, other: Option<&Rows>, (): &()) -> Result<Rows> {
         if let Some(other) = other {
