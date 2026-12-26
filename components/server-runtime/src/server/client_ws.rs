@@ -8,9 +8,11 @@ use std::ops::ControlFlow;
 mod btw;
 #[cfg(test)]
 mod command_error_tests;
+mod dispatch;
 #[cfg(test)]
 pub(in crate::server) use btw::handle as side_question;
 pub(in crate::server) use btw::send_gate as side_question_gate;
+use dispatch::dispatch_ws_command;
 pub(in crate::server) mod edge_view;
 mod fanout;
 pub(in crate::server) mod legacy_bootstrap;
@@ -572,6 +574,7 @@ pub async fn handle_ws(
     };
     let (direct_tx, direct_rx) = tokio::sync::mpsc::unbounded_channel();
     let (probe_tx, probe_rx) = tokio::sync::mpsc::channel::<u64>(1);
+    let (error_tx, error_rx) = tokio::sync::mpsc::channel(1);
     let mut fanout = tokio::spawn(run_client_fanout(
         fanout_identity,
         sink,
@@ -579,6 +582,7 @@ pub async fn handle_ws(
         shutdown,
         direct_rx,
         probe_rx,
+        error_rx,
     ));
 
     let mut held: HashMap<String, (String, u64)> = HashMap::new();
@@ -628,8 +632,11 @@ pub async fn handle_ws(
                             }
                             continue;
                         }
-                        let done = dispatch_ws_command(&state, &principal, &caller, &text, &mut held);
-                        crate::core::signed_in(by_hand && is_submit(&command), done).await;
+                        let manual = by_hand && is_submit(&command);
+                        let done = dispatch_ws_command(
+                            &state, &principal, &caller, &text, command, &mut held, &error_tx,
+                        );
+                        crate::core::signed_in(manual, done).await;
                     }
                     // Other frame types (ping/pong/binary) are ignored.
                     Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Binary(_))) => {}
@@ -802,23 +809,6 @@ async fn admit_active_client(
     }
 }
 
-async fn dispatch_ws_command(
-    state: &Arc<AppState>,
-    principal: &ProductPrincipal,
-    caller: &crate::prompt_origin::RequestCaller,
-    text: &str,
-    held: &mut HashMap<String, (String, u64)>,
-) {
-    let command_trace = Observability::begin_command_trace(text);
-    let accepted =
-        handle_command(state, principal, caller, text, held, command_trace.as_ref()).await;
-    if let Some(trace) = command_trace {
-        state
-            .observability
-            .finish_command_trace(&principal.user_id, trace, accepted);
-    }
-}
-
 fn decode_inbound(state: &AppState, text: &str) -> Option<Inbound> {
     match serde_json::from_str(text) {
         Ok(command) => Some(command),
@@ -843,6 +833,17 @@ pub async fn handle_command(
     let Some(cmd) = decode_inbound(state, text) else {
         return false;
     };
+    handle_decoded_command(state, principal, caller, cmd, held, command_trace).await
+}
+
+async fn handle_decoded_command(
+    state: &Arc<AppState>,
+    principal: &ProductPrincipal,
+    caller: &crate::prompt_origin::RequestCaller,
+    cmd: Inbound,
+    held: &mut HashMap<String, (String, u64)>,
+    command_trace: Option<&crate::runtime_trace::SpanTimer>,
+) -> bool {
     // Capture session_id ahead of the match for error attribution. Most
     // commands carry one; NewSession doesn't (the session id is assigned
     // by the daemon after success).

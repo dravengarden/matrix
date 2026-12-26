@@ -319,6 +319,7 @@ pub async fn run_client_fanout(
         anyhow::Result<Option<ProductAuthSessionSnapshot>>,
     >,
     mut probe_rx: tokio::sync::mpsc::Receiver<u64>,
+    mut error_rx: tokio::sync::mpsc::Receiver<String>,
 ) {
     let mut fanout = fanout;
     let mut legacy_sessions = fanout.legacy_sessions.take();
@@ -350,6 +351,12 @@ pub async fn run_client_fanout(
         tokio::select! {
             Some(nonce) = probe_rx.recv() => {
                 if send_json(&mut sink, &Outbound::ConnectionProbe { nonce }).await.is_err() {
+                    break;
+                }
+            }
+            Some(message) = error_rx.recv(), if !checking => {
+                let error = Outbound::Error { session_id: None, message };
+                if send_json(&mut sink, &error).await.is_err() {
                     break;
                 }
             }
