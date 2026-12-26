@@ -75,7 +75,7 @@ impl Settle for Images {
     }
 
     fn save_copy(home: &Path, copy: Value, main: &Rows, there: &Rows) -> Result<PathBuf> {
-        crate::store::ledger_place::copies::write_images(home, copy, |dir| {
+        crate::store::ledger_place::copies::archive_copy(home, copy, |dir| {
             preserve(main, &dir.join("main"))?;
             preserve(there, &dir.join("home"))
         })
