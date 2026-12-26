@@ -207,7 +207,7 @@ impl SessionActor {
     /// The state as this turn finds it. The Hub knows whether the session is in the
     /// Trash or on its way there, and an older answer in the state never counts.
     fn before(&self, id: &str, state: Option<Value>) -> Result<State> {
-        let mut state = load(state)?;
+        let mut state = load_known(self.hub.as_ref(), id, state)?;
         if let Some(trash) = self.hub.as_ref().and_then(|hub| hub.trash_facts(id)) {
             state.in_trash(trash);
         }
@@ -773,6 +773,17 @@ const fn done() -> Reply {
 fn load(state: Option<Value>) -> Result<State> {
     let state = state.context("the session has no state")?;
     Ok(snapshot::decode::<Session>(&serde_json::to_vec(&state)?)?)
+}
+
+/// The same for a session that the Hub knows. A state from before its account was
+/// protected gets the stricter rule for its starts.
+fn load_known(hub: Option<&Hub>, id: &str, state: Option<Value>) -> Result<State> {
+    let mut state = load(state)?;
+    if let Some(info) = hub.and_then(|hub| hub.session_info(id)) {
+        let counts = import::build::counts_restarts(&info.meta.provider);
+        state.identity.counts_restarts |= counts;
+    }
+    Ok(state)
 }
 
 /// A change of a row, in the order in which the rules asked for it.

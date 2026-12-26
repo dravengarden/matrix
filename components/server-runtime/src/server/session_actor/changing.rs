@@ -16,7 +16,7 @@ use serde_json::Value;
 use super::{
     Command, Known, Reply, Rule, SessionActor, Text, Turn,
     commands::{CONFLICT, Commands},
-    load, rows, shown,
+    load_known, rows, shown,
 };
 use crate::{
     actor_ledger::{Connection, PromptPayer, only_held_before},
@@ -113,7 +113,7 @@ impl SessionActor {
             id,
             generation: known.generation.context("the Hub has this session")?,
             now_ms,
-            before: load(state)?,
+            before: load_known(self.hub.as_ref(), id, state)?,
             supervision: None,
             asked: None,
             by_message: false,

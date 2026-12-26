@@ -7,7 +7,7 @@ use anyhow::Result;
 use futures::future::BoxFuture;
 use matrix_codeact_runtime::bluegreen_pool::PoolBackend;
 
-use super::{Command, PREFIX, Reply, give, load};
+use super::{Command, PREFIX, Reply, give, load_known};
 use crate::{
     actor_ledger::{PromptPayer, prompt_holds, prompts_held},
     actor_runtime::{ActorPackExecutor, ActorRuntimeHost},
@@ -127,7 +127,7 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Queues<B, E> {
             let actor = format!("{PREFIX}{session}");
             let state = host.actor_state(&actor, scope)?;
             // One session that cannot be read must not stop the others.
-            let first = match load(state) {
+            let first = match load_known(Some(hub), &session, state) {
                 Ok(state) => {
                     let payer = PromptPayer::new(actor, hub.session_account(&session));
                     let held = host.ledger().read(|db| prompts_held(db, &payer))?;

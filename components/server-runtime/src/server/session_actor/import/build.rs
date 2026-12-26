@@ -139,14 +139,15 @@ fn item(row: &QueuedMessage) -> Result<(Item, Text)> {
     Ok((item, text))
 }
 
-/// What of the queue has no place in the state of an actor.
-/// The default account and the named ones have the same rule here.
-fn counts_restarts(provider: &str) -> bool {
+/// Whether the starts of a session that nobody asked for are counted. The default
+/// account and the named ones have the same rule here.
+pub fn counts_restarts(provider: &str) -> bool {
     let table = account_protection::of(provider, false).counts_restarts();
     let older = provider == "claude-code";
     account_protection::covers("actor_starts", provider, older, table)
 }
 
+/// What of the queue has no place in the state of an actor.
 fn unfit(queue: &[Item], drafts: &[Item]) -> Vec<Refusal> {
     let all = || queue.iter().chain(drafts);
     let ids: BTreeSet<_> = all().map(|item| &item.id).collect();
