@@ -1,9 +1,12 @@
 //! The widgets of a session as rows of the Home ledger. The session's actor
 //! writes them in the commit of its own turn after an explicit move.
 //!
-//! The Clear stays a commit of the main Store, which counts it. A widget has the
-//! count from when it was published, and one with a lower count than its session
-//! is cleared. So a Clear is one number here, and saying it again changes nothing.
+//! A widget is cleared when its publication generation falls behind its session's.
+//! Before adding 1022 to WRITES, route /clear, generation locks and all generation
+//! reads to the widget owner. After a move the fence on session_widget_clears
+//! rejects Main's generation writes and locks, and Main reads can be stale.
+//! Readers include background commands, managed calls, conversation notices,
+//! session export, worker tasks and workflows.
 use anyhow::{Context as _, Result, ensure};
 use rusqlite::{OptionalExtension as _, Params, Row, params};
 use serde_json::Value;

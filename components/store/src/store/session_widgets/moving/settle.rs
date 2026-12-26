@@ -22,7 +22,10 @@ fn describe(data: &Data) -> Value {
 impl Settle for WidgetTables {
     type With = ();
 
-    const AFTER: &'static str = "The chosen widgets and decisions remain. Delivery of pending         clicks is uncertain. Matrix will not send them automatically. Check the conversation         before sending a new prompt.";
+    const AFTER: &'static str = concat!(
+        "The chosen widgets and decisions remain. Delivery of pending clicks is uncertain. ",
+        "Matrix will not send them automatically. Check the conversation before sending a new prompt."
+    );
 
     fn join(mut kept: Rows, _other: Option<&Rows>, (): &()) -> Result<Rows> {
         for click in &mut kept.data.clicks {
