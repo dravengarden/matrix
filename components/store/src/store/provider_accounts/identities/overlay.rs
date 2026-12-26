@@ -1,6 +1,7 @@
 //! Only the person-facing HTTP handler can supply the authorization check.
+use crate::store::provider_accounts::registry_rows::{RegistryRow, RegistryRows as _};
 use super::{
-    BTreeMap, Group, LINKS, Link, Method, Registry, Result, StorageBackend, Store, ensure, sql,
+    BTreeMap, Group, LINKS, Link, Method, Result, StorageBackend, Store, ensure, sql,
     verified_groups,
 };
 use anyhow::Context;
@@ -76,19 +77,14 @@ impl Store {
                 person() && change.confirmed && (1..=128).contains(&change.operation_id.len()),
                 "confirmation required"
             );
-            let raw: String = sql::query_scalar(&format!(
-                "SELECT value FROM provider_account_registries WHERE owner_user_id=$1{lock}"
-            ))
-            .bind(owner)
-            .fetch_one(&mut *tx)
-            .await?;
+            let row = RegistryRow::found(tx.registry_row_for_change(owner).await?)?;
             let previous:Option<String>=sql::query_scalar("SELECT request FROM identity_link_operations WHERE owner_user_id=$1 AND operation_id=$2").bind(owner).bind(&change.operation_id).fetch_optional(&mut *tx).await?;
             if let Some(previous) = previous {
                 ensure!(request == previous, "operation conflict");
                 sql::commit(tx).await?;
                 return Ok(());
             }
-            let registry: Registry = serde_json::from_str(&raw)?;
+            let registry = row.registry()?;
             ensure!(
                 registry.revision == change.registry_revision,
                 "registry changed"

@@ -2,6 +2,7 @@
 //! on these rows is here (`specs/changes/chg-n24pzc-hub-sunset`, "Moving
 //! accounts, auth and Machines").
 
+use crate::store::provider_accounts::registry_rows::{RegistryRow, RegistryRows as _};
 use sha2::{Digest, Sha256};
 
 use super::extensions::{parse_offering_payload, read_backend, write_backend};
@@ -297,8 +298,6 @@ impl Store {
         );
         let is_pg = matches!(&self.backend, StorageBackend::Postgres(_));
         let lock = if is_pg { " FOR UPDATE" } else { "" };
-        let reg_sql =
-            format!("SELECT value FROM provider_account_registries WHERE owner_user_id=$1{lock}");
         let grant_sql = format!(
             "SELECT {GRANT_COLS} FROM specialized_tool_grants WHERE owner_user_id=$1 AND grant_id=$2{lock}"
         );
@@ -308,12 +307,7 @@ impl Store {
                     .execute(&mut *tx)
                     .await?;
             }
-            let reg_raw: String = sql::query_scalar(&reg_sql)
-                .bind(owner)
-                .fetch_one(&mut *tx)
-                .await?;
-            let registry: crate::store::provider_accounts::Registry =
-                serde_json::from_str(&reg_raw)?;
+            let registry = RegistryRow::found(tx.registry_row_for_change(owner).await?)?.registry()?;
             ensure!(
                 registry
                     .accounts

@@ -701,22 +701,13 @@ impl Store {
         provider_key: &str,
         requested_id: &str,
     ) -> Result<EnsuredCustomAccount> {
-        let is_pg = matches!(&self.backend, StorageBackend::Postgres(_));
-        let lock_sql = if is_pg {
-            "SELECT revision,value FROM provider_account_registries WHERE owner_user_id=$1 FOR UPDATE"
-        } else {
-            "SELECT revision,value FROM provider_account_registries WHERE owner_user_id=$1"
-        };
         let ensured;
         write_backend!(self, tx, "supply::verify_explicit_custom_account", {
-            let row: Option<(i64, String)> = sql::query_as(lock_sql)
-                .bind(owner)
-                .fetch_optional(&mut *tx)
-                .await?;
-            let Some((_, raw)) = row else {
+            let row = tx.registry_row_for_change(owner).await?;
+            let Some(row) = row else {
                 bail!("account_unavailable");
             };
-            let registry: Registry = serde_json::from_str(&raw)?;
+            let registry = row.registry()?;
             let Some(acct) = registry.accounts.iter().find(|a| {
                 a.id.as_str() == requested_id
                     && a.provider_id == "matrix-pi"
@@ -760,20 +751,11 @@ impl Store {
         provider_key: &str,
         label: &str,
     ) -> Result<EnsuredCustomAccount> {
-        let is_pg = matches!(&self.backend, StorageBackend::Postgres(_));
-        let lock_sql = if is_pg {
-            "SELECT revision,value FROM provider_account_registries WHERE owner_user_id=$1 FOR UPDATE"
-        } else {
-            "SELECT revision,value FROM provider_account_registries WHERE owner_user_id=$1"
-        };
         let ensured;
         write_backend!(self, tx, "supply::provision_or_reuse_custom_account", {
-            let row: Option<(i64, String)> = sql::query_as(lock_sql)
-                .bind(owner)
-                .fetch_optional(&mut *tx)
-                .await?;
+            let row = tx.registry_row_for_change(owner).await?;
             let (mut registry, registry_existed) = match row {
-                Some((_, raw)) => (serde_json::from_str::<Registry>(&raw)?, true),
+                Some(row) => (row.registry()?, true),
                 None => (Registry::default(), false),
             };
             let matching_ids: Vec<String> = sql::query_scalar(

@@ -1,5 +1,6 @@
 //! Owner-scoped immutable catalog and exact Agent choices. Append collisions
 //! are CAS failures, never upserts. Catalog edits cannot change old edges.
+use crate::store::provider_accounts::registry_rows::{RegistryRow, RegistryRows as _};
 use super::{StorageBackend, Store, observed_sql as sql};
 use crate::model::short_id;
 use anyhow::{Context, Result, ensure};
@@ -249,19 +250,14 @@ impl Store {
         write!(self, tx, {
             // Serialize with mutate_provider_accounts on this owner's registry.
             // SQLite holds the writer lock from BEGIN IMMEDIATE.
-            let select = if matches!(&self.backend, StorageBackend::Postgres(_)) {
+            if matches!(&self.backend, StorageBackend::Postgres(_)) {
                 sql::query("SET LOCAL synchronous_commit = on")
                     .execute(&mut *tx)
                     .await?;
-                "SELECT revision,value FROM provider_account_registries WHERE owner_user_id=$1 FOR UPDATE"
-            } else {
-                "SELECT revision,value FROM provider_account_registries WHERE owner_user_id=$1"
-            };
-            let (revision, value): (i64, String) = sql::query_as(select)
-                .bind(owner)
-                .fetch_one(&mut *tx)
-                .await?;
-            let registry: super::provider_accounts::Registry = serde_json::from_str(&value)?;
+            }
+            let row = RegistryRow::found(tx.registry_row_for_change(owner).await?)?;
+            let revision = row.revision;
+            let registry = row.registry()?;
             ensure!(
                 revision == registry_revision
                     && registry.revision == revision

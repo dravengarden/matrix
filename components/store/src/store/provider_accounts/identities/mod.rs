@@ -1,4 +1,5 @@
 //! Optional enrichment only. Registry membership and signed methods remain authoritative.
+use crate::store::provider_accounts::registry_rows::RegistryRows as _;
 use super::{Account, Registry, StorageBackend, Store, sql};
 use crate::model::short_id::{TIER_M, is_prefixed_crockford, mint_m};
 use anyhow::{Result, ensure};
@@ -186,31 +187,22 @@ impl Store {
         registry: &Registry,
         method: impl Fn(&str) -> Option<Method>,
     ) -> Result<BTreeMap<String, Group>> {
-        let query=format!("{LINKS} AND EXISTS (SELECT 1 FROM provider_account_registries r
-            WHERE r.owner_user_id=m.owner_user_id AND r.revision=$2 AND r.value=$3) ORDER BY m.account_id");
-        // Compare the caller's snapshot to the persisted registry semantically:
-        // legacy JSON may omit defaults or have a different field order.
-        let raw: Option<String> = both!(self, db, {
-            sql::query_scalar(
-                "SELECT value FROM provider_account_registries WHERE owner_user_id=$1",
-            )
-            .bind(owner)
-            .fetch_optional(&db.pool)
-            .await?
-        });
-        let Some(raw) = raw else {
-            return Ok(BTreeMap::new());
-        };
-        if &serde_json::from_str::<Registry>(&raw)? != registry {
-            return Ok(BTreeMap::new());
-        }
+        // Read membership and links from one snapshot. Legacy JSON may omit
+        // defaults or use a different field order, so compare it semantically.
         let rows: Vec<Link> = both!(self, db, {
-            sql::query_as(&query)
+            let mut tx = sql::begin(&db.pool).await?;
+            let Some(row) = tx.registry_row(owner).await? else {
+                return Ok(BTreeMap::new());
+            };
+            if &row.registry()? != registry || row.revision != registry.revision {
+                return Ok(BTreeMap::new());
+            }
+            let rows = sql::query_as(&format!("{LINKS} ORDER BY m.account_id"))
                 .bind(owner)
-                .bind(registry.revision)
-                .bind(raw)
-                .fetch_all(&db.pool)
-                .await?
+                .fetch_all(&mut *tx)
+                .await?;
+            sql::commit(tx).await?;
+            rows
         });
         let mut groups = verified_groups(registry, &rows, &method);
         let roots: BTreeMap<_, _> = groups
@@ -284,28 +276,18 @@ impl Store {
         account: &Account,
         method: &Method,
     ) -> Result<Outcome> {
-        let (begin, lock) = match &self.backend {
-            StorageBackend::Postgres(_) => (
-                "BEGIN",
-                "SELECT value FROM provider_account_registries WHERE owner_user_id=$1 AND revision=$2 FOR UPDATE",
-            ),
-            StorageBackend::Sqlite(_) => (
-                "BEGIN IMMEDIATE",
-                "SELECT value FROM provider_account_registries WHERE owner_user_id=$1 AND revision=$2",
-            ),
+        let begin = match &self.backend {
+            StorageBackend::Postgres(_) => "BEGIN",
+            StorageBackend::Sqlite(_) => "BEGIN IMMEDIATE",
         };
         let id = account.id.as_str();
         both!(self, db, {
             let mut tx = sql::labeled_begin(&db.pool, begin, "identities::link_account").await?;
-            let raw: Option<String> = sql::query_scalar(lock)
-                .bind(owner)
-                .bind(revision)
-                .fetch_optional(&mut *tx)
-                .await?;
-            let Some(raw) = raw else {
+            let Some(row) = tx.registry_row_for_change(owner).await?
+                .filter(|row| row.revision == revision) else {
                 return Ok(Outcome::Retry);
             };
-            let registry: Registry = serde_json::from_str(&raw)?;
+            let registry = row.registry()?;
             if registry.revision != revision || members(&registry).get(id) != Some(&Some(account)) {
                 return Ok(Outcome::Retry);
             }

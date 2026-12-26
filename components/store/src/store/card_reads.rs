@@ -84,12 +84,11 @@ impl Store {
         self.catalog().await?.route_members(owner, id).await
     }
     pub async fn card_account_count(&self, owner: &str) -> Result<i64> {
-        Ok(match &self.backend {
-            StorageBackend::Postgres(db)=>sql::query_scalar("SELECT COALESCE((SELECT jsonb_array_length(value::jsonb->'accounts') FROM provider_account_registries WHERE owner_user_id=$1),0)::bigint")
-                .bind(owner).fetch_one(&db.pool).await?,
-            StorageBackend::Sqlite(db)=>sql::query_scalar("SELECT COALESCE((SELECT json_array_length(value,'$.accounts') FROM provider_account_registries WHERE owner_user_id=$1),0)")
-                .bind(owner).fetch_one(&db.pool).await?,
-        })
+        let Some(row) = self.account_registry(owner).await? else {
+            return Ok(0);
+        };
+        let value: serde_json::Value = serde_json::from_str(&row.value)?;
+        Ok(value["accounts"].as_array().map_or(0, |a| a.len() as i64))
     }
     pub async fn card_event_bounds(&self, id: &str) -> Result<(Option<i64>, Option<i64>)> {
         let mut rows = self.transcript(id).await?;

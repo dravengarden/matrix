@@ -1,5 +1,6 @@
 //! Scoped Account Grant persistence (`p10_account_grants`, `req-v2a106`).
 
+use crate::store::provider_accounts::registry_rows::RegistryRows as _;
 use super::types::{
     NewP10AccountGrant, P10AccountGrantLimits, P10AccountGrantRecord, P10AccountGrantScope,
     P10GranteeGrantView, valid_id, validate_grant_input, validate_stored_grant_authority,
@@ -162,14 +163,8 @@ fn derive_stored_realm(vendor: &str, schema: &str) -> &'static str {
 
 macro_rules! resolve_stored_grant_tx {
     ($tx:expr, $req:expr) => {{
-        let registry_json: String = sql::query_scalar(
-            "SELECT value FROM provider_account_registries \
-             WHERE owner_user_id=$1 ORDER BY revision DESC LIMIT 1",
-        )
-        .bind(&$req.owner_user_id)
-        .fetch_optional(&mut *$tx)
-        .await?
-        .context("owner_account_registry_not_found")?;
+        let registry_json = $tx.registry_row(&$req.owner_user_id).await?
+            .context("owner_account_registry_not_found")?.value;
         let registry_provider_id = verify_registry_account(&registry_json, &$req.account_id)?;
 
         let meta: AuthoritativeAccountMeta = sql::query_as(
