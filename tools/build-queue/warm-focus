@@ -43,6 +43,9 @@ run)
         stage=$(mktemp -d target/.warm.XXXXXX)
         trap 'rm -rf -- "$stage"' EXIT
         cp -a --reflink=always "$seed/tree" "$stage/tree"
+        # A reflink has a new inode. Refresh stat data by comparing contents
+        # before reset --hard can rewrite every file in the clone.
+        git -C "$stage/tree" update-index --refresh
         cp "$seed/path" "$stage/path"
         mv -T -- "$stage" "$work"
         trap - EXIT

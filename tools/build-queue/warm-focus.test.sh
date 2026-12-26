@@ -77,7 +77,7 @@ check() (
     "$helper" run "$tmp/seed" "${build[@]}" "$@" "${args[@]}" >"$tmp/$mode.log" 2>&1 ||
         { cat "$tmp/$mode.log"; exit 1; }
     if [[ $mode == unchanged ]]; then
-        ! grep -q 'Compiling ' "$tmp/$mode.log" || exit 1
+        if grep -q 'Compiling ' "$tmp/$mode.log"; then cat "$tmp/$mode.log"; exit 1; fi
     else
         grep -q 'Compiling matrix-evals-stats ' "$tmp/$mode.log"
     fi
