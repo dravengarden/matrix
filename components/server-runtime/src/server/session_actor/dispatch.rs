@@ -119,16 +119,25 @@ impl Prompts {
     /// leaves: then nobody knows whether it did. A notice also needs its row, which
     /// takes the place of the Hub's claim: only an actor of this Home has told it, and
     /// nobody took it back meanwhile.
-    async fn text(&self, prompt: &Prompt) -> Result<Option<Text>> {
+    async fn text(&self, prompt: &Prompt, effect: &str) -> Result<Option<Text>> {
         let (ledger, cas) = (self.ledger.clone(), self.cas.clone());
         let (session, item) = (prompt.session.clone(), prompt.item.clone());
         let (generation, epoch) = (prompt.generation, prompt.epoch);
         let cmid = prompt.cmid.clone();
+        let effect = effect.to_owned();
+        let owner_request = prompt.requested && prompt.by.is_owner();
         let notice = cmid.clone();
         let notice = notice.filter(|cmid| crate::agent_model::is_reserved_call_notice_cmid(cmid));
         let json = tokio::task::spawn_blocking(move || {
             ledger.read(|db| {
-                if !direct::bridge_allowed(db, &session, &item, cmid.as_deref())? {
+                if !direct::bridge_allowed(
+                    db,
+                    &session,
+                    &item,
+                    cmid.as_deref(),
+                    &effect,
+                    owner_request,
+                )? {
                     return Ok(None);
                 }
                 ensure!(
@@ -319,7 +328,7 @@ impl Prompts {
         if let Some(reason) = self.state.hub.left_out_reason(&session) {
             bail!("the session is unavailable: {reason}");
         }
-        let text = match self.text(&prompt).await {
+        let text = match self.text(&prompt, &request.effect_id).await {
             Ok(None) => bail!("the actor does not know whether this prompt left before"),
             text => text,
         };

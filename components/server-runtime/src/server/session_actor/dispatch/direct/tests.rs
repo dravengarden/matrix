@@ -8,7 +8,7 @@ use std::{
 use crate::remote_runtime::handoff::Settled;
 use crate::session_binding::{Binding, Release, workers::Epoch};
 
-use super::super::{EffectOutcome, FROM_SEQ, Item, Origin};
+use super::super::{EffectOutcome, FROM_SEQ, Origin};
 use super::*;
 use crate::{
     actor_ledger::{
@@ -16,8 +16,10 @@ use crate::{
         Transition, TransitionPriority,
     },
     matrix_session_rules::{
-        Status,
-        session::{Identity, Kind, Sent, Session, State},
+        Now, Rules, Status,
+        session::{
+            Command, Context, Facts, Identity, Input, Kind, New, Session, State, Text as PromptText,
+        },
         snapshot,
     },
     store::preferences::faults,
@@ -73,6 +75,13 @@ fn seed(dir: &Path, paused: bool) -> Result<HomeWriter> {
 }
 
 fn seed_prompt(dir: &Path, paused: bool, requested: bool) -> Result<HomeWriter> {
+    let mut state = submitted();
+    state.paused = paused;
+    state.sent.as_mut().unwrap().requested = requested;
+    seed_state(dir, &state)
+}
+
+fn seed_state(dir: &Path, state: &State) -> Result<HomeWriter> {
     let mut home = open(dir)?;
     home.install_core::<rows::SessionTables>()?;
     home.install_core::<record::Sends>()?;
@@ -142,25 +151,49 @@ fn seed_prompt(dir: &Path, paused: bool, requested: bool) -> Result<HomeWriter> 
         )?;
         Ok(())
     })?;
-    let mut state = State::new(Identity::default(), Status::Running);
-    state.paused = paused;
-    state.sent = Some(Sent {
-        item: Item {
-            id: "item".into(),
-            cmid: Some("m".into()),
-            kind: Kind::Prompt,
+    let requested = state.sent.as_ref().unwrap().requested;
+    commit_prompt(&mut home, state, &prompt_request(requested), 0)?;
+    Ok(home)
+}
+
+fn decide(state: &State, command: Command) -> State {
+    let facts = Facts {
+        prompts_held: false,
+        open: true,
+        context: Context::Open,
+        unread: false,
+        known: Vec::new(),
+    };
+    Session::decide(state, Input { facts, command }, Now::from_unix_ms(1000))
+        .unwrap()
+        .state
+}
+
+fn submitted() -> State {
+    decide(
+        &State::new(Identity::default(), Status::Running),
+        Command::Submit {
+            new: New {
+                id: "item".into(),
+                cmid: Some("m".into()),
+                kind: Kind::Prompt,
+                text: PromptText::Given,
+            },
             origin: Some(Origin::Owner),
-            by: Some(Origin::Owner),
-            schedule: None,
-            request: None,
+            by: Origin::Owner,
+            front: false,
+            managed: false,
         },
-        epoch: 1,
-        stage: Stage::Leaving,
-        requested,
-        cancelled: false,
-        over: false,
-    });
-    let snapshot: Value = serde_json::from_slice(&snapshot::encode::<Session>(&state)?)?;
+    )
+}
+
+fn commit_prompt(
+    home: &mut HomeWriter,
+    state: &State,
+    request: &EffectRequest,
+    revision: i64,
+) -> Result<()> {
+    let snapshot: Value = serde_json::from_slice(&snapshot::encode::<Session>(state)?)?;
     let home_epoch = home.epoch()?;
     home.commit(&Transition {
         priority: TransitionPriority::Foreground,
@@ -171,8 +204,8 @@ fn seed_prompt(dir: &Path, paused: bool, requested: bool) -> Result<HomeWriter> 
         },
         actor: "session:s",
         home_epoch,
-        expected_revision: 0,
-        op_id: "accept",
+        expected_revision: revision,
+        op_id: &request.effect_id,
         request_digest: [1; 32],
         created_at_ms: chrono::Utc::now().timestamp_millis(),
         state: &serde_json::to_vec(&json!({"state":snapshot}))?,
@@ -180,24 +213,25 @@ fn seed_prompt(dir: &Path, paused: bool, requested: bool) -> Result<HomeWriter> 
         wakes: &[],
         objects: &[],
         effects: &[EffectIntent {
-            effect_id: ID,
+            effect_id: &request.effect_id,
             class: EffectClass::Unverifiable,
-            payload: &serde_json::to_vec(&prompt_request(requested).payload)?,
+            payload: &serde_json::to_vec(&request.payload)?,
             reservation: 0,
         }],
     })?;
     let attempt = home.start_attempt(&Attempt {
-        effect_id: ID.into(),
+        effect_id: request.effect_id.clone(),
         home_epoch,
         attempt_generation: 0,
     })?;
     home.mark_may_have_sent(&attempt)?;
-    Ok(home)
+    Ok(())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Normal,
+    Recovery,
     Hold,
     Spacing,
     Limit,
@@ -307,7 +341,7 @@ impl Ports for Fake {
                 part: 1,
                 binding: 1,
                 worker: "worker".into(),
-                prompt: 1
+                prompt: if self.mode == Mode::Recovery { 2 } else { 1 }
             }
         );
         self.admissions.fetch_add(1, Ordering::SeqCst);
@@ -368,16 +402,21 @@ impl Transport for Fake {
         );
         async move {
             assert!(ownership.try_write().is_err());
-            assert_eq!(prompt.command_id, format!("handoff:{ID}"));
+            let (effect, message) = if mode == Mode::Recovery {
+                (NEW_ID, "fresh")
+            } else {
+                (ID, "m")
+            };
+            assert_eq!(prompt.command_id, format!("handoff:{effect}"));
             assert_eq!(prompt.content[0]["text"], "hello");
-            assert_eq!(prompt.cmid.as_deref(), Some("m"));
+            assert_eq!(prompt.cmid.as_deref(), Some(message));
             assert_eq!(prompt.provider, "codex");
             assert!(prompt.account.is_default());
             let marked: String = ledger
                 .read(|db| {
                     Ok(db.query_row(
                         "SELECT command_id FROM core_delivery_sends WHERE effect=? AND outcome='unknown'",
-                        [ID],
+                        [effect],
                         |row| row.get(0),
                     )?)
                 })
@@ -556,10 +595,17 @@ async fn owner_return_and_retake_stale_binding_and_old_workers_cannot_send() -> 
         let path = dir.path();
         let mut home = seed(path, false)?;
         home.core::<rows::SessionTables, _>(|tx| {
-            assert!(!bridge_allowed(tx, "s", "item", Some("m"))?);
+            assert!(!bridge_allowed(
+                tx,
+                "s",
+                "item",
+                Some("m"),
+                "another-effect",
+                false
+            )?);
             tx.execute(sql, [])?;
             assert_eq!(
-                bridge_allowed(tx, "s", "item", Some("m"))?,
+                bridge_allowed(tx, "s", "item", Some("m"), "another-effect", false)?,
                 sql.ends_with("'main'")
             );
             Ok(())
@@ -644,9 +690,30 @@ async fn lost_delivery_survives_return_and_an_older_main_view() -> Result<()> {
             )?;
             rows::give_back(tx, "s")?;
             // The restored Main view lacks any evidence of this send. Home keeps it.
-            assert!(!bridge_allowed(tx, "s", "item", None)?);
-            assert!(!bridge_allowed(tx, "s", "another", Some("m"))?);
-            assert!(bridge_allowed(tx, "s", "another", Some("new"))?);
+            assert!(!bridge_allowed(
+                tx,
+                "s",
+                "item",
+                None,
+                "another-effect",
+                false
+            )?);
+            assert!(!bridge_allowed(
+                tx,
+                "s",
+                "another",
+                Some("m"),
+                "another-effect",
+                false
+            )?);
+            assert!(bridge_allowed(
+                tx,
+                "s",
+                "another",
+                Some("new"),
+                "another-effect",
+                false
+            )?);
             rows::take(tx, "s")?;
             binding::change_part(
                 tx,
@@ -889,4 +956,144 @@ async fn only_a_person_with_a_fresh_message_can_send_a_parked_item_again() -> Re
         })?;
     }
     Ok(())
+}
+
+const NEW_ID: &str = "session/s/prompt/1/2";
+
+#[tokio::test]
+async fn unknown_then_no_trace_then_owner_send_draft_writes_one_new_frame() -> Result<()> {
+    async fn dispatch(d: &Direct<Fake>, request: EffectRequest) -> Result<EffectReply> {
+        d.dispatch_from(request, d.transport.places().try_acquire_owned()?)
+            .await
+    }
+    let dir = tempfile::tempdir()?;
+    let path = dir.path();
+    let mut d = handler(seed_prompt(path, false, true)?, path, Mode::Lost);
+    assert!(dispatch(&d, prompt_request(true)).await.is_err());
+    let state = decide(&submitted(), Command::Unconfirmed { epoch: 1 });
+    let parked = decide(
+        &state,
+        Command::NoTrace {
+            epoch: 1,
+            absent: vec!["m".into()],
+            own: vec!["m".into()],
+        },
+    );
+    assert_eq!(parked.drafts[0].kind, Kind::Recovery);
+    let next = decide(
+        &parked,
+        Command::SendDraft {
+            id: "item".into(),
+            cmid: Some("fresh".into()),
+            front: false,
+            by: Origin::Owner,
+        },
+    );
+    let sent = next.sent.as_ref().unwrap();
+    assert!(sent.requested);
+    assert_eq!(sent.epoch, 2);
+    assert_eq!(sent.item.id, "item");
+    assert_eq!(sent.item.cmid.as_deref(), Some("fresh"));
+    let mut fresh = prompt_request(true);
+    fresh.effect_id = NEW_ID.into();
+    fresh.payload["epoch"] = json!(sent.epoch);
+    fresh.payload["cmid"] = json!(sent.item.cmid);
+    let request = fresh.clone();
+    d.ledger
+        .write_async(WriteClass::Control, move |home| {
+            home.core::<rows::SessionTables, _>(|tx| {
+                rows::set_prompt(
+                    tx,
+                    rows::PromptKey {
+                        session: "s",
+                        generation: 1,
+                        epoch: 1,
+                    },
+                    rows::Stage::Parked,
+                    None,
+                    2,
+                )?;
+                tx.execute("UPDATE core_session_parts SET place='main'", [])?;
+                assert!(bridge_allowed(
+                    tx,
+                    "s",
+                    "item",
+                    Some("fresh"),
+                    NEW_ID,
+                    true
+                )?);
+                assert!(!bridge_allowed(tx, "s", "item", Some("fresh"), ID, true)?);
+                assert!(!bridge_allowed(tx, "s", "item", Some("m"), NEW_ID, true)?);
+                assert!(!bridge_allowed(
+                    tx,
+                    "s",
+                    "item",
+                    Some("fresh"),
+                    NEW_ID,
+                    false
+                )?);
+                tx.execute("UPDATE core_session_parts SET place='actor'", [])?;
+                let author = serde_json::to_string(&Origin::Owner)?;
+                rows::prompt_leaves(
+                    tx,
+                    rows::PromptKey {
+                        session: "s",
+                        generation: 1,
+                        epoch: 2,
+                    },
+                    &rows::NewPrompt {
+                        item: "item",
+                        cmid: Some("fresh"),
+                        origin: &author,
+                        sender: &author,
+                        effect_id: NEW_ID,
+                    },
+                    3,
+                )?;
+                Ok(())
+            })?;
+            commit_prompt(home, &next, &request, 1)
+        })
+        .await?;
+    Arc::get_mut(&mut d.transport).unwrap().mode = Mode::Recovery;
+    for _ in 0..2 {
+        assert!(dispatch(&d, prompt_request(true)).await.is_err());
+        assert_eq!(
+            dispatch(&d, fresh.clone()).await?.outcome,
+            EffectOutcome::Applied
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(path.join("frames"))?,
+        format!("handoff:{ID}\nhandoff:{NEW_ID}\n")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn delivery_hold_returns_only_the_verified_unsent_prompt() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path();
+    let mut state = submitted();
+    state.delivery_hold = Some("waiting".into());
+    let d = handler(seed_state(path, &state)?, path, Mode::Normal);
+    // A foreign payload cannot use the hold to claim a definitive refusal.
+    assert!(send(&d).await.is_err());
+    let reply = d
+        .dispatch_from(
+            prompt_request(true),
+            d.transport.places().acquire_owned().await?,
+        )
+        .await?;
+    assert_unstarted(&reply);
+    assert_eq!(reply.result["reason"], "session held");
+    assert_eq!(d.transport.admissions.load(Ordering::SeqCst), 0);
+    assert!(!path.join("frames").exists());
+    d.ledger.read(|db| {
+        let count: i64 = db.query_row("SELECT count(*) FROM core_delivery_sends", [], |row| {
+            row.get(0)
+        })?;
+        assert_eq!(count, 0);
+        Ok(())
+    })
 }

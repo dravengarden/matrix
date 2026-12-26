@@ -164,19 +164,19 @@ impl Flight {
         if state.is_paused() && !(sent.requested && p.by.is_owner()) {
             return Ok(Some("session paused"));
         }
-        ensure!(
-            state.delivery_hold.is_none()
-                && !state.moving
-                && !state.fork_staging
-                && state.clear.is_none()
-                && state.reserved_by.is_none()
-                && !state.stop_asked
-                && state.unresolved.is_none()
-                && !state.trash.moving
-                && !state.trash.closing
-                && state.trash.trashed.is_none(),
-            "session held"
-        );
+        if state.delivery_hold.is_some()
+            || state.moving
+            || state.fork_staging
+            || state.clear.is_some()
+            || state.reserved_by.is_some()
+            || state.stop_asked
+            || state.unresolved.is_some()
+            || state.trash.moving
+            || state.trash.closing
+            || state.trash.trashed.is_some()
+        {
+            return Ok(Some("session held"));
+        }
         if let Some(id) = p
             .cmid
             .as_deref()
@@ -194,19 +194,17 @@ impl Flight {
     pub fn insert(&self, tx: &Connection) -> Result<()> {
         let p = &self.prompt;
         let t = &self.expected;
-        // NoTrace parks the old prompt. Only a person's new message can
-        // reuse its item. Keep every prior command and its outcome intact.
-        let blocked: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM core_delivery_sends s
-             WHERE s.session=?1 AND s.item=?2 AND s.outcome!='refused'
-             AND NOT (?3 AND ?4 IS NOT NULL AND ?4 IS NOT s.cmid AND EXISTS(
-                SELECT 1 FROM core_session_prompts p WHERE p.effect_id=s.effect
-                AND p.session_id=s.session AND p.generation=s.owner AND p.epoch=s.epoch
-                AND p.item_id=s.item AND p.cmid IS s.cmid AND p.stage='parked')))",
-            (&p.session, &p.item, p.requested && p.by.is_owner(), &p.cmid),
-            |row| row.get(0),
-        )?;
-        ensure!(!blocked, "item already sent or uncertain");
+        ensure!(
+            available(
+                tx,
+                &p.session,
+                &p.item,
+                p.cmid.as_deref(),
+                &self.request.effect_id,
+                p.requested && p.by.is_owner()
+            )?,
+            "item already sent or uncertain"
+        );
         tx.execute(
             "INSERT INTO core_delivery_sends VALUES(?,?,?,?,?,?,?,?,?,?,'unknown',NULL)",
             (
@@ -256,4 +254,27 @@ impl Flight {
             (outcome,serde_json::to_string(&reply.result)?,&self.command_id,&self.request.effect_id))?==1,"send already settled");
         Ok(())
     }
+}
+
+/// Both senders keep every old command blocked. NoTrace parks the old
+/// prompt, so a person can send its text under a new message and effect.
+pub(super) fn available(
+    db: &Connection,
+    session: &str,
+    item: &str,
+    cmid: Option<&str>,
+    effect: &str,
+    owner_request: bool,
+) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT NOT EXISTS(SELECT 1 FROM core_delivery_sends s
+         WHERE s.session=?1 AND s.outcome!='refused'
+         AND (s.effect=?4 OR s.cmid=?3 OR (s.item=?2 AND NOT (
+            ?5 AND ?3 IS NOT NULL AND EXISTS(
+              SELECT 1 FROM core_session_prompts p WHERE p.effect_id=s.effect
+              AND p.session_id=s.session AND p.generation=s.owner AND p.epoch=s.epoch
+              AND p.item_id=s.item AND p.cmid IS s.cmid AND p.stage='parked')))))",
+        (session, item, cmid, effect, owner_request),
+        |row| row.get(0),
+    )?)
 }

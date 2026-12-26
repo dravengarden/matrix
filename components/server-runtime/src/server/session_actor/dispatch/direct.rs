@@ -316,6 +316,8 @@ pub(super) fn bridge_allowed(
     session: &str,
     item: &str,
     cmid: Option<&str>,
+    effect: &str,
+    owner_request: bool,
 ) -> Result<bool> {
     let installed = |table: &str| -> Result<bool> {
         Ok(db.query_row(
@@ -330,12 +332,7 @@ pub(super) fn bridge_allowed(
     }
     // Even after a return the bridge cannot retry an uncertain direct command.
     if installed("core_delivery_sends")? {
-        return Ok(db.query_row(
-            "SELECT NOT EXISTS(SELECT 1 FROM core_delivery_sends
-             WHERE session=? AND (item=? OR cmid=?) AND outcome!='refused')",
-            (session, item, cmid),
-            |row| row.get(0),
-        )?);
+        return record::available(db, session, item, cmid, effect, owner_request);
     }
     Ok(true)
 }
