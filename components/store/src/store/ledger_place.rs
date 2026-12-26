@@ -56,6 +56,9 @@ pub(in crate::store) trait Domain: CoreTables + Sized {
     /// `core_<NAME>_moved` has it as `generation`, and the mark behind a colon. A
     /// ledger with another one than the mark is not the one of the last move.
     const REPEATS: bool = false;
+    /// If the ledger has it with another generation than the mark, a person can choose
+    /// between the two. The domain then refuses every use by itself.
+    const CHOICE: bool = false;
     /// Those that only move together with it, and itself. See `fit_together`.
     const TOGETHER: &'static [&'static str] = &[];
     /// All rows that move.
@@ -81,6 +84,15 @@ pub(in crate::store) trait Return: Domain {
     /// Make the main Store have exactly these rows again, and compare them,
     /// in one commit.
     fn write_main(store: &Store, rows: Self::Rows) -> impl Future<Output = Result<()>> + Send;
+    /// For a domain that `REPEATS`, once the mark keeps deletions away: the main Store
+    /// still has these rows.
+    fn check_main(store: &Store, rows: Self::Rows) -> impl Future<Output = Result<()>> + Send {
+        async move {
+            let stored = Self::read_main(store).await?;
+            ensure!(stored == rows, "the returned {} differ", Self::NAME);
+            Ok(())
+        }
+    }
     /// Remove every row, and the one in `core_<NAME>_moved`.
     fn clear(tx: &CoreTx<'_, Self>) -> Result<()>;
 }
@@ -585,25 +597,33 @@ impl Store {
 
     /// Mark all of them in one commit, or none.
     async fn set_marks(&self, names: &[&str], mark: Option<&str>) -> Result<()> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            bail!("only a SQLite Store has a ledger")
-        };
-        let mut tx = sql::immediate(&db.pool, "ledger_place::set_marks").await?;
-        for name in names {
-            let query = sql::query(if mark.is_some() { PUT_MARK } else { DROP_MARK });
-            let query = query.bind(MARKS).bind(*name);
-            match mark {
-                Some(mark) => query.bind(mark).execute(&mut *tx).await?,
-                None => query.execute(&mut *tx).await?,
-            };
-            #[cfg(any(test, feature = "test-support"))]
-            faults::hit(if mark.is_some_and(|mark| mark.starts_with(MOVING)) {
-                "between the first marks"
-            } else {
-                "between the last marks"
-            })?;
+        macro_rules! set {
+            ($tx:expr) => {{
+                let mut tx = $tx;
+                for name in names {
+                    if let Some(mark) = mark {
+                        let query = sql::query(PUT_MARK).bind(MARKS).bind(*name).bind(mark);
+                        query.execute(&mut *tx).await?;
+                    } else {
+                        let query = sql::query(DROP_MARK).bind(MARKS).bind(*name);
+                        query.execute(&mut *tx).await?;
+                    }
+                    #[cfg(any(test, feature = "test-support"))]
+                    faults::hit(if mark.is_some_and(|mark| mark.starts_with(MOVING)) {
+                        "between the first marks"
+                    } else {
+                        "between the last marks"
+                    })?;
+                }
+                sql::commit(tx).await?;
+            }};
         }
-        sql::commit(tx).await?;
+        match &self.backend {
+            StorageBackend::Postgres(db) => set!(sql::begin(&db.pool).await?),
+            StorageBackend::Sqlite(db) => {
+                set!(sql::immediate(&db.pool, "ledger_place::set_marks").await?);
+            }
+        }
         Ok(())
     }
 
@@ -744,10 +764,16 @@ impl Store {
         let step = known.map_or(mark.as_deref(), |(step, _)| Some(step));
         Ok(match (found, step, home) {
             // An older copy of either store. Neither has all the rows.
-            (Ok(Some(Found::Here(Some(there)))), _, Some(_))
+            (Ok(Some(Found::Here(Some(there)))), _, Some(path))
                 if known.is_none_or(|(_, here)| here != there) =>
             {
-                Source::Lost(ANOTHER_MOVE.into())
+                if D::CHOICE {
+                    // Its mark stays, so that each start asks for the choice again.
+                    let ledger = Arc::clone(ledger);
+                    Source::Home(Arc::new(Home { path, ledger }))
+                } else {
+                    Source::Lost(ANOTHER_MOVE.into())
+                }
             }
             (Ok(Some(Found::Here(there))), step, Some(path)) => {
                 if step != Some(MOVED) {
@@ -1131,19 +1157,41 @@ impl Store {
             _ => bail!("{} are not in the ledger", D::NAME),
         };
         let look = ledger.clone();
-        let rows = spawn_blocking(move || look.read(D::read)).await??;
-        // The ledger still has them, so a start before its commit stays there.
-        self.set_moved_mark::<D>(Some(MOVING)).await?;
-        let failure = self.export_domain::<D>(ledger, rows).await.err();
+        let (rows, came) = spawn_blocking(move || {
+            look.read(|db| {
+                let came = D::REPEATS.then(|| generation(db, D::NAME)).transpose()?;
+                Ok((D::read(db)?, came))
+            })
+        })
+        .await??;
+        if came.is_none() {
+            // The ledger still has them, so a start before its commit stays there.
+            self.set_moved_mark::<D>(Some(MOVING)).await?;
+        }
+        let export = self.export_domain::<D>(ledger, rows, came.as_deref());
+        let failure = export.await.err();
         let look = ledger.clone();
-        match (spawn_blocking(move || look.read(has::<D>)).await?, failure) {
+        let there = spawn_blocking(move || look.read(has::<D>)).await;
+        let there = there.map_err(anyhow::Error::from).flatten();
+        if let (Some(came), Ok(there)) = (&came, &there) {
+            let mark = there.then(|| move_mark(MOVED, came));
+            if let Err(error) = self.note_end(&[D::NAME], mark.as_deref()).await {
+                *place = Source::Lost(NOT_NOTED.into());
+                return Err(error);
+            }
+        }
+        match (there, failure) {
             (Ok(false), _) => {
-                self.set_moved_mark::<D>(None).await?;
+                if came.is_none() {
+                    self.set_moved_mark::<D>(None).await?;
+                }
                 *place = Source::Main;
                 Ok(())
             }
             (Ok(true), failure) => {
-                self.set_moved_mark::<D>(Some(MOVED)).await?;
+                if came.is_none() {
+                    self.set_moved_mark::<D>(Some(MOVED)).await?;
+                }
                 Err(failure.context("the domain did not leave the ledger")?)
             }
             (Err(error), _) => {
@@ -1156,22 +1204,59 @@ impl Store {
         }
     }
 
+    /// Whether the mark is that of the move which brought the domain into this ledger.
+    pub(in crate::store) async fn is_of_last_move<D: Domain>(
+        &self,
+        home: &Arc<Home>,
+    ) -> Result<bool> {
+        let there = home.read::<D, _>(|db| generation(db, D::NAME)).await?;
+        let mark = self.moved_mark::<D>().await?;
+        let here = mark.as_deref().and_then(|mark| mark.split_once(':'));
+        Ok(here.is_some_and(|(_, here)| here == there))
+    }
+
+    /// Go on with the rows of this ledger, although the mark is that of another move.
+    /// Only a person may choose this.
+    pub(in crate::store) async fn take_generation<D: Domain>(
+        &self,
+        home: &Arc<Home>,
+    ) -> Result<()> {
+        let there = home.read::<D, _>(|db| generation(db, D::NAME)).await?;
+        let mark = move_mark(MOVED, &there);
+        self.set_moved_mark::<D>(Some(&mark)).await
+    }
+
     /// Go on with the rows of the main Store, although the ledger that took
     /// them is not here. Only a person may choose this.
     pub(in crate::store) async fn leave_lost_domain<D: Domain>(&self) -> Result<()> {
         let mut place = D::place(self).source.write().await;
-        ensure!(
-            matches!(&*place, Source::Lost(_)),
-            "{} are not lost",
-            D::NAME
-        );
+        match &*place {
+            // The ledger may have them, and the next start finds out.
+            Source::Lost(reason) if &**reason == NOT_NOTED => bail!(NOT_NOTED),
+            Source::Lost(_) => {}
+            _ => bail!("{} are not lost", D::NAME),
+        }
         self.set_moved_mark::<D>(None).await?;
         *place = Source::Main;
         Ok(())
     }
 
-    async fn export_domain<D: Return>(&self, ledger: &Ledger, rows: D::Rows) -> Result<()> {
+    async fn export_domain<D: Return>(
+        &self,
+        ledger: &Ledger,
+        rows: D::Rows,
+        came: Option<&str>,
+    ) -> Result<()> {
         D::write_main(self, rows.clone()).await?;
+        #[cfg(any(test, feature = "test-support"))]
+        faults::hit("after the main commit")?;
+        if let Some(came) = came {
+            // Only now, because this mark refuses each deletion, also those of
+            // `write_main`. What was deleted between the two is found here.
+            self.set_marks(&[D::NAME], Some(&move_mark(MOVING, came)))
+                .await?;
+            D::check_main(self, rows.clone()).await?;
+        }
         #[cfg(any(test, feature = "test-support"))]
         faults::hit("before the ledger commit")?;
         ledger

@@ -41,7 +41,7 @@ pub(in crate::server) mod served;
 
 /// The directory a child process works in.
 const DIR: &str = "MATRIX_TEST_CATALOG_DIR";
-const FORMAT: u32 = ledger_format::CATALOG;
+const FORMAT: u32 = ledger_format::CATALOG_MOVE;
 
 /// The empty database that `just test-postgres` made for this process, or a
 /// file.
@@ -397,8 +397,12 @@ async fn a_killed_move_leaves_all_rows_or_none() {
     let (_, module) = module_path!().split_once("::").unwrap();
     for (point, stored) in [
         ("before the ledger commit", false),
+        ("between the first marks", false),
         ("after the mark", false),
         ("after the ledger commit", true),
+        ("before the end is noted", true),
+        ("between the last marks", true),
+        ("after the end is noted", true),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let dir = dir.path();

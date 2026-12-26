@@ -71,7 +71,7 @@ impl Domain {
             Self::Placement => ledger_format::PLACEMENT,
             Self::Receipts => ledger_format::RECEIPTS,
             Self::Experiments => ledger_format::EXPERIMENTS,
-            Self::Catalog => ledger_format::CATALOG,
+            Self::Catalog => ledger_format::CATALOG_MOVE,
             Self::PinnedDocuments => ledger_format::PINS,
             Self::Incidents => ledger_format::INCIDENTS,
             Self::Notifications => ledger_format::NOTIFICATIONS,

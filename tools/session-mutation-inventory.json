@@ -1662,7 +1662,8 @@
     "call:repair_main_catalog": 1
   },
   "components/store/src/store/agents/home/restored.rs": {
-    "call:repair_catalog": 1
+    "call:repair_catalog": 1,
+    "call:take_generation": 1
   },
   "components/store/src/store/agents/replacement.rs": {
     "call:commit_catalog_owing": 1,
@@ -1885,10 +1886,10 @@
   "components/store/src/store/ledger_place.rs": {
     "call:close_domain": 1,
     "call:move_together": 1,
-    "call:note_end": 1,
+    "call:note_end": 2,
     "call:set_mark": 4,
-    "call:set_marks": 2,
-    "call:set_moved_mark": 6,
+    "call:set_marks": 3,
+    "call:set_moved_mark": 7,
     "call:write_main": 1
   },
   "components/store/src/store/ledger_place/fits.rs": {

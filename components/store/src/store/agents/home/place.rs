@@ -2,13 +2,13 @@
 //! Store is described in `copy.rs`.
 use super::{
     Reply, Write,
-    rows::{CatalogTables, Domain},
+    rows::{CatalogTables, Domain, TABLES},
 };
 use crate::{
     actor_ledger::{Connection, CoreTx, Ledger},
     ledger_format,
     store::{
-        Store,
+        StorageBackend, Store,
         ledger_place::{self, DomainPlace, Home, LedgerUnavailable, Place, Return, Stay},
     },
 };
@@ -45,8 +45,9 @@ pub(in crate::store) struct Catalog {
     pub(super) checked: AtomicBool,
     /// They do not, see `restored.rs`.
     pub(super) differs: AtomicBool,
-    /// During the way back: the main Store has the rows that go on.
-    pub(super) keep_main: AtomicBool,
+    /// During the way back: the main Store has the rows that go on, and this is what
+    /// `catalog_difference` said of them.
+    pub(super) keep_main: parking_lot::Mutex<Option<String>>,
     /// Held while a change is in one of the two databases and not in the
     /// other. Nothing else is waited for while it is held.
     pub(super) turn: Mutex<()>,
@@ -65,7 +66,9 @@ impl Catalog {
 }
 
 impl ledger_place::Domain for CatalogTables {
-    const FORMAT: u32 = ledger_format::CATALOG;
+    const FORMAT: u32 = ledger_format::CATALOG_MOVE;
+    const REPEATS: bool = true;
+    const CHOICE: bool = true;
     type Rows = Domain;
 
     fn place(store: &Store) -> &Place<Self> {
@@ -87,7 +90,7 @@ impl ledger_place::Domain for CatalogTables {
 
 impl Return for CatalogTables {
     async fn write_main(store: &Store, rows: Domain) -> Result<()> {
-        if store.moved.catalog.keep_main.load(SeqCst) {
+        if store.moved.catalog.keep_main.lock().is_some() {
             return Ok(());
         }
         // The catalog is held alone here. A write that nobody waits for could
@@ -97,6 +100,17 @@ impl Return for CatalogTables {
             "a change of the catalog is not finished; try again"
         );
         store.put_main_catalog(&rows).await
+    }
+
+    async fn check_main(store: &Store, rows: Domain) -> Result<()> {
+        let stored = store.main_catalog().await?;
+        let chosen = store.moved.catalog.keep_main.lock().clone();
+        let same = match chosen {
+            Some(chosen) => Catalog::token(&stored, &rows)? == chosen,
+            None => stored == rows,
+        };
+        ensure!(same, "the main Store has other Agents than a moment ago");
+        Ok(())
     }
 
     fn clear(tx: &CoreTx<'_, Self>) -> Result<()> {
@@ -312,9 +326,25 @@ impl Store {
     /// `rollback_release_unverified` until this release and this host allow
     /// it. A failure leaves it in the main Store.
     pub async fn move_catalog(&self, home: &Path, ledger: &Ledger, floor: &Path) -> Result<()> {
+        self.fence_catalog().await?;
         self.move_domain::<CatalogTables>(home, ledger, floor, ledger_format::WRITES)
             .await?;
         self.start_position().await;
+        Ok(())
+    }
+
+    /// See `fence_deletions`. PostgreSQL has none: no installation has its catalog
+    /// moved, and Stage 11 ends it.
+    pub(super) async fn fence_catalog(&self) -> Result<()> {
+        if matches!(self.backend, StorageBackend::Postgres(_)) {
+            return Ok(());
+        }
+        for table in &TABLES {
+            for &kind in table.kinds() {
+                self.fence_deletions::<CatalogTables>(&[&table.main(kind)])
+                    .await?;
+            }
+        }
         Ok(())
     }
 
@@ -341,7 +371,8 @@ impl Store {
         ledger: &Ledger,
         floor: &Path,
     ) -> Result<()> {
-        self.move_domain::<CatalogTables>(home, ledger, floor, &[ledger_format::CATALOG])
+        self.fence_catalog().await?;
+        self.move_domain::<CatalogTables>(home, ledger, floor, &[ledger_format::CATALOG_MOVE])
             .await?;
         self.start_position().await;
         Ok(())
@@ -355,6 +386,12 @@ impl Store {
         // The ledger forgets what it owes only once the main Store has it.
         self.moved.catalog.behind.store(true, SeqCst);
         drop(self.catalog_copy().await?);
-        self.return_domain::<CatalogTables>(ledger).await
+        self.fence_catalog().await?;
+        let back = self.return_domain::<CatalogTables>(ledger).await;
+        if back.is_err() {
+            // Somebody may have changed the copy.
+            self.moved.catalog.behind.store(true, SeqCst);
+        }
+        back
     }
 }
