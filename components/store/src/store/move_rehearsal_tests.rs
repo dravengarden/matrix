@@ -302,3 +302,27 @@ fn move_rehearsal_controller() -> Result<()> {
     anyhow::ensure!(status.success(), "rehearsal controller tests");
     Ok(())
 }
+
+#[test]
+fn move_rehearsal_refusals_do_not_quote_rows() {
+    use super::fixtures::drill::outcome;
+    for domain in ["birth", "widgets", "usage", "plugin_journals"] {
+        let why = super::ledger_place::NO_WITNESS;
+        let error = anyhow::anyhow!("{domain} lost: {why}").context("private");
+        assert_eq!(outcome(&error), "Home ledger missing or replaced");
+    }
+    for (message, reason) in [
+        (
+            "move the account registry first",
+            "account registry must move first",
+        ),
+        ("a watch is not over", "a watch is still open"),
+        (
+            "missing transcript image private",
+            "transcript image missing",
+        ),
+        ("private", "operation failed"),
+    ] {
+        assert_eq!(outcome(&anyhow::anyhow!(message)), reason);
+    }
+}

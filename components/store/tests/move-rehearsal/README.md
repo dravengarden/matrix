@@ -21,10 +21,12 @@ host. Use only trusted executables and backups. Keep the backup and TMPDIR
 on private local storage. Never send the backup to a build machine.
 
 * The owner-only directory must contain `main.sqlite` and `ledger/home.sqlite3`.
-  Both must come from one coordinated snapshot with the backup application
-  ID and the same single `snapshot_origin(id,taken_at_ms)` pair. The producer
-  must have stopped writes or held a consistent backup barrier. A matching
-  label alone cannot establish that the producer held it.
+  Each file must have the backup application ID and exactly one origin row.
+  Daily copies share one UTC run stamp (`YYYYMMDDTHHMMSSZ`). Main starts
+  first, then Home, within the service's 75-minute timeout. Each file keeps
+  its own millisecond timestamp. Matching runs do not imply a simultaneous
+  database snapshot. Coordinated rehearsal pairs use a shared
+  `rehearsal-` UUIDv4 in compact lowercase hex and one barrier timestamp.
 * Include `ledger/objects`, `ledger/packs`, `artifacts`, returned image directories,
   the placement file and mark, and a matching sealed `auth.sqlite3` when present.
   Leave the backup untouched for the entire run. Links, WAL sidecars,
@@ -35,14 +37,17 @@ on private local storage. Never send the backup to a build machine.
   working copy, comparisons and a restore probe. After loss of the parent
   process or power, remove its private scratch tree before another run.
 
-The plan attempts transcripts before sessions in provider order, then work,
+Library installs its fence before Catalog moves. The plan attempts transcripts before sessions in provider order, then work,
 widgets, Machines, usage, holds, journals and policy. It records missing
 movers and missing return APIs. It never fabricates a prerequisite. A blocked
 domain does not stop the other attempts. The reverse pass targets only
 moves made by the run, in reverse order. It cannot restore a one-way domain.
 
 Each JSON line gives a step, a finding or a summary. Elapsed milliseconds
-and peak resident KiB include process startup and location. A worker signals
+and peak resident KiB include process startup and location. The peak comes
+from the parked worker's Linux `VmHWM` and is null if unavailable. Known
+refusals have fixed reasons. Settings additions are counted by public key
+prefix, with unrecognized keys grouped under `other`. A worker signals
 a boundary and parks. The parent sends SIGKILL and checks the exit status.
 A new process verifies the owner. This tests kills between domain steps,
 not every internal commit of a mover. The older probe pairs post-move Main

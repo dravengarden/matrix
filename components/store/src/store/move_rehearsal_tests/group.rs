@@ -22,14 +22,14 @@ impl<D: Domain> Formats<D> {
 
 impl Trial {
     pub(super) async fn group(&self, name: &str) -> Answer {
-        let (s, l, h, f, a) = (
+        let (store, ledger, home, floor, action) = (
             &self.store,
             &self.ledger,
             &self.step.home,
             &self.step.floor,
             self.step.action.as_str(),
         );
-        let forward = a == "forward";
+        let forward = action == "forward";
         match name {
             "screens" => self.screens().await,
             "assignments" => self.by_session::<Assignments>().await,
@@ -38,46 +38,53 @@ impl Trial {
             "proofs" => self.evidence::<Proofs>().await,
             "duplicates" => self.evidence::<Receipts>().await,
             "usage" => {
-                let side = s.drill_usage(h, l, f, a).await?;
+                let side = store.drill_usage(home, ledger, floor, action).await?;
                 if forward && side == DomainPlace::Home {
                     return Ok("already");
                 }
                 self.check::<Usage>().await
             }
             "widgets" => {
-                let side = s.locate_widgets(h, l).await?;
+                let side = store.locate_widgets(home, ledger).await?;
                 if forward && side == DomainPlace::Home {
                     return Ok("already");
                 }
                 if forward {
-                    s.move_domain::<WidgetTables>(h, l, f, Formats::<WidgetTables>::WHOLE)
+                    store
+                        .move_domain::<WidgetTables>(
+                            home,
+                            ledger,
+                            floor,
+                            Formats::<WidgetTables>::WHOLE,
+                        )
                         .await?;
                 }
-                if a == "back" {
-                    s.return_widgets(l).await?;
+                if action == "back" {
+                    store.return_widgets(ledger).await?;
                 }
                 self.check::<WidgetTables>().await
             }
             "images" => {
-                let reader = ImageReader::open(s, l, h).await?;
+                let reader = ImageReader::open(store, ledger, home).await?;
                 if forward && reader.in_home() {
                     return Ok("already");
                 }
-                if forward || a == "back" {
-                    ImageReader::drill(s, l, h, f, forward).await?;
+                if forward || action == "back" {
+                    ImageReader::drill(store, ledger, home, floor, forward).await?;
                 }
-                Ok(if ImageReader::open(s, l, h).await?.in_home() {
+                Ok(if ImageReader::open(store, ledger, home).await?.in_home() {
                     "home"
                 } else {
                     "main"
                 })
             }
             "journals" => {
-                plugin_journals::read(s, l).await?;
-                if forward && s.place_of::<plugin_journals::Tables>().await == DomainPlace::Home {
+                plugin_journals::read(store, ledger).await?;
+                if forward && store.place_of::<plugin_journals::Tables>().await == DomainPlace::Home
+                {
                     return Ok("already");
                 }
-                plugin_journals::drill(s, l, f, a).await?;
+                plugin_journals::drill(store, ledger, floor, action).await?;
                 self.check::<plugin_journals::Tables>().await
             }
             "resets" | "admission" => {
@@ -86,12 +93,12 @@ impl Trial {
                 } else {
                     Group::Admission
                 };
-                let side = group.locate(s, l).await?;
+                let side = group.locate(store, ledger).await?;
                 if forward && matches!(side, Location::Home(_)) {
                     return Ok("already");
                 }
-                group.drill(s, l, h, f, a).await?;
-                Ok(match group.locate(s, l).await? {
+                group.drill(store, ledger, home, floor, action).await?;
+                Ok(match group.locate(store, ledger).await? {
                     Location::Home(_) => "home",
                     Location::Main => "main",
                 })

@@ -293,9 +293,6 @@ async fn export(store: &Store, ledger: &Ledger, writes: &[u32]) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests;
-
-#[cfg(test)]
 pub(super) async fn drill(
     store: &Store,
     ledger: &Ledger,
@@ -308,3 +305,6 @@ pub(super) async fn drill(
         _ => Ok(()),
     }
 }
+
+#[cfg(test)]
+mod tests;

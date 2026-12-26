@@ -35,6 +35,8 @@ fn check_tree(dir: &Path) -> Result<()> {
 }
 
 impl Step {
+    /// # Errors
+    /// Refuse anything outside a challenged private scratch tree.
     pub fn take() -> Result<Self> {
         let root = std::env::current_dir()?;
         let parent = root.parent().ok_or_else(|| anyhow::anyhow!("no scratch"))?;
@@ -75,6 +77,9 @@ impl Step {
 
     /// Stop at a durable boundary with the writer still alive. Only the parent
     /// kills this process and checks the signal, so a panic cannot count as a kill.
+    ///
+    /// # Panics
+    /// A failed result publication must fail the worker before the kill barrier.
     pub fn done(&self, result: &'static str) -> ! {
         fs::write(self.root.join(".report"), result).unwrap();
         fs::rename(self.root.join(".report"), self.root.join(".done")).unwrap();
@@ -84,6 +89,7 @@ impl Step {
     }
 }
 
+#[must_use]
 pub fn belongs(providers: &[String], group: &str) -> bool {
     let has = |name| providers.iter().any(|p| p == name);
     let kind = if has("claude-code")
@@ -103,11 +109,15 @@ pub fn belongs(providers: &[String], group: &str) -> bool {
 }
 
 impl Step {
+    /// # Errors
+    /// The private list of moved sessions could not be saved.
     pub fn remember(&self, ids: &[String]) -> Result<()> {
         fs::write(self.roster()?, serde_json::to_vec(ids)?)?;
         Ok(())
     }
 
+    /// # Errors
+    /// The private list of moved sessions is missing or invalid.
     pub fn remembered(&self) -> Result<Vec<String>> {
         Ok(serde_json::from_slice(&fs::read(self.roster()?)?)?)
     }
@@ -123,7 +133,32 @@ impl Step {
     }
 }
 
+/// Only fixed labels may cross the worker boundary. Never copy error text.
+#[must_use]
 pub fn outcome(error: &anyhow::Error) -> &'static str {
+    use crate::store::ledger_place::{ANOTHER_MOVE, NO_WITNESS, OLDER_COPY};
+
+    for cause in error.chain() {
+        let detail = cause.to_string();
+        let reason = detail
+            .split_once(" lost: ")
+            .map_or(detail.as_str(), |(_, why)| why);
+        match reason {
+            NO_WITNESS => return "Home ledger missing or replaced",
+            ANOTHER_MOVE => return "Home belongs to another move",
+            OLDER_COPY => return "restored Home needs review",
+            "move the account registry first" | "account_registry must move before supply" => {
+                return "account registry must move first";
+            }
+            "a watch is not over" => return "a watch is still open",
+            "unobserved database" => return "database restore history unavailable",
+            "restored records require review" => return "restored records need review",
+            _ if reason.starts_with("missing transcript image ") => {
+                return "transcript image missing";
+            }
+            _ => {}
+        }
+    }
     let message = format!("{error:#}");
     for (fragment, reason) in [
         ("must move before", "predecessor missing"),

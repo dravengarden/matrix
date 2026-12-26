@@ -282,6 +282,17 @@ impl Store {
 }
 
 #[cfg(test)]
+impl Store {
+    pub(in crate::store) async fn drill_translations(
+        &self,
+        ledger: &Ledger,
+        forward: bool,
+    ) -> Result<()> {
+        self.connect_doc_translations_as(ledger, forward).await
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::super::tests::{assert_stats, contract, entry, read_entries};
     use super::*;
@@ -368,16 +379,5 @@ mod tests {
         assert_eq!(removed, u64::try_from(old.len() + 1).unwrap());
         assert_stats(&store, 0, 0).await;
         assert_stats(&without, 0, 0).await;
-    }
-}
-
-#[cfg(test)]
-impl Store {
-    pub(in crate::store) async fn drill_translations(
-        &self,
-        ledger: &Ledger,
-        forward: bool,
-    ) -> Result<()> {
-        self.connect_doc_translations_as(ledger, forward).await
     }
 }

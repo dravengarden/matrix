@@ -356,19 +356,16 @@ impl Collection {
 }
 
 #[cfg(test)]
-mod tests;
-
-#[cfg(test)]
 impl Collection {
     pub(in crate::store) async fn drill(
-        &self,
+        self,
         store: &Store,
         home: &Path,
         ledger: &Ledger,
         floor: &Path,
     ) -> Result<()> {
         run!(
-            *self,
+            self,
             send,
             store,
             home,
@@ -378,3 +375,6 @@ impl Collection {
         )
     }
 }
+
+#[cfg(test)]
+mod tests;

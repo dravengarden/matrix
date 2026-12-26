@@ -1,6 +1,8 @@
 """Offline Store move drill. See README.md. Only this parent prints the report."""
 import argparse
+from collections import Counter
 import contextlib
+from datetime import datetime, timezone
 import fcntl
 import json
 import os
@@ -22,14 +24,36 @@ MAIN = Path("main.sqlite")
 HOME = Path("ledger/home.sqlite3")
 SNAPSHOT_ID = 0x4D48534E
 # The two directions share the very same plan. Keep the provider groups separate.
-ORDER = """
+# Library's fence takes change_catalog while Catalog still accepts Main writes.
+# Order the independent roots by migration stage, then visit prerequisites first.
+PREREQUISITES = {
+    "catalog": ("library",), "portolan": ("catalog",),
+    "screens": ("preferences",), "usage": ("machines",),
+    "supply": ("registry",), "dispatch": ("registry",),
+    **{f"sessions-{kind}": (f"transcripts-{kind}",)
+       for kind in ("codex", "antigravity", "other", "claude")},
+}
+
+
+def ordered(stages):
+    plan = []
+    for domain in stages:
+        for prerequisite in PREREQUISITES.get(domain, ()):
+            if prerequisite not in plan:
+                plan.extend(d for d in ordered([prerequisite]) if d not in plan)
+        if domain not in plan:
+            plan.append(domain)
+    return plan
+
+
+ORDER = ordered("""
 translations preferences screens catalog placement acknowledgements auth library orders
 experiments pins incidents resets receipts notifications
 transcripts-codex sessions-codex transcripts-antigravity sessions-antigravity
 transcripts-other sessions-other transcripts-claude sessions-claude
-context observations assignments proofs duplicates births dispatch work widgets
-machines usage registry holds journals supply portolan admission images
-""".split()
+context observations assignments proofs duplicates births work widgets
+machines usage registry holds journals dispatch supply portolan admission images
+""".split())
 RUNTIME = {"placement", *[s for s in ORDER if s.startswith("sessions-")]}
 ONE_WAY = set("translations preferences acknowledgements auth orders notifications machines holds".split())
 ABSENT = """
@@ -116,9 +140,29 @@ def origin(db):
     if db.execute("PRAGMA application_id").fetchone() != (SNAPSHOT_ID,):
         raise ValueError("not a backup")
     rows = db.execute("SELECT id,taken_at_ms FROM snapshot_origin LIMIT 2").fetchall()
-    if len(rows) != 1 or not rows[0][0] or not isinstance(rows[0][1], int):
+    if (len(rows) != 1 or not isinstance(rows[0][0], str)
+            or not isinstance(rows[0][1], int) or rows[0][1] <= 0):
         raise ValueError("no single snapshot")
     return rows[0]
+
+
+def check_run(main, home, auth=None):
+    # The daily service issues a single UTC stamp before sequential copies.
+    # Each copy samples its own clock. The whole service has a 75 minute limit.
+    stamp, started = main
+    if home[0] != stamp or (auth and auth[0] != stamp):
+        raise ValueError("different snapshots")
+    if re.fullmatch(r"[0-9]{8}T[0-9]{6}Z", stamp):
+        run = datetime.strptime(stamp, "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
+        first = int(run.timestamp()) * 1000
+        end = first + 75 * 60_000 + 999  # the stamp has second precision
+        if first <= started <= home[1] <= end and (not auth or first <= auth[1] <= end):
+            return
+    # A coordinated rehearsal instead uses a fresh UUID and one barrier time.
+    elif (re.fullmatch(r"rehearsal-[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}", stamp)
+          and main == home and (not auth or main == auth)):
+        return
+    raise ValueError("unproven backup run")
 
 
 def copy_files(source, target):
@@ -143,27 +187,26 @@ def seed(source, dest):
         raise ValueError("indirect input")
     private(source)
     with reader(source / MAIN, True) as main, reader(source / HOME, True) as home:
-        if origin(main) != origin(home):
-            raise ValueError("different snapshots")
+        stamps = {MAIN: origin(main), HOME: origin(home)}
+        auth = Path("auth.sqlite3")
+        if os.path.lexists(source / auth):
+            with reader(source / auth, True) as db:
+                stamps[auth] = origin(db)
+        check_run(stamps[MAIN], stamps[HOME], stamps.get(auth))
         for db, name in ((main, MAIN), (home, HOME)):
             if db.execute("PRAGMA quick_check").fetchone() != ("ok",):
                 raise ValueError("damaged snapshot")
             with contextlib.closing(sqlite3.connect(dest / name)) as out:
                 db.backup(out)
-        auth = source / "auth.sqlite3"
-        if os.path.lexists(auth):
-            with reader(auth, True) as db:
-                if origin(db) != origin(main):
-                    raise ValueError("different auth snapshot")
         for name in ("ledger/objects", "ledger/packs", "artifacts",
                      "project-placement.json", "project-placement.place", "auth.sqlite3"):
             copy_files(source / name, dest / name)
         for directory in source.glob("images-*"):
             copy_files(directory, dest / directory.name)
-    # A replaced or modified offline source is not a consistent input.
-    with reader(source / MAIN, True) as main, reader(source / HOME, True) as home:
-        with reader(dest / MAIN) as saved:
-            if origin(main) != origin(home) or origin(main) != origin(saved):
+    # Each file must retain its own exact pair throughout the copy.
+    for name, expected in stamps.items():
+        with reader(source / name, True) as original, reader(dest / name, True) as saved:
+            if origin(original) != expected or origin(saved) != expected:
                 raise ValueError("snapshot changed")
 
 
@@ -199,12 +242,35 @@ def records(db, table, columns, aliases=None):
         yield key, values
 
 
-def delta(old_rows, new_rows, columns, public):
+# Only public key families can appear in reports, never an arbitrary prefix.
+SETTING_KEYS = set((Path(__file__).resolve().parents[4] / "src/portolan/settings.txt")
+                   .read_text().splitlines()) | {
+    "session_ledger:session:", "session_ledger:state:", "session_ledger:begin:", "transcript_ledger:session:",
+    "transcript_ledger:in_use", "notification_ledger:in_use", "session-create:",
+    "matrix.preferences", "matrix.library", "images_directory",
+}
+PREFIXES = sorted((k for k in SETTING_KEYS if k.endswith(":")), key=len, reverse=True)
+
+
+def setting_prefix(value):
+    if not isinstance(value, Text):
+        return "other"
+    key = value.decode(errors="replace")
+    if key in SETTING_KEYS:
+        return key
+    return next((prefix for prefix in PREFIXES if key.startswith(prefix)), "other")
+
+
+def delta(old_rows, new_rows, columns, public, additions=None):
     changed, missing, extra, fields = 0, 0, 0, set()
+    if additions is not None:
+        index = [name for name, _ in columns].index("key")
     before, after = next(old_rows, None), next(new_rows, None)
     while before is not None or after is not None:
         if before is None or (after is not None and after[0] < before[0]):
             extra += 1
+            if additions is not None:
+                additions[setting_prefix(after[1][index][1])] += 1
             after = next(new_rows, None)
         elif after is None or before[0] < after[0]:
             missing += 1
@@ -272,12 +338,14 @@ def compare(old, new, phase, side, public):
                 differences += 1
                 continue
             columns = left[table]
+            additions = Counter() if table == "settings" and "key" in dict(columns) else None
             changed, missing, extra, fields = delta(records(a, table, columns), records(b, table, columns),
-                                                   columns, public if table in public else set())
+                                                   columns, public if table in public else set(), additions)
             if changed or missing or extra:
                 differences += 1
                 report(phase=phase, side=side, table=show, reason="typed values differ" if changed else "row multiplicity differs",
-                       changed=changed, missing=missing, extra=extra, fields=sorted(fields))
+                       changed=changed, missing=missing, extra=extra, fields=sorted(fields),
+                       **({"added_by_prefix": additions} if additions is not None else {}))
         report(phase=phase, side=side, tables=len(left.keys() | right.keys()), differences=differences)
     return differences
 
@@ -288,6 +356,26 @@ def snapshot(run, dest):
     for name in (MAIN, HOME):
         with reader(run / name) as db, contextlib.closing(sqlite3.connect(dest / name)) as out:
             db.backup(out)
+
+
+REFUSALS = {
+    "Home ledger missing or replaced", "Home belongs to another move",
+    "restored Home needs review", "account registry must move first",
+    "a watch is still open", "database restore history unavailable",
+    "restored records need review", "transcript image missing",
+}
+
+
+def worker_peak(pid):
+    # wait4 can include the controller's pre-exec high-water mark. At the
+    # barrier the worker is still alive and /proc describes the exec'd image.
+    try:
+        for line in Path(f"/proc/{pid}/status").read_text().splitlines():
+            if line.startswith("VmHWM:"):
+                return int(line.split()[1])
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
 
 
 def step(root, binary, phase, domain):
@@ -302,38 +390,38 @@ def step(root, binary, phase, domain):
     began = time.monotonic()
     worker = ("server::session_actor::import::tests::drill::step" if domain in RUNTIME
               else "store::move_rehearsal_tests::step")
+    barrier = False
+    peak = None
     with subprocess.Popen([binary, "--ignored", "--exact", worker], env=env, cwd=root,
                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                           stderr=subprocess.DEVNULL) as child:
         try:
             while not done.exists():
-                pid, status, usage = os.wait4(child.pid, os.WNOHANG)
-                if pid:
-                    child.returncode = os.waitstatus_to_exitcode(status)
+                if child.poll() is not None:
                     break
                 if time.monotonic() - began > 3600:
-                    child.kill()
-                    _, status, usage = os.wait4(child.pid, 0)
-                    child.returncode = os.waitstatus_to_exitcode(status)
                     break
                 time.sleep(0.01)
             else:
-                child.kill()
-                _, status, usage = os.wait4(child.pid, 0)
-                child.returncode = os.waitstatus_to_exitcode(status)
+                barrier = True
+                peak = worker_peak(child.pid)
         finally:
             if child.returncode is None:
                 child.kill()
                 child.wait()
     result = "worker failed"
-    if child.returncode == -signal.SIGKILL and done.exists():
+    details = {}
+    if barrier and child.returncode == -signal.SIGKILL:
         candidate = done.read_text()
-        if candidate in ("ok", "home", "main", "refused", "different", "unavailable",
+        if candidate in REFUSALS:
+            result = "refused"
+            details["reason"] = candidate
+        elif candidate in ("ok", "home", "main", "refused", "different", "unavailable",
                          "predecessor missing", "reader floor", "in flight", "ineligible transcript",
                          "ineligible session", "generation mismatch", "operation failed", "partial", "already", "empty", "unsupported", "no return"):
             result = candidate
     report(domain=domain, phase=phase, result=result, killed=child.returncode == -signal.SIGKILL,
-           elapsed_ms=round((time.monotonic() - began) * 1000), peak_kib=usage.ru_maxrss)
+           elapsed_ms=round((time.monotonic() - began) * 1000), peak_kib=peak, **details)
     return result
 
 
@@ -383,7 +471,7 @@ def run(source, store, runtime, group):
             if result != desired:
                 finding(name, "forward" if forward else "back", result)
                 failed = True
-            if result in ("ineligible transcript", "ineligible session", "unsupported"):
+            if result in ("refused", "ineligible transcript", "ineligible session", "unsupported"):
                 return
             found = call(current, "verify", name)
             if forward and (result in ("home", "partial") or found == "home"

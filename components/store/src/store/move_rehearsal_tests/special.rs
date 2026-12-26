@@ -88,52 +88,59 @@ impl Trial {
                     false
                 }
             }
-            "orders" | "library" => {
-                s.locate_library(Some(home.clone()), Some(floor.clone()))
-                    .await?;
-                if name == "orders" {
-                    if s.orders_lost().await.is_some() {
-                        return Ok("refused");
-                    }
-                    if s.library_is_home().await {
-                        true
-                    } else if forward {
-                        let mut before = s.load_workspace_orders().await?;
-                        s.move_library_for_test(ledger, floor, Arc::new(Offline))
-                            .await?;
-                        let mut after = s.load_workspace_orders().await?;
-                        before.sort();
-                        after.sort();
-                        if before != after {
-                            return Ok("different");
-                        }
-                        return Ok("home");
-                    } else {
-                        false
-                    }
-                } else if self.step.action == "back" {
-                    s.return_library(ledger).await?;
-                    return Ok("main");
-                } else {
-                    match s.library_place().await {
-                        DomainPlace::Home => true,
-                        DomainPlace::Main if forward => {
-                            s.move_library_contents_for_test(
-                                home,
-                                ledger,
-                                floor,
-                                Arc::new(Offline),
-                            )
-                            .await?;
-                            return Ok("home");
-                        }
-                        DomainPlace::Main => false,
-                        _ => return Ok("refused"),
-                    }
-                }
-            }
+            "orders" | "library" => return self.library(name).await,
             _ if name.starts_with("transcripts-") => return self.transcripts(&name[12..]).await,
             _ => return self.group(name).await,
+        };
+        Ok(match (was_home, forward) {
+            (true, true) => "already",
+            (true, false) => "home",
+            _ => "main",
+        })
+    }
+
+    async fn library(&self, name: &str) -> Answer {
+        let (s, home, ledger, floor) =
+            (&self.store, &self.step.home, &self.ledger, &self.step.floor);
+        let forward = self.step.action == "forward";
+        let was_home = {
+            s.locate_library(Some(home.clone()), Some(floor.clone()))
+                .await?;
+            if name == "orders" {
+                if s.orders_lost().await.is_some() {
+                    return Ok("refused");
+                }
+                if s.library_is_home().await {
+                    true
+                } else if forward {
+                    let mut before = s.load_workspace_orders().await?;
+                    s.move_library_for_test(ledger, floor, Arc::new(Offline))
+                        .await?;
+                    let mut after = s.load_workspace_orders().await?;
+                    before.sort();
+                    after.sort();
+                    if before != after {
+                        return Ok("different");
+                    }
+                    return Ok("home");
+                } else {
+                    false
+                }
+            } else if self.step.action == "back" {
+                s.return_library(ledger).await?;
+                return Ok("main");
+            } else {
+                match s.library_place().await {
+                    DomainPlace::Home => true,
+                    DomainPlace::Main if forward => {
+                        s.move_library_contents_for_test(home, ledger, floor, Arc::new(Offline))
+                            .await?;
+                        return Ok("home");
+                    }
+                    DomainPlace::Main => false,
+                    _ => return Ok("refused"),
+                }
+            }
         };
         Ok(match (was_home, forward) {
             (true, true) => "already",
