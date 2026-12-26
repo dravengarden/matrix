@@ -5,6 +5,9 @@ use serde_json::{Value, json};
 use super::{Back, CoreTx, Result, Row, Rows, Store, WidgetTables, sql};
 use crate::store::ledger_place::{Keep, Settle};
 
+// A restored moving mark alone does not authorize staging or pinning new Objects.
+tokio::task_local! { pub(super) static CHOOSING: (); }
+
 /// Identify rows without showing document bodies, choices or prompt text.
 fn describe(sides: &[&Rows], kept: Option<&Rows>) -> Result<Value> {
     let mut clears = Vec::new();
@@ -104,7 +107,7 @@ impl Store {
     /// # Errors
     /// When the Store cannot be read.
     pub async fn widgets_doubt(&self) -> Result<Option<Value>> {
-        self.doubt::<WidgetTables>(&()).await
+        CHOOSING.scope((), self.doubt::<WidgetTables>(&())).await
     }
 
     /// Keep the chosen side of the widget domain after a restore.
@@ -112,6 +115,8 @@ impl Store {
     /// # Errors
     /// When the evidence changed, the domain is available, or a write fails.
     pub async fn settle_widgets(&self, keep: Keep, accept: &str) -> Result<()> {
-        self.settle::<WidgetTables>(keep, accept, &()).await
+        CHOOSING
+            .scope((), self.settle::<WidgetTables>(keep, accept, &()))
+            .await
     }
 }

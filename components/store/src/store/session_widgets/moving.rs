@@ -127,7 +127,8 @@ impl Domain for WidgetTables {
         drop(clears);
         let ledger = match Self::place(store).opened() {
             Some(ledger)
-                if !ledger.read(has::<Self>)?
+                if settle::CHOOSING.try_with(|()| ()).is_err()
+                    && !ledger.read(has::<Self>)?
                     && store
                         .moved_mark::<Self>()
                         .await?
