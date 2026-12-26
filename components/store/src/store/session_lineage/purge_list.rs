@@ -51,6 +51,7 @@ struct Entry {
 /// `one_by_one::<ItsTables>()`.
 static DOMAINS: &[Entry] = &[
     entry::<crate::store::session_widgets::home::WidgetTables>(),
+    one_by_one::<crate::store::subagent_events::home::Observations>(),
     #[cfg(test)]
     entry::<crate::store::ledger_place::model_tests::ModelTables>(),
     #[cfg(test)]
@@ -88,10 +89,6 @@ const fn entry<D: SessionRows>() -> Entry {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the first domain comes with its move")
-)]
 const fn one_by_one<D: SessionDomain>() -> Entry {
     Entry {
         name: D::NAME,
