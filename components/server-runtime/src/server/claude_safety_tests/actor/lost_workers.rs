@@ -205,7 +205,9 @@ async fn working_unheard(
     (actors, told, evidence)
 }
 
-/// Until the store has the echo, for a process that comes later.
+/// Until the store has the echo, for a process that comes later. The acknowledgement
+/// to the Machine does not say that: this session has its transcript in the main Store,
+/// and there it goes out when the row is queued.
 async fn until_echoed(actors: &Actors) {
     let store = actors.hub.store();
     for _ in 0..3_000 {
