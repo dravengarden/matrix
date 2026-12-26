@@ -25,11 +25,26 @@ use super::super::Store;
 use anyhow::Result;
 
 /// The transcript generation a widget write was admitted under.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct WidgetAdmission {
     session_id: String,
     generation: i64,
     pub(super) movement: Option<String>,
+}
+
+// The recorded widget sequences include this representation, also inside
+// OrderedWidgetWrite. Keep the original admission when no Home move is named.
+impl std::fmt::Debug for WidgetAdmission {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut admission = formatter.debug_struct("WidgetAdmission");
+        admission
+            .field("session_id", &self.session_id)
+            .field("generation", &self.generation);
+        if self.movement.is_some() {
+            admission.field("movement", &self.movement);
+        }
+        admission.finish()
+    }
 }
 
 impl WidgetAdmission {
