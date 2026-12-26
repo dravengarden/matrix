@@ -205,11 +205,10 @@ impl Store {
                 }
                 Ok(false) => {}
                 Err(error) => {
-                    let reason = format!("{error:#}");
                     tracing::warn!(
                         domain = domain.name,
                         session,
-                        reason,
+                        error = %format_args!("{error:#}"),
                         "the rows of a purged session stay in the ledger for now"
                     );
                     failed = Some(error);
