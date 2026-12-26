@@ -10,7 +10,7 @@ use super::event::{
 };
 use super::totals::{LowHitBreakdown, ProviderUsageBreakdown, UsageAggregate};
 
-const PROVIDER_USAGE_COLUMNS: &str = "machine_id, producer_id, sequence, occurred_at_ms, \
+pub(super) const PROVIDER_USAGE_COLUMNS: &str = "machine_id, producer_id, sequence, occurred_at_ms, \
     received_at_ms, account_fingerprint, provider, agent, model, model_family, resolved_model, \
     model_revision, request_role, status, input_tokens, output_tokens, reasoning_tokens, \
     cache_hit_tokens, cache_miss_tokens, schema_version, operation, protocol, client_protocol, \
@@ -780,6 +780,16 @@ impl SqliteStorage {
         {
             anyhow::bail!("invalid provider usage batch");
         }
+        if let Some(ledger) = self.usage_writer()? {
+            return super::home::access::ingest(
+                ledger,
+                machine_id,
+                connection_epoch,
+                producer_id,
+                events,
+            )
+            .await;
+        }
         let mut connection = sql::acquire(&self.pool)
             .await
             .context("acquire SQLite provider usage connection")?;
@@ -840,12 +850,18 @@ impl SqliteStorage {
     ) -> Result<serde_json::Value> {
         let timestamp = now_ms();
         let from_ms = timestamp.saturating_sub(i64::from(days).saturating_mul(86_400_000));
-        let records =
-            load_provider_usage_records(&self.pool, provider, from_ms, timestamp, None, None)
-                .await?;
+        let records = load_provider_usage_records(
+            &self.usage_pool()?,
+            provider,
+            from_ms,
+            timestamp,
+            None,
+            None,
+        )
+        .await?;
         let breakdown = usage_breakdown(&records);
         let last_day_records = load_provider_usage_records(
-            &self.pool,
+            &self.usage_pool()?,
             provider,
             timestamp.saturating_sub(86_400_000),
             timestamp,
@@ -855,11 +871,12 @@ impl SqliteStorage {
         .await?;
         let last_24_hours = usage_breakdown(&last_day_records);
         let daily = daily_usage(&records);
-        let producers = recent_provider_usage_coverage(&self.pool, provider, from_ms).await?;
+        let producers =
+            recent_provider_usage_coverage(&self.usage_pool()?, provider, from_ms).await?;
         let retention_from =
             timestamp.saturating_sub(i64::from(retention_days).saturating_mul(86_400_000));
         let available_agents = load_provider_usage_records(
-            &self.pool,
+            &self.usage_pool()?,
             provider,
             retention_from,
             timestamp,
@@ -932,13 +949,19 @@ impl SqliteStorage {
         } else {
             "day"
         };
-        let records =
-            load_provider_usage_records(&self.pool, provider, from_ms, to_ms, agent, model_family)
-                .await?;
+        let records = load_provider_usage_records(
+            &self.usage_pool()?,
+            provider,
+            from_ms,
+            to_ms,
+            agent,
+            model_family,
+        )
+        .await?;
         let breakdown = usage_breakdown(&records);
         let timeline = timeline_usage(&records, bucket)?;
         let lineage_records = load_provider_usage_records(
-            &self.pool,
+            &self.usage_pool()?,
             provider,
             from_ms.saturating_sub(21_600_000),
             to_ms,
@@ -950,7 +973,8 @@ impl SqliteStorage {
         .filter(|record| record.request_purpose == "interactive")
         .collect::<Vec<_>>();
         let low_hit = low_hit_breakdown(&lineage_records, from_ms, model_family);
-        let producers = provider_usage_coverage(&self.pool, provider, &records, agent).await?;
+        let producers =
+            provider_usage_coverage(&self.usage_pool()?, provider, &records, agent).await?;
         Ok(serde_json::json!({
             "source": "cowboy", "windowField": "occurred_at", "retentionDays": 30,
             "windowSeconds": window_seconds, "fromMs": from_ms, "toMs": to_ms,
@@ -990,6 +1014,9 @@ impl SqliteStorage {
 
     pub(in crate::store) async fn purge_provider_usage(&self, retention_days: i32) -> Result<u64> {
         let cutoff = now_ms().saturating_sub(i64::from(retention_days) * 86_400_000);
+        if let Some(ledger) = self.usage_writer()? {
+            return super::home::access::purge(ledger, cutoff).await;
+        }
         let result = sql::query("DELETE FROM provider_usage_events WHERE received_at_ms < ?1")
             .bind(cutoff)
             .execute(&self.pool)

@@ -315,6 +315,7 @@ impl<D: Domain> Place<D> {
 
 #[derive(Default)]
 pub(in crate::store) struct Places {
+    pub(super) usage: Place<super::usage::home::Usage>,
     pub(super) receipts: Place<ReceiptTables>,
     pub(super) experiments: Place<ExperimentTables>,
     pub(super) catalog: super::agents::home::place::Catalog,
@@ -992,7 +993,7 @@ impl Store {
     /// main Store.
     pub(in crate::store) async fn move_together(
         &self,
-        mut all: Vec<Leaving<'_>>,
+        all: Vec<Leaving<'_>>,
         home: &Path,
         ledger: &Ledger,
         floor: &Path,
@@ -1000,8 +1001,23 @@ impl Store {
         last: Option<LastLook<'_>>,
     ) -> Result<()> {
         let repeats = all.iter().all(|one| one.repeats);
-        let names: Vec<_> = all.iter().map(|one| one.name).collect();
         let generation = repeats.then(|| uuid::Uuid::new_v4().simple().to_string());
+        self.move_generation(all, home, ledger, (floor, writes), last, generation)
+            .await
+    }
+
+    /// A domain can record its generation on the empty ledger before marking Main.
+    pub(in crate::store) async fn move_generation(
+        &self,
+        mut all: Vec<Leaving<'_>>,
+        home: &Path,
+        ledger: &Ledger,
+        (floor, writes): (&Path, &'static [u32]),
+        last: Option<LastLook<'_>>,
+        generation: Option<String>,
+    ) -> Result<()> {
+        let repeats = generation.is_some();
+        let names: Vec<_> = all.iter().map(|one| one.name).collect();
         let import = self.import(&all, ledger, (floor, writes), last, generation.clone());
         let failure = import.await.err();
         let looks: Vec<_> = all.iter().map(|one| one.has).collect();

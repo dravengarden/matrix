@@ -33,6 +33,7 @@ pub(super) struct SqliteStorage {
     pub(super) seeded: bool,
     pub(super) database_path: Option<std::path::PathBuf>,
     pub(super) _observe_lifeline: Option<std::sync::Arc<()>>,
+    pub(super) usage: std::sync::Arc<parking_lot::RwLock<super::usage::home::access::Access>>,
     pub(super) auth: std::sync::Arc<super::auth::place::AuthPlace>,
 }
 
@@ -630,6 +631,7 @@ impl SqliteStorage {
             #[cfg(any(test, feature = "test-support"))]
             seeded,
             database_path,
+            usage: std::sync::Arc::default(),
             auth: std::sync::Arc::default(),
         })
     }
@@ -1577,7 +1579,7 @@ impl SqliteStorage {
             .collect::<Vec<_>>();
 
         let provider_records = load_diagnostic_provider_usage_records(
-            &self.pool,
+            &self.usage_pool()?,
             filter.since_ms.saturating_sub(30 * 60 * 1_000),
             filter.until_ms,
         )
@@ -1756,13 +1758,14 @@ impl SqliteStorage {
             return Ok(None);
         };
         let Some(record) =
-            usage_rows::load_event(&self.pool, (machine_id, producer_id, sequence)).await?
+            usage_rows::load_event(&self.usage_pool()?, (machine_id, producer_id, sequence))
+                .await?
         else {
             return Ok(None);
         };
-        let previous = usage_rows::load_previous_event(&self.pool, &record).await?;
+        let previous = usage_rows::load_previous_event(&self.usage_pool()?, &record).await?;
         let intervening_provider_errors = if let Some(previous) = &previous {
-            usage_rows::count_errors_between(&self.pool, previous, &record).await?
+            usage_rows::count_errors_between(&self.usage_pool()?, previous, &record).await?
         } else {
             0
         };

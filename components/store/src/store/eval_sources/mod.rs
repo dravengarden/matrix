@@ -9,7 +9,7 @@ use crate::store::{Store, observed_sql as sql};
 use super::super::{EvalLedger, read_ledger};
 
 macro_rules! read_source {
-    ($store:expr, |$pool:ident, $postgres:ident| $body:expr) => {
+    ($store:expr, $( $source:ident, )? |$pool:ident, $postgres:ident| $body:expr) => {
         match &$store.backend {
             $crate::store::StorageBackend::Postgres(backend) => {
                 let $pool = &backend.pool;
@@ -18,6 +18,7 @@ macro_rules! read_source {
             }
             $crate::store::StorageBackend::Sqlite(backend) => {
                 let $pool = &backend.pool;
+                $(let $pool = { let _ = $pool; &backend.$source()? };)?
                 let $postgres = false;
                 $body
             }

@@ -64,6 +64,7 @@ impl<'a> ReadView<'a> {
                 #[cfg(any(test, feature = "test-support"))]
                 seeded: false,
                 database_path: None,
+                usage: db.usage.clone(),
                 auth: db.auth.clone(),
                 _observe_lifeline: Some(reader.lifeline.clone()),
             }),

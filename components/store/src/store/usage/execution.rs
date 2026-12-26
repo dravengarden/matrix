@@ -20,17 +20,20 @@ impl Store {
     ) -> Result<()> {
         match &self.backend {
             StorageBackend::Postgres(db) => db.set_usage_execution_machine(account, machine).await,
-            StorageBackend::Sqlite(db) => db.set_usage_execution_machine(account, machine).await,
+            StorageBackend::Sqlite(db) => match db.usage_writer()? {
+                Some(ledger) => super::home::access::set_execution(ledger, account, machine).await,
+                None => db.set_usage_execution_machine(account, machine).await,
+            },
         }
     }
 }
 
 macro_rules! implementation {
-    ($storage:ty) => {
+    ($storage:ty, $this:ident, $pool:expr) => {
         impl $storage {
-            async fn usage_execution_machines(&self) -> Result<BTreeMap<String, String>> {
+            async fn usage_execution_machines(&$this) -> Result<BTreeMap<String, String>> {
                 let rows: Vec<(String, String)> = sql::query_as("SELECT account, machine_id FROM usage_execution_machines")
-                    .fetch_all(&self.pool).await?;
+                    .fetch_all($pool).await?;
                 Ok(rows.into_iter().collect())
             }
 
@@ -48,5 +51,5 @@ macro_rules! implementation {
     };
 }
 
-implementation!(PostgresStorage);
-implementation!(SqliteStorage);
+implementation!(PostgresStorage, self, &self.pool);
+implementation!(SqliteStorage, self, &self.usage_pool()?);

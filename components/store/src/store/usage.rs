@@ -6,6 +6,7 @@
 mod event;
 mod execution;
 pub mod history;
+pub(super) mod home;
 mod ingest;
 mod postgres;
 pub(super) mod sqlite;
@@ -59,6 +60,7 @@ mod tests {
                 "components/store/src/store/usage.rs",
                 "components/store/src/store/usage/execution.rs",
                 "components/store/src/store/usage/history.rs",
+                "components/store/src/store/usage/home.rs",
                 "components/store/src/store/usage/ingest.rs",
                 "components/store/src/store/usage/postgres.rs",
                 "components/store/src/store/usage/sqlite.rs",
