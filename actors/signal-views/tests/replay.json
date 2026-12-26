@@ -1,0 +1,8 @@
+{
+ "actorId":"signal-views:test",
+ "initialState":null,
+ "turns":[
+   {"opId":"empty","nowMs":1,"input":{"facts":[]},"expect":{"state":null,"events":[{"tag":"digest","value":{"schema":"matrix.signal-digest/v1","status":"no_digest","coverage_complete":false,"findings":[]}}]}},
+   {"opId":"bad","nowMs":2,"input":{"facts":[{"tag":"bad"}]},"expect":"refuse"}
+ ]
+}
