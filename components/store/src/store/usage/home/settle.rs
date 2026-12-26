@@ -49,7 +49,10 @@ fn validate_evidence(row: &Value) -> Result<()> {
         }
     }
     let event: crate::machine_protocol::ProviderUsageEvent =
-        serde_json::from_value(wire).map_err(|_| anyhow::anyhow!("invalid usage evidence"))?;
+        serde_json::from_value(wire).map_err(|error| {
+            // A malformed value can appear verbatim in the decoder's message.
+            anyhow::anyhow!("invalid usage evidence ({:?})", error.classify())
+        })?;
     super::super::event::validate_provider_usage_event(&event.producer_id, &event)
 }
 
