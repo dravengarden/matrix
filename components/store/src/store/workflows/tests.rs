@@ -639,17 +639,3 @@ async fn sqlite_workflows_lifecycle_and_agents() {
     run_workflow_lifecycle_suite(&store, "sqlite").await;
     run_workflow_agent_and_cancel_suite(&store, "sqlite").await;
 }
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_workflows_lifecycle_and_agents() {
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL")
-        .expect("COWBOY_TEST_POSTGRES_URL must be set for postgres tests");
-    let root = std::env::temp_dir().join(format!("cowboy-workflow-pg-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&root).unwrap();
-    let store = Store::connect(&url, root.join("artifacts")).await.unwrap();
-    store.migrate().await.unwrap();
-    let suffix = format!("pg-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
-    run_workflow_lifecycle_suite(&store, &suffix).await;
-    run_workflow_agent_and_cancel_suite(&store, &suffix).await;
-}

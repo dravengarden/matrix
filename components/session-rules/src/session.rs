@@ -38,6 +38,7 @@ pub use items::{
 pub use leases::{Ask as LeaseAsk, Lease, Stage as LeaseStage};
 pub use notices::{Row as NoticeRow, Told};
 pub use pausing::PauseReason;
+pub use sending::Untouched;
 pub use transfers::{Ask, HeldDraft};
 pub use wakeups::{Asked, Wakeup};
 pub use wrapping::Refusal as WrapUpRefusal;
@@ -152,6 +153,9 @@ pub struct State {
     pub sent: Option<Sent>,
     #[serde(default)]
     pub came_back: Option<CameBack>,
+    /// Recovery drafts that nobody has changed. See [`Command::Shown`].
+    #[serde(default)]
+    pub untouched: Vec<Untouched>,
     /// Notices in the queue with a lasting refusal, since another prompt left or came
     /// back after them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -222,6 +226,7 @@ impl State {
             editing_epoch: 0,
             sent: None,
             came_back: None,
+            untouched: Vec::new(),
             still_refused: Vec::new(),
             interrupted: None,
             stop_asked: false,
@@ -504,6 +509,8 @@ pub enum Command {
         epoch: u64,
         /// The message IDs under which nothing was found.
         absent: Vec<String>,
+        /// Those that were certainly its own when it left.
+        own: Vec<String>,
     },
     /// The prompt of `epoch` never reached the agent, but its turn seemed over
     /// and the item is gone. The caller has its text and has checked that it
@@ -523,6 +530,12 @@ pub enum Command {
     /// came back or left no trace. It becomes a draft that only a person sends.
     Inherited {
         new: New,
+        origin: Option<Origin>,
+    },
+    /// The agent shows the prompt that left under this message ID, as one of
+    /// `origin` if that is still known. Its recovery draft goes, unless somebody changed it or holds it.
+    Shown {
+        cmid: String,
         origin: Option<Origin>,
     },
     TurnStarted {
@@ -867,6 +880,15 @@ impl Rules for Session {
 }
 
 impl Turn<'_> {
+    /// What became of a prompt that left before.
+    fn learns(&mut self, command: Command) {
+        match command {
+            Command::Inherited { new, origin } => self.inherited(new, origin),
+            Command::Shown { cmid, origin } => self.shown(&cmid, origin.as_ref()),
+            _ => {}
+        }
+    }
+
     fn stops(&mut self, command: Command) {
         match command {
             Command::AskStop { by } => self.ask_stop(&by),
@@ -962,7 +984,7 @@ impl Turn<'_> {
             } => self.returned(epoch, keeps_request, passes, reason),
             Command::Dropped { epoch } => self.never_leaves(epoch),
             Command::Unconfirmed { epoch } => self.unconfirmed(epoch),
-            Command::NoTrace { epoch, absent } => self.no_trace(epoch, &absent),
+            Command::NoTrace { epoch, absent, own } => self.no_trace(epoch, &absent, own),
             Command::CameBack {
                 epoch,
                 new,
@@ -976,8 +998,8 @@ impl Turn<'_> {
                 self.reopen(notice, stored);
                 Ok(())
             }
-            Command::Inherited { new, origin } => {
-                self.inherited(new, origin);
+            command @ (Command::Inherited { .. } | Command::Shown { .. }) => {
+                self.learns(command);
                 Ok(())
             }
             Command::TurnStarted { turn } => self.turn_started(turn),

@@ -369,3 +369,39 @@ fn the_end_of_a_turn_is_no_try_of_a_refused_notice() {
         assert_eq!(sent(&decide(&state, false, now)), Some("n"));
     }
 }
+
+/// A prompt that was never found is a draft, held or not. Neither that nor its late
+/// appearance sends what waits, and the release does not send the draft.
+#[test]
+fn a_prompt_without_a_trace_moves_nothing_that_waits() {
+    for by in [Origin::Owner, Origin::Automation] {
+        for held in [true, false] {
+            let left = decide(&idle(), false, submit("p", by.clone()));
+            assert_eq!(sent(&left), Some("p"));
+            let mut state = decide(&left.state, held, submit("a", Origin::Automation)).state;
+            state = decide(&state, held, Command::Unconfirmed { epoch: 1 }).state;
+            let ids = vec!["c-p".to_owned()];
+            let parked = Command::NoTrace {
+                epoch: 1,
+                absent: ids.clone(),
+                own: ids,
+            };
+            let out = decide(&state, true, parked);
+            assert_eq!((sent(&out), queue(&out.state)), (None, vec!["a"]));
+            assert_eq!(out.state.drafts.len(), 1);
+            assert_eq!(sent(&decide(&out.state, true, drain("a"))), None);
+
+            let shown = Command::Shown {
+                cmid: "c-p".to_owned(),
+                origin: Some(by.clone()),
+            };
+            let late = decide(&out.state, true, shown);
+            assert_eq!((sent(&late), queue(&late.state)), (None, vec!["a"]));
+            assert!(late.state.drafts.is_empty());
+
+            let released = decide(&out.state, false, drain("a"));
+            assert_eq!(sent(&released), Some("a"));
+            assert_eq!(released.state.drafts.len(), 1);
+        }
+    }
+}

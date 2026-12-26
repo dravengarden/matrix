@@ -381,7 +381,7 @@ pub(super) async fn a_rejected_sign_in_holds_the_account_until_the_next_one<C: C
 /// new sign-in ends the hold of a rejected one, a person every other.
 pub(super) async fn a_lost_hold_sends_nothing_until_it_is_really_released<C: Controller>() {
     let [login, person, _] = refusals();
-    for (error, by_sign_in) in [(login, true), (person, false)] {
+    let check = async |error: String, by_sign_in: bool| {
         let directory = tempfile::tempdir().unwrap();
         let machine = Machine::default();
         let controller: C = held(directory.path(), &machine, &error).await;
@@ -395,7 +395,8 @@ pub(super) async fn a_lost_hold_sends_nothing_until_it_is_really_released<C: Con
             controller.release_account().await;
         }
         released(&controller, &machine, 3).await;
-    }
+    };
+    tokio::join!(check(login, true), check(person, false));
 }
 
 pub(super) async fn a_requested_verification_holds_until_a_person_releases_it<C: Controller>() {
