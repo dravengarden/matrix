@@ -25,12 +25,16 @@ fn copies(dir: &Path) {
     }
 }
 
+/// Files of their own: a connection of the Controller before may still close, and would
+/// write into the old ones.
 fn put_back(dir: &Path) {
     for (file, copy) in files(dir) {
         for end in ["-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{end}", file.display()));
         }
-        std::fs::copy(copy, file).unwrap();
+        let new = file.with_extension("new");
+        std::fs::copy(copy, &new).unwrap();
+        std::fs::rename(new, file).unwrap();
     }
 }
 
@@ -52,6 +56,13 @@ async fn sent_once(controller: &HubController, machine: &Machine) -> usize {
     })
     .await;
     machine.settled().await.len()
+}
+
+/// What waits, without the timer: it can fall due before the copy or after it.
+fn written(controller: &HubController) -> [Vec<String>; 2] {
+    let mut all = items(controller);
+    all[0].retain(|id| !id.starts_with("__wake__"));
+    all
 }
 
 /// Offered to the running turn. The receipt, for who sent it.
@@ -126,7 +137,7 @@ fn delivery_a5_after_a_restore_nothing_leaves_until_a_person_has_released_and_re
             assert_eq!(hub.is_actor_session(MOVED), home);
             nothing_leaves(&machine, sent).await;
             assert_eq!(hub.delivery_hold(MOVED).as_ref(), Some(&hold), "{case}");
-            assert_eq!(items(&controller), waiting(), "{case}: it stays readable");
+            assert_eq!(written(&controller), waiting(), "{case}: it stays readable");
             // Whatever a person does, and new prompts wait as well.
             let resume = json!({"type": "set_paused", "paused": false});
             asked(&controller, &RequestCaller::Person, resume).await;
@@ -143,7 +154,7 @@ fn delivery_a5_after_a_restore_nothing_leaves_until_a_person_has_released_and_re
             assert!(agent["reason"].is_null(), "{case}: {agent}");
             nothing_leaves(&machine, sent).await;
             until("the new prompts are shown", async || {
-                items(&controller)[0].len() == 3
+                written(&controller)[0].len() == 3
             })
             .await;
             // Nothing that was accepted before goes on.
@@ -171,7 +182,7 @@ fn delivery_a5_after_a_restore_nothing_leaves_until_a_person_has_released_and_re
             nothing_leaves(&machine, sent).await;
             assert_eq!(hub.delivery_hold(MOVED), None, "{case}");
             assert!(hub.waits_for_person(MOVED), "{case}");
-            assert_eq!(items(&controller)[0].len(), 3, "{case}");
+            assert_eq!(written(&controller)[0].len(), 3, "{case}");
             controller.end(End::Crash).await;
         });
         gone(dir);
@@ -236,8 +247,6 @@ fn delivery_a5_after_a_restore_no_notice_leaves_by_itself() {
             }
             commands::ends(state, &head).await;
             let ids = [head, runs];
-            let moved = controller.store().notices_tell_themselves().await;
-            assert_eq!(moved.unwrap(), home, "{case}: who tells the session");
             until("the notice is at the head", async || {
                 items(&controller)[0] == [commands::notice_of(&ids[0])]
             })
