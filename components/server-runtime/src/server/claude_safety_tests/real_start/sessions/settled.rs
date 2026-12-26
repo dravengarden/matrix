@@ -166,7 +166,7 @@ async fn stored_now(controller: &HubController) {
 
 #[test]
 fn only_a_person_goes_past_the_pause_of_a_settled_session_alike_in_the_hub() {
-    for home in [false, true] {
+    in_pairs([false, true], |home| {
         let directory = tempfile::tempdir().unwrap();
         let (dir, machine) = (directory.path(), Machine::default());
         signed_in(dir, &machine, true);
@@ -249,7 +249,7 @@ fn only_a_person_goes_past_the_pause_of_a_settled_session_alike_in_the_hub() {
             controller.end(End::Release).await;
         });
         gone(dir);
-    }
+    });
 }
 
 /// A later release may know another reason, and an older one, which knows none, may
