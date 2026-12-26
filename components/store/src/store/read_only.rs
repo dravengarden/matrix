@@ -74,6 +74,7 @@ impl Store {
             acknowledgements: std::sync::Arc::default(),
             incidents: std::sync::Arc::default(),
             moved: std::sync::Arc::default(),
+            #[cfg(any(test, feature = "test-support"))]
             advance_policy: std::sync::Arc::default(),
             portolan: std::sync::Arc::default(),
             agent_use: std::sync::Arc::default(),

@@ -76,7 +76,6 @@ mod reset_admission;
 #[cfg(test)]
 pub(crate) use reset_admission::tests::named_reload_fixture;
 mod reset_lifecycle;
-pub mod session_agent_advance;
 mod startup_watch;
 pub mod turn_end;
 mod wakeups;
