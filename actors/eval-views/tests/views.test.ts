@@ -18,7 +18,10 @@ function turns(n: number, side?: number) {
     numerator: key % 3 === 0 ? 3 : 1,
     denominator: 4,
   })).filter((u) => u.key % 3 !== 2 && (side === undefined || u.key % 2 === side));
-  return { units, events: units.length * 2, missing: units.length, excluded: 0 };
+  return { units, events: units.length * 2, missing: units.length };
+}
+function totalOf(cell: unknown, excluded = 0) {
+  return { cell, excluded };
 }
 function answer(fact: unknown) {
   const input = decodeCommand({ nowMs: day + 1, facts: [fact] });
@@ -32,7 +35,7 @@ test("cache metric by provider matches the 12-turn Rust fixture", () => {
     value,
     buckets: [{ at: day, cell: turns(12, i) }],
   }));
-  const r = answer({ ...series, total: turns(12), groups });
+  const r = answer({ ...series, total: totalOf(turns(12)), groups });
   assert(r.tag === "metric");
   const { summary, series: lines } = r.value;
   assertEquals(
@@ -56,7 +59,7 @@ test("hourly means leave empty hours open and count eligible sessions once", () 
     metric: { ...metric, statistic: "mean_per_unit" },
     step: hour,
     window: { from_ms: 0, to_ms: 2 * hour },
-    total: cell,
+    total: totalOf(cell),
     by: false,
     groups: [{ value: null, buckets: [{ at: hour, cell }] }],
   });
@@ -72,7 +75,7 @@ test("paired sessions include covariance, disjoint providers share none", () => 
     [turns(12), turns(12), 8],
     [turns(12, 0), turns(12, 1), 0],
   ]) {
-    const r = answer({ ...base, tag: "compare", a, b });
+    const r = answer({ ...base, tag: "compare", a: totalOf(a), b: totalOf(b) });
     assert(r.tag === "compare");
     assertEquals(r.value.shared_units, count);
     assertEquals(r.value.difference.estimate, 0);
@@ -90,8 +93,8 @@ test("overview compares both windows and reports installation coverage", () => {
     unit: "ratio",
     direction: "higher_is_better",
     lifecycle: "active",
-    current: turns(21),
-    previous: turns(21),
+    current: totalOf(turns(21)),
+    previous: totalOf(turns(21)),
     updated: [day - 4],
     sparkline: [{ at: day, cell: turns(21) }],
   };
@@ -102,7 +105,7 @@ test("overview compares both windows and reports installation coverage", () => {
     previous: { from_ms: 0, to_ms: day },
     emitted: 9,
     dropped: 1,
-    scores: [score, { ...score, previous: turns(0) }],
+    scores: [score, { ...score, previous: totalOf(turns(0)) }],
   });
   assert(r.tag === "overview");
   const rows = r.value.domains[0]?.metrics;
@@ -177,10 +180,10 @@ test("log2 distribution and exhausted bootstrap budget", () => {
     numerator: 0,
     denominator: 0,
   }));
-  const total = { units, events: 4, excluded: 0, missing: 0, seed: { lo: 2, hi: 3 } };
+  const total = { units, events: 4, missing: 0, seed: { lo: 2, hi: 3 } };
   const fact = {
     ...series,
-    total,
+    total: totalOf(total),
     metric: { ...metric, statistic: "quantile", quantile: 95, scale: 100 },
     distribution: "ms",
   };
@@ -202,7 +205,7 @@ test("the other line merges incarnations, not per-stratum averages", () => {
     value: String(i),
     buckets: [{ at: day, cell: turns(12) }],
   }));
-  const r = answer({ ...series, total: turns(12), groups });
+  const r = answer({ ...series, total: totalOf(turns(12)), groups });
   assert(r.tag === "metric");
   const other = r.value.series[8];
   assertEquals(
@@ -211,7 +214,7 @@ test("the other line merges incarnations, not per-stratum averages", () => {
   );
 });
 test("worker accepts a fractional answer but rejects bad facts and replay of a measurement", async () => {
-  const fact = { ...series, total: turns(12) };
+  const fact = { ...series, total: totalOf(turns(12)) };
   const request = (facts: readonly unknown[], path = "view") =>
     worker.fetch(
       new Request("https://view.invalid/" + path, {
@@ -226,7 +229,7 @@ test("worker accepts a fractional answer but rejects bad facts and replay of a m
     [fact, fact],
     [{ ...fact, step: 0 }],
     [{ ...fact, step: 0.5 }],
-    [{ ...fact, total: { ...turns(12), units: [...turns(12).units, ...turns(12).units] } }],
+    [{ ...fact, total: totalOf({ ...turns(12), units: [...turns(12).units, ...turns(12).units] }) }],
     [{ ...fact, owner: "private" }],
   ])
     assertEquals((await request(bad)).status, 422);
@@ -248,7 +251,7 @@ test("control limits require 14 baseline days and signal an outlier", () => {
       },
     ],
   };
-  const query = { ...series, metric: { ...metric, statistic: "ratio" }, total: turns(12), control };
+  const query = { ...series, metric: { ...metric, statistic: "ratio" }, total: totalOf(turns(12)), control };
   const full = answer(query);
   assert(full.tag === "metric");
   assertEquals(full.value.control?.method, "xmr");
@@ -266,8 +269,8 @@ test("missing spark buckets stay in the grid and absent totals consume no bootst
     unit: "ratio",
     direction: "higher_is_better",
     lifecycle: "active",
-    current: null,
-    previous: turns(12),
+    current: totalOf(null, 17),
+    previous: totalOf(turns(12), 3),
     updated: [],
     sparkline: [],
   };
@@ -281,7 +284,10 @@ test("missing spark buckets stay in the grid and absent totals consume no bootst
     scores: [score],
   });
   assert(r.tag === "overview");
-  assertEquals(r.value.domains[0]?.metrics[0]?.sparkline?.length, 7);
+  const row = r.value.domains[0]?.metrics[0];
+  assertEquals(row?.sparkline?.length, 7);
+  assertEquals(row?.excluded, { no_session_identity: 17, measure_absent: 0 });
+  assertEquals(row?.coverage.excluded_facts, 17);
   assertEquals(r.value.budget, { points: 0, exhausted: [metric.id] });
 });
 
@@ -293,13 +299,13 @@ test("the four Rust query projections agree field for field", () => {
   }));
   const result = answer({
     ...series,
-    total: turns(12),
+    total: totalOf(turns(12)),
     groups,
     window: { from_ms: at, to_ms: at + day },
   });
   assert(result.tag === "metric");
   check({ series: result.value.series, summary: result.value.summary }, recorded.metric, "metric");
-  const paired = answer({ ...base, tag: "compare", a: turns(12, 0), b: turns(12, 1) });
+  const paired = answer({ ...base, tag: "compare", a: totalOf(turns(12, 0)), b: totalOf(turns(12, 1)) });
   assert(paired.tag === "compare");
   const { a, b, difference, relative, shared_units, observational } = paired.value;
   check({ a, b, difference, relative, shared_units, observational }, recorded.compare, "compare");
@@ -315,8 +321,8 @@ test("the four Rust query projections agree field for field", () => {
     unit: "ratio",
     direction: "higher_is_better",
     lifecycle: "active",
-    current: turns(21),
-    previous: turns(21),
+    current: totalOf(turns(21)),
+    previous: totalOf(turns(21)),
     updated: [day - 4],
   };
   const overview = answer({
@@ -330,4 +336,16 @@ test("the four Rust query projections agree field for field", () => {
   });
   assert(overview.tag === "overview");
   check(overview.value.domains[0]?.metrics[0], recorded.score, "overview");
+});
+
+test("exhausted totals retain each window's session exclusions", () => {
+  const measured = answer({ ...series, total: totalOf(null, 11) });
+  assert(measured.tag === "metric");
+  assertEquals(measured.value.summary.ci_unavailable, "budget_exhausted");
+  assertEquals(measured.value.summary.excluded, { no_session_identity: 11, measure_absent: 0 });
+  const paired = answer({ ...base, tag: "compare", a: totalOf(null, 7), b: totalOf(null, 13) });
+  assert(paired.tag === "compare");
+  assertEquals(paired.value.a.excluded, { no_session_identity: 7, measure_absent: 0 });
+  assertEquals(paired.value.b.excluded, { no_session_identity: 13, measure_absent: 0 });
+  assertEquals(paired.value.budget, { points: 0, exhausted: [metric.id] });
 });

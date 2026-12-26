@@ -330,11 +330,11 @@ export function decodeSeed(raw: unknown): T_Seed | Refusal {
   return { lo: v_lo, hi: v_hi };
 }
 
-export type T_Cell = { readonly units: T_Units; readonly events: T_Time; readonly missing: T_Time; readonly excluded: T_Time; readonly seed?: T_Seed };
+export type T_Cell = { readonly units: T_Units; readonly events: T_Time; readonly missing: T_Time; readonly seed?: T_Seed };
 
 export function decodeCell(raw: unknown): T_Cell | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["units", "events", "missing", "excluded", "seed"];
+  const keys: readonly string[] = ["units", "events", "missing", "seed"];
   if (Object.keys(raw).some(k => !keys.includes(k))) return refusal;
   if (!Object.hasOwn(raw, "units")) return refusal;
   const v_units = decodeUnits(raw["units"]);
@@ -345,21 +345,18 @@ export function decodeCell(raw: unknown): T_Cell | Refusal {
   if (!Object.hasOwn(raw, "missing")) return refusal;
   const v_missing = decodeTime(raw["missing"]);
   if (v_missing instanceof Refusal) return refusal;
-  if (!Object.hasOwn(raw, "excluded")) return refusal;
-  const v_excluded = decodeTime(raw["excluded"]);
-  if (v_excluded instanceof Refusal) return refusal;
   const v_seed = Object.hasOwn(raw, "seed") ? decodeSeed(raw["seed"]) : undefined;
   if (v_seed instanceof Refusal) return refusal;
-  return { units: v_units, events: v_events, missing: v_missing, excluded: v_excluded, ...(v_seed === undefined ? {} : { seed: v_seed }) };
+  return { units: v_units, events: v_events, missing: v_missing, ...(v_seed === undefined ? {} : { seed: v_seed }) };
 }
 
-export type T_Total = T_Cell | null;
+export type T_MaybeCell = T_Cell | null;
 
-export function decodeTotal(raw: unknown): T_Total | Refusal {
+export function decodeMaybeCell(raw: unknown): T_MaybeCell | Refusal {
   return raw === null ? null : decodeCell(raw);
 }
 
-export type T_Bucket = { readonly at: T_Time; readonly cell: T_Total };
+export type T_Bucket = { readonly at: T_Time; readonly cell: T_MaybeCell };
 
 export function decodeBucket(raw: unknown): T_Bucket | Refusal {
   if (!record(raw)) return refusal;
@@ -369,7 +366,7 @@ export function decodeBucket(raw: unknown): T_Bucket | Refusal {
   const v_at = decodeTime(raw["at"]);
   if (v_at instanceof Refusal) return refusal;
   if (!Object.hasOwn(raw, "cell")) return refusal;
-  const v_cell = decodeTotal(raw["cell"]);
+  const v_cell = decodeMaybeCell(raw["cell"]);
   if (v_cell instanceof Refusal) return refusal;
   return { at: v_at, cell: v_cell };
 }
@@ -413,6 +410,21 @@ export function decodeMetric(raw: unknown): T_Metric | Refusal {
   const v_scale = Object.hasOwn(raw, "scale") ? decodeTime(raw["scale"]) : undefined;
   if (v_scale instanceof Refusal) return refusal;
   return { id: v_id, statistic: v_statistic, min_units: v_min_units, ...(v_quantile === undefined ? {} : { quantile: v_quantile }), ...(v_scale === undefined ? {} : { scale: v_scale }) };
+}
+
+export type T_Total = { readonly cell: T_MaybeCell; readonly excluded: T_Time };
+
+export function decodeTotal(raw: unknown): T_Total | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["cell", "excluded"];
+  if (Object.keys(raw).some(k => !keys.includes(k))) return refusal;
+  if (!Object.hasOwn(raw, "cell")) return refusal;
+  const v_cell = decodeMaybeCell(raw["cell"]);
+  if (v_cell instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "excluded")) return refusal;
+  const v_excluded = decodeTime(raw["excluded"]);
+  if (v_excluded instanceof Refusal) return refusal;
+  return { cell: v_cell, excluded: v_excluded };
 }
 
 export type T_Compare = { readonly tag: T_CompareTag; readonly metric: T_Metric; readonly a: T_Total; readonly b: T_Total; readonly seed?: T_Seed; readonly remaining: T_Time };
@@ -758,31 +770,4 @@ export function decodeProjectors(raw: unknown): T_Projectors | Refusal {
     values.push(value);
   }
   return values;
-}
-
-export type T_Health = { readonly tag: T_HealthTag; readonly lanes: T_Lanes; readonly projectors: T_Projectors; readonly emitted: T_Time; readonly dropped: T_Time; readonly oldest: T_At };
-
-export function decodeHealth(raw: unknown): T_Health | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "lanes", "projectors", "emitted", "dropped", "oldest"];
-  if (Object.keys(raw).some(k => !keys.includes(k))) return refusal;
-  if (!Object.hasOwn(raw, "tag")) return refusal;
-  const v_tag = decodeHealthTag(raw["tag"]);
-  if (v_tag instanceof Refusal) return refusal;
-  if (!Object.hasOwn(raw, "lanes")) return refusal;
-  const v_lanes = decodeLanes(raw["lanes"]);
-  if (v_lanes instanceof Refusal) return refusal;
-  if (!Object.hasOwn(raw, "projectors")) return refusal;
-  const v_projectors = decodeProjectors(raw["projectors"]);
-  if (v_projectors instanceof Refusal) return refusal;
-  if (!Object.hasOwn(raw, "emitted")) return refusal;
-  const v_emitted = decodeTime(raw["emitted"]);
-  if (v_emitted instanceof Refusal) return refusal;
-  if (!Object.hasOwn(raw, "dropped")) return refusal;
-  const v_dropped = decodeTime(raw["dropped"]);
-  if (v_dropped instanceof Refusal) return refusal;
-  if (!Object.hasOwn(raw, "oldest")) return refusal;
-  const v_oldest = decodeAt(raw["oldest"]);
-  if (v_oldest instanceof Refusal) return refusal;
-  return { tag: v_tag, lanes: v_lanes, projectors: v_projectors, emitted: v_emitted, dropped: v_dropped, oldest: v_oldest };
 }
