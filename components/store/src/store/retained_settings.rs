@@ -192,10 +192,11 @@ pub struct Settings {
 pub async fn read(store: &Store) -> Result<Settings> {
     let mut rows = BTreeMap::new();
     for (key, text, revision, _) in snapshot(store).await? {
-        let mut value = serde_json::from_str(&text)?;
-        if key.starts_with(LOGOUT) {
-            recovery::hold(&mut value)?;
-        }
+        let value = if key.starts_with(LOGOUT) {
+            recovery::read_logout(&key, &text)?
+        } else {
+            serde_json::from_str(&text)?
+        };
         rows.insert(key, (value, revision));
     }
     Ok(Settings { rows })

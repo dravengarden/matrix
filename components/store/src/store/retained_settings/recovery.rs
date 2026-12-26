@@ -2,9 +2,27 @@ use super::*;
 use crate::store::session_lineage::purge_list::SessionRows;
 use rusqlite::OptionalExtension as _;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Review {
+    Ordinary,
+    Choice,
+    Conflict,
+}
+
+fn note(target: &mut Value, message: &str) {
+    let detail = target["detail"].as_str().unwrap_or_default();
+    if !detail.lines().any(|line| line == message) {
+        target["detail"] = if detail.is_empty() {
+            json!(message)
+        } else {
+            json!(format!("{detail}\n{message}"))
+        };
+    }
+}
+
 // A pending operation may already have reached its Machine. Never turn a
 // snapshot into a reason to dispatch, including on return to an older reader.
-pub(super) fn hold(value: &mut Value) -> Result<()> {
+fn hold(value: &mut Value, review: Review) -> Result<()> {
     let operation = value["operation_id"]
         .as_str()
         .filter(|id| !id.is_empty())
@@ -14,27 +32,52 @@ pub(super) fn hold(value: &mut Value) -> Result<()> {
         .as_array_mut()
         .context("missing logout targets")?
     {
+        ensure!(
+            target["machine_id"].is_string() && target["generation"].is_u64(),
+            "invalid logout target"
+        );
         match target["state"].as_str() {
-            Some("pending" | "unconfirmed") => {
-                if target["operation_id"].as_str().is_none_or(str::is_empty) {
-                    target["operation_id"] = json!(operation);
+            Some("pending" | "unconfirmed") => {}
+            Some("signed_out" | "failed" | "cancelled") => {
+                if review != Review::Conflict {
+                    continue;
                 }
-                target["state"] = json!("unconfirmed");
-                target["dispatched"] = json!(true);
             }
-            Some("signed_out" | "failed" | "cancelled") => {}
-            _ => anyhow::bail!("unknown logout outcome"),
+            _ if review == Review::Ordinary => anyhow::bail!("unknown logout outcome"),
+            _ => {
+                let message = format!("Unrecognized logout state {}", target["state"]);
+                note(target, &message);
+            }
         }
+        if target["operation_id"].as_str().is_none_or(str::is_empty) {
+            target["operation_id"] = json!(operation);
+        }
+        target["state"] = json!("unconfirmed");
+        target["dispatched"] = json!(true);
     }
     Ok(())
 }
 
-fn freeze(rows: &mut Rows) -> Result<()> {
+fn decode(key: &str, text: &str) -> Result<(i64, Value)> {
+    let record: Value = serde_json::from_str(text).with_context(|| format!("invalid {key}"))?;
+    let revision = record["revision"]
+        .as_i64()
+        .with_context(|| format!("missing revision for {key}"))?;
+    Ok((revision, record))
+}
+
+pub(super) fn read_logout(key: &str, text: &str) -> Result<Value> {
+    let (_, mut record) = decode(key, text)?;
+    hold(&mut record, Review::Ordinary).with_context(|| format!("invalid {key}"))?;
+    Ok(record)
+}
+
+fn freeze(rows: &mut Rows, review: Review) -> Result<()> {
     for (key, text, _, _) in rows {
         if key.starts_with(LOGOUT) {
-            let mut record: Value = serde_json::from_str(text)?;
+            let (_, mut record) = decode(key, text)?;
             let before = record.clone();
-            hold(&mut record)?;
+            hold(&mut record, review).with_context(|| format!("invalid {key}"))?;
             if record != before {
                 *text = serde_json::to_string(&record)?;
             }
@@ -43,9 +86,42 @@ fn freeze(rows: &mut Rows) -> Result<()> {
     Ok(())
 }
 
+fn redacted(text: &str) -> Result<Value> {
+    let mut record: Value = serde_json::from_str(text)?;
+    for target in record
+        .get_mut("targets")
+        .and_then(Value::as_array_mut)
+        .context("missing logout targets")?
+    {
+        let fields = target.as_object_mut().context("invalid logout target")?;
+        fields.remove("recipient_fingerprint");
+        fields.remove("login_request_id");
+    }
+    Ok(record)
+}
+
+fn preview(row: &Row) -> Value {
+    let account = row.0.strip_prefix(LOGOUT).unwrap_or(&row.0);
+    let Ok(record) = redacted(&row.1) else {
+        return json!({"account":account, "invalid":true});
+    };
+    let targets: Vec<_> = record["targets"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|t| {
+            json!({"machine_id":t["machine_id"],"generation":t["generation"],
+            "operation_id":t["operation_id"],"state":t["state"],
+            "dispatched":t["dispatched"],"detail":t["detail"]})
+        })
+        .collect();
+    json!({"account":account, "operation_id":record["operation_id"],
+        "revision":record["revision"],"targets":targets})
+}
+
 impl Settle for Tables {
     type With = ();
-    const AFTER: &'static str = "Defaults follow the chosen side together. The newest logout keeps uncertain targets from both sides on hold. Keep the latest update failures and earliest historical cutoff.";
+    const AFTER: &'static str = "Defaults follow the chosen side together. Conflicting logout operations at the same revision put all targets on hold. Other logouts keep uncertain targets from both sides. Keep the latest update failures and earliest historical cutoff.";
 
     fn join(mut kept: Rows, other: Option<&Rows>, (): &()) -> Result<Rows> {
         for row in other.into_iter().flatten() {
@@ -67,7 +143,7 @@ impl Settle for Tables {
                 }
             }
         }
-        freeze(&mut kept)?;
+        freeze(&mut kept, Review::Choice)?;
         Ok(kept)
     }
 
@@ -77,15 +153,7 @@ impl Settle for Tables {
         let mut copy = rows.clone();
         for (key, text, _, _) in &mut copy {
             if key.starts_with(LOGOUT) {
-                let mut record: Value = serde_json::from_str(text)?;
-                for target in record["targets"]
-                    .as_array_mut()
-                    .context("missing logout targets")?
-                {
-                    let fields = target.as_object_mut().context("invalid logout target")?;
-                    fields.remove("recipient_fingerprint");
-                    fields.remove("login_request_id");
-                }
+                let record = redacted(text).with_context(|| format!("invalid {key}"))?;
                 *text = serde_json::to_string(&record)?;
             }
         }
@@ -93,12 +161,35 @@ impl Settle for Tables {
     }
 
     fn facts(rows: &Rows) -> Value {
-        json!({"settings":rows.len(),"logout_records":rows.iter().filter(|r|r.0.starts_with(LOGOUT)).count(),
+        let logouts: Vec<_> = rows
+            .iter()
+            .filter(|r| r.0.starts_with(LOGOUT))
+            .map(preview)
+            .collect();
+        json!({"settings":rows.len(),"logout_records":logouts.len(),"logouts":logouts,
                "cutoff":rows.iter().find(|r|r.0==SINCE).map(|r|&r.1)})
     }
 
     fn loses(joined: &Rows, sides: &[&Rows]) -> Value {
-        json!({"replaced":sides.iter().flat_map(|side|side.iter()).filter(|r| !joined.contains(r)).count()})
+        let mut changes = Vec::new();
+        for (side, rows) in ["main", "home"].into_iter().zip(sides) {
+            for row in *rows {
+                let after = joined
+                    .binary_search_by(|r| r.0.cmp(&row.0))
+                    .ok()
+                    .map(|i| &joined[i]);
+                if after == Some(row) {
+                    continue;
+                }
+                let mut item = json!({"side":side,"key":row.0});
+                if row.0.starts_with(LOGOUT) {
+                    item["old"] = preview(row);
+                    item["new"] = after.map_or(Value::Null, preview);
+                }
+                changes.push(item);
+            }
+        }
+        json!({"replaced":changes.len(),"changes":changes})
     }
 
     async fn change_main(db: &mut sqlx::SqliteConnection, rows: &Rows) -> Result<()> {
@@ -133,23 +224,25 @@ fn number(row: &Row) -> Option<i64> {
 // The record operation makes a retry of the current block idempotent.
 // A target may still belong to an earlier block on the same Machine.
 fn merge_logout(kept: &mut Row, other: &Row) -> Result<()> {
-    let decode = |row: &Row| -> Result<_> {
-        let mut record: Value = serde_json::from_str(&row.1)?;
-        let revision = record["revision"]
-            .as_i64()
-            .context("missing control revision")?;
-        hold(&mut record)?;
-        Ok((revision, record))
-    };
-    let (a, mut base) = decode(kept)?;
-    let (b, mut previous) = decode(other)?;
-    ensure!(
-        a != b || base["operation_id"] == previous["operation_id"],
-        "different logout operations for one control revision"
-    );
-    if b > a {
+    let (a, mut base) = decode(&kept.0, &kept.1)?;
+    let (b, mut previous) = decode(&other.0, &other.1)?;
+    let conflict = a == b && base["operation_id"] != previous["operation_id"];
+    let account = kept.0.strip_prefix(LOGOUT).context("expected logout key")?;
+    let canonical = conflict
+        && previous["operation_id"] == crate::account_controls::logout_operation_id(account, a);
+    // Prefer the operation a retry would derive. If neither matches, retain
+    // the person's chosen record and hold every target on both sides.
+    if b > a || canonical {
         kept.clone_from(other);
         std::mem::swap(&mut base, &mut previous);
+    }
+    let review = if conflict {
+        Review::Conflict
+    } else {
+        Review::Choice
+    };
+    for record in [&mut base, &mut previous] {
+        hold(record, review).with_context(|| format!("invalid {}", kept.0))?;
     }
     let targets = base["targets"]
         .as_array_mut()
@@ -165,7 +258,25 @@ fn merge_logout(kept: &mut Row, other: &Row) -> Result<()> {
             t["machine_id"] == target["machine_id"] && t["generation"] == target["generation"]
         });
         match same {
-            Some(current) if current["state"] == "unconfirmed" => {}
+            Some(current) if current["state"] == "unconfirmed" => {
+                if current["operation_id"] != target["operation_id"] {
+                    let message = format!(
+                        "Other logout operation {}",
+                        target["operation_id"]
+                            .as_str()
+                            .context("missing operation")?
+                    );
+                    note(current, &message);
+                }
+                if let Some(detail) = target["detail"].as_str() {
+                    for line in detail
+                        .lines()
+                        .filter(|s| s.starts_with("Unrecognized logout state "))
+                    {
+                        note(current, line);
+                    }
+                }
+            }
             Some(current) => current.clone_from(target),
             None => targets.push(target.clone()),
         }
@@ -178,7 +289,7 @@ impl Return for Tables {
     async fn write_main(store: &Store, mut rows: Rows) -> Result<()> {
         let old = Self::read_main(store).await?;
         let original = rows.clone();
-        freeze(&mut rows)?;
+        freeze(&mut rows, Review::Ordinary)?;
         ensure!(
             rows.iter().any(|r| r.0 == SINCE),
             "missing historical cutoff"
@@ -193,7 +304,7 @@ impl Return for Tables {
     }
 
     async fn check_main(store: &Store, mut rows: Rows) -> Result<()> {
-        freeze(&mut rows)?;
+        freeze(&mut rows, Review::Ordinary)?;
         ensure!(
             Self::read_main(store).await? == rows,
             "settings changed during return"

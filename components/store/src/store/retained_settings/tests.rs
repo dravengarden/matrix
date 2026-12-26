@@ -26,28 +26,34 @@ fn logout(revision: i64, machine: &str, state: &str) -> Value {
     })
 }
 
-fn assert_private_copies(home: &Path) {
+fn check_redaction(text: &str) {
+    for hidden in [
+        "recipient_fingerprint",
+        "login_request_id",
+        "private-request",
+        "private-fingerprint",
+    ] {
+        assert!(!text.contains(hidden), "{hidden} in logout evidence");
+    }
+}
+
+fn assert_private_copies(home: &Path, main: &Value, ledger: &Value) {
     let files = std::fs::read_dir(home.join("before-choices")).unwrap();
     let mut count = 0;
     for file in files {
         let text = std::fs::read_to_string(file.unwrap().path()).unwrap();
-        for hidden in [
-            "recipient_fingerprint",
-            "login_request_id",
-            "private-request",
-            "private-fingerprint",
-        ] {
-            assert!(!text.contains(hidden), "{hidden} in private copy");
-        }
+        check_redaction(&text);
         let copy: Value = serde_json::from_str(&text).unwrap();
-        for side in ["main", "home"] {
+        for (side, original) in [("main", main), ("home", ledger)] {
             let rows: Rows = serde_json::from_value(copy[side].clone()).unwrap();
             let row = rows.iter().find(|row| row.0 == ACCOUNT).unwrap();
             let saved: Value = serde_json::from_str(&row.1).unwrap();
-            let mut expected = logout(1, "m", "pending");
-            let target = expected["targets"][0].as_object_mut().unwrap();
-            target.remove("recipient_fingerprint");
-            target.remove("login_request_id");
+            let mut expected = original.clone();
+            for target in expected["targets"].as_array_mut().unwrap() {
+                let target = target.as_object_mut().unwrap();
+                target.remove("recipient_fingerprint");
+                target.remove("login_request_id");
+            }
             assert_eq!(saved, expected);
         }
         count += 1;
@@ -177,7 +183,8 @@ async fn one_revision_fences_both_sides_of_renames_and_purge_removes_one_clock()
             .contains_key("first")
     );
     return_main(&p.store).await.unwrap();
-    assert_private_copies(&p.home);
+    let pending = logout(1, "m", "pending");
+    assert_private_copies(&p.home, &pending, &pending);
     p.verify().await;
     let rows = Tables::read_main(&p.store).await.unwrap();
     let logout = &rows.iter().find(|r| r.0 == ACCOUNT).unwrap().1;
@@ -234,12 +241,124 @@ async fn a_choice_keeps_only_safe_logout_evidence_in_every_file() {
         settle(&p.store, side, shown["accept"].as_str().unwrap())
             .await
             .unwrap();
-        assert_private_copies(&p.home);
+        let pending = logout(1, "m", "pending");
+        assert_private_copies(&p.home, &pending, &pending);
         let record = read(&p.store).await.unwrap();
         let target = &record.logout("account").unwrap()["targets"][0];
         assert_eq!(target["recipient_fingerprint"], "private-fingerprint");
         assert_eq!(target["login_request_id"], "private-request");
     }
+}
+
+fn assert_held(record: &Value) {
+    for target in record["targets"].as_array().unwrap() {
+        assert_eq!(target["state"], "unconfirmed");
+        assert_eq!(target["dispatched"], true);
+        assert!(
+            target["operation_id"]
+                .as_str()
+                .is_some_and(|op| !op.is_empty())
+        );
+    }
+}
+
+#[tokio::test]
+async fn conflicting_operations_show_both_records_and_hold_every_target() {
+    let canonical = crate::account_controls::logout_operation_id("account", 1);
+    let mut main = logout(1, "shared", "signed_out");
+    main["operation_id"] = json!("other-block");
+    main["targets"][0]["operation_id"] = json!("earlier-operation");
+    main["targets"]
+        .as_array_mut()
+        .unwrap()
+        .push(logout(1, "only-main", "failed")["targets"][0].clone());
+    let mut home = logout(1, "shared", "cancelled");
+    home["operation_id"] = json!(canonical);
+    home["targets"]
+        .as_array_mut()
+        .unwrap()
+        .push(logout(1, "only-home", "signed_out")["targets"][0].clone());
+    for side in [Keep::Main, Keep::Home] {
+        let dir = tempfile::tempdir().unwrap();
+        let p = Pair::open(dir.path()).await;
+        seed(&p.store).await.unwrap();
+        p.store.put_setting(ACCOUNT, &main).await.unwrap();
+        let backup = dir.path().join("before.sqlite");
+        back_up(&p.store, &backup).await;
+        p.store.put_setting(ACCOUNT, &home).await.unwrap();
+        p.store.moved.write_retained();
+        p.there().await.unwrap();
+        drop(p);
+        put_back(&backup, &dir.path().join("main.sqlite"));
+        let p = Pair::open(dir.path()).await;
+        assert!(p.locate().await.is_err());
+        let shown = doubt(&p.store).await.unwrap().unwrap();
+        check_redaction(&shown.to_string());
+        for (name, original) in [("main", &main), ("home", &home)] {
+            let choice = &shown[name];
+            assert!(choice.get("refused").is_none());
+            let before = &choice["rows"]["logouts"][0];
+            assert_eq!(before["account"], "account");
+            assert_eq!(before["operation_id"], original["operation_id"]);
+            assert_eq!(before["revision"], 1);
+            assert_eq!(before["targets"][0]["machine_id"], "shared");
+            assert_eq!(
+                before["targets"][0]["state"],
+                original["targets"][0]["state"]
+            );
+            let changes = choice["loses"]["changes"].as_array().unwrap();
+            assert_eq!(changes.len(), 2);
+            let change = changes.iter().find(|v| v["side"] == name).unwrap();
+            assert_eq!(change["key"], ACCOUNT);
+            assert_eq!(&change["old"], before);
+            assert_eq!(change["new"]["operation_id"], canonical);
+            assert_held(&change["new"]);
+        }
+        settle(&p.store, side, shown["accept"].as_str().unwrap())
+            .await
+            .unwrap();
+        assert_private_copies(&p.home, &main, &home);
+        let settings = read(&p.store).await.unwrap();
+        let record = settings.logout("account").unwrap();
+        assert_eq!(record["operation_id"], canonical);
+        assert_held(record);
+        let targets = record["targets"].as_array().unwrap();
+        assert_eq!(targets.len(), 3);
+        assert_eq!(targets[0]["machine_id"], "shared");
+        assert_eq!(targets[0]["operation_id"], canonical);
+        assert!(
+            targets[0]["detail"]
+                .as_str()
+                .unwrap()
+                .contains("earlier-operation")
+        );
+        assert_eq!(targets[1]["machine_id"], "only-home");
+        assert_eq!(targets[1]["operation_id"], canonical);
+        assert_eq!(targets[2]["machine_id"], "only-main");
+        assert_eq!(targets[2]["operation_id"], "other-block");
+    }
+}
+
+#[test]
+fn unknown_logout_outcomes_are_held_even_when_only_one_side_has_them() {
+    let unknown = logout(1, "m", "unexpected");
+    let known = logout(1, "m", "signed_out");
+    let mut outcomes = vec![
+        joined(&unknown, &known).unwrap(),
+        joined(&known, &unknown).unwrap(),
+    ];
+    let rows = vec![(ACCOUNT.to_owned(), unknown.to_string(), 1, 1)];
+    let only = Tables::join(rows, None, &()).unwrap();
+    outcomes.push(serde_json::from_str(&only[0].1).unwrap());
+    for record in &outcomes {
+        assert_held(record);
+        let text = record["targets"][0]["detail"].as_str().unwrap();
+        assert!(text.contains("unexpected") && text.contains("lost reply"));
+    }
+    let invalid = vec![(ACCOUNT.to_owned(), "false".to_owned(), 1, 1)];
+    assert_eq!(Tables::facts(&invalid)["logouts"][0]["invalid"], true);
+    let error = Tables::join(invalid, None, &()).unwrap_err();
+    assert!(error.to_string().contains(ACCOUNT));
 }
 
 fn joined(a: &Value, b: &Value) -> Result<Value> {
@@ -287,8 +406,14 @@ fn newest_block_keeps_uncertain_machine_generations_from_either_side() {
     assert_eq!(record["targets"][0]["state"], "signed_out");
     assert_eq!(record["targets"][1]["operation_id"], "op0");
     carried["operation_id"] = json!("conflict");
-    assert!(joined(&older, &carried).is_err());
-    assert!(joined(&carried, &older).is_err());
+    // Neither operation matches the derived ID. Both choices must work:
+    // the selected operation stays current and neither generation is released.
+    for (chosen, other) in [(&older, &carried), (&carried, &older)] {
+        let result = joined(chosen, other).unwrap();
+        assert_eq!(result["operation_id"], chosen["operation_id"]);
+        assert_eq!(result["targets"].as_array().unwrap().len(), 2);
+        assert_held(&result);
+    }
 }
 
 #[test]
