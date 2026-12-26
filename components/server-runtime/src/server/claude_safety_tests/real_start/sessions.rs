@@ -28,6 +28,7 @@ use crate::store::preferences::faults::{KILL_AT, failing_at};
 mod beginnings;
 mod births;
 mod held;
+mod held_change;
 mod prompts;
 mod restored;
 mod settled;
@@ -51,7 +52,7 @@ pub(super) async fn runs(dir: &Path, machine: &Machine) -> HubController {
 /// The host refuses every release that cannot read the format.
 fn let_sessions_move(dir: &Path) -> PathBuf {
     let floor = dir.join(SESSIONS_FLOOR);
-    let reader = crate::ledger_format::SESSIONS;
+    let reader = crate::ledger_format::GUARD;
     let text = json!({"schema": 1, "readerSchema": reader}).to_string();
     std::fs::write(&floor, text).unwrap();
     floor

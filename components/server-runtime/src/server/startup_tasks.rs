@@ -326,6 +326,19 @@ async fn notices_ready(store: Option<&Store>, shutdown: &mut watch::Receiver<boo
     }
 }
 
+/// Whether the interruption that a restart is blamed for may still be withdrawn:
+/// a Machine that has just connected reports its idle worker before it repeats
+/// the events of that worker, and the end of the turn can be among them.
+pub(super) fn cut_off_may_be_withdrawn(state: &AppState, session: &str) -> bool {
+    let window = std::time::Duration::from_secs(RUNTIME_SNAPSHOT_SETTLEMENT_SECONDS);
+    state.hub.is_reported_cut_off(session)
+        && state
+            .hub
+            .session_info(session)
+            .and_then(|info| state.machine_control.connection_age(&info.meta.machine_id))
+            .is_some_and(|age| age < window)
+}
+
 pub(super) fn runtime_machine_settled(
     machine_control: &MachineControl,
     router: &crate::runtime_router::RuntimeRouter,

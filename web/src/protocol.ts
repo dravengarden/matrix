@@ -339,6 +339,8 @@ export interface SessionMeta extends AgentBinding {
    *  beside an earlier worker. Beside it the kind is absent, since older
    *  clients would read any as something else. */
   resource_wait_action?: "reload";
+  /** Automatic prompts wait for the owner. Another number: other holds. */
+  prompts_held_mark?: number;
   /** Full latest ACP usage update. `raw` retains optional standard cost and
    * provider `_meta` rate-limit fields for the Info → Usage panel. */
   usage?: {

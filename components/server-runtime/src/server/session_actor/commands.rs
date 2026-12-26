@@ -5,8 +5,9 @@ use anyhow::{Context as _, Result};
 use futures::future::BoxFuture;
 use matrix_codeact_runtime::bluegreen_pool::PoolBackend;
 
-use super::{Command, Refused, Reply, Text, asked, give, queue::now_ms};
+use super::{Command, PREFIX, Refused, Reply, Text, asked, give, queue::now_ms};
 use crate::{
+    actor_ledger::{PromptPayer, prompt_holds},
     actor_runtime::{ActorPackExecutor, ActorRuntimeHost},
     core::{ActorFacts, Hub},
     matrix_session_rules::{
@@ -15,7 +16,7 @@ use crate::{
     },
     server::{
         actor_commands::{
-            ActorCommand, ActorCommands, Answer, Changes, Moved, OpenLease, Transfer,
+            ActorCommand, ActorCommands, Answer, Changes, HeldPrompts, Moved, OpenLease, Transfer,
         },
         managed_calls::moved_session::Desk,
     },
@@ -50,6 +51,13 @@ pub enum Fault {
 }
 
 impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Commands<B, E> {
+    fn payer(&self, session: &str) -> PromptPayer {
+        PromptPayer::new(
+            format!("{PREFIX}{session}"),
+            self.hub.session_account(session),
+        )
+    }
+
     #[must_use]
     pub fn new(host: Arc<ActorRuntimeHost<B, E>>, scope: String, hub: Hub) -> Self {
         Self {
@@ -243,5 +251,32 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> ActorCommands for
 
     fn open_transfers(&self) -> Result<Vec<(String, String)>> {
         self.open()
+    }
+
+    fn held_prompts<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Result<Vec<HeldPrompts>>> {
+        let payer = self.payer(session);
+        let host = Arc::clone(&self.host);
+        let read = move || {
+            let holds = host.ledger().read(|db| prompt_holds(db, &payer))?;
+            let told = holds.into_iter().map(|hold| HeldPrompts {
+                id: hold.id,
+                since_ms: hold.held_at_ms,
+                account: !hold.actor.starts_with(PREFIX),
+            });
+            Ok(told.collect())
+        };
+        Box::pin(async move { tokio::task::spawn_blocking(read).await? })
+    }
+
+    fn release_prompts<'a>(
+        &'a self,
+        session: &'a str,
+        holds: Vec<i64>,
+    ) -> BoxFuture<'a, Result<()>> {
+        let payer = self.payer(session);
+        let host = Arc::clone(&self.host);
+        // An ID is never used again, so a second release ends no later hold.
+        let release = move || host.release_prompts(payer, holds);
+        Box::pin(async move { tokio::task::spawn_blocking(release).await? })
     }
 }

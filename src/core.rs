@@ -140,6 +140,7 @@ mod worker_background;
 pub use code_scope::{CodeReadScope, SessionCodeScope};
 pub use session_trash::{TRASHED_SESSION_REFUSAL, Trashed};
 mod product_permissions;
+mod prompts_held;
 pub use product_permissions::ProductPermissionObservation;
 mod persistence_queue;
 pub use persistence_queue::NORMAL_BYTES as STORE_BATCH_MAX_BYTES;
@@ -3090,6 +3091,7 @@ impl Hub {
             resource_wait: None,
             resource_wait_kind: None,
             resource_wait_action: None,
+            prompts_held_mark: None,
             next_schedule_ms: None,
             owner_user_id,
             owner_username,
@@ -3911,15 +3913,11 @@ impl Hub {
             self.observe_provider_auth_recovery_transition(s, was, status);
             s.meta.status = status;
             s.startup_history_only &= !startup_failure::turn_status(status);
-            (settled_update, auto_revive_exit, was != status)
+            let ended = self.reload_ended_by(session_id, status);
+            (settled_update, auto_revive_exit, was != status, ended)
         };
-        let (settled_update, auto_revive_exit, changed) = settled_update;
-        if status != Status::Starting
-            && !(status == Status::Crashed
-                && self.has_active_or_uncertain_provider_reload_rollback(session_id))
-        {
-            self.clear_provider_reload_rollback(session_id);
-        }
+        let (settled_update, auto_revive_exit, changed, ended_reload) = settled_update;
+        self.end_reload(session_id, status, ended_reload);
         if let Some((update, machine, provider, digest)) = settled_update {
             let elapsed_ms = now_ms().saturating_sub(update.started_at_ms);
             if status == Status::Crashed {

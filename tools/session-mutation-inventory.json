@@ -291,6 +291,9 @@
   "components/server-routes/src/lib.rs": {
     "ordering:sessions": 2
   },
+  "components/server-runtime/src/actor_runtime/guard.rs": {
+    "call:note_runtime_incident": 1
+  },
   "components/server-runtime/src/server.rs": {
     "call:begin_turn_cache_reconcile": 1,
     "call:purge_deleted": 1,
@@ -2751,7 +2754,6 @@
     "call:apply_persisted_child_identity": 1,
     "call:arm_draft_timer": 1,
     "call:bump_rollover_policy_epoch": 1,
-    "call:clear_provider_reload_rollback": 1,
     "call:clear_transcript_memory": 1,
     "call:clear_transcript_tail": 1,
     "call:commit_setting_locked": 1,
@@ -2767,6 +2769,7 @@
     "call:record_cleared_native": 1,
     "call:record_restart_interruption": 1,
     "call:record_session_error": 1,
+    "call:reload_ended_by": 1,
     "call:remove_session": 2,
     "call:repair_restored_pending": 1,
     "call:reset_context": 1,
@@ -2990,8 +2993,9 @@
     "store_write:UpdateStatus": 1
   },
   "src/core/hub_provider_pins/reload_rollback.rs": {
-    "call:clear_provider_reload_rollback": 6,
+    "call:clear_provider_reload_rollback": 7,
     "call:clear_slot_in_flight_flags": 4,
+    "call:commit_answered": 1,
     "call:enqueue_stop_attempt_cas": 1,
     "call:finish_cancelled_provider_update": 6,
     "call:record_automatic_update_failure": 1,
@@ -2999,7 +3003,7 @@
     "call:record_local_stop_attempt_without_store": 1,
     "call:record_stop_attempt_ack_outcome": 2,
     "call:set_setting": 1,
-    "ordering:sessions": 9,
+    "ordering:sessions": 11,
     "ordering:settings": 3,
     "setting:SESSION_PROVIDER_RELOAD_ROLLBACK_PREFIX": 1,
     "store_write:MarkReloadStopAttempted": 1,
@@ -3288,6 +3292,9 @@
   "src/core/product_permissions.rs": {
     "ordering:settings": 1
   },
+  "src/core/prompts_held.rs": {
+    "ordering:sessions": 1
+  },
   "src/core/review_defaults.rs": {
     "call:create_folder_with_minter": 1,
     "call:observe_language_server_trust": 1,
@@ -3307,7 +3314,7 @@
     "call:set_setting": 2,
     "call:set_status_if_revision": 1,
     "call:settle_restart": 4,
-    "ordering:sessions": 4,
+    "ordering:sessions": 5,
     "setting:SESSION_STOP_ASKED_PREFIX": 1
   },
   "src/core/session_agent_advance.rs": {
@@ -3321,8 +3328,9 @@
   "src/core/session_broadcast.rs": {
     "call:publish_session_frame": 5,
     "call:set_live_worker": 3,
+    "call:set_status_if_revision": 1,
     "call:sync_value": 1,
-    "ordering:sessions": 9
+    "ordering:sessions": 10
   },
   "src/core/session_continuation.rs": {
     "call:arm_draft_timer": 2,
@@ -3535,6 +3543,9 @@
     "call:begin_output": 1,
     "call:finish_output": 1,
     "ordering:runtime_projection_guard": 1
+  },
+  "src/remote_runtime/interrupted_reload.rs": {
+    "call:set_status_if_revision": 1
   },
   "src/remote_runtime/inventory.rs": {
     "ordering:runtime_projection_guard": 1
