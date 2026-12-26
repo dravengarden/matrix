@@ -134,6 +134,11 @@ pub fn operate(
 }
 
 /// What a connected worker runs on, as its Machine reports it.
+///
+/// Nothing here can tell its account. So the caller first refuses a launch with another
+/// Provider, account, Machine or execution binding than the session has. And it takes
+/// `login` from the account of the session, never from the report: [`Login::Default`] for
+/// a named account would switch the comparison of its sign-in off, also for good.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Launch {
     pub agent_no: i64,
