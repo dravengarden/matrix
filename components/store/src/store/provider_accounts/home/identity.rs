@@ -23,46 +23,13 @@ pub(super) const GROUP: [&str; 7] = [
     "quota_observation_pools",
 ];
 
-fn registries(rows: &Rows) -> Result<BTreeMap<&str, (i64, &Value, usize)>> {
-    let mut owners = BTreeMap::new();
-    for (index, row) in rows
-        .get("provider_account_registries")
-        .context("missing registries")?
-        .iter()
-        .enumerate()
-    {
-        let [Value::String(owner), revision, raw @ Value::String(_)] = row.as_slice() else {
-            anyhow::bail!("invalid registry row {index}");
-        };
-        let revision = revision.as_i64().context("invalid registry revision")?;
-        ensure!(
-            owners
-                .insert(owner.as_str(), (revision, raw, index))
-                .is_none(),
-            "duplicate registry row {index}"
-        );
-    }
-    Ok(owners)
-}
-
-/// Run before the shared registry denial merge. Skip GROUP in the per-table
-/// loop. Only the selected side supplies a group on a tie. A missing owner
-/// on that side cannot be recreated by a child or by an operation receipt.
-pub(super) fn reconcile(kept: &mut Rows, other: &Rows) -> Result<()> {
-    let selected = registries(kept)?;
-    let alternative = registries(other)?;
-    let mut replace = BTreeSet::new();
-    for (owner, (revision, raw, index)) in selected {
-        if let Some(&(next, value, j)) = alternative.get(owner) {
-            ensure!(
-                revision != next || raw == value,
-                "conflicting registries at revision {revision} in selected row {index} and other row {j}"
-            );
-            if next > revision {
-                replace.insert(owner.to_owned());
-            }
-        }
-    }
+/// The foundation chooses owners once, before merging restrictions. Ties
+/// (including a portable credential mark) keep the selected identity graph.
+pub(super) fn reconcile_owners(
+    kept: &mut Rows,
+    other: &Rows,
+    replace: &BTreeSet<String>,
+) -> Result<()> {
     for table in TABLES.iter().filter(|t| GROUP.contains(&t.name)) {
         let before = kept
             .get_mut(table.name)
@@ -98,8 +65,10 @@ pub(super) trait Operations {
     fn registry(db: &Connection, owner: &str) -> Result<Option<(i64, String)>>;
 }
 
-fn registry<O: Operations>(db: &Connection, owner: &str) -> Result<Registry> {
-    let (revision, raw) = O::registry(db, owner)?.context("missing registry")?;
+fn registry<O: Operations>(db: &Connection, owner: &str) -> Result<Option<Registry>> {
+    let Some((revision, raw)) = O::registry(db, owner)? else {
+        return Ok(None);
+    };
     let current: Registry = serde_json::from_str(&raw).map_err(|error| {
         anyhow::anyhow!(
             "invalid registry at line {} column {}",
@@ -107,11 +76,7 @@ fn registry<O: Operations>(db: &Connection, owner: &str) -> Result<Registry> {
             error.column()
         )
     })?;
-    ensure!(
-        revision >= 0 && current.revision == revision,
-        "registry changed"
-    );
-    Ok(current)
+    Ok((revision >= 0 && current.revision == revision).then_some(current))
 }
 
 pub(super) struct Metadata {
@@ -308,7 +273,7 @@ pub(super) fn account_groups<O: Operations>(
     expected: &Registry,
     method: impl Fn(&str) -> Option<SignedMethod>,
 ) -> Result<BTreeMap<String, Group>> {
-    if registry::<O>(db, owner)? != *expected {
+    if registry::<O>(db, owner)?.as_ref() != Some(expected) {
         return Ok(BTreeMap::new());
     }
     let mut result = groups(db, owner, expected, method)?;
@@ -328,6 +293,18 @@ pub(super) fn account_groups<O: Operations>(
     Ok(result)
 }
 
+fn existing_entitlement(db: &Connection, owner: &str, account: &str) -> Result<Option<String>> {
+    Ok(db
+        .query_row(
+            "SELECT entitlement_id FROM core_account_registry_provider_accounts
+         WHERE owner_user_id=? AND account_id=?",
+            (owner, account),
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten())
+}
+
 /// The caller propagates any failure out of the Home write. A conflict on
 /// the source account can reuse only an identity of the same provenance.
 pub(super) fn ensure_entitlement(
@@ -338,23 +315,32 @@ pub(super) fn ensure_entitlement(
     kind: &str,
     label: &str,
 ) -> Result<String> {
+    if let Some(id) = existing_entitlement(tx, owner, account)? {
+        return Ok(id);
+    }
     let m = metadata(tx, owner, account)?.context("missing metadata")?;
     ensure!(
         m.vendor == vendor && m.kind == kind,
         "account metadata changed"
     );
+    create_entitlement(tx, owner, account, vendor, kind, label)?
+        .context("inconsistent identity group")
+}
+
+fn create_entitlement(
+    tx: &Tx<'_>,
+    owner: &str,
+    account: &str,
+    vendor: &str,
+    kind: &str,
+    label: &str,
+) -> Result<Option<String>> {
     tx.execute(
         "INSERT INTO core_account_registry_provider_accounts(owner_user_id,account_id)
         VALUES(?,?) ON CONFLICT(owner_user_id,account_id) DO NOTHING",
         (owner, account),
     )?;
-    let existing: Option<String> = tx.query_row(
-        "SELECT entitlement_id FROM core_account_registry_provider_accounts
-        WHERE owner_user_id=? AND account_id=?",
-        (owner, account),
-        |r| r.get(0),
-    )?;
-    let identity = resolve(
+    let Some(identity) = resolve(
         "idn",
         || {
             tx.query_row(
@@ -366,8 +352,11 @@ pub(super) fn ensure_entitlement(
         "INSERT INTO core_account_registry_identities VALUES(?,?,?,?,?,?,1) ON CONFLICT DO NOTHING",
         (owner,id,vendor,label,label,account))
         },
-    )?;
-    let entitlement = resolve(
+    )?
+    else {
+        return Ok(None);
+    };
+    let Some(entitlement) = resolve(
         "ent",
         || {
             tx.query_row(
@@ -380,8 +369,11 @@ pub(super) fn ensure_entitlement(
         "INSERT INTO core_account_registry_entitlements VALUES(?,?,?,?,?,?,1) ON CONFLICT DO NOTHING",
         (owner,id,&identity,vendor,kind,account))
         },
-    )?;
-    resolve(
+    )?
+    else {
+        return Ok(None);
+    };
+    let Some(_) = resolve(
         "qpl",
         || {
             tx.query_row(
@@ -397,38 +389,33 @@ pub(super) fn ensure_entitlement(
         "INSERT INTO core_account_registry_quota_pools VALUES(?,?,?,'unknown',1) ON CONFLICT DO NOTHING",
         (owner,id,&entitlement))
         },
-    )?;
-    if let Some(id) = existing {
-        ensure!(id == entitlement, "inconsistent account entitlement");
-    } else {
-        ensure!(
-            tx.execute(
-                "UPDATE core_account_registry_provider_accounts SET entitlement_id=?
+    )?
+    else {
+        return Ok(None);
+    };
+    ensure!(
+        tx.execute(
+            "UPDATE core_account_registry_provider_accounts SET entitlement_id=?
             WHERE owner_user_id=? AND account_id=? AND entitlement_id IS NULL",
-                (&entitlement, owner, account)
-            )? == 1,
-            "account membership changed"
-        );
-    }
-    Ok(entitlement)
+            (&entitlement, owner, account)
+        )? == 1,
+        "account membership changed"
+    );
+    Ok(Some(entitlement))
 }
 
 fn resolve(
     prefix: &str,
     find: impl FnOnce() -> rusqlite::Result<Option<(String, bool)>>,
     insert: impl Fn(&str) -> rusqlite::Result<usize>,
-) -> Result<String> {
+) -> Result<Option<String>> {
     if let Some((id, valid)) = find()? {
-        ensure!(
-            valid && is_prefixed_crockford(&id, prefix, TIER_M),
-            "inconsistent identity group"
-        );
-        return Ok(id);
+        return Ok((valid && is_prefixed_crockford(&id, prefix, TIER_M)).then_some(id));
     }
     for _ in 0..8 {
         let id = mint_m(prefix);
         if insert(&id)? == 1 {
-            return Ok(id);
+            return Ok(Some(id));
         }
     }
     anyhow::bail!("group ID collision limit")
@@ -438,6 +425,7 @@ fn resolve(
 pub(super) enum Outcome {
     Linked,
     Complete,
+    Inconsistent,
     Deferred,
     Retry,
 }
@@ -449,7 +437,9 @@ pub(super) fn link_account<O: Operations>(
     account: &Account,
     method: &SignedMethod,
 ) -> Result<Outcome> {
-    let current = registry::<O>(tx, owner)?;
+    let Some(current) = registry::<O>(tx, owner)? else {
+        return Ok(Outcome::Retry);
+    };
     let id = account.id.as_str();
     if current.revision != revision || unique(&current).get(id) != Some(&Some(account)) {
         return Ok(Outcome::Retry);
@@ -459,21 +449,26 @@ pub(super) fn link_account<O: Operations>(
     else {
         return Ok(Outcome::Deferred);
     };
-    let linked: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM core_account_registry_provider_accounts
-        WHERE owner_user_id=? AND account_id=? AND entitlement_id IS NOT NULL)",
-        (owner, id),
-        |r| r.get(0),
-    )?;
-    if linked {
-        ensure!(
-            group(tx, owner, account, &m)?.is_some(),
-            "inconsistent identity group"
-        );
-        return Ok(Outcome::Complete);
+    if existing_entitlement(tx, owner, id)?.is_some() {
+        return Ok(if group(tx, owner, account, &m)?.is_some() {
+            Outcome::Complete
+        } else {
+            Outcome::Inconsistent
+        });
     }
-    ensure_entitlement(tx, owner, id, &m.vendor, &m.kind, &account.label)?;
-    Ok(Outcome::Linked)
+    // The scan can commit its other accounts. Discard even the membership
+    // insert if a later natural key belongs to a different identity.
+    tx.execute_batch("SAVEPOINT link_account")?;
+    let created = create_entitlement(tx, owner, id, &m.vendor, &m.kind, &account.label);
+    if !matches!(created, Ok(Some(_))) {
+        tx.execute_batch("ROLLBACK TO link_account")?;
+    }
+    tx.execute_batch("RELEASE link_account")?;
+    Ok(if created?.is_some() {
+        Outcome::Linked
+    } else {
+        Outcome::Inconsistent
+    })
 }
 
 fn receipt(
@@ -521,7 +516,7 @@ pub(super) fn change_identity<O: Operations>(
         );
         return Ok(());
     }
-    let current = registry::<O>(tx, owner)?;
+    let current = registry::<O>(tx, owner)?.context("missing or changed registry")?;
     ensure!(
         current.revision == change.registry_revision,
         "registry changed"
