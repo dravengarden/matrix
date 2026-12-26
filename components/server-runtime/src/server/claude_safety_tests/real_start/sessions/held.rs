@@ -9,7 +9,7 @@ use axum::http::StatusCode;
 
 #[test]
 fn only_a_person_releases_a_hold_alike_in_the_hub_and_with_an_actor() {
-    for home in [false, true] {
+    in_pairs([false, true], |home| {
         let case = format!("actor={home}");
         let directory = tempfile::tempdir().unwrap();
         let (dir, machine) = (directory.path(), Machine::default());
@@ -55,5 +55,5 @@ fn only_a_person_releases_a_hold_alike_in_the_hub_and_with_an_actor() {
             controller.end(End::Release).await;
         });
         gone(dir);
-    }
+    });
 }

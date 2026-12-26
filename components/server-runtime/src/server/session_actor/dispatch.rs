@@ -18,7 +18,9 @@ use tokio::{
 use super::{PREFIX, Text, inbox};
 use crate::{
     actor_ledger::{EffectOutcome, Ledger, LocalCas},
-    actor_runtime::{ACCOUNT_REFUSED, EffectHandler, EffectReply, EffectRequest, Line, PASSES},
+    actor_runtime::{
+        ACCOUNT_REFUSED, EffectHandler, EffectReply, EffectRequest, Line, PASSES, UNSTARTED,
+    },
     core::{ATTEMPT_TAKEN, ActorPrompt, ActorPromptEnd, ActorPromptWait, Of, attempt_cmid},
     matrix_session_rules::{
         session::{Item, Origin},
@@ -281,10 +283,27 @@ impl Prompts {
         }
     }
 
+    /// Send the prompt. If it did not leave, also say whether it was refused before it
+    /// got to the dispatcher. From there on a Machine may have been asked for a worker,
+    /// and a start that fails every time must not be free.
     async fn send(
         &self,
         request: EffectRequest,
         place: Option<OwnedSemaphorePermit>,
+    ) -> Result<EffectReply> {
+        let mut asked = false;
+        let mut reply = self.try_send(request, place, &mut asked).await?;
+        if reply.outcome == EffectOutcome::NotApplied {
+            reply.result[UNSTARTED] = json!(!asked);
+        }
+        Ok(reply)
+    }
+
+    async fn try_send(
+        &self,
+        request: EffectRequest,
+        place: Option<OwnedSemaphorePermit>,
+        asked: &mut bool,
     ) -> Result<EffectReply> {
         let until = Instant::now() + self.patience;
         let prompt: Prompt = serde_json::from_value(request.payload)?;
@@ -337,6 +356,7 @@ impl Prompts {
         // The session takes no other prompt now, and the turn before it is over.
         let from_seq = self.state.hub.last_event_seq(&session);
         let prompt = (session.as_str(), from_seq.map_or(0, |last| last + 1));
+        *asked = true;
         let admitted = background_jobs::dispatch_one(Arc::clone(&self.state), request);
         let admitted = timeout_at(until, admitted).await;
         // As in the dispatcher, what waits in the connection has no place.
