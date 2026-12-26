@@ -226,7 +226,10 @@ async fn registry_same_revision_choice_preserves_denials_and_both_snapshots() ->
 async fn registry_same_revision_kills_at_every_choice_boundary() -> Result<()> {
     for keep in [Keep::Main, Keep::Home] {
         for point in [
+            "between the found mark and its guards",
+            "after the found mark",
             "after the private choice copy",
+            "inside registry clear",
             "after the choice is noted",
             "after the ledger commit",
             "after the final choice mark",
@@ -234,10 +237,15 @@ async fn registry_same_revision_kills_at_every_choice_boundary() -> Result<()> {
             exercise(keep, Some(point)).await?;
         }
     }
-    for point in ["before the settled rows", "after the settled rows"] {
+    for point in [
+        "inside registry replacement",
+        "before the settled rows",
+        "after the settled rows",
+    ] {
         exercise(Keep::Main, Some(point)).await?;
     }
-    exercise(Keep::Home, Some("before the chosen ledger rows")).await
+    exercise(Keep::Home, Some("before the chosen ledger rows")).await?;
+    exercise(Keep::Home, Some("inside registry import")).await
 }
 
 #[test]
