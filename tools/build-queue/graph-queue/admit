@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Called inside gate-rustc.sh's lock. No other graph rustc is active
+# during a store/runtime admission. Wait on pressure or peer usage, not
+# reclaimable file cache. No deadline that starts work under pressure.
+set -euo pipefail
+wait_for_room() {
+  local own group high used pressure start=$SECONDS announced=
+  own=$(sed -n 's/^0:://p' "${GATE_CGROUP_FILE:-/proc/self/cgroup}")
+  [[ $own == /*/* ]] || { echo "graph: expected a cgroup v2 job" >&2; exit 1; }
+  own=${GATE_CGROUP_ROOT:-/sys/fs/cgroup}$own
+  group=${own%/*}
+  # Count other jobs in the build slice. The graph itself has Cargo
+  # and a cache server even while it waits, covered by the 1 GiB margin.
+  local stats=("$group/memory.stat" "$own/memory.stat")
+  while :; do
+    read -r high <"$group/memory.high"
+    [[ $high =~ ^[0-9]+$ && $high -ge $((($1 + 1) << 30)) ]] || {
+      echo "graph: cannot reserve $1 GiB under memory.high=$high" >&2; exit 1; }
+    used=$(awk '$1=="anon" || $1=="shmem" {s+=(NR==FNR ? $2 : -$2)} END{printf "%.0f",s}' "${stats[@]}")
+    pressure=$(awk '$1=="full" {split($2,a,"=");print int(a[2])}' "$group/memory.pressure")
+    [[ $pressure =~ ^[0-9]+$ && $used =~ ^-?[0-9]+$ ]] || exit 1
+    ((pressure >= 5 || used + (($1 + 1) << 30) > high)) || break
+    if [[ ! $announced ]]; then echo "graph: waiting for $1 GiB, peers $used bytes, pressure $pressure%" >&2; announced=1; fi
+    sleep 1
+  done
+  if [[ $announced ]]; then echo "graph: waited $((SECONDS-start))s" >&2; fi
+}
+# Observed link peaks were 17,712 MiB (runtime) and 10,854 MiB (store)
+# in the agent log. Round up independently of the agent queue weights.
+prev=
+for arg; do
+  if [[ $prev == --crate-name ]]; then
+    case $arg in
+      matrix_server_runtime) wait_for_room 18 ;;
+      matrix_store|matrix_server_store) wait_for_room 11 ;;
+    esac
+    break
+  fi
+  prev=$arg
+done
+unset RUSTC_WRAPPER
+if [[ -n $GRAPH_CACHE ]]; then
+  export RUSTC_WRAPPER=$GRAPH_CACHE
+  set -- "$GRAPH_CACHE" "$@"
+fi
+unset GRAPH_CACHE
+exec "$@"
