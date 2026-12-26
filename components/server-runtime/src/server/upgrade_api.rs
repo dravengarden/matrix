@@ -398,6 +398,12 @@ pub async fn api_upgrade_overview(
     .await
     {
         Ok(value) => Json(value).into_response(),
+        Err("upgrade view busy") => (
+            StatusCode::TOO_MANY_REQUESTS,
+            [("retry-after", "2"), ("x-matrix-view", "busy")],
+            Json(serde_json::json!({"error":"upgrade view busy, retry after 2s"})),
+        )
+            .into_response(),
         Err("upgrade overview refresh rate limited" | "upgrade overview readers busy") => (
             StatusCode::TOO_MANY_REQUESTS,
             [(header::RETRY_AFTER, "2")],

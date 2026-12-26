@@ -249,7 +249,7 @@ export interface UpgradeOverview {
 export const UPGRADE_OPERATIONS_LIMIT = 25;
 export type UpgradeRead =
   | { status: "ready"; data: UpgradeOverview }
-  | { status: "forbidden" | "controller_unavailable" }
+  | { status: "forbidden" | "controller_unavailable" | "busy" }
   | { status: "error"; message: string };
 
 // Validate the shape before any view consumes it. In particular, a stale or
@@ -506,6 +506,8 @@ export async function fetchUpgradeOverview(
       cache: "no-store",
       ...(signal === undefined ? {} : { signal }),
     });
+    if (response.status === 429 && response.headers.get("X-Matrix-View") === "busy")
+      return { status: "busy" };
     if (response.status === 403) return { status: "forbidden" };
     if (response.status === 404 || response.status === 501)
       return { status: "controller_unavailable" };

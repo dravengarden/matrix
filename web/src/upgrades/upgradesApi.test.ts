@@ -93,3 +93,24 @@ test("incompatible projections cannot look like healthy empty fleets or leak raw
     globalThis.fetch = original;
   }
 });
+
+test("only an authenticated view capacity refusal preserves the last read", async () => {
+  const original = globalThis.fetch;
+  try {
+    for (const status of [429, 403, 503]) {
+      globalThis.fetch = () =>
+        Promise.resolve(
+          new Response(null, {
+            status,
+            headers: { "Retry-After": "2", "X-Matrix-View": "busy" },
+          }),
+        );
+      assert.equal(
+        (await fetchUpgradeOverview(true)).status,
+        status === 429 ? "busy" : status === 403 ? "forbidden" : "error",
+      );
+    }
+  } finally {
+    globalThis.fetch = original;
+  }
+});

@@ -92,7 +92,7 @@ pub(super) async fn project(
 ) -> Result<Value, &'static str> {
     if config.get(&UPGRADE_VIEW_MODE) == "serve" {
         let Ok(_slot) = SLOTS.try_acquire() else {
-            return Err("upgrade overview readers busy");
+            return Err("upgrade view busy");
         };
         return answer(config, principal, fact).await.map_err(unavailable);
     }
@@ -152,6 +152,6 @@ mod tests {
             || panic!("unexpected fallback"),
         )
         .await;
-        assert_eq!(busy, Err("upgrade overview readers busy"));
+        assert_eq!(busy, Err("upgrade view busy"));
     }
 }

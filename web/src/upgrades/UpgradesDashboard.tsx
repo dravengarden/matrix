@@ -183,6 +183,7 @@ function DashboardBody({ c, compact }: { c: DashboardController; compact: boolea
         {c.read.message}
       </Notice>
     );
+  if (!c.report && c.read.status === "busy") return null;
   if (!c.report)
     return (
       <Surface padding="lg" variant="subtle">
@@ -267,13 +268,17 @@ export function UpgradesDashboardView({
             style={{ height: uiSize(18), overflow: "hidden" }}
           >
             <Text role="caption" tone="secondary" truncate>
-              {loading
+              {c.read.status === "busy"
                 ? c.report
-                  ? "Refreshing · showing previous snapshot"
-                  : "Reading upgrade evidence…"
-                : c.report
-                  ? `As of ${formatTime(c.report.generated_at_ms)}`
-                  : "No snapshot available"}
+                  ? "Busy · retry in 2s · previous snapshot"
+                  : "Busy · retry in 2s"
+                : loading
+                  ? c.report
+                    ? "Refreshing · showing previous snapshot"
+                    : "Reading upgrade evidence…"
+                  : c.report
+                    ? `As of ${formatTime(c.report.generated_at_ms)}`
+                    : "No snapshot available"}
             </Text>
           </div>
         </Stack>
