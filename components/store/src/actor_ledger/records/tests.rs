@@ -129,8 +129,13 @@ fn screen_move_fences_scope_and_returns_the_latest_document() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn old_copy_and_unmarked_empty_ledger_cannot_claim_a_generation() -> Result<()> {
+#[tokio::test]
+async fn old_copy_and_unmarked_empty_ledger_cannot_claim_a_generation() -> Result<()> {
+    use crate::store::{Keep, Store};
+    let dir = tempdir()?;
+    let url = format!("sqlite://{}/main.sqlite?mode=rwc", dir.path().display());
+    let main = Store::connect(&url, dir.path().join("artifacts")).await?;
+    main.migrate().await?;
     let root = tempdir()?;
     let old = tempdir()?;
     let mut home = seed(root.path())?;
@@ -141,6 +146,8 @@ fn old_copy_and_unmarked_empty_ledger_cannot_claim_a_generation() -> Result<()> 
         .vacuum_into(&old.path().join("home.sqlite3"))?;
     let second = update(&mut home, &first)?;
     let returned = home.core(|tx| screen::back(tx, "one", &second))?;
+    screen::witness::save(&main, &returned).await?;
+    drop(main);
     assert!(open(old.path()).is_err());
     let mut stale = HomeWriter::open(
         old.path(),
@@ -154,7 +161,8 @@ fn old_copy_and_unmarked_empty_ledger_cannot_claim_a_generation() -> Result<()> 
             revoked: &[],
         },
     )?;
-    let mut retained = Some(returned.clone());
+    let main = Store::connect(&url, dir.path().join("artifacts")).await?;
+    let mut retained = screen::witness::read(&main).await?;
     let changes = stale.db.total_changes();
     let head = screen::inspect(&stale.db, "one", retained.as_deref())?;
     assert_eq!(head.generation, first);
@@ -175,9 +183,21 @@ fn old_copy_and_unmarked_empty_ledger_cannot_claim_a_generation() -> Result<()> 
             .core(|tx| screen::restore(tx, "one", &second))
             .is_err()
     );
-    // The host supplies a replacement witness only after shared settlement.
-    // Exercise the records boundary with the generation it retained.
-    let mut settled = Some(first.clone());
+    let (shown, accept) = screen::doubt(&stale.db, "one", retained.as_deref())?.unwrap();
+    assert_eq!(shown, head);
+    // A change to Main, or selecting a different owner, invalidates review.
+    assert!(screen::settle(&stale.db, "one", &mut newer, Keep::Home, &accept).is_err());
+    assert_eq!(newer.as_deref(), Some(second.as_str()));
+    assert!(screen::settle(&stale.db, "two", &mut retained, Keep::Home, &accept).is_err());
+    screen::settle(&stale.db, "one", &mut retained, Keep::Main, &accept)?;
+    assert_eq!(retained.as_deref(), Some(returned.as_str()));
+    assert!(screen::adopt(&stale.db, "one", &mut retained).is_err());
+    let mut settled = screen::witness::read(&main).await?;
+    screen::settle(&stale.db, "one", &mut settled, Keep::Home, &accept)?;
+    assert_eq!(settled.as_deref(), Some(first.as_str()));
+    screen::witness::save(&main, settled.as_deref().unwrap()).await?;
+    let mut settled = screen::witness::read(&main).await?;
+    assert!(screen::doubt(&stale.db, "one", settled.as_deref())?.is_none());
     assert_eq!(
         screen::adopt(&stale.db, "one", &mut settled)?.relation,
         Relation::Same
@@ -189,6 +209,7 @@ fn old_copy_and_unmarked_empty_ledger_cannot_claim_a_generation() -> Result<()> 
         Some(OLD)
     );
     let updated = update(&mut stale, accepted)?;
+    assert!(screen::settle(&stale.db, "one", &mut retained, Keep::Home, &accept).is_err());
     assert!(screen::read(&stale.db, "one", accepted).is_err());
     assert!(stale.core(|tx| screen::back(tx, "one", accepted)).is_err());
     assert!(screen::adopt(&stale.db, "one", &mut retained).is_err());
@@ -386,13 +407,19 @@ fn interrupted_move_and_return_are_atomic_at_each_write() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn lost_receipt_after_each_commit_resumes_without_repeating_the_operation() -> Result<()> {
+#[tokio::test]
+async fn lost_receipt_after_each_commit_resumes_without_repeating_the_operation() -> Result<()> {
     let root = tempdir()?;
     drop(seed(root.path())?);
-    let mut retained: Option<String> = None;
+    let dir = tempdir()?;
+    let url = format!("sqlite://{}/main.sqlite?mode=rwc", dir.path().display());
+    let main = crate::store::Store::connect(&url, dir.path().join("artifacts")).await?;
+    main.migrate().await?;
     for action in ["forward", "commit", "back"] {
-        kill(root.path(), action, retained.as_deref(), "after-commit")?;
+        let before = screen::witness::read(&main).await?;
+        kill(root.path(), action, before.as_deref(), "after-commit")?;
+        let mut retained = screen::witness::read(&main).await?;
+        assert_eq!(retained, before);
         let mut home = open(root.path())?;
         let changes = home.db.total_changes();
         let head = screen::inspect(&home.db, "one", retained.as_deref())?;
@@ -405,6 +432,7 @@ fn lost_receipt_after_each_commit_resumes_without_repeating_the_operation() -> R
         );
         assert_eq!(home.db.total_changes(), changes);
         let id = retained.as_deref().unwrap();
+        screen::witness::save(&main, id).await?;
         if action == "back" {
             screen::returned(&home.db, "one", id)?;
             let latest = rows::facts(&home.db, "one", "about", None)?.document;
@@ -448,11 +476,18 @@ fn adoption_requires_exactly_one_verified_step() -> Result<()> {
         screen::inspect(&home.db, "one", Some(&second))?.relation,
         Relation::Ahead
     );
-    let mut settled = Some(returned.clone());
-    let chosen = screen::adopt(&home.db, "one", &mut settled)?;
+    let (_, accept) = screen::doubt(&home.db, "one", None)?.unwrap();
+    screen::settle(
+        &home.db,
+        "one",
+        &mut witness,
+        crate::store::Keep::Home,
+        &accept,
+    )?;
+    let chosen = screen::adopt(&home.db, "one", &mut witness)?;
     assert_eq!(chosen.relation, Relation::Same);
     assert!(!chosen.active);
-    screen::returned(&home.db, "one", settled.as_deref().unwrap())?;
+    screen::returned(&home.db, "one", witness.as_deref().unwrap())?;
     let again = home.core(|tx| screen::forward(tx, "one", Some(&returned)))?;
     for older in [None, Some(first.as_str()), Some(second.as_str())] {
         assert_eq!(

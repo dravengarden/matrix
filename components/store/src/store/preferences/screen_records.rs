@@ -8,8 +8,9 @@ use super::{
 };
 use crate::actor_ledger::{
     Connection, CoreTx,
-    records::{Collection, Head, Row, Tables},
+    records::{Collection, Head, Relation, Row, Tables},
 };
+use crate::store::{Keep, ledger_place::Both};
 use anyhow::{Result, ensure};
 use serde_json::Value;
 
@@ -164,4 +165,73 @@ pub fn inspect(db: &Connection, owner: &str, retained: Option<&str>) -> Result<H
 /// Update only the host's witness. The Pack cannot choose a generation.
 pub fn adopt(db: &Connection, owner: &str, retained: &mut Option<String>) -> Result<Head> {
     binding(owner).adopt(db, retained)
+}
+
+// Both documents are already in Home. Main keeps only the generation.
+// Use the same evidence and selection as whole domains, without moving
+// documents, consuming an operation or releasing an unrelated owner's fence.
+fn sides(
+    db: &Connection,
+    owner: &str,
+    retained: Option<&str>,
+    head: &Head,
+) -> Result<Both<(String, Option<String>)>> {
+    ensure!(
+        head.relation == Relation::BehindOrUnknown,
+        "no record generation in doubt"
+    );
+    Ok(Both::generations(
+        binding(owner).component,
+        owner,
+        retained,
+        &head.generation,
+        crate::file_origin::recorded_restore(db)?,
+    ))
+}
+
+/// The verified generation and the shared acceptance token for this exact pair.
+pub fn doubt(
+    db: &Connection,
+    owner: &str,
+    retained: Option<&str>,
+) -> Result<Option<(Head, String)>> {
+    let head = inspect(db, owner, retained)?;
+    if head.relation != Relation::BehindOrUnknown {
+        return Ok(None);
+    }
+    let accept = sides(db, owner, retained, &head)?.accept()?;
+    Ok(Some((head, accept)))
+}
+
+/// The host holds its witness exclusively and persists it before resuming.
+/// Keeping Main retains the hold until a matching ledger is supplied.
+/// Keeping Home accepts only the exact generation shown at review.
+pub fn settle(
+    db: &Connection,
+    owner: &str,
+    retained: &mut Option<String>,
+    keep: Keep,
+    accept: &str,
+) -> Result<()> {
+    let head = inspect(db, owner, retained.as_deref())?;
+    let both = sides(db, owner, retained.as_deref(), &head)?;
+    let (chosen, _) = both.selected(keep, accept)?;
+    retained.clone_from(&chosen.1);
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) mod witness {
+    use crate::store::Store;
+    use anyhow::Result;
+
+    // Test the host boundary with the existing Main mark storage. No live
+    // writer is registered for the pilot.
+    const NAME: &str = "records:screen-preferences:one";
+    pub(crate) async fn save(store: &Store, generation: &str) -> Result<()> {
+        store.set_mark(NAME, Some(generation)).await
+    }
+    pub(crate) async fn read(store: &Store) -> Result<Option<String>> {
+        store.mark(NAME).await
+    }
 }
