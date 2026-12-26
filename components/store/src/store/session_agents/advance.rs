@@ -226,8 +226,9 @@ async fn phase_sqlite(
         .bind(owner)
         .fetch_optional(&mut **tx)
         .await?;
-        let registry: crate::store::provider_accounts::Registry =
-            registry.map_or(Ok(Default::default()), |value| serde_json::from_str(&value))?;
+        let registry: Option<crate::store::provider_accounts::Registry> =
+            registry.as_deref().map(serde_json::from_str).transpose()?;
+        let registry = registry.unwrap_or_default();
         ensure!(
             !registry
                 .accounts

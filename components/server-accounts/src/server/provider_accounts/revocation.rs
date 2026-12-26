@@ -538,7 +538,7 @@ mod tests {
     }
 
     /// Every known agent has stopped, or there is none. Each step that erases something
-    /// on a Machine or here waits for `sessions_stopped`.
+    /// on a Machine or here waits for `ready_for_erasure`.
     #[tokio::test]
     async fn no_cleanup_begins_while_the_agents_of_a_session_are_unknown() {
         let dir = tempfile::tempdir().unwrap();
@@ -566,10 +566,9 @@ mod tests {
                 "revoke",
                 |_| async { Ok(()) },
                 |_| async { true },
-                |_| async { true },
             );
             assert_eq!(
-                report.await.unwrap().sessions_stopped(),
+                report.await.unwrap().ready_for_erasure(),
                 stopped,
                 "{unknown}"
             );
