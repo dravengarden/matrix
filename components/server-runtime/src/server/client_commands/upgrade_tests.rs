@@ -10,6 +10,8 @@ use super::{
     clears::{soon, until},
     *,
 };
+use crate::core::{ActorPromptEnd, Of};
+use crate::runtime_wire::{Frame, write_frame};
 use crate::server::{
     ResolvedProviderGeneration, peer_notices::tests::worker, send_delivery::tests::connect_workers,
     session_provider_updates,
@@ -72,7 +74,7 @@ struct Upgrade {
     desk: Desk,
     session: &'static str,
     new: ResolvedProviderGeneration,
-    _worker: Option<UnixStream>,
+    worker: Option<UnixStream>,
     stop: watch::Sender<bool>,
     reports: JoinHandle<()>,
 }
@@ -124,7 +126,7 @@ impl Upgrade {
             desk,
             session,
             new,
-            _worker: Some(peer),
+            worker: Some(peer),
             stop,
             reports,
         }
@@ -278,6 +280,44 @@ async fn an_update_waits_for_a_prompt_and_its_turn_and_repeats_neither() {
         // The worker takes it and works. The update waits for the end of the turn.
         if session == ACTOR {
             let epoch = test.desk.state().sent.unwrap().epoch;
+            // As the lane does it: only by this the Hub knows whose echo comes, and it
+            // tells the actor itself.
+            let prompt = crate::core::ActorPrompt {
+                text: "text of a".into(),
+                content: Vec::new(),
+                cmid: Some("a".into()),
+                attempt: crate::core::attempt_cmid(ACTOR, 1, epoch),
+                epoch,
+                supervision: None,
+                requested: false,
+                origin: None,
+                trigger: crate::prompt_origin::DeliveryOrigin::Owner,
+            };
+            let (request, wait) = hub.begin_actor_prompt(ACTOR, prompt).unwrap();
+            let meta = hub.session_info(ACTOR).unwrap().meta;
+            let runtime = test
+                .desk
+                .fixture
+                .state
+                .runtime_router
+                .runtime(&meta.machine_id);
+            let content = vec![json!({"type": "text", "text": "text of a"})];
+            let command = runtime
+                .unwrap()
+                .try_prompt_traced(ACTOR, content, Some("a".into()), None)
+                .unwrap();
+            let (this, arrived) = (Of::Command(&command), ActorPromptEnd::Delivered);
+            assert!(hub.end_actor_prompt(ACTOR, this, arrived));
+            drop((request, wait));
+            let ack = Frame::CommandAck {
+                busy: None,
+                session_id: ACTOR.into(),
+                command_id: command,
+                accepted: true,
+                reason: None,
+            };
+            let worker = test.worker.as_mut().unwrap();
+            write_frame(worker, &ack).await.unwrap();
             let from_seq = None;
             test.desk.worker(Rule::Delivered { epoch, from_seq }).await;
         }

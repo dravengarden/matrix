@@ -53,7 +53,7 @@ mod hub_config;
 pub mod settings;
 pub use crate::matrix_session_rules::configuration::accepts as config_option_accepts;
 use crate::matrix_session_rules::configuration::reconcile as reconcile_config_preferences;
-pub use hub_actor_evidence::{ActorEvidence, prompt_kind};
+pub use hub_actor_evidence::{ActorEvidence, attempt_parts, prompt_kind};
 pub use hub_actor_prompt::{
     ATTEMPT_TAKEN, ActorPrompt, ActorPromptEnd, ActorPromptWait, Of, attempt_cmid, is_attempt_cmid,
 };

@@ -264,6 +264,8 @@ impl SqliteStorage {
         .execute(&self.pool)
         .await
         .with_context(|| format!("INSERT prompt_dispatches ({session_id}, {cmid})"))?;
+        #[cfg(any(test, feature = "test-support"))]
+        super::fixtures::SqliteWriteLatch::pause("prompt_dispatches::record").await;
         Ok(res.rows_affected())
     }
 

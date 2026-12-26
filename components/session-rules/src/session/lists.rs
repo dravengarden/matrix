@@ -73,13 +73,15 @@ impl Turn<'_> {
         if !known(&self.s.queue) && !known(&self.s.drafts) {
             return Err(Refusal::Missing);
         }
-        let same = |held: &Steered| held.id == id && held.cancelled;
-        let cancelled = self.s.steered.iter().any(same);
+        let same = |held: &&Steered| held.id == id;
+        let before = self.s.steered.iter().find(same);
+        let (cancelled, shown) = before.map_or((false, false), |it| (it.cancelled, it.shown));
         self.s.steered.retain(|held| held.operation != operation);
         self.s.steered.push(Steered {
             id: id.to_owned(),
             operation,
             cancelled,
+            shown,
         });
         Ok(())
     }
@@ -87,7 +89,8 @@ impl Turn<'_> {
     pub(super) fn steer_ended(&mut self, operation: &str, delivered: bool) -> Done {
         let found = |held: &Steered| held.operation == operation && !self.is_unresolved(&held.id);
         let at = self.s.steered.iter().position(found);
-        let Steered { id, cancelled, .. } = self.s.steered.remove(at.ok_or(Refusal::NotCurrent)?);
+        let steered = self.s.steered.remove(at.ok_or(Refusal::NotCurrent)?);
+        let (id, cancelled) = (steered.id, steered.cancelled);
         let queued = position(&self.s.queue, &id);
         if delivered {
             if let Some(at) = queued {
@@ -97,6 +100,8 @@ impl Turn<'_> {
                 let item = self.take_draft(at);
                 self.dropped(&item);
             }
+        } else if queued.is_some() && steered.shown {
+            self.park(&id);
         } else if let Some(at) = queued.filter(|_| cancelled) {
             let cmid = self.s.queue[at].cmid.clone();
             self.take_queued(at);

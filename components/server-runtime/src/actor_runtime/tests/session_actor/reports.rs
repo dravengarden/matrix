@@ -21,6 +21,10 @@ const SCOPE: &str = "owner/session";
 
 /// A Hub whose dispatcher runs, but takes nothing of its own here.
 fn hub(sessions: &[&str]) -> (Hub, mpsc::Receiver<DispatchReq>) {
+    hub_on(sessions, "host-a")
+}
+
+fn hub_on(sessions: &[&str], machine: &str) -> (Hub, mpsc::Receiver<DispatchReq>) {
     let hub = Hub::new();
     let (tx, rx) = mpsc::channel(8);
     hub.set_dispatch_tx(tx);
@@ -33,7 +37,7 @@ fn hub(sessions: &[&str]) -> (Hub, mpsc::Receiver<DispatchReq>) {
             provider_account_id: ProviderAccountId::default(),
             provider_auth_generation: None,
             provider_behavior: None,
-            machine_id: "host-a".into(),
+            machine_id: machine.into(),
             workspace_id: None,
             workspace_name: None,
             workspace_source_path: None,
@@ -166,14 +170,31 @@ async fn the_next_prompt_leaves_when_the_hub_sees_the_turn_end() -> Result<()> {
             ),
         )
         .await?;
+        assert_eq!(stored(&host, "a").unwrap()["text"], "a");
         let heard = reports(&host, &hub);
+        let origin = crate::prompt_origin::DeliveryOrigin::Owner;
+        hub.record_prompt_dispatch(S, "a".into(), origin.clone(), origin, 1);
         hub.set_status(S, Seen::Busy, None);
         hub.note_turn_started(S, "t");
+        let update = json!({
+            "sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "a"},
+        });
+        hub.push_tagged(S, crate::core::Event::Update { update }, Some("a".into()));
         hub.end_turn(S, Some("t"), true);
         hub.set_status(S, Seen::Running, None);
         let rx = open.then_some(rx);
-        bring(heard).await;
+        let (stop, stopped) = watch::channel(false);
+        let task = tokio::spawn(heard.run(stopped));
+        for _ in 0..500 {
+            if stored(&host, "a").is_none() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        stop.send_replace(true);
+        task.await?;
         let seen = state(&host);
+        assert_eq!(stored(&host, "a"), None, "the agent has shown it");
         assert_eq!(seen.sent.is_some(), open);
         assert_eq!(seen.queue.len(), usize::from(!open));
         assert_eq!(
@@ -347,7 +368,7 @@ async fn reports_lost_with_the_process_are_made_up_for_after_the_start() -> Resu
             runs,
         } = case;
         let dir = tempdir()?;
-        let (first, _rx) = hub(&[S]);
+        let (first, _rx) = hub_on(&[S], "local");
         let host = shown(dir.path(), &first).await?;
         give(&host, "request/begin", &begin()).await?;
         let epoch = sent(give(&host, "client/a", &submit("a", "a", "a")).await?).unwrap();
@@ -373,7 +394,7 @@ async fn reports_lost_with_the_process_are_made_up_for_after_the_start() -> Resu
         host.shutdown().await?;
         drop(host);
 
-        let (second, _rx) = hub(&[S]);
+        let (second, _rx) = hub_on(&[S], "local");
         let origin = crate::prompt_origin::DeliveryOrigin::Owner;
         second.record_prompt_dispatch(S, "a".into(), origin.clone(), origin, 1);
         if echoed {
@@ -408,6 +429,7 @@ async fn reports_lost_with_the_process_are_made_up_for_after_the_start() -> Resu
                 sought: Vec::new(),
                 origin: crate::prompt_origin::DeliveryOrigin::Owner,
                 stage: Stage::Unconfirmed,
+                item: String::new(),
             };
             let heard = second.settle_actor_prompt(S, &nobodys, &nobodys.sought, false);
             let patience = std::time::Duration::from_secs(60);
@@ -430,7 +452,13 @@ async fn reports_lost_with_the_process_are_made_up_for_after_the_start() -> Resu
         look(&mut evidence).await;
         if runs {
             let seen = state(&host);
-            assert_eq!(seen.sent, before.sent, "{case:?}: its turn runs");
+            // The agent has shown an accepted one, so its text goes before its turn ends.
+            let gone = echoed && heard == Some(true);
+            let sent = before.sent.clone().filter(|_| !gone);
+            assert_eq!(seen.sent, sent, "{case:?}: its turn runs");
+            assert_eq!(stored(&host, "a").is_none(), gone, "{case:?}");
+            assert!(!seen.flight.free(), "{case:?}: its turn runs");
+            assert_eq!(seen.queue.len(), 1, "{case:?}: the next one waits");
             assert_eq!(seen.status, Status::Busy);
             second.end_turn(S, Some("t"), true);
             second.set_status(S, Seen::Running, None);
@@ -444,8 +472,8 @@ async fn reports_lost_with_the_process_are_made_up_for_after_the_start() -> Resu
                 assert_eq!(stage, Some(Stage::Leaving));
                 assert_eq!(seen.drafts.len(), 0, "{case:?}");
             }
-            // The Hub saw the end of an accepted prompt's turn itself.
-            Some(accepted) if echoed || (accepted && runs) => {
+            // The end of its turn does not say that the agent had it.
+            Some(_) if echoed => {
                 assert_eq!(stages(&host)[0], name("ended"), "{case:?}");
                 assert!(seen.drafts.is_empty(), "{case:?}");
             }

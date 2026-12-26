@@ -17,6 +17,8 @@ fn decided(desk: &Desk) -> Decision<Value, Reply> {
         prompts_held: false,
         brings_hold: false,
         ended: false,
+        shown: false,
+        left: None,
         work: inbox::Rows::default(),
         transfer: transfers::Known::default(),
     };

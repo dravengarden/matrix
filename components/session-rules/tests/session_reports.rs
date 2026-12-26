@@ -95,6 +95,14 @@ fn release(operation: &str, to: Release) -> Command {
     Command::Release { operation, to }
 }
 
+/// The agent shows the item that is on its way.
+fn shown(id: &str) -> Command {
+    Command::Shown {
+        cmid: id.to_owned(),
+        origin: None,
+    }
+}
+
 const fn trashed() -> Release {
     Release::Trash {
         at_ms: 5,
@@ -138,8 +146,9 @@ fn a_turn_that_ends_before_its_acceptance_is_heard_frees_the_session() {
             },
         )
         .unwrap();
-        assert!(heard.state.flight.free());
-        let next = decide(&heard.state, DRAIN).unwrap();
+        assert!(heard.state.flight.free() && heard.state.unshown());
+        assert_eq!(sent(&decide(&heard.state, DRAIN).unwrap()), [""; 0]);
+        let next = decide(&heard.state, shown("a")).unwrap();
         assert_eq!(sent(&next), if running { vec!["b"] } else { vec![] });
 
         let back = Command::Returned {
@@ -173,7 +182,7 @@ fn the_end_of_a_turn_does_not_confirm_an_uncertain_prompt() {
         },
     )
     .unwrap();
-    let next = decide(&heard.state, DRAIN).unwrap();
+    let next = decide(&heard.state, shown("a")).unwrap();
     assert_eq!(sent(&next), ["b"]);
     // An end that belongs to an earlier prompt says nothing about this one.
     let late = Command::Over { epoch: Some(1) };

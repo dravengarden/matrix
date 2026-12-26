@@ -171,6 +171,12 @@ fn happens(session: &Held, n: usize, generation: &mut u64) -> Rule {
             operation: "op".into(),
             to: Release::GiveUp,
         },
+        17..=18 => Rule::Shown {
+            cmid: (session.sent.as_ref())
+                .and_then(|sent| sent.item.cmid.clone())
+                .unwrap_or_default(),
+            origin: None,
+        },
         _ => drain(),
     }
 }
@@ -181,12 +187,20 @@ fn happens(session: &Held, n: usize, generation: &mut u64) -> Rule {
 #[tokio::test]
 async fn the_session_and_its_notices_agree_in_any_order() -> Result<()> {
     let mut reached = BTreeSet::new();
-    for seed in 0..40 {
+    for seed in 0..=40 {
         let mut rng = StdRng::seed_from_u64(seed);
         let dir = tempdir()?;
         let mut host = begun(dir.path()).await?;
         let mut generation = 0;
-        for step in 0..80 {
+        // The last one ends with a notice on its way, which the dice seldom do.
+        let directed = seed == 40;
+        if directed {
+            give(&host, "tell", &tell(0, 0)).await?;
+            settle(&host).await?;
+            does(&host, "leaves", drain(), None).await?;
+            assert_eq!(row(&host, 0).unwrap().state, "sending");
+        }
+        for step in 0..if directed { 0 } else { 80 } {
             let n = rng.gen_range(0..4);
             match rng.gen_range(0..20) {
                 0..=3 => {
@@ -210,7 +224,7 @@ async fn the_session_and_its_notices_agree_in_any_order() -> Result<()> {
                 })?,
                 8..=15 => {
                     let before = held(&host);
-                    let rule = happens(&before, rng.gen_range(0..20), &mut generation);
+                    let rule = happens(&before, rng.gen_range(0..22), &mut generation);
                     // The Clear counts also if the actor hears of it later.
                     does(&host, &format!("s/{step}"), rule, None).await?;
                 }
@@ -310,6 +324,10 @@ async fn a_notice_reaches_the_agent_and_ends_its_lease() -> Result<()> {
         Rule::Delivered {
             epoch: 1,
             from_seq: None,
+        },
+        Rule::Shown {
+            cmid: id(0),
+            origin: None,
         },
         Rule::Over { epoch: Some(1) },
     ] {

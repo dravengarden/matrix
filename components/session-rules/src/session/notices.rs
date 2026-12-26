@@ -67,7 +67,8 @@ impl Row {
 pub struct Told {
     pub notice: String,
     pub row: Row,
-    /// It joined a turn that ran, so it has no turn of its own.
+    /// It joined a turn that ran, or the agent showed it. Its turn is the one that
+    /// runs.
     #[serde(default)]
     pub joined: bool,
 }
@@ -376,12 +377,13 @@ impl Turn<'_> {
         if self.s.drafts.iter().any(|draft| its(&draft)) {
             return NoticeState::Unconfirmed;
         }
+        // The next prompt may have left in the same command.
+        if has(&self.left.over) {
+            return NoticeState::Sent { turn_over: true };
+        }
         if told.joined || has(&self.left.joined) {
             let turn_over = self.s.flight.free();
             return NoticeState::Sent { turn_over };
-        }
-        if has(&self.left.over) {
-            return NoticeState::Sent { turn_over: true };
         }
         if has(&self.left.dropped) {
             return NoticeState::Dropped;

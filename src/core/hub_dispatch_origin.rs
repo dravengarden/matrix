@@ -260,9 +260,12 @@ impl Hub {
     #[must_use]
     pub fn is_cmid_already_echoed(&self, session_id: &str, cmid: &str) -> bool {
         let sessions = self.inner.sessions.lock();
-        let Some(s) = sessions.get(session_id) else {
-            return false;
-        };
+        sessions
+            .get(session_id)
+            .is_some_and(|s| Self::echoed(s, cmid))
+    }
+
+    pub(super) fn echoed(s: &Session, cmid: &str) -> bool {
         s.dispatched_cmids
             .iter()
             .any(|seen| seen.cmid == cmid && seen.echoed)

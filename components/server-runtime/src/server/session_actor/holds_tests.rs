@@ -94,7 +94,7 @@ const HOLDS: &[(&str, &str, &str, &str)] = &[
     ("H3, H15, H46", "src/supervisor/launch_gate.rs", "refuse_trashed", "dec52f841aed"),
     ("H39", "src/supervisor/session_lifecycle.rs", "should_hold_native_restore_failure", "466aa0b95089"),
     ("H21, H32", "src/remote_runtime.rs", "try_queue", "aaae8cd502ab"),
-    ("H44", "src/remote_runtime/prompt_tracking.rs", "admit_and_track_prompt", "8abc579cf06d"),
+    ("H44", "src/remote_runtime/prompt_tracking.rs", "admit_and_track_prompt", "02f9fd9ba1f5"),
     ("H43", "src/remote_runtime/account_gate.rs", "subject", "7d7599696c08"),
     ("H43", "src/remote_runtime/account_gate.rs", "admits", "e130cc2eebb8"),
     ("H43", "src/remote_runtime/account_gate.rs", "brakes", "e3b4bdea5ef7"),

@@ -22,6 +22,18 @@ pub(super) async fn shown(directory: &Path, machine: &Machine) -> (Actors, Told)
 
 /// Nothing of the Machine is heard before the Hub knows its actors.
 async fn shown_with(directory: &Path, machine: &Machine, gate: &Gate) -> (Actors, Told) {
+    let (mut actors, told) = shown_apart(directory, machine, gate).await;
+    machine.hold_events(false);
+    actors.hub.reconnect(machine).await;
+    (actors, told)
+}
+
+/// The Machine holds its events, and nobody has connected to it yet.
+pub(super) async fn shown_apart(
+    directory: &Path,
+    machine: &Machine,
+    gate: &Gate,
+) -> (Actors, Told) {
     machine.hold_events(true);
     let hub = HubController::start_held(directory, machine, None, gate).await;
     let mut actors = Actors {
@@ -36,8 +48,6 @@ async fn shown_with(directory: &Path, machine: &Machine, gate: &Gate) -> (Actors
     told.show_all().unwrap();
     actors.run();
     tokio::time::sleep(LANE_LOOKED).await;
-    machine.hold_events(false);
-    actors.hub.reconnect(machine).await;
     (actors, told)
 }
 
@@ -375,14 +385,24 @@ async fn an_open_prompt_waits_for_the_output_that_the_machine_keeps() {
 
 /// Whether anything is left to decide, for the Hub's prompts and the actors'.
 pub(super) async fn look(actors: &Actors, evidence: &mut Evidence) -> bool {
-    let app = actors.hub.state();
+    let router = &actors.hub.state().runtime_router;
     let settled = |id: &str| {
-        let runtime = app.runtime_router.runtime(id);
+        let runtime = router.runtime(id);
         runtime.is_some_and(|runtime| runtime.inventory_settled())
     };
+    look_if(actors, evidence, settled).await
+}
+
+/// `settled`: whether what the Machine reports now counts as all it has.
+pub(super) async fn look_if(
+    actors: &Actors,
+    evidence: &mut Evidence,
+    settled: impl Fn(&str) -> bool,
+) -> bool {
+    let app = actors.hub.state();
     let (store, router) = (app.store.as_ref(), &app.runtime_router);
     let hub = LostHandoffs::default()
-        .settle(&app.hub, store, router, settled)
+        .settle(&app.hub, store, router, &settled)
         .await;
     assert_eq!(hub, None, "the Hub decides about a prompt of an actor");
     let sources = Sources {
@@ -391,6 +411,14 @@ pub(super) async fn look(actors: &Actors, evidence: &mut Evidence) -> bool {
         router,
     };
     !evidence.settle(&sources, settled).await
+}
+
+/// The Hub has heard that the turn is over.
+pub(super) async fn over(actors: &Actors) {
+    until("the end is heard", || {
+        actors.hub.hub().status("s") != Some(crate::core::Status::Busy)
+    })
+    .await;
 }
 
 pub(super) async fn settle(actors: &Actors) {

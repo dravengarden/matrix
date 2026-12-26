@@ -105,6 +105,7 @@ async fn only_a_person_gets_through_until_the_owner_releases() {
     let epoch = sent.epoch;
     let from_seq = None;
     desk.worker(Rule::Delivered { epoch, from_seq }).await;
+    desk.shows("mine").await;
     desk.worker(Rule::Over { epoch: Some(epoch) }).await;
     assert_eq!((desk.scalar(EFFECTS), desk.state().sent), (1, None));
 
@@ -158,6 +159,7 @@ async fn a_person_behind_a_held_prompt_is_offered_and_the_order_stays() {
     let epoch = desk.state().sent.unwrap().epoch;
     let from_seq = None;
     desk.worker(Rule::Delivered { epoch, from_seq }).await;
+    desk.shows("runs").await;
     // Nothing can leave at the end of the turn.
     let mut over = from_the_worker(Rule::Over { epoch: Some(epoch) });
     if let Command::Decide { open, .. } = &mut over {

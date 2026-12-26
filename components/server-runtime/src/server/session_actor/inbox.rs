@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
-    Command, Known, Refused, Reply, SessionActor, Text, Turn, dispatch, done, prompt_effect, timers,
+    Command, Known, Refused, Reply, SessionActor, Text, Turn, dispatch, done, entry, prompt_effect,
+    timers,
 };
 use crate::{
     actor_ledger::{Connection, CoreTx},
@@ -13,8 +14,8 @@ use crate::{
     core::MANAGED_CALL_CMID_PREFIX,
     matrix_session_rules::{
         session::{
-            Command as Rule, Context, Event, Facts, Input, LeaseAsk, NoticeRow, Refusal, Sent,
-            Stage, State,
+            Command as Rule, Context, Event, Facts, Input, LeaseAsk, NoticeRow, Refusal, Stage,
+            State,
         },
         work::{
             Answer, Command as ToSession, LeaseState, NoticeState, Refusal as NoWork, Role, Work,
@@ -49,15 +50,28 @@ impl Ended {
     /// Only a clear word counts as "not sent", and only for a prompt that still
     /// `leaves`: the actor of a held session already knows that it may have left
     /// before this ledger was copied, which the lane cannot see.
-    fn rule(&self, epoch: u64, leaves: bool) -> Rule {
+    fn rule(&self, epoch: u64, leaves: bool, open: bool) -> Rule {
         let says = |name| self.result.get(name).and_then(Value::as_bool);
+        let dropped = self.outcome == "not_applied" && says(dispatch::DROPPED) == Some(true);
+        // The word that the agent has it came first, and nothing was written.
+        if dropped && says(dispatch::SHOWN) == Some(true) {
+            let (retired, over) = (false, Some(epoch));
+            return if open {
+                Rule::Dropped { epoch, retired }
+            } else {
+                Rule::Over { epoch: over }
+            };
+        }
         match self.outcome.as_str() {
             "applied" => Rule::Delivered {
                 epoch,
                 from_seq: self.result.get(dispatch::FROM_SEQ).and_then(Value::as_u64),
             },
             _ if !leaves => Rule::Unconfirmed { epoch },
-            "not_applied" if says(dispatch::DROPPED) == Some(true) => Rule::Dropped { epoch },
+            _ if dropped => Rule::Dropped {
+                epoch,
+                retired: says(dispatch::RETIRED) == Some(true),
+            },
             "not_applied" => Rule::Returned {
                 epoch,
                 keeps_request: says(dispatch::KEEPS_REQUEST).unwrap_or(true),
@@ -94,6 +108,8 @@ enum InTrash {
 
 /// When such a timer comes again. Nobody tells the actor of the end.
 const RESERVED_MS: i64 = 2_000;
+/// The same for one that may not enter.
+const CLOSED_MS: i64 = 60_000;
 
 impl SessionActor {
     fn in_trash(
@@ -332,6 +348,14 @@ impl Rows {
         })
     }
 
+    /// The session has this notice or this lease, so it hears a repeat.
+    pub fn is_known(&self, command: &ToSession) -> bool {
+        match command {
+            ToSession::Lease { .. } => self.lease != LeaseState::Unknown,
+            _ => self.notice.is_some(),
+        }
+    }
+
     pub fn rule(self, command: ToSession, reports: bool) -> (Rule, Option<Text>) {
         let Self {
             lease: stored,
@@ -537,7 +561,15 @@ impl SessionActor {
                     }
                 }
                 let retires = self.hub.as_ref().is_some_and(|hub| hub.wakes_itself(id));
-                (turn, due.rule(id, retires), None)
+                let rule = due.rule(id, retires);
+                if let Err(refused) = self.may_enter(id, entry::of_rule(&rule, None, false)) {
+                    // It keeps its time and comes again.
+                    tracing::warn!(session = id, %refused, "a timer waits");
+                    let mut later = Decision::keep(done());
+                    later.wakes = vec![(now_ms + CLOSED_MS, payload)];
+                    return Ok(later);
+                }
+                (turn, rule, None)
             }
             Delivered::Effect { payload } => {
                 let ended = Ended::deserialize(&payload)?;
@@ -552,8 +584,9 @@ impl SessionActor {
                 let unstarted = ended.result.get(UNSTARTED).and_then(Value::as_bool);
                 turn.unstarted = unstarted == Some(true);
                 let sent = turn.before.sent.as_ref();
-                let leaves = |sent: &Sent| sent.epoch == epoch && sent.stage == Stage::Leaving;
-                let rule = ended.rule(epoch, sent.is_some_and(leaves));
+                let sent = sent.filter(|sent| sent.epoch == epoch);
+                let leaves = sent.is_some_and(|sent| sent.stage == Stage::Leaving);
+                let rule = ended.rule(epoch, leaves, sent.is_some());
                 (turn, rule, None)
             }
             Delivered::Message { from, payload } => {
@@ -584,6 +617,12 @@ impl SessionActor {
                         ToSession::Tell { ends, .. } => *ends = None,
                         _ => return Ok(Decision::keep(done())),
                     }
+                }
+                if !known.work.is_known(&command)
+                    && let Err(refused) = self.may_enter(id, entry::of_work(&command))
+                {
+                    tracing::warn!(session = id, from, %refused, "work is not taken");
+                    return refuse(id, &command, NoWork::Reserved);
                 }
                 let (rule, text) = known.work.rule(command, true);
                 (turn, rule, text)

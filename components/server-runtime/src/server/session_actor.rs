@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use matrix_codeact_runtime::bluegreen_pool::PoolBackend;
+use tokio::sync::mpsc::UnboundedSender;
 
 use crate::actor_ledger::{
     Connection, EffectClass, LocalCas, PromptPayer, Source, TransitionPriority, prompts_held,
@@ -17,7 +18,8 @@ use crate::actor_runtime::{
 };
 use crate::agent_model::NoticeKind;
 use crate::core::{
-    ActorView, ActorWay, Hub, MANAGED_CALL_CMID_PREFIX, attempt_cmid, is_attempt_cmid,
+    ActorView, ActorWay, Hub, MANAGED_CALL_CMID_PREFIX, attempt_cmid, attempt_parts,
+    is_attempt_cmid,
 };
 use crate::home_admission::AdmissionOrigin;
 use crate::matrix_session_rules::{
@@ -30,6 +32,7 @@ use crate::matrix_session_rules::{
     transfer::Record,
     work::{Answer, Command as ToSession, LeaseState, Refusal as NoWork, Work},
 };
+use crate::server::{delivery_checks::ChangedNotice, delivery_trial::Route};
 use crate::session_rows::{self as rows, Body, ClientId, PromptKey, SessionTables, Use};
 use crate::superagent::DispatchContext;
 
@@ -38,6 +41,7 @@ pub mod commands;
 pub mod deleting;
 mod desk;
 pub mod dispatch;
+pub mod entry;
 pub mod evidence;
 pub mod import;
 mod inbox;
@@ -49,6 +53,8 @@ pub mod service;
 mod shown;
 mod timers;
 pub mod transfers;
+
+use entry::Entry;
 
 const PREFIX: &str = "session:";
 /// A client that could not deliver a prompt saves it as a draft, whose message
@@ -159,6 +165,11 @@ pub struct Known {
     brings_hold: bool,
     /// For [`Rule::CameBack`], see [`rows::ended`].
     ended: bool,
+    /// The same: the transcript shows it, so it was used after all.
+    shown: bool,
+    /// The item that left under the message ID of [`Rule::Shown`], if that names an
+    /// attempt.
+    left: Option<String>,
     work: inbox::Rows,
     /// For [`Rule::Transfer`].
     transfer: transfers::Known,
@@ -169,6 +180,9 @@ pub struct SessionActor {
     hub: Option<Hub>,
     /// A timer whose time is before this found no process.
     started_ms: i64,
+    entry: Option<Entry>,
+    /// Hears of every notice that a commit changed.
+    changes: Option<UnboundedSender<ChangedNotice>>,
 }
 
 impl SessionActor {
@@ -178,7 +192,31 @@ impl SessionActor {
             cas,
             hub: None,
             started_ms: chrono::Utc::now().timestamp_millis(),
+            entry: None,
+            changes: None,
         }
+    }
+
+    /// New work comes in only where this lets it.
+    #[must_use]
+    pub fn guarded_by(self, entry: Entry) -> Self {
+        let entry = Some(entry);
+        Self { entry, ..self }
+    }
+
+    /// Say after each commit which notices it changed. Only the rows count: a word can
+    /// be lost.
+    #[must_use]
+    pub fn tell_changes_to(self, changes: UnboundedSender<ChangedNotice>) -> Self {
+        let changes = Some(changes);
+        Self { changes, ..self }
+    }
+
+    fn may_enter(&self, id: &str, route: Option<Route<'_>>) -> Result<()> {
+        let (Some(entry), Some(route)) = (&self.entry, route) else {
+            return Ok(());
+        };
+        entry(id, route).map_err(anyhow::Error::new)
     }
 
     /// Show the readers of the Hub what the actors commit.
@@ -303,6 +341,34 @@ impl SessionActor {
             hub.show_actor(&id, Some(view));
             hub.show_actor_rows(&id, rows);
             hub.hear_actor(&id, &events);
+            hub.repeat_echo(&id);
+        }))
+    }
+
+    /// Tell whoever follows the notices, after the readers of the Hub.
+    fn after(
+        &self,
+        id: &str,
+        generation: u64,
+        shown: Option<AfterCommit>,
+        changed: Vec<(String, u64)>,
+    ) -> Option<AfterCommit> {
+        let Some(changes) = self.changes.clone().filter(|_| !changed.is_empty()) else {
+            return shown;
+        };
+        let session = id.to_owned();
+        Some(Box::new(move || {
+            if let Some(shown) = shown {
+                shown();
+            }
+            for (notice, revision) in changed {
+                let _ = changes.send(ChangedNotice {
+                    session: session.clone(),
+                    generation,
+                    notice,
+                    revision,
+                });
+            }
         }))
     }
 }
@@ -315,6 +381,7 @@ pub(crate) fn view(session: &str, generation: Option<u64>, state: &State) -> Act
             generation: generation?,
             epoch: sent.epoch,
             sought: sought(session, generation?, sent),
+            item: sent.item.id.clone(),
             origin: dispatch::left_as(&sent.item),
             stage: sent.stage,
         })
@@ -395,6 +462,8 @@ impl RustActor for SessionActor {
             request: None,
             texts: shown::Texts::new(),
             ended: false,
+            shown: false,
+            left: None,
             work: inbox::Rows::default(),
             transfer: transfers::Known::default(),
         };
@@ -472,6 +541,19 @@ impl RustActor for SessionActor {
             Rule::SendDraft { .. } | Rule::SendAllDrafts { .. } | Rule::WrapUp { .. } => {
                 known.messages = rows::all_used(db, id)?;
             }
+            Rule::Shown { cmid, .. } => {
+                if let Some((session, generation, epoch)) = attempt_parts(cmid)
+                    && session == id
+                    && known.generation == Some(generation)
+                {
+                    let key = PromptKey {
+                        session,
+                        generation,
+                        epoch,
+                    };
+                    known.left = rows::item_of(db, key)?;
+                }
+            }
             Rule::CameBack { epoch, new, .. } => {
                 if let Some(generation) = known.generation {
                     let key = PromptKey {
@@ -481,6 +563,11 @@ impl RustActor for SessionActor {
                     };
                     known.ended = rows::ended(db, key)?;
                 }
+                let echoed = |cmid: &String| {
+                    let hub = self.hub.as_ref();
+                    hub.is_some_and(|hub| hub.is_cmid_already_echoed(id, cmid))
+                };
+                known.shown = echoed(&new.id) || new.cmid.as_ref().is_some_and(echoed);
                 if let Some(cmid) = &new.cmid {
                     let again = rows::used(db, id, cmid, Use::Now)?;
                     known.messages.extend(again.then(|| cmid.clone()));
@@ -523,9 +610,11 @@ impl RustActor for SessionActor {
                 self.moves(id, call.now_ms, state, *step, &known)
             }
             ActorInput::Command(command @ Command::Supervise { .. }) => {
+                self.may_enter(id, Some(Route::Other("supervise")))?;
                 self.supervise(id, call.now_ms, state, command, known)
             }
             ActorInput::Command(Command::Change(brought)) => {
+                self.may_enter(id, Some(Route::Other("change the agent")))?;
                 self.takes_over(id, call.now_ms, state, *brought, known)
             }
             ActorInput::Command(Command::Show) => {
@@ -562,28 +651,23 @@ impl RustActor for SessionActor {
                     before: self.before(id, state)?,
                 };
                 turn.may_be(&rule)?;
-                // The row says it, and not the caller.
-                match &mut rule {
-                    Rule::CameBack { stored, .. } => *stored = known.work.notice,
-                    // A program's retry after the one automatic start is
-                    // another start, whatever the last prompt was.
-                    Rule::SubmitFirst { new, by, .. }
-                        if again && !by.is_owner() && turn.before.restart.is_some() =>
-                    {
-                        new.kind = Kind::Timer;
-                    }
-                    Rule::Lease { .. }
-                    | Rule::Tell { .. }
-                    | Rule::Untell { .. }
-                    | Rule::Round { .. }
-                    | Rule::Drop { .. } => {
-                        bail!("work is asked for in its own words")
-                    }
-                    _ => {}
-                }
+                turn.completes(&mut rule, known.work.notice, again)?;
                 let old = matches!(rule, Rule::CameBack { .. }) && !known.ended;
                 ensure!(!old, Refused(Refusal::NotCurrent));
-                let rule = known.transfer.tell(rule)?;
+                if let Rule::CameBack { new, .. } = &rule
+                    && known.shown
+                {
+                    let cmid = new.cmid.clone().unwrap_or_else(|| new.id.clone());
+                    let events = vec![Event::Duplicate { cmid }];
+                    return Ok(Decision::keep(Reply::Done { events, sent: None }));
+                }
+                // The answer to a repeat is that of before.
+                let repeated = |cmid: String| known.messages.contains(&cmid);
+                if !claimed(&rule, again).is_some_and(repeated) {
+                    self.may_enter(id, entry::of_rule(&rule, text.as_ref(), again))?;
+                }
+                let mut rule = known.transfer.tell(rule)?;
+                turn.names_its_item(&mut rule, known.left);
                 if let Some(cmid) = turn.kept(&rule, &known.messages) {
                     let events = vec![Event::Duplicate { cmid }];
                     return Ok(Decision::keep(Reply::Done { events, sent: None }));
@@ -618,6 +702,9 @@ impl RustActor for SessionActor {
                     now_ms: call.now_ms,
                     before: self.before(id, state)?,
                 };
+                if !known.work.is_known(&command) {
+                    self.may_enter(id, entry::of_work(&command))?;
+                }
                 let (rule, text) = known.work.rule(command, false);
                 let input = Input {
                     facts: Facts {
@@ -920,6 +1007,39 @@ impl Turn<'_> {
         Ok(())
     }
 
+    /// What the caller cannot say of its rule.
+    fn completes(&self, rule: &mut Rule, row: Option<NoticeRow>, again: bool) -> Result<()> {
+        match rule {
+            // The row says it, and not the caller.
+            Rule::CameBack { stored, .. } => *stored = row,
+            // A program's retry after the one automatic start is another start,
+            // whatever the last prompt was.
+            Rule::SubmitFirst { new, by, .. }
+                if again && !by.is_owner() && self.before.restart.is_some() =>
+            {
+                new.kind = Kind::Timer;
+            }
+            Rule::Lease { .. }
+            | Rule::Tell { .. }
+            | Rule::Untell { .. }
+            | Rule::Round { .. }
+            | Rule::Drop { .. } => bail!("work is asked for in its own words"),
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// An echo under the ID of an attempt is that of the item that `left` with it.
+    fn names_its_item(&self, rule: &mut Rule, left: Option<String>) {
+        if let Rule::Shown { cmid, origin } = rule
+            && let Some(item) = left
+            // A draft knows what it left under.
+            && self.before.drafts.iter().all(|draft| draft.id != item)
+        {
+            (*cmid, *origin) = (item, None);
+        }
+    }
+
     /// The message ID of a saved draft whose prompt the session has or had:
     /// the client lost only the word of it.
     fn kept(&self, rule: &Rule, known: &[String]) -> Option<String> {
@@ -1086,6 +1206,11 @@ impl Turn<'_> {
             texts,
             out.events.clone(),
         );
+        let told = changes.iter().filter_map(|change| match change {
+            Change::Notice { notice, row } => Some((notice.clone(), row.revision)),
+            _ => None,
+        });
+        let after = (self.actor).after(self.id, self.generation, after, told.collect());
         let messages = self.reports(&out.events)?;
         let reply = match &self.asked {
             Some(asked) => Reply::Worked {

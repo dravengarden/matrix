@@ -304,7 +304,15 @@ fn a_release_sends_nothing_and_a_resume_only_the_rest() {
             let epoch = next.as_ref().unwrap().state.sent.as_ref().unwrap().epoch;
             state = next.unwrap().state;
             left.push(id);
-            state = decide(&state, Command::Dropped { epoch }).unwrap().state;
+            state = decide(
+                &state,
+                Command::Dropped {
+                    epoch,
+                    retired: false,
+                },
+            )
+            .unwrap()
+            .state;
             command = RETRY;
         }
         assert_eq!(left, rest);

@@ -123,6 +123,10 @@ pub struct Steered {
     /// Its sender took it back meanwhile. It goes if the agent did not get it.
     #[serde(default)]
     pub cancelled: bool,
+    /// The agent showed it meanwhile, from this message or from an earlier attempt.
+    /// It never leaves by itself again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shown: bool,
 }
 
 /// A message that was to end a turn, and whose sender is gone. It may have

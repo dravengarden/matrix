@@ -99,6 +99,7 @@ async fn bring_about(desk: &mut Desk, fate: Fate) {
             .await;
             let turn = "turn-1".to_owned();
             desk.worker(Rule::TurnStarted { turn: turn.clone() }).await;
+            desk.shows(CLICK).await;
             let turn = Some(turn);
             desk.worker(Rule::TurnEnded { turn, normal: true }).await;
         }

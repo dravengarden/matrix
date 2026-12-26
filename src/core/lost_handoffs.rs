@@ -97,6 +97,16 @@ fn has_ledger(cmid: &str) -> bool {
         || (Hub::tracks_delivery(cmid) && !Hub::is_client_cmid(cmid))
 }
 
+impl Handoff {
+    /// Whether somebody else finds out what became of it. An actor has every prompt
+    /// that it sends as its own, whoever wrote it, except one of the superagent, which
+    /// is never sent again.
+    fn has_keeper(&self) -> bool {
+        let supervised = || self.cmid.starts_with(crate::superagent::PROMPT_PREFIX);
+        has_ledger(&self.cmid) && (self.actor_attempt.is_none() || supervised())
+    }
+}
+
 /// Such a prompt, as its in-flight record has it.
 pub struct LostHandoff {
     pub session: SessionMeta,
@@ -143,16 +153,16 @@ impl Hub {
             let ours = serde_json::from_value::<Handoff>(row.prompt).ok();
             let ours = ours.filter(|handoff| {
                 handoff.dispatch_boot_id.as_deref() == Some(self.boot_id())
-                    && (!has_ledger(&handoff.cmid) || is_runtime_ledger_notice_cmid(&handoff.cmid))
+                    && (!handoff.has_keeper() || is_runtime_ledger_notice_cmid(&handoff.cmid))
             });
             if let Some(handoff) = ours
                 && !waits(&row.command_id)
             {
                 let key = (session_id.to_owned(), row.command_id);
                 if self.inner.left_handoffs.commands.lock().insert(key) {
-                    let notice = has_ledger(&handoff.cmid);
-                    found |= !notice;
-                    notices |= notice;
+                    // The notice of an actor is both: its actor asks for it too.
+                    found |= !handoff.has_keeper();
+                    notices |= is_runtime_ledger_notice_cmid(&handoff.cmid);
                 }
             }
         }
@@ -208,7 +218,10 @@ impl Hub {
     pub fn lost_handoffs(&self) -> Vec<LostHandoff> {
         let mut sessions = self.session_list();
         sessions.retain(|session| !self.is_actor_session(&session.id));
-        self.lost_in(sessions)
+        let mut lost = self.lost_in(sessions);
+        // The session came back from its actor, which kept what was open.
+        lost.retain(|lost| !has_ledger(lost.cmid()));
+        lost
     }
 
     /// The same for the session of an actor. What becomes of them is up to it.
@@ -248,7 +261,7 @@ impl Hub {
                 };
                 let left = self.is_left(&session.id, &row.command_id);
                 let ours = handoff.dispatch_boot_id.as_deref() == Some(self.boot_id());
-                if (ours && !left) || has_ledger(&handoff.cmid) {
+                if (ours && !left) || handoff.has_keeper() {
                     continue;
                 }
                 let one = LostHandoff {

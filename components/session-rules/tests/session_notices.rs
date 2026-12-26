@@ -131,6 +131,12 @@ impl World {
         .unwrap();
     }
 
+    /// The agent shows the prompt with this message ID.
+    fn shown(&mut self, cmid: &str) {
+        let (cmid, origin) = (cmid.to_owned(), None);
+        self.give(Command::Shown { cmid, origin }).unwrap();
+    }
+
     fn back(&mut self, epoch: u64) -> Decided {
         self.give(Command::Returned {
             epoch,
@@ -209,6 +215,8 @@ fn a_notice_is_told_once_and_each_step_is_reported_once() {
         })
         .unwrap();
     assert_eq!(world.said("a"), [said(SENT, 3)]);
+    world.shown("a");
+    assert_eq!(world.said("a"), []);
     world.give(Command::Over { epoch: Some(1) }).unwrap();
     assert_eq!(world.said("a"), [said(OVER, 4)]);
     world.tell("a");
@@ -269,6 +277,7 @@ fn a_notice_that_waits_is_taken_back_and_the_next_one_leaves() {
     );
     world.untell("a");
     assert_eq!(world.said("a"), [said(Answer::Late, 3)]);
+    world.shown("a");
     world.give(Command::Over { epoch: Some(1) }).unwrap();
     assert_eq!(world.said("a"), [said(OVER, 4)]);
     assert_eq!(world.sent.len(), 1);
@@ -301,6 +310,7 @@ fn a_late_untell_holds_when_the_notice_comes_back() {
             from_seq: None,
         })
         .unwrap();
+    world.shown("c");
     world.give(Command::Over { epoch: Some(3) }).unwrap();
     for (name, untold) in [("c", true), ("d", false)] {
         if name == "d" {
@@ -311,6 +321,7 @@ fn a_late_untell_holds_when_the_notice_comes_back() {
                     from_seq: None,
                 })
                 .unwrap();
+            world.shown("d");
             world.give(Command::Over { epoch: Some(4) }).unwrap();
         } else {
             world.untell("c");
@@ -375,7 +386,9 @@ fn the_turn_is_over_only_for_a_notice_that_arrived() {
             from_seq: None,
         })
         .unwrap();
-    assert_eq!(world.said("a"), [said(OVER, 3)]);
+    assert_eq!(world.said("a"), [said(SENT, 3)]);
+    world.shown("a");
+    assert_eq!(world.said("a"), [said(OVER, 4)]);
 }
 
 #[test]
@@ -412,6 +425,7 @@ fn a_notice_that_joins_the_turn_is_over_with_it() {
             (false, false) => NoticeState::Waiting,
         };
         assert_eq!(world.said("a"), [said(expected, 3)], "{case}");
+        world.shown("p");
         world.give(Command::Over { epoch: Some(1) }).unwrap();
         let sent = usize::from(!delivered && !untold);
         assert_eq!(world.sent.len(), 1 + sent, "{case}");
@@ -660,6 +674,7 @@ fn a_call_has_one_prompt_and_needs_its_lease() {
         .give(Command::Delivered { epoch: 1, from_seq })
         .unwrap();
     assert_eq!(round(&world), RoundState::Started { from_seq: 7 });
+    world.shown("m-a");
     world.give(Command::Over { epoch: Some(1) }).unwrap();
     assert_eq!(round(&world), RoundState::Started { from_seq: 7 });
     world.said("m-a");
@@ -733,6 +748,7 @@ enum Step {
     Delivered,
     Unconfirmed,
     NoTrace,
+    Shown,
     Over,
     Pause(bool),
     Clear,
@@ -752,6 +768,7 @@ fn step() -> impl Strategy<Value = Step> {
         3 => Just(Step::Delivered),
         1 => Just(Step::Unconfirmed),
         1 => Just(Step::NoTrace),
+        3 => Just(Step::Shown),
         3 => Just(Step::Over),
         1 => any::<bool>().prop_map(Step::Pause),
         1 => Just(Step::Clear),
@@ -806,6 +823,7 @@ proptest! {
                     own: on_its_way.iter().cloned().collect(),
                     absent: on_its_way.into_iter().collect(),
                     }),
+                Step::Shown => world.give(Command::Shown { cmid: on_its_way.unwrap_or_default(), origin: None }),
                 Step::Over => world.give(Command::Over { epoch }),
                 Step::Pause(on) => world.give(Command::Pause { on: *on }),
                 Step::Clear => {

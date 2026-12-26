@@ -71,6 +71,8 @@ pub struct ActorWay {
     pub epoch: u64,
     /// The message IDs under which it may have left.
     pub sought: Vec<String>,
+    /// The actor's own name for it, which no other prompt has.
+    pub item: String,
     /// Under its own message ID it leaves only as this. When the ID belongs to
     /// a prompt of another origin, it leaves under that of the attempt.
     pub origin: DeliveryOrigin,
@@ -127,6 +129,8 @@ pub(super) struct ActorSessions {
     /// The Hub's number of what holds a session's slot, and the actor's number
     /// of the same prompt. None: the worker had it before this process.
     pub(super) slots: HashMap<String, (u64, Option<u64>)>,
+    /// Generation and epoch of the last prompt whose echo the actor heard of.
+    pub(super) told_shown: HashMap<String, (u64, u64)>,
     /// The last prompt that each actor sent through this process.
     pub(super) last: HashMap<String, hub_actor_evidence::Attempt>,
     /// Returned prompts that their actors have not stored yet, by session and
@@ -200,6 +204,7 @@ impl Hub {
         actors.views.remove(session_id);
         actors.rows.remove(session_id);
         actors.slots.remove(session_id);
+        actors.told_shown.remove(session_id);
         actors.last.remove(session_id);
         actors.clears.remove(session_id);
         actors

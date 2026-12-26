@@ -444,6 +444,21 @@ pub fn decided(db: &Connection, key: PromptKey<'_>) -> Result<Option<Decided>> {
         .optional()?)
 }
 
+/// The item that left as this prompt.
+///
+/// # Errors
+/// When the ledger cannot be read.
+pub fn item_of(db: &Connection, key: PromptKey<'_>) -> Result<Option<String>> {
+    Ok(db
+        .query_row(
+            "SELECT item_id FROM core_session_prompts
+             WHERE session_id=? AND generation=? AND epoch=?",
+            params![key.session, key.generation, key.epoch],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
 /// Which prompts count as a use of their message ID. One that returned never
 /// does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

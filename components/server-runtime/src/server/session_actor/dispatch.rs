@@ -270,6 +270,7 @@ impl Prompts {
             }))),
             ActorPromptEnd::Dropped => Ok(not_applied(json!({DROPPED: true}))),
             ActorPromptEnd::Retired => Ok(not_applied(json!({DROPPED: true, RETIRED: true}))),
+            ActorPromptEnd::Shown => Ok(not_applied(json!({DROPPED: true, SHOWN: true}))),
             ActorPromptEnd::Unconfirmed { reason } => bail!(reason),
         }
     }

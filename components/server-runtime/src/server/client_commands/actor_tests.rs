@@ -217,6 +217,13 @@ impl Desk {
         self.tell(&from_the_worker(rule)).await;
     }
 
+    /// The agent shows the prompt that has this message ID. Only then its place is
+    /// free at the end of its turn.
+    async fn shows(&mut self, cmid: &str) {
+        let (cmid, origin) = (cmid.to_owned(), None);
+        self.worker(Rule::Shown { cmid, origin }).await;
+    }
+
     /// What the actor hears of its worker by and by.
     pub(in crate::server) fn later(
         &self,
@@ -552,6 +559,7 @@ impl Desk {
         if let Some(leaves) = way.of_the_hub.take() {
             way.arrived += 1;
             let epoch = self.state().sent.expect("both sent one").epoch;
+            let shown = leaves.cmid.clone();
             drop(leaves);
             self.hub().clear_resource_wait_unless_held(HUB);
             self.worker(Rule::Delivered {
@@ -562,6 +570,13 @@ impl Desk {
             self.both(Status::Busy, None, stop::Reason::Other).await;
             self.hub().note_turn_started(HUB, &turn);
             self.worker(Rule::TurnStarted { turn }).await;
+            if let Some(cmid) = shown {
+                let update = json!({"sessionUpdate": "user_message_chunk",
+                    "content": {"type": "text", "text": "shown"}});
+                let event = crate::core::Event::Update { update };
+                self.hub().push_tagged(HUB, event, Some(cmid.clone()));
+                self.shows(&cmid).await;
+            }
             return;
         }
         match dice.roll(5) {
@@ -785,11 +800,12 @@ async fn a_repeated_command_has_one_effect() {
     desk.host.shutdown().await.unwrap();
 }
 
-/// The prompt was shown as `cmid`, and then the session failed.
+/// The prompt was shown, as `cmid` in the Hub, and then the session failed.
 async fn fails_after(desk: &mut Desk, cmid: &str) {
-    let epoch = desk.state().sent.unwrap().epoch;
-    let from_seq = None;
+    let sent = desk.state().sent.unwrap();
+    let (epoch, from_seq) = (sent.epoch, None);
     desk.worker(Rule::Delivered { epoch, from_seq }).await;
+    desk.shows(&sent.item.cmid.unwrap()).await;
     let update = json!({"sessionUpdate": "user_message_chunk",
         "content": {"type": "text", "text": "wake"}});
     let event = crate::core::Event::Update { update };
