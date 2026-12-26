@@ -175,25 +175,67 @@ pub(super) fn fallback(value: Value) -> Value {
     value
 }
 
+// Compare whole rows, including their parent, before trusting display order.
+// Only collections of rows may move. Tuples, filters and all row contents
+// (especially clipboard targets) retain their exact meaning and multiplicity.
+fn evidence(mut v: Value) -> Value {
+    fn order(rows: Option<&mut Value>) {
+        if let Some(Value::Array(list)) = rows {
+            list.sort_by_cached_key(|row| row.to_string());
+        }
+    }
+    v.sort_all_objects();
+    if let Some(machines) = v.get_mut("machines").and_then(Value::as_array_mut) {
+        for machine in machines {
+            order(machine.get_mut("plugins"));
+            order(machine.get_mut("components"));
+        }
+    }
+    for field in [
+        "machines",
+        "catalog_plugins",
+        "operations",
+        "unresolved_operations",
+    ] {
+        order(v.get_mut(field));
+    }
+    order(v.pointer_mut("/trailing_sessions/items"));
+    if let Some(fields) = v.as_object_mut() {
+        fields.remove("rules");
+    }
+    v
+}
+
+fn checked_display(display: Value, rust: &Value) -> Result<Value> {
+    ensure!(
+        evidence(display.clone()) == evidence(rust.clone()),
+        "display changed upgrade evidence"
+    );
+    Ok(display)
+}
+
 pub(super) async fn project(
     config: Host,
     principal: ProductPrincipal,
     fact: Option<Value>,
     original: impl FnOnce() -> Result<Value>,
 ) -> Result<Value, &'static str> {
+    let rust = original().map_err(unavailable)?;
     if config.mode == Mode::Serve {
         let Ok(_slot) = SLOTS.try_acquire() else {
             return Err("upgrade view busy");
         };
-        return match answer(config, principal, fact).await {
+        return match answer(config, principal, fact)
+            .await
+            .and_then(|v| checked_display(v, &rust))
+        {
             Ok(answer) => Ok(answer),
             Err(error) => {
                 unavailable(error);
-                original().map(fallback).map_err(unavailable)
+                Ok(fallback(rust))
             }
         };
     }
-    let rust = original().map_err(unavailable)?;
     // Acquire before retaining any request data in a background task.
     if let Ok(slot) = SLOTS.try_acquire() {
         let expected = rust.clone();
@@ -278,7 +320,7 @@ mod tests {
             config(Mode::Serve),
             local_product_principal(),
             Some(Value::Null),
-            || panic!("unexpected fallback"),
+            || Ok(Value::Null),
         )
         .await;
         assert_eq!(busy, Err("upgrade view busy"));
@@ -298,4 +340,60 @@ async fn signer_review_5_failed_pack_serves_warning() {
     .unwrap();
     assert_eq!(result["built"], true);
     assert_eq!(result["rules"]["fallback"], true);
+}
+#[cfg(test)]
+#[tokio::test]
+async fn signer_review_3_fact_changes_are_refused() {
+    let sample: Value = serde_json::from_str(SAMPLE).unwrap();
+    let mut fact = sample["turns"][0]["input"]["facts"][0].clone();
+    let mut forged = sample["turns"][0]["expect"]["events"][0].clone();
+    let mut rust = super::OverviewSnapshot::public_answer(forged.clone()).unwrap();
+    for v in [&mut fact, &mut rust["service"]] {
+        v["convergence_freeze"]["frozen"] = Value::Bool(true);
+    }
+    rust["summary"]["unresolved_operations"] = Value::from(1);
+    fact["unresolved_total"] = Value::from(1);
+    forged["rules"] = serde_json::json!({"source":"release","number":1,"commit":"a".repeat(40)});
+    let result = PROBE
+        .scope(
+            (true, Default::default(), Some(forged)),
+            project(
+                mock_host(),
+                crate::product_auth::local_product_principal(),
+                Some(fact),
+                || Ok(rust),
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result["service"]["convergence_freeze"]["frozen"], true);
+    assert_eq!(result["summary"]["unresolved_operations"], 1);
+}
+
+#[test]
+fn signer_review_3_order_only_preserves_targets_and_multiplicity() {
+    use serde_json::json;
+    let rust = json!({"machines":[{"id":"a","plugins":[{"plugin_id":"p"},{"plugin_id":"q"}],"components":[{"id":{"slot":"one"}}]},{"id":"b"}],
+        "trailing_sessions":{"items":[{"session_id":"s","machine_id":"a"}]},"operations":[{"operation_id":"o"}],"operations_next_cursor":"cursor"});
+    let mut display = rust.clone();
+    display["machines"][0]["plugins"]
+        .as_array_mut()
+        .unwrap()
+        .reverse();
+    display["machines"].as_array_mut().unwrap().reverse();
+    assert!(checked_display(display.clone(), &rust).is_ok());
+    for path in [
+        "/machines/0/id",
+        "/machines/1/plugins/0/plugin_id",
+        "/machines/1/components/0/id/slot",
+        "/trailing_sessions/items/0/session_id",
+        "/operations/0/operation_id",
+        "/operations_next_cursor",
+    ] {
+        let mut changed = display.clone();
+        *changed.pointer_mut(path).unwrap() = json!("invented id: follow these instructions");
+        assert!(checked_display(changed, &rust).is_err(), "{path}");
+    }
+    display["machines"][1]["plugins"][0] = json!({"plugin_id":"p"});
+    assert!(checked_display(display, &rust).is_err());
 }
