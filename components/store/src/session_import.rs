@@ -112,6 +112,8 @@ pub const SETTINGS: &[(&str, Setting)] = {
         (keys::SESSION_SOL_DELEGATION_DELIVERY_PREFIX, Stays),
         // The Hub has the Trash, also for the session of an actor.
         (keys::SESSION_TRASHED_WITH_PREFIX, Stays),
+        // The retention reads it there, whoever has the queue.
+        (keys::PERSON_TRASH_SESSION_PREFIX, Stays),
         (
             keys::SESSION_WAITING_MOVES_PREFIX,
             Settled(|value| open(value, Refusal::DraftTransfer)),

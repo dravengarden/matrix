@@ -315,13 +315,16 @@ enum OperatorCommand {
     },
     /// Show what the main Store and the ledger have of a session that a start
     /// left out because they contradict each other. With --keep, settle it:
-    /// nothing is deleted or sent, and it comes back at the next start.
+    /// nothing is sent, and it comes back at the next start. Nothing is deleted
+    /// either, except with `deleted`.
     HeldSession {
         #[arg(long)]
         session: String,
         /// `hub` for the rows of the main Store, whose queue then waits for you,
-        /// or `actor` for the ledger.
-        #[arg(long, value_parser = ["hub", "actor"])]
+        /// or `actor` for the ledger. `deleted` if the ledger has deleted it for good
+        /// and it stays so: its rows here go, its worktree and native
+        /// conversations stay.
+        #[arg(long, value_parser = ["hub", "actor", "deleted"])]
         keep: Option<String>,
     },
     /// Show why no session sends anything: the ledger with their actors is gone.

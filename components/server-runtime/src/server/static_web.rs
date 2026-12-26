@@ -33,32 +33,64 @@ pub async fn api_artifact(
         return StatusCode::NOT_FOUND.into_response();
     };
     match tokio::fs::read(path).await {
-        Ok(bytes) => {
-            let content_type = mime_guess::from_path(&name)
-                .first_or_octet_stream()
-                .to_string();
-            (
-                [
-                    (header::CONTENT_TYPE, content_type),
-                    (
-                        header::CACHE_CONTROL,
-                        "private, max-age=31536000, immutable".to_owned(),
-                    ),
-                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
-                    (
-                        header::CONTENT_SECURITY_POLICY,
-                        web_security::UNTRUSTED_BYTES_CSP.to_owned(),
-                    ),
-                ],
-                bytes,
-            )
-                .into_response()
-        }
+        Ok(bytes) => artifact_response(&name, bytes),
         Err(error) => {
             tracing::warn!(%error, artifact = %name, "reading artifact failed");
             StatusCode::NOT_FOUND.into_response()
         }
     }
+}
+
+/// The same authenticated route for a Home with an image reader. Kept
+/// unregistered until the format is released.
+pub async fn api_home_artifact(
+    State(reader): State<crate::store::ImageReader>,
+    Extension(_authenticated): Extension<AuthenticatedProductRequest>,
+    Path(name): Path<String>,
+) -> Response {
+    match reader.read(&name).await {
+        Ok(Some(bytes)) => artifact_response(&name, bytes),
+        Ok(None) => StatusCode::NOT_FOUND.into_response(),
+        Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+}
+
+fn artifact_response(name: &str, bytes: Vec<u8>) -> Response {
+    let content_type = mime_guess::from_path(name)
+        .first_or_octet_stream()
+        .to_string();
+    (
+        [
+            (header::CONTENT_TYPE, content_type),
+            (
+                header::CACHE_CONTROL,
+                "private, max-age=31536000, immutable".to_owned(),
+            ),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                web_security::UNTRUSTED_BYTES_CSP.to_owned(),
+            ),
+        ],
+        bytes,
+    )
+        .into_response()
+}
+
+#[test]
+fn image_download_keeps_private_immutable_headers() {
+    let response = artifact_response(&format!("{}.png", "a".repeat(64)), vec![1, 2, 3]);
+    let headers = response.headers();
+    assert_eq!(headers[header::CONTENT_TYPE], "image/png");
+    assert_eq!(
+        headers[header::CACHE_CONTROL],
+        "private, max-age=31536000, immutable"
+    );
+    assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+    assert_eq!(
+        headers[header::CONTENT_SECURITY_POLICY],
+        web_security::UNTRUSTED_BYTES_CSP
+    );
 }
 
 pub async fn plugin_release_artifact(

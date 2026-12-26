@@ -31,7 +31,7 @@ import { ConfirmSheet } from "../Sheet";
 import type { QueuedMessage } from "../store/types";
 import { desktopSize, glyphSize } from "../surface/desktopSize";
 import type { useReliableTouchTap } from "../useReliableTouchTap";
-import { isRecoveryDraftId, MAY_BE_RUNNING } from "../wrapUpDelivery";
+import { isRecoveryDraftId, recoveryDraftLabel } from "../wrapUpDelivery";
 import { DesktopContextShortcut } from "./PendingComposeBar";
 import { ROW_ACTIONS_INLINE } from "./pendingRowHelpers";
 
@@ -342,7 +342,7 @@ export function PendingRowReadView({
         )}
         {kind === "draft" && isRecoveryDraftId(message.id) && (
           <Box sx={{ mt: 0.5, fontSize: desktopSize(12), color: tokenVar("status.warning.fg") }}>
-            {MAY_BE_RUNNING}
+            {recoveryDraftLabel(message)}
           </Box>
         )}
         {/* Scheduled-draft badge: read-only legacy send time. */}

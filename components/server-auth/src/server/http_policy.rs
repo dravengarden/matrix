@@ -149,6 +149,10 @@ pub fn creates_session(method: &Method, path: &str) -> bool {
 }
 
 pub fn classify_route(method: &Method, path: &str) -> RouteAuth {
+    if crate::store::machine_commands::ENABLED && path == crate::store::machine_commands::OWNER_PATH
+    {
+        return RouteAuth::Product;
+    }
     if public_route(path) {
         return RouteAuth::Public;
     }

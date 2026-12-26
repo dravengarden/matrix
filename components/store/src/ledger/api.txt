@@ -1,0 +1,218 @@
+pub mod ledger
+#[non_exhaustive] pub enum ledger::Class
+pub ledger::Class::Authoritative
+pub ledger::Class::Idempotent
+pub ledger::Class::Unverifiable
+impl core::marker::Forget for ledger::Class
+impl core::marker::Freeze for ledger::Class
+impl core::marker::Move for ledger::Class
+impl core::marker::Send for ledger::Class
+impl core::marker::Sync for ledger::Class
+impl core::marker::Unpin for ledger::Class
+impl core::marker::UnsafeUnpin for ledger::Class
+impl core::panic::unwind_safe::RefUnwindSafe for ledger::Class
+impl core::panic::unwind_safe::UnwindSafe for ledger::Class
+#[non_exhaustive] pub enum ledger::Outcome
+pub ledger::Outcome::Applied
+pub ledger::Outcome::NotApplied
+pub ledger::Outcome::NotSent
+pub ledger::Outcome::PartiallyApplied
+pub ledger::Outcome::Unknown
+impl core::marker::Forget for ledger::Outcome
+impl core::marker::Freeze for ledger::Outcome
+impl core::marker::Move for ledger::Outcome
+impl core::marker::Send for ledger::Outcome
+impl core::marker::Sync for ledger::Outcome
+impl core::marker::Unpin for ledger::Outcome
+impl core::marker::UnsafeUnpin for ledger::Outcome
+impl core::panic::unwind_safe::RefUnwindSafe for ledger::Outcome
+impl core::panic::unwind_safe::UnwindSafe for ledger::Outcome
+#[non_exhaustive] pub enum ledger::Sent
+pub ledger::Sent::Deleted
+pub ledger::Sent::Held
+pub ledger::Sent::Queued
+impl core::marker::Forget for ledger::Sent
+impl core::marker::Freeze for ledger::Sent
+impl core::marker::Move for ledger::Sent
+impl core::marker::Send for ledger::Sent
+impl core::marker::Sync for ledger::Sent
+impl core::marker::Unpin for ledger::Sent
+impl core::marker::UnsafeUnpin for ledger::Sent
+impl core::panic::unwind_safe::RefUnwindSafe for ledger::Sent
+impl core::panic::unwind_safe::UnwindSafe for ledger::Sent
+#[non_exhaustive] pub struct ledger::Attempt(_)
+impl core::marker::Forget for ledger::Attempt
+impl core::marker::Freeze for ledger::Attempt
+impl core::marker::Move for ledger::Attempt
+impl core::marker::Send for ledger::Attempt
+impl core::marker::Sync for ledger::Attempt
+impl core::marker::Unpin for ledger::Attempt
+impl core::marker::UnsafeUnpin for ledger::Attempt
+impl core::panic::unwind_safe::RefUnwindSafe for ledger::Attempt
+impl core::panic::unwind_safe::UnwindSafe for ledger::Attempt
+#[non_exhaustive] pub struct ledger::Authority<'a>(_)
+impl<'a> ledger::Authority<'a>
+pub fn ledger::Authority<'a>::new(&'a str, &'a str, i64) -> Self
+impl<'a> core::marker::Forget for ledger::Authority<'a>
+impl<'a> core::marker::Freeze for ledger::Authority<'a>
+impl<'a> core::marker::Move for ledger::Authority<'a>
+impl<'a> core::marker::Send for ledger::Authority<'a>
+impl<'a> core::marker::Sync for ledger::Authority<'a>
+impl<'a> core::marker::Unpin for ledger::Authority<'a>
+impl<'a> core::marker::UnsafeUnpin for ledger::Authority<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for ledger::Authority<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for ledger::Authority<'a>
+#[non_exhaustive] pub struct ledger::Backup(_)
+impl ledger::Backup
+pub fn ledger::Backup::vacuum_into(&mut self, &std::path::Path) -> anyhow::Result<()>
+impl core::marker::Forget for ledger::Backup
+impl !core::marker::Freeze for ledger::Backup
+impl core::marker::Move for ledger::Backup
+impl core::marker::Send for ledger::Backup
+impl !core::marker::Sync for ledger::Backup
+impl core::marker::Unpin for ledger::Backup
+impl core::marker::UnsafeUnpin for ledger::Backup
+impl !core::panic::unwind_safe::RefUnwindSafe for ledger::Backup
+impl !core::panic::unwind_safe::UnwindSafe for ledger::Backup
+#[non_exhaustive] pub struct ledger::Checkpoint
+pub ledger::Checkpoint::background_writes_paused: bool
+pub ledger::Checkpoint::checkpointed_frames: u64
+pub ledger::Checkpoint::total_frames: u64
+pub ledger::Checkpoint::uncheckpointed_frames: u64
+impl core::marker::Forget for ledger::Checkpoint
+impl core::marker::Freeze for ledger::Checkpoint
+impl core::marker::Move for ledger::Checkpoint
+impl core::marker::Send for ledger::Checkpoint
+impl core::marker::Sync for ledger::Checkpoint
+impl core::marker::Unpin for ledger::Checkpoint
+impl core::marker::UnsafeUnpin for ledger::Checkpoint
+impl core::panic::unwind_safe::RefUnwindSafe for ledger::Checkpoint
+impl core::panic::unwind_safe::UnwindSafe for ledger::Checkpoint
+#[non_exhaustive] pub struct ledger::Delivery
+pub ledger::Delivery::actor: alloc::string::String
+pub ledger::Delivery::at_ms: i64
+pub ledger::Delivery::attempts: i64
+pub ledger::Delivery::component: core::option::Option<alloc::string::String>
+pub ledger::Delivery::id: i64
+pub ledger::Delivery::kind: &'static str
+pub ledger::Delivery::operation: alloc::string::String
+pub ledger::Delivery::payload: alloc::vec::Vec<u8>
+pub ledger::Delivery::scope: alloc::string::String
+pub ledger::Delivery::sender: alloc::string::String
+pub ledger::Delivery::undelivered: bool
+impl core::marker::Forget for ledger::Delivery
+impl core::marker::Freeze for ledger::Delivery
+impl core::marker::Move for ledger::Delivery
+impl core::marker::Send for ledger::Delivery
+impl core::marker::Sync for ledger::Delivery
+impl core::marker::Unpin for ledger::Delivery
+impl core::marker::UnsafeUnpin for ledger::Delivery
+impl core::panic::unwind_safe::RefUnwindSafe for ledger::Delivery
+impl core::panic::unwind_safe::UnwindSafe for ledger::Delivery
+#[non_exhaustive] pub struct ledger::Hold
+pub ledger::Hold::actor: alloc::string::String
+pub ledger::Hold::enforced: bool
+pub ledger::Hold::held_at_ms: i64
+pub ledger::Hold::id: i64
+pub ledger::Hold::points: i64
+pub ledger::Hold::reason: &'static str
+pub ledger::Hold::source: alloc::string::String
+pub ledger::Hold::until_ms: core::option::Option<i64>
+impl core::marker::Forget for ledger::Hold
+impl core::marker::Freeze for ledger::Hold
+impl core::marker::Move for ledger::Hold
+impl core::marker::Send for ledger::Hold
+impl core::marker::Sync for ledger::Hold
+impl core::marker::Unpin for ledger::Hold
+impl core::marker::UnsafeUnpin for ledger::Hold
+impl core::panic::unwind_safe::RefUnwindSafe for ledger::Hold
+impl core::panic::unwind_safe::UnwindSafe for ledger::Hold
+#[non_exhaustive] pub struct ledger::Object(_)
+impl ledger::Object
+pub fn ledger::Object::digest(&self) -> &str
+impl core::marker::Forget for ledger::Object
+impl core::marker::Freeze for ledger::Object
+impl core::marker::Move for ledger::Object
+impl core::marker::Send for ledger::Object
+impl core::marker::Sync for ledger::Object
+impl core::marker::Unpin for ledger::Object
+impl core::marker::UnsafeUnpin for ledger::Object
+impl core::panic::unwind_safe::RefUnwindSafe for ledger::Object
+impl core::panic::unwind_safe::UnwindSafe for ledger::Object
+#[non_exhaustive] pub struct ledger::Receipt
+pub ledger::Receipt::id: i64
+pub ledger::Receipt::replay: bool
+pub ledger::Receipt::revision: i64
+impl core::marker::Forget for ledger::Receipt
+impl core::marker::Freeze for ledger::Receipt
+impl core::marker::Move for ledger::Receipt
+impl core::marker::Send for ledger::Receipt
+impl core::marker::Sync for ledger::Receipt
+impl core::marker::Unpin for ledger::Receipt
+impl core::marker::UnsafeUnpin for ledger::Receipt
+impl core::panic::unwind_safe::RefUnwindSafe for ledger::Receipt
+impl core::panic::unwind_safe::UnwindSafe for ledger::Receipt
+#[non_exhaustive] pub struct ledger::Transaction<'a, D: ledger::Tables>
+impl<D: ledger::Tables> ledger::Transaction<'_, D>
+pub fn ledger::Transaction<'_, D>::hold(&self, &str, ledger::Object) -> anyhow::Result<()>
+pub fn ledger::Transaction<'_, D>::hold_staged(&self, &str, &str) -> anyhow::Result<()>
+pub fn ledger::Transaction<'_, D>::release(&self, &str) -> anyhow::Result<()>
+pub fn ledger::Transaction<'_, D>::send(&self, &str, &str, &[u8]) -> anyhow::Result<ledger::Sent>
+impl<'a, D> core::marker::Forget for ledger::Transaction<'a, D>
+impl<'a, D> core::marker::Freeze for ledger::Transaction<'a, D>
+impl<'a, D> core::marker::Move for ledger::Transaction<'a, D>
+impl<'a, D> !core::marker::Send for ledger::Transaction<'a, D>
+impl<'a, D> !core::marker::Sync for ledger::Transaction<'a, D>
+impl<'a, D> core::marker::Unpin for ledger::Transaction<'a, D>
+impl<'a, D> core::marker::UnsafeUnpin for ledger::Transaction<'a, D>
+impl<'a, D> !core::panic::unwind_safe::RefUnwindSafe for ledger::Transaction<'a, D>
+impl<'a, D> !core::panic::unwind_safe::UnwindSafe for ledger::Transaction<'a, D>
+#[non_exhaustive] pub struct ledger::Turn<'a>
+impl<'a> ledger::Turn<'a>
+pub fn ledger::Turn<'a>::background(&mut self)
+pub fn ledger::Turn<'a>::component(&mut self, &'a str)
+pub fn ledger::Turn<'a>::intent(&mut self, &'a str, ledger::Class, &'a [u8], i64)
+pub fn ledger::Turn<'a>::keep(&mut self, ledger::Object)
+pub fn ledger::Turn<'a>::new(&ledger::Authority<'a>, &'a str, i64, i64, &'a str, [u8; 32], i64) -> Self
+pub fn ledger::Turn<'a>::record(&mut self, &'a [u8])
+pub fn ledger::Turn<'a>::send(&mut self, &'a str, &'a [u8])
+pub fn ledger::Turn<'a>::take(&mut self, i64)
+pub fn ledger::Turn<'a>::wake(&mut self, i64, &'a [u8])
+impl<'a> core::marker::Forget for ledger::Turn<'a>
+impl<'a> core::marker::Freeze for ledger::Turn<'a>
+impl<'a> core::marker::Move for ledger::Turn<'a>
+impl<'a> core::marker::Send for ledger::Turn<'a>
+impl<'a> core::marker::Sync for ledger::Turn<'a>
+impl<'a> core::marker::Unpin for ledger::Turn<'a>
+impl<'a> core::marker::UnsafeUnpin for ledger::Turn<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for ledger::Turn<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for ledger::Turn<'a>
+#[non_exhaustive] pub struct ledger::Writer
+impl ledger::Writer
+pub fn ledger::Writer::attempt(&self, &ledger::Authority<'_>, &str) -> anyhow::Result<ledger::Attempt>
+pub fn ledger::Writer::commit<D: ledger::Tables>(&mut self, ledger::Turn<'_>, &[u8], impl core::ops::function::FnOnce(ledger::Transaction<'_, D>) -> anyhow::Result<()>) -> anyhow::Result<ledger::Receipt>
+pub fn ledger::Writer::complete(&mut self, &ledger::Attempt, ledger::Outcome, i64) -> anyhow::Result<()>
+pub fn ledger::Writer::due(&self, i64, usize) -> anyhow::Result<alloc::vec::Vec<ledger::Delivery>>
+pub fn ledger::Writer::epoch(&self) -> anyhow::Result<i64>
+pub fn ledger::Writer::holds(&self) -> anyhow::Result<alloc::vec::Vec<ledger::Hold>>
+pub fn ledger::Writer::mark_may_have_sent(&mut self, &ledger::Attempt) -> anyhow::Result<()>
+pub fn ledger::Writer::open(&std::path::Path, i64, u64, core::option::Option<i64>, &[&str], &[(&str, i64)], ledger::Check) -> anyhow::Result<Self>
+pub fn ledger::Writer::release_hold(&mut self, i64) -> anyhow::Result<bool>
+pub fn ledger::Writer::stage(&self, &[u8]) -> anyhow::Result<ledger::Object>
+pub fn ledger::Writer::start(&mut self, &ledger::Attempt) -> anyhow::Result<ledger::Attempt>
+impl ledger::Writer
+pub fn ledger::Writer::backup(&self) -> anyhow::Result<ledger::Backup>
+pub fn ledger::Writer::status(&self) -> ledger::Checkpoint
+impl core::marker::Forget for ledger::Writer
+impl !core::marker::Freeze for ledger::Writer
+impl core::marker::Move for ledger::Writer
+impl core::marker::Send for ledger::Writer
+impl !core::marker::Sync for ledger::Writer
+impl core::marker::Unpin for ledger::Writer
+impl core::marker::UnsafeUnpin for ledger::Writer
+impl !core::panic::unwind_safe::RefUnwindSafe for ledger::Writer
+impl !core::panic::unwind_safe::UnwindSafe for ledger::Writer
+pub trait ledger::Tables: 'static
+pub const ledger::Tables::NAME: &'static str
+pub fn ledger::read_object(&std::path::Path, &str) -> anyhow::Result<alloc::vec::Vec<u8>>
+pub type ledger::Check = fn(&str, core::option::Option<&str>, &str, &[u8]) -> anyhow::Result<()>
