@@ -4,6 +4,7 @@
 //! text, and nobody sees it. Once the Machine has told what it knows, each is
 //! in the transcript or becomes a recovery draft. None is sent from here.
 use super::{Hub, SessionMeta};
+use crate::agent_model::is_runtime_ledger_notice_cmid;
 use crate::runtime_wire::{WorkerSnapshot, WorkerState};
 use crate::store::{
     InFlightPromptMutation, parse_persisted_in_flight_state, persisted_in_flight_key,
@@ -64,6 +65,10 @@ pub(super) type Drafts = parking_lot::Mutex<std::collections::HashMap<(String, S
 pub(super) struct Left {
     commands: parking_lot::Mutex<std::collections::HashSet<(String, String)>>,
     more: tokio::sync::Notify,
+    /// The same for a notice.
+    notices: tokio::sync::Notify,
+    /// Those of notices whose wait is in the log, and since when.
+    told: parking_lot::Mutex<std::collections::HashMap<(String, String), std::time::Instant>>,
 }
 
 #[derive(serde::Deserialize)]
@@ -133,19 +138,29 @@ impl Hub {
     /// looked for from now on. `waits`: a command that no worker has accepted yet.
     pub fn worker_left(&self, session_id: &str, waits: impl Fn(&str) -> bool) {
         let stored = self.setting(&persisted_in_flight_key(session_id));
-        let mut found = false;
+        let (mut found, mut notices) = (false, false);
         for row in parse_persisted_in_flight_state(stored.as_ref()).prompts {
-            let ours = serde_json::from_value::<Handoff>(row.prompt).is_ok_and(|handoff| {
+            let ours = serde_json::from_value::<Handoff>(row.prompt).ok();
+            let ours = ours.filter(|handoff| {
                 handoff.dispatch_boot_id.as_deref() == Some(self.boot_id())
-                    && !has_ledger(&handoff.cmid)
+                    && (!has_ledger(&handoff.cmid) || is_runtime_ledger_notice_cmid(&handoff.cmid))
             });
-            if ours && !waits(&row.command_id) {
+            if let Some(handoff) = ours
+                && !waits(&row.command_id)
+            {
                 let key = (session_id.to_owned(), row.command_id);
-                found |= self.inner.left_handoffs.commands.lock().insert(key);
+                if self.inner.left_handoffs.commands.lock().insert(key) {
+                    let notice = has_ledger(&handoff.cmid);
+                    found |= !notice;
+                    notices |= notice;
+                }
             }
         }
         if found {
             self.inner.left_handoffs.more.notify_one();
+        }
+        if notices {
+            self.inner.left_handoffs.notices.notify_one();
         }
     }
 
@@ -154,7 +169,33 @@ impl Hub {
         self.inner.left_handoffs.more.notified().await;
     }
 
-    fn is_left(&self, session_id: &str, command_id: &str) -> bool {
+    /// Until a worker has left a notice of this process. A round of its connection finds it.
+    pub async fn notice_left(&self) {
+        self.inner.left_handoffs.notices.notified().await;
+    }
+
+    /// How long the notice of this command has been known to wait. None: not before now.
+    pub(crate) fn has_waited(
+        &self,
+        session_id: &str,
+        command_id: &str,
+    ) -> Option<std::time::Duration> {
+        let key = (session_id.to_owned(), command_id.to_owned());
+        let mut told = self.inner.left_handoffs.told.lock();
+        let since = told.get(&key).map(std::time::Instant::elapsed);
+        told.entry(key).or_insert_with(std::time::Instant::now);
+        since
+    }
+
+    /// The notice of this command no longer waits.
+    pub(crate) fn has_told(&self, session_id: &str, command_id: &str) {
+        let key = (session_id.to_owned(), command_id.to_owned());
+        self.inner.left_handoffs.told.lock().remove(&key);
+        self.inner.left_handoffs.commands.lock().remove(&key);
+    }
+
+    /// Whether this process saw the worker end that had accepted the command.
+    pub(crate) fn is_left(&self, session_id: &str, command_id: &str) -> bool {
         let key = (session_id.to_owned(), command_id.to_owned());
         self.inner.left_handoffs.commands.lock().contains(&key)
     }

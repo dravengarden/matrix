@@ -704,12 +704,14 @@ pub(super) fn park_notice(
     });
 }
 
+/// The draft of a notice is stored, or the notice needs none: its record can go.
 pub(super) fn finish_parked_notice(
     hub: &crate::core::Hub,
     session: &str,
     command_id: String,
     draft: Option<String>,
 ) {
+    hub.has_told(session, &command_id);
     let retired = crate::store::InFlightPromptMutation::RetireCommand { command_id };
     hub.mutate_in_flight_prompts(session, retired);
     if let Some(reason) = draft {

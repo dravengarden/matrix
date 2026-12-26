@@ -1,8 +1,10 @@
 //! The stop of Matrix while a Machine still owes the answer for a notice.
-use super::recover_unanswered_notices;
 use super::tests::seed_deferred_notice_fixture;
-use crate::core::{HandoffOwner, Hub, PersistenceHealth, SessionMeta, StoreSink, StoreWrite};
-use crate::remote_runtime::{RemoteRuntime, tests::snapshot};
+use super::{Left, recover_notices_of_connection, recover_unanswered_notices};
+use crate::core::{
+    HandoffOwner, Hub, PersistenceHealth, SessionMeta, StoreSink, StoreWrite, WorkOwner,
+};
+use crate::remote_runtime::{RemoteRuntime, prompt_tracking, tests::snapshot};
 use crate::store::{
     DispatchClaim, NewPeerNotice, NoticeDeliveryState, PeerNoticeKind, Store,
     persisted_in_flight_key,
@@ -407,41 +409,6 @@ async fn delivery_a1_x1_a_draft_that_is_being_stored_keeps_the_session() {
     assert!(!before || unsaved());
 }
 
-/// A worker that gives a notice back without its command may mean any attempt.
-#[tokio::test]
-async fn delivery_a1_proof_a_return_without_a_command_is_for_a_person() {
-    for (epoch, kept) in [("epoch-1", true), ("epoch-former", false)] {
-        let directory = tempfile::tempdir().unwrap();
-        let (start, store) = first(directory.path()).await;
-        let claim = store.record_call_notice_dispatch_worker_epoch(S, NOTICE, "cmd-1", "epoch-1");
-        assert!(claim.await.unwrap());
-        let before = state(&store).await;
-        let rt = RemoteRuntime::for_test(start.hub.clone(), vec![snapshot(S)]);
-        *rt.shared.native_store.lock() = Some(("local".into(), store.clone()));
-        for _ in 0..2 {
-            let returned = super::PendingUndeliveredNotice {
-                session_id: S.into(),
-                worker_epoch: epoch.into(),
-                runtime_seq: 7,
-                command_id: "unknown-command".into(),
-                cmid: NOTICE.into(),
-                text: "the whole notice".into(),
-                content: vec![serde_json::json!({"type": "text", "text": "the whole notice"})],
-                error: "not taken".into(),
-                admitted: true,
-            };
-            let settled = super::settle_undelivered_notice(&rt.shared, Some(returned));
-            settled.await.unwrap();
-            let hub = &start.hub;
-            hub.drain_teardown_requeues(std::time::Duration::from_secs(2))
-                .await;
-        }
-        assert_eq!(start.drafts().len(), usize::from(kept), "{epoch}");
-        assert_eq!(start.record(), !kept, "{epoch}");
-        assert_eq!(state(&store).await == before, !kept, "{epoch}");
-    }
-}
-
 /// The row says that it was not delivered, and it is back in the queue.
 #[tokio::test]
 async fn delivery_a1_x1_a_notice_that_waits_in_the_queue_gets_no_draft() {
@@ -478,5 +445,175 @@ async fn delivery_a1_x1_the_same_text_of_another_notice_does_not_count() {
         let ids: Vec<_> = drafts.iter().map(|draft| draft.id.as_str()).collect();
         assert_eq!(ids, ["notice-cmd-1", "notice-cmd-3"]);
         assert!(!start.record());
+    }
+}
+
+fn waits(left: Left) -> bool {
+    matches!(left, Left::Waits(_))
+}
+
+/// A connection whose Machine has reported these workers.
+fn connection(hub: &Hub, workers: Vec<crate::runtime_wire::WorkerSnapshot>) -> Arc<RemoteRuntime> {
+    let runtime = RemoteRuntime::for_test(hub.clone(), workers);
+    runtime.shared.connected.store(true, Ordering::Release);
+    (runtime.shared.inventory_seen).store(true, Ordering::Release);
+    runtime
+}
+
+impl Start {
+    async fn round(&self, store: &Store, runtime: &RemoteRuntime) -> Left {
+        let machine = self.hub.session_info(S).unwrap().meta.machine_id;
+        let shown = |_: String, _: String| async { Ok(false) };
+        recover_notices_of_connection(&self.hub, store, runtime, &machine, shown).await
+    }
+}
+
+/// The admission of a command stands between its record and its place among the commands.
+#[tokio::test]
+async fn a_command_that_is_being_admitted_makes_no_draft() {
+    let directory = tempfile::tempdir().unwrap();
+    let (start, store) = first(directory.path()).await;
+    let runtime = connection(&start.hub, Vec::new());
+    let content = [serde_json::json!({ "type": "text", "text": "the whole notice" })];
+    let prompt =
+        prompt_tracking::prepare_sent_prompt(&start.hub, S, "turn-1", Some(NOTICE), &content);
+    let admitted = prompt_tracking::admit_and_track_prompt(&runtime.shared, S, "cmd-1", prompt);
+    admitted.unwrap();
+    assert!(runtime.pending_for_test().is_empty());
+    for _ in 0..3 {
+        assert_eq!(start.round(&store, &runtime).await, Left::Nothing);
+        assert!(start.drafts().is_empty() && start.record());
+    }
+    // The next connection does not have it.
+    let next = connection(&start.hub, Vec::new());
+    assert_eq!(start.round(&store, &next).await, Left::Nothing);
+    assert_eq!(start.drafts(), ["the whole notice"]);
+}
+
+/// Without its row in the ledger too, no notice is dropped, and every round ends.
+#[tokio::test]
+async fn a_full_round_leaves_the_rest_for_the_next() {
+    let directory = tempfile::tempdir().unwrap();
+    let (start, store) = first(directory.path()).await;
+    let prompts: Vec<_> = (0..40)
+        .map(|n| {
+            let (_, one) = record_of(&format!("cmd-{n}"), &format!("call-notice:many-{n}"));
+            one["prompts"][0].clone()
+        })
+        .collect();
+    let all = serde_json::json!({ "prompts": prompts });
+    start
+        .hub
+        .load_settings(vec![(persisted_in_flight_key(S), all)]);
+    let runtime = connection(&start.hub, Vec::new());
+    for (left, drafts) in [(Left::More, 16), (Left::More, 32), (Left::Nothing, 40)] {
+        assert_eq!(start.round(&store, &runtime).await, left);
+        assert_eq!(start.drafts().len(), drafts);
+    }
+    assert!(!start.record());
+}
+
+#[tokio::test]
+async fn what_a_worker_has_not_repeated_yet_may_be_the_answer() {
+    let directory = tempfile::tempdir().unwrap();
+    let (start, store) = first(directory.path()).await;
+    let mut worker = snapshot(S);
+    worker.state = crate::runtime_wire::WorkerState::Running;
+    worker.current_turn_id = None;
+    worker.last_runtime_seq = 9;
+    let runtime = connection(&start.hub, vec![worker.clone()]);
+    for _ in 0..2 {
+        assert!(waits(start.round(&store, &runtime).await));
+        assert!(start.drafts().is_empty() && start.record());
+    }
+    // It was said once, not in every round.
+    assert!(start.hub.has_waited(S, "cmd-1").is_some());
+    let key = (S.to_owned(), worker.worker_epoch);
+    runtime.shared.highwaters.lock().advance(key, 9);
+    assert_eq!(start.round(&store, &runtime).await, Left::Nothing);
+    assert_eq!(start.drafts().len(), 1);
+}
+
+/// A session that moves to its actor is nobody's. The wait ends when the actor has it.
+#[tokio::test]
+async fn a_notice_waits_while_the_session_moves_to_its_actor() {
+    let directory = tempfile::tempdir().unwrap();
+    let (start, store) = first(directory.path()).await;
+    let runtime = connection(&start.hub, Vec::new());
+    // A draft would change it. Nobody can ask the Hub for the drafts of such a session.
+    let before = state(&store).await;
+    start.hub.await_birth(S, "its actor is not there yet");
+    assert_eq!(start.hub.work_owner(S), WorkOwner::Nobody);
+    for _ in 0..2 {
+        assert!(waits(start.round(&store, &runtime).await));
+        assert!(!start.recover(&store, gone, Ok(false)).await);
+        assert_eq!(
+            (state(&store).await, start.record()),
+            (before.clone(), true)
+        );
+    }
+    start.hub.mark_session(S, crate::core::SessionMark::Moved);
+    start.hub.admit_left_out([S]);
+    assert_eq!(start.hub.work_owner(S), WorkOwner::Actor);
+    assert_eq!(start.round(&store, &runtime).await, Left::Nothing);
+    assert!(start.recover(&store, gone, Ok(false)).await);
+    // What becomes of it is up to the actor.
+    assert_eq!(
+        (state(&store).await, start.record()),
+        (before.clone(), true)
+    );
+}
+
+/// An actor that gave the session back has put the text in its place before.
+#[tokio::test]
+async fn a_notice_that_an_actor_sent_gets_no_draft_in_a_session_of_the_hub() {
+    let directory = tempfile::tempdir().unwrap();
+    let (start, store) = first(directory.path()).await;
+    let (key, mut stored) = record("cmd-1");
+    stored["prompts"][0]["prompt"]["actor_attempt"] = "attempt".into();
+    start.hub.load_settings(vec![(key, stored)]);
+    let before = state(&store).await;
+    assert!(!start.hub.is_actor_session(S));
+    let runtime = connection(&start.hub, Vec::new());
+    assert!(start.recover(&store, gone, Ok(false)).await);
+    assert!(waits(start.round(&store, &runtime).await));
+    assert!(start.drafts().is_empty() && start.record());
+    assert_eq!(state(&store).await, before);
+    // The log has it.
+    assert!(start.hub.has_waited(S, "cmd-1").is_some());
+}
+
+/// A worker that gives a notice back without its command may mean any attempt.
+#[tokio::test]
+async fn delivery_a1_proof_a_return_without_a_command_is_for_a_person() {
+    for (epoch, kept) in [("epoch-1", true), ("epoch-former", false)] {
+        let directory = tempfile::tempdir().unwrap();
+        let (start, store) = first(directory.path()).await;
+        let claim = store.record_call_notice_dispatch_worker_epoch(S, NOTICE, "cmd-1", "epoch-1");
+        assert!(claim.await.unwrap());
+        let before = state(&store).await;
+        let rt = RemoteRuntime::for_test(start.hub.clone(), vec![snapshot(S)]);
+        *rt.shared.native_store.lock() = Some(("local".into(), store.clone()));
+        for _ in 0..2 {
+            let returned = super::PendingUndeliveredNotice {
+                session_id: S.into(),
+                worker_epoch: epoch.into(),
+                runtime_seq: 7,
+                command_id: "unknown-command".into(),
+                cmid: NOTICE.into(),
+                text: "the whole notice".into(),
+                content: vec![serde_json::json!({"type": "text", "text": "the whole notice"})],
+                error: "not taken".into(),
+                admitted: true,
+            };
+            let settled = super::settle_undelivered_notice(&rt.shared, Some(returned));
+            settled.await.unwrap();
+            let hub = &start.hub;
+            hub.drain_teardown_requeues(std::time::Duration::from_secs(2))
+                .await;
+        }
+        assert_eq!(start.drafts().len(), usize::from(kept), "{epoch}");
+        assert_eq!(start.record(), !kept, "{epoch}");
+        assert_eq!(state(&store).await == before, !kept, "{epoch}");
     }
 }

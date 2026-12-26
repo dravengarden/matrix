@@ -678,6 +678,10 @@ impl Hub {
         }
         let made = !preview.added_drafts.is_empty();
         self.commit_park_recovery_notices(&mut preview);
+        // The echo came while the draft was being stored.
+        if made && self.is_cmid_already_echoed(session_id, &notice.3) {
+            self.withdraw_echoed_draft(session_id, &notice.3);
+        }
         Some(made)
     }
 

@@ -2747,7 +2747,7 @@
     "main:update:sessions:commit_native_transition!:6fe01f2116329ee1": 1,
     "main:insert into:provider_session_transition_commits:commit_native_transition!:f5aca0f1e1bb00ca": 1,
     "main:update:provider_account_registries:Store::native_binding_action_inner:a8b1bfcbc68e6c40": 1,
-    "main:update:sessions:Store::native_binding_action_inner:d9a4ca08724e04b3": 2,
+    "main:update:sessions:Store::native_binding_action_inner:f6806c3aece3ddec": 2,
     "main:update:provider_session_transitions:Store::native_binding_action_inner:380e5723aab47001": 1,
     "main:insert into:provider_session_transitions:Store::native_binding_action_inner:052fbba40fe78bfb": 1,
     "main:insert into:provider_session_transition_stops:save_transition_stop:3d3ef9995bf43c49": 1,
@@ -3893,6 +3893,7 @@
     "call:remove_pending_echo": 2,
     "call:settle_explicit_locked": 1,
     "call:settle_flight": 1,
+    "call:withdraw_echoed_draft": 1,
     "ordering:pending_commit_lock": 3,
     "ordering:sessions": 15
   },
