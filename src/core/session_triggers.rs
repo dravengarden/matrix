@@ -8,7 +8,8 @@
 
 use super::{Hub, settings_keys};
 use crate::model::TriggerSessionMeta;
-use crate::trigger_rules as rules;
+
+pub mod rules;
 
 fn key(session_id: &str) -> String {
     format!("{}{session_id}", settings_keys::SESSION_TRIGGER_PREFIX)

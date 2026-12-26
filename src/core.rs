@@ -137,7 +137,7 @@ mod startup_failure;
 mod unread_history;
 pub use startup_failure::StartupFailureCleanup;
 pub use unread_history::HISTORY_UNAVAILABLE;
-mod session_triggers;
+pub mod session_triggers;
 mod worker_background;
 pub use code_scope::{CodeReadScope, SessionCodeScope};
 pub use session_trash::{TRASHED_SESSION_REFUSAL, Trashed};

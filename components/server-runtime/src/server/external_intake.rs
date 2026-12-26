@@ -683,7 +683,12 @@ fn settle_trigger_session(
         return;
     }
     let now_ms = chrono::Utc::now().timestamp_millis();
-    crate::trigger_rules::settle(&mut trigger_meta, status, &verdict.verdict, now_ms);
+    crate::core::session_triggers::rules::settle(
+        &mut trigger_meta,
+        status,
+        &verdict.verdict,
+        now_ms,
+    );
     service
         .state
         .hub

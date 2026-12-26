@@ -8,7 +8,7 @@ use serde_json::Value;
 use crate::{
     actor_ledger::{Connection, LedgerReads as _, TransitionPriority},
     actor_runtime::{ActorPackExecutor, ActorRuntimeHost, Turn},
-    core::{ActorFacts, SessionMeta},
+    core::{ActorFacts, SessionMeta, session_triggers::rules as trigger_rules},
     home_admission::AdmissionOrigin,
     matrix_session_rules::session::{Command as Rule, Origin, State},
     server::{
@@ -18,7 +18,6 @@ use crate::{
     session_import::{MARK, PROVIDERS, StoredSession},
     session_rows,
     superagent::{DispatchContext, PROMPT_PREFIX},
-    trigger_rules,
 };
 
 mod rules;
