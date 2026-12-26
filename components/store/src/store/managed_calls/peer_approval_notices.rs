@@ -686,11 +686,7 @@ impl SqliteStorage {
             )
             .bind(queue)
             .bind(drafts);
-            let query = if true {
-                query.bind(notice.now_ms).bind(&notice.parent_session_id)
-            } else {
-                query.bind(&notice.parent_session_id)
-            };
+            let query = query.bind(notice.now_ms).bind(&notice.parent_session_id);
             query.execute(&mut *tx).await?;
         }
         for watch in watches {
@@ -728,16 +724,13 @@ impl SqliteStorage {
             .bind(parent)
             .fetch_optional(&mut *tx)
             .await?;
-        let sql = format!(
-            "UPDATE peer_notices \
+        let sql = "UPDATE peer_notices \
                      SET state = 'unknown', reason = 'withdrawn', \
-                         updated_at_ms = {}(updated_at_ms + 1, $3) \
+                         updated_at_ms = MAX(updated_at_ms + 1, $3) \
                      WHERE parent_session_id = $1 AND completion_id = $2 \
                        AND notice_kind = 'reminder' AND state = 'enqueued' \
-                       AND dispatch_started_at_ms IS NULL AND echo_seq IS NULL",
-            "MAX"
-        );
-        let updated = sql::query(&sql)
+                       AND dispatch_started_at_ms IS NULL AND echo_seq IS NULL";
+        let updated = sql::query(sql)
             .bind(parent)
             .bind(completion_id)
             .bind(now_ms)
@@ -753,11 +746,7 @@ impl SqliteStorage {
         )
         .bind(&pending.0)
         .bind(&pending.1);
-        let query = if true {
-            query.bind(now_ms).bind(parent)
-        } else {
-            query.bind(parent)
-        };
+        let query = query.bind(now_ms).bind(parent);
         query.execute(&mut *tx).await?;
         sql::commit(tx).await?;
         Ok(true)
@@ -773,11 +762,10 @@ impl SqliteStorage {
     ) -> Result<Option<String>> {
         let sql = format!(
             "UPDATE {table} \
-                     SET delivery_cmid = $3, updated_at_ms = {}(updated_at_ms + 1, $4) \
+                     SET delivery_cmid = $3, updated_at_ms = MAX(updated_at_ms + 1, $4) \
                      WHERE parent_session_id = $1 AND completion_id = $2 \
                        AND delivery_cmid IS NULL AND state = 'enqueued' \
-                       AND dispatch_started_at_ms IS NULL AND echo_seq IS NULL",
-            "MAX"
+                       AND dispatch_started_at_ms IS NULL AND echo_seq IS NULL"
         );
         sql::query(&sql)
             .bind(parent)
@@ -810,10 +798,9 @@ impl SqliteStorage {
         let sql = format!(
             "UPDATE {table} \
                      SET reason = $3, dispatch_started_at_ms = NULL, dispatch_command_id = NULL, \
-                         dispatch_worker_epoch = NULL, updated_at_ms = {}(updated_at_ms + 1, $4) \
+                         dispatch_worker_epoch = NULL, updated_at_ms = MAX(updated_at_ms + 1, $4) \
                      WHERE parent_session_id = $1 AND {key} = $2 \
-                       AND state = 'unknown' AND reason = 'dispatch_unconfirmed' AND echo_seq IS NULL",
-            "MAX"
+                       AND state = 'unknown' AND reason = 'dispatch_unconfirmed' AND echo_seq IS NULL"
         );
         Ok(sql::query(&sql)
             .bind(parent)

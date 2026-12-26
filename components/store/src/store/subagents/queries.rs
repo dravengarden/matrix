@@ -270,9 +270,8 @@ impl SqliteStorage {
                       system_prompt = excluded.system_prompt, \
                       enable_write_tools = excluded.enable_write_tools, \
                       enable_mcp_tools = excluded.enable_mcp_tools, \
-                      updated_at_ms = {}(subagent_definitions.updated_at_ms + 1, excluded.updated_at_ms) \
-                     RETURNING {DEF_COLS}",
-            "MAX"
+                      updated_at_ms = MAX(subagent_definitions.updated_at_ms + 1, excluded.updated_at_ms) \
+                     RETURNING {DEF_COLS}"
         );
         let row = sql::query_as::<_, DefRow>(&sql)
             .bind(&req.parent_session_id)
@@ -522,10 +521,9 @@ impl SqliteStorage {
             "UPDATE subagent_sessions \
                      SET state = 'running', turn_count = turn_count + 1, active_turn_seq = $2, \
                          snapshot_revision = snapshot_revision + 1, last_error = NULL, \
-                         updated_at_ms = {}(updated_at_ms + 1, $3) \
+                         updated_at_ms = MAX(updated_at_ms + 1, $3) \
                      WHERE subagent_id = $1 AND state = 'idle' \
-                     RETURNING {SESSION_COLS}",
-            "MAX"
+                     RETURNING {SESSION_COLS}"
         );
         let updated = sql::query_as::<_, SessionRow>(&upd_sql)
             .bind(&req.subagent_id)
@@ -637,8 +635,7 @@ impl SqliteStorage {
         // Global lock order step 3: subagent session row lock.
         let sel_sql = format!(
             "SELECT {SESSION_COLS} FROM subagent_sessions \
-                     WHERE parent_session_id = $1 AND subagent_id = $2{}",
-            ""
+                     WHERE parent_session_id = $1 AND subagent_id = $2"
         );
         let Some(row) = sql::query_as::<_, SessionRow>(&sel_sql)
             .bind(&req.parent_session_id)
@@ -705,10 +702,9 @@ impl SqliteStorage {
                          workspace_path = COALESCE($3, workspace_path), \
                          branch_name = COALESCE($4, branch_name), \
                          snapshot_revision = snapshot_revision + 1, \
-                         updated_at_ms = {}(updated_at_ms + 1, $5) \
+                         updated_at_ms = MAX(updated_at_ms + 1, $5) \
                      WHERE subagent_id = $1 AND active_turn_seq = $2 AND state = 'starting' \
-                     RETURNING {SESSION_COLS}",
-            "MAX"
+                     RETURNING {SESSION_COLS}"
         );
         let Some(row) = sql::query_as::<_, SessionRow>(&upd_sql)
             .bind(subagent_id)
@@ -756,10 +752,9 @@ impl SqliteStorage {
             "UPDATE subagent_sessions \
                      SET state = $3, last_report = COALESCE($4, last_report), last_error = $5, \
                          snapshot_revision = snapshot_revision + 1, \
-                         updated_at_ms = {}(updated_at_ms + 1, $6) \
+                         updated_at_ms = MAX(updated_at_ms + 1, $6) \
                      WHERE subagent_id = $1 AND active_turn_seq = $2 AND state = 'running' \
-                     RETURNING {SESSION_COLS}",
-            "MAX"
+                     RETURNING {SESSION_COLS}"
         );
         let Some(row) = sql::query_as::<_, SessionRow>(&upd_sql)
             .bind(&req.subagent_id)
@@ -825,11 +820,10 @@ impl SqliteStorage {
         let sql = format!(
             "UPDATE subagent_sessions \
                      SET state = 'stopping', snapshot_revision = snapshot_revision + 1, \
-                         updated_at_ms = {}(updated_at_ms + 1, $3) \
+                         updated_at_ms = MAX(updated_at_ms + 1, $3) \
                      WHERE parent_session_id = $1 AND subagent_id = $2 \
                        AND NOT (state IN ('killed', 'failed') AND cleanup_state = 'confirmed') \
-                     RETURNING {SESSION_COLS}",
-            "MAX"
+                     RETURNING {SESSION_COLS}"
         );
         let row = sql::query_as::<_, SessionRow>(&sql)
             .bind(parent_session_id)
@@ -848,11 +842,10 @@ impl SqliteStorage {
         let sql = format!(
             "UPDATE subagent_sessions \
                      SET state = 'stopping', snapshot_revision = snapshot_revision + 1, \
-                         updated_at_ms = {}(updated_at_ms + 1, $2) \
+                         updated_at_ms = MAX(updated_at_ms + 1, $2) \
                      WHERE parent_session_id = $1 \
                        AND NOT (state IN ('killed', 'failed') AND cleanup_state = 'confirmed') \
-                     RETURNING {SESSION_COLS}",
-            "MAX"
+                     RETURNING {SESSION_COLS}"
         );
         let rows = sql::query_as::<_, SessionRow>(&sql)
             .bind(parent_session_id)
@@ -878,10 +871,9 @@ impl SqliteStorage {
                      SET state = 'killed', cleanup_state = 'confirmed', \
                          snapshot_revision = snapshot_revision + 1, \
                          killed_at_ms = COALESCE(killed_at_ms, $2), \
-                         updated_at_ms = {}(updated_at_ms + 1, $2) \
+                         updated_at_ms = MAX(updated_at_ms + 1, $2) \
                      WHERE subagent_id = $1 \
-                     RETURNING {SESSION_COLS}",
-            "MAX"
+                     RETURNING {SESSION_COLS}"
         );
         let Some(row) = sql::query_as::<_, SessionRow>(&sql)
             .bind(subagent_id)
@@ -905,9 +897,8 @@ impl SqliteStorage {
                          SET state = 'consumed', reason = 'subagent_killed', \
                              dispatch_started_at_ms = NULL, dispatch_command_id = NULL, \
                              dispatch_worker_epoch = NULL, \
-                             updated_at_ms = {}(updated_at_ms + 1, $2) \
-                         WHERE subagent_id = $1 AND state = 'enqueued'",
-            "MAX"
+                             updated_at_ms = MAX(updated_at_ms + 1, $2) \
+                         WHERE subagent_id = $1 AND state = 'enqueued'"
         ))
         .bind(subagent_id)
         .bind(now_ms)
@@ -934,10 +925,9 @@ impl SqliteStorage {
             "UPDATE subagent_sessions \
                      SET state = 'failed', cleanup_state = 'confirmed', \
                          last_error = $2, snapshot_revision = snapshot_revision + 1, \
-                         updated_at_ms = {}(updated_at_ms + 1, $3) \
+                         updated_at_ms = MAX(updated_at_ms + 1, $3) \
                      WHERE subagent_id = $1 AND state <> 'killed' \
-                     RETURNING {SESSION_COLS}",
-            "MAX"
+                     RETURNING {SESSION_COLS}"
         );
         let Some(row) = sql::query_as::<_, SessionRow>(&sql)
             .bind(subagent_id)
@@ -1076,17 +1066,14 @@ impl SqliteStorage {
         reason: &str,
         now_ms: i64,
     ) -> Result<u64> {
-        let sql = format!(
-            "UPDATE subagent_notices \
+        let sql = "UPDATE subagent_notices \
                      SET state = 'consumed', reason = $4, \
                          dispatch_started_at_ms = NULL, dispatch_command_id = NULL, \
                          dispatch_worker_epoch = NULL, \
-                         updated_at_ms = {}(updated_at_ms + 1, $5) \
+                         updated_at_ms = MAX(updated_at_ms + 1, $5) \
                      WHERE parent_session_id = $1 AND subagent_id = $2 \
-                       AND turn_seq <= $3 AND state = 'enqueued'",
-            "MAX"
-        );
-        let res = sql::query(&sql)
+                       AND turn_seq <= $3 AND state = 'enqueued'";
+        let res = sql::query(sql)
             .bind(parent_session_id)
             .bind(subagent_id)
             .bind(max_turn_seq)

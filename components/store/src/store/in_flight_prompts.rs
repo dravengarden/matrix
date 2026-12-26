@@ -261,11 +261,7 @@ impl SqliteStorage {
         strip_nul(&mut encoded);
         let setting_query = sql::query("INSERT INTO settings(key, value, updated_at_ms) VALUES (?1, ?2, ?3) \
      ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at_ms = excluded.updated_at_ms").bind(&key).bind(&encoded);
-        let setting_query = if true {
-            setting_query.bind(now_ms)
-        } else {
-            setting_query
-        };
+        let setting_query = setting_query.bind(now_ms);
         setting_query
             .execute(&mut *tx)
             .await
@@ -288,11 +284,7 @@ impl SqliteStorage {
             )
             .bind(&queue_json)
             .bind(&drafts_json);
-            let session_query = if true {
-                session_query.bind(now_ms).bind(session_id)
-            } else {
-                session_query.bind(session_id)
-            };
+            let session_query = session_query.bind(now_ms).bind(session_id);
             session_query
                 .execute(&mut *tx)
                 .await
@@ -330,11 +322,7 @@ impl SqliteStorage {
         strip_nul(&mut encoded);
         let setting_query = sql::query("INSERT INTO settings(key, value, updated_at_ms) VALUES (?1, ?2, ?3) \
      ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at_ms = excluded.updated_at_ms").bind(&key).bind(&encoded);
-        let setting_query = if true {
-            setting_query.bind(now_ms)
-        } else {
-            setting_query
-        };
+        let setting_query = setting_query.bind(now_ms);
         setting_query
             .execute(&mut *tx)
             .await

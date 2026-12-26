@@ -848,12 +848,7 @@ impl SqliteStorage {
             "notice_delivery::adopt_legacy_call_notice_atomic",
         )
         .await?;
-        if false {
-            sql::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-                .bind(format!("call-notice-adopt:{parent}"))
-                .execute(&mut *tx)
-                .await?;
-        }
+
         let evidence = if Self::notice_dispatch_trusted_in(&mut *tx, parent, completion_id).await? {
             match (Store::transcript_in(&mut *tx, parent).await?, moved) {
                 (Within::Here(mut rows), _) => {
@@ -935,8 +930,7 @@ impl SqliteStorage {
         let lock_sql = format!(
             "SELECT state, dispatch_started_at_ms, dispatch_command_id \
                      FROM {table} \
-                     WHERE parent_session_id = $1 AND {key} = $2{}",
-            ""
+                     WHERE parent_session_id = $1 AND {key} = $2"
         );
         let locked: Option<(String, Option<i64>, Option<String>)> = sql::query_as(&lock_sql)
             .bind(parent)
@@ -953,14 +947,13 @@ impl SqliteStorage {
             // match a subsequent claim even within the same millisecond.
             let claim_sql = format!(
                 "UPDATE {table} \
-                         SET dispatch_started_at_ms = {}(updated_at_ms + 1, $3), \
+                         SET dispatch_started_at_ms = MAX(updated_at_ms + 1, $3), \
                              dispatch_command_id = $4, \
                              dispatch_worker_epoch = NULL, \
-                             updated_at_ms = {}(updated_at_ms + 1, $3) \
+                             updated_at_ms = MAX(updated_at_ms + 1, $3) \
                          WHERE parent_session_id = $1 AND {key} = $2 \
                            AND state = 'enqueued' AND dispatch_started_at_ms IS NULL \
-                         RETURNING dispatch_started_at_ms",
-                "MAX", "MAX"
+                         RETURNING dispatch_started_at_ms"
             );
             let claimed: Option<(i64,)> = sql::query_as(&claim_sql)
                 .bind(parent)
@@ -1031,12 +1024,11 @@ impl SqliteStorage {
                      SET dispatch_started_at_ms = NULL, \
                          dispatch_command_id = NULL, \
                          dispatch_worker_epoch = NULL, \
-                         updated_at_ms = {}(updated_at_ms + 1, $5) \
+                         updated_at_ms = MAX(updated_at_ms + 1, $5) \
                      WHERE parent_session_id = $1 AND {key} = $2 \
                        AND state = 'enqueued' \
                        AND ($3 IS NULL OR dispatch_started_at_ms = $3) \
-                       AND ($4 IS NULL OR dispatch_command_id = $4)",
-            "MAX"
+                       AND ($4 IS NULL OR dispatch_command_id = $4)"
         );
         let res = sql::query(&sql)
             .bind(parent)
@@ -1061,10 +1053,9 @@ impl SqliteStorage {
         let sql = format!(
             "UPDATE {table} \
                      SET state = 'accepted', echo_seq = COALESCE(echo_seq, $3), \
-                         reason = NULL, updated_at_ms = {}(updated_at_ms + 1, $4) \
+                         reason = NULL, updated_at_ms = MAX(updated_at_ms + 1, $4) \
                      WHERE parent_session_id = $1 AND {key} = $2 \
-                       AND (state = 'enqueued' OR (state = 'unknown' AND reason = 'dispatch_unconfirmed'))",
-            "MAX"
+                       AND (state = 'enqueued' OR (state = 'unknown' AND reason = 'dispatch_unconfirmed'))"
         );
         let res = sql::query(&sql)
             .bind(parent)
@@ -1092,13 +1083,12 @@ impl SqliteStorage {
         let sql = format!(
             "UPDATE {table} \
                      SET state = 'accepted', echo_seq = COALESCE(echo_seq, $6), \
-                         reason = NULL, updated_at_ms = {}(updated_at_ms + 1, $7) \
+                         reason = NULL, updated_at_ms = MAX(updated_at_ms + 1, $7) \
                      WHERE parent_session_id = $1 AND {key} = $2 \
                        AND state = $3 \
                        AND (state = 'enqueued' OR (state = 'unknown' AND reason = 'dispatch_unconfirmed')) \
-                       AND dispatch_started_at_ms {} $4 \
-                       AND echo_seq {} $5",
-            "MAX", "IS", "IS"
+                       AND dispatch_started_at_ms IS $4 \
+                       AND echo_seq IS $5"
         );
         let res = sql::query(&sql)
             .bind(parent)
@@ -1126,9 +1116,8 @@ impl SqliteStorage {
         let sql = format!(
             "UPDATE {table} \
                      SET state = 'consumed', echo_seq = COALESCE(echo_seq, $3), \
-                         reason = $4, updated_at_ms = {}(updated_at_ms + 1, $5) \
-                     WHERE parent_session_id = $1 AND {key} = $2 AND state != 'consumed'",
-            "MAX"
+                         reason = $4, updated_at_ms = MAX(updated_at_ms + 1, $5) \
+                     WHERE parent_session_id = $1 AND {key} = $2 AND state != 'consumed'"
         );
         let res = sql::query(&sql)
             .bind(parent)
@@ -1179,9 +1168,8 @@ impl SqliteStorage {
         let sql = format!(
             "UPDATE {table} \
                      SET state = 'unknown', echo_seq = COALESCE(echo_seq, $3), \
-                         reason = $4, updated_at_ms = {}(updated_at_ms + 1, $5) \
-                     WHERE parent_session_id = $1 AND {key} = $2 AND state IN ('enqueued', 'accepted')",
-            "MAX"
+                         reason = $4, updated_at_ms = MAX(updated_at_ms + 1, $5) \
+                     WHERE parent_session_id = $1 AND {key} = $2 AND state IN ('enqueued', 'accepted')"
         );
         let res = sql::query(&sql)
             .bind(parent)
@@ -1211,12 +1199,11 @@ impl SqliteStorage {
         let sql = format!(
             "UPDATE {table} \
                      SET state = 'unknown', echo_seq = COALESCE(echo_seq, $6), \
-                         reason = $7, updated_at_ms = {}(updated_at_ms + 1, $8) \
+                         reason = $7, updated_at_ms = MAX(updated_at_ms + 1, $8) \
                      WHERE parent_session_id = $1 AND {key} = $2 \
                        AND state = $3 \
-                       AND dispatch_started_at_ms {} $4 \
-                       AND echo_seq {} $5",
-            "MAX", "IS", "IS"
+                       AND dispatch_started_at_ms IS $4 \
+                       AND echo_seq IS $5"
         );
         let res = sql::query(&sql)
             .bind(parent)
@@ -1274,9 +1261,8 @@ impl SqliteStorage {
         sql::query(&format!(
             "UPDATE managed_call_notices \
                      SET state = $4, echo_seq = $5, reason = $6, dispatch_started_at_ms = NULL, \
-                         dispatch_command_id = NULL, updated_at_ms = {}(updated_at_ms + 1, $7) \
-                     WHERE {ours}",
-            "MAX"
+                         dispatch_command_id = NULL, updated_at_ms = MAX(updated_at_ms + 1, $7) \
+                     WHERE {ours}"
         ))
         .bind(completion_id)
         .bind(stamp)
@@ -1362,11 +1348,7 @@ impl SqliteStorage {
         )
         .bind(&queue_json)
         .bind(&drafts_json);
-        let query = if true {
-            query.bind(now_ms).bind(session_id)
-        } else {
-            query.bind(session_id)
-        };
+        let query = query.bind(now_ms).bind(session_id);
         let updated = query
             .execute(&mut *tx)
             .await

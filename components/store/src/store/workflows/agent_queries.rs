@@ -134,8 +134,8 @@ impl SqliteStorage {
             "workflow_rpc_receipts::check_or_reserve_workflow_rpc",
         )
         .await?;
-        let wf_sql = format!("SELECT state FROM workflows WHERE workflow_id = $1{}", "");
-        let wf_state: Option<String> = sql::query_scalar(&wf_sql)
+        let wf_sql = "SELECT state FROM workflows WHERE workflow_id = $1";
+        let wf_state: Option<String> = sql::query_scalar(wf_sql)
             .bind(workflow_id)
             .fetch_optional(&mut *tx)
             .await?;
@@ -145,8 +145,7 @@ impl SqliteStorage {
         }
         let rcpt_sql = format!(
             "SELECT {RECEIPT_COLS} FROM workflow_rpc_receipts \
-                     WHERE workflow_id = $1 AND rpc_id = $2{}",
-            ""
+                     WHERE workflow_id = $1 AND rpc_id = $2"
         );
         if let Some(existing) = sql::query_as::<_, WorkflowRpcReceiptRow>(&rcpt_sql)
             .bind(workflow_id)
@@ -195,11 +194,8 @@ impl SqliteStorage {
         workflow_id: &str,
         rpc_id: &str,
     ) -> Result<Option<AdmitWorkflowAgentOutcome>> {
-        let wf_sql = format!(
-            "SELECT state, plan_fence_pending FROM workflows WHERE workflow_id = $1{}",
-            ""
-        );
-        let wf_row: Option<(String, bool)> = sql::query_as(&wf_sql)
+        let wf_sql = "SELECT state, plan_fence_pending FROM workflows WHERE workflow_id = $1";
+        let wf_row: Option<(String, bool)> = sql::query_as(wf_sql)
             .bind(workflow_id)
             .fetch_optional(&mut **tx)
             .await?;
@@ -211,8 +207,7 @@ impl SqliteStorage {
         }
         let rcpt_sql = format!(
             "SELECT {RECEIPT_COLS} FROM workflow_rpc_receipts \
-                     WHERE workflow_id = $1 AND rpc_id = $2{}",
-            ""
+                     WHERE workflow_id = $1 AND rpc_id = $2"
         );
         let Some(rcpt_row) = sql::query_as::<_, WorkflowRpcReceiptRow>(&rcpt_sql)
             .bind(workflow_id)
@@ -364,13 +359,10 @@ impl SqliteStorage {
             .fetch_one(&mut *tx)
             .await?;
 
-        let bind_rcpt = format!(
-            "UPDATE workflow_rpc_receipts \
-                     SET agent_id = $3, updated_at_ms = {}(updated_at_ms + 1, $4) \
-                     WHERE workflow_id = $1 AND rpc_id = $2",
-            "MAX"
-        );
-        sql::query(&bind_rcpt)
+        let bind_rcpt = "UPDATE workflow_rpc_receipts \
+                     SET agent_id = $3, updated_at_ms = MAX(updated_at_ms + 1, $4) \
+                     WHERE workflow_id = $1 AND rpc_id = $2";
+        sql::query(bind_rcpt)
             .bind(&req.workflow_id)
             .bind(&req.rpc_id)
             .bind(&req.agent_id)
@@ -410,8 +402,7 @@ impl SqliteStorage {
 
         let agent_sql = format!(
             "SELECT {AGENT_COLS} FROM workflow_agents \
-                     WHERE workflow_id = $1 AND agent_id = $2{}",
-            ""
+                     WHERE workflow_id = $1 AND agent_id = $2"
         );
         let Some(agent_row) = sql::query_as::<_, WorkflowAgentRow>(&agent_sql)
             .bind(&req.workflow_id)
@@ -477,10 +468,9 @@ impl SqliteStorage {
                          active_prompt_echo_seq = NULL, \
                          turn_finish_seq = NULL, \
                          turn_finish_json = NULL, \
-                         updated_at_ms = {}(updated_at_ms + 1, $7) \
+                         updated_at_ms = MAX(updated_at_ms + 1, $7) \
                      WHERE workflow_id = $1 AND agent_id = $2 \
-                     RETURNING {AGENT_COLS}",
-            "MAX"
+                     RETURNING {AGENT_COLS}"
         );
         let updated: WorkflowAgentRow = sql::query_as(&upd_agent)
             .bind(&req.workflow_id)
@@ -493,13 +483,10 @@ impl SqliteStorage {
             .fetch_one(&mut *tx)
             .await?;
 
-        let bind_rcpt = format!(
-            "UPDATE workflow_rpc_receipts \
-                     SET agent_id = $3, updated_at_ms = {}(updated_at_ms + 1, $4) \
-                     WHERE workflow_id = $1 AND rpc_id = $2",
-            "MAX"
-        );
-        sql::query(&bind_rcpt)
+        let bind_rcpt = "UPDATE workflow_rpc_receipts \
+                     SET agent_id = $3, updated_at_ms = MAX(updated_at_ms + 1, $4) \
+                     WHERE workflow_id = $1 AND rpc_id = $2";
+        sql::query(bind_rcpt)
             .bind(&req.workflow_id)
             .bind(&req.rpc_id)
             .bind(&req.agent_id)
@@ -526,10 +513,9 @@ impl SqliteStorage {
                      SET state = 'running', \
                          workspace_path = COALESCE($3, workspace_path), \
                          branch_name = COALESCE($4, branch_name), \
-                         updated_at_ms = {}(updated_at_ms + 1, $5) \
+                         updated_at_ms = MAX(updated_at_ms + 1, $5) \
                      WHERE agent_id = $1 AND active_turn_seq = $2 AND state = 'starting' \
-                     RETURNING {AGENT_COLS}",
-            "MAX"
+                     RETURNING {AGENT_COLS}"
         );
         let row: Option<WorkflowAgentRow> = sql::query_as(&sql)
             .bind(agent_id)
@@ -551,15 +537,14 @@ impl SqliteStorage {
         floor: i64,
         now_ms: i64,
     ) -> Result<bool> {
-        let sql = format!(
-            "UPDATE workflow_agents \
+        let sql = "UPDATE workflow_agents \
                      SET active_dispatch_command_id = $3, \
                          active_dispatch_worker_epoch = COALESCE($4, active_dispatch_worker_epoch), \
-                         active_dispatch_floor_seq = {}($6, COALESCE( \
+                         active_dispatch_floor_seq = MAX($6, COALESCE( \
                              (SELECT next_seq - 1 FROM sessions WHERE id = workflow_agents.session_id), \
                              0 \
                          )), \
-                         updated_at_ms = {}(updated_at_ms + 1, $5) \
+                         updated_at_ms = MAX(updated_at_ms + 1, $5) \
                      WHERE agent_id = $1 AND active_turn_seq = $2 \
                        AND state IN ('starting', 'running') \
                        AND (cancel_requested_turn_seq IS NULL OR cancel_requested_turn_seq <> active_turn_seq) \
@@ -575,10 +560,8 @@ impl SqliteStorage {
                            WHERE r.workflow_id = workflow_agents.workflow_id \
                              AND r.rpc_id = workflow_agents.active_rpc_id \
                              AND r.state = 'pending' \
-                       )",
-            "MAX", "MAX"
-        );
-        let res = sql::query(&sql)
+                       )";
+        let res = sql::query(sql)
             .bind(agent_id)
             .bind(expected_turn_seq)
             .bind(command_id)
@@ -596,17 +579,14 @@ impl SqliteStorage {
         echo_seq: i64,
         now_ms: i64,
     ) -> Result<bool> {
-        let sql = format!(
-            "UPDATE workflow_agents \
+        let sql = "UPDATE workflow_agents \
                      SET active_prompt_echo_seq = COALESCE(active_prompt_echo_seq, $2), \
-                         updated_at_ms = {}(updated_at_ms + 1, $3) \
+                         updated_at_ms = MAX(updated_at_ms + 1, $3) \
                      WHERE session_id = $1 AND state IN ('starting', 'running') \
                        AND active_dispatch_command_id IS NOT NULL \
                        AND $2 > active_dispatch_floor_seq \
-                       AND active_prompt_echo_seq IS NULL",
-            "MAX"
-        );
-        let res = sql::query(&sql)
+                       AND active_prompt_echo_seq IS NULL";
+        let res = sql::query(sql)
             .bind(child_session_id)
             .bind(echo_seq)
             .bind(now_ms)
@@ -629,10 +609,7 @@ impl SqliteStorage {
             "workflows::record_workflow_agent_finish",
         )
         .await?;
-        let sel = format!(
-            "SELECT {AGENT_COLS} FROM workflow_agents WHERE agent_id = $1{}",
-            ""
-        );
+        let sel = format!("SELECT {AGENT_COLS} FROM workflow_agents WHERE agent_id = $1");
         let Some(row) = sql::query_as::<_, WorkflowAgentRow>(&sel)
             .bind(&req.agent_id)
             .fetch_optional(&mut *tx)
@@ -680,10 +657,9 @@ impl SqliteStorage {
                      SET turn_finish_seq = $2, \
                          turn_finish_json = $3, \
                          last_head_commit = COALESCE($4, last_head_commit), \
-                         updated_at_ms = {}(updated_at_ms + 1, $5) \
+                         updated_at_ms = MAX(updated_at_ms + 1, $5) \
                      WHERE agent_id = $1 AND active_turn_seq = $2 AND turn_finish_seq IS NULL \
-                     RETURNING {AGENT_COLS}",
-            "MAX"
+                     RETURNING {AGENT_COLS}"
         );
         let updated: Option<WorkflowAgentRow> = sql::query_as(&upd)
             .bind(&req.agent_id)
@@ -724,25 +700,21 @@ impl SqliteStorage {
         };
 
         // Lock in strict total order: workflows -> workflow_rpc_receipts -> workflow_agents.
-        let wf_sql = format!("SELECT state FROM workflows WHERE workflow_id = $1{}", "");
-        let wf_state: Option<String> = sql::query_scalar(&wf_sql)
+        let wf_sql = "SELECT state FROM workflows WHERE workflow_id = $1";
+        let wf_state: Option<String> = sql::query_scalar(wf_sql)
             .bind(&workflow_id)
             .fetch_optional(&mut *tx)
             .await?;
         let rcpt_sql = format!(
             "SELECT {RECEIPT_COLS} FROM workflow_rpc_receipts \
-                     WHERE workflow_id = $1 AND rpc_id = $2{}",
-            ""
+                     WHERE workflow_id = $1 AND rpc_id = $2"
         );
         let rcpt_row: Option<WorkflowRpcReceiptRow> = sql::query_as(&rcpt_sql)
             .bind(&workflow_id)
             .bind(&rpc_id)
             .fetch_optional(&mut *tx)
             .await?;
-        let agent_sql = format!(
-            "SELECT {AGENT_COLS} FROM workflow_agents WHERE agent_id = $1{}",
-            ""
-        );
+        let agent_sql = format!("SELECT {AGENT_COLS} FROM workflow_agents WHERE agent_id = $1");
         let Some(agent_row) = sql::query_as::<_, WorkflowAgentRow>(&agent_sql)
             .bind(&req.agent_id)
             .fetch_optional(&mut *tx)
@@ -777,14 +749,11 @@ impl SqliteStorage {
         let (receipt_state, response_json, last_error) =
             classify_turn_end_outcome(&agent, turn_cancelled, &req);
 
-        let upd_rcpt = format!(
-            "UPDATE workflow_rpc_receipts \
+        let upd_rcpt = "UPDATE workflow_rpc_receipts \
                      SET state = $3, response_json = $4, \
-                         updated_at_ms = {}(updated_at_ms + 1, $5) \
-                     WHERE workflow_id = $1 AND rpc_id = $2 AND state = 'pending'",
-            "MAX"
-        );
-        let rcpt_updated = sql::query(&upd_rcpt)
+                         updated_at_ms = MAX(updated_at_ms + 1, $5) \
+                     WHERE workflow_id = $1 AND rpc_id = $2 AND state = 'pending'";
+        let rcpt_updated = sql::query(upd_rcpt)
             .bind(&workflow_id)
             .bind(&rpc_id)
             .bind(receipt_state.code())
@@ -811,10 +780,9 @@ impl SqliteStorage {
                          active_rpc_id = NULL, \
                          cancel_requested_turn_seq = NULL, \
                          last_error = COALESCE($3, last_error), \
-                         updated_at_ms = {}(updated_at_ms + 1, $4) \
+                         updated_at_ms = MAX(updated_at_ms + 1, $4) \
                      WHERE agent_id = $1 \
-                     RETURNING {AGENT_COLS}",
-            "MAX"
+                     RETURNING {AGENT_COLS}"
         );
         let updated_agent: WorkflowAgentRow = sql::query_as(&upd_agent)
             .bind(&req.agent_id)
@@ -844,8 +812,8 @@ impl SqliteStorage {
             "workflow_rpc_receipts::cancel_workflow_rpc",
         )
         .await?;
-        let wf_sql = format!("SELECT 1 FROM workflows WHERE workflow_id = $1{}", "");
-        let wf_exists: Option<(i32,)> = sql::query_as(&wf_sql)
+        let wf_sql = "SELECT 1 FROM workflows WHERE workflow_id = $1";
+        let wf_exists: Option<(i32,)> = sql::query_as(wf_sql)
             .bind(workflow_id)
             .fetch_optional(&mut *tx)
             .await?;
@@ -860,8 +828,7 @@ impl SqliteStorage {
 
         let rcpt_sql = format!(
             "SELECT {RECEIPT_COLS} FROM workflow_rpc_receipts \
-                     WHERE workflow_id = $1 AND rpc_id = $2{}",
-            ""
+                     WHERE workflow_id = $1 AND rpc_id = $2"
         );
         let existing = sql::query_as::<_, WorkflowRpcReceiptRow>(&rcpt_sql)
             .bind(workflow_id)
@@ -900,13 +867,10 @@ impl SqliteStorage {
             });
         }
 
-        let cancel_sql = format!(
-            "UPDATE workflow_rpc_receipts \
-                     SET state = 'cancelled', updated_at_ms = {}(updated_at_ms + 1, $3) \
-                     WHERE workflow_id = $1 AND rpc_id = $2 AND state = 'pending'",
-            "MAX"
-        );
-        sql::query(&cancel_sql)
+        let cancel_sql = "UPDATE workflow_rpc_receipts \
+                     SET state = 'cancelled', updated_at_ms = MAX(updated_at_ms + 1, $3) \
+                     WHERE workflow_id = $1 AND rpc_id = $2 AND state = 'pending'";
+        sql::query(cancel_sql)
             .bind(workflow_id)
             .bind(rpc_id)
             .bind(now_ms)
@@ -914,10 +878,7 @@ impl SqliteStorage {
             .await?;
 
         let affected_agent = if let Some(agent_id) = rcpt.agent_id.as_deref() {
-            let agent_sql = format!(
-                "SELECT {AGENT_COLS} FROM workflow_agents WHERE agent_id = $1{}",
-                ""
-            );
+            let agent_sql = format!("SELECT {AGENT_COLS} FROM workflow_agents WHERE agent_id = $1");
             if let Some(arow) = sql::query_as::<_, WorkflowAgentRow>(&agent_sql)
                 .bind(agent_id)
                 .fetch_optional(&mut *tx)
@@ -929,20 +890,18 @@ impl SqliteStorage {
                         "UPDATE workflow_agents \
                                  SET state = CASE WHEN state IN ('starting', 'running', 'waiting') \
                                                   THEN 'stopping' ELSE state END, \
-                                     updated_at_ms = {}(updated_at_ms + 1, $2) \
+                                     updated_at_ms = MAX(updated_at_ms + 1, $2) \
                                  WHERE agent_id = $1 \
-                                 RETURNING {AGENT_COLS}",
-                        "MAX"
+                                 RETURNING {AGENT_COLS}"
                     )
                 } else {
                     format!(
                         "UPDATE workflow_agents \
                                  SET cancel_requested_turn_seq = CASE WHEN active_rpc_id = $3 \
                                      THEN active_turn_seq ELSE cancel_requested_turn_seq END, \
-                                     updated_at_ms = {}(updated_at_ms + 1, $2) \
+                                     updated_at_ms = MAX(updated_at_ms + 1, $2) \
                                  WHERE agent_id = $1 \
-                                 RETURNING {AGENT_COLS}",
-                        "MAX"
+                                 RETURNING {AGENT_COLS}"
                     )
                 };
                 let updated: WorkflowAgentRow = if agent.single_shot {
@@ -989,8 +948,8 @@ impl SqliteStorage {
             "workflows::request_workflow_agent_close",
         )
         .await?;
-        let wf_sql = format!("SELECT 1 FROM workflows WHERE workflow_id = $1{}", "");
-        let wf_exists: Option<(i32,)> = sql::query_as(&wf_sql)
+        let wf_sql = "SELECT 1 FROM workflows WHERE workflow_id = $1";
+        let wf_exists: Option<(i32,)> = sql::query_as(wf_sql)
             .bind(workflow_id)
             .fetch_optional(&mut *tx)
             .await?;
@@ -1001,8 +960,7 @@ impl SqliteStorage {
 
         let rcpt_sql = format!(
             "SELECT {RECEIPT_COLS} FROM workflow_rpc_receipts \
-                     WHERE workflow_id = $1 AND rpc_id = $2{}",
-            ""
+                     WHERE workflow_id = $1 AND rpc_id = $2"
         );
         if let Some(existing) = sql::query_as::<_, WorkflowRpcReceiptRow>(&rcpt_sql)
             .bind(workflow_id)
@@ -1020,8 +978,7 @@ impl SqliteStorage {
 
         let agent_sql = format!(
             "SELECT {AGENT_COLS} FROM workflow_agents \
-                     WHERE workflow_id = $1 AND agent_id = $2{}",
-            ""
+                     WHERE workflow_id = $1 AND agent_id = $2"
         );
         let Some(arow) = sql::query_as::<_, WorkflowAgentRow>(&agent_sql)
             .bind(workflow_id)
@@ -1054,10 +1011,9 @@ impl SqliteStorage {
             "UPDATE workflow_agents \
                      SET state = CASE WHEN state IN ('starting', 'running', 'waiting') \
                                       THEN 'stopping' ELSE state END, \
-                         updated_at_ms = {}(updated_at_ms + 1, $2) \
+                         updated_at_ms = MAX(updated_at_ms + 1, $2) \
                      WHERE agent_id = $1 \
-                     RETURNING {AGENT_COLS}",
-            "MAX"
+                     RETURNING {AGENT_COLS}"
         );
         let updated: WorkflowAgentRow = sql::query_as(&upd_agent)
             .bind(agent_id)
@@ -1096,20 +1052,14 @@ impl SqliteStorage {
         };
 
         // Lock workflows -> workflow_agents in strict total order.
-        let wf_sql = format!(
-            "SELECT state, target_cleanup_confirmed, cleanup_state \
-                     FROM workflows WHERE workflow_id = $1{}",
-            ""
-        );
-        let wf_meta: Option<(String, bool, String)> = sql::query_as(&wf_sql)
+        let wf_sql = "SELECT state, target_cleanup_confirmed, cleanup_state \
+                     FROM workflows WHERE workflow_id = $1";
+        let wf_meta: Option<(String, bool, String)> = sql::query_as(wf_sql)
             .bind(&workflow_id)
             .fetch_optional(&mut *tx)
             .await?;
 
-        let agent_sql = format!(
-            "SELECT {AGENT_COLS} FROM workflow_agents WHERE agent_id = $1{}",
-            ""
-        );
+        let agent_sql = format!("SELECT {AGENT_COLS} FROM workflow_agents WHERE agent_id = $1");
         let Some(arow) = sql::query_as::<_, WorkflowAgentRow>(&agent_sql)
             .bind(agent_id)
             .fetch_optional(&mut *tx)
@@ -1150,10 +1100,9 @@ impl SqliteStorage {
                          closed_at_ms = CASE WHEN $5 = 'confirmed' \
                                              THEN COALESCE(closed_at_ms, $8) \
                                              ELSE closed_at_ms END, \
-                         updated_at_ms = {}(updated_at_ms + 1, $8) \
+                         updated_at_ms = MAX(updated_at_ms + 1, $8) \
                      WHERE agent_id = $1 \
-                     RETURNING {AGENT_COLS}",
-            "MAX"
+                     RETURNING {AGENT_COLS}"
         );
         let updated_agent: WorkflowAgentRow = sql::query_as(&upd_agent)
             .bind(agent_id)
@@ -1182,14 +1131,11 @@ impl SqliteStorage {
             .fetch_one(&mut *tx)
             .await?;
             if remaining == 0 {
-                let upd_wf = format!(
-                    "UPDATE workflows \
+                let upd_wf = "UPDATE workflows \
                              SET cleanup_state = 'confirmed', \
-                                 updated_at_ms = {}(updated_at_ms + 1, $2) \
-                             WHERE workflow_id = $1",
-                    "MAX"
-                );
-                sql::query(&upd_wf)
+                                 updated_at_ms = MAX(updated_at_ms + 1, $2) \
+                             WHERE workflow_id = $1";
+                sql::query(upd_wf)
                     .bind(&workflow_id)
                     .bind(now_ms)
                     .execute(&mut *tx)
@@ -1315,10 +1261,9 @@ impl SqliteStorage {
             "rpc_orphaned",
             "workflow RPC did not attach to an active child turn before Controller restart",
         );
-        let sql = format!(
-            "UPDATE workflow_rpc_receipts \
+        let sql = "UPDATE workflow_rpc_receipts \
                      SET state = 'failed', response_json = $2, \
-                         updated_at_ms = {}(updated_at_ms + 1, $3) \
+                         updated_at_ms = MAX(updated_at_ms + 1, $3) \
                      WHERE state = 'pending' \
                        AND updated_at_ms < $1 \
                        AND NOT EXISTS ( \
@@ -1326,10 +1271,8 @@ impl SqliteStorage {
                            WHERE a.workflow_id = workflow_rpc_receipts.workflow_id \
                              AND a.active_rpc_id = workflow_rpc_receipts.rpc_id \
                              AND a.state IN ('starting', 'running', 'stopping') \
-                       )",
-            "MAX"
-        );
-        let res = sql::query(&sql)
+                       )";
+        let res = sql::query(sql)
             .bind(older_than_ms)
             .bind(&err_json)
             .bind(now_ms)
@@ -1347,14 +1290,11 @@ impl SqliteStorage {
         now_ms: i64,
     ) -> Result<bool> {
         let err_json = build_turn_error_response_json(code, message);
-        let sql = format!(
-            "UPDATE workflow_rpc_receipts \
+        let sql = "UPDATE workflow_rpc_receipts \
                      SET state = 'failed', response_json = $3, \
-                         updated_at_ms = {}(updated_at_ms + 1, $4) \
-                     WHERE workflow_id = $1 AND rpc_id = $2 AND state = 'pending'",
-            "MAX"
-        );
-        let res = sql::query(&sql)
+                         updated_at_ms = MAX(updated_at_ms + 1, $4) \
+                     WHERE workflow_id = $1 AND rpc_id = $2 AND state = 'pending'";
+        let res = sql::query(sql)
             .bind(workflow_id)
             .bind(rpc_id)
             .bind(&err_json)

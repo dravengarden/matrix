@@ -394,23 +394,6 @@ impl Store {
             let db = self.sqlite();
             let mut tx = sql::immediate(&db.pool, "p10_management::put_profile").await?;
             let out = {
-                if false {
-                    let lock_key = format!(
-                        "matrix:p10:profile:{}:{}:{}",
-                        req.owner_user_id,
-                        req.kind.as_str(),
-                        // Documents of one project compete, whatever their slugs.
-                        if req.kind == P10ProfileKind::ProjectEnvironment {
-                            ""
-                        } else {
-                            req.slug.as_str()
-                        }
-                    );
-                    sql::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-                        .bind(&lock_key)
-                        .execute(&mut *tx)
-                        .await?;
-                }
                 let existing_op: Option<ProfileRow> = sql::query_as(&format!(
                     "SELECT {PROFILE_COLS} FROM p10_management_profiles \
              WHERE owner_user_id=$1 AND operation_id=$2"
@@ -753,18 +736,6 @@ impl Store {
             let db = self.sqlite();
             let mut tx = sql::immediate(&db.pool, "p10_management::bind_profile").await?;
             let out = {
-                if false {
-                    let lock_key = format!(
-                        "matrix:p10:bind:{}:{}:{}",
-                        req.owner_user_id,
-                        req.target_kind.as_str(),
-                        req.target_id
-                    );
-                    sql::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-                        .bind(&lock_key)
-                        .execute(&mut *tx)
-                        .await?;
-                }
                 verify_binding_target_tx!(
                     tx,
                     &req.owner_user_id,

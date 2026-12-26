@@ -295,13 +295,12 @@ impl Store {
             valid_text(owner) && valid_text(&req.operation_id) && req.now_ms > 0,
             "invalid hold request"
         );
-        let reg_sql =
-            format!("SELECT value FROM provider_account_registries WHERE owner_user_id=$1");
+        let reg_sql = "SELECT value FROM provider_account_registries WHERE owner_user_id=$1";
         let grant_sql = format!(
             "SELECT {GRANT_COLS} FROM specialized_tool_grants WHERE owner_user_id=$1 AND grant_id=$2"
         );
         write!(self, tx, {
-            let reg_raw: String = sql::query_scalar(&reg_sql)
+            let reg_raw: String = sql::query_scalar(reg_sql)
                 .bind(owner)
                 .fetch_one(&mut *tx)
                 .await?;
@@ -379,15 +378,11 @@ impl Store {
             valid_text(owner) && valid_text(operation_id) && now_ms > 0,
             "invalid settlement request"
         );
-        let hold_sql = format!(
-            "SELECT grant_id,reserved_usd_micros,state,receipt_id,settled_usd_micros FROM specialized_tool_holds WHERE owner_user_id=$1 AND operation_id=$2"
-        );
-        let grant_sql = format!(
-            "SELECT agent_id,offering_id,offering_revision,account_id,entitlement_id FROM specialized_tool_grants WHERE owner_user_id=$1 AND grant_id=$2"
-        );
+        let hold_sql = "SELECT grant_id,reserved_usd_micros,state,receipt_id,settled_usd_micros FROM specialized_tool_holds WHERE owner_user_id=$1 AND operation_id=$2";
+        let grant_sql = "SELECT agent_id,offering_id,offering_revision,account_id,entitlement_id FROM specialized_tool_grants WHERE owner_user_id=$1 AND grant_id=$2";
         write!(self, tx, {
             let (grant_id, reserved, raw_state, prev_rcpt, prev_amt): HoldStateRow =
-                sql::query_as(&hold_sql)
+                sql::query_as(hold_sql)
                     .bind(owner)
                     .bind(operation_id)
                     .fetch_one(&mut *tx)
@@ -413,7 +408,7 @@ impl Store {
                             "invalid specialized tool settlement"
                         );
                         let (agent_id, offering_id, offering_rev, account_id, entitlement_id): GrantKeyRow =
-                            sql::query_as(&grant_sql).bind(owner).bind(&grant_id).fetch_one(&mut *tx).await?;
+                            sql::query_as(grant_sql).bind(owner).bind(&grant_id).fetch_one(&mut *tx).await?;
                         sql::query("UPDATE specialized_tool_holds SET state='settled',settled_usd_micros=$3,receipt_id=$4,updated_at_ms=$5 WHERE owner_user_id=$1 AND operation_id=$2")
                             .bind(owner).bind(operation_id).bind(actual_usd_micros).bind(&receipt_id).bind(now_ms).execute(&mut *tx).await?;
                         sql::query("UPDATE specialized_tool_grants SET held_usd_micros=held_usd_micros-$3,spent_usd_micros=spent_usd_micros+$4 WHERE owner_user_id=$1 AND grant_id=$2")

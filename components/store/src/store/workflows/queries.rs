@@ -345,8 +345,8 @@ impl SqliteStorage {
         }
         let parent_sql = format!(
             "SELECT owner_user_id FROM sessions \
-                     WHERE id = $1 AND trashed_at_ms IS NULL AND {} IS NULL{}",
-            "deleted_at_ms", ""
+                     WHERE id = $1 AND trashed_at_ms IS NULL AND {} IS NULL",
+            "deleted_at_ms"
         );
         let parent_owner: Option<(Option<String>,)> = sql::query_as(&parent_sql)
             .bind(&req.parent_session_id)
@@ -363,8 +363,7 @@ impl SqliteStorage {
 
         let replay_sql = format!(
             "SELECT {WORKFLOW_COLS} FROM workflows \
-                     WHERE parent_session_id = $1 AND operation_id = $2{}",
-            ""
+                     WHERE parent_session_id = $1 AND operation_id = $2"
         );
         if let Some(existing) = sql::query_as::<_, WorkflowRow>(&replay_sql)
             .bind(&req.parent_session_id)
@@ -476,10 +475,9 @@ impl SqliteStorage {
             "UPDATE workflows \
                      SET state = 'running', \
                          started_at_ms = COALESCE(started_at_ms, $3), \
-                         updated_at_ms = {}(updated_at_ms + 1, $3) \
+                         updated_at_ms = MAX(updated_at_ms + 1, $3) \
                      WHERE workflow_id = $1 AND run_incarnation = $2 AND state = 'starting' \
-                     RETURNING {WORKFLOW_COLS}",
-            "MAX"
+                     RETURNING {WORKFLOW_COLS}"
         );
         let row: Option<WorkflowRow> = sql::query_as(&sql)
             .bind(workflow_id)
@@ -500,8 +498,8 @@ impl SqliteStorage {
             "workflows::record_workflow_event",
         )
         .await?;
-        let wf_sql = format!("SELECT state FROM workflows WHERE workflow_id = $1{}", "");
-        let wf_state: Option<String> = sql::query_scalar(&wf_sql)
+        let wf_sql = "SELECT state FROM workflows WHERE workflow_id = $1";
+        let wf_state: Option<String> = sql::query_scalar(wf_sql)
             .bind(&req.workflow_id)
             .fetch_optional(&mut *tx)
             .await?;
@@ -512,8 +510,7 @@ impl SqliteStorage {
 
         let rcpt_sql = format!(
             "SELECT {RECEIPT_COLS} FROM workflow_rpc_receipts \
-                     WHERE workflow_id = $1 AND rpc_id = $2{}",
-            ""
+                     WHERE workflow_id = $1 AND rpc_id = $2"
         );
         if let Some(existing) = sql::query_as::<_, WorkflowRpcReceiptRow>(&rcpt_sql)
             .bind(&req.workflow_id)
@@ -601,13 +598,10 @@ impl SqliteStorage {
             .await?;
 
         if req.kind == WorkflowEventKind::Phase {
-            let upd = format!(
-                "UPDATE workflows \
-                         SET current_phase = $2, updated_at_ms = {}(updated_at_ms + 1, $3) \
-                         WHERE workflow_id = $1",
-                "MAX"
-            );
-            sql::query(&upd)
+            let upd = "UPDATE workflows \
+                         SET current_phase = $2, updated_at_ms = MAX(updated_at_ms + 1, $3) \
+                         WHERE workflow_id = $1";
+            sql::query(upd)
                 .bind(&req.workflow_id)
                 .bind(phase_name.as_deref().unwrap_or(body.as_str()))
                 .bind(req.now_ms)
@@ -633,17 +627,14 @@ impl SqliteStorage {
             return Ok(None);
         };
         let sess_sql = format!(
-            "SELECT ({} IS NOT NULL) FROM sessions WHERE id = $1{}",
-            "deleted_at_ms", ""
+            "SELECT ({} IS NOT NULL) FROM sessions WHERE id = $1",
+            "deleted_at_ms"
         );
         let parent_deleted: Option<bool> = sql::query_scalar(&sess_sql)
             .bind(&parent_id)
             .fetch_optional(&mut **tx)
             .await?;
-        let wf_sql = format!(
-            "SELECT {WORKFLOW_COLS} FROM workflows WHERE workflow_id = $1{}",
-            ""
-        );
+        let wf_sql = format!("SELECT {WORKFLOW_COLS} FROM workflows WHERE workflow_id = $1");
         let Some(wf_row) = sql::query_as::<_, WorkflowRow>(&wf_sql)
             .bind(workflow_id)
             .fetch_optional(&mut **tx)
@@ -685,11 +676,10 @@ impl SqliteStorage {
 
         let stop_agents_sql = format!(
             "UPDATE workflow_agents \
-                     SET state = 'stopping', updated_at_ms = {}(updated_at_ms + 1, $2) \
+                     SET state = 'stopping', updated_at_ms = MAX(updated_at_ms + 1, $2) \
                      WHERE workflow_id = $1 \
                        AND state IN ('starting', 'running', 'waiting') \
-                     RETURNING {AGENT_COLS}",
-            "MAX"
+                     RETURNING {AGENT_COLS}"
         );
         let stopped_rows: Vec<WorkflowAgentRow> = sql::query_as(&stop_agents_sql)
             .bind(&req.workflow_id)
@@ -753,10 +743,9 @@ impl SqliteStorage {
                          output_total_bytes = $11, \
                          output_truncated = $12, \
                          finished_at_ms = COALESCE(finished_at_ms, $13), \
-                         updated_at_ms = {}(updated_at_ms + 1, $13) \
+                         updated_at_ms = MAX(updated_at_ms + 1, $13) \
                      WHERE workflow_id = $1 \
-                     RETURNING {WORKFLOW_COLS}",
-            "MAX"
+                     RETURNING {WORKFLOW_COLS}"
         );
         let updated_wf: WorkflowRow = sql::query_as(&upd_wf)
             .bind(&req.workflow_id)
@@ -806,14 +795,11 @@ impl SqliteStorage {
         } else {
             "unconfirmed"
         };
-        let upd = format!(
-            "UPDATE workflows \
+        let upd = "UPDATE workflows \
                      SET target_cleanup_confirmed = TRUE, cleanup_state = $2, \
-                         updated_at_ms = {}(updated_at_ms + 1, $3) \
-                     WHERE workflow_id = $1",
-            "MAX"
-        );
-        sql::query(&upd)
+                         updated_at_ms = MAX(updated_at_ms + 1, $3) \
+                     WHERE workflow_id = $1";
+        sql::query(upd)
             .bind(workflow_id)
             .bind(cleanup)
             .bind(now_ms)
@@ -870,10 +856,7 @@ impl SqliteStorage {
             "workflows::try_consume_sync_wait_notice",
         )
         .await?;
-        let wf_sql = format!(
-            "SELECT {WORKFLOW_COLS} FROM workflows WHERE workflow_id = $1{}",
-            ""
-        );
+        let wf_sql = format!("SELECT {WORKFLOW_COLS} FROM workflows WHERE workflow_id = $1");
         let Some(wf_row) = sql::query_as::<_, WorkflowRow>(&wf_sql)
             .bind(workflow_id)
             .fetch_optional(&mut *tx)
@@ -887,14 +870,11 @@ impl SqliteStorage {
             sql::commit(tx).await?;
             return Ok(None);
         }
-        let consume_sql = format!(
-            "UPDATE workflow_notices \
+        let consume_sql = "UPDATE workflow_notices \
                      SET state = 'consumed', reason = 'returned_synchronously', \
-                         updated_at_ms = {}(updated_at_ms + 1, $2) \
-                     WHERE workflow_id = $1 AND state = 'pending_sync'",
-            "MAX"
-        );
-        let res = sql::query(&consume_sql)
+                         updated_at_ms = MAX(updated_at_ms + 1, $2) \
+                     WHERE workflow_id = $1 AND state = 'pending_sync'";
+        let res = sql::query(consume_sql)
             .bind(workflow_id)
             .bind(now_ms)
             .execute(&mut *tx)
@@ -909,10 +889,9 @@ impl SqliteStorage {
                          sync_wait_lease_until_ms = NULL, \
                          handoff_state = 'sync_returned', \
                          handoff_payload_json = $2, \
-                         updated_at_ms = {}(updated_at_ms + 1, $3) \
+                         updated_at_ms = MAX(updated_at_ms + 1, $3) \
                      WHERE workflow_id = $1 \
-                     RETURNING {WORKFLOW_COLS}",
-            "MAX"
+                     RETURNING {WORKFLOW_COLS}"
         );
         let updated: WorkflowRow = sql::query_as(&clear_wf)
             .bind(workflow_id)
@@ -936,29 +915,23 @@ impl SqliteStorage {
             "workflows::release_sync_wait_and_enqueue",
         )
         .await?;
-        let promote_sql = format!(
-            "UPDATE workflow_notices \
-                     SET state = 'enqueued', updated_at_ms = {}(updated_at_ms + 1, $2) \
-                     WHERE workflow_id = $1 AND state = 'pending_sync'",
-            "MAX"
-        );
-        let promoted = sql::query(&promote_sql)
+        let promote_sql = "UPDATE workflow_notices \
+                     SET state = 'enqueued', updated_at_ms = MAX(updated_at_ms + 1, $2) \
+                     WHERE workflow_id = $1 AND state = 'pending_sync'";
+        let promoted = sql::query(promote_sql)
             .bind(workflow_id)
             .bind(now_ms)
             .execute(&mut *tx)
             .await?;
         let did_promote = promoted.rows_affected() == 1;
-        let clear_wf = format!(
-            "UPDATE workflows \
+        let clear_wf = "UPDATE workflows \
                      SET sync_wait_reserved = FALSE, sync_wait_owner = NULL, \
                          sync_wait_lease_until_ms = NULL, \
                          handoff_state = CASE WHEN $4 THEN 'async_enqueued' ELSE handoff_state END, \
-                         updated_at_ms = {}(updated_at_ms + 1, $3) \
+                         updated_at_ms = MAX(updated_at_ms + 1, $3) \
                      WHERE workflow_id = $1 \
-                       AND (sync_wait_owner IS NULL OR sync_wait_owner = $2)",
-            "MAX"
-        );
-        sql::query(&clear_wf)
+                       AND (sync_wait_owner IS NULL OR sync_wait_owner = $2)";
+        sql::query(clear_wf)
             .bind(workflow_id)
             .bind(owner_boot_id)
             .bind(now_ms)
@@ -996,19 +969,16 @@ impl SqliteStorage {
         .await?;
         let mut promoted = Vec::new();
         for wf_id in wf_ids {
-            let clear_wf = format!(
-                "UPDATE workflows \
+            let clear_wf = "UPDATE workflows \
                          SET sync_wait_reserved = FALSE, sync_wait_owner = NULL, \
                              sync_wait_lease_until_ms = NULL, \
                              handoff_state = 'async_enqueued', \
-                             updated_at_ms = {}(updated_at_ms + 1, $2) \
+                             updated_at_ms = MAX(updated_at_ms + 1, $2) \
                          WHERE workflow_id = $1 \
                            AND NOT (sync_wait_reserved = TRUE \
                                     AND sync_wait_owner = $3 \
-                                    AND sync_wait_lease_until_ms > $2)",
-                "MAX"
-            );
-            sql::query(&clear_wf)
+                                    AND sync_wait_lease_until_ms > $2)";
+            sql::query(clear_wf)
                 .bind(&wf_id)
                 .bind(now_ms)
                 .bind(current_boot_id)
@@ -1016,10 +986,9 @@ impl SqliteStorage {
                 .await?;
             let upd_notice = format!(
                 "UPDATE workflow_notices \
-                         SET state = 'enqueued', updated_at_ms = {}(updated_at_ms + 1, $2) \
+                         SET state = 'enqueued', updated_at_ms = MAX(updated_at_ms + 1, $2) \
                          WHERE workflow_id = $1 AND state = 'pending_sync' \
-                         RETURNING {NOTICE_COLS}",
-                "MAX"
+                         RETURNING {NOTICE_COLS}"
             );
             if let Some(row) = sql::query_as::<_, WorkflowNoticeRow>(&upd_notice)
                 .bind(&wf_id)
@@ -1050,11 +1019,10 @@ impl SqliteStorage {
             "UPDATE workflows \
                      SET state = CASE WHEN state IN ('starting', 'running') THEN 'cancelling' ELSE state END, \
                          plan_fence_pending = plan_fence_pending OR $2, \
-                         updated_at_ms = {}(updated_at_ms + 1, $3) \
+                         updated_at_ms = MAX(updated_at_ms + 1, $3) \
                      WHERE workflow_id = $1 \
                        AND state IN ('starting', 'running', 'cancelling') \
-                     RETURNING {WORKFLOW_COLS}",
-            "MAX"
+                     RETURNING {WORKFLOW_COLS}"
         );
         let row: Option<WorkflowRow> = sql::query_as(&wf_sql)
             .bind(workflow_id)
@@ -1063,14 +1031,11 @@ impl SqliteStorage {
             .fetch_optional(&mut *tx)
             .await?;
         if row.is_some() {
-            let stop_agents = format!(
-                "UPDATE workflow_agents \
-                         SET state = 'stopping', updated_at_ms = {}(updated_at_ms + 1, $2) \
+            let stop_agents = "UPDATE workflow_agents \
+                         SET state = 'stopping', updated_at_ms = MAX(updated_at_ms + 1, $2) \
                          WHERE workflow_id = $1 \
-                           AND state IN ('starting', 'running', 'waiting')",
-                "MAX"
-            );
-            sql::query(&stop_agents)
+                           AND state IN ('starting', 'running', 'waiting')";
+            sql::query(stop_agents)
                 .bind(workflow_id)
                 .bind(now_ms)
                 .execute(&mut *tx)
@@ -1096,11 +1061,10 @@ impl SqliteStorage {
             "UPDATE workflows \
                      SET state = CASE WHEN state IN ('starting', 'running') THEN 'cancelling' ELSE state END, \
                          plan_fence_pending = plan_fence_pending OR $2, \
-                         updated_at_ms = {}(updated_at_ms + 1, $3) \
+                         updated_at_ms = MAX(updated_at_ms + 1, $3) \
                      WHERE parent_session_id = $1 \
                        AND state IN ('starting', 'running', 'cancelling') \
-                     RETURNING {WORKFLOW_COLS}",
-            "MAX"
+                     RETURNING {WORKFLOW_COLS}"
         );
         let rows: Vec<WorkflowRow> = sql::query_as(&wf_sql)
             .bind(parent_session_id)
@@ -1108,14 +1072,11 @@ impl SqliteStorage {
             .bind(now_ms)
             .fetch_all(&mut *tx)
             .await?;
-        let stop_agents = format!(
-            "UPDATE workflow_agents \
-                     SET state = 'stopping', updated_at_ms = {}(updated_at_ms + 1, $2) \
+        let stop_agents = "UPDATE workflow_agents \
+                     SET state = 'stopping', updated_at_ms = MAX(updated_at_ms + 1, $2) \
                      WHERE parent_session_id = $1 \
-                       AND state IN ('starting', 'running', 'waiting')",
-            "MAX"
-        );
-        sql::query(&stop_agents)
+                       AND state IN ('starting', 'running', 'waiting')";
+        sql::query(stop_agents)
             .bind(parent_session_id)
             .bind(now_ms)
             .execute(&mut *tx)
@@ -1138,25 +1099,21 @@ impl SqliteStorage {
         let wf_sql = format!(
             "UPDATE workflows \
                      SET state = CASE WHEN state IN ('starting', 'running') THEN 'cancelling' ELSE state END, \
-                         updated_at_ms = {}(updated_at_ms + 1, $2) \
+                         updated_at_ms = MAX(updated_at_ms + 1, $2) \
                      WHERE provider_account_id = $1 \
                        AND state IN ('starting', 'running', 'cancelling') \
-                     RETURNING {WORKFLOW_COLS}",
-            "MAX"
+                     RETURNING {WORKFLOW_COLS}"
         );
         let rows: Vec<WorkflowRow> = sql::query_as(&wf_sql)
             .bind(account_id)
             .bind(now_ms)
             .fetch_all(&mut *tx)
             .await?;
-        let stop_agents = format!(
-            "UPDATE workflow_agents \
-                     SET state = 'stopping', updated_at_ms = {}(updated_at_ms + 1, $2) \
+        let stop_agents = "UPDATE workflow_agents \
+                     SET state = 'stopping', updated_at_ms = MAX(updated_at_ms + 1, $2) \
                      WHERE provider_account_id = $1 \
-                       AND state IN ('starting', 'running', 'waiting')",
-            "MAX"
-        );
-        sql::query(&stop_agents)
+                       AND state IN ('starting', 'running', 'waiting')";
+        sql::query(stop_agents)
             .bind(account_id)
             .bind(now_ms)
             .execute(&mut *tx)
@@ -1176,10 +1133,7 @@ impl SqliteStorage {
             "workflows::mark_workflow_target_cleanup_confirmed",
         )
         .await?;
-        let wf_sql = format!(
-            "SELECT {WORKFLOW_COLS} FROM workflows WHERE workflow_id = $1{}",
-            ""
-        );
+        let wf_sql = format!("SELECT {WORKFLOW_COLS} FROM workflows WHERE workflow_id = $1");
         let Some(existing) = sql::query_as::<_, WorkflowRow>(&wf_sql)
             .bind(workflow_id)
             .fetch_optional(&mut *tx)
@@ -1204,10 +1158,9 @@ impl SqliteStorage {
         let upd = format!(
             "UPDATE workflows \
                      SET target_cleanup_confirmed = TRUE, cleanup_state = $2, \
-                         updated_at_ms = {}(updated_at_ms + 1, $3) \
+                         updated_at_ms = MAX(updated_at_ms + 1, $3) \
                      WHERE workflow_id = $1 \
-                     RETURNING {WORKFLOW_COLS}",
-            "MAX"
+                     RETURNING {WORKFLOW_COLS}"
         );
         let row: WorkflowRow = sql::query_as(&upd)
             .bind(workflow_id)
@@ -1409,13 +1362,10 @@ impl SqliteStorage {
         workflow_id: &str,
         now_ms: i64,
     ) -> Result<()> {
-        let sql = format!(
-            "UPDATE workflows \
-                     SET target_purged = TRUE, updated_at_ms = {}(updated_at_ms + 1, $2) \
-                     WHERE workflow_id = $1",
-            "MAX"
-        );
-        sql::query(&sql)
+        let sql = "UPDATE workflows \
+                     SET target_purged = TRUE, updated_at_ms = MAX(updated_at_ms + 1, $2) \
+                     WHERE workflow_id = $1";
+        sql::query(sql)
             .bind(workflow_id)
             .bind(now_ms)
             .execute(&self.pool)

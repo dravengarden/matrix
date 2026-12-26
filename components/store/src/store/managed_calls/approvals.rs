@@ -639,9 +639,8 @@ pub(in crate::store) async fn expire_approvals_for_locked_sqlite(
 ) -> Result<Vec<String>> {
     let sql = format!(
         "UPDATE managed_call_approvals \
-                 SET state = 'expired', updated_at_ms = {}(updated_at_ms + 1, $2) \
-                 WHERE parent_session_id = $1 AND {ELAPSED}",
-        "MAX"
+                 SET state = 'expired', updated_at_ms = MAX(updated_at_ms + 1, $2) \
+                 WHERE parent_session_id = $1 AND {ELAPSED}"
     );
     let probe = format!(
         "SELECT COUNT(*) FROM managed_call_approvals WHERE parent_session_id = $1 AND {ELAPSED}"
@@ -928,15 +927,14 @@ impl SqliteStorage {
         let sql = format!(
             "UPDATE managed_call_approvals \
                      SET state = 'decided', decision = $3, decided_at_ms = $4, \
-                         expires_at_ms = $5, updated_at_ms = {}(updated_at_ms + 1, $4), \
+                         expires_at_ms = $5, updated_at_ms = MAX(updated_at_ms + 1, $4), \
                          policy_apply_state = CASE \
                              WHEN $3 = 'session' AND scope_kind = 'policy' THEN 'pending' ELSE NULL END, \
                          deferred_dispatch_state = CASE \
                              WHEN deferred_call_json IS NULL THEN NULL \
                              WHEN $3 = 'decline' THEN 'notified' ELSE 'pending' END \
                      WHERE parent_session_id = $1 AND approval_id = $2 AND state = 'waiting' \
-                     RETURNING {COLS}",
-            "MAX"
+                     RETURNING {COLS}"
         );
         let mut decided = Vec::new();
         let mut decline_notices = Vec::new();
@@ -1039,20 +1037,17 @@ impl SqliteStorage {
         request_fingerprint: &str,
         now_ms: i64,
     ) -> Result<bool> {
-        let sql = format!(
-            "UPDATE managed_call_approvals \
-                     SET state = 'admitted', updated_at_ms = {}(updated_at_ms + 1, $4) \
+        let sql = "UPDATE managed_call_approvals \
+                     SET state = 'admitted', updated_at_ms = MAX(updated_at_ms + 1, $4) \
                      WHERE parent_session_id = $1 AND approval_id = $2 \
                        AND request_fingerprint = $3 AND state = 'decided' \
                        AND decision IN ('once', 'session') AND deferred_dispatch_state IS NULL \
-                       AND expires_at_ms > $4",
-            "MAX"
-        );
+                       AND expires_at_ms > $4";
         self.locked_update(
             parent,
             true,
             true,
-            &sql,
+            sql,
             &[approval_id, request_fingerprint],
             now_ms,
         )
@@ -1065,14 +1060,11 @@ impl SqliteStorage {
         approval_id: &str,
         now_ms: i64,
     ) -> Result<bool> {
-        let sql = format!(
-            "UPDATE managed_call_approvals \
-                     SET policy_apply_state = 'applied', updated_at_ms = {}(updated_at_ms + 1, $3) \
+        let sql = "UPDATE managed_call_approvals \
+                     SET policy_apply_state = 'applied', updated_at_ms = MAX(updated_at_ms + 1, $3) \
                      WHERE parent_session_id = $1 AND approval_id = $2 \
-                       AND policy_apply_state = 'pending'",
-            "MAX"
-        );
-        self.locked_update(parent, false, false, &sql, &[approval_id], now_ms)
+                       AND policy_apply_state = 'pending'";
+        self.locked_update(parent, false, false, sql, &[approval_id], now_ms)
             .await
     }
 
@@ -1084,23 +1076,20 @@ impl SqliteStorage {
         call_id: &str,
         now_ms: i64,
     ) -> Result<bool> {
-        let sql = format!(
-            "UPDATE managed_call_approvals \
+        let sql = "UPDATE managed_call_approvals \
                      SET state = 'admitted', deferred_dispatch_state = 'dispatched', \
-                         deferred_call_id = $4, updated_at_ms = {}(updated_at_ms + 1, $5) \
+                         deferred_call_id = $4, updated_at_ms = MAX(updated_at_ms + 1, $5) \
                      WHERE parent_session_id = $1 AND approval_id = $2 \
                        AND request_fingerprint = $3 \
                        AND state = 'decided' AND deferred_dispatch_state = 'pending' \
                        AND EXISTS (SELECT 1 FROM managed_agent_calls AS c \
                            WHERE c.call_id = $4 AND c.parent_session_id = $1 \
-                             AND c.request_id = managed_call_approvals.request_id)",
-            "MAX"
-        );
+                             AND c.request_id = managed_call_approvals.request_id)";
         self.locked_update(
             parent,
             false,
             true,
-            &sql,
+            sql,
             &[approval_id, request_fingerprint, call_id],
             now_ms,
         )
@@ -1133,11 +1122,10 @@ impl SqliteStorage {
         let sql = format!(
             "UPDATE managed_call_approvals \
                      SET {set}, deferred_dispatch_state = 'notified', \
-                         updated_at_ms = {}(updated_at_ms + 1, $3) \
+                         updated_at_ms = MAX(updated_at_ms + 1, $3) \
                      WHERE parent_session_id = $1 AND approval_id = $2 \
                        AND state = 'decided' AND deferred_dispatch_state = 'pending'{unless} \
-                     RETURNING {COLS}",
-            "MAX"
+                     RETURNING {COLS}"
         );
         let Some(row) = sql::query_as::<_, Row>(&sql)
             .bind(parent)
@@ -1157,15 +1145,12 @@ impl SqliteStorage {
     }
 
     async fn discard_deferred(&self, parent: &str, approval_id: &str, now_ms: i64) -> Result<bool> {
-        let sql = format!(
-            "UPDATE managed_call_approvals \
+        let sql = "UPDATE managed_call_approvals \
                      SET state = 'discarded', deferred_dispatch_state = 'discarded', \
-                         updated_at_ms = {}(updated_at_ms + 1, $3) \
+                         updated_at_ms = MAX(updated_at_ms + 1, $3) \
                      WHERE parent_session_id = $1 AND approval_id = $2 \
-                       AND state = 'decided' AND deferred_dispatch_state = 'pending'",
-            "MAX"
-        );
-        self.locked_update(parent, false, true, &sql, &[approval_id], now_ms)
+                       AND state = 'decided' AND deferred_dispatch_state = 'pending'";
+        self.locked_update(parent, false, true, sql, &[approval_id], now_ms)
             .await
     }
 
@@ -1184,9 +1169,8 @@ impl SqliteStorage {
             "UPDATE managed_call_approvals \
                      SET state = 'discarded', deferred_dispatch_state = CASE \
                              WHEN deferred_call_json IS NULL THEN NULL ELSE 'discarded' END, \
-                         updated_at_ms = {}(updated_at_ms + 1, $2) \
+                         updated_at_ms = MAX(updated_at_ms + 1, $2) \
                      WHERE parent_session_id = $1 AND {} RETURNING approval_id",
-            "MAX",
             open_row!()
         );
         let withdrawn: Vec<String> = sql::query_scalar(&sql)

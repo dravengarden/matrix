@@ -109,12 +109,9 @@ impl SqliteStorage {
             now_ms,
             expected,
         } = *settings;
-        let sub_sql = format!(
-            "SELECT subscription_generation FROM web_push_subscriptions \
-                     WHERE endpoint_sha256 = $1 AND owner_user_id = $2{}",
-            ""
-        );
-        let generation: i64 = sql::query_scalar(&sub_sql)
+        let sub_sql = "SELECT subscription_generation FROM web_push_subscriptions \
+                     WHERE endpoint_sha256 = $1 AND owner_user_id = $2";
+        let generation: i64 = sql::query_scalar(sub_sql)
             .bind(endpoint_sha256)
             .bind(owner_user_id)
             .fetch_optional(&mut **tx)

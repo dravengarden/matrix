@@ -391,10 +391,9 @@ impl SqliteStorage {
     ) -> Result<Option<BackgroundCommandRecord>> {
         let sql = format!(
             "UPDATE background_commands \
-                     SET state = 'stopping', updated_at_ms = {}(updated_at_ms + 1, $2) \
+                     SET state = 'stopping', updated_at_ms = MAX(updated_at_ms + 1, $2) \
                      WHERE command_id = $1 AND state IN ('starting', 'running') \
-                     RETURNING {BG_COLS}",
-            "MAX"
+                     RETURNING {BG_COLS}"
         );
         sql::query_as::<_, BgRow>(&sql)
             .bind(command_id)
@@ -415,10 +414,7 @@ impl SqliteStorage {
             "background_commands::settle_background_command",
         )
         .await?;
-        let select_sql = format!(
-            "SELECT {BG_COLS} FROM background_commands WHERE command_id = $1{}",
-            ""
-        );
+        let select_sql = format!("SELECT {BG_COLS} FROM background_commands WHERE command_id = $1");
         let Some(existing) = sql::query_as::<_, BgRow>(&select_sql)
             .bind(&settle.command_id)
             .fetch_optional(&mut *tx)
@@ -435,10 +431,9 @@ impl SqliteStorage {
                 let upgrade_sql = format!(
                     "UPDATE background_commands \
                              SET cleanup_state = 'confirmed', \
-                                 updated_at_ms = {}(updated_at_ms + 1, $2) \
+                                 updated_at_ms = MAX(updated_at_ms + 1, $2) \
                              WHERE command_id = $1 \
-                             RETURNING {BG_COLS}",
-                    "MAX"
+                             RETURNING {BG_COLS}"
                 );
                 let updated = sql::query_as::<_, BgRow>(&upgrade_sql)
                     .bind(&settle.command_id)
@@ -477,13 +472,12 @@ impl SqliteStorage {
             "UPDATE background_commands \
                      SET state = $2, cleanup_state = $3, exit_code = $4, reason = $5, \
                          output_preview = COALESCE($6, output_preview), \
-                         output_total_bytes = {}(output_total_bytes, $7), \
+                         output_total_bytes = MAX(output_total_bytes, $7), \
                          output_truncated = $8, \
                          finished_at_ms = COALESCE(finished_at_ms, $9), \
-                         updated_at_ms = {}(updated_at_ms + 1, $10) \
+                         updated_at_ms = MAX(updated_at_ms + 1, $10) \
                      WHERE command_id = $1 \
-                     RETURNING {BG_COLS}",
-            "MAX", "MAX"
+                     RETURNING {BG_COLS}"
         );
         sql::query_as::<_, BgRow>(&update_sql)
             .bind(&settle.command_id)
