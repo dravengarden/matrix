@@ -250,16 +250,21 @@ pub(super) async fn prompts_queued_before_the_trash_are_not_sent_after_the_resto
     machine.drop_connection();
     let due = chrono::Utc::now().timestamp_millis() + 200;
     controller.set_timers("claude", due).await;
+    // Each is tried as soon as it is due, and the Trash refuses a session meanwhile. So
+    // both have to be back in the queue, not only out of the drafts.
+    let waiting = |controller: &C| {
+        ["wakeup", "scheduled draft"]
+            .map(|text| <[usize; 3]>::from(controller.seen("claude", text)))
+    };
+    let queued = [[1, 0, 0]; 2];
     for _ in 0..500 {
-        let [waits, _, _] = <[usize; 3]>::from(controller.seen("claude", "wakeup"));
-        if waits == 1 && controller.drafts("claude") == 0 {
+        if waiting(&controller) == queued {
             break;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    let [waits, _, _] = <[usize; 3]>::from(controller.seen("claude", "wakeup"));
-    let both = (waits, controller.drafts("claude"));
-    assert_eq!(both, (1, 0), "both have fired and wait in the queue");
+    let both = waiting(&controller);
+    assert_eq!(both, queued, "both have fired and wait in the queue");
     assert_eq!(machine.delivered().len(), 0);
     controller.trash("claude", true).await;
     controller.trash("claude", false).await;
