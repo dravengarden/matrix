@@ -427,7 +427,7 @@ async fn a_purge_goes_through_without_a_choice() {
     let kept = dir.join("home/before-choices");
     std::fs::create_dir(kept.join("mine")).unwrap();
     std::fs::write(kept.join("closed.json"), "{}").unwrap();
-    let mode = std::fs::Permissions::from_mode(0);
+    let mode = std::fs::Permissions::from_mode(0o0);
     std::fs::set_permissions(kept.join("closed.json"), mode).unwrap();
     for _ in 0..2 {
         assert!(store.forget_purged_session_rows().await.is_err());
