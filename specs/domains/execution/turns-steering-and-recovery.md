@@ -222,7 +222,11 @@ A superseded generation neither fires nor deletes the newer wakeup.
 
 The Claude CLI wakes itself, so a request for a wakeup of a session on an
 Anthropic Provider arms nothing in Matrix. A session with an actor hears a
-request of one worker once, however often the worker repeats it.
+request of one worker once, however often the worker repeats it. A wakeup of
+such a session that an earlier release stored ends without a prompt when it is
+due, but not before the Machine had time to report its workers. If none runs
+then, the timeline says that the wakeup was not sent. A handoff brings no
+wakeup to such a session and says the same there.
 
 Wakeups and scheduled drafts that came due while the Controller was down
 fire one at a time per provider account, oldest first, 15 seconds apart. One
@@ -277,6 +281,8 @@ Source: `src/core/hub_in_flight.rs`, `src/core/dispatch_wait.rs`,
 - Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests.rs::a_fired_wakeup_survives_a_crash_before_handoff_and_replays_once`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/wakeups.rs::only_an_agent_that_does_not_wake_itself_gets_a_wakeup`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/actor/wakeups.rs::a_request_that_is_repeated_after_its_wakeup_arms_nothing`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/wakeups.rs::a_wakeup_that_an_earlier_release_stored_is_retired`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/actor/wakeups.rs::a_stored_wakeup_of_claude_is_retired_in_the_actor`
 - Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests.rs::a_stale_wakeup_generation_neither_fires_nor_deletes`
 - Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests/trash_timers.rs::timers_due_in_the_trash_stay_unsent_through_restore_and_restart`
 - Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests/trash_timers.rs::timers_due_while_down_in_the_trash_stay_unsent`

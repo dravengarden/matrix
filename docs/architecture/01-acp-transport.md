@@ -231,6 +231,7 @@ flowchart LR
 
 - **Not for Anthropic Providers** (`src/remote_runtime/wakeups.rs`): the Claude
   CLI wakes itself inside its worker, so the Controller arms nothing for it.
+  One that an earlier release stored ends without a prompt.
 - **Intercept** (`handle_session_notification`): the `ScheduleWakeup` `tool_call`
   is still pushed verbatim (timeline unchanged); the side effect is arming
   `crate::scheduler` with `{prompt, delaySeconds}`.

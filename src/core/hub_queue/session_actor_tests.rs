@@ -752,6 +752,10 @@ impl Pair {
             return self.actor(Command::KeepMissed, None);
         }
         let held = self.state.wakeup.clone()?;
+        if self.hub.wakes_itself(S) {
+            let (id, at_ms) = (held.id, held.at_ms);
+            return self.actor(Command::RetireWakeup { id, at_ms }, None);
+        }
         let cmid = format!("{WAKEUP_PREFIX}{S}-{}", held.at_ms);
         let due = Command::WakeupDue {
             id: held.id,

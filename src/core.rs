@@ -60,6 +60,7 @@ pub use hub_actor_sessions::{
     ACTOR_REFUSAL, ActorFacts, ActorReport, ActorRow, ActorRows, ActorView, ActorWay, Late,
     SessionMark, WorkOwner,
 };
+pub use hub_wakeup::WORKERS_BACK_MS;
 mod hub_dispatch_origin;
 pub use hub_dispatch_origin::RetainedOwnerPrompts;
 mod hub_in_flight;

@@ -127,8 +127,13 @@ impl Woken {
         }
     }
 
-    fn rule(self, session: &str) -> Rule {
+    /// `retires`: the agent of the session wakes itself.
+    fn rule(self, session: &str, retires: bool) -> Rule {
         match self {
+            Self::Wakeup(due) if retires => Rule::RetireWakeup {
+                id: due.wakeup,
+                at_ms: due.at_ms,
+            },
             Self::Wakeup(due) => Rule::WakeupDue {
                 cmid: timers::wakeup_cmid(session, due.at_ms),
                 id: due.wakeup,
@@ -491,7 +496,8 @@ impl SessionActor {
                         facts.context = Context::TakenOver;
                     }
                 }
-                (turn, due.rule(id), None)
+                let retires = self.hub.as_ref().is_some_and(|hub| hub.wakes_itself(id));
+                (turn, due.rule(id, retires), None)
             }
             Delivered::Effect { payload } => {
                 let ended = Ended::deserialize(&payload)?;

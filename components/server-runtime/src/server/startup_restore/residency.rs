@@ -143,11 +143,13 @@ pub(super) async fn load_restored_sessions(
         .load_startup_beside(&pins, &left_out.keys().cloned().collect())
         .await
         .context("loading persisted session index and live tails")?;
-    for row in loaded.iter().filter(|row| row.index.behavior_unreadable) {
-        report_unreadable_behavior(store, &row.index.meta).await;
+    let index = loaded.iter().map(|row| &row.index).chain(&old);
+    for row in index.filter(|row| row.behavior_unreadable) {
+        report_unreadable_behavior(store, &row.meta).await;
     }
     let mut old: HashMap<_, _> = old
         .into_iter()
+        .map(|row| row.meta)
         .filter(|meta| !is_orchestrated_child(hub, &meta.id))
         .map(|mut meta| {
             hub.hydrate_session_sidebar_meta(&mut meta);

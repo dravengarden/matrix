@@ -47,6 +47,13 @@ impl Turn<'_> {
                 self.wakeup_due(&id, at_ms, cmid);
                 Ok(())
             }
+            Command::RetireWakeup { id, at_ms } => {
+                if self.is_wakeup_due(&id, at_ms) {
+                    self.drop_wakeup();
+                    self.events.push(Event::WakeupRetired);
+                }
+                Ok(())
+            }
             Command::HumanTurn => {
                 self.s.unattended = 0;
                 Ok(())
@@ -80,15 +87,19 @@ impl Turn<'_> {
         }
     }
 
+    /// Whether this is the wakeup that is held, and it is this session's to end.
+    fn is_wakeup_due(&self, id: &str, at_ms: i64) -> bool {
+        let due = |held: &Wakeup| held.id == id && held.at_ms == at_ms;
+        // One that a handoff took over is the other session's to settle.
+        self.s.wakeup.as_ref().is_some_and(due)
+            && self.refuse_trashed().is_ok()
+            && self.facts.context != Context::TakenOver
+    }
+
     /// Its time has come. It stays on record while the session is on its way to
     /// the Trash or waits for a person; whoever ends that arms it again.
     fn wakeup_due(&mut self, id: &str, at_ms: i64, cmid: String) {
-        let due = |held: &&Wakeup| held.id == id && held.at_ms == at_ms;
-        if self.s.wakeup.as_ref().filter(due).is_none() {
-            return;
-        }
-        // One that a handoff took over is the other session's to settle.
-        if self.refuse_trashed().is_err() || self.facts.context == Context::TakenOver {
+        if !self.is_wakeup_due(id, at_ms) {
             return;
         }
         let count = self.s.unattended.saturating_add(1);

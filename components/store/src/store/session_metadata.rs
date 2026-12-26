@@ -115,6 +115,12 @@ pub fn decode_last_usage(
     }
 }
 
+/// The behavior in this text. One that is no JSON becomes a value that is no
+/// behavior either.
+pub fn stored_behavior(text: &[u8]) -> serde_json::Value {
+    serde_json::from_slice(text).unwrap_or(serde_json::Value::Bool(false))
+}
+
 /// Without its behavior a session is not launched, and what its worker reports
 /// does not count. The line has no content of the value.
 pub fn decode_provider_behavior(

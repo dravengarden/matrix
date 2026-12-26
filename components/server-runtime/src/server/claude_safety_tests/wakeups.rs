@@ -3,6 +3,62 @@ use super::hub::HubController;
 use super::machine::Machine;
 use super::moved_session::PROVIDER;
 use super::{Controller, End};
+use crate::core::{Event, Hub, WORKERS_BACK_MS};
+use std::time::Duration;
+
+/// How often the timeline says that a wakeup was not sent.
+pub(super) fn told(hub: &Hub, session: &str) -> usize {
+    let (log, _) = hub.snapshot(session).unwrap();
+    let said = log.iter().filter(|entry| {
+        matches!(&entry.event, Event::Update { update }
+            if update["title"] == "Scheduled wakeup not sent")
+    });
+    said.count()
+}
+
+/// An earlier release stored wakeups of Claude too. They end without a prompt,
+/// and where no worker runs that would wake, the session says so, once.
+#[tokio::test]
+async fn a_wakeup_that_an_earlier_release_stored_is_retired() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let controller = HubController::start(directory.path(), &machine).await;
+    controller.start_without_gap();
+    for session in ["works", "gone"] {
+        controller.add_session(session).await;
+    }
+    controller.add_session_of(PROVIDER, "other").await;
+    controller.submit("works", "a", "work").await;
+    assert!(machine.wait_for(1).await);
+    machine.finish("works");
+    machine.settled().await;
+    for session in ["works", "gone", "other"] {
+        controller.store_overdue_wakeup(session, "go on").await;
+    }
+    controller.end(End::Crash).await;
+
+    let after = Duration::from_millis(u64::try_from(WORKERS_BACK_MS).unwrap() + 5_000);
+    for _ in 0..2 {
+        let controller = HubController::start(directory.path(), &machine).await;
+        controller.start_without_gap();
+        tokio::time::sleep(after).await;
+        let sent: Vec<_> = (machine.settled().await.into_iter())
+            .map(|sent| sent.session)
+            .collect();
+        assert_eq!(sent, ["works", "other"], "{}", controller.explain().await);
+        let hub = controller.hub();
+        for session in ["works", "gone"] {
+            assert!(hub.ensure_resident(session, "test").await.unwrap());
+            assert!(!hub.has_wakeup(session), "{session}");
+        }
+        assert_eq!((told(&hub, "works"), told(&hub, "gone")), (0, 1));
+        let left = controller.store().load_wakeups().await.unwrap();
+        assert!(left.is_empty(), "{left:?}");
+        assert_eq!(machine.launches(), 2, "it wakes no worker either");
+        drop(hub);
+        controller.end(End::Crash).await;
+    }
+}
 
 /// The Claude CLI wakes itself, so Matrix sends nothing for it, also not when
 /// the worker repeats the request to the next Controller.

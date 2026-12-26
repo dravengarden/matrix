@@ -5,7 +5,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{Reply, SessionActor, State};
-use crate::{actor_runtime::Decision, agent_model::WAKEUP_PREFIX, matrix_session_rules::schedule};
+use crate::{
+    actor_runtime::Decision, agent_model::WAKEUP_PREFIX, core::WORKERS_BACK_MS,
+    matrix_session_rules::schedule,
+};
 
 /// The payload of a wake.
 #[derive(Clone, Serialize, Deserialize)]
@@ -60,6 +63,14 @@ fn retry_at(state: &State, at_ms: i64, position: Option<usize>, until_ms: i64) -
     until_ms.saturating_add(turns.saturating_mul(schedule::OVERDUE_GAP_MS))
 }
 
+/// Nothing now, but this wake again.
+fn later(until_ms: i64, due: Value) -> Decision<Value, Reply> {
+    let (events, sent) = (Vec::new(), None);
+    let mut wait = Decision::keep(Reply::Done { events, sent });
+    wait.wakes = vec![(until_ms, due)];
+    wait
+}
+
 impl SessionActor {
     /// The same wake for later, if it must wait its turn. A wake whose draft is
     /// gone or was scheduled anew takes no turn.
@@ -95,10 +106,19 @@ impl SessionActor {
         state: &State,
     ) -> Result<Option<Decision<Value, Reply>>> {
         let held = state.wakeup.as_ref();
+        let held = held.is_some_and(|held| held.id == due.wakeup && held.at_ms == due.at_ms);
         // One that will not be sent takes no turn either.
-        let leaves = held.is_some_and(|held| held.id == due.wakeup && held.at_ms == due.at_ms)
-            && !state.trash.refuses_work()
-            && schedule::unattended(state.unattended).is_some();
+        if held && let Some(hub) = self.hub.as_ref().filter(|hub| hub.wakes_itself(id)) {
+            let known_at_ms = self.started_ms + WORKERS_BACK_MS;
+            let starts = (now_ms < known_at_ms).then_some(known_at_ms);
+            let away = || hub.actor_awaits_machine(id, due.at_ms, now_ms);
+            let Some(until_ms) = starts.or_else(away) else {
+                return Ok(None);
+            };
+            return Ok(Some(later(until_ms, serde_json::to_value(due)?)));
+        }
+        let leaves =
+            held && !state.trash.refuses_work() && schedule::unattended(state.unattended).is_some();
         self.turn_of(
             id,
             now_ms,
@@ -128,10 +148,8 @@ impl SessionActor {
         Ok(match hub.actor_timer(id, at_ms, late, now_ms) {
             schedule::Due::Fire => None,
             schedule::Due::Wait { until_ms } => {
-                let (events, sent) = (Vec::new(), None);
-                let mut wait = Decision::keep(Reply::Done { events, sent });
-                wait.wakes = vec![again(late, until_ms)?];
-                Some(wait)
+                let (until_ms, due) = again(late, until_ms)?;
+                Some(later(until_ms, due))
             }
         })
     }

@@ -121,6 +121,26 @@ fn a_conversation_that_another_controller_owns_is_not_woken() {
 }
 
 #[test]
+fn a_wakeup_of_an_agent_that_wakes_itself_ends_without_a_prompt() {
+    let retire = |id: &str| Command::RetireWakeup {
+        id: id.to_owned(),
+        at_ms: AT,
+    };
+    let held = session(Identity::default());
+    let out = decide(&held, retire("w"));
+    assert!(drops(&out));
+    assert_eq!(out.events, [Event::WakeupRetired]);
+    assert_eq!((out.state.wakeup, out.state.unattended), (None, 0));
+    assert!(out.state.queue.is_empty() && out.state.drafts.is_empty());
+    // It is another one, or the other session's to settle.
+    let other = decide(&held, retire("x"));
+    let taken = decide_in(&held, Context::TakenOver, &[], retire("w")).unwrap();
+    for out in [other, taken] {
+        assert_eq!((&out.state, out.events.len()), (&held, 0));
+    }
+}
+
+#[test]
 fn a_session_that_was_taken_over_keeps_the_wakeup_for_the_other_one() {
     let held = session(Identity::default());
     let out = decide_in(&held, Context::TakenOver, &[], due("w", AT)).unwrap();

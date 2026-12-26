@@ -22,11 +22,20 @@ struct Behavior {
     turn_end: TurnEnd,
     configuration: Configuration,
     #[serde(default)]
-    default_preferences: BTreeMap<String, Value>,
+    default_preferences: BTreeMap<String, Literal>,
     #[serde(default)]
     error_rules: Vec<ErrorRule>,
     #[serde(default)]
     execution: Option<Execution>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+#[allow(dead_code)]
+enum Literal {
+    String(String),
+    Bool(bool),
+    Integer(i64),
 }
 
 #[derive(Deserialize)]
@@ -126,9 +135,18 @@ fn the_oldest_release_refuses_what_is_new() {
     let behavior = written(&super::legacy_behavior("claude-code"));
     let mut field = behavior.clone();
     field["newer"] = json!(1);
-    let mut variant = behavior;
+    let mut variant = behavior.clone();
     variant["session"] = json!("newer_v1");
-    for newer in [field, variant] {
+    let preference = |value: Value| {
+        let mut newer = behavior.clone();
+        newer["default_preferences"] = json!({ "model": value });
+        newer
+    };
+    for known in [json!("a"), json!(true), json!(-1)] {
+        assert_eq!(reads(preference(known)), Ok(()));
+    }
+    let object = preference(json!({ "id": "a" }));
+    for newer in [field, variant, object, preference(json!(1.5))] {
         assert!(reads(newer.clone()).is_err());
         assert!(serde_json::from_value::<ProviderBehaviorContract>(newer).is_err());
     }

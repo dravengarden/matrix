@@ -169,13 +169,13 @@ impl Store {
     async fn load_startup_index(
         &self,
         left_out: &HashSet<String>,
-    ) -> Result<(Vec<RestoreIndexRow>, Vec<SessionMeta>)> {
+    ) -> Result<(Vec<RestoreIndexRow>, Vec<RestoreIndexRow>)> {
         let index = self.read_startup_index().await?;
         let (old, mut index): (Vec<_>, Vec<_>) = index
             .into_iter()
             .partition(|row| left_out.contains(&row.meta.id));
         self.complete_index(&mut index).await?;
-        Ok((index, old.into_iter().map(|row| row.meta).collect()))
+        Ok((index, old))
     }
 
     async fn read_startup_index(&self) -> Result<Vec<RestoreIndexRow>> {
@@ -221,12 +221,12 @@ impl Store {
     }
 
     /// The same without the sessions in `left_out`. Of these the caller gets
-    /// only what a list shows.
+    /// only the rows of the index, without what the transcript says.
     pub async fn load_startup_beside(
         &self,
         pinned: &HashSet<String>,
         left_out: &HashSet<String>,
-    ) -> Result<(Vec<StartupSession>, Vec<SessionMeta>)> {
+    ) -> Result<(Vec<StartupSession>, Vec<RestoreIndexRow>)> {
         let (index, old) = self.load_startup_index(left_out).await?;
         let loaded = self.load_tails(index, |index| index.requires_tail(pinned));
         Ok((loaded.await?, old))

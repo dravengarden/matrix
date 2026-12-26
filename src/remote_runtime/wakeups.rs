@@ -3,11 +3,6 @@
 use super::{Hub, RuntimeEvent};
 use crate::matrix_session_rules::session::Asked;
 
-/// The Claude CLI wakes itself: a prompt of Matrix would be a second one.
-fn wakes_itself(provider: &str) -> bool {
-    crate::account_controls::custody_family(provider) == "anthropic"
-}
-
 /// `apply_event`, but a request for a wakeup keeps where the worker made it.
 pub(super) fn apply(hub: &Hub, (session, epoch): &(String, String), seq: u64, event: RuntimeEvent) {
     let RuntimeEvent::ScheduleWakeup {
@@ -26,10 +21,10 @@ fn ask(hub: &Hub, session: &str, asked: Asked, delay_seconds: i64, prompt: Strin
         return;
     }
     // A session ID nobody owns yet must not hold a future turn for its owner.
-    let Some(info) = hub.session_info(session) else {
+    if hub.session_info(session).is_none() {
         return;
-    };
-    if wakes_itself(&info.meta.provider) {
+    }
+    if hub.wakes_itself(session) {
         tracing::debug!(%session, "the agent wakes itself");
         return;
     }

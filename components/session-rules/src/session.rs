@@ -686,6 +686,11 @@ pub enum Command {
         at_ms: i64,
         cmid: String,
     },
+    /// The same for an agent that wakes itself: the wakeup ends without a prompt.
+    RetireWakeup {
+        id: String,
+        at_ms: i64,
+    },
     /// The owner took part in the running turn, without a prompt of its own.
     HumanTurn,
     /// A timer came due in the Trash, or the session was just restored. What is
@@ -719,6 +724,8 @@ pub enum Event {
     Parked { id: String },
     /// Scheduled drafts came due in the Trash. They are ordinary drafts now.
     TimersMissed,
+    /// A wakeup ended unsent, because its agent wakes itself.
+    WakeupRetired,
     /// Prompts that no person sent were in the queue of a restored session. They are
     /// ordinary drafts now.
     AutomaticKept,
@@ -1050,11 +1057,9 @@ impl Turn<'_> {
             | Command::Cleared { .. }) => self.notices(command),
             command @ (Command::ArmWakeup { .. }
             | Command::WakeupDue { .. }
+            | Command::RetireWakeup { .. }
             | Command::HumanTurn) => self.wakes_up(command),
-            Command::Close { on } => {
-                self.s.trash.closing = on;
-                Ok(())
-            }
+            Command::Close { on } => self.close(on),
         }
     }
 }
