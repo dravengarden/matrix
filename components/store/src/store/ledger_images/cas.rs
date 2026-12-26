@@ -36,10 +36,7 @@ impl CoreTables for Images {
             singleton INTEGER PRIMARY KEY CHECK(singleton=1),
             generation TEXT NOT NULL
         ) STRICT;",
-        "CREATE TABLE core_images_attempt (
-            singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-            token TEXT NOT NULL
-        ) STRICT;",
+        "ALTER TABLE core_images_moved ADD COLUMN restored INTEGER;",
     ];
 }
 
