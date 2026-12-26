@@ -5,6 +5,14 @@ This builds an unsigned Pack for tests. The upgrade overview goes first.
 Production continues to use the Rust readers and projections. Retire each
 Rust projection in a separate change after its host integration is ready.
 
+## Window size blocks replacement
+
+The Rust reader accepts up to 65,536 points per window (`WINDOW_POINTS`).
+The view contract accepts 4,096 points per window (HTTP 422 above that
+limit), and the whole request must fit in 1 MiB (HTTP 413 otherwise).
+The view cannot replace Rust until the host can handle larger windows
+without losing evidence or changing coverage and verdicts.
+
 ## Calling the worker
 
 `POST /view` accepts one resolved snapshot in `{nowMs, facts: [snapshot]}`

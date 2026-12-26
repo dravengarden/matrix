@@ -107,13 +107,12 @@ function evaluate(
     ...(window.operation_issues[l.operation] ?? []),
     ...(data.problems.get(cohort(l)) ?? []),
   ];
-  const complete = issues.length === 0 && !window.truncated;
+  const complete = issues.length === 0;
   const ratio =
     d === undefined || d.observed_begun === 0 ? null : d.delivered_ends / d.observed_begun;
   const valid = complete && ratio !== null && ratio >= budgets.min_delivery_ratio;
   const reliable = valid && count(h) >= budgets.min_samples;
   const unseen =
-    !window.truncated &&
     d !== undefined &&
     issues.every((i) => i === "requested_window_precedes_retained_evidence")
       ? d.observed_begun - d.delivered_ends

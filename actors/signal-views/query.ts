@@ -1,4 +1,5 @@
 import {
+  makeLabel,
   Refusal,
   type T_Dimensions,
   type T_Locks,
@@ -68,6 +69,12 @@ function scan(w: T_Window, q: T_Query, baseline: boolean) {
   const step =
     q.kind === "series" ? (q.step_ms ?? Math.max(1, Math.ceil(duration / 12000)) * 1000) : duration;
   if (step <= 0 || duration <= 0 || Math.ceil(duration / step) > 48) return new Refusal();
+  let issues = w.issues;
+  if (w.truncated) {
+    const issue = makeLabel("incomplete_scan");
+    if (issue instanceof Refusal) return issue;
+    issues = [...issues, issue];
+  }
   const f = q.filters;
   const builds = baseline && q.baseline_build !== undefined ? [q.baseline_build] : f.build;
   const points = w.points.filter(
@@ -83,7 +90,7 @@ function scan(w: T_Window, q: T_Query, baseline: boolean) {
   let used = 0;
   for (let from: number = w.from_ms; from < w.to_ms; from += step) {
     const to = Math.min(from + step, w.to_ms);
-    const result = interval({ ...w, points: points.filter((p) => p.at >= from && p.at < to) });
+    const result = interval({ ...w, issues, points: points.filter((p) => p.at >= from && p.at < to) });
     if (result instanceof Refusal) return result;
     omitted += result.omitted;
     for (const r of result.rows) {

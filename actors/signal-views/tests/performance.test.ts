@@ -88,6 +88,25 @@ test("golden_parity_with_frontend_performance_report including retries and deliv
   assert(!JSON.stringify(result).includes("delivery_key"));
 });
 
+test("an exhausted operation budget preserves other operations' p95 and verdict", () => {
+  const result = report({
+    ...request,
+    window: {
+      ...window,
+      truncated: true,
+      operation_issues: { main_thread_stall: ["operation_record_budget_exhausted"] },
+    },
+  });
+  assert(result.truncated);
+  const stall = result.slo_rows.find((r) => r.labels.milestone === "active");
+  assertEquals([stall?.coverage_status, stall?.p95_upper_ms], ["incomplete", null]);
+  const screen = result.slo_rows.find((r) => r.labels.milestone === "first_screen");
+  assertEquals(
+    [screen?.coverage_status, screen?.p95_upper_ms, screen?.budget_status],
+    ["valid", 200, "breach"],
+  );
+});
+
 test("build_comparison_flags_the_24_december_builds_and_no_ordinary_one", () => {
   for (const group of fixture.build_comparison) {
     for (const expected of group.expected) {
@@ -221,6 +240,16 @@ function latency(input: unknown) {
   assert(answer.tag === "latency");
   return answer.value;
 }
+
+test("a truncated latency scan cannot prove a p95 breach", () => {
+  const result = latency({ ...query, kind: "find", current: { ...window, truncated: true } });
+  const screen = result.rows?.find((r) => r.labels.milestone === "first_screen");
+  assertEquals(
+    [screen?.coverage, screen?.p95_upper_ms, screen?.verdict],
+    ["incomplete", null, "incomplete"],
+  );
+});
+
 test("Trace/Perf ranks, findings, pilot suppression, series and time comparisons", () => {
   const top = latency(query);
   assertEquals(top.kind, "ranks");
