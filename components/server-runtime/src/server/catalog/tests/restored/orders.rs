@@ -115,7 +115,7 @@ async fn a_copy_from_before_another_move_asks_a_person() {
                 let (store, home) = start(dir).await;
                 let accept = is_refused(&store).await["accept"].clone();
                 go(dir, &store, &home, DomainPlace::Main).await.unwrap_err();
-                settle(&store, &home, keep, &accept).await.unwrap();
+                settle(&store, keep, &accept).await.unwrap();
                 drop((store, home));
                 let (store, _home) = start(dir).await;
                 assert!(store.catalog_difference().await.unwrap().is_none());
@@ -218,7 +218,7 @@ async fn an_older_empty_ledger_does_not_end_a_move() {
     }
     let (store, home) = start(dir).await;
     let accept = store.catalog_difference().await.unwrap().unwrap()["accept"].clone();
-    settle(&store, &home, Keep::Main, &accept).await.unwrap();
+    settle(&store, Keep::Main, &accept).await.unwrap();
     store.agents(OWNER).await.unwrap();
     drop((store, home));
 
@@ -262,19 +262,19 @@ async fn a_choice_does_not_cover_a_row_that_is_deleted_afterwards() {
     two_backups(dir, false).await;
     restore(dir, None, Some("early"));
     let ledger = ledger_rows(dir);
-    let (store, home) = start(dir).await;
+    let (store, _home) = start(dir).await;
     let accept = is_refused(&store).await["accept"].clone();
     let own = dir.to_owned();
     let delete = move || {
         main(&own).execute("DELETE FROM routes", []).unwrap();
     };
-    let choose = settle(&store, &home, Keep::Main, &accept);
-    let refused = meanwhile_at("after the main commit", delete, choose).await;
+    let choose = settle(&store, Keep::Main, &accept);
+    let refused = meanwhile_at("after the settled rows", delete, choose).await;
     let refused = refused.unwrap_err().to_string();
-    assert!(refused.contains("other Agents"), "{refused}");
+    assert!(refused.contains("settled catalog differ"), "{refused}");
     assert!(ledger_rows(dir) == ledger);
     let accept = is_refused(&store).await["accept"].clone();
-    settle(&store, &home, Keep::Main, &accept).await.unwrap();
+    settle(&store, Keep::Main, &accept).await.unwrap();
     assert_eq!(store.catalog_domain_place().await, DomainPlace::Main);
 }
 
@@ -302,7 +302,7 @@ async fn main_is_chosen_against_a_ledger_that_owes(dir: &Path) {
     restore(dir, None, Some("early"));
     let (store, home) = start(dir).await;
     let accept = is_refused(&store).await["accept"].clone();
-    settle(&store, &home, Keep::Home, &accept).await.unwrap();
+    settle(&store, Keep::Home, &accept).await.unwrap();
     let like = definition();
     let created = store.create_agent("another", "first", &like, None);
     created.await.unwrap();
@@ -320,24 +320,26 @@ async fn main_is_chosen_against_a_ledger_that_owes(dir: &Path) {
 #[ignore = "the child process of the test below"]
 async fn choice_child() {
     let dir = PathBuf::from(std::env::var_os(DIR).expect(DIR));
-    let (store, home) = start(&dir).await;
+    let (store, _home) = start(&dir).await;
     if let Some(difference) = store.catalog_difference().await.unwrap() {
-        settle(&store, &home, Keep::Main, &difference["accept"])
+        settle(&store, Keep::Main, &difference["accept"])
             .await
             .unwrap();
     }
 }
 
-/// A person chose the main Store. Until the ledger agrees, nothing is chosen: the
-/// next start asks again, and the ledger has all of its own. Then it is over.
+/// A person chose the main Store. Until the end is noted, nothing is chosen, and the next
+/// start asks again. The ledger has all of its own until it agrees. A start does not finish
+/// the choice, because it cannot know whether the files are still those that the person saw.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_killed_choice_is_made_again_or_is_over() {
+async fn a_killed_choice_is_made_again() {
     let (_, module) = module_path!().split_once("::").unwrap();
-    for (point, over) in [
-        ("after the main commit", false),
-        ("before the ledger commit", false),
+    let none = Domain::default();
+    for (point, agreed) in [
+        ("after the choice is noted", false),
+        ("before the settled rows", false),
+        ("after the settled rows", false),
         ("after the ledger commit", true),
-        ("before the end is noted", true),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let dir = dir.path();
@@ -352,16 +354,18 @@ async fn a_killed_choice_is_made_again_or_is_over() {
             .status()
             .unwrap();
         assert_eq!(status.signal(), Some(9), "{point}: {status}");
-        if !over {
-            for _ in 0..2 {
-                asks(dir).await;
-                assert!(ledger_rows(dir) == ledger, "{point}");
-                assert_eq!(owed(dir), 1, "{point}");
-            }
-            let (store, home) = start(dir).await;
-            let accept = is_refused(&store).await["accept"].clone();
-            settle(&store, &home, Keep::Main, &accept).await.unwrap();
+        for _ in 0..2 {
+            let (store, _home) = start(dir).await;
+            assert_eq!(store.catalog_domain_place().await, DomainPlace::Lost);
+            store.agents(OWNER).await.unwrap_err();
+            let left = if agreed { &none } else { &ledger };
+            assert!(ledger_rows(dir) == *left, "{point}");
+            assert_eq!(owed(dir), i64::from(!agreed), "{point}");
         }
+        let (store, home) = start(dir).await;
+        let shown = store.catalog_difference().await.unwrap().unwrap();
+        settle(&store, Keep::Main, &shown["accept"]).await.unwrap();
+        drop((store, home));
         let (store, _home) = start(dir).await;
         assert_eq!(store.catalog_domain_place().await, DomainPlace::Main);
         assert!(store.catalog_difference().await.unwrap().is_none());
@@ -370,29 +374,31 @@ async fn a_killed_choice_is_made_again_or_is_over() {
     }
 }
 
-/// The same without a crash: the mark is the one from before.
+/// The same without a crash. The main Store has noted the doubt before the ledger could
+/// change, so the person looks again.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_failed_choice_changes_nothing() {
+async fn a_failed_choice_changes_no_row() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
     main_is_chosen_against_a_ledger_that_owes(dir).await;
     let ledger = ledger_rows(dir);
     let (store, home) = start(dir).await;
-    let before = marks(dir);
     let accept = is_refused(&store).await["accept"].clone();
-    let choose = settle(&store, &home, Keep::Main, &accept);
-    failing_at("before the ledger commit", choose)
+    let choose = settle(&store, Keep::Main, &accept);
+    failing_at("after the settled rows", choose)
         .await
         .unwrap_err();
-    assert_eq!((owed(dir), marks(dir)), (1, before));
+    assert_eq!((owed(dir), marks(dir)), (1, vec!["unreadable".into()]));
     assert!(ledger_rows(dir) == ledger);
-    assert_eq!(is_refused(&store).await["accept"], accept);
+    settle(&store, Keep::Main, &accept).await.unwrap_err();
     drop((store, home));
-    asks(dir).await;
+    let (store, _home) = start(dir).await;
+    let accept = is_refused(&store).await["accept"].clone();
+    settle(&store, Keep::Main, &accept).await.unwrap();
 }
 
-/// The ledger has decided, and the main Store cannot note it. Then nobody gets an
-/// answer, no choice is taken, and the next start knows where the catalog is.
+/// The ledger has decided, and the main Store cannot note it. Then nobody gets an answer,
+/// no choice changes what was decided, and the next start knows where the catalog is.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_end_that_is_not_noted_closes_the_catalog() {
     for (to, change) in WAYS.into_iter().zip(["UPDATE", "DELETE"]) {
@@ -412,10 +418,12 @@ async fn an_end_that_is_not_noted_closes_the_catalog() {
         assert_eq!(store.catalog_domain_place().await, DomainPlace::Lost);
         store.agents(OWNER).await.unwrap_err();
         let accept = store.catalog_difference().await.unwrap().unwrap()["accept"].clone();
-        settle(&store, &home, Keep::Main, &accept)
-            .await
-            .unwrap_err();
-        assert_eq!(store.catalog_domain_place().await, DomainPlace::Lost);
+        // The choice asks both stores again. After the way back only the main Store has
+        // rows, and nothing is lost by going on with them.
+        let chosen = settle(&store, Keep::Main, &accept).await.is_ok();
+        assert_eq!(chosen, to == DomainPlace::Main);
+        let place = if chosen { to } else { DomainPlace::Lost };
+        assert_eq!(store.catalog_domain_place().await, place);
         main(dir).execute_batch("DROP TRIGGER broken").unwrap();
         drop((store, home));
 
