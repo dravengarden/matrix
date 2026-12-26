@@ -100,7 +100,7 @@ pub fn start(state: &Arc<AppState>) {
                 break;
             };
             reply(peer, policy().ok().map(|p| p.reader_uid), async |commit| {
-                lookup(Claim::load(&commit), async |claim| {
+                lookup(Claim::load(&commit, None), async |claim| {
                     let store = state.store.as_ref().ok_or("store_unavailable")?;
                     match store.managed_call(&claim.parent, &claim.call).await {
                         Ok(found) => Ok(found),

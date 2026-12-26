@@ -13,7 +13,8 @@ pub(super) fn fixture() -> Claim {
         requester: "claude-code".into(),
         provider: "codex".into(),
         preset: "astra-6-3-medium".into(),
-        document: "rules".into(),
+        document: "{}".into(),
+        required: vec![],
     }
 }
 
@@ -42,6 +43,7 @@ fn review_record_closed_request_and_durable_tree_refusal() -> Result<()> {
     claim.commit = "e".repeat(40);
     assert!(claim.reserve(dir.path()).is_err());
     claim.tree = "f".repeat(40);
+    claim.call = "new".into();
     claim.reserve(dir.path())?;
     Ok(())
 }
@@ -80,16 +82,16 @@ fn review_record_exact_completed_verdict() -> Result<()> {
     assert_eq!(event["call"], c.call);
     for severity in ["high", "critical", "unknown"] {
         v["findings"] = json!([{"severity":severity,"title":"wrong","body":"details"}]);
-        assert!(approved(&v.to_string()).is_err());
+        assert!(approved(&v.to_string(), &[]).is_err());
     }
     v["findings"] = json!([]);
     v["verdict"] = json!("needs-attention");
-    assert!(approved(&v.to_string()).is_err());
+    assert!(approved(&v.to_string(), &[]).is_err());
     v["review_complete"] = json!(false);
     v["verdict"] = json!("approve");
-    assert!(approved(&v.to_string()).is_err());
+    assert!(approved(&v.to_string(), &[]).is_err());
     c.requester = "codex-other".into();
-    assert!(c.binding(&r).is_err());
+    assert!(c.binding(&r).is_ok());
     c.requester = "claude-code".into();
     r.state = State::Failed;
     assert!(c.evidence(&r).is_err());

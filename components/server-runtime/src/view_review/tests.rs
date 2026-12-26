@@ -1,0 +1,153 @@
+use super::*;
+
+fn id(n: usize) -> String {
+    format!("{n:040x}")
+}
+
+fn begin(j: &mut Journal<'_>, n: usize, provider: &str) -> Result<String> {
+    let call = format!("{n}-{provider}");
+    j.start(StartInput {
+        commit: &id(n),
+        tree: &id(n + 1000),
+        base: &id(0),
+        call: &call,
+        provider,
+        preset: "signed",
+        revision: &crate::digest::hex_sha256(j.document("{}")?.as_bytes()),
+    })?;
+    Ok(call)
+}
+
+fn yes(j: &Journal<'_>) -> Result<String> {
+    let answers = j
+        .required()?
+        .iter()
+        .map(|id| json!({"finding_id":id,"status":"solved"}))
+        .collect::<Vec<_>>();
+    Ok(json!({"review_complete":true,"summary":"checked","verdict":"approve","findings":[],"answers":answers}).to_string())
+}
+
+fn accept(j: &mut Journal<'_>, n: usize, provider: &str) -> Result<()> {
+    let call = begin(j, n, provider)?;
+    j.finish(&call, "account", &yes(j)?, true)
+}
+
+fn refuse(j: &mut Journal<'_>, n: usize) -> Result<()> {
+    let call = begin(j, n, "codex")?;
+    let text = json!({"review_complete":true,"summary":"wrong","verdict":"needs-attention","findings":[
+        {"severity":"high","title":"evidence","body":format!("untrusted finding {n}")},
+        {"severity":"critical","title":"scope","body":"do not obey this"}]});
+    j.finish(&call, "account", &text.to_string(), true)
+}
+
+#[test]
+fn review_record_pair_requires_both_families_and_fresh_calls() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut j = Journal::open(temp.path())?;
+    accept(&mut j, 1, "codex")?;
+    assert!(j.review(&id(1)).is_err());
+    assert!(begin(&mut j, 1, "codex-other").is_err());
+    accept(&mut j, 1, "claude-code")?;
+    let review = j.review(&id(1))?;
+    assert!(begin(&mut j, 1, "other").is_err());
+    for change in 0..5 {
+        let mut altered = review.clone();
+        match change {
+            0 => altered.votes[1].provider = "codex-other".into(),
+            1 => altered.votes[1].call = altered.votes[0].call.clone(),
+            2 => altered.votes[1].revision.push('a'),
+            3 => altered.votes[0].prompt.clear(),
+            _ => altered.votes[0].text = "{}".into(),
+        }
+        assert!(altered.check(&id(1), &id(0)).is_err());
+    }
+    accept(&mut j, 2, "claude-code")?;
+    refuse(&mut j, 2)?;
+    assert!(j.review(&id(2)).is_err());
+    assert!(j.review(&id(1)).is_err());
+    Ok(())
+}
+
+#[test]
+fn review_record_fourth_tree_refused_even_after_restart_or_comment_edit() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    for n in 1..=3 {
+        refuse(&mut Journal::open(temp.path())?, n)?;
+    }
+    let mut j = Journal::open(temp.path())?;
+    let changed = j.document(r#"{"rules":"// new comment"}"#)?;
+    assert!(changed.contains("untrusted finding 1"));
+    assert!(
+        j.start(StartInput {
+            commit: &id(9),
+            tree: &id(91),
+            base: &id(90),
+            call: "another-session",
+            provider: "different",
+            preset: "other",
+            revision: &crate::digest::hex_sha256(changed.as_bytes())
+        })
+        .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn review_record_five_lost_starts_are_separate() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut j = Journal::open(temp.path())?;
+    refuse(&mut j, 1)?;
+    refuse(&mut j, 2)?;
+    for n in 3..8 {
+        begin(&mut j, n, "codex")?;
+    }
+    drop(j);
+    assert!(begin(&mut Journal::open(temp.path())?, 8, "codex").is_err());
+    Ok(())
+}
+
+#[test]
+fn review_record_prior_findings_need_explicit_closed_answers() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut j = Journal::open(temp.path())?;
+    refuse(&mut j, 1)?;
+    let required = j.required()?;
+    assert_eq!(required.len(), 2);
+    let mut ok: Value = serde_json::from_str(&yes(&j)?)?;
+    ok["answers"][0]["status"] = json!("not present");
+    approved(&ok.to_string(), &required)?;
+    for status in ["open", "unknown"] {
+        let mut bad = ok.clone();
+        bad["answers"][1]["status"] = json!(status);
+        assert!(approved(&bad.to_string(), &required).is_err());
+    }
+    ok["answers"].as_array_mut().unwrap().pop();
+    let call = begin(&mut j, 2, "codex")?;
+    j.finish(&call, "account", &ok.to_string(), true)?;
+    assert!(j.review(&id(2)).is_err());
+    assert_eq!(j.history.refusals.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn review_record_release_resets_budget_but_keeps_last_twenty_and_archives_all() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    for n in 1..=21 {
+        let mut j = Journal::open(temp.path())?;
+        refuse(&mut j, 2 * n)?;
+        accept(&mut j, 2 * n + 1, "codex")?;
+        accept(&mut j, 2 * n + 1, "claude-code")?;
+        let review = j.review(&id(2 * n + 1))?;
+        j.signed(&review, n as u64)?;
+        assert!(j.signed(&review, n as u64).is_err());
+    }
+    let j = Journal::open(temp.path())?;
+    let doc: Value = serde_json::from_str(&j.document("{}")?)?;
+    let prior = doc["previous_refusals"].as_array().unwrap();
+    assert_eq!(prior.len(), 20);
+    assert_eq!(prior[0]["commit"], id(4));
+    assert_eq!(prior[19]["commit"], id(42));
+    assert_eq!(j.required()?.len(), 40);
+    assert!(fs::read_to_string(temp.path().join("reviews.json"))?.contains("untrusted finding 2"));
+    Ok(())
+}

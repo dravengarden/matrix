@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::{AppState, Step, Store, advance, deliver_images, output_schema, result_value};
+use super::{AppState, Step, Store, advance_record, deliver_images, output_schema, result_value};
 use crate::core::{Hub, ManagedTurn, SessionMeta, WorkOwner};
 use crate::managed_calls::lifecycle::{CallError, Record, State};
 use crate::store::agent_api_operations::peer_watches::PeerWatch;
@@ -112,11 +112,17 @@ pub(super) async fn finish_turn(
         incomplete_review,
     )
     .or(binding_error);
-    advance(state, store, record, move |next| {
+    let committed = advance_record(state, store, record, move |next| {
         next.result = Some(result);
         apply_turn_outcome(next, code, error);
     })
     .await;
+    if release
+        && let Some(done) = committed
+        && let Err(cause) = super::super::release::finish(&done, &turn.final_text)
+    {
+        tracing::warn!(%cause,call=%done.call_id,"release review did not produce a usable journal entry");
+    }
     Step::Again
 }
 

@@ -41,6 +41,7 @@ mod pack_release;
 mod provider_family;
 pub mod rich_packs;
 pub mod server;
+pub mod view_review;
 pub mod widgets;
 
 #[cfg(test)]
