@@ -1071,17 +1071,4 @@ mod overview_tests {
             .unwrap();
         query_contract(&store).await;
     }
-
-    #[tokio::test]
-    #[ignore = "requires isolated PostgreSQL fixture: just test-postgres"]
-    async fn postgres_upgrade_overview_queries() {
-        let root = tempfile::tempdir().unwrap();
-        let store = Store::connect(
-            &std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated PostgreSQL fixture"),
-            root.path().join("artifacts"),
-        )
-        .await
-        .unwrap();
-        query_contract(&store).await;
-    }
 }

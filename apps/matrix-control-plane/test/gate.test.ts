@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { type GateSettings, handle } from "../src/gate";
-import type { Report } from "../src/report";
-import { MINUTE, type NodeKey, newKey, newReport, signed } from "./fixtures";
+import { MAX_REPORT_BYTES, type Report } from "../src/report";
+import { accepted, MINUTE, type NodeKey, newKey, newReport, signed } from "./fixtures";
 
 const key = newKey();
 
@@ -37,7 +37,7 @@ class Gate {
     try {
       const response = await handle(request, settings, (report: Report) => {
         this.steps.push(`object ${report.node}`);
-        return Promise.resolve({ accepted: true, state: "healthy" });
+        return Promise.resolve(accepted("healthy"));
       });
       if (verify.mock.calls.length > 0) this.steps.push("verified");
       return response.status;
@@ -72,7 +72,7 @@ test("cheap refusals come before the limits, the body and the signature", async 
     [signature("A".repeat(85)), 401],
     [signature("A".repeat(87)), 401],
     [signature(`${"A".repeat(85)}=`), 401],
-    [length("1025"), 413],
+    [length("8193"), 413],
     [length("0"), 413],
     [length("+5"), 413],
     [length("1e2"), 413],
@@ -100,7 +100,7 @@ test("a body that lies about its length is cut off, and an aborted one is a 400"
   const headers = { "content-length": "10" };
   expect(await gate.send(withHeaders({ ...fresh(), body: endless }, headers))).toBe(413);
   expect(cancelled).toBe(true);
-  expect(chunks).toBeLessThan(6);
+  expect(chunks).toBeLessThan(MAX_REPORT_BYTES / 400 + 4);
   const aborted = new ReadableStream<Uint8Array>({
     pull: (controller) => controller.error(new Error("gone")),
   });

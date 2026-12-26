@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 mod extensions;
+pub mod home;
 pub use extensions::{
     EnsuredCustomAccount, PassiveSpendAggregate, PassiveSpendAggregateBucket, ServingHostPin,
 };

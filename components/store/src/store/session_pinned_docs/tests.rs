@@ -3,7 +3,7 @@ use sha2::{Digest as _, Sha256};
 
 use super::*;
 use crate::model::short_id;
-use crate::store::{ProductUser, TestPool, fixtures::session, postgres_to_sqlite};
+use crate::store::{ProductUser, TestPool, fixtures::session};
 
 const OWNER_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const OWNER_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -951,7 +951,7 @@ async fn atomic_gc_contract(store: &Store) {
 }
 
 macro_rules! parity_tests {
-    ($contract:ident, $sqlite:ident, $postgres:ident) => {
+    ($contract:ident, $sqlite:ident) => {
         #[tokio::test]
         async fn $sqlite() {
             let root = tempfile::tempdir().unwrap();
@@ -959,48 +959,15 @@ macro_rules! parity_tests {
             let store = fixture(&url, root.path()).await;
             $contract(&store).await;
         }
-
-        #[tokio::test]
-        #[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-        async fn $postgres() {
-            let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated database URL");
-            let root = tempfile::tempdir().unwrap();
-            let store = fixture(&url, root.path()).await;
-            $contract(&store).await;
-        }
     };
 }
 
-parity_tests!(
-    crud_contract,
-    sqlite_pinned_docs_crud,
-    postgres_pinned_docs_crud
-);
-parity_tests!(
-    cap_contract,
-    sqlite_pinned_docs_active_cap,
-    postgres_pinned_docs_active_cap
-);
-parity_tests!(
-    truncation_contract,
-    sqlite_pinned_docs_truncation,
-    postgres_pinned_docs_truncation
-);
-parity_tests!(
-    budget_contract,
-    sqlite_pinned_docs_budget,
-    postgres_pinned_docs_budget
-);
-parity_tests!(
-    gc_and_retention_contract,
-    sqlite_pinned_docs_gc_retention,
-    postgres_pinned_docs_gc_retention
-);
-parity_tests!(
-    session_purge_contract,
-    sqlite_pinned_docs_session_purge,
-    postgres_pinned_docs_session_purge
-);
+parity_tests!(crud_contract, sqlite_pinned_docs_crud);
+parity_tests!(cap_contract, sqlite_pinned_docs_active_cap);
+parity_tests!(truncation_contract, sqlite_pinned_docs_truncation);
+parity_tests!(budget_contract, sqlite_pinned_docs_budget);
+parity_tests!(gc_and_retention_contract, sqlite_pinned_docs_gc_retention);
+parity_tests!(session_purge_contract, sqlite_pinned_docs_session_purge);
 async fn promoted_survival_and_detached_demotion_contract(store: &Store) {
     // Promoted sidebar docs survive the 7-day unpinned retention sweep (both
     // while attached to a live session and after session purge detaches them),
@@ -1139,15 +1106,10 @@ async fn pending_feedback_docs_contract(store: &Store) {
     );
 }
 
-parity_tests!(
-    atomic_gc_contract,
-    sqlite_pinned_docs_atomic_gc,
-    postgres_pinned_docs_atomic_gc
-);
+parity_tests!(atomic_gc_contract, sqlite_pinned_docs_atomic_gc);
 parity_tests!(
     promoted_survival_and_detached_demotion_contract,
-    sqlite_pinned_docs_promoted_survival_and_detached_demotion,
-    postgres_pinned_docs_promoted_survival_and_detached_demotion
+    sqlite_pinned_docs_promoted_survival_and_detached_demotion
 );
 #[tokio::test]
 async fn sqlite_pinned_docs_pending_feedback() {
@@ -1155,103 +1117,6 @@ async fn sqlite_pinned_docs_pending_feedback() {
     let url = format!("sqlite://{}", root.path().join("docs.sqlite3").display());
     let store = fixture(&url, root.path()).await;
     pending_feedback_docs_contract(&store).await;
-}
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_pinned_docs_pending_feedback() {
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated database URL");
-    let root = tempfile::tempdir().unwrap();
-    let store = fixture(&url, root.path()).await;
-    pending_feedback_docs_contract(&store).await;
-}
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_pinned_docs_copy_round_trip() {
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated database URL");
-    let root = tempfile::tempdir().unwrap();
-    let source = fixture(&url, root.path()).await;
-    let doc = pin(&source, OWNER_A, SESSION_A, "older 🌱\0", NOW).await;
-    let oversized = format!("{}suffix", chunk('x'));
-    let doc = refresh(&source, OWNER_A, &doc.id, &oversized, NOW + 1).await;
-    let doc = patch(
-        &source,
-        OWNER_A,
-        &doc.id,
-        &PinnedDocPlacementUpdate {
-            promoted_to_sidebar: Some(true),
-            sidebar_folder_id: Some("folder-x".into()),
-            trashed_at_ms: NullableFieldUpdate::Set(Some(NOW + 2)),
-            closed_commit_sha: Some("archived-commit".into()),
-            card_id: NullableFieldUpdate::Set(Some("card-1".into())),
-            card_event_seq: NullableFieldUpdate::Set(Some(99)),
-            ..Default::default()
-        },
-        NOW + 2,
-    )
-    .await;
-    let mut message = input();
-    message.presented_by = PinnedDocPresentedBy::Human;
-    message.title_source = PinnedDocTitleSource::Human;
-    message.source_kind = PinnedDocSourceKind::SessionMessage;
-    message.change_id = None;
-    message.workspace_path = None;
-    message.message_id = Some("msg-1".into());
-    message.revision = PinnedDocRevision::default();
-    let live = source
-        .create_or_update_pinned_doc(OWNER_A, SESSION_B, None, &message, "older 🌱\0", NOW)
-        .await
-        .unwrap();
-    let mut draft = message.clone();
-    draft.source_kind = PinnedDocSourceKind::DraftRef;
-    draft.title_source = PinnedDocTitleSource::Controller;
-    draft.message_id = None;
-    draft.draft_id = Some("draft-1".into());
-    let other = source
-        .create_or_update_pinned_doc(OWNER_B, SESSION_C, None, &draft, "older 🌱\0", NOW)
-        .await
-        .unwrap();
-    let other = unpin(&source, OWNER_B, &other.id, NOW + 2).await;
-    source.delete_session(SESSION_A).await.unwrap();
-    assert_eq!(source.purge_deleted(-1).await.unwrap(), 1);
-    let detached = read_doc(&source, OWNER_A, &doc.id).await;
-
-    let destination_url = format!("sqlite://{}", root.path().join("copied.sqlite3").display());
-    postgres_to_sqlite(&url, &destination_url, root.path().join("copied-artifacts"))
-        .await
-        .unwrap();
-    let copied = Store::connect(&destination_url, root.path().join("copied-artifacts"))
-        .await
-        .unwrap();
-    for doc in [detached, live, other] {
-        assert_eq!(read_doc(&copied, &doc.owner_user_id, &doc.id).await, doc);
-        let mut digests = vec![doc.snapshot_sha.as_str()];
-        digests.extend(doc.previous_snapshot_sha.as_deref());
-        for digest in digests {
-            let expected = snapshot(&source, &doc.owner_user_id, digest).await;
-            assert_eq!(
-                snapshot(&copied, &doc.owner_user_id, digest).await,
-                expected
-            );
-        }
-    }
-    assert_eq!(
-        copied
-            .list_sidebar_pinned_docs(OWNER_A)
-            .await
-            .unwrap()
-            .len(),
-        1
-    );
-    assert_eq!(
-        copied
-            .list_session_pinned_docs(OWNER_A, SESSION_B)
-            .await
-            .unwrap()
-            .len(),
-        1
-    );
 }
 
 async fn plugin_resource_contract(store: &Store) -> SessionPinnedDoc {
@@ -1325,30 +1190,4 @@ async fn sqlite_pinned_docs_plugin_resource() {
     let url = format!("sqlite://{}", root.path().join("docs.sqlite3").display());
     let store = fixture(&url, root.path()).await;
     plugin_resource_contract(&store).await;
-}
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_pinned_docs_plugin_resource() {
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated database URL");
-    let root = tempfile::tempdir().unwrap();
-    let store = fixture(&url, root.path()).await;
-    let doc = plugin_resource_contract(&store).await;
-    let destination = format!("sqlite://{}", root.path().join("copied.sqlite3").display());
-    postgres_to_sqlite(&url, &destination, root.path().join("copied-artifacts"))
-        .await
-        .unwrap();
-    let copied = Store::connect(&destination, root.path().join("copied-artifacts"))
-        .await
-        .unwrap();
-    assert_eq!(read_doc(&copied, OWNER_A, &doc.id).await, doc);
-    for digest in [
-        doc.snapshot_sha.as_str(),
-        doc.previous_snapshot_sha.as_deref().unwrap(),
-    ] {
-        assert_eq!(
-            snapshot(&copied, OWNER_A, digest).await,
-            snapshot(&store, OWNER_A, digest).await
-        );
-    }
 }

@@ -211,15 +211,6 @@ async fn both_places_give_the_same_answers() {
     both_places(None).await;
 }
 
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_receipts_move_there_and_back() {
-    let (_, url) = std::env::vars()
-        .find(|(key, _)| key.ends_with("_TEST_POSTGRES_URL"))
-        .expect("the PostgreSQL gate names an isolated empty database");
-    both_places(Some(&url)).await;
-}
-
 /// The receipts of a session that is gone stay where they are, are counted, and
 /// its operations never look new. A session in the Trash is not gone.
 #[tokio::test]

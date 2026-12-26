@@ -454,9 +454,3 @@ async fn contract(url: &str) {
 async fn sqlite_peer_and_approval_notice_ledgers() {
     contract("sqlite::memory:").await;
 }
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_peer_and_approval_notice_ledgers() {
-    contract(&std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap()).await;
-}

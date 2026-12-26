@@ -56,6 +56,7 @@ impl World {
 
     fn give(&mut self, command: Command) -> Decided {
         let facts = Facts {
+            prompts_held: false,
             open: self.open,
             unread: false,
             context: self.context.clone(),
@@ -350,6 +351,7 @@ fn nobody_sends_an_unconfirmed_notice_again() {
     world
         .give(Command::NoTrace {
             epoch: 1,
+            own: vec!["a".into()],
             absent: vec!["a".into()],
         })
         .unwrap();
@@ -801,8 +803,9 @@ proptest! {
                 Step::Unconfirmed => world.give(Command::Unconfirmed { epoch: epoch.unwrap_or(0) }),
                 Step::NoTrace => world.give(Command::NoTrace {
                     epoch: epoch.unwrap_or(0),
+                    own: on_its_way.iter().cloned().collect(),
                     absent: on_its_way.into_iter().collect(),
-                }),
+                    }),
                 Step::Over => world.give(Command::Over { epoch }),
                 Step::Pause(on) => world.give(Command::Pause { on: *on }),
                 Step::Clear => {

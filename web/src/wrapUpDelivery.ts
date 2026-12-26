@@ -235,6 +235,10 @@ export function wrapUpQueueAddOptions(
   };
 }
 
+/** Shown on a draft that Matrix or the browser kept because nobody knows
+ * whether its prompt was sent. */
+export const MAY_BE_RUNNING = "This may already be running.";
+
 export function isRecoveryDraftId(id: string): boolean {
   return id.startsWith("recovery-");
 }

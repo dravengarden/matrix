@@ -301,7 +301,7 @@ const zhMessages = {
   "start.eyebrow": "开源，随时可构建",
   "start.title": "让每个 Agent 触手可及。",
   "start.intro":
-    "在固定版本的 Nix shell 中从源码构建，在你的 HTTPS 域名后用 SQLite 或 PostgreSQL 运行一个 Hub，再加入实际工作所在的 Linux 与 macOS Machines。",
+    "在固定版本的 Nix shell 中从源码构建，在你的 HTTPS 域名后用 SQLite 运行一个 Hub，再加入实际工作所在的 Linux 与 macOS Machines。",
   "start.github": "在 GitHub 查看",
   "start.plugin": "构建插件",
   "start.quick": "matrix — 快速开始",

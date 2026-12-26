@@ -700,6 +700,9 @@ impl Hub {
                 if cleared_handoff {
                     s.durable_handoff_head = None;
                 }
+                if !client_park {
+                    self.note_lost_draft(session_id, s, cid, &draft, known);
+                }
                 if !known {
                     s.drafts.push(draft);
                 }
@@ -750,6 +753,36 @@ impl Hub {
             }
         };
         self.wait_recovery_park_commit(session_id, cmid, ack_rx);
+    }
+
+    /// Which draft an echo of this prompt makes a duplicate: the new one, or the
+    /// one that a client made of it before.
+    fn note_lost_draft(
+        &self,
+        session_id: &str,
+        s: &Session,
+        cmid: &str,
+        draft: &QueuedMessage,
+        known: bool,
+    ) {
+        let of_client = |row: &&QueuedMessage| {
+            let id = row.cmid.as_deref();
+            id.and_then(|id| id.strip_prefix("recovery-")) == Some(cmid)
+        };
+        let kept = if known {
+            s.drafts.iter().find(of_client)
+        } else {
+            Some(draft)
+        };
+        if let Some(kept) = kept {
+            let made = super::super::lost_handoffs::Draft {
+                id: kept.id.clone(),
+                text: draft.text.clone(),
+                content: draft.content.clone(),
+            };
+            let key = (session_id.to_owned(), cmid.to_owned());
+            self.inner.lost_drafts.lock().entry(key).or_insert(made);
+        }
     }
 
     fn wait_recovery_park_commit(

@@ -39,7 +39,7 @@ flowchart TB
     PHONE["Phone IDE"] --> HTTP["HTTPS + WSS"]
     DESKTOP["Desktop IDE"] --> HTTP
     HTTP --> HUB["Matrix Hub<br/>seq · state · fan-out"]
-    HUB --> STORE[("PostgreSQL / SQLite")]
+    HUB --> STORE[("SQLite")]
     HUB <-->|"local UDS or outbound WSS"| MACHINE["cowboy-machine"]
     MACHINE --> WORKER["detached ACP worker<br/>one per session"]
     WORKER --> PROVIDER["Claude Code / Codex /<br/>Grok / DeepSeek"]
@@ -72,7 +72,7 @@ does not change the current Hub/Machine/worker topology.
 | ACP worker | `src/acp.rs`, `src/worker.rs`, `src/bin/cowboy-acp-worker.rs` | Provider handshake, prompts, permissions, streaming updates, and resume |
 | Plugins and components | `src/plugin.rs`, `plugins/*`, `components/*` | Versioned integration manifests, shared contracts, and coordinated release validation |
 | Agent Providers | `src/provider/*`, `plugins/*/provider.json` | Signed package contracts, launch generations, Service auth, and usage adapters |
-| Storage | `components/store/src/store.rs`, `components/store/src/store/sqlite.rs`, `migrations/*` | PostgreSQL/SQLite durability, restore, pagination, and retention |
+| Storage | `components/store/src/store.rs`, `components/store/src/store/sqlite.rs`, `migrations/*` | SQLite durability, restore, pagination, and retention |
 | Code plane | `src/code_review.rs`, `src/code_adapter.rs`, `src/code_cache.rs` | Worktree tree/diff/file/LSP data behind a stable Matrix API |
 | Frontend | `web/src/*` | Desktop, mobile, transcript, composer, Machine, Provider, and code-review surfaces |
 

@@ -218,5 +218,4 @@ Source: `components/store/src/store/serialized_requirements.rs`,
 `components/wire/src/machine_protocol/account_admission.rs`.
 
 - Verified-by: `test:components/store/src/store/serialized_requirements.rs::account_admission_sqlite_latch`
-- Verified-by: `check:test-postgres`
 - Verified-by: `test:components/machine/src/account_admission/tests.rs::account_admission_replacement_keeps_operation_and_fences_old_owner`
