@@ -198,6 +198,11 @@ pub async fn start_scheduler(
         scheduler_health.set_scheduler(false);
         tracing::error!("scheduler exited unexpectedly");
     });
+    if let Some(store) = store
+        && !super::delivery_checks::timers_may_start(store).await
+    {
+        return scheduler_task;
+    }
     // Re-arm wakeups that were pending across this restart; those already
     // overdue fire one at a time per account (catch-up for the downtime).
     if let Some(store) = store {
@@ -375,7 +380,8 @@ pub(super) fn reconcile_runtimes(
             let next = handoffs
                 .settle(&hub, store.as_ref(), &router, settled)
                 .await;
-            let waits = statuses.settle(&hub, store.as_ref(), settled).await;
+            let checked = super::delivery_checks::after_replay(&hub, store.as_ref()).await;
+            let waits = statuses.settle(&hub, store.as_ref(), settled).await || !checked;
             wait = if hub.runtime_reconciliation_pending() || waits {
                 MACHINE_RECONNECT_SWEEP_INTERVAL
             } else if let Some(next) = next {
