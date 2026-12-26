@@ -31,6 +31,9 @@ pub(in crate::store) struct Table {
 
 /// A domain that goes back together with others.
 pub(in crate::store) trait Back: Domain {
+    /// A set of permanent keys shares no session fence and may occupy a
+    /// subset of a table. Only upsert its own rows. Remember the return.
+    const PERMANENT_KEYS: bool = false;
     /// Everything that `clear` empties, the row of the move included.
     const TABLES: &'static [&'static str];
     /// The rows as `read_main` will find them. What only the ledger can say about a
@@ -48,6 +51,7 @@ type Read = fn(&Connection) -> Result<(Vec<Table>, Compare, Clear)>;
 
 /// A domain on its way back. Nobody else reads or writes it.
 pub(in crate::store) struct Returning<'a> {
+    permanent: bool,
     name: &'static str,
     place: RwLockWriteGuard<'a, Source>,
     has: fn(&Connection) -> Result<bool>,
@@ -149,6 +153,7 @@ impl Store {
             D::NAME
         );
         Ok(Returning {
+            permanent: D::PERMANENT_KEYS,
             name: D::NAME,
             place,
             has: has::<D>,
@@ -159,20 +164,32 @@ impl Store {
     /// Write all rows into the main Store, in one commit. It has two fences around
     /// them, one for the domains and one for each session with an actor. Both are away
     /// inside this transaction only.
-    async fn write_back(&self, tables: &[Table], names: &[&str], moving: &str) -> Result<()> {
+    async fn write_back(
+        &self,
+        tables: &[Table],
+        names: &[&str],
+        moving: &str,
+        permanent: bool,
+    ) -> Result<()> {
         let StorageBackend::Sqlite(db) = &self.backend else {
             bail!("only a SQLite Store has a ledger")
         };
         let mut tx = sql::immediate(&db.pool, "ledger_place::write_back").await?;
-        let sessions: Vec<(String, String)> =
-            sql::query_as("SELECT key, value FROM settings WHERE substr(key, 1, length($1)) = $1")
-                .bind(MARK)
-                .fetch_all(&mut *tx)
-                .await?;
-        sql::query("DELETE FROM settings WHERE substr(key, 1, length($1)) = $1")
+        let sessions = if permanent {
+            Vec::new()
+        } else {
+            let sessions: Vec<(String, String)> = sql::query_as(
+                "SELECT key, value FROM settings WHERE substr(key, 1, length($1)) = $1",
+            )
             .bind(MARK)
-            .execute(&mut *tx)
+            .fetch_all(&mut *tx)
             .await?;
+            sql::query("DELETE FROM settings WHERE substr(key, 1, length($1)) = $1")
+                .bind(MARK)
+                .execute(&mut *tx)
+                .await?;
+            sessions
+        };
         for name in names {
             sql::query(DROP_MARK)
                 .bind(MARKS)
@@ -180,13 +197,23 @@ impl Store {
                 .execute(&mut *tx)
                 .await?;
         }
-        for table in tables.iter().rev() {
-            remove(&mut tx, table).await?;
+        if !permanent {
+            for table in tables.iter().rev() {
+                remove(&mut tx, table).await?;
+            }
         }
         for table in tables {
             put(&mut tx, table).await?;
         }
         for name in names {
+            if permanent {
+                sql::query(PUT_MARK)
+                    .bind(MARKS)
+                    .bind(format!("{name}.returned"))
+                    .bind(moving)
+                    .execute(&mut *tx)
+                    .await?;
+            }
             sql::query(PUT_MARK)
                 .bind(MARKS)
                 .bind(name)
@@ -233,7 +260,12 @@ impl Store {
         let names: Vec<_> = all.iter().map(|one| one.name).collect();
         #[cfg(any(test, feature = "test-support"))]
         faults::hit("before the main commit")?;
-        self.write_back(&tables, &names, moving).await?;
+        let permanent = all.iter().any(|one| one.permanent);
+        ensure!(
+            !permanent || all.len() == 1,
+            "permanent keys return separately"
+        );
+        self.write_back(&tables, &names, moving, permanent).await?;
         #[cfg(any(test, feature = "test-support"))]
         faults::hit("after the main commit")?;
         for compare in compares {

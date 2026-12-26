@@ -14,16 +14,29 @@ use crate::{
     ledger_format::{self, SESSION_BIRTHS},
 };
 
-struct Keys;
+pub(in crate::store) struct Keys;
 
 impl CoreTables for Keys {
     const NAME: &'static str = "birth";
-    const STEPS: &'static [&'static str] = &["CREATE TABLE core_birth_keys(
+    const STEPS: &'static [&'static str] = &[
+        "CREATE TABLE core_birth_keys(
             operation TEXT PRIMARY KEY,
             session_id TEXT NOT NULL UNIQUE,
             request TEXT NOT NULL,
             committed INTEGER NOT NULL CHECK(committed IN (0,1))
-        ) STRICT;"];
+        ) STRICT;",
+        "CREATE TABLE core_birth_receipts(
+            key TEXT PRIMARY KEY CHECK(key GLOB 'session-create:*'),
+            value TEXT NOT NULL CHECK(json_valid(value)), revision INTEGER NOT NULL,
+            updated_at_ms INTEGER NOT NULL
+        ) STRICT;
+        CREATE TABLE core_birth_moved(singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+            generation TEXT NOT NULL DEFAULT '', at_ms INTEGER NOT NULL) STRICT;
+        CREATE TABLE core_birth_returned(singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+            generation TEXT NOT NULL) STRICT;
+        CREATE TRIGGER core_birth_note_return AFTER DELETE ON core_birth_moved
+        BEGIN INSERT OR REPLACE INTO core_birth_returned VALUES(1,OLD.generation); END;",
+    ];
 }
 
 /// Record generation one in the same transaction that installs the queue.

@@ -76,6 +76,9 @@ pub const SESSION_BIRTHS: u32 = 1028;
 /// Everything that writes notices.
 pub const NOTICE_WRITERS: &[u32] = &[WORK];
 
+/// Owner-scoped dispatch holds. No release writes this format.
+pub const DISPATCH_HOLDS: u32 = 1034;
+
 /// Every kind, once.
 const KINDS: &[u32] = &[
     PREFERENCES,
@@ -95,6 +98,7 @@ const KINDS: &[u32] = &[
     WORK,
     WIDGETS,
     SESSION_BIRTHS,
+    DISPATCH_HOLDS,
 ];
 
 /// The newest format this release reads.

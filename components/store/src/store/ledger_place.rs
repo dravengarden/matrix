@@ -315,6 +315,8 @@ impl<D: Domain> Place<D> {
 
 #[derive(Default)]
 pub(in crate::store) struct Places {
+    pub(super) creations: Place<super::session_marks::births::keyed::Keys>,
+    pub(super) dispatch_holds: Place<super::supply::dispatch::Holds>,
     pub(super) receipts: Place<ReceiptTables>,
     pub(super) experiments: Place<ExperimentTables>,
     pub(super) catalog: super::agents::home::place::Catalog,
@@ -350,6 +352,13 @@ impl Places {
     #[expect(clippy::unused_self, reason = "a test asks a later release")]
     pub(in crate::store) const fn writes(&self) -> &'static [u32] {
         ledger_format::WRITES
+    }
+
+    #[cfg(test)]
+    pub(super) fn write_receipts(&self) {
+        self.later
+            .set(&[ledger_format::SESSION_BIRTHS, ledger_format::DISPATCH_HOLDS])
+            .unwrap();
     }
 
     /// Go on as the first release that writes the work into the ledger.
