@@ -9,6 +9,7 @@
 
 mod explore;
 mod pg;
+pub mod purge_list;
 mod sqlite;
 mod taken_back;
 #[cfg(test)]

@@ -12,7 +12,7 @@
 //!
 //! A vault credential therefore never exists without a durable revocation
 //! mark, and a failed or rejected candidate never binds an identity.
-use super::{Account, ProviderAccountId, Registry, Result, Store, ensure};
+use super::{Account, ProviderAccountId, Registry, Result, Store, bail, ensure};
 use crate::provider_account::NativeIdentity;
 use crate::store::observed_sql as sql;
 
@@ -81,9 +81,9 @@ macro_rules! login_admitted {
 /// the same owner lock as the vault write, including a racing native logout
 /// or replacement. The synthetic promotion receipt is not launch authority.
 macro_rules! promotion_admitted {
-    ($tx:expr, $revoked:literal, $owner:expr, $account:expr, $source:expr, $current:expr, $registry:expr) => {{
+    ($holds:expr, $tx:expr, $revoked:literal, $owner:expr, $account:expr, $source:expr, $current:expr, $registry:expr) => {{
         let source = $source;
-        observe_account_admitted!($tx, $account, "antigravity");
+        observe_account_admitted!($holds, $tx, $account, "antigravity");
         let profile = &source.profile;
         let login = SignInLogin { request_id: &profile.request_id, machine_id: &source.machine_id };
         let machine = sql::query(concat!("UPDATE machines SET encryption_public_key=encryption_public_key WHERE id=$1 AND ", $revoked, " IS NULL"))
@@ -126,6 +126,10 @@ impl Store {
         ),
         precheck: &mut (dyn FnMut() -> Result<()> + Send),
     ) -> Result<u64> {
+        let holds = match source {
+            Some(_) => Some(self.decide_by_holds().await),
+            None => None,
+        };
         Ok({
             let mut tx = sql::begin(&self.sqlite().pool).await?;
             let locked = sqlite_observe::query_origin("provider_accounts::sign_in", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
@@ -172,6 +176,7 @@ impl Store {
                     "native_promotion_receipt_changed"
                 );
                 promotion_admitted!(
+                    holds,
                     tx,
                     "revoked_at_ms",
                     owner,
@@ -313,6 +318,10 @@ impl Store {
                 precheck,
             )
             .await?;
+        let holds = match source {
+            Some(_) => Some(self.decide_by_holds().await),
+            None => None,
+        };
         {
             let mut tx = sql::begin(&self.sqlite().pool).await?;
             let locked = sqlite_observe::query_origin("provider_accounts::sign_in", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
@@ -357,6 +366,7 @@ impl Store {
                     "native_promotion_receipt_changed"
                 );
                 promotion_admitted!(
+                    holds,
                     tx,
                     "revoked_at_ms",
                     owner,

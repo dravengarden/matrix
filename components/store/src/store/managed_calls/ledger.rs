@@ -559,6 +559,10 @@ impl Domain for CallTables {
     const TOGETHER: &'static [&'static str] = &crate::store::notices::moving::WORK;
     type Rows = Rows;
 
+    fn main_tables() -> Vec<String> {
+        FENCED.map(Into::into).into()
+    }
+
     fn place(store: &Store) -> &Place<Self> {
         &store.moved.calls.place
     }

@@ -346,6 +346,10 @@ impl Domain for NoticeTables {
     const TOGETHER: &'static [&'static str] = &crate::store::notices::moving::WORK;
     type Rows = Vec<Imported>;
 
+    fn main_tables() -> Vec<String> {
+        MOVES.map(|(kind, _)| kind_table(kind).into()).into()
+    }
+
     fn place(store: &Store) -> &Place<Self> {
         &store.moved.notices.place
     }
