@@ -282,14 +282,18 @@ async fn activation_and_move_never_promote_non_owner_or_legacy_drafts() {
         &RequestCaller::Person,
     );
     let own_did = hub.inner.sessions.lock()["src"].drafts[0].id.clone();
-    hub.move_draft("src", &own_did, "dst", &agent);
+    hub.move_draft("src", &own_did, "dst", &agent)
+        .await
+        .unwrap();
     {
         let sessions = hub.inner.sessions.lock();
         let moved = &sessions["dst"].drafts[0];
         assert_eq!(moved.origin, Some(DeliveryOrigin::peer("agent-1")));
         assert_eq!(moved.cmid, None);
     }
-    hub.move_draft("dst", &own_did, "src", &RequestCaller::Person);
+    hub.move_draft("dst", &own_did, "src", &RequestCaller::Person)
+        .await
+        .unwrap();
     assert_eq!(
         hub.inner.sessions.lock()["src"].drafts[0].origin,
         Some(DeliveryOrigin::peer("agent-1"))

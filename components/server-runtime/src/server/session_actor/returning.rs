@@ -301,7 +301,9 @@ impl Returns {
             caller,
         } in &drafts
         {
-            hub.move_draft(from, draft, to, caller);
+            hub.move_draft(from, draft, to, caller)
+                .await
+                .map_err(anyhow::Error::msg)?;
             let stored = hub.store_barrier_for(&[from, to]);
             let stored = stored.context("the Store takes nothing")?;
             let stored = tokio::time::timeout(PATIENCE, stored).await??;

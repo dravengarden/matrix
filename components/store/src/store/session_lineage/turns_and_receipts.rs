@@ -605,6 +605,8 @@ impl SqliteStorage {
             sql::rollback(tx).await?;
             anyhow::bail!("destination session {to_session_id} missing during pending transfer");
         }
+        #[cfg(any(test, feature = "test-support"))]
+        crate::store::preferences::faults::hit("between draft list updates")?;
         let src_updated = sql::query(
             "UPDATE sessions SET queue = ?2, drafts = ?3, updated_at_ms = ?4 WHERE id = ?1",
         )

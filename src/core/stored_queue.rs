@@ -100,7 +100,7 @@ impl std::fmt::Debug for SaveTicket {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Rows {
     queue: Vec<QueuedMessage>,
     drafts: Vec<QueuedMessage>,
@@ -669,6 +669,16 @@ impl Hub {
         is_deferred(&claims, session_id)
             || claims.refused_pending_saves.contains(session_id)
             || saves.is_some_and(|saves| is_unsaved(&claims, saves, session_id))
+    }
+
+    // A later edit can already be waiting on the pair. Publish the drafts
+    // that actually committed until that edit has its own receipt.
+    pub(super) fn record_moved_drafts(&self, pair: [(&str, Vec<QueuedMessage>); 2]) {
+        let mut queues = self.inner.stored_queues.lock();
+        for (sid, drafts) in pair {
+            let saves = queues.sessions.entry(sid.to_owned()).or_default();
+            Arc::make_mut(&mut saves.stored).drafts = drafts;
+        }
     }
 
     pub(super) fn stored_queue_and_drafts(

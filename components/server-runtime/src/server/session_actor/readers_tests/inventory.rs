@@ -71,7 +71,8 @@ pub(super) const OWN: &[(&str, Why, &str)] = &[
     ("src/core/hub_queue/automatic_restart.rs", Within, "only_unasked_rows queue_row lift_hold refuses_send_now"),
     ("src/core/hub_queue/draft_transfers.rs", Refuses, "with_restored_draft reserve_draft_for_transfer stage_atomic_draft_removal stage_atomic_draft_restore snapshot_for_staged_transfer"),
     ("src/core/hub_queue/draft_transfers.rs", Within, "drop commit_durable_draft_transfer"),
-    ("src/core/hub_queue/drafts.rs", Refuses, "add_draft_with_origin schedule_draft unschedule_draft fire_scheduled_draft_at edit_draft remove_draft_if_unchanged remove_draft move_draft clear_drafts reserve_recovery_draft_activation activate_draft_with_front activate_all_drafts"),
+    ("src/core/hub_queue/draft_transfers/between.rs", Within, "plan_draft_move persist finish"),
+    ("src/core/hub_queue/drafts.rs", Refuses, "add_draft_with_origin schedule_draft unschedule_draft fire_scheduled_draft_at edit_draft remove_draft_if_unchanged remove_draft clear_drafts reserve_recovery_draft_activation activate_draft_with_front activate_all_drafts"),
     ("src/core/hub_queue/drafts.rs", Within, "begin_durable_recovery_draft_activation commit_recovery_draft_activation stage_regular_draft_activation"),
     ("src/core/hub_queue/explicit_intent.rs", Restore, "normalize_explicit_intents"),
     ("src/core/hub_queue/explicit_intent.rs", Refuses, "hold_queued"),
@@ -104,7 +105,7 @@ pub(super) const OWN: &[(&str, Why, &str)] = &[
     ("src/core/session_trash.rs", Asks, "reserve_trash_items_inner"),
     ("src/core/startup_failure.rs", Asks, "can_auto_trash_startup_failure"),
     ("src/core/stored_queue.rs", Asks, "publish_stored_rows queue_resync_for"),
-    ("src/core/stored_queue.rs", Stored, "of has row patch_value note_uncertain undo_refused_edits take_back_unstored stored_queue_and_drafts note_gone"),
+    ("src/core/stored_queue.rs", Stored, "of has row patch_value note_uncertain undo_refused_edits take_back_unstored record_moved_drafts stored_queue_and_drafts note_gone"),
 ];
 
 pub(super) fn read(path: &Path) -> String {

@@ -4041,17 +4041,26 @@
     "call:fire_scheduled_draft": 1,
     "ordering:sessions": 10
   },
+  "src/core/hub_queue/draft_transfers/between.rs": {
+    "call:arm_draft_timer": 1,
+    "call:cancel_draft_timer": 1,
+    "call:finish_in_flight_pending_commit": 1,
+    "call:publish_pending_snapshot": 2,
+    "call:record_moved_drafts": 1,
+    "call:transfer_session_pending_atomic": 1,
+    "ordering:sessions": 2
+  },
   "src/core/hub_queue/drafts.rs": {
     "call:activate_draft_with_front": 1,
     "call:activate_recovery_draft_direct": 1,
     "call:add_draft_with_origin": 1,
-    "call:arm_draft_timer": 2,
+    "call:arm_draft_timer": 1,
     "call:begin_direct_dispatch": 2,
     "call:begin_durable_recovery_draft_activation": 1,
-    "call:cancel_draft_timer": 9,
+    "call:cancel_draft_timer": 8,
     "call:commit_recovery_draft_activation": 1,
     "call:drain_specific_head": 2,
-    "call:emit_pending": 13,
+    "call:emit_pending": 11,
     "call:finish_in_flight_pending_commit": 3,
     "call:fire_scheduled_draft_at": 1,
     "call:park_client_recovery_draft": 1,
@@ -4062,7 +4071,8 @@
     "call:settle_head_command": 1,
     "call:stage_regular_draft_activation": 2,
     "call:write_receipts_locked": 3,
-    "ordering:sessions": 19
+    "ordering:pending_commit_lock": 2,
+    "ordering:sessions": 18
   },
   "src/core/hub_queue/explicit_intent.rs": {
     "call:clear_wait_unless": 2,

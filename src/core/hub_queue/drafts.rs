@@ -660,87 +660,39 @@ impl Hub {
         removed
     }
 
-    /// Move a draft out of `from`'s draft list and onto the END of `to`'s. The
-    /// "parked in the wrong session" fix. No-op if `from == to`, either session
-    /// is unknown, or the id isn't a draft of `from`. Crucially, the draft is
-    /// pulled out ONLY when `to` exists, so a bad destination can never drop the
-    /// message. Both sessions are persisted + broadcast.
-    pub fn move_draft(
+    /// Move one draft, keeping the source visible until both lists are stored.
+    ///
+    /// # Errors
+    /// Reports a refused move or an unconfirmed answer to the caller.
+    pub async fn move_draft(
         &self,
         from: &str,
         id: &str,
         to: &str,
         caller: &crate::prompt_origin::RequestCaller,
-    ) {
+    ) -> Result<(), String> {
         if self.refuses_actor(from, None) || self.refuses_actor(to, None) {
-            return;
+            return Err(ACTOR_REFUSAL.to_owned());
         }
         if from == to || self.is_managed_child(to) {
-            return;
+            return Ok(());
         }
-        let mover = crate::prompt_origin::DeliveryOrigin::from_caller(caller);
-        let scheduled = {
-            let mut sessions = self.inner.sessions.lock();
-            if sessions
-                .get(to)
-                .is_some_and(|dst| self.reject_reserved_trash_mutation(dst, None))
-                || sessions
-                    .get(from)
-                    .is_some_and(|src| self.reject_reserved_trash_mutation(src, None))
-            {
-                return;
-            }
-            // Also for a move that was stored before the session was settled.
-            if !caller.is_person() && sessions.get(from).is_some_and(|s| s.pause_needs_person) {
-                drop(sessions);
-                self.broadcast_error(Some(from.to_owned()), PAUSE_NEEDS_A_PERSON.to_owned());
-                return;
-            }
-            let Some(mut msg) = (if sessions.contains_key(to) {
-                sessions.get_mut(from).and_then(|s| {
-                    if s.activating_recovery_drafts.contains(id)
-                        || s.steer_reservations.values().any(|r| r.row_id == id)
-                    {
-                        return None;
-                    }
-                    s.deferred_scheduled_drafts.retain(|d| d != id);
-                    if s.editing.as_deref() == Some(id) {
-                        s.editing = None;
-                        s.editing_token = None;
-                    }
-                    s.drafts
-                        .iter()
-                        .position(|m| m.id == id)
-                        .map(|pos| s.drafts.remove(pos))
-                })
-            } else {
-                None
-            }) else {
-                return;
-            };
-            if !mover.is_owner() {
-                if msg.origin.as_ref() != Some(&mover) {
-                    msg.cmid = None;
-                }
-                msg.origin = Some(mover);
-            }
-            msg.initiator = None;
-            let scheduled = msg.schedule.as_ref().map(|sc| sc.fire_at_ms);
-            if let Some(dst) = sessions.get_mut(to) {
-                dst.drafts.push(msg);
-            }
-            scheduled
+        // The same order as a continuation which carries pending rows.
+        let first = self.pending_commit_lock(from.min(to)).await;
+        let second = self.pending_commit_lock(from.max(to)).await;
+        let Some(plan) = self.plan_draft_move(from, id, to, caller)? else {
+            return Ok(());
         };
-        self.emit_pending(from);
-        self.emit_pending(to);
-        // A scheduled draft keeps its fire time across the move — retarget the
-        // timer from the source session to the destination (same draft id).
-        if let Some(fire_at_ms) = scheduled {
-            self.cancel_draft_timer(from, id);
-            self.arm_draft_timer(to, id, fire_at_ms);
-            self.broadcast_session(from);
-            self.broadcast_session(to);
+        if !self.has_store_writer() && self.residency_store().is_none() {
+            return plan.finish(true);
         }
+        // Keep the locks through publication even if the client goes away.
+        tokio::spawn(async move {
+            let _locks = (first, second);
+            plan.save().await
+        })
+        .await
+        .map_err(|_| "Draft move unconfirmed. Check both sessions before retrying.".to_owned())?
     }
 
     /// Drop a session's whole draft list (preserving drafts held by active steer reservations).

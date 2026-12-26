@@ -421,11 +421,17 @@ async fn only_a_person_moves_a_draft_out_of_a_settled_session() {
         RequestCaller::agent("other"),
         RequestCaller::Automation,
     ] {
-        hub.move_draft(ASLEEP, &there[0].id, "other", &caller);
+        assert!(
+            hub.move_draft(ASLEEP, &there[0].id, "other", &caller)
+                .await
+                .is_err()
+        );
         assert_eq!(drafts(ASLEEP).await.len(), 1, "{caller:?}");
         assert!(drafts("other").await.is_empty(), "{caller:?}");
     }
-    hub.move_draft(ASLEEP, &there[0].id, "other", &person);
+    hub.move_draft(ASLEEP, &there[0].id, "other", &person)
+        .await
+        .unwrap();
     assert!(drafts(ASLEEP).await.is_empty());
     assert!(drafts("other").await[0].schedule.is_some());
     controller.end(End::Release).await;

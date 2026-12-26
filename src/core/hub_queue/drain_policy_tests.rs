@@ -413,8 +413,8 @@ fn steer_reservation_blocks_timer_and_concurrent_edits_and_fails_closed_on_misma
     assert!(hub.queue_and_drafts("s", |_| true).unwrap().0.is_empty());
 }
 
-#[test]
-fn steer_reservations_persist_across_restore_and_block_draft_and_queue_transitions() {
+#[tokio::test]
+async fn steer_reservations_persist_across_restore_and_block_draft_and_queue_transitions() {
     let hub = session_with_queue("s");
     hub.create_local_session(
         "other".to_owned(),
@@ -500,7 +500,12 @@ fn steer_reservations_persist_across_restore_and_block_draft_and_queue_transitio
 
     // Reserved rows refuse move, activate, queued_to_draft, promote, and bulk clear;
     // unreserved drafts still activate normally.
-    restored.move_draft("s", &d_res_id, "other", &caller);
+    assert!(
+        restored
+            .move_draft("s", &d_res_id, "other", &caller)
+            .await
+            .is_err()
+    );
     restored.activate_draft_with_front("s", &d_res_id, None, true, &caller);
     restored.activate_all_drafts("s", &caller);
     restored.clear_drafts("s");

@@ -118,7 +118,7 @@ async fn nothing_touches(server: &Server, held: &QueuedMessage, n: usize) {
                 Held::Refused
             }
             Touch::MoveAway => {
-                hub.move_draft("s", id, "t", &ME);
+                assert!(hub.move_draft("s", id, "t", &ME).await.is_err());
                 assert!(drafts(server, "t").is_empty());
                 let transfer = format!("away-{n}");
                 let record = server.give(&transfer, held).await;
@@ -597,7 +597,7 @@ async fn an_unreadable_answer_holds_all_drafts_of_its_session_and_no_other() {
             Delivery::Front,
             &ME,
         );
-        hub.move_draft("s", id, "t", &ME);
+        assert!(hub.move_draft("s", id, "t", &ME).await.is_err());
         let source = SteerSource {
             kind: SteerSourceKind::Draft,
             id: id.into(),

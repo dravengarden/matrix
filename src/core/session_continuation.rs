@@ -7,16 +7,17 @@ pub use fork_start::{COPY, FORK, marked_title};
 pub(in crate::core) use transfer_helpers::HandoffFences;
 pub use transfer_helpers::plan_fork_draft_copies;
 pub use transfer_helpers::{AdmittedQueuedConsume, CancelHandoffBegin, PendingTransferBegin};
+pub(in crate::core) use transfer_helpers::{draft_is_reserved, prepare_moved_draft};
 
 use super::session_parent::RestoredMarks;
 use super::{Hub, QueuedMessage, settings_keys};
 use crate::session_folders::{FolderActor, defaults::DefaultKey};
 use serde_json::json;
 use transfer_helpers::{
-    DRAFTS_NOT_READ, MOVED_COPY, append_dedup, draft_is_reserved, has_row_or_cmid,
-    mark_dirty_if_diverged, plan_movable_drafts, plan_movable_queue, prepare_moved_draft,
-    queue_row_is_non_movable, sessions_accept_pending_transfer, take_live_drafts_by_ids,
-    take_live_queue_by_ids, waits_as_notice,
+    DRAFTS_NOT_READ, MOVED_COPY, append_dedup, has_row_or_cmid, mark_dirty_if_diverged,
+    plan_movable_drafts, plan_movable_queue, queue_row_is_non_movable,
+    sessions_accept_pending_transfer, take_live_drafts_by_ids, take_live_queue_by_ids,
+    waits_as_notice,
 };
 
 impl Hub {

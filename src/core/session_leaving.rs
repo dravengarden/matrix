@@ -119,6 +119,16 @@ pub struct Returning {
 }
 
 impl Hub {
+    /// Check ownership under the same guard that publishes the move fence.
+    /// Keep the guard through the mutation or reservation of the rows.
+    pub(in crate::core) fn owns_pending_rows(
+        &self,
+        sessions: &parking_lot::MutexGuard<'_, std::collections::HashMap<String, Session>>,
+        id: &str,
+    ) -> bool {
+        sessions.contains_key(id) && self.work_owner(id) == super::WorkOwner::Hub
+    }
+
     /// `None` when the Hub has no such session.
     #[must_use]
     pub fn session_leaving(&self, session_id: &str) -> Option<Leaving> {

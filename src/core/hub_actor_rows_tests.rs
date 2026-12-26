@@ -111,7 +111,7 @@ const CASES: &[Case] = &[
     case!("edit_draft", |hub| hub.edit_draft(S, "d2", text().0, vec![], BY)),
     case!("remove_draft_if_unchanged", |hub| hub.remove_draft_if_unchanged(S, "d2", "d2", &[])),
     case!("remove_draft", |hub| hub.remove_draft(S, "d2")),
-    case!("move_draft", |hub| hub.move_draft(S, "d2", OTHER, BY)),
+    case!("move_draft", |hub| futures::FutureExt::now_or_never(hub.move_draft(S, "d2", OTHER, BY)).unwrap()),
     case!("clear_drafts", |hub| hub.clear_drafts(S)),
     case!("reserve_recovery_draft_activation", |hub| {
         hub.reserve_recovery_draft_activation(S, "recovery-r", "new-c").map(drop)
@@ -184,7 +184,8 @@ struct Outcome {
 fn run(case: &Case, actor: bool) -> Outcome {
     // A notice is queued only with its write to the Store.
     let (sink, _writes) = StoreSink::channel(16, Arc::default());
-    let hub = Hub::with_store(Some(sink));
+    // The synchronous control for a draft move completes in memory.
+    let hub = Hub::with_store((case.name != "move_draft").then_some(sink));
     let (tx, mut rx) = mpsc::channel(8);
     hub.set_dispatch_tx(tx);
     for session in [S, OTHER] {

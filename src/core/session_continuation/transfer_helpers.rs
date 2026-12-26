@@ -87,7 +87,7 @@ pub(super) fn sessions_accept_pending_transfer(
         && dst.meta.trashed_at_ms.is_none()
 }
 
-pub(super) fn draft_is_reserved(
+pub(in crate::core) fn draft_is_reserved(
     s: &Session,
     claims: &NoticeClaims,
     session_id: &str,
@@ -170,7 +170,7 @@ pub(super) fn append_dedup(target: &mut Vec<QueuedMessage>, incoming: &mut Vec<Q
     }
 }
 
-pub(super) fn prepare_moved_draft(
+pub(in crate::core) fn prepare_moved_draft(
     mut draft: QueuedMessage,
     mover: &DeliveryOrigin,
 ) -> QueuedMessage {

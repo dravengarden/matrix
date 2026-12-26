@@ -7,6 +7,8 @@
 //! barrier, executes ONE atomic SQL transaction across `sessions` and
 //! `draft_documents`, and then commits or aborts Hub memory deterministically.
 
+mod between;
+
 use std::sync::Weak;
 
 use super::*;

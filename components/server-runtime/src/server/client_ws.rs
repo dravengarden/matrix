@@ -850,6 +850,16 @@ pub async fn handle_command(
         return done;
     }
     let task_result = match &cmd {
+        Inbound::MoveDraft {
+            session_id,
+            id,
+            to_session,
+        } => {
+            state
+                .hub
+                .move_draft(session_id, id, to_session, caller)
+                .await
+        }
         Inbound::CancelSubagent {
             session_id,
             subagent_session_id,
@@ -945,7 +955,7 @@ fn handle_synchronous_command(
         },
         Inbound::BtwAsk { .. } | Inbound::BtwCancel { .. } | Inbound::BtwDiscard { .. } => btw::handle(state, caller, cmd),
         Inbound::Cancel { session_id } => cancel_session_command(state, caller, &session_id),
-        Inbound::CancelSubagent { .. } | Inbound::WatchSessionTaskOutput { .. } | Inbound::TrashItems { .. } => {
+        Inbound::MoveDraft { .. } | Inbound::CancelSubagent { .. } | Inbound::WatchSessionTaskOutput { .. } | Inbound::TrashItems { .. } => {
             unreachable!("asynchronous commands settle before synchronous dispatch")
         }
         Inbound::CancelSubmitted { session_id, cmid } => {
@@ -1024,7 +1034,6 @@ fn handle_synchronous_command(
         | Inbound::ClearDrafts { .. }
         | Inbound::ActivateDraft { .. }
         | Inbound::ActivateAllDrafts { .. }
-        | Inbound::MoveDraft { .. }
         | Inbound::ScheduleDraft { .. }
         | Inbound::UnscheduleDraft { .. }
         | Inbound::ReorderQueue { .. }
@@ -1309,11 +1318,6 @@ fn draft_command(
         Inbound::ActivateAllDrafts { session_id } => {
             state.hub.activate_all_drafts(&session_id, caller);
         }
-        Inbound::MoveDraft {
-            session_id,
-            id,
-            to_session,
-        } => state.hub.move_draft(&session_id, &id, &to_session, caller),
         Inbound::ScheduleDraft {
             session_id,
             id,
