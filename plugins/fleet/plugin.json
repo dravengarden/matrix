@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "id": "fleet",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "component_release": "3.256.0",
   "publisher": "cowboy-first-party",
   "kind": "mcp_server",
