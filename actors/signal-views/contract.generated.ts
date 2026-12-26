@@ -1,7 +1,100 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part3.generated.ts";
-import { Refusal, record, refusal, type T_UiTag, decodeUiTag, type T_Rollups, decodeRollups, type T_FindTag, decodeFindTag, type T_Anomalies, decodeAnomalies, type T_Time, decodeTime, type T_Labels, decodeLabels, type T_OptionalTime, decodeOptionalTime, type T_Flag, decodeFlag, type T_Label, decodeLabel, type T_Maybe, decodeMaybe, array, type T_JournalTag, decodeJournalTag, type T_QueryTag, decodeQueryTag, type T_Window, decodeWindow, type T_Verdict, decodeVerdict, type T_Filters, decodeFilters, type T_LockTag, decodeLockTag, type T_PageTag, decodePageTag, type T_Resolved, decodeResolved, type T_Items, decodeItems, type T_TargetTag, decodeTargetTag, type T_Family, decodeFamily, type T_Digest, decodeDigest, type T_Overview, decodeOverview, type T_Catalog, decodeCatalog, type T_Trace, decodeTrace, type T_Incidents, decodeIncidents } from "./contract.part3.generated.ts";
+import { Refusal, record, refusal, type T_OverviewTag, decodeOverviewTag, type T_Filters, decodeFilters, type T_Window, decodeWindow, type T_Time, decodeTime, type T_Flag, decodeFlag, type T_OverviewSections, decodeOverviewSections, type T_Span, decodeSpan, type T_Maybe, decodeMaybe, array, type T_TraceTag, decodeTraceTag, type T_IncidentsTag, decodeIncidentsTag, type T_IncidentRows, decodeIncidentRows, type T_UiTag, decodeUiTag, type T_Rollups, decodeRollups, type T_FindTag, decodeFindTag, type T_Anomalies, decodeAnomalies, type T_Labels, decodeLabels, type T_OptionalTime, decodeOptionalTime, type T_Label, decodeLabel, type T_JournalTag, decodeJournalTag, type T_QueryTag, decodeQueryTag, type T_Verdict, decodeVerdict, type T_LockTag, decodeLockTag, type T_PageTag, decodePageTag, type T_Resolved, decodeResolved, type T_Items, decodeItems, type T_TargetTag, decodeTargetTag, type T_Family, decodeFamily, type T_Digest, decodeDigest, type T_Catalog, decodeCatalog } from "./contract.part3.generated.ts";
 
+
+export type T_Overview = { readonly tag: T_OverviewTag; readonly filters: T_Filters; readonly window: T_Window; readonly bucket_ms: T_Time; readonly include_trends: T_Flag; readonly sections?: T_OverviewSections };
+
+export function decodeOverview(raw: unknown): T_Overview | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["tag", "filters", "window", "bucket_ms", "include_trends", "sections"];
+  if (Object.keys(raw).some(k => !keys.includes(k))) return refusal;
+  if (!Object.hasOwn(raw, "tag")) return refusal;
+  const v_tag = decodeOverviewTag(raw["tag"]);
+  if (v_tag instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "filters")) return refusal;
+  const v_filters = decodeFilters(raw["filters"]);
+  if (v_filters instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "window")) return refusal;
+  const v_window = decodeWindow(raw["window"]);
+  if (v_window instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "bucket_ms")) return refusal;
+  const v_bucket_ms = decodeTime(raw["bucket_ms"]);
+  if (v_bucket_ms instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "include_trends")) return refusal;
+  const v_include_trends = decodeFlag(raw["include_trends"]);
+  if (v_include_trends instanceof Refusal) return refusal;
+  const v_sections = Object.hasOwn(raw, "sections") ? decodeOverviewSections(raw["sections"]) : undefined;
+  if (v_sections instanceof Refusal) return refusal;
+  return { tag: v_tag, filters: v_filters, window: v_window, bucket_ms: v_bucket_ms, include_trends: v_include_trends, ...(v_sections === undefined ? {} : { sections: v_sections }) };
+}
+
+export type T_Scoped = { readonly row: T_Span; readonly binding: T_Maybe };
+
+export function decodeScoped(raw: unknown): T_Scoped | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["row", "binding"];
+  if (Object.keys(raw).some(k => !keys.includes(k))) return refusal;
+  if (!Object.hasOwn(raw, "row")) return refusal;
+  const v_row = decodeSpan(raw["row"]);
+  if (v_row instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "binding")) return refusal;
+  const v_binding = decodeMaybe(raw["binding"]);
+  if (v_binding instanceof Refusal) return refusal;
+  return { row: v_row, binding: v_binding };
+}
+
+export type T_ScopedRows = readonly T_Scoped[];
+
+export function decodeScopedRows(raw: unknown): T_ScopedRows | Refusal {
+  if (!array(raw) || raw.length > 512) return refusal;
+  const values = new Array<T_Scoped>();
+  for (const item of raw) {
+    const value = decodeScoped(item);
+    if (value instanceof Refusal) return refusal;
+    values.push(value);
+  }
+  return values;
+}
+
+export type T_Trace = { readonly tag: T_TraceTag; readonly spans: T_ScopedRows };
+
+export function decodeTrace(raw: unknown): T_Trace | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["tag", "spans"];
+  if (Object.keys(raw).some(k => !keys.includes(k))) return refusal;
+  if (!Object.hasOwn(raw, "tag")) return refusal;
+  const v_tag = decodeTraceTag(raw["tag"]);
+  if (v_tag instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "spans")) return refusal;
+  const v_spans = decodeScopedRows(raw["spans"]);
+  if (v_spans instanceof Refusal) return refusal;
+  return { tag: v_tag, spans: v_spans };
+}
+
+export type T_Incidents = { readonly tag: T_IncidentsTag; readonly from_ms: T_Time; readonly to_ms: T_Time; readonly floor_inside_window: T_Flag; readonly rows: T_IncidentRows };
+
+export function decodeIncidents(raw: unknown): T_Incidents | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["tag", "from_ms", "to_ms", "floor_inside_window", "rows"];
+  if (Object.keys(raw).some(k => !keys.includes(k))) return refusal;
+  if (!Object.hasOwn(raw, "tag")) return refusal;
+  const v_tag = decodeIncidentsTag(raw["tag"]);
+  if (v_tag instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "from_ms")) return refusal;
+  const v_from_ms = decodeTime(raw["from_ms"]);
+  if (v_from_ms instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "to_ms")) return refusal;
+  const v_to_ms = decodeTime(raw["to_ms"]);
+  if (v_to_ms instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "floor_inside_window")) return refusal;
+  const v_floor_inside_window = decodeFlag(raw["floor_inside_window"]);
+  if (v_floor_inside_window instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "rows")) return refusal;
+  const v_rows = decodeIncidentRows(raw["rows"]);
+  if (v_rows instanceof Refusal) return refusal;
+  return { tag: v_tag, from_ms: v_from_ms, to_ms: v_to_ms, floor_inside_window: v_floor_inside_window, rows: v_rows };
+}
 
 export type T_Ui = { readonly tag: T_UiTag; readonly rows: T_Rollups };
 

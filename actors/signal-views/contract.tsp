@@ -159,8 +159,13 @@ model Window {
   from_ms: Time; to_ms: Time; points: Points; issues: Labels; operation_issues: OperationIssues;
   truncated: Flag;
 }
+model UiCoverage { oldest_record_ms: OptionalTime; retention_limited: Flag; truncated: Flag; issues: Labels; }
+model OverviewSections {
+  anomalies: Rollups; ui_anomalies: UiCoverage; incidents: IncidentRows; floor_inside_window: Flag;
+  reserved_bytes: Time;
+}
 model Overview {
-  tag: OverviewTag; filters: Filters; window: Window; bucket_ms: Time; include_trends: Flag;
+  tag: OverviewTag; filters: Filters; window: Window; bucket_ms: Time; include_trends: Flag; sections?: OverviewSections;
 }
 model Delivery {
   observed_begun: Time; delivered_ends: Time; dropped_active: Time; dropped_buffer: Time;
@@ -189,6 +194,8 @@ model Performance {
   matched_slo_rows: Time; omitted_slo_rows: Time; response_budget_exhausted: Flag;
   truncated: Flag; slo_rows: Slos; build_comparison: Summary; build_regressions: Regressions;
   omitted_build_regressions: Time; unobserved_page_tail: Label; next_hint?: Label;
+  anomaly_rollups: Rollups; omitted_anomaly_rollups: Time; ui_anomalies?: UiCoverage;
+  runtime_incidents: IncidentRows; runtime_incidents_truncated: Flag; omitted_runtime_incidents: Time;
 }
 model OverviewAnswer { tag: OverviewTag; value: Performance; }
 

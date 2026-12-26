@@ -1,7 +1,157 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part1.generated.ts";
-import { Refusal, record, refusal, type T_Flag, decodeFlag, type T_Label, decodeLabel, type T_CatalogTag, decodeCatalogTag, type T_Instruments, decodeInstruments, type T_Time, decodeTime, type T_Maybe, decodeMaybe, type T_OptionalTime, decodeOptionalTime, array, type T_Level, decodeLevel, type T_Labels, decodeLabels, type T_Dimensions, decodeDimensions, type T_Measure, decodeMeasure, type T_Quality, decodeQuality, type T_Verdict, decodeVerdict, type T_Ratio, decodeRatio } from "./contract.part1.generated.ts";
+import { Refusal, record, refusal, type T_Quality, decodeQuality, type T_Flag, decodeFlag, type T_Labels, decodeLabels, type T_Counts, decodeCounts, type T_Time, decodeTime, type T_Slos, decodeSlos, type T_Summary, decodeSummary, type T_Regressions, decodeRegressions, type T_Label, decodeLabel, type T_Rollups, decodeRollups, type T_UiCoverage, decodeUiCoverage, type T_IncidentRows, decodeIncidentRows, type T_OverviewTag, decodeOverviewTag, array, type T_Maybe, decodeMaybe, type T_OptionalTime, decodeOptionalTime, type T_Dimensions, decodeDimensions, type T_Measure, decodeMeasure, type T_Verdict, decodeVerdict, type T_Ratio, decodeRatio } from "./contract.part1.generated.ts";
 
+
+export type T_Performance = { readonly coverage_status: T_Quality; readonly local_query_complete: T_Flag; readonly issues: T_Labels; readonly status_counts: T_Counts; readonly matched_slo_rows: T_Time; readonly omitted_slo_rows: T_Time; readonly response_budget_exhausted: T_Flag; readonly truncated: T_Flag; readonly slo_rows: T_Slos; readonly build_comparison: T_Summary; readonly build_regressions: T_Regressions; readonly omitted_build_regressions: T_Time; readonly unobserved_page_tail: T_Label; readonly next_hint?: T_Label; readonly anomaly_rollups: T_Rollups; readonly omitted_anomaly_rollups: T_Time; readonly ui_anomalies?: T_UiCoverage; readonly runtime_incidents: T_IncidentRows; readonly runtime_incidents_truncated: T_Flag; readonly omitted_runtime_incidents: T_Time };
+
+export function decodePerformance(raw: unknown): T_Performance | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["coverage_status", "local_query_complete", "issues", "status_counts", "matched_slo_rows", "omitted_slo_rows", "response_budget_exhausted", "truncated", "slo_rows", "build_comparison", "build_regressions", "omitted_build_regressions", "unobserved_page_tail", "next_hint", "anomaly_rollups", "omitted_anomaly_rollups", "ui_anomalies", "runtime_incidents", "runtime_incidents_truncated", "omitted_runtime_incidents"];
+  if (Object.keys(raw).some(k => !keys.includes(k))) return refusal;
+  if (!Object.hasOwn(raw, "coverage_status")) return refusal;
+  const v_coverage_status = decodeQuality(raw["coverage_status"]);
+  if (v_coverage_status instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "local_query_complete")) return refusal;
+  const v_local_query_complete = decodeFlag(raw["local_query_complete"]);
+  if (v_local_query_complete instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "issues")) return refusal;
+  const v_issues = decodeLabels(raw["issues"]);
+  if (v_issues instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "status_counts")) return refusal;
+  const v_status_counts = decodeCounts(raw["status_counts"]);
+  if (v_status_counts instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "matched_slo_rows")) return refusal;
+  const v_matched_slo_rows = decodeTime(raw["matched_slo_rows"]);
+  if (v_matched_slo_rows instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "omitted_slo_rows")) return refusal;
+  const v_omitted_slo_rows = decodeTime(raw["omitted_slo_rows"]);
+  if (v_omitted_slo_rows instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "response_budget_exhausted")) return refusal;
+  const v_response_budget_exhausted = decodeFlag(raw["response_budget_exhausted"]);
+  if (v_response_budget_exhausted instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "truncated")) return refusal;
+  const v_truncated = decodeFlag(raw["truncated"]);
+  if (v_truncated instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "slo_rows")) return refusal;
+  const v_slo_rows = decodeSlos(raw["slo_rows"]);
+  if (v_slo_rows instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "build_comparison")) return refusal;
+  const v_build_comparison = decodeSummary(raw["build_comparison"]);
+  if (v_build_comparison instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "build_regressions")) return refusal;
+  const v_build_regressions = decodeRegressions(raw["build_regressions"]);
+  if (v_build_regressions instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "omitted_build_regressions")) return refusal;
+  const v_omitted_build_regressions = decodeTime(raw["omitted_build_regressions"]);
+  if (v_omitted_build_regressions instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "unobserved_page_tail")) return refusal;
+  const v_unobserved_page_tail = decodeLabel(raw["unobserved_page_tail"]);
+  if (v_unobserved_page_tail instanceof Refusal) return refusal;
+  const v_next_hint = Object.hasOwn(raw, "next_hint") ? decodeLabel(raw["next_hint"]) : undefined;
+  if (v_next_hint instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "anomaly_rollups")) return refusal;
+  const v_anomaly_rollups = decodeRollups(raw["anomaly_rollups"]);
+  if (v_anomaly_rollups instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "omitted_anomaly_rollups")) return refusal;
+  const v_omitted_anomaly_rollups = decodeTime(raw["omitted_anomaly_rollups"]);
+  if (v_omitted_anomaly_rollups instanceof Refusal) return refusal;
+  const v_ui_anomalies = Object.hasOwn(raw, "ui_anomalies") ? decodeUiCoverage(raw["ui_anomalies"]) : undefined;
+  if (v_ui_anomalies instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "runtime_incidents")) return refusal;
+  const v_runtime_incidents = decodeIncidentRows(raw["runtime_incidents"]);
+  if (v_runtime_incidents instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "runtime_incidents_truncated")) return refusal;
+  const v_runtime_incidents_truncated = decodeFlag(raw["runtime_incidents_truncated"]);
+  if (v_runtime_incidents_truncated instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "omitted_runtime_incidents")) return refusal;
+  const v_omitted_runtime_incidents = decodeTime(raw["omitted_runtime_incidents"]);
+  if (v_omitted_runtime_incidents instanceof Refusal) return refusal;
+  return { coverage_status: v_coverage_status, local_query_complete: v_local_query_complete, issues: v_issues, status_counts: v_status_counts, matched_slo_rows: v_matched_slo_rows, omitted_slo_rows: v_omitted_slo_rows, response_budget_exhausted: v_response_budget_exhausted, truncated: v_truncated, slo_rows: v_slo_rows, build_comparison: v_build_comparison, build_regressions: v_build_regressions, omitted_build_regressions: v_omitted_build_regressions, unobserved_page_tail: v_unobserved_page_tail, ...(v_next_hint === undefined ? {} : { next_hint: v_next_hint }), anomaly_rollups: v_anomaly_rollups, omitted_anomaly_rollups: v_omitted_anomaly_rollups, ...(v_ui_anomalies === undefined ? {} : { ui_anomalies: v_ui_anomalies }), runtime_incidents: v_runtime_incidents, runtime_incidents_truncated: v_runtime_incidents_truncated, omitted_runtime_incidents: v_omitted_runtime_incidents };
+}
+
+export type T_OverviewAnswer = { readonly tag: T_OverviewTag; readonly value: T_Performance };
+
+export function decodeOverviewAnswer(raw: unknown): T_OverviewAnswer | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["tag", "value"];
+  if (Object.keys(raw).some(k => !keys.includes(k))) return refusal;
+  if (!Object.hasOwn(raw, "tag")) return refusal;
+  const v_tag = decodeOverviewTag(raw["tag"]);
+  if (v_tag instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "value")) return refusal;
+  const v_value = decodePerformance(raw["value"]);
+  if (v_value instanceof Refusal) return refusal;
+  return { tag: v_tag, value: v_value };
+}
+
+export type T_CatalogTag = "catalog";
+
+export function decodeCatalogTag(raw: unknown): T_CatalogTag | Refusal {
+  return raw === "catalog" ? raw : refusal;
+}
+
+export type T_Family = "operational" | "frontend_latency" | "sqlite" | "client_resource" | "server_resource";
+
+export function decodeFamily(raw: unknown): T_Family | Refusal {
+  return raw === "operational" || raw === "frontend_latency" || raw === "sqlite" || raw === "client_resource" || raw === "server_resource" ? raw : refusal;
+}
+
+export type T_Instrument = { readonly id: T_Label; readonly population: T_Family; readonly source: T_Label; readonly revision: T_Label; readonly kind: T_Label; readonly unit: T_Label; readonly projection_unit?: T_Label; readonly clock: T_Label; readonly available: T_Flag; readonly operations: T_Labels; readonly dimensions: T_Labels; readonly stats?: T_Labels };
+
+export function decodeInstrument(raw: unknown): T_Instrument | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["id", "population", "source", "revision", "kind", "unit", "projection_unit", "clock", "available", "operations", "dimensions", "stats"];
+  if (Object.keys(raw).some(k => !keys.includes(k))) return refusal;
+  if (!Object.hasOwn(raw, "id")) return refusal;
+  const v_id = decodeLabel(raw["id"]);
+  if (v_id instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "population")) return refusal;
+  const v_population = decodeFamily(raw["population"]);
+  if (v_population instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "source")) return refusal;
+  const v_source = decodeLabel(raw["source"]);
+  if (v_source instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "revision")) return refusal;
+  const v_revision = decodeLabel(raw["revision"]);
+  if (v_revision instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "kind")) return refusal;
+  const v_kind = decodeLabel(raw["kind"]);
+  if (v_kind instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "unit")) return refusal;
+  const v_unit = decodeLabel(raw["unit"]);
+  if (v_unit instanceof Refusal) return refusal;
+  const v_projection_unit = Object.hasOwn(raw, "projection_unit") ? decodeLabel(raw["projection_unit"]) : undefined;
+  if (v_projection_unit instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "clock")) return refusal;
+  const v_clock = decodeLabel(raw["clock"]);
+  if (v_clock instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "available")) return refusal;
+  const v_available = decodeFlag(raw["available"]);
+  if (v_available instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "operations")) return refusal;
+  const v_operations = decodeLabels(raw["operations"]);
+  if (v_operations instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "dimensions")) return refusal;
+  const v_dimensions = decodeLabels(raw["dimensions"]);
+  if (v_dimensions instanceof Refusal) return refusal;
+  const v_stats = Object.hasOwn(raw, "stats") ? decodeLabels(raw["stats"]) : undefined;
+  if (v_stats instanceof Refusal) return refusal;
+  return { id: v_id, population: v_population, source: v_source, revision: v_revision, kind: v_kind, unit: v_unit, ...(v_projection_unit === undefined ? {} : { projection_unit: v_projection_unit }), clock: v_clock, available: v_available, operations: v_operations, dimensions: v_dimensions, ...(v_stats === undefined ? {} : { stats: v_stats }) };
+}
+
+export type T_Instruments = readonly T_Instrument[];
+
+export function decodeInstruments(raw: unknown): T_Instruments | Refusal {
+  if (!array(raw) || raw.length > 9) return refusal;
+  const values = new Array<T_Instrument>();
+  for (const item of raw) {
+    const value = decodeInstrument(item);
+    if (value instanceof Refusal) return refusal;
+    values.push(value);
+  }
+  return values;
+}
 
 export type T_CatalogFacts = { readonly controller_logs: T_Flag; readonly frontend_latency: T_Flag; readonly frontend_pilot_scope: T_Label; readonly ui_anomalies: T_Flag; readonly incidents: T_Flag; readonly remote_read: T_Label; readonly source_clock_alignment: T_Label };
 
@@ -169,49 +319,6 @@ export function decodeIncidentsTag(raw: unknown): T_IncidentsTag | Refusal {
   return raw === "incidents" ? raw : refusal;
 }
 
-export type T_Incident = { readonly occurred_at_ms: T_Time; readonly classification: T_Label; readonly severity: T_Label; readonly state: T_Label; readonly summary: T_Label; readonly session_id: T_Maybe; readonly trace_id: T_Maybe };
-
-export function decodeIncident(raw: unknown): T_Incident | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["occurred_at_ms", "classification", "severity", "state", "summary", "session_id", "trace_id"];
-  if (Object.keys(raw).some(k => !keys.includes(k))) return refusal;
-  if (!Object.hasOwn(raw, "occurred_at_ms")) return refusal;
-  const v_occurred_at_ms = decodeTime(raw["occurred_at_ms"]);
-  if (v_occurred_at_ms instanceof Refusal) return refusal;
-  if (!Object.hasOwn(raw, "classification")) return refusal;
-  const v_classification = decodeLabel(raw["classification"]);
-  if (v_classification instanceof Refusal) return refusal;
-  if (!Object.hasOwn(raw, "severity")) return refusal;
-  const v_severity = decodeLabel(raw["severity"]);
-  if (v_severity instanceof Refusal) return refusal;
-  if (!Object.hasOwn(raw, "state")) return refusal;
-  const v_state = decodeLabel(raw["state"]);
-  if (v_state instanceof Refusal) return refusal;
-  if (!Object.hasOwn(raw, "summary")) return refusal;
-  const v_summary = decodeLabel(raw["summary"]);
-  if (v_summary instanceof Refusal) return refusal;
-  if (!Object.hasOwn(raw, "session_id")) return refusal;
-  const v_session_id = decodeMaybe(raw["session_id"]);
-  if (v_session_id instanceof Refusal) return refusal;
-  if (!Object.hasOwn(raw, "trace_id")) return refusal;
-  const v_trace_id = decodeMaybe(raw["trace_id"]);
-  if (v_trace_id instanceof Refusal) return refusal;
-  return { occurred_at_ms: v_occurred_at_ms, classification: v_classification, severity: v_severity, state: v_state, summary: v_summary, session_id: v_session_id, trace_id: v_trace_id };
-}
-
-export type T_IncidentRows = readonly T_Incident[];
-
-export function decodeIncidentRows(raw: unknown): T_IncidentRows | Refusal {
-  if (!array(raw) || raw.length > 201) return refusal;
-  const values = new Array<T_Incident>();
-  for (const item of raw) {
-    const value = decodeIncident(item);
-    if (value instanceof Refusal) return refusal;
-    values.push(value);
-  }
-  return values;
-}
-
 export type T_IncidentValue = { readonly runtime_incidents: T_IncidentRows; readonly runtime_incidents_truncated: T_Flag; readonly omitted_runtime_incidents: T_Time };
 
 export function decodeIncidentValue(raw: unknown): T_IncidentValue | Refusal {
@@ -249,43 +356,6 @@ export type T_UiTag = "ui";
 
 export function decodeUiTag(raw: unknown): T_UiTag | Refusal {
   return raw === "ui" ? raw : refusal;
-}
-
-export type T_Rollup = { readonly domain: T_Label; readonly code: T_Label; readonly level: T_Level; readonly count: T_Time; readonly latest_ms: T_Time };
-
-export function decodeRollup(raw: unknown): T_Rollup | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["domain", "code", "level", "count", "latest_ms"];
-  if (Object.keys(raw).some(k => !keys.includes(k))) return refusal;
-  if (!Object.hasOwn(raw, "domain")) return refusal;
-  const v_domain = decodeLabel(raw["domain"]);
-  if (v_domain instanceof Refusal) return refusal;
-  if (!Object.hasOwn(raw, "code")) return refusal;
-  const v_code = decodeLabel(raw["code"]);
-  if (v_code instanceof Refusal) return refusal;
-  if (!Object.hasOwn(raw, "level")) return refusal;
-  const v_level = decodeLevel(raw["level"]);
-  if (v_level instanceof Refusal) return refusal;
-  if (!Object.hasOwn(raw, "count")) return refusal;
-  const v_count = decodeTime(raw["count"]);
-  if (v_count instanceof Refusal) return refusal;
-  if (!Object.hasOwn(raw, "latest_ms")) return refusal;
-  const v_latest_ms = decodeTime(raw["latest_ms"]);
-  if (v_latest_ms instanceof Refusal) return refusal;
-  return { domain: v_domain, code: v_code, level: v_level, count: v_count, latest_ms: v_latest_ms };
-}
-
-export type T_Rollups = readonly T_Rollup[];
-
-export function decodeRollups(raw: unknown): T_Rollups | Refusal {
-  if (!array(raw) || raw.length > 4096) return refusal;
-  const values = new Array<T_Rollup>();
-  for (const item of raw) {
-    const value = decodeRollup(item);
-    if (value instanceof Refusal) return refusal;
-    values.push(value);
-  }
-  return values;
 }
 
 export type T_UiValue = { readonly anomaly_rollups: T_Rollups; readonly omitted_anomaly_rollups: T_Time };
@@ -710,74 +780,4 @@ export function decodeRank(raw: unknown): T_Rank | Refusal {
   const v_coverage = decodeQuality(raw["coverage"]);
   if (v_coverage instanceof Refusal) return refusal;
   return { metric: v_metric, pool: v_pool, fingerprint: v_fingerprint, sample_count: v_sample_count, value: v_value, unit: v_unit, rank: v_rank, coverage: v_coverage };
-}
-
-export type T_Ranks = readonly T_Rank[];
-
-export function decodeRanks(raw: unknown): T_Ranks | Refusal {
-  if (!array(raw) || raw.length > 256) return refusal;
-  const values = new Array<T_Rank>();
-  for (const item of raw) {
-    const value = decodeRank(item);
-    if (value instanceof Refusal) return refusal;
-    values.push(value);
-  }
-  return values;
-}
-
-export type T_LocksAnswer = { readonly tag: T_LockTag; readonly value: T_Ranks };
-
-export function decodeLocksAnswer(raw: unknown): T_LocksAnswer | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "value"];
-  if (Object.keys(raw).some(k => !keys.includes(k))) return refusal;
-  if (!Object.hasOwn(raw, "tag")) return refusal;
-  const v_tag = decodeLockTag(raw["tag"]);
-  if (v_tag instanceof Refusal) return refusal;
-  if (!Object.hasOwn(raw, "value")) return refusal;
-  const v_value = decodeRanks(raw["value"]);
-  if (v_value instanceof Refusal) return refusal;
-  return { tag: v_tag, value: v_value };
-}
-
-export type T_PageTag = "anomaly_page";
-
-export function decodePageTag(raw: unknown): T_PageTag | Refusal {
-  return raw === "anomaly_page" ? raw : refusal;
-}
-
-export type T_Range = { readonly from_ms: T_Time; readonly to_ms: T_Time; readonly duration_ms: T_Time; readonly bucket_ms: T_Time; readonly source: T_Label; readonly window: T_Label; readonly canonical: T_Label };
-
-export function decodeRange(raw: unknown): T_Range | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["from_ms", "to_ms", "duration_ms", "bucket_ms", "source", "window", "canonical"];
-  if (Object.keys(raw).some(k => !keys.includes(k))) return refusal;
-  if (!Object.hasOwn(raw, "from_ms")) return refusal;
-  const v_from_ms = decodeTime(raw["from_ms"]);
-  if (v_from_ms instanceof Refusal) return refusal;
-  if (!Object.hasOwn(raw, "to_ms")) return refusal;
-  const v_to_ms = decodeTime(raw["to_ms"]);
-  if (v_to_ms instanceof Refusal) return refusal;
-  if (!Object.hasOwn(raw, "duration_ms")) return refusal;
-  const v_duration_ms = decodeTime(raw["duration_ms"]);
-  if (v_duration_ms instanceof Refusal) return refusal;
-  if (!Object.hasOwn(raw, "bucket_ms")) return refusal;
-  const v_bucket_ms = decodeTime(raw["bucket_ms"]);
-  if (v_bucket_ms instanceof Refusal) return refusal;
-  if (!Object.hasOwn(raw, "source")) return refusal;
-  const v_source = decodeLabel(raw["source"]);
-  if (v_source instanceof Refusal) return refusal;
-  if (!Object.hasOwn(raw, "window")) return refusal;
-  const v_window = decodeLabel(raw["window"]);
-  if (v_window instanceof Refusal) return refusal;
-  if (!Object.hasOwn(raw, "canonical")) return refusal;
-  const v_canonical = decodeLabel(raw["canonical"]);
-  if (v_canonical instanceof Refusal) return refusal;
-  return { from_ms: v_from_ms, to_ms: v_to_ms, duration_ms: v_duration_ms, bucket_ms: v_bucket_ms, source: v_source, window: v_window, canonical: v_canonical };
-}
-
-export type T_MaybeLabels = T_Labels | null;
-
-export function decodeMaybeLabels(raw: unknown): T_MaybeLabels | Refusal {
-  return raw === null ? null : decodeLabels(raw);
 }
