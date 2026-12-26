@@ -4945,6 +4945,7 @@
     "main:insert into:scheduled_wakeups:Store::upsert_wakeup:012147ad04320b29": 1
   },
   "components/store/src/store/subagents.rs": {
+    "call:mark_subagent_failed_confirmed": 1,
     "main:update:subagent_notices:clear_on_transcript_clear_sqlite:b9c76e3b0b270a59": 1,
     "main:update:subagent_notices:clear_on_transcript_clear_sqlite:66f59a5a4431afa1": 1,
     "main:delete from:subagent_definitions:clear_on_transcript_clear_sqlite:f757d360d1651d31": 1,

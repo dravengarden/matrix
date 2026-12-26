@@ -1,5 +1,5 @@
 //! Whether the Machine confirms that a session has no worker any more.
-use super::{CoreCommand, RemoteRuntime, Shared, WorkerState};
+use super::{CoreCommand, Ordering, RemoteRuntime, Shared, WorkerState};
 
 /// The Machine answers `command_id`. A refused stop also drops the cached worker, so its
 /// refusal has to be known before the command is no longer pending.
@@ -20,6 +20,26 @@ pub(super) fn note_stop_answer(shared: &Shared, session: &str, command_id: &str,
 }
 
 impl RemoteRuntime {
+    /// Whether the Machine has said that it has no worker for this session.
+    /// Before its first inventory is read, after it connects, a missing worker
+    /// only means that nobody asked yet.
+    #[must_use]
+    pub fn reports_no_worker(&self, session_id: &str) -> bool {
+        self.connected()
+            && self.shared.inventory_seen.load(Ordering::Acquire)
+            && !self
+                .shared
+                .pending_inventory
+                .lock()
+                .contains_key(session_id)
+            && !self
+                .shared
+                .pending_worker_events
+                .lock()
+                .contains_key(session_id)
+            && !self.has_worker(session_id)
+    }
+
     /// Whether the worker has ended after [`Self::stop`]. The stop has to be accepted: the
     /// Machine starts nothing for the session after that, also not what was sent before. A
     /// placeholder of the broker says only that it knows the session, unless it is terminal.
