@@ -2917,7 +2917,9 @@
   },
   "components/store/src/store/provider_accounts/revocation/unknown_agents.rs": {
     "sql:update:provider_account_operations": 1,
-    "sql:update:provider_account_registries": 1
+    "sql:update:provider_account_registries": 1,
+    "main:update:provider_account_registries:Store::find_revoked_agents:a8b1bfcbc68e6c40": 1,
+    "main:update:provider_account_operations:Store::find_revoked_agents:db873be23f6152be": 1
   },
   "components/store/src/store/provider_reload.rs": {
     "call:mark_reload_stop_attempted": 2,
