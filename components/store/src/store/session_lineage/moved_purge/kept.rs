@@ -3,15 +3,20 @@
 //! They stay until a person removes them, and nothing else does it: a purge was a wish for
 //! permanent deletion, so what is kept in spite of it is shown and can really go. The note
 //! of the purge in the ledger has them, and that of the decision in the main Store.
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+};
 
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
 use rusqlite::OptionalExtension as _;
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::task::spawn_blocking;
 
-use super::{PurgeTables, StorageBackend, Store, has_tables, older, put_setting, read, sql};
+use super::{
+    PurgeTables, StorageBackend, Store, has_tables, older, overwriting, put_setting, read, sql,
+};
 #[cfg(any(test, feature = "test-support"))]
 use crate::store::preferences::faults;
 use crate::{
@@ -29,7 +34,13 @@ pub struct Kept {
     pub texts: usize,
     /// More than one only after a restore.
     pub notes: Vec<Value>,
+    /// The notes that nobody can read, with the reason. They may have more texts, so the
+    /// texts of this session cannot be removed until they are repaired.
+    pub unreadable: Vec<String>,
 }
+
+/// Where a removed text may still be. The person has to read it with the answer.
+pub const STILL_THERE: &str = "The text is removed from both databases. Their log files may have the old pages until they are written over, and older backups have it until they expire.";
 
 impl Kept {
     fn add(&mut self, unread: Value) {
@@ -38,10 +49,20 @@ impl Kept {
             self.notes.push(unread);
         }
     }
+
+    fn add_read(&mut self, place: &str, note: Result<Value>) {
+        match note {
+            Ok(note) => self.add(note),
+            Err(error) => self.unreadable.push(format!("{place}: {error:#}")),
+        }
+    }
 }
 
-/// The notes of all decisions: the key, the session and the note.
-async fn decisions(db: &mut sqlx::SqliteConnection) -> Result<Vec<(String, String, Value)>> {
+/// The notes of all decisions: the key, the session and the note. One that cannot be read
+/// says nothing about the others.
+async fn decisions(
+    db: &mut sqlx::SqliteConnection,
+) -> Result<Vec<(String, String, Result<Value>)>> {
     let query =
         "SELECT key, value FROM settings WHERE substr(key, 1, length($1)) = $1 ORDER BY key";
     let rows: Vec<(String, String)> = sql::query_as(query).bind(DECISION).fetch_all(db).await?;
@@ -53,7 +74,7 @@ async fn decisions(db: &mut sqlx::SqliteConnection) -> Result<Vec<(String, Strin
             found.push((
                 key.clone(),
                 session.to_owned(),
-                serde_json::from_str(&note)?,
+                serde_json::from_str(&note).map_err(Into::into),
             ));
         }
     }
@@ -87,7 +108,7 @@ impl Store {
     /// Every purged session of which texts are kept, with the texts.
     ///
     /// # Errors
-    /// When one of the notes cannot be read.
+    /// When one of the databases cannot be read. A damaged note is shown with its session.
     pub async fn kept_texts(&self, ledger: &Ledger) -> Result<BTreeMap<String, Kept>> {
         let StorageBackend::Sqlite(db) = &self.backend else {
             bail!("only a SQLite Store has a ledger")
@@ -105,14 +126,16 @@ impl Store {
         .await?;
         let mut kept: BTreeMap<String, Kept> = BTreeMap::new();
         for (session, unread) in noted {
-            let unread = serde_json::from_str(&unread)?;
-            kept.entry(session).or_default().add(unread);
+            let unread = serde_json::from_str(&unread).map_err(Into::into);
+            let kept = kept.entry(session).or_default();
+            kept.add_read("the note of the purge", unread);
         }
         let mut db = db.pool.acquire().await?;
-        for (_, session, mut note) in decisions(&mut db).await? {
-            kept.entry(session).or_default().add(note[UNREAD].take());
+        for (key, session, note) in decisions(&mut db).await? {
+            let unread = note.map(|mut note| note[UNREAD].take());
+            kept.entry(session).or_default().add_read(&key, unread);
         }
-        kept.retain(|_, kept| kept.texts > 0);
+        kept.retain(|_, kept| kept.texts > 0 || !kept.unreadable.is_empty());
         Ok(kept)
     }
 
@@ -120,20 +143,30 @@ impl Store {
     /// and `by` is who it was. The rest of both notes stays, or the session could come back.
     ///
     /// # Errors
-    /// Nothing is removed when there are more or fewer. After any other error the same call
-    /// may be repeated, with the number that is shown then.
+    /// Nothing is removed when there are more or fewer, or when a note of this session cannot
+    /// be read. After any other error the same call may be repeated, with the number that is
+    /// shown then.
     pub async fn remove_kept_texts(
         &self,
         ledger: &Ledger,
         session: &str,
         texts: usize,
         by: &Value,
-    ) -> Result<()> {
+    ) -> Result<&'static str> {
         let StorageBackend::Sqlite(db) = &self.backend else {
             bail!("only a SQLite Store has a ledger")
         };
+        // The copies are beside the ledger. Without them the text would only seem gone.
+        let home = self.moved.directory.get().cloned();
+        let home = home.context("the copies of earlier choices cannot be reached")?;
         let there = self.kept_texts(ledger).await?.remove(session);
-        let there = there.map_or(0, |kept| kept.texts);
+        let there = there.unwrap_or_default();
+        ensure!(
+            there.unreadable.is_empty(),
+            "a note of this session cannot be read, nothing was removed: {}",
+            there.unreadable.join(", ")
+        );
+        let there = there.texts;
         ensure!(
             there == texts && there > 0,
             "{there} texts of this session are kept, not {texts}; nothing was removed"
@@ -141,24 +174,14 @@ impl Store {
         // First here: a decision that is not finished takes them from here.
         let id = session.to_owned();
         let forget = ledger.core::<PurgeTables, _>(WriteClass::Control, move |tx| {
-            // Without it the text stays in the file until its pages are used again.
-            let set = |on: i64| {
-                tx.query_row(&format!("PRAGMA secure_delete={on}"), [], |row| {
-                    row.get::<_, i64>(0)
-                })
-            };
-            let before: i64 = tx.query_row("PRAGMA secure_delete", [], |row| row.get(0))?;
-            ensure!(set(1)? == 1, "the ledger would keep the text");
             let forget = "UPDATE core_purge_sessions SET unread=NULL WHERE session_id=?";
-            let done = tx.execute(forget, [id]);
-            set(before)?;
-            done?;
+            overwriting(tx, || Ok(tx.execute(forget, [id])?))?;
             Ok(())
         });
         forget.await?;
         #[cfg(any(test, feature = "test-support"))]
         faults::hit("after the ledger forgot kept texts")?;
-        self.forget_in_choices(session).await?;
+        forget_in_choices(home, session).await?;
         let mut tx = sql::immediate(&db.pool, "session_lineage::remove_kept_texts").await?;
         let before: i64 = sql::query_scalar("PRAGMA secure_delete")
             .fetch_one(&mut *tx)
@@ -168,8 +191,12 @@ impl Store {
             .await?;
         ensure!(on == 1, "the main Store would keep the text");
         let at_ms = chrono::Utc::now().timestamp_millis();
-        for (key, of, mut note) in decisions(&mut tx).await? {
-            if of == session && older::texts(&note[UNREAD]) > 0 {
+        for (key, of, note) in decisions(&mut tx).await? {
+            if of != session {
+                continue;
+            }
+            let mut note = note?;
+            if older::texts(&note[UNREAD]) > 0 {
                 note[UNREAD] = json!({"removed_at_ms": at_ms, "by": by});
                 put_setting(&mut tx, &key, &note.to_string()).await?;
             }
@@ -179,26 +206,23 @@ impl Store {
             .await?;
         sql::commit(tx).await?;
         tracing::warn!(session, texts, %by, "a person removed the kept texts of a purged session");
-        Ok(())
+        Ok(STILL_THERE)
     }
+}
 
-    /// What earlier choices between two stores have kept of the session. The next sweep
-    /// would do it too.
-    async fn forget_in_choices(&self, session: &str) -> Result<()> {
-        let Some(home) = self.moved.directory.get().cloned() else {
-            return Ok(());
-        };
-        let gone = BTreeSet::from([session.to_owned()]);
-        spawn_blocking(move || {
-            let now = chrono::Utc::now().timestamp_millis();
-            let (files, failed) = copies::end_copies(&home, now)?;
-            for (path, words) in files {
-                if !words.is_disjoint(&gone) {
-                    copies::forget_in_copy(&path, &gone)?;
-                }
+/// What earlier choices between two stores have kept of the session. The next sweep would
+/// do it too.
+async fn forget_in_choices(home: PathBuf, session: &str) -> Result<()> {
+    let gone = BTreeSet::from([session.to_owned()]);
+    spawn_blocking(move || {
+        let now = chrono::Utc::now().timestamp_millis();
+        let (files, failed) = copies::end_copies(&home, now)?;
+        for (path, words) in files {
+            if !words.is_disjoint(&gone) {
+                copies::forget_in_copy(&path, &gone)?;
             }
-            failed.map_or(Ok(()), Err)
-        })
-        .await?
-    }
+        }
+        failed.map_or(Ok(()), Err)
+    })
+    .await?
 }

@@ -1906,9 +1906,13 @@ Hub first. That stays until a session can have its details and its binding in th
   - No timer and no clean-up removes them. They stay until a person removes them with one
     explicit action, separate from the decision, which names how many texts were shown.
   - That action removes them from both notes and overwrites them there, and removes the
-    session from the files in `before-choices`. The rest of the notes stays. Copies in
-    backups of the databases go with those backups. A sender keeps the message that came
-    back to it.
+    session from the files in `before-choices`. The rest of the notes stays. When those
+    files cannot be reached, it removes nothing and says so. Copies in backups of the
+    databases go with those backups, and the log files of both databases may have the old
+    pages until they are written over; the answer to the person says both. A sender keeps
+    the message that came back to it.
+  - A note that cannot be read shows its session as unreadable. It hides nothing of the
+    others, and only the texts of that session cannot be removed until it is repaired.
   - Nothing calls the action until the owner has decided what a person may erase. It has
     to be reachable, together with the list of these sessions, before anything calls
     `purge_moved`.
@@ -1917,6 +1921,7 @@ Hub first. That stays until a session can have its details and its binding in th
 - Verified-by: `test:components/store/src/store/session_lineage/moved_purge_tests.rs::open_work_in_an_older_ledger_does_not_keep_a_purged_session`
 - Verified-by: `test:components/store/src/store/session_lineage/moved_purge_tests.rs::a_draft_on_its_way_in_an_older_ledger_shows_in_the_trash`
 - Verified-by: `test:components/store/src/store/session_lineage/moved_purge_tests.rs::kept_texts_of_a_purged_session_go_only_by_the_word_of_a_person`
+- Verified-by: `test:components/store/src/store/session_lineage/moved_purge_tests.rs::an_unreadable_note_hides_only_its_own_texts`
 - **Clean-up of worktrees.** While a session has a mark of any kind, its worktree stays.
   This is no longer only a matter of the ledger's purge: before, a session that the start had
   put aside could lose the worktree that its old row names.

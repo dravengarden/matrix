@@ -969,20 +969,35 @@ async fn kept_texts_of_a_purged_session_go_only_by_the_word_of_a_person() {
             assert!(faults::failing_at(point, removal).await.is_err());
             std::fs::remove_file(file).unwrap();
         } else {
-            removal.await.unwrap();
+            let answer = removal.await.unwrap();
+            assert!(answer.contains("log files") && answer.contains("backups"));
             let left = std::fs::read_to_string(file).unwrap();
             assert!(!left.contains(TEXT) && left.contains("stays"));
             assert!(store.kept_texts(&open).await.unwrap().is_empty());
         }
         stop(store).await;
+        drop(open);
     }
     // The decision itself stays, and so nobody asks again.
     let decision = decision(dir);
     assert_eq!(decision["kept"], "deleted");
     assert_eq!(decision["unread"]["by"], "person");
-    let bytes = std::fs::read(dir.join("main.sqlite")).unwrap();
+    drop(ledger(dir).await);
     let text = TEXT.as_bytes();
-    assert!(!bytes.windows(text.len()).any(|at| at == text));
+    for file in ["main.sqlite", "home/home.sqlite3"] {
+        for end in ["", "-wal"] {
+            let bytes = std::fs::read(dir.join(format!("{file}{end}"))).unwrap_or_default();
+            assert_eq!(
+                bytes.is_empty(),
+                !end.is_empty(),
+                "{file}{end}: all was closed"
+            );
+            assert!(
+                !bytes.windows(text.len()).any(|at| at == text),
+                "{file}{end}"
+            );
+        }
+    }
     let (store, open) = (start(dir).await, ledger(dir).await);
     let left = store.left_out_sessions().await.unwrap();
     assert_eq!(left.keys().collect::<Vec<_>>(), [OTHER]);
@@ -991,6 +1006,38 @@ async fn kept_texts_of_a_purged_session_go_only_by_the_word_of_a_person() {
         .read(|db| Ok(db.query_row(unread, [], |row| Ok((row.get(0)?, row.get(1)?)))?))
         .unwrap();
     assert_eq!(unread, (S.to_owned(), true));
+}
+
+/// A damaged note hides nothing of the other sessions, and stops only the removal of its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unreadable_note_hides_only_its_own_texts() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let body =
+        format!(r#"UPDATE core_session_items SET body='{{"text":"one"}}' WHERE session_id='{S}'"#);
+    older_ledger(dir, &body).await;
+    settle_deleted(dir).await;
+    let damaged = format!(
+        "INSERT INTO settings(key, value, updated_at_ms) \
+         VALUES('session_ledger:decision:{OTHER}:1', '{{\"unread\":', 1)"
+    );
+    main_db(dir).execute(&damaged, []).unwrap();
+    let (store, open) = (start(dir).await, ledger(dir).await);
+    let by = json!("person");
+    let early = store.remove_kept_texts(&open, S, 1, &by).await;
+    let early = early.unwrap_err().to_string();
+    assert!(early.contains("cannot be reached"), "{early}");
+    store.connect_by_session(&open, &state(dir));
+    let kept = store.kept_texts(&open).await.unwrap();
+    assert_eq!(kept.keys().collect::<Vec<_>>(), [OTHER, S]);
+    assert!(kept[S].unreadable.is_empty() && kept[S].texts == 1);
+    assert!(kept[OTHER].unreadable[0].starts_with("session_ledger:decision:"));
+    let refused = store.remove_kept_texts(&open, OTHER, 0, &by).await;
+    assert!(refused.unwrap_err().to_string().contains("cannot be read"));
+    store.remove_kept_texts(&open, S, 1, &by).await.unwrap();
+    let kept = store.kept_texts(&open).await.unwrap();
+    assert_eq!(kept.keys().collect::<Vec<_>>(), [OTHER]);
+    stop(store).await;
 }
 
 /// What the main Store keeps of the word of a person.

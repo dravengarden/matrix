@@ -227,10 +227,27 @@ fn note(tx: &Tx<'_>, purge: &Decided, rest: Option<&Rest>, at_ms: i64) -> Result
             at_ms
         ],
     )?;
-    session_rows::forget(&tx.of::<SessionTables>(), id)?;
-    forget_state(&tx.of::<SessionTables>(), id)?;
-    birth::forget(tx, id)?;
-    purge_list::forget(tx, id)
+    overwriting(tx, || {
+        session_rows::forget(&tx.of::<SessionTables>(), id)?;
+        forget_state(&tx.of::<SessionTables>(), id)?;
+        birth::forget(tx, id)?;
+        purge_list::forget(tx, id)
+    })
+}
+
+/// Overwrite in the ledger what `delete` takes out of it. Without this the text stays in the
+/// file until its pages are used again. The setting is that of the connection.
+fn overwriting<T>(tx: &Tx<'_>, delete: impl FnOnce() -> Result<T>) -> Result<T> {
+    let set = |on: i64| {
+        tx.query_row(&format!("PRAGMA secure_delete={on}"), [], |row| {
+            row.get::<_, i64>(0)
+        })
+    };
+    let before: i64 = tx.query_row("PRAGMA secure_delete", [], |row| row.get(0))?;
+    ensure!(set(1)? == 1, "the ledger would keep the text");
+    let done = delete();
+    set(before)?;
+    done
 }
 
 /// The rest of its state, once a release makes these tables.
