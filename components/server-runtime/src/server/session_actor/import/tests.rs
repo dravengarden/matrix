@@ -54,6 +54,7 @@ mod account;
 mod delegation;
 mod editing;
 mod holds;
+mod release;
 mod trash;
 mod wakeups;
 
@@ -142,13 +143,17 @@ pub(super) struct Seed {
 
 impl Desk {
     pub async fn new(seed: Seed) -> Self {
+        Self::configured(seed, std::convert::identity).await
+    }
+
+    async fn configured(seed: Seed, configure: impl FnOnce(SessionActor) -> SessionActor) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store = store(dir.path()).await;
         let machine = "INSERT OR IGNORE INTO
             machines(id,display_name,connection_mode,platform,architecture)
             VALUES ('local','Local','outbound_wss','linux','x86_64')";
         store.execute_for_test(machine).await.unwrap();
-        let desk = Self::open(store, dir).await;
+        let desk = Self::open(store, dir, configure).await;
         desk.create(S, "codex").await;
         let runtime = RemoteRuntime::for_test(desk.hub.clone(), vec![worker(S, "running")]);
         desk.router.install("local".into(), runtime);
@@ -161,7 +166,7 @@ impl Desk {
         let dir = tempfile::tempdir_in(copy).unwrap();
         let store = store(copy).await;
         locate(&store, copy).await;
-        let mut desk = Self::open(store, dir).await;
+        let mut desk = Self::open(store, dir, std::convert::identity).await;
         desk.ledger_copy = ledger_in(copy);
         restore_hub_from_store(&desk.store, &desk.hub)
             .await
@@ -211,7 +216,11 @@ impl Desk {
         self.dir.path().to_owned()
     }
 
-    async fn open(store: Store, dir: tempfile::TempDir) -> Self {
+    async fn open(
+        store: Store,
+        dir: tempfile::TempDir,
+        configure: impl FnOnce(SessionActor) -> SessionActor,
+    ) -> Self {
         let (stop, stopped) = watch::channel(false);
         let (hub, writer) = hub_of(&store, stopped);
         let (tx, left) = mpsc::channel(8);
@@ -220,7 +229,7 @@ impl Desk {
         std::fs::create_dir(&home).unwrap();
         let host = open(&home).await.unwrap();
         let actor = SessionActor::new(host.cas().clone()).shown_in(hub.clone());
-        let host = host.with_rust_actor(actor);
+        let host = host.with_rust_actor(configure(actor));
         host.ledger().install_core::<SessionTables>().unwrap();
         host.ledger().install_core::<TranscriptTables>().unwrap();
         Self {
