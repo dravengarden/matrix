@@ -24,6 +24,10 @@ async fn open_store(file: &Path) -> Store {
 
 impl Host {
     async fn open(dir: &Path) -> Self {
+        Self::start(dir, Startup::Live).await
+    }
+
+    async fn start(dir: &Path, startup: Startup) -> Self {
         let home = dir.join("home");
         std::fs::create_dir_all(&home).unwrap();
         let file = dir.join("main.sqlite");
@@ -32,7 +36,7 @@ impl Host {
             &home,
             10,
             1024,
-            Startup::Live,
+            startup,
             RecoveryEvidence {
                 deleted: &[],
                 revoked: &[],
@@ -184,6 +188,10 @@ const DIR: &str = "MATRIX_TEST_OBSERVATIONS";
 async fn child() {
     let dir = PathBuf::from(std::env::var_os(DIR).unwrap());
     let host = Host::open(&dir).await;
+    if let Ok(expected) = std::fs::read_to_string(dir.join("keep")) {
+        host.keep_main(&expected).await.unwrap();
+        return;
+    }
     host.transfer(if dir.join("back").exists() {
         Main
     } else {
@@ -194,7 +202,6 @@ async fn child() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn crash_at_each_observation_commit_boundary() {
-    let (_, module) = module_path!().split_once("::").unwrap();
     for back in [false, true] {
         for point in [
             "after fences",
@@ -229,14 +236,7 @@ async fn crash_at_each_observation_commit_boundary() {
             }
             let rows = host.read().await.unwrap().unwrap_or(original);
             drop(host);
-            let status = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([&format!("{module}::child"), "--exact", "--ignored"])
-                .env(DIR, dir.path())
-                .env(KILL_AT, point)
-                .stdout(std::process::Stdio::null())
-                .status()
-                .unwrap();
-            assert_eq!(status.signal(), Some(9), "{point}: {status}");
+            kill_child(dir.path(), point);
             let host = Host::open(dir.path()).await;
             if matches!(
                 point,
@@ -454,4 +454,173 @@ async fn recorded_main_choice_only_resumes_with_the_exact_store_mark() {
     assert!(other.observation_snapshot(&host.ledger, "a").await.is_err());
     assert_eq!(other.mark(&decision_key("a")).await.unwrap(), None);
     assert_eq!(host.read().await.unwrap(), None);
+}
+
+fn kill_child(dir: &Path, point: &str) {
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([&format!("{module}::child"), "--exact", "--ignored"])
+        .env(DIR, dir)
+        .env(KILL_AT, point)
+        .stdout(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert_eq!(status.signal(), Some(9), "{point}: {status}");
+}
+
+impl Host {
+    async fn keep_main(&self, expected: &str) -> Result<()> {
+        self.store
+            .keep_observation_main(&self.ledger, &self.floor, "a", expected, &[OBSERVATIONS])
+            .await
+    }
+
+    async fn main_mark(&self) -> String {
+        self.store
+            .observation_main_mark("a")
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    async fn restored_ledger(dir: &Path, moved: bool) -> (Self, Option<String>) {
+        let host = Self::new(dir).await;
+        let prior = if moved {
+            host.transfer(Home).await;
+            Some(host.main_mark().await)
+        } else {
+            None
+        };
+        let backup = dir.join("backup");
+        std::fs::create_dir(&backup).unwrap();
+        host.ledger
+            .backup()
+            .unwrap()
+            .vacuum_into(&backup.join("home.sqlite3"))
+            .unwrap();
+        if moved {
+            host.transfer(Main).await;
+        }
+        host.db
+            .execute(
+                "UPDATE subagent_events SET ts_ms=101 WHERE session_id='a'",
+                [],
+            )
+            .unwrap();
+        host.transfer(Home).await;
+        drop(host);
+        std::fs::rename(dir.join("home"), dir.join("current")).unwrap();
+        std::fs::rename(backup, dir.join("home")).unwrap();
+        (
+            Self::start(dir, Startup::Restore { epoch_floor: 10 }).await,
+            prior,
+        )
+    }
+
+    async fn assert_chosen(&self, previous: &str, prior: Option<String>, rows: Rows) {
+        assert_eq!(self.read().await.unwrap(), None);
+        assert_eq!(self.main().await, rows);
+        self.fenced(false);
+        let chosen = self.main_mark().await;
+        assert!(chosen.starts_with("main:"));
+        assert_ne!(generation(&chosen).unwrap(), generation(previous).unwrap());
+        let record = self.store.mark(&decision_key("a")).await.unwrap().unwrap();
+        let decision: serde_json::Value = serde_json::from_str(&record).unwrap();
+        assert_eq!(decision["previous"], previous);
+        assert_eq!(decision["ledger"], serde_json::json!(prior));
+        assert_eq!(decision["chosen"], chosen);
+        assert_eq!(
+            witness(&self.ledger, "a").await.unwrap(),
+            Witness {
+                owner: Some(chosen),
+                pending: None
+            }
+        );
+        assert_eq!(
+            self.ledger.read(|db| Rows::home(db, "a")).unwrap(),
+            Rows::default()
+        );
+        self.keep_main(previous).await.unwrap();
+        assert_eq!(
+            self.store.mark(&decision_key("a")).await.unwrap(),
+            Some(record)
+        );
+        self.transfer(Home).await;
+        assert_eq!(self.read().await.unwrap(), Some(rows));
+    }
+}
+
+#[tokio::test]
+async fn explicit_main_choice_after_restoring_a_pre_move_or_older_home() {
+    for moved in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (host, prior) = Host::restored_ledger(dir.path(), moved).await;
+        let rows = host.main().await;
+        let previous = host.main_mark().await;
+        assert!(host.read().await.is_err());
+        assert!(
+            host.store
+                .accept_observation_main(&host.ledger, &host.floor, "a", &previous)
+                .await
+                .is_err()
+        );
+        let wrong = format!("home:{}", uuid::Uuid::new_v4().simple());
+        assert!(host.keep_main(&wrong).await.is_err());
+        assert_eq!(host.main_mark().await, previous);
+        assert_eq!(witness(&host.ledger, "a").await.unwrap().owner, prior);
+        assert_eq!(host.store.mark(&decision_key("a")).await.unwrap(), None);
+        host.keep_main(&previous).await.unwrap();
+        host.assert_chosen(&previous, prior, rows).await;
+    }
+}
+
+#[tokio::test]
+async fn killed_main_choice_resumes_on_read_or_confirmed_purge() {
+    for purged in [false, true] {
+        for point in [
+            "after keeping Main in ledger",
+            "after keeping Main in Store",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let (host, prior) = Host::restored_ledger(dir.path(), purged).await;
+            let previous = host.main_mark().await;
+            let rows = host.main().await;
+            if purged {
+                host.db
+                    .execute_batch("PRAGMA foreign_keys=ON; DELETE FROM sessions WHERE id='a'")
+                    .unwrap();
+                assert!(
+                    host.store
+                        .forget_purged_observations(&host.ledger, "a")
+                        .await
+                        .is_err()
+                );
+            }
+            std::fs::write(dir.path().join("keep"), &previous).unwrap();
+            drop(host);
+            kill_child(dir.path(), point);
+            let host = Host::open(dir.path()).await;
+            if purged {
+                host.store
+                    .forget_purged_observations(&host.ledger, "a")
+                    .await
+                    .unwrap();
+                assert_eq!(host.main().await, Rows::default());
+                assert_eq!(host.store.mark(&key("a")).await.unwrap(), None);
+                assert_eq!(
+                    witness(&host.ledger, "a").await.unwrap(),
+                    Witness {
+                        owner: None,
+                        pending: None
+                    }
+                );
+                assert_eq!(
+                    host.ledger.read(|db| Rows::home(db, "a")).unwrap(),
+                    Rows::default()
+                );
+            } else {
+                host.assert_chosen(&previous, prior, rows).await;
+            }
+        }
+    }
 }

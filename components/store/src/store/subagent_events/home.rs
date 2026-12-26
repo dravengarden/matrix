@@ -344,6 +344,11 @@ impl Store {
                 .core::<Observations, _>(WriteClass::Control, move |tx| Witness::read(tx, &session))
                 .await?;
         }
+        if seen.main_choice().is_some() {
+            let tx = sql::immediate(self.observation_pool()?, "observations::resume").await?;
+            let owner = self.finish_main_choice(ledger, id, seen, tx).await?;
+            return Ok((Some(owner), None));
+        }
         seen.check(main.as_deref())?;
         let owner = seen.owner.clone();
         if seen.pending.is_some() {
@@ -555,14 +560,7 @@ impl Store {
     ) -> Result<()> {
         let mut tx = sql::immediate(self.observation_pool()?, "observations::mark").await?;
         let name = key(id);
-        let old: Option<String> = sql::query_scalar(
-            "SELECT request_hash FROM agent_api_operations
-            WHERE owner_user_id=$1 AND parent_session_id='' AND operation_id=$2",
-        )
-        .bind(MARKS)
-        .bind(&name)
-        .fetch_optional(&mut *tx)
-        .await?;
+        let old = read_mark(&mut tx, &name).await?;
         ensure!(old.as_deref() == expected, "observation mark changed");
         let exists: bool = sql::query_scalar("SELECT EXISTS(SELECT 1 FROM sessions WHERE id=$1)")
             .bind(id)
@@ -606,6 +604,12 @@ impl Store {
     /// Absence without the durable session purge receipt never permits deletion.
     pub async fn forget_purged_observations(&self, ledger: &Ledger, id: &str) -> Result<()> {
         let _guard = OFFLINE.lock().await;
+        let mut seen = witness(ledger, id).await?;
+        if seen.main_choice().is_some() {
+            let tx = sql::immediate(self.observation_pool()?, "observations::resume").await?;
+            self.finish_main_choice(ledger, id, seen, tx).await?;
+            seen = witness(ledger, id).await?;
+        }
         let mut tx = sql::immediate(self.observation_pool()?, "observations::purge").await?;
         let presence: (bool, bool) = sql::query_as(crate::store::session_presence::LOOK)
             .bind(id)
@@ -616,15 +620,7 @@ impl Store {
             "no confirmed observation parent purge"
         );
         let name = key(id);
-        let main: Option<String> = sql::query_scalar(
-            "SELECT request_hash FROM agent_api_operations
-            WHERE owner_user_id=$1 AND parent_session_id='' AND operation_id=$2",
-        )
-        .bind(MARKS)
-        .bind(&name)
-        .fetch_optional(&mut *tx)
-        .await?;
-        let seen = witness(ledger, id).await?;
+        let main = read_mark(&mut tx, &name).await?;
         if main.is_none() && seen.owner.is_none() && seen.pending.is_none() {
             return Ok(());
         }
@@ -743,14 +739,7 @@ impl Store {
             "missing or purged observation parent"
         );
         let name = key(id);
-        let prior: Option<String> = sql::query_scalar(
-            "SELECT request_hash FROM agent_api_operations
-            WHERE owner_user_id=$1 AND parent_session_id='' AND operation_id=$2",
-        )
-        .bind(MARKS)
-        .bind(&name)
-        .fetch_optional(&mut *tx)
-        .await?;
+        let prior = read_mark(&mut tx, &name).await?;
         if prior.as_deref() != Some(&target) {
             let decision = serde_json::json!({"chosen":target,"previous":prior,
                 "at_ms":chrono::Utc::now().timestamp_millis()});
@@ -771,4 +760,198 @@ impl Store {
         sql::commit(tx).await?;
         Ok(())
     }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct MainChoice {
+    previous: String,
+    ledger: Option<String>,
+    chosen: String,
+    at_ms: i64,
+}
+
+impl Witness {
+    fn main_choice(&self) -> Option<&str> {
+        self.pending.as_deref()?.strip_prefix("keep:")
+    }
+}
+
+async fn read_mark(db: &mut sqlx::SqliteConnection, name: &str) -> Result<Option<String>> {
+    Ok(sql::query_scalar(
+        "SELECT request_hash FROM agent_api_operations
+         WHERE owner_user_id=$1 AND parent_session_id='' AND operation_id=$2",
+    )
+    .bind(MARKS)
+    .bind(name)
+    .fetch_optional(db)
+    .await?)
+}
+
+impl Store {
+    /// Inspect the exact mark required to keep the main Store's rows.
+    ///
+    /// # Errors
+    /// When the SQLite Store cannot be read.
+    pub async fn observation_main_mark(&self, id: &str) -> Result<Option<String>> {
+        self.observation_pool()?;
+        self.mark(&key(id)).await
+    }
+
+    /// Explicit offline choice after restoring or losing the ledger. Discards
+    /// this parent's Home observations, including any newer reports. A purged
+    /// parent stays deleted and can finish normal purge cleanup.
+    ///
+    /// # Errors
+    /// Refuses a stale mark, an unconfirmed absence or an unverified writer.
+    pub async fn accept_observation_main(
+        &self,
+        ledger: &Ledger,
+        floor: &Path,
+        id: &str,
+        expected: &str,
+    ) -> Result<()> {
+        self.keep_observation_main(ledger, floor, id, expected, ledger_format::WRITES)
+            .await
+    }
+
+    async fn keep_observation_main(
+        &self,
+        ledger: &Ledger,
+        floor: &Path,
+        id: &str,
+        expected: &str,
+        writes: &'static [u32],
+    ) -> Result<()> {
+        ensure!(
+            writes.contains(&OBSERVATIONS) && ledger_format::reader_floor(floor) >= OBSERVATIONS,
+            "rollback_release_unverified"
+        );
+        generation(expected)?;
+        let _guard = OFFLINE.lock().await;
+        let mut tx = sql::immediate(self.observation_pool()?, "observations::keep_main").await?;
+        let main = read_mark(&mut tx, &key(id)).await?;
+        let seen = witness(ledger, id).await?;
+        // Retry the recorded decision only for the Store it names. A ledger
+        // backup can itself contain an unfinished choice for an older Store.
+        if let Some(record) = seen.main_choice()
+            && serde_json::from_str::<MainChoice>(record)?.previous == expected
+        {
+            self.finish_main_choice(ledger, id, seen, tx).await?;
+            return Ok(());
+        }
+        if main == seen.owner {
+            if let Some(record) = read_mark(&mut tx, &decision_key(id)).await?
+                && let Ok(choice) = serde_json::from_str::<MainChoice>(&record)
+                && choice.previous == expected
+                && main.as_deref() == Some(&choice.chosen)
+                && choice.chosen.starts_with("main:")
+            {
+                return Ok(());
+            }
+            bail!("observation owners already agree");
+        }
+        ensure!(
+            main.as_deref() == Some(expected),
+            "observation mark changed"
+        );
+        check_parent(&mut tx, id).await?;
+        let install = ledger.clone();
+        tokio::task::spawn_blocking(move || install.install_core::<Observations>()).await??;
+        let choice = MainChoice {
+            previous: expected.to_owned(),
+            ledger: seen.owner.clone(),
+            chosen: format!("main:{}", uuid::Uuid::new_v4().simple()),
+            at_ms: chrono::Utc::now().timestamp_millis(),
+        };
+        let (session, path) = (id.to_owned(), floor.to_owned());
+        // Keep the Store locked from the exact-mark check until it records
+        // the choice. The ledger commit is the irreversible decision.
+        let committed = ledger
+            .core::<Observations, _>(WriteClass::Control, move |db| {
+                ensure!(
+                    Witness::read(db, &session)? == seen,
+                    "observation witness changed"
+                );
+                ledger_format::mark_as(db, &path, OBSERVATIONS, writes)?;
+                let pending = format!("keep:{}", serde_json::to_string(&choice)?);
+                clear_rows(db, &session)?;
+                db.execute(
+                    "INSERT OR REPLACE INTO core_observations_moved VALUES(?,?)",
+                    params![session, choice.chosen],
+                )?;
+                db.execute(
+                    "INSERT OR REPLACE INTO core_observations_pending VALUES(?,?)",
+                    params![session, pending],
+                )?;
+                Ok(Witness {
+                    owner: Some(choice.chosen),
+                    pending: Some(pending),
+                })
+            })
+            .await?;
+        step("after keeping Main in ledger")?;
+        self.finish_main_choice(ledger, id, committed, tx).await?;
+        Ok(())
+    }
+
+    async fn finish_main_choice(
+        &self,
+        ledger: &Ledger,
+        id: &str,
+        seen: Witness,
+        mut tx: sqlx::Transaction<'static, sqlx::Sqlite>,
+    ) -> Result<String> {
+        let record = seen
+            .main_choice()
+            .ok_or_else(|| anyhow::anyhow!("missing Main choice"))?;
+        let choice: MainChoice = serde_json::from_str(record)?;
+        generation(&choice.previous)?;
+        generation(&choice.chosen)?;
+        if let Some(old) = &choice.ledger {
+            generation(old)?;
+        }
+        ensure!(
+            choice.chosen.starts_with("main:")
+                && choice.previous != choice.chosen
+                && seen.owner.as_deref() == Some(&choice.chosen),
+            "wrong observation decision generation"
+        );
+        check_parent(&mut tx, id).await?;
+        let main = read_mark(&mut tx, &key(id)).await?;
+        if main.as_deref() == Some(&choice.previous) {
+            for (name, value) in [
+                (decision_key(id), record),
+                (key(id), choice.chosen.as_str()),
+            ] {
+                sql::query(PUT_MARK)
+                    .bind(MARKS)
+                    .bind(name)
+                    .bind(value)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+        } else {
+            ensure!(
+                main.as_deref() == Some(&choice.chosen)
+                    && read_mark(&mut tx, &decision_key(id)).await?.as_deref() == Some(record),
+                "observation generations disagree"
+            );
+        }
+        sql::commit(tx).await?;
+        step("after keeping Main in Store")?;
+        finish(ledger, id, seen).await?;
+        Ok(choice.chosen)
+    }
+}
+
+async fn check_parent(db: &mut sqlx::SqliteConnection, id: &str) -> Result<()> {
+    let (present, purged): (bool, bool) = sql::query_as(crate::store::session_presence::LOOK)
+        .bind(id)
+        .fetch_one(db)
+        .await?;
+    ensure!(
+        present != purged,
+        "observation parent missing without a confirmed purge or ambiguous"
+    );
+    Ok(())
 }
