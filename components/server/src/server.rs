@@ -554,6 +554,7 @@ async fn home_transport(
 
 #[cfg(test)]
 mod home_admission_tests {
+    mod fencing;
     use super::*;
     use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
     use capability_exposure::test_support::{Fixture, OWNER_ID};
