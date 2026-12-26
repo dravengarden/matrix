@@ -196,7 +196,7 @@ first; numbers follow the release order.
 | 1 | R1 reads 14 and does not write it. The guard counts and raises alarms, but **holds and slows nothing** until 14 is marked. It refuses every session move until the floor is 14 (`session_rows/gate.rs` asks for 13 today) | To a release without the guard. Nothing is held, so nothing is let go |
 | 2 | The bootstrap release of the Controller on the host is one that reads 14 | The same |
 | 3 | After R1 is accepted, activation of R2, which may write 14. Running release, rollback target and bootstrap read 14, so the host sets its floor to 14 | To R1 |
-| 4 | The first attempt to move a session marks 14 in the ledger, together with 13, in a commit before the move. From that commit on the guard holds and slows, also if the move is refused or cut short and no session has moved | Releases without the guard are refused by the host and by the ledger |
+| 4 | The first attempt to move a session marks 14 in the ledger, unless this start left the session out as unreadable (that attempt is refused before anything is written). It marks 14, together with 13, in a commit before the move. From that commit on the guard holds and slows, also if the move is refused or cut short and no session has moved | Releases without the guard are refused by the host and by the ledger |
 
 That is two activations and one change of the bootstrap pin. R1 can travel with the next
 planned batch, so it costs **one extra activation**, two if it travels alone. This slice

@@ -521,7 +521,7 @@ another release writes it. The numbers are in `components/store/src/ledger_forma
 | 11 | `CATALOG` | Catalog, read only. No release writes it, see `CATALOG_MOVE` | 10 |
 | 12 | `INCIDENTS` | Incidents | 10 |
 | 13 | `SESSIONS` | Sessions are actors | 7 |
-| 14 | `GUARD` | The storm guard holds and slows lanes; in use from the first attempt to move a session | 7 |
+| 14 | `GUARD` | The storm guard holds and slows lanes; in use from the first attempt to move a session that this start could read | 7 |
 | Provisional | `ACKNOWLEDGEMENTS` | Task acknowledgements | 9 |
 | Provisional | `WORK` | Notices, watches, background commands, browsers, calls, approvals and workflows, in one move | 9 |
 | Provisional | `WIDGETS` | Widgets | 10 |
@@ -1401,7 +1401,11 @@ Trash ends the wish. A session that is not in the Trash is deleted only if it ca
 back at once.
 
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions.rs::a_session_stays_with_its_actor_over_restarts_and_comes_back`
-- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions.rs::a_kill_at_any_step_of_a_move_leaves_a_whole_session`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions.rs::after_the_session_mark`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions.rs::after_the_session_commit`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions.rs::after_the_session_export`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions.rs::after_the_return_mark`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions.rs::after_the_return_commit`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions.rs::a_draft_waits_for_the_end_of_an_operation_and_then_moves_in_the_hub`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions.rs::a_session_with_its_actor_still_gets_the_release_that_it_waits_for`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions.rs::a_counted_run_takes_so_many_and_stops`
@@ -2137,7 +2141,7 @@ Where the actor checks it:
 | H7 | A native fork is being prepared | `gate`, `dispatch_interrupt_once` | Rules | `Gate::fork_staging`; for an actor it cannot happen, see "Fork and copy" | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner` |
 | H8 | The stored history cannot be read | `gate` | Rules | `Facts::unread` | `nothing_leaves_while_the_history_cannot_be_read`, `random_commands_decide_the_same_as_in_the_hub` |
 | H9 | Paused | `queue::drain` | Rules | The same rule | `random_commands_decide_the_same_as_in_the_hub` |
-| H47 | Paused because its prompts may already have been sent: a request of a person passes it, one of an agent, an automation or the Controller does not | `queue::drain`, `submit::placement`, `dispatch_interrupt_once` | Rules | `State::pause_reason`, `Refusal::NeedsPerson` | `only_a_person_goes_past_the_pause_of_a_settled_session_alike_in_the_hub`, `only_a_person_sends_past_the_pause_of_a_settled_session`, `a_wakeup_of_a_settled_session_waits_for_a_person`, `a_notice_to_a_settled_session_waits_for_a_person`, `the_superagent_does_not_reach_a_settled_session`, `nothing_goes_to_the_worker_of_a_settled_session_without_its_queue`, `a_wakeup_of_a_settled_actor_waits_for_a_person`, `a_notice_to_a_settled_actor_waits_for_a_person`, `the_superagent_does_not_reach_a_settled_actor` |
+| H47 | Paused because its prompts may already have been sent: a request of a person passes it, one of an agent, an automation or the Controller does not | `queue::drain`, `submit::placement`, `dispatch_interrupt_once` | Rules | `State::pause_reason`, `Refusal::NeedsPerson` | `only_a_person_goes_past_the_pause_of_a_settled_session_in_the_hub`, `only_a_person_goes_past_the_pause_of_a_settled_session_with_an_actor`, `only_a_person_sends_past_the_pause_of_a_settled_session`, `a_wakeup_of_a_settled_session_waits_for_a_person`, `a_notice_to_a_settled_session_waits_for_a_person`, `the_superagent_does_not_reach_a_settled_session`, `nothing_goes_to_the_worker_of_a_settled_session_without_its_queue`, `a_wakeup_of_a_settled_actor_waits_for_a_person`, `a_notice_to_a_settled_actor_waits_for_a_person`, `the_superagent_does_not_reach_a_settled_actor` |
 | H10 | Somebody edits the head or a row | `queue::drain` | Rules | The same rule | `random_commands_decide_the_same_as_in_the_hub` |
 | H11 | The head was requested and waits for its retry, or for its Machine | `queue::drain` | Rules | The same rule. The reason that sent the prompt back sets `awaits_target`; an arrival, a lasting refusal or an empty queue ends it | `random_commands_decide_the_same_as_in_the_hub`, `a_prompt_that_waits_for_its_machine_leaves_by_a_retry_only`, `the_wait_for_the_machine_lasts_until_an_arrival`, `an_actor_shows_what_it_waits_for` |
 | H12 | The row is being withdrawn or steered | `head_decision` | Rules | `State::steered` holds the row for its operation. A withdrawal is one turn, so no row is held for it. A cancel of a steered prompt, or of one on its way, is remembered: it is dropped if it was certainly not delivered | `random_commands_decide_the_same_as_in_the_hub`, `a_row_that_is_steered_or_withdrawn_does_not_leave`, `a_cancelled_prompt_that_was_not_delivered_does_not_leave_again` |

@@ -52,7 +52,7 @@ fn store(path: &Path, copy: &Value, replace: bool) -> Result<()> {
 }
 
 /// Keep `copy` for a while. Its `at_ms` says since when.
-pub(in crate::store) fn write_copy(home: &Path, domain: &str, mut copy: Value) -> Result<PathBuf> {
+pub(crate) fn write_copy(home: &Path, domain: &str, mut copy: Value) -> Result<PathBuf> {
     let directory = home.join(BEFORE);
     match fs::DirBuilder::new().mode(0o700).create(&directory) {
         Err(error) if error.kind() != ErrorKind::AlreadyExists => return Err(error.into()),

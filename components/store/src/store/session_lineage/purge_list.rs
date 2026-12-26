@@ -6,7 +6,7 @@
 //! a crash. Transcripts and work are not here. They have passes of their own.
 use std::collections::BTreeSet;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use futures::future::BoxFuture;
 use tokio::task::spawn_blocking;
 
@@ -166,10 +166,19 @@ impl Store {
             return Ok(0);
         }
         let forgotten = self.forget_purged_in_domains().await;
-        let forgotten = self.forget_purged_births().await.and(forgotten);
+        let births = self.forget_purged_births().await;
         if !include_copies {
+            // Digests that stay for now keep no domain closed. The next pass tries again.
+            if let Err(error) = births {
+                let error = format!("{error:#}");
+                tracing::warn!(
+                    error,
+                    "a domain opens or returns before old creation keys are clean"
+                );
+            }
             return forgotten;
         }
+        let forgotten = births.and(forgotten);
         // Whatever a person has left between the files keeps no row in the ledger.
         self.forget_purged_in_copies().await.and(forgotten)
     }
@@ -256,6 +265,7 @@ impl Store {
         if purged.purged.is_empty() {
             return Ok(());
         }
+        let count = purged.purged.len();
         ledger
             .core::<SessionTables, _>(WriteClass::Control, move |tx| {
                 for session in &purged.purged {
@@ -266,6 +276,7 @@ impl Store {
                 Ok(())
             })
             .await
+            .with_context(|| format!("{count} old creation keys keep their digests for now"))
     }
 
     /// Remove the purged sessions from what a person can still read of earlier choices,
