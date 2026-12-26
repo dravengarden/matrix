@@ -252,10 +252,10 @@ impl Drop for PausesAfterwards {
 async fn a_pause_after_the_yes_of_the_gate_begins_no_write() {
     let it = Named::new().await;
     for still_being_made in [true, false] {
-        let (pausing, mut paused) = mpsc::unbounded_channel();
-        let pauses = PausesAfterwards(it.store.clone(), pausing);
+        let (tell, mut told) = mpsc::unbounded_channel();
+        let afterwards = PausesAfterwards(it.store.clone(), tell);
         let gate = Box::new(move || {
-            let _pauses = pauses;
+            let _afterwards = afterwards;
             Ok(())
         });
         let mut line = Attached::new(&it.runtime.shared);
@@ -266,7 +266,7 @@ async fn a_pause_after_the_yes_of_the_gate_begins_no_write() {
         let mut writing = Box::pin(write(&it.runtime.shared, &mut wire, taken));
         let pause = tokio::select! {
             biased;
-            pause = paused.recv() => pause.unwrap(),
+            pause = told.recv() => pause.unwrap(),
             _ = &mut writing => panic!("the pause came after the write"),
         };
         let pause = still_being_made.then_some(pause);
