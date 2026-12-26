@@ -4,6 +4,7 @@
 mod after_restarts;
 mod approved_calls;
 mod evidence;
+mod interrupted_update;
 mod lost_connections;
 mod notices;
 mod refusals;
