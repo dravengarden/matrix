@@ -357,3 +357,36 @@ async fn a_retired_wakeup_of_an_owned_session_takes_no_turn() {
         }
     }
 }
+
+#[tokio::test]
+async fn a_full_scheduler_keeps_the_returned_limit_ahead_of_the_timer() {
+    let (hub, mut sent) = hub();
+    session(&hub, "capped", PROVIDER);
+    session(&hub, "latest", PROVIDER);
+    let (tx, rx) = mpsc::channel(1);
+    hub.set_scheduler_tx(tx);
+    hub.notify_human_turn("capped");
+    hub.returned_wakeup(
+        "capped",
+        Some((1, "do not send".into())),
+        crate::matrix_session_rules::schedule::MAX_UNATTENDED,
+    );
+    hub.schedule_wakeup_at("latest", 2, "old".into());
+    hub.schedule_wakeup_at("latest", 3, "new".into());
+    let scheduler = tokio::spawn(run_scheduler_with_gap(hub.clone(), rx, 0));
+    let fired = tokio::time::timeout(Duration::from_secs(5), sent.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(fired.session_id, "latest");
+    assert_eq!(fired.text, "new");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while hub.has_wakeup("capped") {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(sent.try_recv().is_err());
+    scheduler.abort();
+}

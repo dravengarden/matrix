@@ -1893,6 +1893,7 @@ struct HubInner {
     /// `ScheduleWakeup`s. Set once at startup via [`Hub::set_scheduler_tx`];
     /// `None` until then (and in tests) ⇒ wakeups are simply not honored.
     scheduler_tx: Mutex<Option<mpsc::Sender<crate::scheduler::ScheduleCmd>>>,
+    waiting_wakeups: Mutex<hub_wakeup::Waiting>,
     /// Per-state arbiters for the generic optimistic-sync channel, keyed by
     /// state name (`"title"`, `"order"`, …). See [`SyncArbiter`].
     sync: Mutex<HashMap<String, SyncArbiter>>,
@@ -2030,6 +2031,7 @@ impl Hub {
                 actor_prompts: Mutex::default(),
                 actor_sessions: Mutex::default(),
                 scheduler_tx: Mutex::new(None),
+                waiting_wakeups: Mutex::default(),
                 sync: Mutex::new(HashMap::new()),
                 sync_apply_gate: Mutex::new(()),
                 review_default_receipts: Mutex::new(review_defaults::Receipts::default()),

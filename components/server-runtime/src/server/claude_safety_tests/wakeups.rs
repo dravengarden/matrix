@@ -95,3 +95,50 @@ async fn only_an_agent_that_does_not_wake_itself_gets_a_wakeup() {
     assert_eq!(armed(&controller).await, (vec!["other".to_owned()], false));
     assert_eq!(sent.len(), 2, "{}", controller.explain().await);
 }
+
+#[tokio::test]
+async fn a_full_scheduler_keeps_the_wakeup_without_prompting_claude() {
+    use crate::agent_model::Status;
+    use crate::core::SessionOrigin;
+    use crate::scheduler::{ScheduleCmd, run_scheduler};
+    use tokio::sync::mpsc;
+
+    let hub = Hub::new();
+    let (dispatch, mut sent) = mpsc::channel(8);
+    hub.set_dispatch_tx(dispatch);
+    for (id, provider) in [("claude", "claude-code"), ("other", PROVIDER)] {
+        hub.create_local_session(
+            id.into(),
+            provider.into(),
+            "/tmp".into(),
+            id.into(),
+            SessionOrigin::Web,
+            false,
+        );
+        hub.set_status(id, Status::Running, None);
+    }
+    let (tx, rx) = mpsc::channel(1);
+    tx.try_send(ScheduleCmd::HumanTurn {
+        session_id: "other".into(),
+    })
+    .unwrap();
+    hub.set_scheduler_tx(tx);
+    let due = chrono::Utc::now().timestamp_millis() + 200;
+    hub.schedule_wakeup_at("claude", 1, "retire".into());
+    hub.rearm_wakeup("other", due, "wake".into());
+    hub.rearm_wakeup("other", due, "wake".into());
+    let scheduler = tokio::spawn(run_scheduler(hub.clone(), rx));
+    let first = tokio::time::timeout(Duration::from_secs(5), sent.recv())
+        .await
+        .expect("the stored wakeup fires when space returns")
+        .unwrap();
+    assert_eq!(first.session_id, "other");
+    assert!(chrono::Utc::now().timestamp_millis() >= due);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(sent.is_empty());
+    assert_eq!(hub.session_info("other").unwrap().queue_count, 0);
+    assert_eq!(hub.session_info("claude").unwrap().queue_count, 0);
+    assert!(!hub.has_wakeup("other"));
+    assert!(!hub.has_wakeup("claude"));
+    scheduler.abort();
+}

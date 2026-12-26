@@ -136,7 +136,10 @@ pub async fn run_scheduler_with_gap(
         tokio::select! {
             cmd = rx.recv() => match cmd {
                 None => return,
-                Some(cmd) => timers.apply(cmd),
+                Some(cmd) => {
+                    timers.hub.refill_scheduler();
+                    timers.apply(cmd);
+                }
             },
             // Only armed when something is pending; fires the soonest-due batch.
             () = async { tokio::time::sleep(next_delay.unwrap_or_default()).await },

@@ -7,7 +7,18 @@
 //! newer generation. Without a Store (in-memory mode) the timer arms at once.
 
 use super::{Hub, PromptAdmission, Session, StoreWrite};
+use crate::scheduler::ScheduleCmd;
 use crate::store::{parse_persisted_in_flight_state, persisted_in_flight_key};
+
+/// When the channel fills, keep at most one count and one timer per session.
+/// A returned session's count must reach the scheduler before its timer.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum WaitingKey {
+    Count(String),
+    Timer(String),
+}
+
+pub(super) type Waiting = std::collections::BTreeMap<WaitingKey, ScheduleCmd>;
 
 /// One due wakeup: the admitted generation and its scheduled time.
 #[derive(Clone, Copy)]
@@ -252,12 +263,10 @@ impl Hub {
         wakeup: Option<(i64, String)>,
         unattended: u32,
     ) {
-        if let Some(tx) = self.inner.scheduler_tx.lock().as_ref() {
-            let _ = tx.try_send(crate::scheduler::ScheduleCmd::Unattended {
-                session_id: session_id.to_owned(),
-                count: unattended,
-            });
-        }
+        self.send_wakeup(ScheduleCmd::Unattended {
+            session_id: session_id.to_owned(),
+            count: unattended,
+        });
         let mut sessions = self.inner.sessions.lock();
         let Some(session) = sessions.get_mut(session_id) else {
             return;
@@ -496,13 +505,57 @@ impl Hub {
         fire_at_ms: i64,
         prompt: String,
     ) {
-        if let Some(tx) = self.inner.scheduler_tx.lock().as_ref() {
-            let _ = tx.try_send(crate::scheduler::ScheduleCmd::Arm {
-                session_id: session_id.to_owned(),
+        self.send_wakeup(ScheduleCmd::Arm {
+            session_id: session_id.to_owned(),
+            generation,
+            fire_at_ms,
+            prompt,
+        });
+    }
+
+    fn send_wakeup(&self, cmd: ScheduleCmd) {
+        let sender = self.inner.scheduler_tx.lock();
+        let Some(tx) = sender.as_ref() else { return };
+        let mut waiting = self.inner.waiting_wakeups.lock();
+        if waiting.is_empty()
+            && let Ok(slot) = tx.try_reserve()
+        {
+            slot.send(cmd);
+            return;
+        }
+        let key = match &cmd {
+            ScheduleCmd::Unattended { session_id, .. } => WaitingKey::Count(session_id.clone()),
+            ScheduleCmd::Arm {
+                session_id,
                 generation,
-                fire_at_ms,
-                prompt,
-            });
+                ..
+            } => {
+                let key = WaitingKey::Timer(session_id.clone());
+                if let Some(ScheduleCmd::Arm {
+                    generation: newer, ..
+                }) = waiting.get(&key)
+                    && newer > generation
+                {
+                    return;
+                }
+                key
+            }
+            _ => unreachable!("only wakeup commands wait here"),
+        };
+        waiting.insert(key, cmd);
+    }
+
+    /// The receiver calls this after freeing a slot. Never wait for room under
+    /// the session lock, and never start a separate timer or dispatch task.
+    pub(crate) fn refill_scheduler(&self) {
+        let sender = self.inner.scheduler_tx.lock();
+        let Some(tx) = sender.as_ref() else { return };
+        let mut waiting = self.inner.waiting_wakeups.lock();
+        while !waiting.is_empty() {
+            let Ok(slot) = tx.try_reserve() else { break };
+            if let Some((_, cmd)) = waiting.pop_first() {
+                slot.send(cmd);
+            }
         }
     }
 }
