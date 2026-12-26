@@ -1,7 +1,7 @@
 //! Durable fence for Machine browser navigations whose terminal outcome is not
 //! yet confirmed (across HTTP wait timeouts, Machine disconnects, and
 //! Controller restarts).
-use super::super::{StorageBackend, Store};
+use super::super::Store;
 use crate::provider_account::ProviderAccountId;
 use crate::store::observed_sql as sql;
 use anyhow::Result;
@@ -48,41 +48,27 @@ impl Store {
     ) -> Result<()> {
         let incarnation = i64::try_from(record.incarnation)
             .map_err(|_| anyhow::anyhow!("incarnation_overflow"))?;
-        macro_rules! insert { ($db:expr) => {{
-            sql::query(
-                "INSERT INTO browser_pending_navigations                  (request_id, owner_user_id, browser_key, machine_id, instance_id, incarnation, observed_at_ms, started_at_ms)                  VALUES ($1, $2, $3, $4, $5, $6, $7, $8)                  ON CONFLICT (request_id) DO NOTHING",
-            )
-            .bind(&record.request_id)
-            .bind(&record.owner_user_id)
-            .bind(record.browser_key.as_str())
-            .bind(&record.machine_id)
-            .bind(&record.instance_id)
-            .bind(incarnation)
-            .bind(record.observed_at_ms)
-            .bind(record.started_at_ms)
-            .execute(&$db.pool)
-            .await?;
-        }}; }
-        match &self.backend {
-            StorageBackend::Postgres(db) => insert!(db),
-            StorageBackend::Sqlite(db) => insert!(db),
-        }
+        sql::query(
+            "INSERT INTO browser_pending_navigations                  (request_id, owner_user_id, browser_key, machine_id, instance_id, incarnation, observed_at_ms, started_at_ms)                  VALUES ($1, $2, $3, $4, $5, $6, $7, $8)                  ON CONFLICT (request_id) DO NOTHING",
+        )
+        .bind(&record.request_id)
+        .bind(&record.owner_user_id)
+        .bind(record.browser_key.as_str())
+        .bind(&record.machine_id)
+        .bind(&record.instance_id)
+        .bind(incarnation)
+        .bind(record.observed_at_ms)
+        .bind(record.started_at_ms)
+        .execute(&self.sqlite().pool)
+        .await?;
         Ok(())
     }
 
     pub async fn delete_browser_pending_navigation(&self, request_id: &str) -> Result<()> {
-        macro_rules! delete {
-            ($db:expr) => {{
-                sql::query("DELETE FROM browser_pending_navigations WHERE request_id=$1")
-                    .bind(request_id)
-                    .execute(&$db.pool)
-                    .await?;
-            }};
-        }
-        match &self.backend {
-            StorageBackend::Postgres(db) => delete!(db),
-            StorageBackend::Sqlite(db) => delete!(db),
-        }
+        sql::query("DELETE FROM browser_pending_navigations WHERE request_id=$1")
+            .bind(request_id)
+            .execute(&self.sqlite().pool)
+            .await?;
         Ok(())
     }
 
@@ -90,60 +76,40 @@ impl Store {
         if request_ids.is_empty() {
             return Ok(());
         }
-        macro_rules! delete_batch {
-            ($db:expr) => {{
-                let mut tx = sql::begin(&$db.pool).await?;
-                for request_id in request_ids {
-                    sql::query("DELETE FROM browser_pending_navigations WHERE request_id=$1")
-                        .bind(request_id)
-                        .execute(&mut *tx)
-                        .await?;
-                }
-                sql::commit(tx).await?;
-            }};
-        }
-        match &self.backend {
-            StorageBackend::Postgres(db) => delete_batch!(db),
-            StorageBackend::Sqlite(db) => delete_batch!(db),
-        }
+        {
+            let mut tx = sql::begin(&self.sqlite().pool).await?;
+            for request_id in request_ids {
+                sql::query("DELETE FROM browser_pending_navigations WHERE request_id=$1")
+                    .bind(request_id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            sql::commit(tx).await?;
+        };
         Ok(())
     }
 
     pub async fn has_pending_browser_navigation_request(&self, request_id: &str) -> Result<bool> {
-        macro_rules! check {
-            ($db:expr) => {{
-                let count: i64 = sql::query_scalar(
-                    "SELECT COUNT(*) FROM browser_pending_navigations WHERE request_id=$1",
-                )
-                .bind(request_id)
-                .fetch_one(&$db.pool)
-                .await?;
-                count > 0
-            }};
-        }
-        Ok(match &self.backend {
-            StorageBackend::Postgres(db) => check!(db),
-            StorageBackend::Sqlite(db) => check!(db),
+        Ok({
+            let count: i64 = sql::query_scalar(
+                "SELECT COUNT(*) FROM browser_pending_navigations WHERE request_id=$1",
+            )
+            .bind(request_id)
+            .fetch_one(&self.sqlite().pool)
+            .await?;
+            count > 0
         })
     }
 
     pub async fn is_machine_revoked(&self, machine_id: &str) -> Result<bool> {
-        macro_rules! check {
-            ($db:expr, $revoked:literal) => {{
-                let count: i64 = sql::query_scalar(concat!(
-                    "SELECT COUNT(*) FROM machines WHERE id=$1 AND ",
-                    $revoked,
-                    " IS NOT NULL"
-                ))
-                .bind(machine_id)
-                .fetch_one(&$db.pool)
-                .await?;
-                count > 0
-            }};
-        }
-        Ok(match &self.backend {
-            StorageBackend::Postgres(db) => check!(db, "revoked_at"),
-            StorageBackend::Sqlite(db) => check!(db, "revoked_at_ms"),
+        Ok({
+            let count: i64 = sql::query_scalar(
+                "SELECT COUNT(*) FROM machines WHERE id=$1 AND revoked_at_ms IS NOT NULL",
+            )
+            .bind(machine_id)
+            .fetch_one(&self.sqlite().pool)
+            .await?;
+            count > 0
         })
     }
 
@@ -154,26 +120,19 @@ impl Store {
         now_ms: i64,
     ) -> Result<bool> {
         let cutoff = now_ms.saturating_sub(PENDING_NAVIGATION_TTL_MS);
-        macro_rules! check {
-            ($db:expr, $revoked:literal) => {{
-                let count: i64 = sql::query_scalar(concat!(
-                    "SELECT COUNT(*) FROM browser_pending_navigations p ",
-                    "WHERE p.owner_user_id=$1 AND p.browser_key=$2 AND p.started_at_ms > $3 ",
-                    "AND NOT EXISTS (SELECT 1 FROM machines m WHERE m.id = p.machine_id AND m.",
-                    $revoked,
-                    " IS NOT NULL)"
-                ))
-                .bind(owner)
-                .bind(browser_key.as_str())
-                .bind(cutoff)
-                .fetch_one(&$db.pool)
-                .await?;
-                count > 0
-            }};
-        }
-        Ok(match &self.backend {
-            StorageBackend::Postgres(db) => check!(db, "revoked_at"),
-            StorageBackend::Sqlite(db) => check!(db, "revoked_at_ms"),
+        Ok({
+            let count: i64 = sql::query_scalar(
+                "SELECT COUNT(*) FROM browser_pending_navigations p \
+    WHERE p.owner_user_id=$1 AND p.browser_key=$2 AND p.started_at_ms > $3 \
+    AND NOT EXISTS (SELECT 1 FROM machines m WHERE m.id = p.machine_id AND m.\
+    revoked_at_ms IS NOT NULL)",
+            )
+            .bind(owner)
+            .bind(browser_key.as_str())
+            .bind(cutoff)
+            .fetch_one(&self.sqlite().pool)
+            .await?;
+            count > 0
         })
     }
 
@@ -181,25 +140,21 @@ impl Store {
         &self,
         machine_id: Option<&str>,
     ) -> Result<Vec<PendingNavigationRecord>> {
-        macro_rules! list { ($db:expr) => {{
+        let rows = {
             if let Some(machine_id) = machine_id {
                 sql::query_as::<_, RawRow>(
-                    "SELECT request_id, owner_user_id, browser_key, machine_id, instance_id,                             incarnation, observed_at_ms, started_at_ms                      FROM browser_pending_navigations                      WHERE machine_id=$1                      ORDER BY started_at_ms, request_id",
-                )
-                .bind(machine_id)
-                .fetch_all(&$db.pool)
-                .await?
+                "SELECT request_id, owner_user_id, browser_key, machine_id, instance_id,                             incarnation, observed_at_ms, started_at_ms                      FROM browser_pending_navigations                      WHERE machine_id=$1                      ORDER BY started_at_ms, request_id",
+            )
+            .bind(machine_id)
+            .fetch_all(&self.sqlite().pool)
+            .await?
             } else {
                 sql::query_as::<_, RawRow>(
-                    "SELECT request_id, owner_user_id, browser_key, machine_id, instance_id,                             incarnation, observed_at_ms, started_at_ms                      FROM browser_pending_navigations                      ORDER BY started_at_ms, request_id",
-                )
-                .fetch_all(&$db.pool)
-                .await?
+                "SELECT request_id, owner_user_id, browser_key, machine_id, instance_id,                             incarnation, observed_at_ms, started_at_ms                      FROM browser_pending_navigations                      ORDER BY started_at_ms, request_id",
+            )
+            .fetch_all(&self.sqlite().pool)
+            .await?
             }
-        }}; }
-        let rows = match &self.backend {
-            StorageBackend::Postgres(db) => list!(db),
-            StorageBackend::Sqlite(db) => list!(db),
         };
         Ok(rows.into_iter().filter_map(decode_row).collect())
     }

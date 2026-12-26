@@ -62,6 +62,10 @@ pub(in crate::store) type Condition = Box<dyn FnOnce(&Connection) -> Result<()> 
 /// row exactly while the ledger has it.
 pub(in crate::store) trait Domain: CoreTables + Sized {
     const FORMAT: u32;
+    /// SQL predicate for one domain's share of a table (OLD/NEW included).
+    fn guard_rows(_change: &str) -> Option<&'static str> {
+        None
+    }
     /// It can go there and back again and again, so each move there has a generation.
     /// `core_<NAME>_moved` has it as `generation`, and the mark behind a colon. A
     /// ledger with another one than the mark is not the one of the last move.
@@ -394,6 +398,8 @@ impl<D: Domain> Place<D> {
 
 #[derive(Default)]
 pub(in crate::store) struct Places {
+    pub(super) creations: Place<super::session_marks::births::keyed::Keys>,
+    pub(super) dispatch_holds: Place<super::supply::dispatch::Holds>,
     pub(super) receipts: Place<ReceiptTables>,
     pub(super) experiments: Place<ExperimentTables>,
     pub(super) holds: Place<super::account_controls::ledger::HoldTables>,
@@ -441,6 +447,13 @@ impl Places {
     #[expect(clippy::unused_self, reason = "a test asks a later release")]
     pub(in crate::store) const fn writes(&self) -> &'static [u32] {
         ledger_format::WRITES
+    }
+
+    #[cfg(test)]
+    pub(super) fn write_receipts(&self) {
+        self.later
+            .set(&[ledger_format::SESSION_BIRTHS, ledger_format::DISPATCH_HOLDS])
+            .unwrap();
     }
 
     /// Go on as the first release that writes the work into the ledger.
@@ -663,14 +676,12 @@ macro_rules! from_place {
 }
 pub(in crate::store) use from_place;
 
-/// Run one query on either kind of main Store.
+/// Run one query on the main Store.
 macro_rules! main {
-    ($store:expr, $db:ident, $body:expr) => {
-        match &$store.backend {
-            StorageBackend::Postgres($db) => $body,
-            StorageBackend::Sqlite($db) => $body,
-        }
-    };
+    ($store:expr, $db:ident, $body:expr) => {{
+        let $db = $store.sqlite();
+        $body
+    }};
 }
 pub(in crate::store) use main;
 

@@ -12,6 +12,7 @@
 // --out-dir (when given) and never mutates Git checkouts, plugins,
 // routing.json, or sessions.
 
+import { auditInput } from "../../../../tools/report-events.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import {
@@ -269,12 +270,17 @@ export async function runPeriodicAudit(
         minSamples: options.driftMinSamples ?? 5,
         threshold: options.driftThreshold ?? 0.3,
       });
-      const deepseekGateway = readDeepSeekGatewayStats(database, since);
+      const { controller, home } = options;
+      const usage = controller && home ? await auditInput(controller, home, database, "usage",
+        ["--provider", "deepseek", "--since-ms", String(since)]) : undefined;
+      const deepseekGateway = readDeepSeekGatewayStats(database, since, usage);
+      const moved = controller && home ? await auditInput(controller, home, database, "moved-events") : undefined;
       const cacheTelemetry = readCacheTelemetryAudit(
         database,
         windowDays,
         nowMs,
         askController(options.controller, options.home, database),
+        moved,
       );
       fieldTelemetry = {
         available: true,

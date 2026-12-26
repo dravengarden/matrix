@@ -7,7 +7,7 @@ use anyhow::{Result, ensure};
 use rusqlite::params;
 
 use super::{
-    StorageBackend, Store,
+    Store,
     documents::Drafts,
     folders::{self, Contents},
     marks,
@@ -92,19 +92,11 @@ impl Store {
     /// # Errors
     /// When a row cannot be read.
     pub async fn main_library(&self) -> Result<Library> {
-        macro_rules! receipts {
-            ($db:expr) => {
-                sql::query_as(
-                    "SELECT receipt_id,payload_json,undone_at_ms FROM folder_trash_only_receipts",
-                )
-                .fetch_all(&$db.pool)
-                .await?
-            };
-        }
-        let mut receipts: Vec<Receipt> = match &self.backend {
-            StorageBackend::Postgres(db) => receipts!(db),
-            StorageBackend::Sqlite(db) => receipts!(db),
-        };
+        let mut receipts: Vec<Receipt> = sql::query_as(
+            "SELECT receipt_id,payload_json,undone_at_ms FROM folder_trash_only_receipts",
+        )
+        .fetch_all(&self.sqlite().pool)
+        .await?;
         receipts.sort();
         Ok(Library {
             folders: self.main_folders().await?,

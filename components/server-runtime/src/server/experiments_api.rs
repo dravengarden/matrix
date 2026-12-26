@@ -1353,7 +1353,7 @@ pub async fn evaluate_running_experiments_once(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::store::experiments::{
         ArmOverrides, ArmRole, ArmSpec, CowboyMcpOverride, EndpointReadiness,
@@ -1362,7 +1362,9 @@ mod tests {
         TargetingSpec,
     };
 
-    fn sample_cowboy_spec(id: &str) -> ExperimentSpec {
+    pub(in crate::server) const CONTROL_ENDPOINT: &str = "cowboy_mcp:v1_current";
+
+    pub(in crate::server) fn sample_tool_spec(id: &str) -> ExperimentSpec {
         ExperimentSpec {
             schema: 1,
             id: id.to_owned(),
@@ -1485,7 +1487,7 @@ mod tests {
 
     #[test]
     fn experiment_spec_document_parses_both_json_and_toml() {
-        let spec = sample_cowboy_spec("spec-parse-test");
+        let spec = sample_tool_spec("spec-parse-test");
         let json_doc = serde_json::to_string_pretty(&spec).unwrap();
         let from_json =
             crate::config::parse_experiment_spec_document(&json_doc, Some("exp.json")).unwrap();
@@ -1543,7 +1545,7 @@ profile = "v2_compact"
             .unwrap();
 
         let floors = ExperimentPolicyFloors::default();
-        let spec = sample_cowboy_spec("guardrail-fence-test");
+        let spec = sample_tool_spec("guardrail-fence-test");
         let created = store
             .create_experiment(
                 owner,
@@ -1606,7 +1608,7 @@ profile = "v2_compact"
             owner_username: Some("alice".into()),
         });
         let mut readiness = BTreeMap::new();
-        readiness.insert("cowboy_mcp:v1_current".into(), EndpointReadiness::ready());
+        readiness.insert(CONTROL_ENDPOINT.into(), EndpointReadiness::ready());
         readiness.insert("cowboy_mcp:v2_compact".into(), EndpointReadiness::ready());
         let enrollment = SessionEnrollmentInput {
             enabled: true,

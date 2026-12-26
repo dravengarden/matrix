@@ -128,7 +128,7 @@ async fn same_answers(store: &Store) {
     }
 
     // Its event can come again after a later crash, which stays open.
-    for (id, seq) in [("before", 7), ("after", 9)] {
+    for (id, seq) in [("before", 7), ("same", 8), ("after", 9)] {
         let crash = incident(id, T - 200, Some("again"), json!({"lifecycle_seq": seq}));
         store.upsert_runtime_incident(&crash).await.unwrap();
     }
@@ -136,6 +136,8 @@ async fn same_answers(store: &Store) {
     assert_eq!(recover().await.unwrap(), 1);
     assert_eq!(recover().await.unwrap(), 0);
     assert_eq!(one(store, "before").await.state, "recovered");
+    // Equal is not before: the crash at the very event stays open.
+    assert_eq!(one(store, "same").await.state, "active");
     assert_eq!(one(store, "after").await.state, "active");
 
     let filter = DiagnosticLogFilter {
