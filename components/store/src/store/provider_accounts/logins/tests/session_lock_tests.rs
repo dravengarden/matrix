@@ -55,36 +55,37 @@ async fn the_lock_of_a_session_opens_no_other_table() {
     }
 }
 
-#[tokio::test]
-async fn a_session_with_another_binding_is_refused() {
-    let fx = setup_sqlite_native_donor_fixture().await;
+/// Change each part of the stored binding in turn, and put it back after each attempt.
+async fn refused_with_any_other_binding(fx: &Fixture, attempt: impl AsyncFn() -> String) {
     let db = &fx.store.sqlite().pool;
     enroll_binding_machine(&fx.store, "another-machine").await;
     for (column, other) in [
-        ("machine_id", "'another-machine'"),
-        ("provider_auth_generation", "2"),
+        ("owner_user_id", "NULL"),
         ("provider_account_id", "'default'"),
+        ("machine_id", "'another-machine'"),
         ("provider", "'codex'"),
         ("provider_version", "'2.0.0'"),
         ("provider_generation_digest", "'sha256:other'"),
-        ("owner_user_id", "NULL"),
+        ("provider_auth_generation", "7"),
     ] {
-        assert_eq!(admitted(&fx).await.unwrap(), None);
         let read = format!("SELECT quote({column}) FROM sessions WHERE id='sess-gen1'");
         let before: String = sql::query_scalar(&read).fetch_one(db).await.unwrap();
-        for value in [other, &before] {
-            sql::query(&format!(
-                "UPDATE sessions SET {column}={value} WHERE id='sess-gen1'"
-            ))
-            .execute(db)
-            .await
-            .unwrap();
-            if value == other {
-                let refused = admitted(&fx).await.unwrap_err().to_string();
-                assert_eq!(refused, "native_session_binding_changed", "{column}");
-            }
-        }
+        assert_ne!(before, other);
+        let change =
+            |value: &str| format!("UPDATE sessions SET {column}={value} WHERE id='sess-gen1'");
+        sql::query(&change(other)).execute(db).await.unwrap();
+        let refused = attempt().await;
+        assert_eq!(refused, "native_session_binding_changed", "{column}");
+        sql::query(&change(&before)).execute(db).await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn a_session_with_another_binding_is_refused() {
+    let fx = setup_sqlite_native_donor_fixture().await;
+    assert_eq!(admitted(&fx).await.unwrap(), None);
+    refused_with_any_other_binding(&fx, async || admitted(&fx).await.unwrap_err().to_string())
+        .await;
     assert_eq!(admitted(&fx).await.unwrap(), None);
     let off = Mutation {
         expected_revision: fx.reg_rev,
@@ -126,9 +127,8 @@ async fn nobody_else_writes_while_the_session_is_locked() {
     assert!(admitted(&fx).await.is_err());
 }
 
-#[tokio::test]
-async fn one_of_two_transitions_gets_the_session() {
-    let fx = setup_sqlite_native_donor_fixture().await;
+/// To the second sign-in, which is made here.
+async fn transition(fx: &Fixture) -> Intent {
     let claim = (fx.store)
         .claim_native_provider_login(fx.owner, "op-2", &fx.input)
         .await
@@ -142,7 +142,7 @@ async fn one_of_two_transitions_gets_the_session() {
         .bind_native_login_identity(fx.owner, "op-2", &target, fx.reg_rev)
         .await
         .unwrap();
-    let intent = Intent {
+    Intent {
         request: Transition {
             session_id: fx.session.id.clone(),
             account_id: fx.input.account_id.clone(),
@@ -154,7 +154,25 @@ async fn one_of_two_transitions_gets_the_session() {
             target_login_operation: "op-2".into(),
         },
         target,
+    }
+}
+
+#[tokio::test]
+async fn a_transition_of_a_session_with_another_binding_is_refused() {
+    let fx = setup_sqlite_native_donor_fixture().await;
+    let intent = transition(&fx).await;
+    let plan = || {
+        fx.store
+            .plan_native_session_transition(fx.owner, "move", &intent)
     };
+    refused_with_any_other_binding(&fx, async || plan().await.unwrap_err().to_string()).await;
+    plan().await.unwrap();
+}
+
+#[tokio::test]
+async fn one_of_two_transitions_gets_the_session() {
+    let fx = setup_sqlite_native_donor_fixture().await;
+    let intent = transition(&fx).await;
     let mut stale = intent.clone();
     stale.request.from_version = "0.9.0".into();
     let refused = fx
