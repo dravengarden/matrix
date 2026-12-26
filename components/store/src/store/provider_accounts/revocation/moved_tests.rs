@@ -529,14 +529,21 @@ async fn a_machine_is_busy_with_whatever_runs_there() {
     use crate::store::session_work::tests as work;
     let (_dir, store, account) = main_store().await;
     revoke(&store, &account).await.unwrap();
-    let of_account =
-        |row: String| row.replace("'o', 'a'", &format!("'{OWNER}', '{}'", account.as_str()));
-    let command = work::command("one", OTHER, "running", "unconfirmed");
-    let command = of_account(command).replace("'hawk'", "'far'");
-    store.execute_for_test(&command).await.unwrap();
-    let subagent = work::subagent("two", OTHER, "child", "running", "unconfirmed");
-    let subagent = of_account(subagent).replace("'hawk', 'hawk'", "'near', 'tools'");
-    store.execute_for_test(&subagent).await.unwrap();
+    let account = account.as_str();
+    for change in [
+        work::command("one", OTHER, "running", "unconfirmed"),
+        work::subagent("two", OTHER, "child", "running", "unconfirmed"),
+        format!(
+            "UPDATE background_commands SET provider_account_id='{account}',
+             owner_user_id='{OWNER}', target_machine_id='far'"
+        ),
+        format!(
+            "UPDATE subagent_sessions SET provider_account_id='{account}',
+             owner_user_id='{OWNER}', runtime_machine_id='near', target_machine_id='tools'"
+        ),
+    ] {
+        store.execute_for_test(&change).await.unwrap();
+    }
     let receipt = store.provider_account_receipt(OWNER, "revoke").await;
     let receipt = receipt.unwrap().unwrap();
     let busy = store
