@@ -3,9 +3,11 @@
 //! the multi-gigabyte payload pages.
 
 use super::*;
+use crate::store::restore::columns::Columns;
 
 mod index_reads;
 
+/// JSON is here as it is stored: the text of one session must not fail the others.
 #[derive(sqlx::FromRow)]
 struct SqliteSessionRow {
     active_agent_no: i32,
@@ -22,7 +24,7 @@ struct SqliteSessionRow {
     workspace_id: Option<String>,
     workspace_name: Option<String>,
     workspace_source_path: Option<String>,
-    execution_binding: Option<serde_json::Value>,
+    execution_binding: Option<Vec<u8>>,
     cwd: String,
     title: String,
     origin: String,
@@ -30,22 +32,25 @@ struct SqliteSessionRow {
     agent_session_id: Option<String>,
     system: bool,
     next_seq: i64,
-    queue: serde_json::Value,
-    drafts: serde_json::Value,
-    config_options: Option<serde_json::Value>,
-    config_preferences: serde_json::Value,
-    mobile_review_state: serde_json::Value,
+    queue: Vec<u8>,
+    drafts: Vec<u8>,
+    config_options: Option<Vec<u8>>,
+    config_preferences: Vec<u8>,
+    mobile_review_state: Vec<u8>,
     folder_id: Option<String>,
     trashed_at_ms: Option<i64>,
-    last_usage: Option<serde_json::Value>,
+    last_usage: Option<Vec<u8>>,
     owner_user_id: Option<String>,
     owner_username: Option<String>,
 }
 
 impl SqliteSessionRow {
-    fn into_meta(self, account_id: crate::provider_account::ProviderAccountId) -> SessionMeta {
-        let last_usage =
-            crate::store::session_metadata::decode_last_usage(self.last_usage, &self.id);
+    fn into_meta(
+        self,
+        account_id: crate::provider_account::ProviderAccountId,
+        execution_binding: Option<serde_json::Value>,
+        last_usage: Option<crate::agent_model::SessionUsage>,
+    ) -> SessionMeta {
         SessionMeta {
             active_agent_no: u32::try_from(self.active_agent_no).unwrap_or(1),
             agent_count: u32::try_from(self.agent_count).unwrap_or(1).max(1),
@@ -78,8 +83,7 @@ impl SqliteSessionRow {
             workspace_id: self.workspace_id,
             workspace_name: self.workspace_name,
             workspace_source_path: self.workspace_source_path,
-            execution_binding: self
-                .execution_binding
+            execution_binding: execution_binding
                 .map(crate::execution_environment::ExecutionBinding::from_record),
             cwd: self.cwd,
             title: self.title,
@@ -144,7 +148,7 @@ const RESTORE_EVENT_COUNTS: &str = "SELECT session_id, count(*), min(seq), max(s
 
 impl SqliteStorage {
     fn index_row(
-        row: SqliteSessionRow,
+        mut row: SqliteSessionRow,
         facts: index_reads::SessionFacts,
     ) -> Option<RestoreIndexRow> {
         let id = row.id.clone();
@@ -153,15 +157,28 @@ impl SqliteStorage {
             return None;
         };
         let next_seq = u64::try_from(row.next_seq).unwrap_or(0);
-        let queue = serde_json::from_value(row.queue.clone()).unwrap_or_default();
-        let drafts = serde_json::from_value(row.drafts.clone()).unwrap_or_default();
-        let config_options = row.config_options.clone();
-        let config_preferences = if row.config_preferences.is_object() {
-            row.config_preferences.clone()
-        } else {
-            serde_json::json!({})
-        };
-        let mobile_review_state = row.mobile_review_state.clone();
+        let mut columns = Columns::default();
+        let mut json = |column, text| columns.json(column, text);
+        let queue = json("queue", Some(std::mem::take(&mut row.queue)));
+        let drafts = json("drafts", Some(std::mem::take(&mut row.drafts)));
+        let config_options = json("config_options", row.config_options.take());
+        let config_preferences = json(
+            "config_preferences",
+            Some(std::mem::take(&mut row.config_preferences)),
+        );
+        let mobile_review_state = json(
+            "mobile_review_state",
+            Some(std::mem::take(&mut row.mobile_review_state)),
+        );
+        let execution_binding = json("execution_binding", row.execution_binding.take());
+        let last_usage = json("last_usage", row.last_usage.take());
+        let queue = columns.messages("queue", queue);
+        let drafts = columns.messages("drafts", drafts);
+        let last_usage = columns.usage(last_usage);
+        let config_preferences = config_preferences
+            .filter(serde_json::Value::is_object)
+            .unwrap_or_else(|| serde_json::json!({}));
+        let mobile_review_state = mobile_review_state.unwrap_or_else(|| serde_json::json!({}));
         let folder_id = row.folder_id.clone();
         Some(RestoreIndexRow {
             context_marker: facts.context_marker,
@@ -169,7 +186,7 @@ impl SqliteStorage {
             awaiting_provider_recovery: facts.awaiting_provider_recovery,
             first_event_seq: facts.first_event_seq,
             last_event_seq: facts.last_event_seq,
-            meta: row.into_meta(account_id),
+            meta: row.into_meta(account_id, execution_binding, last_usage),
             event_count: facts.event_count,
             next_seq,
             queue,
@@ -180,6 +197,7 @@ impl SqliteStorage {
             folder_id,
             last_event_at_ms: facts.last_event_at_ms,
             unavailable: None,
+            unreadable: columns.unreadable(),
         })
     }
 

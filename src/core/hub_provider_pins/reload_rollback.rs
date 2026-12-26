@@ -145,6 +145,12 @@ pub(crate) enum PrepareProviderReloadRollback {
     StoreRejected(&'static str),
 }
 
+/// As when the store finds the record of another reload.
+fn stop_of_an_earlier_reload() -> StopAttemptOutcome {
+    let reason = "the stop belongs to a reload that is over";
+    StopAttemptOutcome::DefinitivelyRejected(reason.to_owned())
+}
+
 type CancelledUpdateRecord = (ProviderUpdate, String, String, String);
 
 pub(super) fn rollback_setting_key(session_id: &str) -> String {
@@ -287,7 +293,9 @@ impl Hub {
         wake: Option<tokio::sync::mpsc::UnboundedSender<()>>,
     ) -> ReloadCommitOutcome {
         let (target_version, target_digest) = expected_target;
-        let commit_ack = {
+        // The answer to come is that of this reload, not of another to the same
+        // release that begins meanwhile.
+        let (operation, commit_ack) = {
             let rollbacks = self.inner.provider_reload_rollbacks.lock();
             let Some(slot) = rollbacks
                 .get(session_id)
@@ -298,7 +306,7 @@ impl Hub {
             if let Some(outcome) = commit_outcome(session_id, &slot.state.commit) {
                 return outcome;
             }
-            slot.commit_ack.clone()
+            (slot.rollback.operation_id.clone(), slot.commit_ack.clone())
         };
         let Some(commit_ack) = commit_ack else {
             return ReloadCommitOutcome::Confirmed;
@@ -312,7 +320,7 @@ impl Hub {
             let rollbacks = self.inner.provider_reload_rollbacks.lock();
             let Some(slot) = rollbacks
                 .get(session_id)
-                .filter(|slot| slot.rollback.targets(target_version, target_digest))
+                .filter(|slot| slot.rollback.operation_id == operation)
             else {
                 return ReloadCommitOutcome::Confirmed;
             };
@@ -326,7 +334,7 @@ impl Hub {
         match tokio::time::timeout(timeout, &mut rx).await {
             Ok(outcome) => {
                 drop(rx_guard);
-                self.record_commit_ack_outcome(session_id, target_version, target_digest, outcome)
+                self.record_commit_ack_outcome(session_id, &operation, outcome)
             }
             Err(_) => {
                 *rx_guard = Some(rx);
@@ -335,8 +343,7 @@ impl Hub {
                     let should_spawn = {
                         let mut rollbacks = self.inner.provider_reload_rollbacks.lock();
                         if let Some(slot) = rollbacks.get_mut(session_id).filter(|slot| {
-                            slot.rollback.targets(target_version, target_digest)
-                                && !slot.commit_wake_spawned
+                            slot.rollback.operation_id == operation && !slot.commit_wake_spawned
                         }) {
                             slot.commit_wake_spawned = true;
                             true
@@ -347,19 +354,13 @@ impl Hub {
                     if should_spawn {
                         let hub = self.clone();
                         let session_id = session_id.to_owned();
-                        let target_version = target_version.to_owned();
-                        let target_digest = target_digest.to_owned();
                         tokio::spawn(async move {
                             let mut guard = commit_ack.lock().await;
                             if let Some(rx) = guard.take() {
                                 let outcome = rx.await;
                                 drop(guard);
-                                let _ = hub.record_commit_ack_outcome(
-                                    &session_id,
-                                    &target_version,
-                                    &target_digest,
-                                    outcome,
-                                );
+                                let _ =
+                                    hub.record_commit_ack_outcome(&session_id, &operation, outcome);
                                 let _ = wake.send(());
                             }
                         });
@@ -373,8 +374,7 @@ impl Hub {
     fn record_commit_ack_outcome(
         &self,
         session_id: &str,
-        target_version: &str,
-        target_digest: &str,
+        operation: &str,
         outcome: Result<Result<bool, String>, tokio::sync::oneshot::error::RecvError>,
     ) -> ReloadCommitOutcome {
         let command = match outcome {
@@ -395,7 +395,7 @@ impl Hub {
             .provider_reload_rollbacks
             .lock()
             .get_mut(session_id)
-            && slot.rollback.targets(target_version, target_digest)
+            && slot.rollback.operation_id == operation
         {
             slot.decide(command);
         }
@@ -526,14 +526,13 @@ impl Hub {
             }
         };
         let Some(tx) = self.inner.store_tx.as_ref() else {
-            self.record_local_stop_attempt_without_store(
+            return self.record_local_stop_attempt_without_store(
                 session_id,
                 stop_command_id,
                 key,
                 value,
                 updated,
             );
-            return StopAttemptOutcome::Confirmed;
         };
         let stop_ack = match existing_ack {
             Some(ack) => ack,
@@ -611,15 +610,35 @@ impl Hub {
         key: String,
         value: serde_json::Value,
         updated: ProviderReloadRollback,
-    ) {
+    ) -> StopAttemptOutcome {
+        let mut slots = self.inner.provider_reload_rollbacks.lock();
+        if !self.reload_stands(&slots, session_id, &updated) {
+            return stop_of_an_earlier_reload();
+        }
         self.inner.settings.lock().insert(key, value);
-        self.inner.provider_reload_rollbacks.lock().insert(
+        slots.insert(
             session_id.to_owned(),
             ProviderReloadRollbackSlot {
                 stop_attempt_confirmed: Some(stop_command_id.to_owned()),
                 ..ProviderReloadRollbackSlot::new(updated, Commit::Confirmed, None)
             },
         );
+        StopAttemptOutcome::Confirmed
+    }
+
+    /// Whether the session still has the record of this very reload. Another may
+    /// have begun while somebody waited, also one to the same release.
+    fn reload_stands(
+        &self,
+        slots: &HashMap<String, ProviderReloadRollbackSlot>,
+        session_id: &str,
+        record: &ProviderReloadRollback,
+    ) -> bool {
+        match slots.get(session_id) {
+            Some(slot) => slot.rollback.operation_id == record.operation_id,
+            None => (self.stored_provider_reload_rollback(session_id))
+                .is_some_and(|stored| stored.operation_id == record.operation_id),
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -633,6 +652,11 @@ impl Hub {
         key: &str,
         value: &serde_json::Value,
     ) -> Result<StoreAckCell, StopAttemptOutcome> {
+        // Held over the write, so no other reload begins between the two.
+        let mut rollbacks = self.inner.provider_reload_rollbacks.lock();
+        if !self.reload_stands(&rollbacks, session_id, rollback) {
+            return Err(stop_of_an_earlier_reload());
+        }
         let (ack_id, rx) = self.inner.store_acks.allocate();
         if !tx.send(StoreWrite::MarkReloadStopAttempted {
             session_id: session_id.to_owned(),
@@ -650,12 +674,7 @@ impl Hub {
             });
         }
         let ack = Arc::new(tokio::sync::Mutex::new(Some(rx)));
-        let mut rollbacks = self.inner.provider_reload_rollbacks.lock();
-        if let Some(slot) = rollbacks.get_mut(session_id)
-            && slot
-                .rollback
-                .targets(&updated.target_version, &updated.target_digest)
-        {
+        if let Some(slot) = rollbacks.get_mut(session_id) {
             slot.stop_attempt_ack = Some((stop_command_id.to_owned(), Arc::clone(&ack)));
             slot.stop_attempt_wake_spawned = false;
         } else {
@@ -729,9 +748,7 @@ impl Hub {
     ) -> StopAttemptOutcome {
         let clear_ack = |rollbacks: &mut HashMap<String, ProviderReloadRollbackSlot>| {
             if let Some(slot) = rollbacks.get_mut(session_id)
-                && slot
-                    .rollback
-                    .targets(&updated.target_version, &updated.target_digest)
+                && slot.rollback.operation_id == updated.operation_id
             {
                 slot.stop_attempt_ack = None;
                 slot.stop_attempt_wake_spawned = false;
@@ -739,16 +756,12 @@ impl Hub {
         };
         match outcome {
             Ok(Ok(true)) => {
-                self.inner
-                    .settings
-                    .lock()
-                    .insert(key.to_owned(), value.clone());
                 let mut rollbacks = self.inner.provider_reload_rollbacks.lock();
                 if let Some(slot) = rollbacks.get_mut(session_id)
-                    && slot
-                        .rollback
-                        .targets(&updated.target_version, &updated.target_digest)
+                    && slot.rollback.operation_id == updated.operation_id
                 {
+                    let mut settings = self.inner.settings.lock();
+                    settings.insert(key.to_owned(), value.clone());
                     slot.rollback = updated.clone();
                     slot.stop_attempt_confirmed = Some(stop_command_id.to_owned());
                     slot.stop_attempt_ack = None;
@@ -796,10 +809,13 @@ impl Hub {
         {
             return Some((slot.rollback, slot.state.undo, slot.restored));
         }
+        let rollback = self.stored_provider_reload_rollback(session_id)?;
+        Some((rollback, Undo::Idle, true))
+    }
+
+    fn stored_provider_reload_rollback(&self, session_id: &str) -> Option<ProviderReloadRollback> {
         let value = self.setting(&rollback_setting_key(session_id))?;
-        serde_json::from_value::<ProviderReloadRollback>(value)
-            .ok()
-            .map(|rollback| (rollback, Undo::Idle, true))
+        serde_json::from_value(value).ok()
     }
 
     /// True while a cancelled Provider reload is actively awaiting FIFO store

@@ -74,11 +74,13 @@ pub async fn restore_hub_from_store(store: &Store, hub: &Hub) -> anyhow::Result<
     }
     let mut advances = store.pending_agent_advances().await?;
     advances.retain(|(id, _)| !left_out.contains_key(id) && !hub.is_left_out(id));
-    hub.restore_agent_advance_reservations(advances)?;
     residency::await_actors(store, hub, &mut left_out);
     lap!("settings");
     let (mut restored, cold_projections) =
         residency::load_restored_sessions(store, hub, left_out).await?;
+    // The load may have left out more of them.
+    advances.retain(|(id, _)| !hub.is_absent(id));
+    hub.restore_agent_advance_reservations(advances)?;
     lap!("index_and_live_tails");
     let cold_count = cold_projections.len();
     managed_calls::prune_settled_restored_notices(store, &mut restored).await;

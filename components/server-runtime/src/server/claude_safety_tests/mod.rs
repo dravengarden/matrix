@@ -37,6 +37,7 @@ mod returned_draft;
 mod settled_pause;
 mod trashed_move;
 mod turn;
+mod unreadable_rows;
 mod with_incidents;
 
 use std::path::Path;

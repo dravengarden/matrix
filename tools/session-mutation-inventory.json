@@ -1276,6 +1276,7 @@
     "call:take_held_notes": 1
   },
   "components/server-runtime/src/server/startup_restore/residency.rs": {
+    "call:note_runtime_incident": 1,
     "setting:SESSION_CANCELLED_PROMPTS_PREFIX": 1,
     "setting:SESSION_CONTEXT_PREFIX": 1,
     "setting:SESSION_DELIVERY_HOLD_PREFIX": 1,
@@ -2955,6 +2956,7 @@
     "call:record_commit_ack_outcome": 2,
     "call:record_local_stop_attempt_without_store": 1,
     "call:record_stop_attempt_ack_outcome": 2,
+    "call:reload_stands": 2,
     "call:set_setting": 1,
     "ordering:sessions": 9,
     "ordering:settings": 3,
