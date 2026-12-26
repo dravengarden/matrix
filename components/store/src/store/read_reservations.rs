@@ -81,6 +81,7 @@ impl<'a> ReadView<'a> {
             acknowledgements: store.acknowledgements.clone(),
             incidents: store.incidents.clone(),
             moved: store.moved.clone(),
+            quota_admission: store.quota_admission.clone(),
             advance_policy: store.advance_policy.clone(),
             observed_storage_metrics: Arc::clone(&store.observed_storage_metrics),
         };

@@ -1,0 +1,336 @@
+//! Startup-only moves of reset actions and admission policy. Neither is connected
+//! to the running Controller. Call before the restore check, timers or admissions,
+//! under exclusive startup ownership. A failure stops startup.
+//!
+//! Each domain uses the shared generation and fences. Both files retain a
+//! witness after a return. An empty ledger alone never releases a mark.
+use std::path::Path;
+
+use super::{
+    StorageBackend, Store,
+    ledger_place::{self, Back, Domain, Place, Table},
+    observed_sql as sql,
+};
+use crate::{
+    actor_ledger::{CoreTables, CoreTx, Ledger},
+    file_origin::DataFile,
+    ledger_format::{self, QUOTA_ADMISSION},
+};
+use anyhow::{Context as _, Result, bail, ensure};
+use rusqlite::Connection;
+use sha2::{Digest as _, Sha256};
+
+mod rows;
+use rows::Rows;
+#[cfg(test)]
+mod tests;
+
+#[derive(Clone, Copy, Debug)]
+pub enum Group {
+    Resets,
+    Admission,
+}
+
+#[derive(Default)]
+pub(super) struct Places {
+    resets: Place<Resets>,
+    admission: Place<Admission>,
+    startup: tokio::sync::Mutex<()>,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Location {
+    Main,
+    Home(std::collections::BTreeMap<String, Vec<serde_json::Value>>),
+}
+
+// The row with the generation contains the complete snapshot. The return keeps
+// only its generation, so a main Store from before the move cannot answer.
+macro_rules! domain {
+    ($kind:ident,$field:ident,$name:literal) => {
+        struct $kind;
+        impl CoreTables for $kind {
+            const NAME: &'static str = $name;
+            const STEPS: &'static [&'static str] = &[concat!(
+                "CREATE TABLE core_",
+                $name,
+                "_moved(
+                    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                    generation TEXT NOT NULL DEFAULT '',
+                    entries TEXT NOT NULL,
+                    digest TEXT NOT NULL
+                ) STRICT;
+                CREATE TABLE core_",
+                $name,
+                "_returned(
+                    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                    generation TEXT NOT NULL
+                ) STRICT;"
+            )];
+        }
+
+        impl Domain for $kind {
+            const FORMAT: u32 = QUOTA_ADMISSION;
+            const REPEATS: bool = true;
+            type Rows = Rows;
+            fn place(store: &Store) -> &Place<Self> {
+                &store.quota_admission.$field
+            }
+            async fn read_main(store: &Store) -> Result<Rows> {
+                let StorageBackend::Sqlite(db) = &store.backend else {
+                    bail!("SQLite required")
+                };
+                let mut connection = db.pool.acquire().await?;
+                Group::$kind.read(&mut connection).await
+            }
+            fn read(db: &Connection) -> Result<Rows> {
+                let (text, digest): (String, String) = db.query_row(
+                    concat!("SELECT entries,digest FROM core_", $name, "_moved"),
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?;
+                ensure!(
+                    format!("{:x}", Sha256::digest(&text)) == digest,
+                    "damaged domain"
+                );
+                let rows: Rows = serde_json::from_str(&text)?;
+                let expected = Group::$kind.definitions();
+                ensure!(
+                    rows.len() == expected.len()
+                        && expected.iter().all(|(name, _)| rows.contains_key(*name)),
+                    "incomplete domain"
+                );
+                Ok(rows)
+            }
+            fn write(tx: &CoreTx<'_, Self>, rows: &Rows, _at_ms: i64) -> Result<()> {
+                let text = serde_json::to_string(rows)?;
+                let digest = format!("{:x}", Sha256::digest(&text));
+                tx.execute(
+                    concat!(
+                        "INSERT INTO core_",
+                        $name,
+                        "_moved(singleton,entries,digest) VALUES(1,?,?)"
+                    ),
+                    [text, digest],
+                )?;
+                Ok(())
+            }
+        }
+
+        impl Back for $kind {
+            const TABLES: &'static [&'static str] = &[concat!("core_", $name, "_moved")];
+            fn for_main(db: &Connection) -> Result<Rows> {
+                Self::read(db)
+            }
+            fn tables(rows: &Rows) -> Result<Vec<Table>> {
+                Group::$kind.tables(rows)
+            }
+        }
+    };
+}
+domain!(Resets, resets, "quota_actions");
+domain!(Admission, admission, "admission_policy");
+
+fn witness<D: Domain>() -> String {
+    format!("{}_returned", D::NAME)
+}
+
+fn generation(db: &Connection, table: &str) -> Result<Option<String>> {
+    if ledger_place::says(db, table)? != Some(true) {
+        return Ok(None);
+    }
+    let value: String = db.query_row(&format!("SELECT generation FROM {table}"), [], |row| {
+        row.get(0)
+    })?;
+    uuid::Uuid::parse_str(&value)?;
+    Ok(Some(value))
+}
+
+fn check(store: &Store) -> Result<()> {
+    ensure!(
+        matches!(store.backend, StorageBackend::Sqlite(_)),
+        "SQLite required"
+    );
+    ensure!(
+        !store.reset_timers_may_run(),
+        "reset timers already started"
+    );
+    for file in [DataFile::Main, DataFile::Ledger] {
+        ensure!(
+            !store.origins.restored_since(file, None),
+            "unobserved or restored database requires operator reconciliation"
+        );
+    }
+    Ok(())
+}
+
+async fn locate<D: Back<Rows = Rows>>(store: &Store, ledger: &Ledger) -> Result<Location> {
+    check(store)?;
+    let look = ledger.clone();
+    let (path, there, returned) = tokio::task::spawn_blocking(move || {
+        look.read(|db| {
+            let path = Path::new(db.path().context("missing ledger path")?)
+                .parent()
+                .context("missing Home")?
+                .to_owned();
+            let tx = db.unchecked_transaction()?;
+            let there = generation(&tx, D::TABLES[0])?;
+            let returned = generation(&tx, &format!("core_{}_returned", D::NAME))?;
+            if there.is_some() || returned.is_some() {
+                ensure!(
+                    ledger_format::required_reader(&tx)?.is_some_and(|n| n >= D::FORMAT),
+                    "missing ledger format"
+                );
+            }
+            Ok((path, there, returned))
+        })
+    })
+    .await??;
+    let mark = store.moved_mark::<D>().await?;
+    if let Some(generation) = &there {
+        ensure!(
+            mark.as_ref().is_some_and(
+                |m| m == &format!("moved:{generation}") || m == &format!("moving:{generation}")
+            ),
+            "another move owns the rows"
+        );
+    } else {
+        ensure!(
+            store.mark(&witness::<D>()).await? == returned,
+            "another return"
+        );
+        if let Some(mark) = mark {
+            // Before import there is no matching return. Do not grant the
+            // main rows on the strength of a blank ledger.
+            ensure!(
+                returned.is_some_and(|g| mark == format!("moving:{g}")),
+                "unproven generation"
+            );
+        }
+    }
+    store.locate_domain::<D>(Some(path)).await?;
+    store.connect_domain::<D>(ledger).await?;
+    let stay = store.stay::<D>().await?;
+    match stay.home() {
+        Some(home) => {
+            ensure!(there.is_some(), "ledger disagreement");
+            Ok(Location::Home(home.read::<D, _>(D::read).await?))
+        }
+        None => {
+            ensure!(there.is_none(), "missing domain");
+            Ok(Location::Main)
+        }
+    }
+}
+
+async fn move_rows<D: Back<Rows = Rows>>(
+    group: Group,
+    store: &Store,
+    ledger: &Ledger,
+    home: &Path,
+    floor: &Path,
+    writes: &'static [u32],
+) -> Result<()> {
+    ensure!(
+        writes.contains(&D::FORMAT) && ledger_format::reader_floor(floor) >= D::FORMAT,
+        "rollback_release_unverified"
+    );
+    ensure!(
+        locate::<D>(store, ledger).await? == Location::Main,
+        "already moved"
+    );
+    let tables: Vec<_> = group.definitions().iter().map(|(name, _)| *name).collect();
+    store
+        .fence_moved::<D>(&tables, &["INSERT", "UPDATE", "DELETE"])
+        .await?;
+    store.move_domain::<D>(home, ledger, floor, writes).await
+}
+
+async fn give_back<D: Back<Rows = Rows>>(store: &Store, ledger: &Ledger) -> Result<()> {
+    ensure!(
+        matches!(locate::<D>(store, ledger).await?, Location::Home(_)),
+        "already in main"
+    );
+    let mark = store
+        .moved_mark::<D>()
+        .await?
+        .context("missing generation")?;
+    let came = mark.strip_prefix("moved:").context("not moved")?.to_owned();
+    // A witness by itself never passes the reader. Only the matching
+    // ledger decision AND the main commit of the shared return do.
+    store.set_mark(&witness::<D>(), Some(&came)).await?;
+    let last = Box::new(move |db: &Connection| {
+        ensure!(
+            generation(db, D::TABLES[0])?.as_ref() == Some(&came),
+            "another generation"
+        );
+        db.execute(
+            &format!(
+                "INSERT OR REPLACE INTO core_{}_returned VALUES(1,?)",
+                D::NAME
+            ),
+            [came],
+        )?;
+        Ok(())
+    });
+    let returning = store.go_back::<D>().await?;
+    store.return_together(vec![returning], ledger, last).await
+}
+
+impl Group {
+    /// Read the committed owner before any timer or admission. Refuse a
+    /// restored or unobserved file until a person reconciles it.
+    pub async fn locate(self, store: &Store, ledger: &Ledger) -> Result<Location> {
+        let _guard = store.quota_admission.startup.lock().await;
+        match self {
+            Self::Resets => locate::<Resets>(store, ledger).await,
+            Self::Admission => locate::<Admission>(store, ledger).await,
+        }
+    }
+
+    /// Only a later release may put this format in use.
+    pub async fn move_home(
+        self,
+        store: &Store,
+        ledger: &Ledger,
+        home: &Path,
+        floor: &Path,
+    ) -> Result<()> {
+        self.import(store, ledger, home, floor, ledger_format::WRITES)
+            .await
+    }
+
+    async fn import(
+        self,
+        store: &Store,
+        ledger: &Ledger,
+        home: &Path,
+        floor: &Path,
+        writes: &'static [u32],
+    ) -> Result<()> {
+        let _guard = store.quota_admission.startup.lock().await;
+        match self {
+            Self::Resets => move_rows::<Resets>(self, store, ledger, home, floor, writes).await,
+            Self::Admission => {
+                move_rows::<Admission>(self, store, ledger, home, floor, writes).await
+            }
+        }
+    }
+
+    /// Only at a quiescent start of a release which writes this format.
+    pub async fn return_main(self, store: &Store, ledger: &Ledger) -> Result<()> {
+        ensure!(
+            ledger_format::WRITES.contains(&QUOTA_ADMISSION),
+            "rollback_release_unverified"
+        );
+        self.export(store, ledger).await
+    }
+
+    async fn export(self, store: &Store, ledger: &Ledger) -> Result<()> {
+        let _guard = store.quota_admission.startup.lock().await;
+        match self {
+            Self::Resets => give_back::<Resets>(store, ledger).await,
+            Self::Admission => give_back::<Admission>(store, ledger).await,
+        }
+    }
+}

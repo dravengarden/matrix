@@ -44,6 +44,7 @@ mod source_tests {
                 "components/store/src/store/p10_management/grants.rs",
                 "components/store/src/store/p10_management/metrics.rs",
                 "components/store/src/store/p10_management/profiles.rs",
+                "components/store/src/store/quota_admission/rows.rs",
                 // Names of the tables only. The move of a session leaves them alone.
                 "components/store/src/store/session_export.rs",
                 "components/store/src/store/supply/tool_grants.rs",

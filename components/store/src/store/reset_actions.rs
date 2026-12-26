@@ -447,12 +447,13 @@ mod tests {
 
     /// The files that may name the tables of scheduled resets and their log. A move
     /// of these rows has to change each of them.
-    const ALLOWED: [&str; 6] = [
+    const ALLOWED: [&str; 7] = [
         // The diagnostic views of PostgreSQL.
         "components/store/src/store.rs",
         "components/store/src/store/account_reset_schedules.rs",
         // The copy from PostgreSQL to SQLite.
         "components/store/src/store/copy.rs",
+        "components/store/src/store/quota_admission/rows.rs",
         "components/store/src/store/reset_actions.rs",
         "components/store/src/store/restored_resets.rs",
         // Tests of the migrations.

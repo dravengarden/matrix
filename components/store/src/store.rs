@@ -166,6 +166,7 @@ mod plugin_operations;
 pub use plugin_installations::{InstallJournalFull, InstallNotWritten};
 pub use plugin_operations::PluginOperationPage;
 pub use plugin_operations::UninstallPreEffectRefusal;
+pub mod quota_admission;
 mod reset_actions;
 pub use reset_actions::{ProviderActionLog, ScheduledProviderAction};
 mod read_only;
@@ -490,6 +491,7 @@ pub struct Store {
     acknowledgements: std::sync::Arc<task_notifications::acknowledgements::Acknowledgements>,
     incidents: std::sync::Arc<runtime_incidents::Incidents>,
     moved: std::sync::Arc<ledger_place::Places>,
+    quota_admission: std::sync::Arc<quota_admission::Places>,
 }
 
 /// How long a storage gauge observation is reused. Counting every event row
