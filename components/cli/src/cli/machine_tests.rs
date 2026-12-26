@@ -42,13 +42,19 @@ async fn the_machine_commands_leave_an_open_creation_to_the_server() {
 
     server.migrate().await.unwrap();
     assert_eq!(seen().await, Store::creation_not_started());
+}
 
-    let older = "DELETE FROM _sqlx_migrations \
-         WHERE version=(SELECT MAX(version) FROM _sqlx_migrations)";
-    server.execute_for_test(older).await.unwrap();
-    let refused = enroll_machine(enroll(&url, dir.path())).await;
-    let refused = refused.unwrap_err().to_string();
-    assert!(refused.contains("only its server updates it"), "{refused}");
+/// A file that another user made there could keep the server from starting.
+#[tokio::test]
+async fn the_machine_commands_open_the_main_database_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let url = format!("sqlite://{}", dir.path().join("matrix.sqlite3").display());
+    let server = Store::connect(&url, dir.path().join("artifacts"));
+    server.await.unwrap().migrate().await.unwrap();
+    let evals = dir.path().join("evals.sqlite");
+    std::fs::remove_file(&evals).unwrap();
+    enroll_machine(enroll(&url, dir.path())).await.unwrap();
+    assert!(!evals.exists());
 }
 
 #[tokio::test]

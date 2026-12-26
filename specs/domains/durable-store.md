@@ -41,7 +41,12 @@ checksum of every migration the running binary knows.
 - Migrations must therefore be additive and safe for the previous release
   to run against. Destructive changes need their own compatibility window.
 - No repository test exercises the refusal of a modified known migration or
-  the tolerance of an unknown newer one. Both rely on SQLx semantics.
+  the tolerance of an unknown newer one at a start. Both rely on SQLx semantics.
+- `machine-enroll` and `machine-revoke` can run beside the server. They migrate and
+  settle nothing, open only the existing main database, and refuse a known step that
+  is missing, failed or different.
+- Verified-by: `test:components/store/src/store/read_only.rs::a_command_beside_the_server_wants_the_schema_of_its_release`
+- Verified-by: `test:components/cli/src/cli/machine_tests.rs::the_machine_commands_leave_an_open_creation_to_the_server`
 
 ### req-6d2w4c: Consolidated baseline and legacy ledger
 
