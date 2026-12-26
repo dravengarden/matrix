@@ -205,9 +205,11 @@ async fn working_unheard(
     (actors, told, evidence)
 }
 
-async fn until_echoed(actors: &Actors, machine: &Machine) {
+/// Until the store has the echo, for a process that comes later.
+async fn until_echoed(actors: &Actors) {
+    let store = actors.hub.store();
     for _ in 0..3_000 {
-        if actors.hub.hub().is_cmid_already_echoed("s", "a") && machine.unread("s") == 0 {
+        if store.prompt_echoed("s", "a").await.unwrap() {
             return;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -215,19 +217,19 @@ async fn until_echoed(actors: &Actors, machine: &Machine) {
     panic!("no echo: {}", actors.hub.explain().await);
 }
 
-/// Until the draft is gone, or somebody would have taken it back.
+/// Until the draft is gone, or the echo was judged and the draft stays.
 async fn look_until(actors: &Actors, evidence: &mut Evidence, expected: &[(Kind, Option<String>)]) {
-    // What has to go may take long on a busy host.
-    let looks = if expected.is_empty() { 600 } else { 40 };
-    for _ in 0..looks {
-        look(actors, evidence).await;
+    let mut judged = 0;
+    for _ in 0..600 {
+        judged += u32::from(!look(actors, evidence).await);
         tokio::time::sleep(Duration::from_millis(50)).await;
-        if expected.is_empty() && kept(actors).is_empty() {
-            return;
+        if expected.is_empty() && kept(actors).is_empty() || judged == 40 {
+            break;
         }
     }
     let explained = actors.hub.explain().await;
     assert_eq!(kept(actors), expected, "{explained}");
+    assert!(expected.is_empty() || judged > 0, "{explained}");
 }
 
 async fn edit(actors: &Actors) {
@@ -266,7 +268,7 @@ async fn an_echo_before_the_draft_is_stored_takes_it_back() {
             tokio::time::timeout(limit, gave_up).await.unwrap();
             machine.rejoin_worker("s");
             machine.echo("s", "a", "a");
-            until_echoed(&actors, &machine).await;
+            until_echoed(&actors).await;
             assert_eq!(kept(&actors), []);
             listen(&mut actors, told);
             until_kept(&actors, &[(Kind::Recovery, Some("a".to_owned()))]).await;
@@ -294,7 +296,7 @@ async fn an_echo_that_the_actor_did_not_hear_of_takes_the_draft_back_after_a_res
         machine.settled().await;
         lose_trace(&actors).await;
         machine.echo("s", "a", "a");
-        until_echoed(&actors, &machine).await;
+        until_echoed(&actors).await;
         if edited {
             edit(&actors).await;
         }
