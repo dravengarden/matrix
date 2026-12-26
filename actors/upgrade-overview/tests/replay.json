@@ -1,0 +1,144 @@
+{
+  "actorId": "upgrade-overview:sample",
+  "initialState": null,
+  "turns": [
+    {
+      "nowMs": 12,
+      "opId": "fence",
+      "input": {
+        "facts": [
+          {
+            "generated_at_ms": 10,
+            "query": {
+              "compact": true,
+              "status": "attention",
+              "filters": {
+                "machines": null,
+                "plugins": null,
+                "drift_status": null,
+                "layers": null
+              },
+              "include_operations": false,
+              "operations_window": null,
+              "operations_limit": null
+            },
+            "component_release": "fixture",
+            "controller_version": "1",
+            "convergence_freeze": {
+              "frozen": false,
+              "reason": null,
+              "frozen_at_ms": null
+            },
+            "desired_manifest_errors": {
+              "components": null,
+              "plugins": null
+            },
+            "catalog": [],
+            "enabled": [],
+            "desired": [],
+            "loaded_at_ms": 1,
+            "machines": [],
+            "fences": [
+              {
+                "machine_id": "absent",
+                "plugin_id": "tool",
+                "state": "needs_reconcile"
+              }
+            ],
+            "history": [],
+            "unresolved": [],
+            "unresolved_total": 0,
+            "trailing": []
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "schema": "cowboy.upgrade-overview/v1",
+            "generated_at_ms": 10,
+            "service": {
+              "component_release": "fixture",
+              "controller_version": "1",
+              "convergence_freeze": {
+                "frozen": false,
+                "reason": null,
+                "frozen_at_ms": null
+              },
+              "desired_manifest_errors": {
+                "components": null,
+                "plugins": null
+              },
+              "catalog_coverage": {
+                "total": 0,
+                "ready": 0,
+                "expected": 0,
+                "covered": 0,
+                "missing_plugin_ids": []
+              }
+            },
+            "summary": {
+              "machines_total": 0,
+              "machines_online": 0,
+              "operations_attention": 1,
+              "unresolved_operations": 0,
+              "trailing_sessions": 0,
+              "plugins_outdated": 0,
+              "plugins_missing": 0,
+              "plugins_extra": 0,
+              "components_attention": 0,
+              "blocked": 0,
+              "draining": 0,
+              "requires_reconciliation": 1
+            },
+            "machines": [],
+            "unresolved_operations": [],
+            "trailing_sessions": {
+              "total": 0,
+              "busy": 0,
+              "idle": 0,
+              "exited": 0,
+              "other": 0,
+              "when_idle": 0,
+              "items": []
+            },
+            "resolved_query": {
+              "compact": true,
+              "status": "attention",
+              "filters": {
+                "machines": null,
+                "plugins": null,
+                "drift_status": null,
+                "layers": null
+              },
+              "include_operations": false,
+              "operations_window": null,
+              "operations_limit": null
+            },
+            "operations_next_cursor": null,
+            "truncated": false,
+            "omitted": {
+              "plugins": 0,
+              "components": 0,
+              "operations": 0,
+              "trailing_sessions": 0,
+              "machines": 0,
+              "catalog_plugins": 0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 13,
+      "opId": "malformed",
+      "input": {
+        "facts": [
+          {}
+        ]
+      },
+      "expect": "refuse"
+    }
+  ]
+}
