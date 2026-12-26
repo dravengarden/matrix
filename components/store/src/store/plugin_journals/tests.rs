@@ -160,7 +160,7 @@ impl Host {
                 ] {
                     let error = probe.execute(&change, []).unwrap_err();
                     assert!(
-                        error.to_string().contains("plugin journals have moved"),
+                        error.to_string().contains("plugin_journals have moved"),
                         "{change}: {error}"
                     );
                 }
