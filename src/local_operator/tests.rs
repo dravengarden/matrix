@@ -223,9 +223,7 @@ fn a_held_session_is_settled_only_with_a_side() {
             OperatorCommand::HeldSession { session, keep } => {
                 shown_or_kept(vec!["sessions".into(), session, "held".into()], keep)
             }
-            OperatorCommand::SessionHold { keep } => {
-                shown_or_kept(vec!["session-hold".into()], keep)
-            }
+            OperatorCommand::SessionHold(hold) => hold.request(),
             _ => panic!("another command"),
         };
         Some((method, path.join("/"), body))
@@ -244,13 +242,32 @@ fn a_held_session_is_settled_only_with_a_side() {
     let body = Some(json!({"keep": "hub"}));
     assert_eq!(
         request(&["session-hold", "--keep", "hub"]),
-        Some((post, hold, body))
+        Some((post.clone(), hold, body))
     );
+    let release = ["session-hold", "--release", "restore:7"];
+    for (which, sessions, all) in [
+        (&["--all"][..], json!([]), true),
+        (
+            &["--session", "a", "--session", "b"],
+            json!(["a", "b"]),
+            false,
+        ),
+    ] {
+        let args = [&release[..], which].concat();
+        let body = Some(json!({"hold": "restore:7", "sessions": sessions, "all": all}));
+        let path = "session-hold/release".to_owned();
+        assert_eq!(request(&args), Some((post.clone(), path, body)));
+    }
     for wrong in [
         &["held-session"][..],
         &["held-session", "--keep", "hub"],
         &["held-session", "--session", "a", "--keep", "both"],
         &["session-hold", "--keep", "actor"],
+        &release,
+        &["session-hold", "--all"],
+        &["session-hold", "--session", "a"],
+        &[&release[..], &["--all", "--session", "a"]].concat(),
+        &[&release[..], &["--all", "--keep", "hub"]].concat(),
     ] {
         assert_eq!(request(wrong), None, "{wrong:?}");
     }

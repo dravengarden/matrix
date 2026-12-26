@@ -337,3 +337,93 @@ async fn a_held_session_is_shown_and_settled_only_with_a_grant() {
     operator.server.abort();
     let _ = operator.server.await;
 }
+
+/// After a restore a person sees which sessions are held and why, and ends the hold of
+/// those that they name, or of all. Whatever is not exactly right releases nothing.
+#[tokio::test]
+async fn delivery_a5_a_person_releases_one_restored_session_or_all() {
+    use crate::store::{fixtures, session_marks::delivery_hold::WORK};
+    use serde_json::{Value, json};
+    let operator = without_a_home().await;
+    let store = &operator.store;
+    let names = ["held-a", "held-b", "held-c"];
+    for id in names {
+        store.insert_session(&fixtures::session(id)).await.unwrap();
+    }
+    let look = async || -> (StatusCode, Value) {
+        let url = "http://localhost/v1/session-hold";
+        let answer = operator.client.get(url).send().await.unwrap();
+        (answer.status(), answer.json().await.unwrap_or_default())
+    };
+    let release = async |body: Value| -> (StatusCode, Value) {
+        let url = "http://localhost/v1/session-hold/release";
+        let answer = operator.client.post(url).json(&body).send().await.unwrap();
+        (answer.status(), answer.json().await.unwrap_or_default())
+    };
+    store.suppose_restored(&names);
+    let hold = store.delivery_hold().await.unwrap().unwrap().hold.unwrap();
+    let at_ms: i64 = hold.strip_prefix("restore:").unwrap().parse().unwrap();
+    let held: serde_json::Map<_, _> = names.map(|id| (id.to_owned(), json!({}))).into();
+    let work = json!({"main": 1, "ledger": null, "at_ms": at_ms, "held": held});
+    store.put_setting(WORK, &work).await.unwrap();
+    let all = json!({"hold": hold, "all": true});
+    assert_eq!(look().await.0, StatusCode::FORBIDDEN);
+    assert_eq!(release(all.clone()).await.0, StatusCode::FORBIDDEN);
+    operator.grant();
+
+    let (status, seen) = look().await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(seen["restore"]["hold"], hold);
+    assert_eq!(seen["restore"]["sessions"], json!(names));
+    let reason = seen["restore"]["reason"].as_str().unwrap();
+    assert!(reason.contains("put back from a copy"), "{reason}");
+    assert_eq!(seen["calls_that_never_start"], json!([]));
+    assert!(seen["held"].is_null() && seen["hub"].is_object(), "{seen}");
+    for wrong in [
+        json!({"hold": hold}),
+        json!({"hold": hold, "sessions": []}),
+        json!({"hold": hold, "sessions": ["held-a"], "all": true}),
+        json!({"hold": "restore:1", "all": true}),
+        json!({"hold": "", "sessions": ["held-a"]}),
+    ] {
+        assert_eq!(
+            release(wrong.clone()).await.0,
+            StatusCode::CONFLICT,
+            "{wrong}"
+        );
+    }
+    let unsaid = release(json!({"all": true})).await.0;
+    assert_eq!(unsaid, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(look().await.1, seen, "nothing has changed");
+
+    // One that is not held does not keep the other.
+    let some = json!({"hold": hold, "sessions": ["held-b", "unknown"]});
+    let (status, answer) = release(some).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(answer["released"], json!(["held-b"]));
+    assert_eq!(answer["failed"][0]["session_id"], "unknown");
+    assert_eq!(answer["still_held"], 2);
+    assert_eq!(answer["next"].as_array().unwrap().len(), 1, "{answer}");
+    assert_eq!(
+        look().await.1["restore"]["sessions"],
+        json!(["held-a", "held-c"])
+    );
+    let (status, answer) = release(all.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["released"], json!(["held-a", "held-c"]));
+    assert_eq!(answer["still_held"], 0);
+    assert!(answer["next"][1].as_str().unwrap().contains("Restart"));
+    assert!(look().await.1["restore"].is_null());
+    let paused = crate::core::settings_keys::SESSION_QUEUE_PAUSED_PREFIX;
+    for id in names {
+        let paused = store.get_setting(&format!("{paused}{id}")).await.unwrap();
+        assert_eq!(paused, Some(json!(true)), "{id} waits for a person");
+    }
+    assert_eq!(
+        release(all).await.0,
+        StatusCode::CONFLICT,
+        "nothing is held"
+    );
+    operator.server.abort();
+    let _ = operator.server.await;
+}
