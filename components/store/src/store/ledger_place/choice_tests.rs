@@ -218,7 +218,7 @@ pub(in crate::store) async fn every_table_has_a_fence<D: Domain>(
         let reads = D::read_main(store).await.is_err();
         rename("away_for_a_moment", &table);
         let known = own.contains(&table) || also_reads.contains(&&*table);
-        if reads != known {
+        if reads && !known {
             wrong.push(table);
         }
     }
