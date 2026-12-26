@@ -10,6 +10,7 @@ use super::{
 
 pub(super) mod absent_workers;
 pub(super) mod lost_handoffs;
+mod reconnects;
 mod stored_status;
 
 /// `--check-plugin-catalog`: report the Catalog releases this Controller can
@@ -288,6 +289,12 @@ pub(super) fn keep_reconciling(
         }
     };
     tokio::spawn(absent);
+    let looks = {
+        let (hub, store, shutdown) = (hub.clone(), store.clone(), shutdown.clone());
+        let (control, router) = (Arc::clone(&machine_control), Arc::clone(&router));
+        look_at_connections(hub, store, control, router, shutdown)
+    };
+    tokio::spawn(looks);
     tokio::spawn(async move {
         let mut wait = grace;
         loop {
@@ -325,6 +332,49 @@ async fn end_absent_turns(
         }) {
             tracing::warn!(session, "a running turn ended without its worker");
         }
+    }
+}
+
+/// Ask after each new connection of a Machine what became of what was sent to it, also
+/// long after the start.
+async fn look_at_connections(
+    hub: Hub,
+    store: Option<Store>,
+    machine_control: Arc<MachineControl>,
+    router: Arc<crate::runtime_router::RuntimeRouter>,
+    mut shutdown: watch::Receiver<bool>,
+) {
+    if !notices_ready(store.as_ref(), &mut shutdown).await {
+        return;
+    }
+    let settled =
+        |machine: &str| runtime_machine_settled(&machine_control, &router, machine, false);
+    let owner = |session: &crate::core::SessionMeta| {
+        if router.connected(&session.machine_id) {
+            lost_handoffs::owner(&router, &settled, session)
+        } else {
+            crate::core::HandoffOwner::Unknown
+        }
+    };
+    let look = async {
+        let mut machines = reconnects::Reconnects::default();
+        loop {
+            for (machine, runtime) in machines.due(&router) {
+                let store = store.as_ref();
+                let again =
+                    super::delivery_checks::after_reconnect(&hub, store, &runtime, &machine, owner);
+                machines.looked(&machine, again.await);
+            }
+            tokio::select! {
+                () = tokio::time::sleep(MACHINE_RECONNECT_SWEEP_INTERVAL) => {}
+                () = super::delivery_checks::something_left(&hub) => machines.look_again(),
+            }
+        }
+    };
+    tokio::select! {
+        biased;
+        _ = shutdown.wait_for(|stop| *stop) => {}
+        () = look => {}
     }
 }
 

@@ -6,9 +6,11 @@ use crate::matrix_session_rules::{
     session::{Identity, Item, Kind, Sent},
 };
 
-/// A ledger with one actor for each prompt: its stage, whether its turn is over, and
-/// its text if there is one.
-fn home(sent: &[(&str, Option<(Stage, bool)>, Option<&str>)]) -> tempfile::TempDir {
+/// A session, the stage of its prompt and whether its turn is over, and its text.
+type Prompt<'a> = (&'a str, Option<(Stage, bool)>, Option<&'a str>);
+
+/// A ledger with one actor for each prompt.
+fn home(sent: &[Prompt<'_>]) -> tempfile::TempDir {
     let home = tempfile::tempdir().unwrap();
     let db = rusqlite::Connection::open(home.path().join("home.sqlite3")).unwrap();
     db.execute_batch(
