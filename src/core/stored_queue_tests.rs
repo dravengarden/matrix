@@ -475,3 +475,6 @@ async fn a_message_that_the_app_removed_is_not_queued_again() {
         assert_eq!(scene.news().await, [show(&[], false, &["b"])]);
     }
 }
+
+#[path = "draft_move_tests.rs"]
+mod draft_move;
