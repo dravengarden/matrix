@@ -68,6 +68,8 @@ struct Worker {
     options: Vec<serde_json::Value>,
     turn: Option<String>,
     last_seq: u64,
+    /// The last event of the worker before it.
+    former_seq: u64,
     /// Events no Controller has acknowledged.
     unread: Vec<(u64, RuntimeEvent)>,
 }
@@ -114,6 +116,11 @@ struct State {
     loses_launches: bool,
     /// The last one that it lost.
     lost_launch: Option<StartSession>,
+    /// Report a new worker only when the next prompt has come, and before its answer:
+    /// the prompt was written for the last worker.
+    reports_with_prompt: bool,
+    /// The session of a worker that is not reported yet.
+    unreported: Option<String>,
     /// The same for the replacement of a worker.
     loses_resets: bool,
     /// When each session was asked to start a worker, also a lost one.
@@ -192,6 +199,7 @@ impl State {
             .workers
             .get(session)
             .map_or(0, |last| last.replaced + 1);
+        let former_seq = self.workers.get(session).map_or(0, |last| last.last_seq);
         let native = launch
             .agent_session_id
             .clone()
@@ -203,6 +211,7 @@ impl State {
             launch: Some(launch),
             native,
             replaced,
+            former_seq,
             ..Worker::default()
         };
         self.workers.insert(session.to_owned(), worker);
@@ -324,6 +333,11 @@ impl Machine {
     /// The agent of `session` has failed, and the Controller has not heard it.
     pub(super) fn crash_unheard(&self, session: &str) {
         self.0.lock().workers.get_mut(session).unwrap().crashed = true;
+    }
+
+    /// Report every new worker between the next prompt and its answer.
+    pub(super) fn report_with_prompt(&self) {
+        self.0.lock().reports_with_prompt = true;
     }
 
     /// The Machine refuses this command only now.
@@ -540,6 +554,26 @@ impl Machine {
                 error: "the worker stopped first".into(),
             },
         );
+    }
+
+    /// The worker before the present one returns the last lost prompt, which it never ran.
+    pub(super) fn return_lost_prompt(&self, session: &str, id: &str) {
+        let state = self.0.lock();
+        let worker = &state.workers[session];
+        let event = RuntimeEvent::UndeliveredPrompt {
+            command_id: state.lost_prompt.clone().expect("a prompt was lost"),
+            cmid: Some(id.into()),
+            content: Vec::new(),
+            error: "the worker stopped first".into(),
+        };
+        state.send(Frame::WorkerEvent {
+            agent_no: None,
+            session_id: session.into(),
+            worker_epoch: format!("worker-{}", worker.replaced - 1),
+            runtime_seq: worker.former_seq + 1,
+            event,
+            diagnostics: Vec::new(),
+        });
     }
 
     /// Lose (or stop losing) every launch: no worker, and no answer.
@@ -933,6 +967,15 @@ fn acknowledge(state: &State, session_id: String, command_id: String) {
     });
 }
 
+fn report_unreported(state: &mut State) {
+    if let Some(id) = state.unreported.take() {
+        state.send(Frame::Snapshot {
+            worker: Box::new(state.snapshot(&id)),
+        });
+        acknowledge(state, id.clone(), format!("ensure:{id}"));
+    }
+}
+
 fn command_received(state: &mut State, command: CoreCommand) {
     match command {
         CoreCommand::EnsureSession { session } => {
@@ -962,6 +1005,10 @@ fn command_received(state: &mut State, command: CoreCommand) {
                 if state.workers.get(&id).is_none_or(gone) {
                     state.start(&id, session);
                     if fails_to_start(state, &id, format!("ensure:{id}")) {
+                        return;
+                    }
+                    if state.reports_with_prompt {
+                        state.unreported = Some(id);
                         return;
                     }
                 }
@@ -1070,6 +1117,7 @@ fn command_received(state: &mut State, command: CoreCommand) {
             }
         }
         CoreCommand::Prompt { command_id, .. } if state.loses_prompts => {
+            report_unreported(state);
             state.lost_prompt = Some(command_id);
         }
         CoreCommand::Prompt {
@@ -1080,6 +1128,7 @@ fn command_received(state: &mut State, command: CoreCommand) {
             cmid,
             ..
         } => {
+            report_unreported(state);
             let text = content
                 .iter()
                 .filter_map(|block| block["text"].as_str())
