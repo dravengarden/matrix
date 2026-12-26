@@ -50,8 +50,13 @@ impl Settle for Usage {
         Ok(Self::facts(rows))
     }
 
-    async fn change_main(_: &mut sqlx::SqliteConnection, _: &Rows) -> Result<()> {
-        bail!("usage keeps the selected rows unchanged")
+    fn change_main(
+        _: &mut sqlx::SqliteConnection,
+        _: &Rows,
+    ) -> impl Future<Output = Result<()>> + Send {
+        std::future::ready(Err(anyhow::anyhow!(
+            "usage keeps the selected rows unchanged"
+        )))
     }
 
     fn clear(tx: &CoreTx<'_, Self>) -> Result<()> {
