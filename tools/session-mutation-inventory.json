@@ -3316,8 +3316,9 @@
     "call:set_setting": 2,
     "call:set_status_if_revision": 1,
     "call:settle_restart": 4,
-    "ordering:sessions": 5,
-    "setting:SESSION_STOP_ASKED_PREFIX": 1
+    "ordering:sessions": 6,
+    "setting:SESSION_STOP_ASKED_PREFIX": 1,
+    "store_write:UpdateStatus": 1
   },
   "src/core/session_agent_advance.rs": {
     "call:apply_canonical_hot_log": 1,
