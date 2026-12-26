@@ -1104,6 +1104,20 @@ fn product_auth_state(
     }
 }
 
+fn application_routes(state: &Arc<AppState>, mirror: Option<Mirror>) -> Router<Arc<AppState>> {
+    Router::new()
+        .merge(blueprints::routes(mirror))
+        .merge(matrix_server_routes::platform_routes(state))
+        .merge(matrix_server_routes::preference_routes())
+        .merge(matrix_server_routes::provider_routes(state))
+        .merge(matrix_server_routes::machine_routes(state))
+        .merge(machine_api::owner_command::routes())
+        .merge(matrix_server_routes::session_routes(state))
+        .merge(matrix_server_routes::code_routes(state))
+        .merge(matrix_server_agent_api::server::routes::product_routes())
+        .merge(matrix_server_agent_api::server::routes::machine_post_edit_routes())
+}
+
 async fn serve_axum(
     (bind, home_config, home_work): (SocketAddr, Option<PathBuf>, HomeWork),
     data_dir: PathBuf,
@@ -1154,16 +1168,7 @@ async fn serve_axum(
     let auth_state = product_auth_state(&state, setup);
     let home_layer =
         middleware::from_fn_with_state((secure_transport.clone(), home.clone()), home_transport);
-    let app = Router::new()
-        .merge(blueprints::routes(mirror))
-        .merge(matrix_server_routes::platform_routes(&state))
-        .merge(matrix_server_routes::preference_routes())
-        .merge(matrix_server_routes::provider_routes(&state))
-        .merge(matrix_server_routes::machine_routes(&state))
-        .merge(matrix_server_routes::session_routes(&state))
-        .merge(matrix_server_routes::code_routes(&state))
-        .merge(matrix_server_agent_api::server::routes::product_routes())
-        .merge(matrix_server_agent_api::server::routes::machine_post_edit_routes())
+    let app = application_routes(&state, mirror)
         // Everything else: the separately deployed SPA, with index.html
         // fallback for client-side routes.
         .fallback(static_handler)
