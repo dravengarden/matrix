@@ -1459,6 +1459,9 @@
   "components/store/src/admin.rs": {
     "setting:SESSION_LIMITS_SETTING": 1
   },
+  "components/store/src/artifacts.rs": {
+    "call:put_bytes_for": 5
+  },
   "components/store/src/core_passkeys/ownership.rs": {
     "call:begin_with": 1
   },
@@ -2162,6 +2165,14 @@
   "components/store/src/store/ledger_images.rs": {
     "sql:insert_into:settings": 1,
     "main:insert into:settings:Store::expect_ledger_images:f167edd1c4e303ca": 1
+  },
+  "components/store/src/store/ledger_images/cas.rs": {
+    "call:put_bytes_for": 1
+  },
+  "components/store/src/store/ledger_images/cas/movement.rs": {
+    "call:close_domain": 1,
+    "call:move_domain": 1,
+    "main:create trigger:{name}:fences:7824e7e906755e52": 1
   },
   "components/store/src/store/ledger_place.rs": {
     "call:close_domain": 2,

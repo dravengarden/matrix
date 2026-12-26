@@ -92,7 +92,7 @@ fn names(dir: &Path) -> Result<Vec<String>> {
         let name = entry
             .file_name()
             .into_string()
-            .map_err(|_| anyhow::anyhow!("invalid filename"))?;
+            .map_err(|name| anyhow::anyhow!("non-UTF-8 filename ({} bytes)", name.len()))?;
         if valid_artifact_name(&name) {
             ensure!(entry.file_type()?.is_file(), "invalid image file");
             names.push(name);
