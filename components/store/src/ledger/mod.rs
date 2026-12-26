@@ -3,7 +3,7 @@
 //! canonical request digests, recovery evidence and the contract checker.
 use crate::actor_ledger::{self as inner, LedgerReads as _};
 use anyhow::Result;
-use std::{marker::PhantomData, path::Path};
+use std::{cell::OnceCell, marker::PhantomData, path::Path};
 
 #[cfg(test)]
 mod client;
@@ -165,27 +165,36 @@ pub struct Transaction<'a, D: Tables> {
     rows: &'a inner::CoreTx<'a, Domain<D>>,
     scope: &'a str,
     check: Check,
+    failure: &'a OnceCell<String>,
 }
 
 impl<D: Tables> Transaction<'_, D> {
+    // Even a caller that discards the Result cannot commit earlier statements
+    // from a failed operation. Preserve the original error for callers using ?.
+    fn track<T>(&self, result: Result<T>) -> Result<T> {
+        result.inspect_err(|error| {
+            self.failure.get_or_init(|| format!("{error:#}"));
+        })
+    }
+
     pub fn hold(&self, holder: &str, object: Object) -> Result<()> {
-        self.rows.hold(holder, object.0)
+        self.track(self.rows.hold(holder, object.0))
     }
     pub fn hold_staged(&self, holder: &str, digest: &str) -> Result<()> {
-        self.rows.hold_staged(holder, digest)
+        self.track(self.rows.hold_staged(holder, digest))
     }
     pub fn release(&self, holder: &str) -> Result<()> {
-        self.rows.release(holder)
+        self.track(self.rows.release(holder))
     }
     pub fn send(&self, component: &str, recipient: &str, payload: &[u8]) -> Result<Sent> {
-        (self.check)(self.scope, None, recipient, payload)?;
+        self.track((self.check)(self.scope, None, recipient, payload))?;
         Ok(
-            match self.rows.send(&inner::CoreMessage {
+            match self.track(self.rows.send(&inner::CoreMessage {
                 owner_scope: self.scope,
                 component,
                 recipient,
                 payload,
-            })? {
+            }))? {
                 inner::CoreSent::Queued => Sent::Queued,
                 inner::CoreSent::Held => Sent::Held,
                 inner::CoreSent::Deleted => Sent::Deleted,
@@ -269,7 +278,19 @@ impl Writer {
                 for wake in turn.wakes {
                     check(scope, Some(turn.actor), turn.actor, wake.payload)?;
                 }
-                writer.core::<Domain<D>, _>(|rows| write(Transaction { rows, scope, check }))?;
+                writer.core::<Domain<D>, _>(|rows| {
+                    let failure = OnceCell::new();
+                    write(Transaction {
+                        rows,
+                        scope,
+                        check,
+                        failure: &failure,
+                    })?;
+                    if let Some(reason) = failure.into_inner() {
+                        anyhow::bail!("ledger row operation failed: {reason}");
+                    }
+                    Ok(())
+                })?;
             }
             Ok(Receipt {
                 id: receipt.id,

@@ -120,3 +120,50 @@ fn stale_epoch_and_revoked_authority_cannot_commit() -> Result<()> {
     );
     Ok(())
 }
+
+fn dropped_failure(reject_message: bool) -> Result<()> {
+    use crate::actor_ledger::LedgerReads as _;
+
+    let dir = tempdir()?;
+    let mut writer = Writer::open(dir.path(), 10, 65536, None, &[], &[], check)?;
+    let epoch = writer.epoch()?;
+    let object = writer.stage(b"held")?;
+    let mut turn = request(epoch);
+    turn.send("second", b"{}");
+    let result = writer.commit::<Rows>(turn, b"state", |rows| {
+        rows.hold("previous", object)?;
+        if reject_message {
+            assert!(rows.send("one", "third", b"null").is_err());
+        } else {
+            assert!(rows.hold_staged("missing", &"0".repeat(64)).is_err());
+        }
+        rows.release("other")?;
+        Ok(())
+    });
+    assert!(result.is_err());
+    assert!(writer.due(i64::MAX, 10)?.is_empty());
+    let count: i64 =
+        writer
+            .writer
+            .db()
+            .query_row("SELECT count(*) FROM core_objects", [], |row| row.get(0))?;
+    assert_eq!(count, 0);
+    let retry = writer.commit::<Rows>(request(epoch), b"state", |rows| {
+        ensure!(matches!(rows.send("one", "third", b"{}")?, Sent::Queued));
+        Ok(())
+    })?;
+    assert!(!retry.replay);
+    assert_eq!(retry.revision, 1);
+    assert_eq!(writer.due(i64::MAX, 10)?.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn dropped_rejection_aborts_commit() -> Result<()> {
+    dropped_failure(true)
+}
+
+#[test]
+fn dropped_unknown_digest_aborts_commit() -> Result<()> {
+    dropped_failure(false)
+}
