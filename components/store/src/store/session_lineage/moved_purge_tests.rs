@@ -10,9 +10,12 @@ use serde_json::json;
 use super::*;
 use crate::{
     actor_ledger::{HomeWriter, LedgerBusy, RecoveryEvidence, Startup},
+    session_binding, session_details,
     store::{
-        ledger_place::model_tests::ModelTables, preferences::faults::KILL_AT,
-        session_lineage::worktree_deletions::Evidence, session_marks::Side,
+        ledger_place::model_tests::ModelTables,
+        preferences::faults::KILL_AT,
+        session_lineage::worktree_deletions::Evidence,
+        session_marks::{Side, births::keyed::Keys},
     },
 };
 
@@ -40,6 +43,13 @@ const LEDGER: &str = "SELECT 'item', session_id FROM core_session_items \
      UNION ALL SELECT 'owner', session_id FROM core_session_owners \
      UNION ALL SELECT 'command', session_id FROM core_session_commands \
      UNION ALL SELECT 'ticket', session_id FROM core_model_tickets \
+     UNION ALL SELECT 'birth key', session_id FROM core_birth_keys \
+     UNION ALL SELECT 'binding', session_id FROM core_session_bindings \
+     UNION ALL SELECT 'conversation', session_id FROM core_session_natives \
+     UNION ALL SELECT 'worker', session_id FROM core_session_workers \
+     UNION ALL SELECT 'part', session_id FROM core_session_parts \
+     UNION ALL SELECT 'detail', session_id FROM core_session_details \
+     UNION ALL SELECT 'completion', session_id FROM core_session_completions \
      UNION ALL SELECT 'actor', actor FROM actors \
         WHERE actor NOT IN (SELECT actor FROM deleted) \
      UNION ALL SELECT 'purge', session_id || ' ' || (rest IS NOT NULL) \
@@ -105,6 +115,7 @@ async fn ledger(dir: &Path) -> Ledger {
             ledger.install_core::<SessionTables>().unwrap();
             ledger.install_core::<PurgeTables>().unwrap();
             ledger.install_core::<ModelTables>().unwrap();
+            ledger.install_core::<Keys>().unwrap();
             return ledger;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -156,6 +167,13 @@ async fn seed(dir: &Path) {
         Ok(tx.execute(moved, [])?)
     };
     ledger.core(WriteClass::Control, moved).await.unwrap();
+    // No release makes these tables yet.
+    let rest = |tx: &Tx<'_>| {
+        let tx = tx.of::<SessionTables>();
+        tx.execute_batch(session_binding::rows::STEP)?;
+        Ok(tx.execute_batch(session_details::rows::STEP)?)
+    };
+    ledger.core(WriteClass::Control, rest).await.unwrap();
     for id in [S, OTHER] {
         let mut session = crate::store::fixtures::session(id);
         session.provider = "antigravity".into();
@@ -186,6 +204,17 @@ async fn seed(dir: &Path) {
                     )?;
                     let ticket = "INSERT INTO core_model_tickets VALUES(?,0,0)";
                     tx.execute(ticket, [id])?;
+                    for row in [
+                        "core_birth_keys VALUES(?1,?1,'r','d',1)",
+                        "core_session_parts VALUES(?,'actor',1)",
+                        "core_session_bindings(session_id,revision,agent_no,cwd) VALUES(?,1,1,'/')",
+                        "core_session_natives VALUES(?,'n',1,1,NULL,NULL)",
+                        "core_session_workers VALUES(?,'e',1,NULL,NULL,NULL,'ended',1,'/',0)",
+                        "core_session_details VALUES(?,'column','title','\"t\"',NULL)",
+                        "core_session_completions VALUES(?,0,'m',1,1)",
+                    ] {
+                        tx.execute(&format!("INSERT INTO {row}"), [id])?;
+                    }
                     Ok(())
                 })
                 .await
@@ -236,11 +265,20 @@ fn is_purged(dir: &Path, ledger: &Ledger, case: &str) {
         ledger_rows(ledger),
         [
             format!("actor session:{OTHER}"),
+            format!("binding {OTHER}"),
+            // It outlives the session, or its creation could be repeated.
+            format!("birth key {OTHER}"),
+            format!("birth key {S}"),
             format!("command {OTHER}"),
+            format!("completion {OTHER}"),
+            format!("conversation {OTHER}"),
+            format!("detail {OTHER}"),
             format!("item {OTHER}"),
             format!("owner {OTHER}"),
+            format!("part {OTHER}"),
             format!("purge {S} 0"),
             format!("ticket {OTHER}"),
+            format!("worker {OTHER}"),
         ],
         "{case}"
     );

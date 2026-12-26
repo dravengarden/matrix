@@ -12,6 +12,10 @@ const WORK: &str = "forget_work_of_purged_sessions";
 const TRANSCRIPT: &str = "forget_purged_transcripts";
 const LIBRARY: &str = "the library's own Forget";
 const SESSION: &str = "session_rows::forget, in the commit that decides the purge";
+const STATE: &str = "moved_purge::forget_state, in the same commit";
+/// It proves that the key was used. Without it a late retry would create the session again,
+/// and send its first prompt twice. It has an ID and digests, and nothing removes it.
+const BIRTH: &str = "stays for ever, so that a creation key works only once";
 const KEPT: &str = "stays, as in the main Store";
 
 /// Tables of domains that are not in `DOMAINS`, and what removes their rows, or why they
@@ -21,6 +25,7 @@ const OTHERS: &[(&str, &str)] = &[
         "core_acknowledgements_seen",
         "forget_acknowledgements_of_purged_sessions",
     ),
+    ("core_birth_keys", BIRTH),
     ("core_by_session_places", "by_session::forget"),
     ("core_calls_approvals", WORK),
     ("core_calls_inputs", WORK),
@@ -40,6 +45,12 @@ const OTHERS: &[(&str, &str)] = &[
     ("core_purge_sessions", "the note of the purge"),
     ("core_receipts_left", KEPT),
     ("core_receipts_operations", KEPT),
+    ("core_session_bindings", STATE),
+    ("core_session_completions", STATE),
+    ("core_session_details", STATE),
+    ("core_session_natives", STATE),
+    ("core_session_parts", STATE),
+    ("core_session_workers", STATE),
     ("core_session_commands", SESSION),
     ("core_session_items", SESSION),
     ("core_session_leases", SESSION),
@@ -170,6 +181,7 @@ mod tests {
                 tables(&path, found);
             } else if name.ends_with(".rs") || name.ends_with(".sql") {
                 let text = fs::read_to_string(&path).unwrap();
+                let text = text.split("#[cfg(test)]\nmod tests {").next().unwrap();
                 for table in text.split("CREATE TABLE ").skip(1) {
                     let table = table.trim_start_matches("IF NOT EXISTS ");
                     let Some((name, rest)) = table.split_once('(') else {

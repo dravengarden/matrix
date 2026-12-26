@@ -24,6 +24,8 @@ use super::{StorageBackend, Store, purge_list, worktree_deletions::Worktree};
 use crate::store::preferences::faults;
 use crate::{
     actor_ledger::{Connection, CoreTables, CoreTx, Ledger, WriteClass},
+    file_origin::has_table,
+    session_binding, session_details,
     session_rows::{self, SessionTables},
     store::{
         eval_sources::pre_delete::begin_purge_of,
@@ -186,7 +188,22 @@ fn decide(tx: &Tx<'_>, purge: &Decided, revision: i64, at_ms: i64) -> Result<()>
         ],
     )?;
     session_rows::forget(&tx.of::<SessionTables>(), id)?;
+    forget_state(&tx.of::<SessionTables>(), id)?;
     purge_list::forget(tx, id)
+}
+
+/// The rest of its state, once a release makes these tables.
+fn forget_state(tx: &session_rows::Tx<'_>, id: &str) -> Result<()> {
+    if has_table(tx, "core_session_parts")? {
+        session_binding::rows::forget(tx, id)?;
+        // Who has the state only matters for a session that can come back.
+        let part = "DELETE FROM core_session_parts WHERE session_id=?";
+        tx.execute(part, [id])?;
+    }
+    if has_table(tx, "core_session_details")? {
+        session_details::rows::forget(tx, id)?;
+    }
+    Ok(())
 }
 
 /// What the main Store has of a session whose purge is decided.
