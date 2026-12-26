@@ -596,7 +596,7 @@ fn retry_waiting_sessions(
                 continue;
             }
             // Last of all, so that one that cannot go anyway keeps no place there.
-            let in_line = || actor.is_none() && !state.hub.hub_may_leave(&meta.id);
+            let in_line = || actor.is_none() && !state.hub.head_may_leave(&meta.id);
             if holds_worker_slot(&state.runtime_router, meta) {
                 if !runtime_connected(state, &meta.machine_id) || in_line() {
                     continue;

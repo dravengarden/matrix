@@ -223,6 +223,39 @@ pub(super) async fn controls(
     )
     .await;
     assert_eq!(unblocked["account"]["state"], "ok");
+    stored_hold(store, human).await;
+}
+
+/// Holds of a provider that only the table of protected accounts names are not made here,
+/// but a person can end one that is stored.
+async fn stored_hold(store: &Store, human: &AccountTestClient) {
+    let id = add_account(store, "invented", "invented", "Invented").await;
+    let path = format!("{ROOT}/{}/controls", id.as_str());
+    let block = json!({"action":"block","confirm":true});
+    let clear = |revision: i64| json!({"action":"clear","expected_revision":revision});
+    for request in [&block, &clear(0)] {
+        let (status, value) = human.send("POST", &path, request.clone()).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{request} {value}");
+    }
+    let control = store
+        .set_account_state(&crate::store::account_controls::StateChange {
+            account_id: id.as_str(),
+            owner_user_id: "owner",
+            provider_id: "invented",
+            state: crate::account_controls::AccountState::NeedsAttention,
+            reason: "fixture",
+            until_ms: None,
+            expected_revision: None,
+            fence: None,
+            now_ms: now_ms(),
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    let (status, value) = human.send("POST", &path, block).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
+    let ended = ok(human, "POST", &path, clear(control.revision)).await;
+    assert_eq!(ended["account"]["state"], "ok");
 }
 
 pub(super) async fn recovery(

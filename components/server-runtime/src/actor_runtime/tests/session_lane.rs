@@ -46,7 +46,7 @@ impl EffectHandler for Fake {
         actor.starts_with("queued-").then(|| "queued".into())
     }
 
-    fn may_leave(&self, actor: &str) -> bool {
+    fn may_leave(&self, actor: &str, _effect: &str) -> bool {
         !actor.starts_with("queued-") || !self.0.full.load(Ordering::SeqCst)
     }
 
@@ -447,7 +447,7 @@ async fn a_full_account_waits_in_the_lane() -> Result<()> {
 async fn a_full_account_hides_no_other_one() -> Result<()> {
     let lane = Lane::start(1).await?;
     lane.notes.full.store(true, Ordering::SeqCst);
-    for n in 0..BATCH * 3 {
+    for n in 0..BATCH + 1 {
         let id = format!("queued-{n}");
         commit(&lane.host, &id, &[(&id, prompt("codex", "q", ""))]).await?;
     }

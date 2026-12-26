@@ -129,8 +129,8 @@ impl<H: EffectHandler> EffectHandler for Mortal<H> {
         self.handler.queue(actor)
     }
 
-    fn may_leave(&self, actor: &str) -> bool {
-        self.handler.may_leave(actor)
+    fn may_leave(&self, actor: &str, effect: &str) -> bool {
+        self.handler.may_leave(actor, effect)
     }
 }
 
@@ -250,8 +250,20 @@ const LANE_LOOKED: Duration = Duration::from_secs(2);
 impl Actors {
     async fn start(directory: &Path, machine: &Machine) -> Self {
         let hub = HubController::start(directory, machine).await;
+        let host = home(directory).await;
+        Self::start_with(hub, host).await
+    }
+
+    /// With a Home that tells the Hub about its actors, as the real one does.
+    async fn start_shown(directory: &Path, machine: &Machine) -> Self {
+        let hub = HubController::start(directory, machine).await;
+        let host = home_of(directory, Some(hub.hub())).await;
+        Self::start_with(hub, host).await
+    }
+
+    async fn start_with(hub: HubController, host: Arc<Host>) -> Self {
         let mut actors = Self {
-            host: home(directory).await,
+            host,
             hub,
             stop: watch::channel(false).0,
             killed: watch::channel(false).0,

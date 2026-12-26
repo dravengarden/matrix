@@ -29,6 +29,8 @@ const KEPT: Duration = Duration::from_secs(30);
 
 struct Place {
     session: String,
+    /// The message or the effect. Another prompt of the session has to line up again.
+    prompt: String,
     actor: bool,
     asked: Instant,
 }
@@ -99,9 +101,14 @@ impl Hub {
         (running.len(), of_actors)
     }
 
-    /// Whether the prompt of this session may leave now. If not, it has a place in the
-    /// line. `take`: it leaves.
-    fn ask_to_leave(&self, session_id: &str, actor: bool, take: bool) -> Option<Leaves> {
+    /// Whether this prompt may leave now. If not, it has a place in the line. `take`: it
+    /// leaves.
+    fn ask_to_leave(
+        &self,
+        (session_id, prompt): (&str, &str),
+        actor: bool,
+        take: bool,
+    ) -> Option<Leaves> {
         let queues = &self.inner.account_queues.0;
         let mut lines = queues.lock();
         let Some(account) = self.queued_account(session_id) else {
@@ -109,7 +116,8 @@ impl Hub {
         };
         for (other, line) in lines.iter_mut() {
             line.waiting.retain(|place| {
-                place.asked.elapsed() < KEPT && (*other == account || place.session != session_id)
+                let same = *other == account && place.prompt == prompt;
+                place.asked.elapsed() < KEPT && (place.session != session_id || same)
             });
         }
         let line = lines.entry(account.clone()).or_default();
@@ -126,6 +134,7 @@ impl Hub {
             } else {
                 line.waiting.push_back(Place {
                     session: session_id.to_owned(),
+                    prompt: prompt.to_owned(),
                     actor,
                     asked: now,
                 });
@@ -144,28 +153,40 @@ impl Hub {
         Some(Leaves(Some((Arc::clone(queues), account, actor))))
     }
 
-    /// Whether the prompt of an actor could leave now. It keeps its place until then.
+    /// Whether the prompt of an actor could leave now. `effect` names it. It keeps its
+    /// place until then.
     #[must_use]
-    pub fn actor_may_leave(&self, session_id: &str) -> bool {
-        self.ask_to_leave(session_id, true, false).is_some()
+    pub fn actor_may_leave(&self, session_id: &str, effect: &str) -> bool {
+        let leaves = self.ask_to_leave((session_id, effect), true, false);
+        leaves.is_some()
     }
 
-    /// The same for the first prompt in the queue of a session of the Hub.
+    /// The same for a prompt of the Hub, which its message names.
     #[must_use]
-    pub fn hub_may_leave(&self, session_id: &str) -> bool {
-        self.ask_to_leave(session_id, false, false).is_some()
+    pub fn prompt_may_leave(&self, session_id: &str, cmid: &str) -> bool {
+        let leaves = self.ask_to_leave((session_id, cmid), false, false);
+        leaves.is_some()
+    }
+
+    /// The same for the first prompt in the queue of a session of the Hub. One that never
+    /// left has no name yet and is not asked about.
+    #[must_use]
+    pub fn head_may_leave(&self, session_id: &str) -> bool {
+        let head = self.inspect_session(session_id, |s| s.queue.first()?.cmid.clone());
+        head.flatten()
+            .is_none_or(|cmid| self.prompt_may_leave(session_id, &cmid))
     }
 
     /// The prompt of an actor leaves, or None if it has to wait.
     #[must_use]
-    pub fn leave_from_actor(&self, session_id: &str) -> Option<Leaves> {
-        self.ask_to_leave(session_id, true, true)
+    pub fn leave_from_actor(&self, session_id: &str, effect: &str) -> Option<Leaves> {
+        self.ask_to_leave((session_id, effect), true, true)
     }
 
     /// The same for a prompt of the Hub.
     #[must_use]
-    pub fn leave_from_hub(&self, session_id: &str) -> Option<Leaves> {
-        self.ask_to_leave(session_id, false, true)
+    pub fn leave_from_hub(&self, session_id: &str, cmid: &str) -> Option<Leaves> {
+        self.ask_to_leave((session_id, cmid), false, true)
     }
 }
 

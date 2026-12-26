@@ -13,7 +13,7 @@
 //! Prompts to Anthropic do not leave here, whoever asks: those sessions move
 //! last (`chg-n24pzc-hub-sunset`, Stage 8).
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::Arc,
     time::Duration,
 };
@@ -40,7 +40,7 @@ use crate::{
 
 /// Prompts read from the ledger at once. If all of them wait for others, twice as many
 /// are read: they must not hide the ones behind them.
-pub(super) const BATCH: usize = 64;
+pub(super) const BATCH: usize = 512;
 
 /// Between two looks whether the queue of the account lets the prompt leave.
 const LOOK_AGAIN: Duration = Duration::from_secs(1);
@@ -188,16 +188,19 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
     ) -> Option<Duration> {
         let mut shutdown = offer.shutdown.clone();
         // Without a place nothing is claimed, so the prompt is still certainly
-        // unsent when the process stops here. The same goes for one whose account
-        // does not let it leave yet; the handler asks once more.
+        // unsent when the process stops here.
+        let place = places.acquire_owned();
+        tokio::pin!(place);
         let place = loop {
-            let waits = !offer.stale && !offer.handler.may_leave(&effect.actor);
             tokio::select! {
                 biased;
                 _ = shutdown.wait_for(|stop| *stop) => return None,
-                () = tokio::time::sleep(LOOK_AGAIN), if waits => {}
                 // Never closed.
-                place = Arc::clone(&places).acquire_owned(), if !waits => break place.ok()?,
+                place = &mut place => break place.ok()?,
+                () = tokio::time::sleep(LOOK_AGAIN), if !offer.stale => {
+                    // It stays the first of its account.
+                    let _ = offer.handler.may_leave(&effect.actor, &effect.attempt.effect_id);
+                }
             }
         };
         *offer.place.lock() = Some(place);
@@ -241,21 +244,34 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
                         earlier = false;
                     }
                     let (more, before) = (due.len() == batch, active.len());
+                    let mut waiting = BTreeSet::new();
                     for effect in due {
                         let Some(handler) = handlers.get(&effect.component, &effect.kind) else {
                             continue;
                         };
                         let queue = handler.queue(&effect.actor);
-                        let ahead = |(actor, _, other): &(String, String, Option<String>)| {
-                            *actor == effect.actor || queue.is_some() && *other == queue
-                        };
-                        if active.values().any(ahead) {
+                        let stale = earlier || effect.attempts > 0;
+                        // Each one has its place from now on, in this order. The
+                        // handler asks once more when the prompt leaves.
+                        // Only the first of a session has one.
+                        if waiting.contains(&effect.actor)
+                            || active.values().any(|(actor, _, _)| *actor == effect.actor)
+                        {
+                            continue;
+                        }
+                        let id = &effect.attempt.effect_id;
+                        if queue.is_some() && !stale && !handler.may_leave(&effect.actor, id) {
+                            waiting.insert(effect.actor);
+                            continue;
+                        }
+                        if queue.is_some() && active.values().any(|(_, _, other)| *other == queue) {
+                            waiting.insert(effect.actor);
                             continue;
                         }
                         let offer = Offer {
                             handler,
                             refusals: Arc::clone(&refusals),
-                            stale: earlier || effect.attempts > 0,
+                            stale,
                             shutdown: shutdown.clone(),
                             place: Mutex::new(None),
                         };
@@ -272,6 +288,9 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
                         continue;
                     }
                     batch = BATCH;
+                    if !waiting.is_empty() {
+                        wait = LOOK_AGAIN;
+                    }
                 }
                 Err(error) => {
                     tracing::error!(%error, "session prompt scheduling failed");

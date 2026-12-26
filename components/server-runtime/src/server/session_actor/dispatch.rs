@@ -302,6 +302,7 @@ impl Prompts {
         asked: &mut bool,
     ) -> Result<EffectReply> {
         let until = Instant::now() + self.patience;
+        let effect = request.effect_id;
         let prompt: Prompt = serde_json::from_value(request.payload)?;
         let session = prompt.session.clone();
         if request.actor.strip_prefix(PREFIX) != Some(session.as_str()) {
@@ -330,7 +331,7 @@ impl Prompts {
             Ok(text) => text.context("the prompt has no text")?,
             Err(error) => return Ok(refused(&error.to_string())),
         };
-        let Some(turn) = self.state.hub.leave_from_actor(&session) else {
+        let Some(turn) = self.state.hub.leave_from_actor(&session, &effect) else {
             return Ok(not_offered(wait_reason::TURNS_FULL));
         };
         let begun = self.state.hub.begin_actor_prompt(
@@ -400,9 +401,9 @@ impl EffectHandler for Prompts {
         Some(format!("{} {}", account.0, account.1))
     }
 
-    fn may_leave(&self, actor: &str) -> bool {
+    fn may_leave(&self, actor: &str, effect: &str) -> bool {
         let session = actor.strip_prefix(PREFIX);
-        session.is_none_or(|session| self.state.hub.actor_may_leave(session))
+        session.is_none_or(|session| self.state.hub.actor_may_leave(session, effect))
     }
 
     fn dispatch(&self, request: EffectRequest) -> BoxFuture<'_, Result<EffectReply>> {

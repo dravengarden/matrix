@@ -129,8 +129,9 @@ pub trait EffectHandler: Send + Sync + 'static {
         None
     }
 
-    /// Whether that queue lets its prompt leave now. If not, asking keeps its place.
-    fn may_leave(&self, _actor: &str) -> bool {
+    /// Whether that queue lets the prompt `_effect` leave now. If not, asking keeps its
+    /// place.
+    fn may_leave(&self, _actor: &str, _effect: &str) -> bool {
         true
     }
 

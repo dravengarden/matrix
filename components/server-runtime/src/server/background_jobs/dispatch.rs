@@ -16,15 +16,26 @@ pub async fn run_dispatcher(
 ) {
     // Shared with the prompts of session actors.
     let places = state.hub.dispatch_places();
-    let send = |req| dispatch_in_queue(Arc::clone(&state), req);
+    let send = |req, place| dispatch_in_queue(Arc::clone(&state), req, place);
     dispatch_in_places(rx, shutdown, places, send).await;
     tracing::info!("dispatcher shutting down (channel closed)");
 }
 
 /// Send a prompt of the Hub in the queue of its account, if that has one. One that
 /// has to wait goes back at once: here it would take the place of other accounts.
-async fn dispatch_in_queue(state: Arc<AppState>, req: DispatchReq) {
-    let Some(_leaves) = state.hub.leave_from_hub(&req.session_id) else {
+async fn dispatch_in_queue(
+    state: Arc<AppState>,
+    req: DispatchReq,
+    place: tokio::sync::OwnedSemaphorePermit,
+) {
+    let cmid = req.cmid.as_deref().unwrap_or_default();
+    let leaves = state.hub.leave_from_hub(&req.session_id, cmid);
+    if leaves.is_none() && req.ownership.supervision().is_some() {
+        drop(place);
+        wait_supervised(state, req).await;
+        return;
+    }
+    let Some(_leaves) = leaves else {
         let reason = format!(
             "{}{}",
             session_maintenance::WAIT_PREFIX,
@@ -44,6 +55,45 @@ async fn dispatch_in_queue(state: Arc<AppState>, req: DispatchReq) {
         return;
     };
     dispatch_one(state, req).await;
+    drop(place);
+}
+
+/// Between two looks whether a supervised prompt may leave.
+const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// A prompt of the superagent is in no queue to which it could go back. It waits here,
+/// without a place, and is still the one its session sends. When that ends, as when the
+/// owner writes there or pauses it, or at a stop, it is given up: it did not leave.
+async fn wait_supervised(state: Arc<AppState>, req: DispatchReq) {
+    let mut shutdown = state.shutdown.clone();
+    let (session, cmid) = (req.session_id.as_str(), req.cmid.as_deref());
+    let turn = async {
+        let (cmid, context) = (cmid?, req.ownership.supervision()?);
+        loop {
+            tokio::time::sleep(LOOK_AGAIN).await;
+            if !state.hub.superagent_dispatch_current(context, cmid) {
+                return None;
+            }
+            if !state.hub.prompt_may_leave(session, cmid) {
+                continue;
+            }
+            let place = state.hub.dispatch_places().acquire_owned().await.ok()?;
+            if let Some(leaves) = state.hub.leave_from_hub(session, cmid) {
+                return Some((leaves, place));
+            }
+        }
+    };
+    let turn = tokio::select! {
+        biased;
+        _ = shutdown.wait_for(|stop| *stop) => None,
+        turn = turn => turn,
+    };
+    if let Some(_turn) = turn {
+        dispatch_one(state, req).await;
+    } else if let Some(cmid) = cmid {
+        tracing::info!(session, cmid, "a supervised prompt was given up unsent");
+        state.hub.abandon_superagent_prompt(session, cmid);
+    }
 }
 
 /// Start `send` for each request in order while there is a place, and finish
@@ -52,7 +102,7 @@ async fn dispatch_in_places<T, F>(
     mut rx: mpsc::Receiver<T>,
     mut shutdown: watch::Receiver<bool>,
     places: Arc<tokio::sync::Semaphore>,
-    send: impl Fn(T) -> F,
+    send: impl Fn(T, tokio::sync::OwnedSemaphorePermit) -> F,
 ) where
     F: std::future::Future<Output = ()> + Send + 'static,
 {
@@ -76,11 +126,8 @@ async fn dispatch_in_places<T, F>(
         // At once, unless a session actor just took the last one. The place
         // comes back when the task ends, panics or is dropped.
         let place = Arc::clone(&places).acquire_owned().await;
-        let sending = send(req);
-        dispatches.spawn(async move {
-            let _place = place;
-            sending.await;
-        });
+        let place = place.expect("the places are never closed");
+        dispatches.spawn(send(req, place));
     }
     while let Some(result) = dispatches.join_next().await {
         if let Err(error) = result {
@@ -1448,9 +1495,10 @@ mod place_tests {
             let places = Hub::new().dispatch_places();
             let (started, finish) = (Started::default(), Arc::new(Semaphore::new(0)));
             let (note, wait) = (Arc::clone(&started), Arc::clone(&finish));
-            let send = move |n: usize| {
+            let send = move |n: usize, place| {
                 let (note, wait) = (Arc::clone(&note), Arc::clone(&wait));
                 async move {
+                    let _place = place;
                     note.lock().push(n);
                     wait.acquire().await.unwrap().forget();
                     assert!(n < 100, "as a test wants it");
