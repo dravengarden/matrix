@@ -1,6 +1,6 @@
 //! Random work on pinned documents whose every answer is written down, to
 //! compare two ways of storing the same documents and snapshots.
-//! The sequence exercises the link from "session_pinned_docs" to its snapshots.
+//! The sequence exercises the link from `"session_pinned_docs"` to its snapshots.
 use super::{
     PinnedDocError, PinnedDocInput, PinnedDocPlacementUpdate, PinnedDocPresentedBy,
     PinnedDocRevision, PinnedDocSourceKind, PinnedDocStatus, PinnedDocTitleSource,
