@@ -8,6 +8,11 @@ export interface DeliveryPolicy {
   mode: DeliveryMode;
   revision: number;
 }
+export interface HeldPrompts {
+  /** `account`: those of all sessions on the account wait, not only this one's. */
+  holds: { id: number; since_ms: number; account: boolean }[];
+  claude: boolean;
+}
 export interface DeliveryOptions {
   target: DeliveryTarget | null;
   steer: boolean;
@@ -21,6 +26,8 @@ export interface DeliveryOptions {
   status: string;
   paused: boolean;
   hold: string | null;
+  /** Automatic prompts wait until the owner lets them go on. */
+  automatic_prompts?: HeldPrompts | null;
   policy: DeliveryPolicy;
 }
 
@@ -151,6 +158,29 @@ export async function saveDeliveryPolicy(
   if (!response.ok) throw new Error("Could not save queue policy.");
 }
 
+/** Let the automatic prompts go on that these holds stop. A second time changes
+ *  nothing. */
+export async function releaseHeldPrompts(session: string, holds: readonly number[]): Promise<void> {
+  try {
+    const response = await apiFetchStatus(
+      `/api/sessions/${encodeURIComponent(session)}/delivery-hold/release`,
+      {
+        method: "POST",
+        expectedStatuses: [403],
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ automatic_prompts: holds }),
+        signal: AbortSignal.timeout(5000),
+      },
+    );
+    if (response.status === 403) throw new Error("Only the signed-in owner of this session can do this.");
+    if (!response.ok) throw new Error("The prompts still wait. Try again shortly.");
+  } finally {
+    inFlight.delete(session);
+    successfulReads.delete(session);
+    globalThis.dispatchEvent(new Event(changed));
+  }
+}
+
 export async function releaseDeliveryHold(
   session: string,
   operation: string,
@@ -177,7 +207,8 @@ export async function releaseDeliveryHold(
   }
 }
 
-export function useDeliveryOptions(session: string, enabled = true): {
+/** `when`: read again as soon as this changes. */
+export function useDeliveryOptions(session: string, enabled = true, when = ""): {
   options: DeliveryOptions | null;
   error: string | null;
 } {
@@ -214,6 +245,6 @@ export function useDeliveryOptions(session: string, enabled = true): {
       globalThis.removeEventListener(changed, refresh);
       globalThis.removeEventListener("focus", refreshOnFocus);
     };
-  }, [session, enabled]);
+  }, [session, enabled, when]);
   return value.session === session ? value : { options: null, error: null };
 }

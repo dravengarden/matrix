@@ -278,9 +278,9 @@ async fn a_refused_notice_waits_again_and_leaves_once() {
     // Maintenance does not try a refusal again that says nothing about waiting.
     give(&actors.host, "s", "retry", &drain()).await;
     assert!(machine.settled().await.is_empty(), "sent by maintenance");
-    // As when its worker is there again, or the queue changes.
+    // As when its worker is there again.
     let rule = Rule::Drain {
-        by: Drain::Automatic,
+        by: Drain::WorkerBack,
         row: None,
         revive: true,
     };

@@ -290,6 +290,9 @@
   "components/server-routes/src/lib.rs": {
     "ordering:sessions": 2
   },
+  "components/server-runtime/src/actor_runtime/guard.rs": {
+    "call:note_runtime_incident": 1
+  },
   "components/server-runtime/src/server.rs": {
     "call:begin_turn_cache_reconcile": 1,
     "call:purge_deleted": 1,
@@ -3267,6 +3270,9 @@
   },
   "src/core/product_permissions.rs": {
     "ordering:settings": 1
+  },
+  "src/core/prompts_held.rs": {
+    "ordering:sessions": 1
   },
   "src/core/review_defaults.rs": {
     "call:create_folder_with_minter": 1,

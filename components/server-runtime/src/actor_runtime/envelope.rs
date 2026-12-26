@@ -335,6 +335,7 @@ impl Admitted {
         let meta = TurnMeta {
             component: Some(&turn.component),
             delivery: turn.delivery,
+            source: turn.source.clone(),
             record: Some(&self.record),
         };
         let receipt = home.commit_turn(&transition, meta)?;
