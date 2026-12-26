@@ -693,6 +693,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sessions_create_keeps_folder_machine() {
+        use crate::session_folders::defaults::DefaultKey;
+
+        let fixture = Fixture::new(Arc::new(crate::server::agent_api::Bridge)).await;
+        let state = &fixture.state;
+        let caller = fixture.add("caller", "codex", false).await;
+        let auth = identity(state, &caller, true).await.unwrap();
+        state
+            .hub
+            .sync_apply_as(
+                &web::folder_actor(state, &auth.principal),
+                "folders",
+                "create-work".into(),
+                "create",
+                &json!({"id":"work","name":"Work","defaults":{"machine":"other","project":"project"}}),
+            )
+            .unwrap();
+        let mut create = Apply {
+            name: "sessions.create".into(),
+            input: json!({"body":{"folder_id":"work"}}),
+        };
+        prepare_target(state, &caller, &auth, &mut create).await.unwrap();
+        let body = &create.input["body"];
+        let defaults = web::folder_defaults::resolve(state, &auth.principal, body["folder_id"].as_str()).unwrap();
+        let machine = web::folder_defaults::value(&defaults, DefaultKey::Machine);
+        assert_eq!(body["machine_id"].as_str().or(machine.as_deref()), Some("other"));
+        assert!(body["runtime_machine_id"].is_null());
+        assert!(body["cwd"].is_null());
+        assert_eq!(web::folder_defaults::value(&defaults, DefaultKey::Project).as_deref(), Some("project"));
+        assert!(!placement_stays_on(body, &caller.machine_id, &caller));
+    }
+
+    #[tokio::test]
     async fn prepare_target_records_agent_pin_and_rejects_conflicting_runtime() {
         let fixture = Fixture::with_pins(
             Arc::new(crate::server::agent_api::Bridge),
