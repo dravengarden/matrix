@@ -669,14 +669,106 @@ impl Store {
         step("after observation purge")?;
         sql::query(
             "DELETE FROM agent_api_operations
-            WHERE owner_user_id=$1 AND parent_session_id='' AND operation_id=$2",
+            WHERE owner_user_id=$1 AND parent_session_id='' AND operation_id IN ($2,$3)",
         )
         .bind(MARKS)
         .bind(name)
+        .bind(decision_key(id))
         .execute(&mut *tx)
         .await?;
         sql::commit(tx).await?;
         step("after purge mark removal")?;
         finish(ledger, id, pending).await
+    }
+}
+
+fn decision_key(id: &str) -> String {
+    format!("observation_decision:{id}")
+}
+
+impl Store {
+    /// Inspect the generation a person can choose for this parent. Does not
+    /// authorize a read from a restored Store or change either database.
+    ///
+    /// # Errors
+    /// When Home does not have a committed generation for this parent.
+    pub async fn observation_home_generation(&self, ledger: &Ledger, id: &str) -> Result<String> {
+        self.observation_pool()?;
+        let seen = witness(ledger, id).await?;
+        let Some(owner) = seen.owner.as_deref().and_then(|m| m.strip_prefix("home:")) else {
+            bail!("no Home observation generation")
+        };
+        Ok(owner.to_owned())
+    }
+
+    /// Explicit offline decision after restoring an older Store. The person
+    /// choosing Home must supply the exact generation they inspected. Record
+    /// the old mark and choice in the transaction that fences the restored rows.
+    ///
+    /// # Errors
+    /// Refuses a different generation, a missing parent or unreadable Home rows.
+    pub async fn accept_observation_home(
+        &self,
+        ledger: &Ledger,
+        id: &str,
+        chosen: &str,
+    ) -> Result<()> {
+        let _guard = OFFLINE.lock().await;
+        let pool = self.observation_pool()?;
+        let target = format!("home:{chosen}");
+        generation(&target)?;
+        let (session, look, expected) = (id.to_owned(), ledger.clone(), target.clone());
+        tokio::task::spawn_blocking(move || {
+            look.read(|db| {
+                let tx = db.unchecked_transaction()?;
+                let seen = Witness::read(&tx, &session)?;
+                ensure!(
+                    seen.owner.as_deref() == Some(expected.as_str()),
+                    "different Home observation generation"
+                );
+                seen.check(Some(&expected))?;
+                Rows::home(&tx, &session)?;
+                Ok(())
+            })
+        })
+        .await??;
+        self.fence_observations().await?;
+        let mut tx = sql::immediate(pool, "observations::accept_home").await?;
+        let presence: (bool, bool) = sql::query_as(crate::store::session_presence::LOOK)
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?;
+        ensure!(
+            presence == (true, false),
+            "missing or purged observation parent"
+        );
+        let name = key(id);
+        let prior: Option<String> = sql::query_scalar(
+            "SELECT request_hash FROM agent_api_operations
+            WHERE owner_user_id=$1 AND parent_session_id='' AND operation_id=$2",
+        )
+        .bind(MARKS)
+        .bind(&name)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if prior.as_deref() != Some(&target) {
+            let decision = serde_json::json!({"chosen":target,"previous":prior,
+                "at_ms":chrono::Utc::now().timestamp_millis()});
+            sql::query(PUT_MARK)
+                .bind(MARKS)
+                .bind(decision_key(id))
+                .bind(decision.to_string())
+                .execute(&mut *tx)
+                .await?;
+            step("after recording observation decision")?;
+            sql::query(PUT_MARK)
+                .bind(MARKS)
+                .bind(name)
+                .bind(target)
+                .execute(&mut *tx)
+                .await?;
+        }
+        sql::commit(tx).await?;
+        Ok(())
     }
 }

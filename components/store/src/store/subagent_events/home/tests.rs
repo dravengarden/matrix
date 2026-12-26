@@ -316,3 +316,80 @@ async fn purge_needs_a_receipt_and_retries_after_either_commit() {
         );
     }
 }
+
+#[tokio::test]
+async fn restored_parent_requires_an_explicit_recorded_generation_choice() {
+    use crate::store::preferences::faults::failing_at;
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::new(dir.path()).await;
+    let file = dir.path().join("older.sqlite");
+    host.db
+        .execute("VACUUM INTO ?", [file.to_str().unwrap()])
+        .unwrap();
+    let old = open_store(&file).await;
+    host.db
+        .execute(
+            "UPDATE subagent_events SET ts_ms=123 WHERE session_id='a'",
+            [],
+        )
+        .unwrap();
+    host.transfer(Home).await;
+    let generation = host
+        .store
+        .observation_home_generation(&host.ledger, "a")
+        .await
+        .unwrap();
+    host.transfer(Main).await;
+    host.transfer(Home).await;
+    let chosen = old
+        .observation_home_generation(&host.ledger, "a")
+        .await
+        .unwrap();
+    let read = || old.observation_snapshot(&host.ledger, "a");
+    let choose = || old.accept_observation_home(&host.ledger, "a", &chosen);
+    assert!(read().await.is_err());
+    assert!(
+        old.accept_observation_home(&host.ledger, "a", &generation)
+            .await
+            .is_err()
+    );
+    assert!(
+        old.accept_observation_home(&host.ledger, "b", &chosen)
+            .await
+            .is_err()
+    );
+    assert!(
+        failing_at("after recording observation decision", choose())
+            .await
+            .is_err()
+    );
+    assert!(read().await.is_err());
+    assert_eq!(old.mark(&decision_key("a")).await.unwrap(), None);
+    choose().await.unwrap();
+    let record = old.mark(&decision_key("a")).await.unwrap().unwrap();
+    let decision: serde_json::Value = serde_json::from_str(&record).unwrap();
+    assert_eq!(decision["chosen"], format!("home:{chosen}"));
+    assert!(decision["previous"].is_null());
+    assert!(decision["at_ms"].as_i64().unwrap() > 0);
+    assert_eq!(read().await.unwrap(), host.read().await.unwrap());
+    choose().await.unwrap();
+    assert_eq!(old.mark(&decision_key("a")).await.unwrap(), Some(record));
+    let restored = Connection::open(file).unwrap();
+    assert!(
+        restored
+            .execute(
+                "UPDATE subagent_events SET ts_ms=0 WHERE session_id='a'",
+                []
+            )
+            .is_err()
+    );
+    assert_eq!(
+        restored
+            .execute(
+                "UPDATE subagent_events SET ts_ms=0 WHERE session_id='b'",
+                []
+            )
+            .unwrap(),
+        1
+    );
+}
