@@ -46,6 +46,8 @@ mod source_tests {
                 "components/store/src/store/p10_management/profiles.rs",
                 // Names of the tables only. The move of a session leaves them alone.
                 "components/store/src/store/session_export.rs",
+                // Checks that returning Supply preserves every offering referenced by a Main tool grant.
+                "components/store/src/store/supply/home/rows.rs",
                 "components/store/src/store/supply/tool_grants.rs",
                 // Compiled for tests only.
                 "src/migration_policy.rs",
