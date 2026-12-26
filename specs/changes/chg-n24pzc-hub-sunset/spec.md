@@ -4730,7 +4730,7 @@ back. Its row in `sessions` still has the owner and the Machine.
 - An agent counts by its own account. A session without agents in the ledger has agent 1
   with the account of its row.
 - If the ledger is not open, contradicts the mark of a session, or has rows that cannot
-  be read, the account is off all the same, for new prompts, starts and leases, and stays
+  be read, or while every session is held, the account is off all the same, for new prompts, starts and leases, and stays
   off after a restart. The plan names each such session with an agent number that no agent has,
   so a release without this rule can read the plan and does not end it. The agents that are known
   are stopped. Until those sessions are settled the revocation is unfinished, and
@@ -4740,6 +4740,11 @@ back. Its row in `sessions` still has the owner and the Machine.
   stays open, because nobody can prove any more that its worker has ended.
 - No step that erases something on a Machine begins while one of them is open. This is also
   true for the browser profile of the account.
+- The profile stays only on a Machine where an agent, a subagent or a background command of
+  the account can still run. On all others it goes at once. The report says what it waits
+  for, and the next pass after the confirmed end of that removes it. No time limit does.
+- A damaged operation of another account does not stop the change of an agent. If it can be
+  the revocation of an account of that change, the change is refused.
 - **Order of the move:** a release with this rule has to be live for one full release
   before a session with a named account moves to an actor. The release before
   it does not look for agents in the ledger, so it would leave them out of a new plan. The
@@ -4756,7 +4761,11 @@ back. Its row in `sessions` still has the owner and the Machine.
 - Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::a_pending_change_to_the_account_stops_it_at_once_and_ends_the_revocation_later`
 - Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::a_deleted_session_with_unknown_agents_is_named`
 - Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::agents_in_a_ledger_that_does_not_fit_the_mark_are_unknown`
-- Verified-by: `test:components/server-accounts/src/server/standalone_browsers/lifecycle_tests.rs::a_profile_of_an_account_stays_while_the_agents_of_a_session_are_unknown`
+- Verified-by: `test:components/server-accounts/src/server/standalone_browsers/lifecycle_tests.rs::a_profile_of_an_account_stays_where_an_agent_can_still_run`
+- Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::a_machine_is_busy_with_whatever_runs_there`
+- Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::the_agents_of_all_sessions_are_unknown_while_every_session_is_held`
+- Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::a_mark_counts_also_when_the_ledger_has_no_parts`
+- Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::no_agent_changes_to_an_account_whose_revocation_is_damaged`
 - Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::a_plan_that_cannot_be_read_does_not_hold_up_the_others`
 - Verified-by: `test:components/server-accounts/src/server/provider_accounts/revocation/sandbox/tests.rs::no_sandbox_is_removed_while_the_agents_of_a_session_are_unknown`
 - Verified-by: `test:components/server-accounts/src/server/provider_accounts/revocation.rs::no_cleanup_begins_while_the_agents_of_a_session_are_unknown`
