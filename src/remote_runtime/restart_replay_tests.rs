@@ -17,6 +17,8 @@ use crate::core::{
 use crate::project_placement::{EgressConnection, RuntimeRestrictions, test_host};
 use crate::prompt_origin::DeliveryOrigin;
 
+mod disconnects;
+
 const ID: &str = "restored";
 const PROVIDERS: [&str; 2] = ["codex", "claude-code"];
 
