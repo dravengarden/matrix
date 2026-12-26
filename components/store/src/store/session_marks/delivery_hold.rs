@@ -45,6 +45,13 @@ const HOLDS: bool = cfg!(any(test, feature = "test-support"));
 /// Before the time of the hold, in the delivery hold of a session.
 pub const PREFIX: &str = "restore:";
 
+/// Whether this delivery hold is one of a restore. [`Store::release_restored`] alone ends
+/// it.
+#[must_use]
+pub fn is_restore_hold(hold: &str) -> bool {
+    hold.starts_with(PREFIX)
+}
+
 /// The key of [`Work`] in `settings`. `matrix operator` reads it from the file as well.
 pub const WORK: &str = "session_ledger:restored_work";
 
@@ -268,7 +275,7 @@ impl Store {
             let now = now.transpose().context("read a delivery hold")?;
             let now = now.as_ref().and_then(Value::as_str);
             let before = match now {
-                Some(other) if !other.starts_with(PREFIX) => Some(other.to_owned()),
+                Some(other) if !is_restore_hold(other) => Some(other.to_owned()),
                 _ => earlier.and_then(|it| it.before),
             };
             let mark = marks.get(&id);

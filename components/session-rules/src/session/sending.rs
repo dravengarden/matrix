@@ -633,15 +633,20 @@ impl Turn<'_> {
         self.request(request::Command::ReceiptsWritten);
     }
 
-    /// A request passes a pause, so none may stay. A prompt on its way may have
-    /// left before, and is not sent from here.
-    pub(super) fn after_hold(&mut self) {
+    /// Pause until a person resumes. A request passes a pause, so none may stay.
+    pub(super) fn wait_for_person(&mut self) {
         self.s.paused = true;
         (self.s.pause_reason).get_or_insert(PauseReason::MayHaveBeenSent);
         if let Some(head) = self.s.queue.first_mut() {
             head.request = None;
         }
         self.settle_requests();
+    }
+
+    /// A request passes a pause, so none may stay. A prompt on its way may have
+    /// left before, and is not sent from here.
+    pub(super) fn after_hold(&mut self) {
+        self.wait_for_person();
         if let Some(epoch) = self.s.sent.as_ref().map(|sent| sent.epoch) {
             // It is this one, so nothing refuses it.
             let _: Done = self.unconfirmed(epoch);
