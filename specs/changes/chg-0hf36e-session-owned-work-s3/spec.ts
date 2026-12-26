@@ -18,4 +18,11 @@ export default defineSpecChange({
     at: "2026-12-14T00:10:14.779Z",
     by: "draven <dravengarden@gmail.com>",
   },
+  amendments: [
+    {
+      reason: "Matrix runs only on SQLite. The recipe test-postgres is removed, so the change no longer names it as evidence.",
+      at: "2026-12-26T03:18:16.866Z",
+      priorDigest: "sha256:5b5d46d2987c69220f6f680c7ec2f994609ae0434f53d746ba94276fe188be26",
+    },
+  ],
 });
