@@ -351,6 +351,7 @@ mod tests {
         "components/store/src/store/policy_profiles/fence.rs",
         // Accounts lock the Machine and check its key in their own transactions.
         // They change with the registry.
+        "components/store/src/store/provider_accounts.rs",
         "components/store/src/store/provider_accounts/browser_pending_navigations.rs",
         "components/store/src/store/provider_accounts/browser_share_resets.rs",
         "components/store/src/store/provider_accounts/grants.rs",
@@ -370,8 +371,7 @@ mod tests {
         "components/store/src/store/session_dimensions.rs",
         // Sets the clock of the local Machine in a prepared database of the tests.
         "components/store/src/store/sqlite.rs",
-        // Compare the epoch in the transaction that takes the usage.
-        "components/store/src/store/usage/ingest.rs",
+        // Compares the epoch in the transaction that takes the usage.
         "components/store/src/store/usage/sqlite.rs",
     ];
 
