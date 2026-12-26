@@ -257,6 +257,7 @@ async fn pause_auto_delete_survives_restart_and_keeps_unknown_trash_and_alerts()
         crate::store::preferences::trash_retention_days(stored.as_ref()),
         37
     );
+    session_trash::tests::empty_inventory(state, "human");
     let deadline = at + 37 * 86_400_000;
     session_trash::retention_pass(state, deadline - 1).await;
     assert!(state.hub.session_is_trashed("human"));
@@ -293,7 +294,6 @@ async fn pause_auto_delete_survives_restart_and_keeps_unknown_trash_and_alerts()
             assert_eq!(old, state.hub.session_info(id).unwrap().meta.trashed_at_ms);
         }
     }
-    session_trash::tests::empty_inventory(state, "retired");
     session_trash::delete_now(state, "retired").unwrap();
     assert!(state.hub.session_info("retired").is_none());
     writer.finish().await;
