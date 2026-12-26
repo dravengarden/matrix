@@ -400,3 +400,65 @@ async fn registry_operations_refuse_wrong_generation_and_changed_grant_intent() 
         })
         .await
 }
+
+#[test]
+fn registry_operations_keep_rebound_login_and_cleared_renewal() -> Result<()> {
+    let earlier = r#"{"dispatch_registry_revision":4,"cancel_requested":true}"#;
+    let later = r#"{"dispatch_registry_revision":5,"cancel_requested":false}"#;
+    for (first, second) in [(earlier, later), (later, earlier)] {
+        let raw = merge_text("provider_login_operations", first, second)?;
+        let login = document(&raw)?;
+        assert_eq!(login["dispatch_registry_revision"], 5);
+        assert_eq!(login["cancel_requested"], true);
+    }
+    let observation = json!([OWNER, ACCOUNT, MACHINE, 1, "id", "failed", 20, 1, 0, 0, 0]);
+    let mut cleared = observation.clone();
+    cleared[6] = 10.into();
+    cleared[7] = 0.into();
+    cleared[8] = 20.into();
+    for (first, second) in [(&observation, &cleared), (&cleared, &observation)] {
+        let mut merged = first.as_array().unwrap().clone();
+        renewal(&mut merged, second.as_array().unwrap())?;
+        assert_eq!(merged[7], 0);
+        assert_eq!(merged[8], 20);
+    }
+    Ok(())
+}
+
+#[test]
+fn registry_operations_keep_latest_retirement_and_show_superseded_claim() -> Result<()> {
+    let snapshot = |id: &str, rev: u64| {
+        let mut rows: Rows = super::super::TABLES
+            .iter()
+            .map(|t| (t.name.into(), Vec::new()))
+            .collect();
+        let result = json!({"retirement":{"operation_id":id,"before_revision":rev}});
+        rows.get_mut("provider_account_operations")
+            .unwrap()
+            .push(vec![
+                json!(OWNER),
+                json!(SLOT),
+                json!(id),
+                json!(result.to_string()),
+            ]);
+        rows
+    };
+    let old = snapshot("old", 3);
+    let new = snapshot("new", 4);
+    let mut confirmed = old.clone();
+    confirmed
+        .get_mut("provider_account_operations")
+        .unwrap()
+        .clear();
+    for (first, second, side) in [(&old, &new, 0), (&new, &old, 1)] {
+        let joined = Tables::join(first.clone(), Some(second), &())?;
+        assert_eq!(joined, new);
+        assert_eq!(
+            Tables::loses(&joined, &[first, second]),
+            json!([{"side":side,"table":"provider_account_operations","row":0}])
+        );
+    }
+    assert_eq!(Tables::join(confirmed, Some(&old), &())?, old);
+    assert!(Tables::join(old, Some(&snapshot("different", 3)), &()).is_err());
+    Ok(())
+}

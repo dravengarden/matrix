@@ -273,10 +273,21 @@ fn merge_text(table: &str, a: &str, b: &str) -> Result<String> {
         }
         "provider_login_operations" => {
             flag(&mut out, &mut other, "cancel_requested")?;
+            // The first identity bind can advance this same login's admission.
+            let key = "dispatch_registry_revision";
+            if out[key] != other[key] {
+                if out[key].is_null() || other[key].is_null() {
+                    added(&mut out, &mut other, key)?;
+                } else {
+                    let left = out[key].as_i64().context("invalid login revision")?;
+                    let right = other[key].as_i64().context("invalid login revision")?;
+                    out[key] = left.max(right).into();
+                    other[key] = out[key].clone();
+                }
+            }
             for key in [
                 "dispatch_rejection",
                 "dispatch_recipient_fingerprint",
-                "dispatch_registry_revision",
                 "native_completion",
                 "native_logout",
                 "native_binding_revision",
@@ -445,7 +456,7 @@ fn renewal(a: &mut Row, b: &Row) -> Result<()> {
         merged[8] = number(a, 8)?.max(number(b, 8)?).into();
     }
     if number(&merged, 9)? > number(&merged, 3)?
-        || number(&merged, 8)? > number(&merged, 6)?
+        || number(&merged, 8)? >= number(&merged, 6)?
         || (same && chosen[6] == old[6] && old[7] == 0)
     {
         merged[7] = 0.into();
@@ -454,9 +465,38 @@ fn renewal(a: &mut Row, b: &Row) -> Result<()> {
     Ok(())
 }
 
+// A confirmed slot can reappear from an older Main. Keeping the original
+// operation ID makes a later confirmation a retry of that same retirement.
+// A new claim at a later profile revision supersedes the earlier slot.
+fn retirement_revision(row: &[Value]) -> Result<u64> {
+    let result = document(row[3].as_str().context("invalid retirement receipt")?)?;
+    let claim = &result["retirement"];
+    ensure!(
+        row[2].is_string() && claim["operation_id"] == row[2],
+        "retirement claim changed"
+    );
+    claim["before_revision"]
+        .as_u64()
+        .context("invalid retirement revision")
+}
+
 pub(super) fn merge(table: &Table, a: &mut Row, b: &Row) -> Result<()> {
     if table.name == "provider_native_login_renewals" {
         return renewal(a, b);
+    }
+    if table.name == "provider_account_operations"
+        && a[1]
+            .as_str()
+            .is_some_and(|slot| slot.starts_with("browser-retire:"))
+        && a[2] != b[2]
+    {
+        let old = retirement_revision(a)?;
+        let new = retirement_revision(b)?;
+        ensure!(new != old, "conflicting retirement claims at one revision");
+        if new > old {
+            a.clone_from(b);
+        }
+        return Ok(());
     }
     let last = a.len() - 1;
     ensure!(a[..last] == b[..last], "request identity differs");
