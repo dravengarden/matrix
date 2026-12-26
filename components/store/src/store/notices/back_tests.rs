@@ -395,6 +395,7 @@ async fn work_that_starts_during_the_way_back_stops_it_or_is_refused() {
             assert_eq!(back, !began, "{point}");
             assert_eq!(asked.step == Step::Done, back, "{point}");
             assert_eq!(host.takes(FENCED[0]), back, "{point}");
+        assert_eq!(host.takes(DEFINITION), back, "{point}");
             assert_eq!(dump(&host.db), before, "{point}");
         }
     }
@@ -416,6 +417,7 @@ async fn a_failed_way_back_is_known_and_tried_again() {
         let asked = failing_at(point, host.start()).await.unwrap();
         assert_eq!(asked.step == Step::Done, back, "{point}");
         assert_eq!(host.takes(FENCED[0]), back, "{point}");
+        assert_eq!(host.takes(DEFINITION), back, "{point}");
         assert_eq!(host.start().await.unwrap().step, Step::Done, "{point}");
         assert_eq!(host.store.work_place().await, DomainPlace::Main);
         assert_eq!(dump(&host.db), before, "{point}");
@@ -444,6 +446,7 @@ async fn a_killed_way_back_leaves_the_work_on_one_side() {
         let place = host.store.work_place().await;
         assert_eq!(place == DomainPlace::Main, back, "{point}");
         assert_eq!(host.takes(FENCED[0]), back, "{point}");
+        assert_eq!(host.takes(DEFINITION), back, "{point}");
         let step = if back { Step::Done } else { Step::Stopped };
         assert_eq!(host.start().await.unwrap().step, step, "{point}");
         assert_eq!(host.store.work_place().await, place, "{point}");

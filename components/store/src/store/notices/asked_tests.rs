@@ -23,6 +23,8 @@ const MARKED: &str = "INSERT INTO settings(key,value)
 const LEASES: &str = "CREATE TABLE IF NOT EXISTS core_session_leases(
         session_id TEXT, kind TEXT, work_id TEXT, state TEXT);
     CREATE TABLE IF NOT EXISTS core_session_notices(session_id TEXT, notice_id TEXT, state TEXT);";
+const DEFINITION: &str = "INSERT INTO subagent_definitions(parent_session_id,name,description,
+    system_prompt,created_at_ms,updated_at_ms) VALUES ('a','helper','help','look',1,1)";
 const WATCH: &str = "INSERT INTO peer_watches(sender,target,prompt,kind,started_at_ms,generation,
         sender_created_at_ms,target_created_at_ms) VALUES ('a','b','p','submit',1,'last',1,1)";
 
@@ -390,6 +392,7 @@ async fn a_killed_start_leaves_the_work_on_one_side() {
         let host = Host::open(dir.path()).await;
         let place = host.store.work_place().await;
         assert_eq!(place == DomainPlace::Home, there, "{point}");
+        assert_eq!(host.takes(DEFINITION), !there, "{point}");
         assert_eq!(host.session_rows(), rows, "{point}");
         let asked = host.start().await.unwrap();
         // A start that ended in its try may have ended because of it.
@@ -402,4 +405,38 @@ async fn a_killed_start_leaves_the_work_on_one_side() {
             assert_eq!(host.start().await.unwrap().step, Step::Done, "{point}");
         }
     }
+}
+
+/// Even a definition with no turns must stay with its parent. Exercise the race
+/// after preflight too, when the triggers exist but the mark is still absent.
+#[tokio::test]
+async fn managed_subagents_move_only_when_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::new(dir.path()).await;
+    host.ask(DomainPlace::Home).await.unwrap();
+    let file = dir.path().join("main.sqlite");
+    let insert = move || {
+        let db = Connection::open(&file).unwrap();
+        db.execute(DEFINITION, []).unwrap();
+    };
+    let reason = why(meanwhile_at("before the mark", insert, host.start()).await);
+    assert!(reason.contains("subagent_definitions"), "{reason}");
+    assert_eq!(host.store.work_place().await, DomainPlace::Main);
+    let removed = host.db.execute("DELETE FROM subagent_definitions", []);
+    assert_eq!(removed.unwrap(), 1);
+    host.goes(DomainPlace::Home).await;
+    assert!(!host.takes(DEFINITION));
+    for table in [
+        "subagent_definitions",
+        "subagent_sessions",
+        "subagent_turns",
+        "subagent_notices",
+    ] {
+        let triggers = "SELECT count(*) FROM sqlite_schema WHERE type='trigger'
+            AND tbl_name=?1 AND name IN (?1||'_moved_insert',?1||'_moved_update',?1||'_moved_delete')";
+        let count: i64 = host.db.query_row(triggers, [table], |r| r.get(0)).unwrap();
+        assert_eq!(count, 3, "{table}");
+    }
+    host.goes(DomainPlace::Main).await;
+    assert!(host.takes(DEFINITION));
 }

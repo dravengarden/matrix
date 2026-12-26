@@ -78,6 +78,7 @@ async fn a_copy_from_before_another_move_is_not_taken() {
                 let host = Host::open(other.path()).await;
                 let found = host.store.work_place().await;
                 assert_eq!(found, DomainPlace::Lost, "{place:?} with {a_home:?}");
+                host.store.calls_have_moved().await.unwrap_err();
                 has(&host.store, "newer").await.unwrap_err();
                 host.ask(DomainPlace::Main).await.unwrap_err();
             }
