@@ -38,12 +38,6 @@ pub(super) async fn installed(pool: &SqlitePool) -> Result<bool> {
     .await?)
 }
 
-pub(in crate::store) fn boundary(_point: &str) -> Result<()> {
-    #[cfg(test)]
-    crate::store::preferences::faults::hit(_point)?;
-    Ok(())
-}
-
 // Serialize with purge and other takers. Home's transaction uses only its
 // own connection. An interrupted acknowledgement leaves the original rows.
 pub(in crate::store) async fn complete(pool: &SqlitePool, home: &Home) -> Result<()> {
@@ -67,7 +61,8 @@ pub(in crate::store) async fn complete(pool: &SqlitePool, home: &Home) -> Result
             RETURNING dedupe_key,owner_user_id,session_id,category,destination,marker,due_at_ms,expires_at_ms,created_at_ms")
             .fetch_all(&mut *tx)
             .await?;
-        boundary("outbox cause committed")?;
+        #[cfg(test)]
+        crate::store::preferences::faults::hit("outbox cause committed")?;
         home.write::<Outbox, _>(move |db| {
             delivery_present(db)?;
             for row in rows {
@@ -76,10 +71,12 @@ pub(in crate::store) async fn complete(pool: &SqlitePool, home: &Home) -> Result
             Ok(())
         })
         .await?;
-        boundary("outbox home committed")?;
+        #[cfg(test)]
+        crate::store::preferences::faults::hit("outbox home committed")?;
 
         sql::commit(tx).await?;
-        boundary("outbox acknowledged")?;
+        #[cfg(test)]
+        crate::store::preferences::faults::hit("outbox acknowledged")?;
     }
     Ok(())
 }

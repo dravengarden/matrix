@@ -277,8 +277,9 @@ impl SqliteStorage {
             None => query.execute(&self.pool).await,
         }
         .context("INSERT notification intent")?;
+        #[cfg(test)]
         if home.is_some() {
-            handover::boundary("outbox before cause commit")?;
+            super::preferences::faults::hit("outbox before cause commit")?;
         }
         Ok(res.rows_affected() > 0)
     }
