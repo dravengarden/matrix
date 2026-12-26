@@ -101,3 +101,16 @@ its outputs and what it proves. Fleet decides on which machine it runs. An agent
 improve the scheduling, but may never reduce the required checks.
 
 - Verified-by: manual:In the review of a new or changed check, look for its inputs, its outputs and what it proves. In the review of a scheduling change, compare the list of required checks before and after.
+
+### req-cp1a07: No information may be lost
+
+Every prompt, notice, result or queued item Matrix accepts ends in exactly one
+visible state: delivered, waiting, or kept with its full text for a person.
+Nothing silently disappears after a crash, restart, reconnect, restore, account
+refusal or move to another Home.
+
+[Only a person may resend an item whose delivery is uncertain](../domains/execution/turns-steering-and-recovery.md#req-hd4k8w-an-accepted-prompt-survives-a-controller-crash).
+Every change that ends an item names where its text stays and tests that it
+can be read there in full.
+
+- Verified-by: manual:Accept an item of each kind and exercise each case above. Check for exactly one visible state and compare the retained text with the original. Lose the acknowledgement and verify that no second send occurs without a person choosing to send again.
