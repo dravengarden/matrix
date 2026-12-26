@@ -378,3 +378,91 @@ test("catalog readiness, platform, enabled publisher and missing signed componen
   });
   assertEquals(row?.active_acp_generation, "worker-generation");
 });
+
+test("history and unresolved operations use different immutable and live ordering", () => {
+  const install = { ...operation(1), created_at_ms: 10, updated_at_ms: 20 };
+  const uninstall = {
+    ...install,
+    kind: "uninstall",
+    initiator: "host_operator",
+    updated_at_ms: 10,
+  };
+  const newer = {
+    ...operation(2),
+    created_at_ms: 11,
+    updated_at_ms: 12,
+    initiator: "other_product",
+  };
+  const ops = [install, uninstall, newer];
+  const result = answer({
+    ...base,
+    query: {
+      ...query,
+      include_operations: true,
+      operations_limit: 2,
+      operations_window: { from_ms: 0, to_ms: 200, source: "retained", range: null },
+    },
+    history: ops.map((row) => ({ row, cursor: row.initiator })),
+    unresolved: ops,
+    unresolved_total: 9,
+  });
+  assertEquals(result.operations, [newer, uninstall]);
+  assertEquals(result.operations_next_cursor, "host_operator");
+  assertEquals(result.unresolved_operations, [install, newer, uninstall]);
+  assertEquals(result.omitted.operations, 7);
+  assertEquals(result.summary.operations_attention, 9);
+  assertEquals(result.summary.unresolved_operations, 9);
+  assert(result.truncated);
+});
+
+test("compact trims scalar values and preserves pre-filter status and offer counts", () => {
+  const title = "🚀".repeat(200);
+  const trailing = ["starting", "busy", "running", "exited", "crashed", "interrupted"].map(
+    (status, i) => ({
+      session_id: String(i),
+      title,
+      machine_id: "m",
+      provider: "test",
+      from_version: "1",
+      to_version: "2",
+      from_digest: digest("b"),
+      to_digest: digest("a"),
+      status,
+      when_idle: i % 2 === 0,
+      on_open: false,
+    }),
+  );
+  const result = answer({
+    ...base,
+    query: { ...query, compact: true },
+    trailing,
+    convergence_freeze: { frozen: true, reason: title, frozen_at_ms: 10 },
+  });
+  const { items, ...totals } = result.trailing_sessions;
+  assertEquals(totals, { total: 6, busy: 2, idle: 1, exited: 1, other: 2, when_idle: 3 });
+  assertEquals(items.length, 5);
+  assertEquals(items[0]?.title, "🚀".repeat(96) + "…");
+  assertEquals(items[0]?.from_digest, "b".repeat(12));
+  assertEquals(result.service.convergence_freeze.reason, "🚀".repeat(160) + "…");
+  assertEquals(result.omitted.trailing_sessions, 1);
+});
+
+test("a reconciliation fence overrides current and an in-progress fence overrides failure", () => {
+  const m = machine(2);
+  const result = answer({
+    ...base,
+    query: { ...query, status: "attention" },
+    machines: [m],
+    catalog: ids.map(release),
+    fences: [
+      { machine_id: m.id, plugin_id: "plugin-0", state: "needs_reconcile" },
+      { machine_id: m.id, plugin_id: "plugin-12", state: "uninstalling" },
+    ],
+  });
+  const rows = result.machines[0]?.plugins;
+  assertEquals(rows?.[0]?.plugin_id, "plugin-0");
+  assertEquals(rows?.[0]?.drift_status, "current");
+  assertEquals(rows?.find((p) => p.plugin_id === "plugin-12")?.drift_status, "uninstalling");
+  assertEquals(result.summary.blocked, 1);
+  assertEquals(result.summary.operations_attention, 1);
+});

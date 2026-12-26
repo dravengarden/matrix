@@ -245,5 +245,7 @@ export function plugins(
         requires_reconciliation: fence === "needs_reconcile",
       };
     })
-    .sort((a, b) => priority(b) === priority(a) ? compare(a.plugin_id, b.plugin_id) : priority(b) - priority(a));
+    .sort((a, b) =>
+      priority(b) === priority(a) ? compare(a.plugin_id, b.plugin_id) : priority(b) - priority(a),
+    );
 }
