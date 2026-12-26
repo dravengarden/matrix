@@ -194,6 +194,30 @@ fn commit_prompt(
     request: &EffectRequest,
     revision: i64,
 ) -> Result<()> {
+    let effects = [EffectIntent {
+        effect_id: &request.effect_id,
+        class: EffectClass::Unverifiable,
+        payload: &serde_json::to_vec(&request.payload)?,
+        reservation: 0,
+    }];
+    commit_state(home, state, &request.effect_id, revision, &effects)?;
+    let home_epoch = home.epoch()?;
+    let attempt = home.start_attempt(&Attempt {
+        effect_id: request.effect_id.clone(),
+        home_epoch,
+        attempt_generation: 0,
+    })?;
+    home.mark_may_have_sent(&attempt)?;
+    Ok(())
+}
+
+fn commit_state(
+    home: &mut HomeWriter,
+    state: &State,
+    op_id: &str,
+    revision: i64,
+    effects: &[EffectIntent<'_>],
+) -> Result<()> {
     let snapshot: Value = serde_json::from_slice(&snapshot::encode::<Session>(state)?)?;
     let home_epoch = home.epoch()?;
     home.commit(&Transition {
@@ -206,26 +230,15 @@ fn commit_prompt(
         actor: "session:s",
         home_epoch,
         expected_revision: revision,
-        op_id: &request.effect_id,
+        op_id,
         request_digest: [1; 32],
         created_at_ms: chrono::Utc::now().timestamp_millis(),
         state: &serde_json::to_vec(&json!({"state":snapshot}))?,
         messages: &[],
         wakes: &[],
         objects: &[],
-        effects: &[EffectIntent {
-            effect_id: &request.effect_id,
-            class: EffectClass::Unverifiable,
-            payload: &serde_json::to_vec(&request.payload)?,
-            reservation: 0,
-        }],
+        effects,
     })?;
-    let attempt = home.start_attempt(&Attempt {
-        effect_id: request.effect_id.clone(),
-        home_epoch,
-        attempt_generation: 0,
-    })?;
-    home.mark_may_have_sent(&attempt)?;
     Ok(())
 }
 
@@ -249,6 +262,10 @@ enum Mode {
     Policy,
     ClearAtGate,
     OutdatedAtGate,
+    StopAtGate,
+    CancelAtGate,
+    HoldAtGate,
+    OwnerAtGate,
     RestoreAtGate,
     RestoreAfterWrite,
     ChangeDuringAdmission(&'static str),
@@ -437,6 +454,34 @@ impl Transport for Fake {
                     .await
                     .unwrap();
             }
+            if matches!(
+                mode,
+                Mode::StopAtGate | Mode::CancelAtGate | Mode::HoldAtGate
+            ) {
+                ledger
+                    .write_async(WriteClass::Control, move |home| {
+                        let mut state = submitted();
+                        let sent = state.sent.as_mut().unwrap();
+                        sent.requested = false;
+                        match mode {
+                            Mode::StopAtGate => state.stop_asked = true,
+                            Mode::CancelAtGate => sent.cancelled = true,
+                            Mode::HoldAtGate => state.delivery_hold = Some("held".into()),
+                            _ => unreachable!(),
+                        }
+                        commit_state(home, &state, "stop-or-hold", 1, &[])
+                    })
+                    .await
+                    .unwrap();
+            }
+            if mode == Mode::OwnerAtGate {
+                ledger
+                    .core::<rows::SessionTables, _>(WriteClass::Control, |tx| {
+                        rows::give_back(tx, "s")
+                    })
+                    .await
+                    .unwrap();
+            }
             if mode == Mode::RestoreAtGate {
                 restore(&ledger).await;
             }
@@ -493,7 +538,10 @@ async fn clear(ledger: &Ledger) {
 }
 
 async fn handler(home: HomeWriter, dir: &Path, mode: Mode) -> Direct<Fake> {
-    let ledger = Ledger::start(home);
+    connected(Ledger::start(home), dir, mode).await
+}
+
+async fn connected(ledger: Ledger, dir: &Path, mode: Mode) -> Direct<Fake> {
     let store = Store::connect("sqlite::memory:", dir.join("artifacts"))
         .await
         .unwrap();
@@ -722,7 +770,7 @@ async fn lost_delivery_survives_return_and_an_older_main_view() -> Result<()> {
                 "another-effect",
                 false
             )?);
-            assert!(bridge_allowed(
+            assert!(!bridge_allowed(
                 tx,
                 "s",
                 "another",
@@ -1196,5 +1244,70 @@ async fn retained_handle_rejects_a_restore_even_after_another_start_observes_it(
     assert!(here.rows_now(|_, _| Ok(())).is_err());
     assert!(here.change(|_, _| Ok(())).await.is_err());
     assert!(!path.join("frames").exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_gate_checks_committed_stop_cancel_hold_and_owner_before_any_write() -> Result<()> {
+    for mode in [
+        Mode::StopAtGate,
+        Mode::CancelAtGate,
+        Mode::HoldAtGate,
+        Mode::OwnerAtGate,
+    ] {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path();
+        let d = handler(seed(path, false)?, path, mode).await;
+        let result = send(&d).await;
+        if mode == Mode::OwnerAtGate {
+            assert!(result.is_err());
+        } else {
+            let reply = result?;
+            assert_eq!(reply.outcome, EffectOutcome::NotApplied);
+            assert_eq!(reply.result[UNSTARTED], true);
+        }
+        assert_eq!(d.transport.admissions.load(Ordering::SeqCst), 1);
+        assert_eq!(d.transport.starts.load(Ordering::SeqCst), 0);
+        assert!(!path.join("frames").exists());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn unknown_command_holds_the_session_after_reconnect_and_restart() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path();
+    let d = handler(seed(path, false)?, path, Mode::Lost).await;
+    assert!(send(&d).await.is_err());
+    let mut reconnected = Some(connected(d.ledger.clone(), path, Mode::Normal).await);
+    drop(d);
+    for restart in [false, true] {
+        let d = if restart {
+            handler(open(path)?, path, Mode::Normal).await
+        } else {
+            reconnected.take().unwrap()
+        };
+        assert!(send(&d).await.is_err());
+        let access = PromptAccess::acquire(Some(&d.store), &d.ledger, "s", 1, true).await;
+        access
+            .here
+            .rows(|db, session| {
+                assert!(!Sends::available(
+                    db,
+                    session,
+                    "different",
+                    Some("new"),
+                    NEW_ID,
+                    true
+                )?);
+                Ok(())
+            })
+            .await?;
+        assert_eq!(d.transport.admissions.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            fs::read_to_string(path.join("frames"))?,
+            format!("handoff:{ID}\n")
+        );
+    }
     Ok(())
 }

@@ -42,6 +42,38 @@ impl CoreTables for Sends {
     "];
 }
 
+impl Sends {
+    /// A connection remembers commands only until it disconnects. On every
+    /// admission, including the first after startup, an unknown command holds
+    /// the whole session until the actor has evidence for that exact prompt.
+    /// A missing prompt row cannot release the hold. Even after `NoTrace`,
+    /// only a person with a fresh message and effect may reuse a parked item.
+    pub fn available(
+        db: &Connection,
+        session: &str,
+        item: &str,
+        cmid: Option<&str>,
+        effect: &str,
+        owner_request: bool,
+    ) -> Result<bool> {
+        Ok(db.query_row(
+            "SELECT NOT EXISTS(
+                SELECT 1 FROM core_delivery_sends s
+                LEFT JOIN core_session_prompts p ON p.effect_id=s.effect
+                   AND p.session_id=s.session AND p.generation=s.owner AND p.epoch=s.epoch
+                   AND p.item_id=s.item AND p.cmid IS s.cmid
+                WHERE s.session=?1 AND s.outcome!='refused'
+                  AND (s.outcome='unknown' OR s.effect=?4 OR s.cmid=?3 OR s.item=?2)
+                  AND (s.effect=?4 OR s.cmid=?3
+                    OR (s.outcome='unknown' AND
+                        (p.stage IS NULL OR p.stage NOT IN ('parked','delivered','ended')))
+                    OR (s.item=?2 AND NOT (?5 AND ?3 IS NOT NULL AND p.stage IS 'parked'))))",
+            (session, item, cmid, effect, owner_request),
+            |row| row.get(0),
+        )?)
+    }
+}
+
 pub type PromptRows = Here<Sends>;
 
 pub struct PromptAccess<'a> {

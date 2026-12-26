@@ -72,6 +72,7 @@ impl Flight {
             expected,
             command_id,
         };
+        flight.require_available(db)?;
         if let Some(reason) = flight.check(db)? {
             return Ok(Prepared::Known(super::unstarted(reason)));
         }
@@ -158,20 +159,26 @@ impl Flight {
         Ok(None)
     }
 
-    pub fn insert(&self, tx: &Connection) -> Result<()> {
+    fn require_available(&self, db: &Connection) -> Result<()> {
         let p = &self.prompt;
-        let t = &self.expected;
         ensure!(
-            available(
-                tx,
+            super::Sends::available(
+                db,
                 &p.session,
                 &p.item,
                 p.cmid.as_deref(),
                 &self.request.effect_id,
                 p.requested && p.by.is_owner()
             )?,
-            "item already sent or uncertain"
+            "session has an unresolved send or this prompt already left"
         );
+        Ok(())
+    }
+
+    pub fn insert(&self, tx: &Connection) -> Result<()> {
+        let p = &self.prompt;
+        let t = &self.expected;
+        self.require_available(tx)?;
         tx.execute(
             "INSERT INTO core_delivery_sends VALUES(?,?,?,?,?,?,?,?,?,?,'unknown',NULL)",
             (
@@ -231,27 +238,4 @@ fn check_owner(db: &Connection, p: &Prompt, part: u64) -> Result<()> {
         "session changed owner"
     );
     Ok(())
-}
-
-/// Both senders keep every old command blocked. `NoTrace` parks the old
-/// prompt, so a person can send its text under a new message and effect.
-pub(super) fn available(
-    db: &Connection,
-    session: &str,
-    item: &str,
-    cmid: Option<&str>,
-    effect: &str,
-    owner_request: bool,
-) -> Result<bool> {
-    Ok(db.query_row(
-        "SELECT NOT EXISTS(SELECT 1 FROM core_delivery_sends s
-         WHERE s.session=?1 AND s.outcome!='refused'
-         AND (s.effect=?4 OR s.cmid=?3 OR (s.item=?2 AND NOT (
-            ?5 AND ?3 IS NOT NULL AND EXISTS(
-              SELECT 1 FROM core_session_prompts p WHERE p.effect_id=s.effect
-              AND p.session_id=s.session AND p.generation=s.owner AND p.epoch=s.epoch
-              AND p.item_id=s.item AND p.cmid IS s.cmid AND p.stage='parked')))))",
-        (session, item, cmid, effect, owner_request),
-        |row| row.get(0),
-    )?)
 }

@@ -354,7 +354,7 @@ pub(super) fn bridge_allowed(
     }
     // Even after a return the bridge cannot retry an uncertain direct command.
     if installed("core_delivery_sends")? {
-        return record::available(db, session, item, cmid, effect, owner_request);
+        return Sends::available(db, session, item, cmid, effect, owner_request);
     }
     Ok(true)
 }
