@@ -70,7 +70,7 @@ pub trait ActorQueues: Send + Sync {
 }
 
 impl ActorHead {
-    pub(super) const fn goes(&self, waits: bool) -> bool {
+    pub(in crate::server) const fn goes(&self, waits: bool) -> bool {
         if self.requested {
             self.after_wait
         } else if self.refused {

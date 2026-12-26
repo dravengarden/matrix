@@ -20,18 +20,12 @@ pub(super) struct Scan {
     pub(super) completed: bool,
 }
 
-macro_rules! known {
-    ($created:literal) => {
-        concat!(
-            "SELECT f.turn_end_seq FROM turn_cache_facts f \
-             JOIN sessions s ON s.id = f.session_id \
-             WHERE s.id = $1 AND f.session_created_at_ms = ",
-            $created
-        )
-    };
-}
-pub(super) const KNOWN_PG: &str = known!("round(extract(epoch FROM s.created_at) * 1000)::bigint");
-pub(super) const KNOWN_SQLITE: &str = known!("s.created_at_ms");
+pub(super) const KNOWN_PG: &str = "SELECT f.turn_end_seq FROM turn_cache_facts f \
+     JOIN sessions s ON s.id = f.session_id \
+     WHERE s.id = $1 AND f.session_created_at_ms = \
+     round(extract(epoch FROM s.created_at) * 1000)::bigint";
+const KNOWN_SQLITE: &str = "SELECT turn_end_seq FROM turn_cache_facts \
+     WHERE session_id = $1 AND session_created_at_ms = $2";
 
 macro_rules! all {
     ($store:expr, $query:expr $(, $value:expr)*) => {
@@ -120,16 +114,33 @@ impl Store {
         } else {
             ProjectionMode::Replay
         };
-        self.sqlite()
-            .write_turn_cache_fact(session_id, &turn, mode)
-            .await
+        self.write_turn(session_id, turn, mode).await
     }
 
     /// Record the turns without a fact, before a clear or purge takes their rows
-    /// out of the ledger.
+    /// out of the ledger. When `evals.sqlite` cannot take them, they go to the
+    /// table of earlier releases in the main database: the next start copies it.
     pub(in crate::store) async fn project_missing_turns(&self, session_id: &str) -> Result<()> {
+        let Err(error) = self.keep_missing_turns(session_id, false).await else {
+            return Ok(());
+        };
+        tracing::warn!(
+            error = %format_args!("{error:#}"),
+            session = %session_id,
+            "the facts of turns go to the main database until the next start"
+        );
+        self.keep_missing_turns(session_id, true).await
+    }
+
+    async fn keep_missing_turns(&self, session_id: &str, in_main: bool) -> Result<()> {
+        let db = self.sqlite();
         let segments = self.agent_segments(session_id).await?;
-        let known = self.known_turns(session_id).await?;
+        // Evals may be unreadable. The copy keeps the facts that are there.
+        let known = if in_main {
+            self.known_turns_in(session_id, &[&db.pool]).await?
+        } else {
+            self.known_turns(session_id).await?
+        };
         let ends = Find {
             kinds: &[TURN_END],
             ..Find::default()
@@ -138,12 +149,19 @@ impl Store {
             let mut rows = self.transcript(session_id).await?;
             missing(&mut rows, &segments, &known, retained_since(), &ends).await?
         };
-        for turn in &turns {
-            let mode = ProjectionMode::BackfillMissing;
-            self.sqlite()
-                .write_turn_cache_fact(session_id, turn, mode)
-                .await?;
+        if turns.is_empty() {
+            return Ok(());
         }
+        let turns = turns.into_iter().map(|turn| (session_id.to_owned(), turn));
+        let ready = db
+            .ready_turn_facts(turns, ProjectionMode::BackfillMissing)
+            .await?;
+        let facts = if in_main {
+            &db.pool
+        } else {
+            self.turn_facts().await?.writer()
+        };
+        db.write_turn_facts(facts, &ready).await?;
         Ok(())
     }
 
@@ -180,9 +198,30 @@ impl Store {
         Ok(missing)
     }
 
+    /// Also those that only the main database has: who reads beside the Controller
+    /// copies nothing.
     async fn known_turns(&self, session_id: &str) -> Result<Vec<(i64,)>> {
-        let known = KNOWN_SQLITE;
-        Ok(all!(self, known, session_id)?)
+        let main = &self.sqlite().pool;
+        let places = [main, self.facts_beside(main).await?];
+        self.known_turns_in(session_id, &places).await
+    }
+
+    async fn known_turns_in(
+        &self,
+        session_id: &str,
+        places: &[&sqlx::SqlitePool],
+    ) -> Result<Vec<(i64,)>> {
+        let created: Option<i64> =
+            sql::query_scalar("SELECT created_at_ms FROM sessions WHERE id = $1")
+                .bind(session_id)
+                .fetch_optional(&self.sqlite().pool)
+                .await?;
+        let mut turns = Vec::new();
+        for place in places {
+            let known = sql::query_as::<_, (i64,)>(KNOWN_SQLITE).bind(session_id);
+            turns.extend(known.bind(created).fetch_all(*place).await?);
+        }
+        Ok(turns)
     }
 
     /// The turns without a fact in the next `limit` rows after the cursor. A

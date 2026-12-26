@@ -1,9 +1,11 @@
 //! A continuation remains beside its source in both sidebar orderings.
 mod fork_start;
 mod handoff_work;
+pub mod home;
 mod transfer_helpers;
 pub use fork_start::{COPY, FORK, marked_title};
 pub(in crate::core) use transfer_helpers::HandoffFences;
+pub use transfer_helpers::plan_fork_draft_copies;
 pub use transfer_helpers::{AdmittedQueuedConsume, CancelHandoffBegin, PendingTransferBegin};
 
 use super::session_parent::RestoredMarks;

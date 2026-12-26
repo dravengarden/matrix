@@ -8,6 +8,7 @@ fn enroll(url: &str, dir: &Path) -> MachineEnrollArgs {
         machine_id: "near".to_owned(),
         display_name: "Near".to_owned(),
         ttl_seconds: 60,
+        owner: machine_owner::Target::default(),
     }
 }
 
@@ -36,6 +37,7 @@ async fn the_machine_commands_leave_an_open_creation_to_the_server() {
         database_url: Some(url.clone()),
         data_dir: dir.path().to_owned(),
         machine_id: "near".to_owned(),
+        owner: machine_owner::Target::default(),
     };
     revoke_machine(revoke).await.unwrap();
     assert_eq!(seen().await, open);

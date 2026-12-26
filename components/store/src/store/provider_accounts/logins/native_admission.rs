@@ -3,6 +3,7 @@ use super::{NativeCompletion, Receipt, Registry, Result, Store};
 use crate::store::native_conversation_purges::writers::track_agent_session_id_change_sqlite as track_sq;
 use crate::store::observed_sql as sql;
 
+use crate::store::provider_accounts::registry_rows::{RegistryRow, RegistryRows as _};
 enum BindingUse<'a> {
     Latest,
     Insert(
@@ -802,9 +803,12 @@ impl Store {
         }
         {
             let mut tx = sql::begin(&self.sqlite().pool).await?;
-            let locked = sqlite_observe::query_origin("provider_accounts::native_admission", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
-            .bind(owner).execute(&mut *tx)).await?;
-            anyhow::ensure!(locked.rows_affected() == 1, "account_unavailable");
+            let locked = sqlite_observe::query_origin(
+                "provider_accounts::native_admission",
+                tx.lock_registry(owner),
+            )
+            .await?;
+            anyhow::ensure!(locked, "account_unavailable");
             if transition_is_saved(&mut tx, owner, &usage).await? {
                 action(None).await?;
                 sql::commit(tx).await?;
@@ -832,13 +836,7 @@ impl Store {
                 &completion.recipient_fingerprint,
             )
             .await?;
-            let value: String = sql::query_scalar(
-                "SELECT value FROM provider_account_registries WHERE owner_user_id=$1",
-            )
-            .bind(owner)
-            .fetch_one(&mut *tx)
-            .await?;
-            let registry: Registry = serde_json::from_str(&value)?;
+            let registry = RegistryRow::found(tx.registry_row(owner).await?)?.registry()?;
             anyhow::ensure!(
                 registry.accounts.iter().any(|account| account
                     .admits_binding(revision, registry.revision)

@@ -1,9 +1,9 @@
 //! Stable column order, with exact SQL text values (including JSON payloads)
 //! carried as strings. Nothing here parses a descriptor or an approval.
-use super::{Set, StorageBackend, Store, hex_sha256, sql};
+use super::{CoreTables as _, Set, StorageBackend, Store, hex_sha256, sql};
 use anyhow::{Context as _, Result, bail, ensure};
 use rusqlite::Connection;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct Table(pub &'static str, &'static str);
 
@@ -46,45 +46,133 @@ pub(super) const PORTOLAN: &[Table] = &[
 /// encoded as JSON arrays in the column order above.
 pub type Rows = BTreeMap<String, Vec<String>>;
 
-// A used proof is a replay guard, not an instruction to apply the change.
-// Keep the selected row on either unique-key collision. No proof is shown.
+type Revision = (String, String, i64);
+
+/// The two foreign keys across the Supply boundary. Re-read Main for each
+/// preview and confirmation while the operator holds both stores exclusively.
+#[derive(Default)]
+pub(in crate::store) struct References {
+    pub(super) agents: BTreeSet<Revision>,
+    grants: BTreeSet<Revision>,
+}
+
+impl References {
+    pub(super) async fn load<D: super::Domain>(store: &Store) -> Result<Self> {
+        if D::NAME != super::Supply::NAME {
+            return Ok(Self::default());
+        }
+        let StorageBackend::Sqlite(db) = &store.backend else {
+            bail!("a Home requires SQLite")
+        };
+        let mut tx = sql::begin(&db.pool).await?;
+        let agents = sql::query_as("SELECT owner_user_id,agent_id,revision FROM agent_revisions")
+            .fetch_all(&mut *tx)
+            .await?;
+        let grants = sql::query_as(
+            "SELECT DISTINCT owner_user_id,offering_id,offering_revision FROM specialized_tool_grants",
+        ).fetch_all(&mut *tx).await?;
+        sql::commit(tx).await?;
+        Ok(Self {
+            agents: agents.into_iter().collect(),
+            grants: grants.into_iter().collect(),
+        })
+    }
+
+    pub(super) fn check(&self, rows: &Rows) -> Result<()> {
+        // Both tables start with owner, ID and revision in the frozen column order.
+        fn revision(cells: &str) -> Result<Revision> {
+            let mut row: Vec<serde_json::Value> = serde_json::from_str(cells)?;
+            row.truncate(3);
+            Ok(serde_json::from_value(serde_json::Value::Array(row))?)
+        }
+        for cells in &rows["agent_offering_shortlists"] {
+            ensure!(
+                self.agents.contains(&revision(cells)?),
+                "a shortlist needs an agent revision missing from Main"
+            );
+        }
+        let mut needed = self.grants.clone();
+        for cells in &rows["offerings"] {
+            needed.remove(&revision(cells)?);
+        }
+        ensure!(
+            needed.is_empty(),
+            "a tool grant in Main needs a missing offering revision"
+        );
+        Ok(())
+    }
+}
+
+// Keep the projection text and delivery history private. Approval identifiers
+// and digests stay in the guarded tables, never in a copy or a preview.
+pub(super) fn portolan_copy(rows: &Rows) -> Result<serde_json::Value> {
+    let mut copy = facts(rows);
+    for table in ["portolan_outbox", "portolan_watermark"] {
+        copy[table] = serde_json::to_value(&rows[table])?;
+    }
+    if let Some(audit) = rows.get("portolan_audit") {
+        let mut history = Vec::new();
+        for row in audit {
+            let mut cells: Vec<serde_json::Value> = serde_json::from_str(row)?;
+            ensure!(cells.len() == 9, "unexpected audit columns");
+            cells[3] = serde_json::Value::Null;
+            cells[8] = serde_json::Value::Null;
+            history.push(cells);
+        }
+        copy["portolan_audit"] = serde_json::to_value(history)?;
+    }
+    Ok(copy)
+}
+
+fn uncertain(rows: &Rows) -> Result<bool> {
+    for row in &rows["portolan_watermark"] {
+        let [_, _, _, _, gap]: [i64; 5] = serde_json::from_str(row)?;
+        if gap != 0 {
+            return Ok(true);
+        }
+    }
+    for row in &rows["portolan_outbox"] {
+        let (_, _, pushed): (i64, Option<String>, i64) = serde_json::from_str(row)?;
+        if pushed == 0 {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub(super) fn join(mut kept: Rows, other: Option<&Rows>) -> Result<Rows> {
-    use std::collections::BTreeSet;
     let Some(approvals) = kept.get_mut("portolan_approvals") else {
         return Ok(kept);
     };
-    let mut proofs = BTreeSet::new();
-    let mut operations = BTreeSet::new();
-    let mut remember = |cells: &str| -> Result<bool> {
-        let (proof, owner, operation, _): (String, String, String, String) =
-            serde_json::from_str(cells)?;
-        Ok(proofs.insert(proof) && operations.insert((owner, operation)))
-    };
-    for row in &*approvals {
-        remember(row)?;
-    }
+    // A used proof is a replay guard. Either unique key must identify the
+    // same approval before a choice can be recorded.
     if let Some(other) = other {
-        for row in &other["portolan_approvals"] {
-            if remember(row)? {
-                approvals.push(row.clone());
-            }
-        }
+        let mut proofs = BTreeSet::new();
+        let mut operations = BTreeSet::new();
+        approvals.extend(other["portolan_approvals"].iter().cloned());
         approvals.sort();
+        approvals.dedup();
+        for row in approvals {
+            let (proof, owner, operation, _): (String, String, String, String) =
+                serde_json::from_str(row)?;
+            ensure!(
+                proofs.insert(proof) && operations.insert((owner, operation)),
+                "inconsistent spent approvals"
+            );
+        }
     }
-    // A push can have succeeded without its receipt. Mirror startup checks
-    // capture_gap before starting delivery. Never advance a cursor on a choice.
-    for row in &kept["portolan_outbox"] {
-        let (_, _, pushed): (i64, Option<String>, i64) = serde_json::from_str(row)?;
-        if pushed == 0 {
-            if let Some(mark) = kept
-                .get_mut("portolan_watermark")
-                .and_then(|marks| marks.first_mut())
-            {
-                let (id, accepted, exported, pushed, _): (i64, i64, i64, i64, i64) =
-                    serde_json::from_str(mark)?;
-                *mark = serde_json::to_string(&(id, accepted, exported, pushed, 1))?;
-            }
-            break;
+    // A push may have succeeded without its receipt on either side. Preserve
+    // uncertainty even when the selected history predates the first push.
+    if uncertain(&kept)? || other.map(uncertain).transpose()?.unwrap_or(false) {
+        let marks = kept
+            .get_mut("portolan_watermark")
+            .context("missing watermark table")?;
+        if marks.is_empty() {
+            marks.push("[1,0,0,0,1]".into());
+        } else {
+            let mut mark: [i64; 5] = serde_json::from_str(&marks[0])?;
+            mark[4] = 1;
+            marks[0] = serde_json::to_string(&mark)?;
         }
     }
     Ok(kept)
@@ -224,6 +312,17 @@ pub(super) async fn write_main<D: Set + super::Settle<Rows = Rows>>(
         bail!("a Home requires SQLite")
     };
     let mut tx = sql::immediate(&db.pool, "supply::home::write_main").await?;
+    // A choice archive may have been removed since the decision. Save the
+    // exact pair under the write lock before replacing the frozen rows.
+    let path = D::slot(store).looked().context("missing collection Home")?;
+    let old = collect::<D>(&mut tx).await?;
+    let copy = serde_json::json!({"domain":D::NAME, "generation": generation,
+        "at_ms":chrono::Utc::now().timestamp_millis(),
+        "main":D::copy(&old)?, "home":D::copy(rows)?});
+    tokio::task::spawn_blocking(move || {
+        crate::store::ledger_place::write_copy(&path, D::NAME, copy)
+    })
+    .await??;
     let drop_mark = format!("{DROP_MARK} AND request_hash=$3");
     let changed = sql::query(&drop_mark)
         .bind(MARKS)

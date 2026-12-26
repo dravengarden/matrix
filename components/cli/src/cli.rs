@@ -16,6 +16,8 @@ use clap::{Args, Parser, Subcommand};
 #[cfg(feature = "full")]
 pub mod cardea;
 #[cfg(feature = "full")]
+mod machine_owner;
+#[cfg(feature = "full")]
 pub mod model_audit;
 #[cfg(feature = "full")]
 pub mod transcript_check;
@@ -283,6 +285,8 @@ pub struct StoreCopyArgs {
 #[cfg(feature = "full")]
 #[derive(Args)]
 pub struct MachineEnrollArgs {
+    #[command(flatten)]
+    owner: machine_owner::Target,
     #[arg(long, env = crate::config::compat::env_name("MATRIX_DATABASE_URL", "COWBOY_DATABASE_URL"))]
     database_url: Option<String>,
     #[arg(long, env = crate::config::compat::env_name("MATRIX_DATA_DIR", "COWBOY_DATA_DIR"), default_value_os_t = crate::config::compat::service_data_dir())]
@@ -298,6 +302,8 @@ pub struct MachineEnrollArgs {
 #[cfg(feature = "full")]
 #[derive(Args)]
 pub struct MachineRevokeArgs {
+    #[command(flatten)]
+    owner: machine_owner::Target,
     #[arg(long, env = crate::config::compat::env_name("MATRIX_DATABASE_URL", "COWBOY_DATABASE_URL"))]
     database_url: Option<String>,
     #[arg(long, env = crate::config::compat::env_name("MATRIX_DATA_DIR", "COWBOY_DATA_DIR"), default_value_os_t = crate::config::compat::service_data_dir())]
@@ -337,13 +343,18 @@ pub struct IdentityArgs {
 }
 
 #[cfg(feature = "full")]
+fn auth_state_env() -> &'static str {
+    crate::config::compat::env_name("MATRIX_AUTH_STATE_DIR", "COWBOY_AUTH_STATE_DIR")
+}
+
+#[cfg(feature = "full")]
 #[derive(Args)]
 pub struct LoginArgs {
     /// Published HTTPS origin of the Matrix instance.
     pub origin: String,
 
     /// Override the private device-credential directory.
-    #[arg(long, env = crate::config::compat::env_name("MATRIX_AUTH_STATE_DIR", "COWBOY_AUTH_STATE_DIR"))]
+    #[arg(long, env = auth_state_env())]
     pub auth_state_dir: Option<PathBuf>,
 
     /// Name shown when approving this computer and in Account → Devices.
@@ -497,6 +508,19 @@ fn machine_database_url(database: Option<String>, root: &Path) -> anyhow::Result
 
 #[cfg(feature = "full")]
 async fn enroll_machine(args: MachineEnrollArgs) -> anyhow::Result<()> {
+    if args.owner.selected()? {
+        return args
+            .owner
+            .send(
+                &args.data_dir,
+                crate::store::machine_commands::Command::Enroll {
+                    machine_id: args.machine_id,
+                    display_name: args.display_name,
+                    ttl_seconds: args.ttl_seconds,
+                },
+            )
+            .await;
+    }
     let database_url = machine_database_url(args.database_url, &args.data_dir)?;
     let artifacts = args.data_dir.join("artifacts");
     let store = crate::store::Store::connect_beside_server(&database_url, artifacts).await?;
@@ -509,6 +533,17 @@ async fn enroll_machine(args: MachineEnrollArgs) -> anyhow::Result<()> {
 
 #[cfg(feature = "full")]
 async fn revoke_machine(args: MachineRevokeArgs) -> anyhow::Result<()> {
+    if args.owner.selected()? {
+        return args
+            .owner
+            .send(
+                &args.data_dir,
+                crate::store::machine_commands::Command::Revoke {
+                    machine_id: args.machine_id,
+                },
+            )
+            .await;
+    }
     let database_url = machine_database_url(args.database_url, &args.data_dir)?;
     let artifacts = args.data_dir.join("artifacts");
     let store = crate::store::Store::connect_beside_server(&database_url, artifacts).await?;

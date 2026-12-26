@@ -1418,6 +1418,73 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn pause_auto_delete_retained_approvals_are_history_only() {
+        let fixture = durable_fixture().await;
+        let state = &fixture.state;
+        let store = store(state);
+        let mut ids = Vec::new();
+        for name in ["undecided", "decided"] {
+            let (gate, id) = gate_preset(
+                state,
+                PARENT,
+                &request(name),
+                ("codex", "codex"),
+                "astra-max",
+                None,
+            )
+            .await
+            .unwrap();
+            assert_eq!(gate, Gate::Pending);
+            ids.push(id.unwrap());
+        }
+        decide_then_crash(state, &ids[1], Durable::Once).await;
+        store.execute_for_test("UPDATE managed_call_approvals SET created_at_ms=1, decided_at_ms=CASE WHEN state='decided' THEN 1 END, expires_at_ms=2, updated_at_ms=1").await.unwrap();
+        let approvals = &state.managed_calls.approvals;
+        assert_eq!(
+            approvals.project_decided(&row(state, &ids[1]).await),
+            Gate::Declined
+        );
+        store.expire_approvals(durable::now_ms()).await.unwrap();
+        let cutoff = durable::now_ms() - 7 * 86_400_000;
+        store
+            .execute_for_test(&format!(
+                "UPDATE managed_call_approvals SET updated_at_ms={}",
+                cutoff - 1
+            ))
+            .await
+            .unwrap();
+        forget_projection(state);
+        assert!(
+            recovery::recover(state, store, never_dispatch)
+                .await
+                .is_empty()
+        );
+        assert!(
+            recovery::sweep(state, store, never_dispatch)
+                .await
+                .is_empty()
+        );
+        assert_eq!(store.retained_terminal_approvals(cutoff).await.unwrap(), 2);
+        for (name, id) in ["undecided", "decided"].into_iter().zip(ids) {
+            let saved = row(state, &id).await;
+            assert_eq!(saved.state, ApprovalState::Expired);
+            assert_eq!(approvals.project_decided(&saved), Gate::Declined);
+            let (gate, next) = gate_preset(
+                state,
+                PARENT,
+                &request(name),
+                ("codex", "codex"),
+                "astra-max",
+                None,
+            )
+            .await
+            .unwrap();
+            assert_eq!(gate, Gate::Pending);
+            assert_ne!(next.unwrap(), id);
+        }
+    }
+
+    #[tokio::test]
     async fn pre_admission_deferred_call_recovers_idempotently_beyond_ttl() {
         let fixture = durable_fixture().await;
         let state = &fixture.state;
@@ -1512,7 +1579,7 @@ mod tests {
             Some(DeferredDispatchState::Pending)
         );
         // The next sweep (or restart) replays the admitted call idempotently.
-        let swept = recovery::sweep(state, &store, true, &dispatch).await;
+        let swept = recovery::sweep(state, &store, &dispatch).await;
         assert_eq!(
             swept,
             [(

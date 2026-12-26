@@ -5,8 +5,10 @@ use super::Store;
 use crate::store::observed_sql as sql;
 
 pub mod clears;
+pub(in crate::store) mod delivery;
 pub mod home;
 pub mod interactions;
+pub mod moving;
 pub mod order;
 pub mod rules;
 #[cfg(any(test, feature = "test-support"))]
@@ -455,4 +457,20 @@ pub(in crate::store) async fn collect_live_widget_references_sqlite(
     referenced: &mut std::collections::HashSet<String>,
 ) -> Result<()> {
     collect_live_widget_references!(pool, referenced)
+}
+
+impl Store {
+    pub(in crate::store) async fn home_widget_images(
+        &self,
+        referenced: &mut std::collections::HashSet<String>,
+    ) -> Result<()> {
+        let stay = self.stay::<home::WidgetTables>().await?;
+        if let Some(owner) = stay.home() {
+            let images = owner
+                .read::<home::WidgetTables, _>(|db| home::live_images(db, &moving::cas(db)?))
+                .await?;
+            referenced.extend(images);
+        }
+        Ok(())
+    }
 }

@@ -41,16 +41,16 @@ fn in_home(
         ensure!(mark.is_none() && returned.is_none(), "missing usage ledger");
         return Ok(None);
     };
-    let witness: Option<(String, Option<String>)> = db
-        .query_row(
-            "SELECT prepared,returned FROM core_usage_witness WHERE singleton=1",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?;
     if !moved {
+        let witness: Option<String> = db
+            .query_row(
+                "SELECT returned FROM core_usage_witness WHERE singleton=1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
         ensure!(
-            mark.is_none() && witness.as_ref().and_then(|w| w.1.as_deref()) == returned,
+            mark.is_none() && witness.as_deref() == returned,
             "usage return is not settled"
         );
         for table in [
@@ -65,14 +65,23 @@ fn in_home(
         }
         return Ok(None);
     }
-    let generation: String = db.query_row(
-        "SELECT generation FROM core_usage_moved WHERE singleton=1",
+    let (generation, restored): (String, Option<i64>) = db.query_row(
+        "SELECT generation,restored FROM core_usage_moved WHERE singleton=1",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let prepared: String = db.query_row(
+        "SELECT generation FROM core_begun_moves WHERE domain='usage'",
         [],
         |r| r.get(0),
     )?;
     ensure!(
+        !crate::file_origin::ledger_restored_since(db, home, restored)?,
+        "usage restore is not settled"
+    );
+    ensure!(
         !generation.is_empty()
-            && witness.as_ref().is_some_and(|w| w.0 == generation)
+            && prepared == generation
             && mark == Some(&format!("moved:{generation}")),
         "usage generation mismatch"
     );
@@ -161,17 +170,18 @@ async fn audit_usage_requires_matching_generation_even_when_empty() -> Result<()
     let read = async || store.audit_usage(home, "p", 5).await;
     let ledger = rusqlite::Connection::open(home.join("home.sqlite3"))?;
     ledger.execute_batch(
-        "CREATE TABLE core_usage_moved(singleton,generation);
-        CREATE TABLE core_usage_witness(singleton,prepared,returned);
+        "CREATE TABLE core_usage_moved(singleton,generation,restored);
+        CREATE TABLE core_begun_moves(domain,generation);
+        CREATE TABLE core_usage_witness(singleton,returned);
         CREATE TABLE core_usage_events(body,sequence);
         CREATE TABLE core_usage_producers(body);
         CREATE TABLE core_usage_execution(account);
-        INSERT INTO core_usage_witness VALUES(1,'a',NULL);",
+        INSERT INTO core_begun_moves VALUES('usage','a');",
     )?;
     assert!(read().await?.is_empty());
     store.set_mark("usage", Some("moving:a")).await?;
     assert!(read().await.is_err());
-    ledger.execute_batch("INSERT INTO core_usage_moved VALUES(1,'a')")?;
+    ledger.execute_batch("INSERT INTO core_usage_moved VALUES(1,'a',NULL)")?;
     assert!(read().await.is_err());
     store.set_mark("usage", Some("moved:old")).await?;
     assert!(read().await.is_err());
@@ -190,7 +200,7 @@ async fn audit_usage_requires_matching_generation_even_when_empty() -> Result<()
     assert!(read().await.is_err());
     ledger.execute_batch(
         "DELETE FROM core_usage_events; DELETE FROM core_usage_moved;
-        UPDATE core_usage_witness SET returned='a';",
+        INSERT INTO core_usage_witness VALUES(1,'a');",
     )?;
     assert!(read().await.is_err());
     store.set_mark("usage", None).await?;

@@ -6,15 +6,21 @@
 //! Trash after their outcome-aware TTL, and cleanly promote into ordinary human
 //! sessions when a person replies or files them into a workspace folder.
 
-use super::{Hub, Status, settings_keys};
+use super::{Hub, RetainedKey, settings_keys};
 use crate::model::TriggerSessionMeta;
 
-fn key(session_id: &str) -> String {
-    format!("{}{session_id}", settings_keys::SESSION_TRIGGER_PREFIX)
+pub mod rules;
+
+const PREFIX: &str = settings_keys::SESSION_TRIGGER_PREFIX;
+
+/// Only available while the queue import leaves the trigger in settings.
+#[must_use]
+pub fn retained_key() -> Option<RetainedKey> {
+    RetainedKey::from_prefix(PREFIX)
 }
 
-fn is_settled_outcome(outcome: &str) -> bool {
-    matches!(outcome, "resolved" | "suppressed")
+fn key(session_id: &str) -> String {
+    format!("{PREFIX}{session_id}")
 }
 
 impl Hub {
@@ -73,7 +79,7 @@ impl Hub {
             .settings_snapshot()
             .into_iter()
             .filter_map(|(k, v)| {
-                let id = k.strip_prefix(settings_keys::SESSION_TRIGGER_PREFIX)?;
+                let id = k.strip_prefix(PREFIX)?;
                 if v.is_null() {
                     return None;
                 }
@@ -106,16 +112,7 @@ impl Hub {
             let Some(session) = sessions.get(id) else {
                 continue;
             };
-            let meta = &session.meta;
-            if meta.closing || meta.trashed_at_ms.is_some() || meta.system {
-                continue;
-            }
-            let Some(trigger) = meta.trigger.as_ref() else {
-                continue;
-            };
-            if trigger.correlation_key.as_deref() == Some(trimmed)
-                && !is_settled_outcome(&trigger.outcome)
-            {
+            if rules::active(&session.meta, trimmed) {
                 return Some(id.clone());
             }
         }
@@ -130,19 +127,14 @@ impl Hub {
             .values()
             .filter_map(|session| {
                 let (meta, waits) = (&session.meta, self.waiting(session));
-                if meta.closing
-                    || meta.trashed_at_ms.is_some()
-                    || meta.system
-                    || waits.in_flight
-                    || meta.status == Status::Busy
-                    || (meta.status != Status::Exited
-                        && session.worker_background.pins() != Some(0))
-                    || waits.queued > 0
-                {
-                    return None;
-                }
-                let due = meta.trigger.as_ref()?.auto_trash_at_ms?;
-                (due <= now_ms).then(|| meta.id.clone())
+                rules::expired(
+                    meta,
+                    waits.in_flight,
+                    waits.queued,
+                    session.worker_background.pins(),
+                    now_ms,
+                )
+                .then(|| meta.id.clone())
             })
             .collect()
     }
