@@ -53,7 +53,7 @@ impl State {
         queue::Gate {
             status: self.status,
             // An unconfirmed prompt may still run, whatever the worker said.
-            free: self.flight.free() && !self.unconfirmed(),
+            free: self.flight.free() && !self.unconfirmed() && !self.unshown(),
             trashed: self.trash.refuses_work() || self.trash.closing,
             delivery_hold: self.delivery_hold.is_some(),
             clearing: self.clear.is_some(),
@@ -66,6 +66,15 @@ impl State {
     #[must_use]
     pub fn unconfirmed(&self) -> bool {
         (self.sent.as_ref()).is_some_and(|sent| sent.stage == Stage::Unconfirmed)
+    }
+
+    /// Whether the last prompt arrived and its turn is over, but nobody has said yet
+    /// whether the agent showed it. [`super::Command::Shown`] or
+    /// [`super::Command::NoTrace`] lets the next one go.
+    #[must_use]
+    pub fn unshown(&self) -> bool {
+        let over = |sent: &Sent| sent.stage == Stage::Delivered && sent.over;
+        self.sent.as_ref().is_some_and(over)
     }
 
     /// The head, if it left before and came back.
@@ -665,7 +674,7 @@ impl Turn<'_> {
         }
         // The queue goes on by the next drain.
         if over && self.fly(flight::Command::Over { epoch }).is_some() {
-            self.forget_sent();
+            self.turn_is_over();
         }
         Ok(())
     }
@@ -682,13 +691,14 @@ impl Turn<'_> {
             sent.over = true;
             return Ok(());
         }
-        if epoch.is_none() && self.s.sent.is_some() {
+        // One whose own turn is over says nothing about later work.
+        if epoch.is_none() && self.s.sent.is_some() && !self.s.unshown() {
             return Err(Refusal::NotCurrent);
         }
         let epoch = epoch.unwrap_or(self.s.flight.epoch);
         let over = flight::Command::Over { epoch };
         self.fly(over).ok_or(Refusal::NotCurrent)?;
-        self.forget_sent();
+        self.turn_is_over();
         self.drain_automatic();
         Ok(())
     }
@@ -853,6 +863,22 @@ impl Turn<'_> {
         if sent.item.kind == Kind::Supervised {
             return self.never_leaves(epoch);
         }
+        self.keep_sent(epoch, left_as, true)
+    }
+
+    /// Its message ID was used up before it left, so it cannot leave as it is.
+    pub(super) fn retired(&mut self, epoch: u64) -> Done {
+        if self.sent(epoch)?.item.kind == Kind::Supervised {
+            return self.never_leaves(epoch);
+        }
+        // Whoever cancelled it hears that it may still be sent, by a person.
+        self.unconfirmed(epoch)?;
+        // The ID can be that of another prompt, so an echo says nothing about it.
+        self.keep_sent(epoch, Vec::new(), false)
+    }
+
+    /// The prompt that left becomes a draft, and the next one may leave.
+    fn keep_sent(&mut self, epoch: u64, left_as: Vec<String>, sought: bool) -> Done {
         let Some(sent) = self.s.sent.take() else {
             return Err(Refusal::NotCurrent);
         };
@@ -864,7 +890,8 @@ impl Turn<'_> {
             by: None,
             ..sent.item
         });
-        self.parked(id, left_as, true);
+        self.parked(id, left_as, sought);
+        self.drain_automatic();
         Ok(())
     }
 
@@ -878,8 +905,61 @@ impl Turn<'_> {
         self.events.push(Event::Parked { id });
     }
 
+    /// The agent has the prompt on its way, so nobody needs its text any more. Its
+    /// turn may go on.
+    fn shown_on_its_way(&mut self, cmid: &str, origin: Option<&Origin>) -> bool {
+        let this = |sent: &&Sent| {
+            let its = origin.is_none_or(|by| sent.item.origin.as_ref() == Some(by));
+            sent.item.id == cmid || sent.item.cmid.as_deref() == Some(cmid) && its
+        };
+        let Some(sent) = self.s.sent.as_ref().filter(this) else {
+            return false;
+        };
+        let (epoch, stage) = (sent.epoch, sent.stage);
+        // It is this one, so nothing refuses it.
+        let _: Done = self.delivered(epoch);
+        // The word that it arrived still brings where its turn begins.
+        if stage == Stage::Leaving {
+            return true;
+        }
+        let Some(sent) = self.s.sent.take() else {
+            return true;
+        };
+        self.effects.push(Effect::Drop { id: sent.item.id });
+        if sent.over {
+            self.left.over.extend(sent.item.cmid);
+            self.drain_automatic();
+        } else {
+            // From here on the notice ends with the turn that runs.
+            self.left.joined.extend(sent.item.cmid);
+        }
+        true
+    }
+
+    /// It came back and waits to leave again, but the agent has it.
+    fn shown_in_queue(&mut self, cmid: &str, origin: Option<&Origin>) -> bool {
+        let at = self.s.queue.iter().position(|item| {
+            item.cmid.as_deref() == Some(cmid)
+                && origin.is_none_or(|by| item.origin.as_ref() == Some(by))
+                && !self.s.is_steered(&item.id)
+                && (self.s.editing.as_ref()).is_none_or(|open| open.id != item.id)
+        });
+        let Some(at) = at else {
+            return false;
+        };
+        let item = self.s.queue.remove(at);
+        self.s.came_back.take_if(|back| back.id == item.id);
+        self.dropped(&item);
+        self.left.joined.extend(item.cmid);
+        self.drain_automatic();
+        true
+    }
+
     /// See [`super::Command::Shown`].
     pub(super) fn shown(&mut self, cmid: &str, origin: Option<&Origin>) {
+        if self.shown_on_its_way(cmid, origin) || self.shown_in_queue(cmid, origin) {
+            return;
+        }
         let at = self.s.drafts.iter().position(|item| {
             let left = |draft: &Untouched| {
                 draft.id == item.id && draft.left_as.iter().any(|left| left == cmid)
@@ -979,11 +1059,23 @@ impl Turn<'_> {
         self.parked(id, left_as, sought);
     }
 
-    /// The turn is over, so its prompt needs no copy any more.
-    fn forget_sent(&mut self) {
-        // An unconfirmed prompt stays: an end may be that of an earlier turn.
-        let over = |sent: &mut Sent| sent.stage == Stage::Delivered;
-        if let Some(sent) = self.s.sent.take_if(over) {
+    /// The turn is over. That does not show that the agent had the prompt, so its
+    /// text stays until somebody has looked ([`State::unshown`]).
+    fn turn_is_over(&mut self) {
+        let joined = self.s.notices.iter().filter(|told| told.joined);
+        self.left
+            .over
+            .extend(joined.map(|told| told.notice.clone()));
+        // An unconfirmed prompt stays as it is: an end may be that of an earlier turn.
+        let arrived = |sent: &&mut Sent| sent.stage == Stage::Delivered;
+        let Some(sent) = self.s.sent.as_mut().filter(arrived) else {
+            return;
+        };
+        sent.over = true;
+        // The superagent never repeats one, so nobody looks for it.
+        if sent.item.kind == Kind::Supervised
+            && let Some(sent) = self.s.sent.take()
+        {
             self.effects.push(Effect::Drop { id: sent.item.id });
             self.left.over.extend(sent.item.cmid);
         }
@@ -1005,7 +1097,7 @@ impl Turn<'_> {
                 self.s.stop_asked = false;
             }
             if freed {
-                self.forget_sent();
+                self.turn_is_over();
                 self.drain_automatic();
             }
         }
@@ -1019,7 +1111,7 @@ impl Turn<'_> {
         let status = self.s.status;
         let idle = flight::Command::WorkerIdle { status, epoch };
         self.fly(idle).ok_or(Refusal::NotCurrent)?;
-        self.forget_sent();
+        self.turn_is_over();
         self.drain_automatic();
         Ok(())
     }
@@ -1029,12 +1121,12 @@ impl Turn<'_> {
         let changed = stop::StatusChanged { from, to, reason };
         let Ok(stopped) = stop::Stop::decide(&self.s.stop, changed, self.now) else {
             if self.fly(flight::Command::StoppedAfterFailure) == Some(true) {
-                self.forget_sent();
+                self.turn_is_over();
             }
             return;
         };
         if self.fly(flight::Command::StatusChanged { from, to }) == Some(true) {
-            self.forget_sent();
+            self.turn_is_over();
         }
         self.s.stop = stopped.state;
         if stopped.events.contains(&stop::Event::Failed(false))

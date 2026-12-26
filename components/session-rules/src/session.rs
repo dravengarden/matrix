@@ -82,7 +82,8 @@ pub struct Sent {
     /// Its sender took it back on the way. It does not return to the queue.
     #[serde(default)]
     pub cancelled: bool,
-    /// Its turn ended before the Machine's word came that it arrived.
+    /// Its turn ended. Before the word that it arrived, that may have been the end of
+    /// an earlier one; after it, see [`State::unshown`].
     #[serde(default)]
     pub over: bool,
 }
@@ -495,9 +496,13 @@ pub enum Command {
         reason: Option<String>,
     },
     /// The prompt certainly did not reach the agent, and there is nothing to
-    /// send again: it has no content, or its message ID was retired.
+    /// send again.
     Dropped {
         epoch: u64,
+        /// Its message ID may not be used any more. Its text becomes a draft that
+        /// only a person sends. Otherwise it had nothing to say.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        retired: bool,
     },
     /// Nobody knows whether the prompt left.
     Unconfirmed {
@@ -535,8 +540,10 @@ pub enum Command {
         #[serde(default)]
         sought: bool,
     },
-    /// The agent shows the prompt that left under this message ID, as one of
-    /// `origin` if that is still known. Its recovery draft goes, unless somebody changed it or holds it.
+    /// The agent shows the prompt that left under this message ID, or the item with
+    /// this ID, as one of `origin` if that is still known. Its text goes, also from
+    /// the queue, and its recovery draft unless somebody changed it or holds it. While the prompt still
+    /// leaves this only says that it arrived, so it is said again after that.
     Shown {
         cmid: String,
         origin: Option<Origin>,
@@ -989,7 +996,8 @@ impl Turn<'_> {
                 passes,
                 reason,
             } => self.returned(epoch, keeps_request, passes, reason),
-            Command::Dropped { epoch } => self.never_leaves(epoch),
+            Command::Dropped { epoch, retired } if retired => self.retired(epoch),
+            Command::Dropped { epoch, .. } => self.never_leaves(epoch),
             Command::Unconfirmed { epoch } => self.unconfirmed(epoch),
             Command::NoTrace { epoch, absent, own } => self.no_trace(epoch, &absent, own),
             Command::CameBack {
