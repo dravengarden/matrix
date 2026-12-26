@@ -190,7 +190,10 @@ impl<'a> Journal<'a> {
             let mut findings = response["findings"].clone();
             if let Some(items) = findings.as_array_mut() {
                 for (n, item) in items.iter_mut().enumerate() {
-                    if matches!(item["severity"].as_str(), Some("critical" | "high")) {
+                    if !matches!(item["severity"].as_str(), Some("medium" | "low")) {
+                        if !item.is_object() {
+                            *item = json!({"original":item});
+                        }
                         let id = format!("{index}/{n}");
                         item["finding_id"] = json!(id);
                         required.push(id);
@@ -218,6 +221,44 @@ impl<'a> Journal<'a> {
 
     pub fn required(&self) -> Result<Vec<String>> {
         Ok(self.prior(self.history.refusals.len())?.1)
+    }
+
+    pub fn pending(&self) -> Vec<(String, String)> {
+        self.history
+            .starts
+            .iter()
+            .filter(|s| s.decision.is_none())
+            .map(|s| (s.commit.clone(), s.call.clone()))
+            .collect()
+    }
+
+    // Reconcile only stored terminal results. No call can be created here.
+    pub fn recover_terminal(
+        &mut self,
+        call: &str,
+        account: &str,
+        result: Option<&Value>,
+        usable: bool,
+    ) -> Result<()> {
+        let Some(start) = self.history.starts.iter().find(|s| s.call == call) else {
+            anyhow::bail!("unknown review")
+        };
+        if start.decision.is_some() {
+            return Ok(());
+        }
+        let text = result
+            .filter(|r| r["truncated"] == false && r.get("release_error").is_none())
+            .and_then(|r| r["text"].as_str())
+            .filter(|s| serde_json::from_str::<Value>(s).is_ok_and(|v| v["verdict"].is_string()));
+        match text {
+            Some(text) => self.finish(call, account, text, usable),
+            None => self.finish(
+                call,
+                account,
+                r#"{"verdict":"unavailable","findings":[]}"#,
+                false,
+            ),
+        }
     }
 
     pub fn first_family(&self, commit: &str) -> Option<&str> {
@@ -290,6 +331,37 @@ impl<'a> Journal<'a> {
         // Until a verdict is durable, every start consumes a lost-review slot.
         self.save()?;
         Ok(slot)
+    }
+
+    // A refusal must survive a crash before the terminal call CAS. Only
+    // approvals wait for a successful CAS. No verdict remains a lost start.
+    pub fn before_terminal(
+        &mut self,
+        call: &str,
+        account: &str,
+        text: &str,
+        usable: bool,
+    ) -> Result<bool> {
+        let start = self
+            .history
+            .starts
+            .iter()
+            .find(|s| s.call == call)
+            .context("unknown review")?;
+        if let Some(Decision::Refused(saved)) = &start.decision {
+            ensure!(saved == text, "conflicting review replay");
+            // The previous rename may have succeeded but directory sync failed.
+            fs::File::open(self.dir)?.sync_all()?;
+            return Ok(false);
+        }
+        ensure!(start.decision.is_none(), "decision already recorded");
+        if usable && !account.is_empty() && approved(text, &self.prior(start.previous)?.1).is_ok() {
+            return Ok(true);
+        }
+        if serde_json::from_str::<Value>(text).is_ok_and(|v| v["verdict"].is_string()) {
+            self.finish(call, account, text, false)?;
+        }
+        Ok(false)
     }
 
     pub fn finish(&mut self, call: &str, account: &str, text: &str, completed: bool) -> Result<()> {

@@ -112,14 +112,29 @@ pub(super) async fn finish_turn(
         incomplete_review,
     )
     .or(binding_error);
-    let committed = advance_record(state, store, record, move |next| {
+    let outcome = move |next: &mut Record| {
         next.result = Some(result);
         apply_turn_outcome(next, code, error);
-    })
-    .await;
+    };
+    let committed = if release {
+        let mut candidate = record.clone();
+        outcome(&mut candidate);
+        let approval = match super::super::release::before_terminal(&candidate, &turn.final_text) {
+            Ok(approval) => approval,
+            Err(cause) => {
+                tracing::warn!(%cause,call=%record.call_id,"release review journal unavailable");
+                return Step::Wait(Duration::from_secs(1));
+            }
+        };
+        advance_record(state, store, record, move |next| *next = candidate)
+            .await
+            .filter(|_| approval)
+    } else {
+        advance_record(state, store, record, outcome).await
+    };
     if release
         && let Some(done) = committed
-        && let Err(cause) = super::super::release::finish(&done, &turn.final_text)
+        && let Err(cause) = super::super::release::commit_approval(&done, &turn.final_text)
     {
         tracing::warn!(%cause,call=%done.call_id,"release review did not produce a usable journal entry");
     }
