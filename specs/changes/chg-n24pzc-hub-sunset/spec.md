@@ -522,7 +522,7 @@ another release writes it. The numbers are in `components/store/src/ledger_forma
 | 11 | `CATALOG` | Catalog | 10 |
 | 12 | `INCIDENTS` | Incidents | 10 |
 | 13 | `SESSIONS` | Sessions are actors | 7 |
-| 14 | `GUARD` | The storm guard holds and slows lanes; in use with the first session | 7 |
+| 14 | `GUARD` | The storm guard holds and slows lanes; in use from the first attempt to move a session | 7 |
 | Provisional | `ACKNOWLEDGEMENTS` | Task acknowledgements | 9 |
 | Provisional | `WORK` | Notices, watches, background commands, browsers, calls, approvals and workflows, in one move | 9 |
 | Provisional | `WIDGETS` | Widgets | 10 |
