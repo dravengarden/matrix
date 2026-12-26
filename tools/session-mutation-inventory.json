@@ -1768,6 +1768,10 @@
   "components/store/src/store/copy.rs": {
     "call:begin_conn": 2
   },
+  "components/store/src/store/creation_receipts/home.rs": {
+    "call:close_domain": 1,
+    "call:move_domain": 2
+  },
   "components/store/src/store/creation_receipts.rs": {
     "call:cancel_session_policy": 1,
     "sql:insert_into:settings": 2,
