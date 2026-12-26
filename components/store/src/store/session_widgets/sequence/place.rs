@@ -303,10 +303,7 @@ impl Place<'_> {
     pub async fn images(&self) -> Result<HashSet<String>> {
         let mut images = HashSet::new();
         if let Some(ledger) = self.ledger {
-            for document in read(ledger, home::live_documents)? {
-                super::super::collect_document_references(&document, &mut images);
-            }
-            return Ok(images);
+            return read(ledger, home::live_images);
         }
         super::super::collect_live_widget_references_sqlite(&self.store.sqlite().pool, &mut images)
             .await?;

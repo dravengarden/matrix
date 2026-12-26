@@ -46,17 +46,27 @@ fn digest(name: &str) -> Result<String> {
     Ok(name[..64].to_ascii_lowercase())
 }
 
-fn directory_read(dir: &Path, name: &str) -> Result<Option<Vec<u8>>> {
-    let expected = digest(name)?;
+fn directory_file(dir: &Path, name: &str) -> Result<Option<File>> {
+    digest(name)?;
     let file = File::options()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(dir.join(name));
-    let mut file = match file {
+    let file = match file {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         other => other?,
     };
     ensure!(file.metadata()?.is_file(), "not an image file");
+    Ok(Some(file))
+}
+
+fn directory_read(dir: &Path, name: &str) -> Result<Option<Vec<u8>>> {
+    #[cfg(test)]
+    crate::store::preferences::faults::hit("whole image read")?;
+    let Some(mut file) = directory_file(dir, name)? else {
+        return Ok(None);
+    };
+    let expected = digest(name)?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;
     ensure!(hex_sha256(&bytes) == expected, "image digest mismatch");

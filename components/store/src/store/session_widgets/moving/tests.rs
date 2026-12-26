@@ -899,3 +899,57 @@ async fn committed_queue_survives_a_failed_widget_acknowledgement() -> Result<()
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn widget_choice_streams_full_rows_and_purges_each_session() -> Result<()> {
+    use crate::store::{Keep, ledger_place::copies};
+    let dir = tempfile::tempdir()?;
+    let h = Host::open(dir.path()).await?;
+    h.seed().await?;
+    let text = json!("z".repeat(16384)).to_string();
+    for i in 3..83 {
+        h.db.execute(
+            "INSERT INTO session_widgets VALUES('b',?,?,1,1,0,0,?,0,1)",
+            params![format!("doc{i}"), format!("w{i}"), text],
+        )?;
+    }
+    let copy = dir.path().join("older.sqlite");
+    h.db.execute("VACUUM INTO ?", [copy.to_str().unwrap()])?;
+    let old = store(&copy).await?;
+    h.take().await?;
+    assert!(old.locate_widgets(&h.home, &h.ledger).await.is_err());
+    let shown = old.widgets_doubt().await?.context("missing choice")?;
+    assert_eq!(shown["home"]["rows"]["more"], true);
+    assert_eq!(
+        shown["home"]["rows"]["documents"].as_array().unwrap().len(),
+        64
+    );
+    old.settle_widgets(Keep::Home, shown["accept"].as_str().unwrap())
+        .await?;
+    let receipt = old.last_choice::<WidgetTables>().await?.unwrap();
+    let manifest = Path::new(receipt["both_sides"].as_str().unwrap());
+    assert!(manifest.metadata()?.len() < 4096);
+    let (files, error) = copies::end_copies(&h.home, 0)?;
+    assert!(error.is_none());
+    assert_eq!(files.len(), 2);
+    for (file, sessions) in files {
+        assert_eq!(
+            sessions,
+            ["a".to_owned(), "b".to_owned()].into_iter().collect()
+        );
+        copies::forget_in_copy(&file, &["a".to_owned()].into_iter().collect())?;
+        let mut count = 0;
+        for row in std::io::BufRead::lines(std::io::BufReader::new(std::fs::File::open(file)?)) {
+            let Row::Document(doc) = serde_json::from_str(&row?)? else {
+                bail!("unexpected row")
+            };
+            assert_eq!(doc.session_id, "b");
+            if doc.widget_id.starts_with("doc") {
+                assert_eq!(doc.document, text);
+                count += 1;
+            }
+        }
+        assert_eq!(count, 80);
+    }
+    Ok(())
+}
