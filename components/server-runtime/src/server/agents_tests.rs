@@ -708,8 +708,7 @@ async fn api_key_accounts_refuse_every_agent_initiated_entry_point() -> Result<(
 
     // (c)(f) Managed calls and Route/auto selection never see the Provider.
 
-    // (d) Children of a session on the Account: subagents, swarm workers,
-    // workflows. The parent exists, but no child row or worker is created.
+    // (d) Swarm workers of a session on the Account. The parent exists, but no child row or worker is created.
     let parent = parent_on(state, "parent", "matrix-pi-anthropic", &account);
     assert_eq!(
         initiated::child_allowed(state, &parent)
@@ -718,15 +717,22 @@ async fn api_key_accounts_refuse_every_agent_initiated_entry_point() -> Result<(
             .code,
         "agent_initiated_use_denied"
     );
-    let sub: crate::server::subagents::StartSubagentRequest =
-        serde_json::from_value(json!({"prompt":"work","workspace":"share"}))?;
+    let sub = crate::server::subagents::StartSubagentRequest {
+        prompt: "work".into(),
+        role: None,
+        workspace: "share".into(),
+        model: None,
+        swarm: crate::runtime_wire::SwarmLaunchPolicy {
+            swarm_id: "swarm".into(),
+            coordinator_session_id: "parent".into(),
+            member_id: "member".into(),
+            member_name: "worker".into(),
+            depth: 1,
+            enable_write_tools: false,
+            enable_mcp_tools: false,
+        },
+    };
     let err = crate::server::subagents::start_subagent(state, "parent", "op-sub", sub)
-        .await
-        .unwrap_err();
-    assert_eq!(err.code, "agent_initiated_use_denied");
-    let flow: crate::server::workflows::StartWorkflowRequest =
-        serde_json::from_value(json!({"description":"flow","script":"1"}))?;
-    let err = crate::server::workflows::start_workflow(state, "parent", flow, "op-flow")
         .await
         .unwrap_err();
     assert_eq!(err.code, "agent_initiated_use_denied");

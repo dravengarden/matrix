@@ -1,6 +1,6 @@
 //! The same calls about approvals to a Store that has them, and to one whose rows have
 //! moved to `approvals:<parent>`.
-use super::{super::workflows::located, *};
+use super::{super::located::located, *};
 use crate::store::{
     ApprovalDecision, ApprovalDecisionInput, ApprovalNoticeInput, ApprovalNoticeOutcome,
     ApprovalScopeKind, DeferredSettlement, NewApproval, approval_notice_completion_id,
