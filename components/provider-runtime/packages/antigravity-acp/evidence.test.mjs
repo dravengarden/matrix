@@ -951,23 +951,29 @@ test("R2 hardening: concurrent AgyLog reads isolate offsets, short/shrunk reads 
     writeFileSync(file, firstLine);
     const log = new AgyLog(dir, 7777);
     const origRead = log.read.bind(log);
-    let releaseFirst;
-    const firstGate = new Promise((resolve) => {
-      releaseFirst = resolve;
-    });
+    const firstRead = Promise.withResolvers();
+    const resume = Promise.withResolvers();
     let calls = 0;
     log.read = async (from, to) => {
       const idx = ++calls;
       const text = await origRead(from, to);
-      if (idx === 1) await firstGate;
+      if (idx === 1) {
+        firstRead.resolve(true);
+        await resume.promise;
+      }
       return text;
     };
     const p1 = log.settle(0, "owner", "end_turn");
-    await new Promise((r) => setTimeout(r, 20));
-    appendFileSync(file, secondLine);
-    const p2 = log.settle(0, "child", "end_turn");
-    const s2 = await p2;
-    releaseFirst();
+    // Append only once the first read has its bytes, but before its settle returns.
+    let s2;
+    try {
+      const held = await Promise.race([firstRead.promise, p1]);
+      assert.equal(held, true, "the first settle returned before its read was held");
+      appendFileSync(file, secondLine);
+      s2 = await log.settle(0, "child", "end_turn");
+    } finally {
+      resume.resolve();
+    }
     const s1 = await p1;
     assert.equal(settledEndOffsetFor(s1), Buffer.byteLength(firstLine, "utf8"));
     assert.equal(settledEndOffsetFor(s2), Buffer.byteLength(firstLine + secondLine, "utf8"));

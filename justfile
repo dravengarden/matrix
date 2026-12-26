@@ -892,12 +892,8 @@ provider-antigravity-check: claude-remote-prepare
     p_other=$!
     node tools/run-sharded-node-test.mjs --shards 8 components/provider-runtime/packages/antigravity-acp/facade.test.mjs &
     p_facade=$!
-    # On a loaded host this file's concurrent-read test can deadlock: it assumes
-    # that its first read starts within 20 ms. The file is part of the component's
-    # release digest, so fix it there with the next release and drop the retry.
-    evidence=(node --import ./tools/register-memory-client.mjs --test --test-timeout=60000 components/provider-runtime/packages/antigravity-acp/evidence.test.mjs)
     status=0
-    "${evidence[@]}" || "${evidence[@]}" || status=$?
+    node --import ./tools/register-memory-client.mjs --test --test-timeout=60000 components/provider-runtime/packages/antigravity-acp/evidence.test.mjs || status=$?
     wait "$p_other" || status=$?
     wait "$p_facade" || status=$?
     if ((status != 0)); then exit "$status"; fi
