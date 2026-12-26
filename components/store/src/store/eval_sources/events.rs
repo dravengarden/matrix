@@ -11,7 +11,7 @@ use crate::{
 
 use super::super::super::{EvalSessionKey, canonical_json, now_ms, write_ledger};
 use super::super::{EventMapper, EventRow, TurnRow};
-use super::{EvalLedger, Store, millis, sql};
+use super::{Store, millis, sql};
 use crate::store::transcript_steps::{PROMPT, TURN_END};
 use crate::store::transcripts::{Find, Kind};
 

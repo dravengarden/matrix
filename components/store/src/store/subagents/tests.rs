@@ -635,14 +635,6 @@ async fn sqlite_subagents_conformance() {
     Box::pin(run_conformance("sqlite::memory:")).await;
 }
 
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_subagents_conformance() {
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL")
-        .expect("COWBOY_TEST_POSTGRES_URL must be set for postgres tests");
-    Box::pin(run_conformance(&url)).await;
-}
-
 fn worktree_fixture_git(repository: &std::path::Path, args: &[&str]) -> String {
     let output = std::process::Command::new("git")
         .current_dir(repository)
@@ -885,10 +877,4 @@ async fn run_trash_and_turn_target_contract(url: &str) {
 #[tokio::test]
 async fn sqlite_trash_and_turn_target_contract() {
     run_trash_and_turn_target_contract("sqlite::memory:").await;
-}
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres"]
-async fn postgres_trash_and_turn_target_contract() {
-    run_trash_and_turn_target_contract(&std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap()).await;
 }

@@ -100,7 +100,7 @@ fn migrations_are_inventoried() {
     for (db, manifest) in TABLES {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("migrations")
-            .join(if db == "postgres" { "" } else { db });
+            .join(db);
         let mut sql = fs::read_dir(root)
             .unwrap()
             .map(|e| e.unwrap().path())
@@ -115,7 +115,6 @@ fn migrations_are_inventoried() {
         }
         let historical = match db {
             "sqlite" => include_str!("sqlite_historical.txt"),
-            "postgres" => include_str!("postgres_historical.txt"),
             _ => "",
         };
         compare(tables(&sql), &format!("{manifest}{historical}"));

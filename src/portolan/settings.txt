@@ -69,3 +69,4 @@ session_waiting_moves:
 session_workflow_agent_identity:
 session_workflow_agent_policy:
 transcript_anchors.calls_since_admission
+unavailable_domain:

@@ -522,6 +522,7 @@ another release writes it. The numbers are in `components/store/src/ledger_forma
 | 11 | `CATALOG` | Catalog, read only. No release writes it, see `CATALOG_MOVE` | 10 |
 | 12 | `INCIDENTS` | Incidents | 10 |
 | 13 | `SESSIONS` | Sessions are actors | 7 |
+| 14 | `GUARD` | The storm guard holds and slows lanes; in use from the first attempt to move a session | 7 |
 | Provisional | `ACKNOWLEDGEMENTS` | Task acknowledgements | 9 |
 | Provisional | `WORK` | Notices, watches, background commands, browsers, calls, approvals and workflows, in one move | 9 |
 | Provisional | `WIDGETS` | Widgets | 10 |
@@ -529,7 +530,7 @@ another release writes it. The numbers are in `components/store/src/ledger_forma
 
 13 had a reader first, which runs the actors of sessions and moves none. The release
 that writes it moves none by itself either: only `matrix operator session-moves` does,
-and it answers `rollback_release_unverified` until the floor of the host is 13. That
+and it answers `rollback_release_unverified` until the floor of the host is 14. That
 floor also means that an unreadable ledger holds every session.
 
 Reader N reads every format up to N, so a kind gets its number only when its reader
@@ -5932,6 +5933,7 @@ Every domain that moves with a generation uses the choice above, also the catalo
 - Verified-by: `test:components/store/src/store/ledger_place/model_tests.rs::a_choice_is_refused_after_a_change_and_during_work`
 - Verified-by: `test:components/store/src/store/ledger_place/model_tests.rs::no_domain_has_forgotten_a_table`
 - Verified-by: `test:components/store/src/store/ledger_place/model_tests.rs::a_domain_does_not_move_with_another_fence`
+- Verified-by: `test:components/store/src/store/ledger_place/model_tests.rs::a_move_that_is_not_allowed_changes_no_schema`
 - Verified-by: `test:components/store/src/store/ledger_place/model_tests.rs::a_domain_without_generations_takes_no_other_along`
 - Verified-by: `test:components/store/src/store/ledger_place/model_tests.rs::a_purge_goes_through_after_the_move`
 - Verified-by: `test:components/store/src/store/ledger_place/model_tests.rs::a_purge_goes_through_after_a_choice`

@@ -38,9 +38,3 @@ async fn assert_durable_boundary(store: &Store) {
 async fn sqlite_latest_context_boundary_is_durable() {
     assert_durable_boundary(&test_support::sqlite().await.store).await;
 }
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_latest_context_boundary_is_durable() {
-    assert_durable_boundary(&test_support::postgres().await.store).await;
-}

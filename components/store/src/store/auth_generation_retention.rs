@@ -170,13 +170,6 @@ mod tests {
         session_auth_generation_retention_contract("sqlite::memory:").await;
     }
 
-    #[tokio::test]
-    #[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
-    async fn postgres_session_auth_generation_retention() {
-        let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated database URL");
-        session_auth_generation_retention_contract(&url).await;
-    }
-
     #[allow(clippy::too_many_lines)] // One cross-backend admission fixture and its transitions.
     async fn native_auth_generation_retention_contract(url: &str) {
         use crate::provider_account::{NativeIdentity, NativeProfileReceipt};
@@ -293,13 +286,6 @@ mod tests {
     async fn sqlite_native_auth_generation_retention() {
         native_auth_generation_retention_contract("sqlite::memory:").await;
     }
-
-    #[tokio::test]
-    #[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
-    async fn postgres_native_auth_generation_retention() {
-        let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated database URL");
-        native_auth_generation_retention_contract(&url).await;
-    }
 }
 
 #[cfg(test)]
@@ -326,13 +312,4 @@ async fn retired_agents_pin_their_auth_generation_contract(url: &str) {
 #[tokio::test]
 async fn retired_agents_pin_their_auth_generation() {
     retired_agents_pin_their_auth_generation_contract("sqlite::memory:").await;
-}
-#[cfg(test)]
-#[tokio::test]
-#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
-async fn postgres_retired_agents_pin_their_auth_generation() {
-    retired_agents_pin_their_auth_generation_contract(
-        &std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap(),
-    )
-    .await;
 }

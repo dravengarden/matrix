@@ -149,17 +149,6 @@ async fn sqlite_resolution_atomicity_races_and_corruption() {
 }
 
 #[tokio::test]
-#[ignore = "requires the owned isolated PostgreSQL fixture"]
-async fn postgres_resolution_atomicity_races_and_corruption() {
-    let root = tempfile::tempdir().unwrap();
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated PostgreSQL fixture");
-    let store = Store::connect(&url, root.path().join("artifacts"))
-        .await
-        .unwrap();
-    contract(&store).await;
-}
-
-#[tokio::test]
 async fn sqlite_restart_retains_schema_two_audit_without_clearing_namespace() {
     let root = tempfile::tempdir().unwrap();
     let url = format!("sqlite://{}", root.path().join("bindings.sqlite").display());

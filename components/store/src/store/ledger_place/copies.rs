@@ -158,10 +158,8 @@ pub(in crate::store) fn forget_in_copy(path: &Path, gone: &BTreeSet<String>) -> 
     let Some(mut copy) = read(path)? else {
         return Ok(());
     };
-    if !take_out(&mut copy, gone) {
-        fs::remove_file(path)?;
-    } else {
-        // Without a time, so that the next pass removes one that a crash has left.
+    if take_out(&mut copy, gone) {
+        // A crash can leave it. Half of one has no time, so the next pass removes it.
         let new = path.with_extension("new");
         match fs::remove_file(&new) {
             Err(error) if error.kind() != ErrorKind::NotFound => return Err(error.into()),
@@ -169,6 +167,8 @@ pub(in crate::store) fn forget_in_copy(path: &Path, gone: &BTreeSet<String>) -> 
         }
         store(&new, &copy)?;
         fs::rename(&new, path)?;
+    } else {
+        fs::remove_file(path)?;
     }
     sync(directory)
 }

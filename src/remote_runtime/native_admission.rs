@@ -837,16 +837,36 @@ fn schedule_reset_persistence_retry(shared: &Shared, session_id: &str) {
     });
 }
 
+/// What becomes of the command of the reload `operation`, which storage did not
+/// take. Another one to the same release may have begun meanwhile. A denial
+/// cancels by release, so it would hit that one; the command waits until the
+/// declaration of the newer one replaces it.
+fn refused_reload(shared: &Shared, session: &StartSession, operation: &str) -> SendOutcome {
+    let target = (
+        session.provider_version.as_str(),
+        session.provider_generation_digest.as_str(),
+    );
+    if shared
+        .hub
+        .has_another_reload_to(&session.session_id, operation, target)
+    {
+        SendOutcome::Skipped
+    } else {
+        SendOutcome::Denied
+    }
+}
+
 /// Reconcile an ambiguous `ReloadProviderWithRollback` error against live SQL
 /// by durable `operation_id` before deciding whether Hub should proceed or
 /// revert (R3-H8).
 async fn reconcile_unknown_reload_commit(
     shared: &Shared,
-    session_id: &str,
-    expected_target: (&str, &str),
+    session: &StartSession,
+    operation: &str,
     rollback_key: &str,
     reason: &str,
 ) -> Option<SendOutcome> {
+    let session_id = session.session_id.as_str();
     let store = shared
         .native_store
         .lock()
@@ -868,7 +888,7 @@ async fn reconcile_unknown_reload_commit(
         Ok(Some((durable_version, durable_digest, _auth_gen, durable_setting))) => {
             match shared.hub.reconcile_provider_reload_commit_from_store(
                 session_id,
-                expected_target,
+                operation,
                 &durable_version,
                 &durable_digest,
                 durable_setting.as_ref(),
@@ -882,10 +902,12 @@ async fn reconcile_unknown_reload_commit(
                     );
                     shared
                         .hub
-                        .rollback_uncommitted_provider_reload(session_id, expected_target);
-                    Some(SendOutcome::Denied)
+                        .rollback_uncommitted_provider_reload(session_id, operation);
+                    Some(refused_reload(shared, session, operation))
                 }
-                crate::core::CommitReconcile::Superseded => Some(SendOutcome::Denied),
+                crate::core::CommitReconcile::Superseded => {
+                    Some(refused_reload(shared, session, operation))
+                }
             }
         }
         Ok(None) => Some(SendOutcome::Denied),
@@ -929,26 +951,26 @@ async fn confirm_reset_persistence_before_send(
                         .then_some(SendOutcome::Skipped)
                 }
                 crate::core::ReloadCommitOutcome::PendingRetry => Some(SendOutcome::Skipped),
-                crate::core::ReloadCommitOutcome::DefinitivelyRejected(error) => {
+                crate::core::ReloadCommitOutcome::DefinitivelyRejected { operation, reason } => {
                     tracing::warn!(
                         session = %session.session_id,
-                        %error,
+                        error = %reason,
                         "atomic Provider reload transaction definitively rejected; reverting Hub"
                     );
                     shared
                         .hub
-                        .rollback_uncommitted_provider_reload(&session.session_id, target);
-                    Some(SendOutcome::Denied)
+                        .rollback_uncommitted_provider_reload(&session.session_id, &operation);
+                    Some(refused_reload(shared, session, &operation))
                 }
                 crate::core::ReloadCommitOutcome::Unknown {
+                    operation,
                     rollback_key,
                     reason,
-                    ..
                 } => {
                     if let Some(outcome) = reconcile_unknown_reload_commit(
                         shared,
-                        &session.session_id,
-                        target,
+                        session,
+                        &operation,
                         &rollback_key,
                         &reason,
                     )
@@ -3181,7 +3203,7 @@ mod tests {
         assert_eq!(
             hub.reconcile_provider_reload_commit_from_store(
                 &initial.id,
-                ("2.0.0", "sha256:v2"),
+                &hub.provider_reload_operation(&initial.id).unwrap(),
                 &durable_ver,
                 &durable_digest,
                 durable_setting.as_ref(),
@@ -3250,12 +3272,82 @@ mod tests {
         assert_eq!(
             hub2.reconcile_provider_reload_commit_from_store(
                 &initial2.id,
-                ("2.0.0", "sha256:v2"),
+                &hub2.provider_reload_operation(&initial2.id).unwrap(),
                 &dv2,
                 &dd2,
                 ds2.as_ref(),
             ),
             crate::core::CommitReconcile::NotCommitted
         );
+    }
+
+    /// The answer to a reload may come when a person has ended it and begun
+    /// another one, also to the same release.
+    #[tokio::test]
+    async fn a_late_refusal_spares_the_reload_that_came_after() {
+        use crate::core::StoreWrite;
+        const S: &str = "s";
+        const NEW: (&str, &str) = ("3.6.58", "sha256:new");
+        let health = Arc::new(crate::core::PersistenceHealth::default());
+        let (sink, mut writes) = crate::core::StoreSink::channel(64, health);
+        let (hub, runtime, worker, _, behavior) = super::super::named_reload_fixture(S, Some(sink));
+        let mut begin = || {
+            let expected = hub.session_info(S).unwrap().meta;
+            let carry = crate::core::NamedReleaseCarry {
+                session_id: S.into(),
+                auth_generation: 2,
+                version: NEW.0.into(),
+                digest: NEW.1.into(),
+            };
+            hub.begin_provider_reload(&expected, NEW.0, NEW.1, &behavior, false, Some(&carry))
+                .unwrap();
+            let ack = loop {
+                if let StoreWrite::ReloadProviderWithRollback { ack_id, .. } =
+                    writes.try_recv().unwrap()
+                {
+                    break ack_id.unwrap();
+                }
+            };
+            (hub.provider_reload_operation(S).unwrap(), ack)
+        };
+        let mut session = worker.launch.clone().unwrap();
+        session.adopt_only = true;
+        session.provider_version = NEW.0.into();
+        session.provider_generation_digest = NEW.1.into();
+        let command = CoreCommand::EnsureSession { session };
+        let acks = hub.store_ack_sink();
+
+        let (first, first_ack) = begin();
+        let send = confirm_reset_persistence_before_send(&runtime.shared, None, &command);
+        tokio::pin!(send);
+        assert!(futures::poll!(&mut send).is_pending());
+        hub.set_status(S, crate::core::Status::Running, None);
+        let (second, second_ack) = begin();
+        assert_ne!(first, second);
+
+        acks.complete(first_ack, Ok(false));
+        assert_eq!(send.await, Some(SendOutcome::Skipped));
+        assert_eq!(hub.provider_reload_operation(S), Some(second.clone()));
+        // Nor does what storage has now decide the second by the name of the first.
+        assert_eq!(
+            hub.reconcile_provider_reload_commit_from_store(
+                S,
+                &first,
+                "3.6.56",
+                "sha256:old",
+                None
+            ),
+            crate::core::CommitReconcile::Superseded
+        );
+        assert!(!hub.rollback_uncommitted_provider_reload(S, &first));
+        assert_eq!(hub.provider_reload_operation(S), Some(second));
+
+        // Its own refusal ends it.
+        acks.complete(second_ack, Ok(false));
+        assert_eq!(
+            confirm_reset_persistence_before_send(&runtime.shared, None, &command).await,
+            Some(SendOutcome::Denied)
+        );
+        assert_eq!(hub.provider_reload_operation(S), None);
     }
 }
