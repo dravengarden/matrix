@@ -271,9 +271,22 @@ async fn pause_auto_delete_survives_restart_and_keeps_unknown_trash_and_alerts()
         assert!(state.hub.session_is_trashed(id), "{id}");
     }
     flush(&state.hub).await;
-    let rows = store.load_all().await.unwrap();
-    for id in ["retired", "unknown", "agent", "alert"] {
-        assert!(rows.iter().any(|r| r.meta.id == id));
+    // Rollback reader: the pre-pause session columns and deletion filter,
+    // on a separate connection with no knowledge of the new settings.
+    {
+        let db =
+            crate::actor_ledger::Connection::open(fixture._root.path().join("capabilities.sqlite"))
+                .unwrap();
+        for id in ["retired", "unknown", "agent", "alert"] {
+            let old: Option<i64> = db
+                .query_row(
+                    "SELECT trashed_at_ms FROM sessions WHERE id = ?1 AND deleted_at_ms IS NULL",
+                    [id],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(old, state.hub.session_info(id).unwrap().meta.trashed_at_ms);
+        }
     }
     session_trash::delete_now(state, "retired").unwrap();
     assert!(state.hub.session_info("retired").is_none());
@@ -638,6 +651,15 @@ async fn startup_failure_notice_waits_for_recipient_turn_and_survives_restart() 
     assert!(!hub.session_is_trashed("child"));
     let (queue, _) = hub.queue_and_drafts("child", |_| true).unwrap();
     assert_eq!(queue[0].text, "initial brief");
+    let old = store
+        .load_all()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|r| r.meta.id == "child")
+        .unwrap();
+    assert!(old.meta.trashed_at_ms.is_none());
+    assert_eq!(old.queue[0].text, "initial brief");
     writer.finish().await;
 }
 

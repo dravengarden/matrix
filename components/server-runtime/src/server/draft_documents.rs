@@ -207,6 +207,17 @@ pub async fn mutate(
             "Destination folder is moving to Trash; try again",
         );
     }
+    // Replays return today's document, possibly from a later stay in Trash.
+    // Never turn a retry into evidence for expiring that stay.
+    let fresh_trash = matches!(
+        mutation.change,
+        DraftChange::Trash | DraftChange::Create { trashed: true, .. }
+    ) && matches!(
+        store
+            .draft_operation_document(&auth.principal.user_id, &mutation.operation_id)
+            .await,
+        Ok(None)
+    );
     let folders = owner_folders(&state, &auth.principal.user_id);
     match store
         .mutate_draft_document_with_options(
@@ -222,8 +233,8 @@ pub async fn mutate(
                 if let Some(folder) = outcome.imported_folder {
                     state.hub.adopt_imported_draft_folder(folder);
                 }
-                if let Some(at) = document.trashed_at_ms
-                    && matches!(mutation.change, DraftChange::Trash | DraftChange::Create { trashed: true, .. })
+                if fresh_trash && mutation.expected_revision.checked_add(1) == Some(document.revision)
+                    && let Some(at) = document.trashed_at_ms
                 {
                     super::session_trash::origin::draft(&auth.principal.user_id, &document.id)
                         .record(&state.hub, at, auth.is_person());

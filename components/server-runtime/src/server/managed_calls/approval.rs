@@ -1419,6 +1419,15 @@ mod tests {
         let store = store(state);
         let request = request("expired");
         let id = ask_preset(state, &request).await;
+        // A deferred launch must still take the Store fence when both ends
+        // are on the Hub. It could expire while awaiting preflight.
+        use crate::server::managed_calls::leased;
+        assert!(!leased::concerns(state, PARENT, &request));
+        leased::LAUNCH
+            .scope(id.clone(), async {
+                assert!(leased::concerns(state, PARENT, &request));
+            })
+            .await;
         decide_then_crash(state, &id, Durable::Once).await;
         store.execute_for_test("UPDATE managed_call_approvals SET expires_at_ms=1, decided_at_ms=1, created_at_ms=1, updated_at_ms=1").await.unwrap();
         forget_projection(state);

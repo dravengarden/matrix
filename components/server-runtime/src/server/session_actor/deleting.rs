@@ -57,11 +57,12 @@ pub fn is_early(state: &AppState, members: &[String]) -> bool {
 pub fn waits(state: &Arc<AppState>, root: &str, members: &[String]) -> bool {
     let waits = is_early(state, members);
     if waits {
-        if let Some(trashed_at_ms) = trashed_at_ms(state, root) {
+        let at = trashed_at_ms(state, root);
+        if let Some(trashed_at_ms) = at {
             note(state, root, trashed_at_ms, None);
         }
         let (state, root, members) = (Arc::clone(state), root.to_owned(), members.to_vec());
-        tokio::spawn(async move { run(&state, &root, &members).await });
+        tokio::spawn(async move { run(&state, &root, &members, at).await });
     }
     waits
 }
@@ -77,8 +78,10 @@ fn note(state: &AppState, root: &str, trashed_at_ms: i64, reason: Option<String>
     }
 }
 
-async fn run(state: &Arc<AppState>, root: &str, members: &[String]) {
-    let at = trashed_at_ms(state, root);
+async fn run(state: &Arc<AppState>, root: &str, members: &[String], at: Option<i64>) {
+    if !is_still_there(state, root, at) {
+        return;
+    }
     let ready = async {
         if back(state, root, at, members).await? {
             passing::drain(state, members).await?;

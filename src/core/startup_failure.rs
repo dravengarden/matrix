@@ -59,6 +59,12 @@ impl Session {
         self.launch().failed(self.startup_history_only)
     }
 
+    pub(super) fn has_startup_prompt(&self) -> bool {
+        !self.queue.is_empty()
+            || !self.dispatched_cmids.is_empty()
+            || !self.dispatched_origins.is_empty()
+    }
+
     fn can_auto_trash_startup_failure(&self) -> bool {
         // The common case, before any prompt is described.
         if !self.startup_failed() {
@@ -238,6 +244,7 @@ impl Hub {
 
 /// A candidate for the existing reversible Trash transaction.
 pub struct StartupFailureCleanup {
+    pub has_prompt: bool,
     pub session_id: String,
     pub parent_id: String,
     pub owner_user_id: Option<String>,
@@ -391,6 +398,7 @@ impl Hub {
                     return None;
                 }
                 Some(StartupFailureCleanup {
+                    has_prompt: session.has_startup_prompt(),
                     session_id: session.meta.id.clone(),
                     parent_id: intent.parent,
                     owner_user_id: session.meta.owner_user_id.clone(),

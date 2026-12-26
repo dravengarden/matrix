@@ -114,11 +114,12 @@ fn continued(request: &Request) -> Option<&str> {
     }
 }
 
-/// Whether the Hub does not have every end of a new call.
+/// Deferred launches need the same transactional approval check even
+/// when both ends still belong to the Hub.
 pub(super) fn concerns(state: &AppState, parent: &str, request: &Request) -> bool {
     let owner = |session| state.hub.work_owner(session);
     let child = continued(request).map_or(WorkOwner::Hub, owner);
-    owner(parent) != WorkOwner::Hub || child != WorkOwner::Hub
+    LAUNCH.try_with(|_| ()).is_ok() || owner(parent) != WorkOwner::Hub || child != WorkOwner::Hub
 }
 
 /// Record a new call that its sessions have agreed to. `None`: the Hub has all of

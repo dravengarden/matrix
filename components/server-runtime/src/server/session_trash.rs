@@ -25,7 +25,7 @@ const RETENTION_INTERVAL: std::time::Duration = std::time::Duration::from_secs(6
 
 /// Trashed folders whose permanent deletion was requested while a session in
 /// them was still stopping. Permission was checked at request time.
-static PENDING_FOLDER_PURGES: std::sync::LazyLock<parking_lot::Mutex<HashSet<String>>> =
+static PENDING_FOLDER_PURGES: std::sync::LazyLock<parking_lot::Mutex<HashSet<(String, i64)>>> =
     std::sync::LazyLock::new(Default::default);
 /// Let Machines reconnect first: a remote session is deleted only after its
 /// execution environment confirms the stop.
@@ -498,10 +498,10 @@ pub fn purge(
     }
     let removed = state.hub.purge_trashed_folders(&actor, folder_ids);
     PENDING_FOLDER_PURGES.lock().extend(
-        folder_ids
+        trashed_folders
             .iter()
-            .filter(|folder| !removed.contains(folder))
-            .cloned(),
+            .filter(|folder| folder_ids.contains(&folder.id) && !removed.contains(&folder.id))
+            .filter_map(|folder| Some((folder.id.clone(), folder.trashed_at_ms?))),
     );
     first_error.map_or(Ok(()), Err)
 }
@@ -852,21 +852,22 @@ pub async fn retention_pass(state: &Arc<AppState>, now_ms: i64) {
     }
     let actor = FolderActor::local();
     if !due.folders.is_empty() {
-        state
-            .hub
-            .purge_trashed_folders_guarded(&actor, &due.folders);
+        state.hub.expire_trashed_folders(&due.folders);
     }
     // Only explicit requests may outlive a sweep. Automatic candidates
     // must qualify again on each pass, including their current Trash time.
     let requested: Vec<_> = PENDING_FOLDER_PURGES.lock().drain().collect();
     if !requested.is_empty() {
-        let removed = state.hub.purge_trashed_folders(&actor, &requested);
+        let removed = state.hub.purge_trashed_folders_guarded(&actor, &requested);
         let (_, remaining) = state.hub.trash_contents();
-        PENDING_FOLDER_PURGES.lock().extend(
-            requested.into_iter().filter(|id| {
-                !removed.contains(id) && remaining.iter().any(|folder| folder.id == *id)
-            }),
-        );
+        PENDING_FOLDER_PURGES
+            .lock()
+            .extend(requested.into_iter().filter(|(id, at)| {
+                !removed.contains(id)
+                    && remaining
+                        .iter()
+                        .any(|folder| folder.id == *id && folder.trashed_at_ms == Some(*at))
+            }));
     }
     if let Some(store) = state.store.as_ref() {
         let mut purged_by_owner: HashMap<String, Vec<(String, i64)>> = HashMap::new();
@@ -954,7 +955,7 @@ pub(crate) fn execute_guarded_purge(
         expected_folders
             .iter()
             .filter(|(folder, _)| !removed.contains(folder))
-            .map(|(folder, _)| folder.clone()),
+            .cloned(),
     );
     first_error.map_or(Ok(()), Err)
 }
@@ -975,6 +976,66 @@ mod tests {
             username: "owner".into(),
             role: crate::admin::AdminRole::Owner,
         }
+    }
+
+    #[tokio::test]
+    async fn pause_auto_delete_checks_each_draft_and_each_folder_in_a_subtree() {
+        use crate::store::draft_documents::{DraftChange, DraftKind, DraftMutation, DraftResult};
+        let fixture = super::super::peer_notices::tests::fixture().await;
+        let state = &fixture.state;
+        let store = state.store.as_ref().unwrap();
+        let user = owner().user_id;
+        for id in ["personal", "unknown", "previous"] {
+            let mutation = DraftMutation {
+                document_id: id.into(),
+                operation_id: format!("create-{id}"),
+                expected_revision: 0,
+                change: DraftChange::Create {
+                    kind: DraftKind::Document,
+                    title: id.into(),
+                    body: "keep".into(),
+                    parent_id: None,
+                    attachments: vec![],
+                    trashed: true,
+                    source_session_id: None,
+                },
+            };
+            let DraftResult::Applied(saved) =
+                store.mutate_draft_document(&user, &mutation).await.unwrap()
+            else {
+                panic!("draft was refused");
+            };
+            let at = saved.trashed_at_ms.unwrap();
+            if id != "unknown" {
+                origin::draft(&user, id).record(&state.hub, at - i64::from(id == "previous"), true);
+            }
+        }
+        let folder = |id: &str, parent: Option<&str>| crate::session_folders::SessionFolder {
+            id: id.into(),
+            owner_user_id: Some(user.clone()),
+            name: id.into(),
+            position: 0,
+            project: None,
+            defaults: Default::default(),
+            parent: parent.map(str::to_owned),
+            trashed_at_ms: Some(1),
+        };
+        state.hub.restore_session_folders(vec![
+            folder("tree", None),
+            folder("unclear", Some("tree")),
+            folder("alone", None),
+        ]);
+        for id in ["tree", "alone"] {
+            origin::folder(id).record(&state.hub, 1, true);
+        }
+        assert_eq!(due(state, i64::MAX).await.kept, 3);
+        retention_pass(state, i64::MAX).await;
+        let (_, left) = state.hub.trash_contents();
+        assert_eq!(left.len(), 2);
+        assert!(left.iter().all(|f| f.id != "alone"));
+        let drafts = store.list_trashed_drafts_for_retention().await.unwrap();
+        assert_eq!(drafts.len(), 2);
+        assert!(drafts.iter().all(|(_, id, _)| id != "personal"));
     }
 
     #[tokio::test]

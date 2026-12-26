@@ -544,6 +544,12 @@ pub async fn trash_session_draft(
     let (tx, rx) = tokio::sync::oneshot::channel();
     let owner = auth.principal.user_id.clone();
     tokio::spawn(async move {
+        let fresh = matches!(
+            store
+                .draft_operation_document(&owner, &request.operation_id)
+                .await,
+            Ok(None)
+        );
         let res = run_archive_session_draft(
             Arc::clone(&state),
             store,
@@ -553,7 +559,8 @@ pub async fn trash_session_draft(
             request,
         )
         .await;
-        if let Ok(answer) = &res
+        if fresh
+            && let Ok(answer) = &res
             && let Some(id) = answer["draft"]["id"].as_str()
             && let Some(at) = answer["draft"]["trashed_at_ms"].as_i64()
         {

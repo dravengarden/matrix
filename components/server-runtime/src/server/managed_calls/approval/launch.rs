@@ -344,14 +344,6 @@ where
     if state.hub.work_owner(parent) == WorkOwner::Nobody {
         return Launch::Retry;
     }
-    let meta = state
-        .hub
-        .session_info(parent)
-        .map(|info| info.meta)
-        .filter(|meta| !meta.closing && meta.trashed_at_ms.is_none());
-    let Some(meta) = meta else {
-        return discard(store, row).await;
-    };
     let call = row
         .deferred_call_json
         .as_deref()
@@ -367,14 +359,7 @@ where
     // Expiry closes admission, even for a deferred decision. A call that
     // already committed still needs its original settlement after a crash.
     if row.expires_at_ms <= now_ms() {
-        let Ok(ledger) = crate::managed_calls::service::Ledger::for_parent(
-            store.clone(),
-            &state.service_id,
-            &meta,
-        ) else {
-            return Launch::Retry;
-        };
-        return match ledger.observe(&row.request_id).await {
+        return match store.managed_call_request(parent, &row.request_id).await {
             Ok(Some(existing))
                 if super::super::coordinator::replay::matches_replay(
                     &existing,
@@ -389,6 +374,14 @@ where
             Err(error) => retry(&error, row),
         };
     }
+    let meta = state
+        .hub
+        .session_info(parent)
+        .map(|info| info.meta)
+        .filter(|meta| !meta.closing && meta.trashed_at_ms.is_none());
+    let Some(meta) = meta else {
+        return discard(store, row).await;
+    };
     let check_requested = call.requested.clone();
     let check_request = call.request.clone();
     let dispatched = dispatch(Arc::clone(state), meta.clone(), call);

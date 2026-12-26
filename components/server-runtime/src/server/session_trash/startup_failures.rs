@@ -34,10 +34,7 @@ async fn parent_moved_on(state: &AppState, candidate: &crate::core::StartupFailu
 pub(super) async fn retained(state: &AppState) -> usize {
     let mut kept = 0;
     for candidate in state.hub.startup_failure_cleanup_candidates(None) {
-        if state
-            .hub
-            .session_info(&candidate.session_id)
-            .is_some_and(|info| info.queue_count > 0)
+        if candidate.has_prompt
             && !state.supervisor.has_live_worker(&candidate.session_id)
             && !state
                 .hub
@@ -56,10 +53,7 @@ pub(in crate::server) async fn reap_startup_failures(state: &AppState, parent: O
             return;
         }
         // Reservation checks the queue again under the sessions lock.
-        if state
-            .hub
-            .session_info(&candidate.session_id)
-            .is_some_and(|info| info.queue_count > 0)
+        if candidate.has_prompt
             || state.supervisor.has_live_worker(&candidate.session_id)
             || state
                 .hub

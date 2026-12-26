@@ -464,7 +464,7 @@ impl Hub {
                     return Err(format!("{label}\"{}\" {reason}", session.meta.title));
                 }
                 if let Some(next_seq) = startup_failure_seq {
-                    if !session.queue.is_empty()
+                    if session.has_startup_prompt()
                         || session.next_seq != next_seq
                         || !self.can_auto_trash_startup_failure(session)
                         || !self.startup_cleanup_is_current(session, next_seq)
@@ -728,6 +728,22 @@ impl Hub {
     /// Sessions are deleted first through their own lifecycle; a folder whose
     /// session deletion is still pending stays for the next attempt.
     pub fn purge_trashed_folders(&self, actor: &FolderActor, folder_ids: &[String]) -> Vec<String> {
+        self.purge_folders(actor, folder_ids, None, false)
+    }
+
+    /// A subtree can contain an older Trash entry with its own origin and deadline.
+    /// Treat every ineligible descendant as occupied throughout the purge.
+    pub fn expire_trashed_folders(&self, expected: &[(String, i64)]) -> Vec<String> {
+        self.purge_folders(&FolderActor::local(), &[], Some(expected), true)
+    }
+
+    fn purge_folders(
+        &self,
+        actor: &FolderActor,
+        folder_ids: &[String],
+        expected: Option<&[(String, i64)]>,
+        retention: bool,
+    ) -> Vec<String> {
         let _guard = self.inner.sync_apply_gate.lock();
         if *self.inner.folder_tx_in_flight.lock() {
             return Vec::new();
@@ -735,11 +751,27 @@ impl Hub {
         let (removed, folders_by_owner) = {
             let sessions = self.inner.sessions.lock();
             let mut folders = self.inner.folders.lock();
-            let occupied: HashSet<String> = sessions
+            let mut occupied: HashSet<String> = sessions
                 .keys()
                 .filter_map(|id| folders.placement_of(id).map(str::to_owned))
                 .collect();
-            let (removed, owners) = folders.purge(actor, folder_ids, &occupied);
+            let mut eligible = Vec::new();
+            let targets = if let Some(expected) = expected {
+                for folder in folders.trashed() {
+                    if expected
+                        .iter()
+                        .any(|(id, at)| *id == folder.id && Some(*at) == folder.trashed_at_ms)
+                    {
+                        eligible.push(folder.id);
+                    } else if retention {
+                        occupied.insert(folder.id);
+                    }
+                }
+                &eligible[..]
+            } else {
+                folder_ids
+            };
+            let (removed, owners) = folders.purge(actor, targets, &occupied);
             let folders_by_owner: Vec<_> = owners
                 .iter()
                 .map(|owner| (owner.clone(), folders.folders_of(owner.as_deref())))
@@ -1155,23 +1187,7 @@ impl Hub {
         actor: &FolderActor,
         expected: &[(String, i64)],
     ) -> Vec<String> {
-        let eligible: Vec<String> = {
-            let folders = self.inner.folders.lock();
-            expected
-                .iter()
-                .filter(|(id, ts)| {
-                    folders
-                        .trashed()
-                        .iter()
-                        .any(|f| f.id == *id && f.trashed_at_ms == Some(*ts))
-                })
-                .map(|(id, _)| id.clone())
-                .collect()
-        };
-        if eligible.is_empty() {
-            return Vec::new();
-        }
-        self.purge_trashed_folders(actor, &eligible)
+        self.purge_folders(actor, &[], Some(expected), false)
     }
 
     /// Adopt a newly DB-inserted imported legacy Draft folder into Hub memory

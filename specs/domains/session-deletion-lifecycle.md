@@ -136,6 +136,11 @@ Retention is the owner's `trash.retention_days`: 1–365, default 30. A missing
 or malformed value uses the default. A deadline is
 `trashed_at + retention`.
 
+- Only a recorded personal Trash action for this stay starts the retention
+  period. Keep entries placed there automatically or with unknown origin,
+  including older entries. Explicit delete, Clear and purge remain available.
+- An alert deadline or a failed start with a first prompt never triggers
+  automatic Trash. Report items retained by the pause at startup.
 - The sweep starts 2 minutes after boot so Machines can confirm stops, then
   runs every 60 s.
 - An owner whose preference read fails is skipped, never swept with the
@@ -151,6 +156,9 @@ or malformed value uses the default. A deadline is
 - Verified-by: `test:components/store/src/store/native_conversation_purges/tests.rs::h1_soft_delete_retains_conversation_until_hard_purge_and_uninstall_completes`
 - Verified-by: `test:components/store/src/store/plugin_operations/tests.rs::sqlite_plugin_uninstall_transaction_contract`
 - Verified-by: `test:components/store/src/store/storage_contract_tests.rs::sqlite_purge_prunes_only_unreferenced_aged_artifacts`
+
+- Verified-by: `test:components/server-runtime/src/server/peer_notices/startup_failure_tests.rs::pause_auto_delete_survives_restart_and_keeps_unknown_trash_and_alerts`
+- Verified-by: `test:components/server-runtime/src/server/peer_notices/startup_failure_tests.rs::startup_failure_notice_waits_for_recipient_turn_and_survives_restart`
 
 ### req-6d2x7g: Caller scope for Trash and purge
 
