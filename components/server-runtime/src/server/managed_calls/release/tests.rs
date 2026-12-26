@@ -77,6 +77,7 @@ fn review_record_exact_completed_verdict() -> Result<()> {
     assert_eq!(failure.code, "release_review_binding_failed");
     assert_eq!(output["release_error"], failure.code);
     assert!(output["structured"].is_null());
+    assert_eq!(output["text"], "approve");
     let event = EVENTS.with(|e| e.borrow_mut().pop().unwrap());
     assert_eq!(event["cause"], "missing release commit");
     assert_eq!(event["call"], c.call);

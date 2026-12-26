@@ -101,7 +101,16 @@ impl Claim {
         self.reserve_in(dir, Journal::open(dir)?)
     }
 
-    fn reserve_in(&self, dir: &Path, mut journal: Journal<'_>) -> Result<()> {
+    fn reserve_in(&self, dir: &Path, journal: Journal<'_>) -> Result<()> {
+        self.reserve_with(dir, journal, |_| {})
+    }
+
+    fn reserve_with(
+        &self,
+        dir: &Path,
+        mut journal: Journal<'_>,
+        step: impl Fn(&str),
+    ) -> Result<()> {
         let mut claim = self.clone();
         claim.document = journal.document(&self.document)?;
         claim.required = journal.required()?;
@@ -114,6 +123,7 @@ impl Claim {
             preset: &self.preset,
             revision: &claim.revision(),
         })?;
+        step("journal");
         let tree = dir.join(format!("tree-{}-{slot}", self.tree));
         let mut out = tempfile::NamedTempFile::new_in(dir)?;
         serde_json::to_writer(&mut out, &claim)?;
@@ -121,6 +131,7 @@ impl Claim {
         out.persist_noclobber(&tree)
             .map_err(|failure| failure.error)?;
         fs::File::open(dir)?.sync_all()?;
+        step("tree");
         fs::hard_link(tree, dir.join(format!("{}-{slot}", self.commit)))?;
         fs::File::open(dir)?.sync_all()?;
         Ok(())
@@ -213,6 +224,14 @@ pub(super) fn independent_targets(
         }
     }
     Ok(())
+}
+
+pub(super) fn admission_lost(request: &Request, call: &str) {
+    if requested(request)
+        && let Err(cause) = Journal::open(Path::new(ROOT)).and_then(|mut j| j.lost(call))
+    {
+        tracing::warn!(%cause,%call,"cannot settle unadmitted review");
+    }
 }
 
 pub(super) fn before_terminal(record: &Record, text: &str) -> Result<bool> {
@@ -372,7 +391,7 @@ pub(super) fn bind(
             let message = "Unable to verify the release review binding. This result cannot authorize signing.";
             result["release_error"] = json!(reason);
             result["structured"] = Value::Null;
-            result["text"] = json!(message);
+            // Keep the original review text for recovery. The call error carries the explanation.
             Some(crate::managed_calls::lifecycle::CallError::new(
                 reason,
                 Some(message.into()),

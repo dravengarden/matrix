@@ -185,8 +185,14 @@ pub(super) async fn reserve_and_admit(
     drop(fence);
     drop(serial);
     match admission {
-        Ok(record) => Ok(record),
+        Ok(record) => {
+            if record.call_id != ids.0 {
+                super::super::release::admission_lost(request, ids.0);
+            }
+            Ok(record)
+        }
         Err(preflight::AdmitError::Preflight(refusal)) => {
+            super::super::release::admission_lost(request, ids.0);
             super::super::p10_gate::cancel_prepared_on_preinsert_failure(
                 state, meta, ledger, request, owner_turn, false,
             )
