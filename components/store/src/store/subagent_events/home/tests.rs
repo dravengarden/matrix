@@ -263,26 +263,29 @@ async fn child() {
     .await;
 }
 
+fn observation_crash_points(back: bool) -> &'static [&'static str] {
+    if back {
+        &[
+            "before the main commit",
+            "after the mark",
+            "after the ledger commit",
+            "before the ledger forgets",
+        ]
+    } else {
+        &[
+            "after the move is prepared",
+            "after the mark",
+            "before the ledger commit",
+            "after the ledger commit",
+            "after the end is noted",
+        ]
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn crash_at_each_observation_commit_boundary() {
     for back in [false, true] {
-        let points: &[&str] = if back {
-            &[
-                "before the main commit",
-                "after the mark",
-                "after the ledger commit",
-                "before the ledger forgets",
-            ]
-        } else {
-            &[
-                "after the move is prepared",
-                "after the mark",
-                "before the ledger commit",
-                "after the ledger commit",
-                "after the end is noted",
-            ]
-        };
-        for &point in points {
+        for &point in observation_crash_points(back) {
             let dir = tempfile::tempdir().unwrap();
             let host = Host::new(dir.path()).await;
             let original = host.main().await;
