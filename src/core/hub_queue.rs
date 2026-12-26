@@ -345,6 +345,10 @@ impl Hub {
         let cmid = head.and_then(|head| head.cmid.as_deref());
         let mut facts = Self::queue_facts(s);
         facts.held &= !person;
+        let asked = person && by.requested();
+        if !asked && head.is_some_and(|head| s.for_person(head)) {
+            return queue::Decision::AwaitsRetry;
+        }
         queue::drain(
             Self::gate(s),
             facts,

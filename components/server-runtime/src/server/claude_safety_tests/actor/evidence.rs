@@ -28,6 +28,7 @@ async fn shown_with(directory: &Path, machine: &Machine, gate: &Gate) -> (Actors
         host: home_of(directory, Some(hub.hub())).await,
         hub,
         stop: watch::channel(false).0,
+        killed: watch::channel(false).0,
         tasks: Vec::new(),
     };
     let scope = "owner/session".to_owned();

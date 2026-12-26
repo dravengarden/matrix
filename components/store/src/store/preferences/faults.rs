@@ -8,6 +8,17 @@ use anyhow::{Result, bail};
 pub const KILL_AT: &str = "MATRIX_TEST_KILL_AT";
 
 tokio::task_local! { static FAIL: &'static str; }
+type Meanwhile = (&'static str, Box<dyn Fn() + Send + Sync>);
+tokio::task_local! { static MEANWHILE: Meanwhile; }
+
+/// Run `work`, and `other` at the moment when it reaches `point`.
+pub async fn meanwhile_at<T>(
+    point: &'static str,
+    other: impl Fn() + Send + Sync + 'static,
+    work: impl Future<Output = T>,
+) -> T {
+    MEANWHILE.scope((point, Box::new(other)), work).await
+}
 
 /// Run `work` so that it fails at `point`.
 pub async fn failing_at<T>(point: &'static str, work: impl Future<Output = T>) -> T {
@@ -25,6 +36,11 @@ pub fn hit(point: &str) -> Result<()> {
             std::thread::park();
         }
     }
+    let _ = MEANWHILE.try_with(|(at, other)| {
+        if *at == point {
+            other();
+        }
+    });
     if FAIL.try_with(|fail| *fail == point).unwrap_or_default() {
         bail!("failed {point}");
     }

@@ -122,6 +122,8 @@ export interface State {
    *  view reads it; every live surface reads `sessionFolders`. */
   trashFolders: SessionFoldersValue;
   workspaceOrder: readonly string[];
+  /** What the server cannot read now, so the sidebar says so instead of looking empty. */
+  sidebarUnavailable: SidebarUnavailable;
   // Mobile-only code-review workspace state. The daemon persists and syncs it
   // across Mobile clients; Desktop UI never reads or writes this field.
   mobileReviewStates: Record<string, MobileReviewState>;
@@ -139,6 +141,11 @@ export interface State {
   // session_id → transcript provenance: drives the cached caption and guards
   // a stale replica tail against a restarted transcript epoch.
   transcriptSources: Map<string, TranscriptSource>;
+}
+
+export interface SidebarUnavailable {
+  readonly folders: boolean;
+  readonly order: boolean;
 }
 
 export interface TranscriptSource {
@@ -253,7 +260,7 @@ export const orderMutators = {
 
 export interface SyncEntry {
   applyPatch: (version: number, value: unknown, confirmed: string[], resync: boolean) => void;
-  rejectRename: (id: string, message: string) => boolean;
+  reject: (id: string, message: string) => boolean;
   resend: () => void;
   hydrate: () => Promise<void>;
   flush: () => Promise<void>;

@@ -4,6 +4,7 @@
 mod after_restarts;
 mod approved_calls;
 mod evidence;
+mod interrupted_update;
 mod lost_connections;
 mod lost_workers;
 mod notices;
@@ -73,7 +74,54 @@ struct Actors {
     hub: HubController,
     host: Arc<Host>,
     stop: watch::Sender<bool>,
+    killed: watch::Sender<bool>,
     tasks: Vec<JoinHandle<()>>,
+}
+
+/// The handler of a process that can be killed. From then on nobody hears how a
+/// prompt ended, not even that the connection did. An aborted task may still run
+/// once before it is dropped, and would store that the prompt never left.
+struct Mortal<H> {
+    handler: H,
+    killed: watch::Receiver<bool>,
+}
+
+impl<H> Mortal<H> {
+    async fn unless_killed(
+        &self,
+        reply: BoxFuture<'_, anyhow::Result<EffectReply>>,
+    ) -> anyhow::Result<EffectReply> {
+        let mut killed = self.killed.clone();
+        tokio::select! {
+            biased;
+            true = async { killed.wait_for(|killed| *killed).await.is_ok() } => {
+                std::future::pending().await
+            }
+            reply = reply => reply,
+        }
+    }
+}
+
+impl<H: EffectHandler> EffectHandler for Mortal<H> {
+    fn dispatch(&self, request: EffectRequest) -> BoxFuture<'_, anyhow::Result<EffectReply>> {
+        Box::pin(self.unless_killed(self.handler.dispatch(request)))
+    }
+
+    fn dispatch_from(
+        &self,
+        request: EffectRequest,
+        place: OwnedSemaphorePermit,
+    ) -> BoxFuture<'_, anyhow::Result<EffectReply>> {
+        Box::pin(self.unless_killed(self.handler.dispatch_from(request, place)))
+    }
+
+    fn session_places(&self) -> Option<Arc<Semaphore>> {
+        self.handler.session_places()
+    }
+
+    fn line(&self, request: &EffectRequest) -> Option<crate::actor_runtime::Line> {
+        self.handler.line(request)
+    }
 }
 
 async fn home(directory: &Path) -> Arc<Host> {
@@ -196,6 +244,7 @@ impl Actors {
             host: home(directory).await,
             hub,
             stop: watch::channel(false).0,
+            killed: watch::channel(false).0,
             tasks: Vec::new(),
         };
         actors.run();
@@ -215,7 +264,11 @@ impl Actors {
         self.run_with(handler(&self.hub, &self.host));
     }
 
-    fn run_with(&mut self, prompts: impl EffectHandler) {
+    fn run_with(&mut self, handler: impl EffectHandler) {
+        let prompts = Mortal {
+            handler,
+            killed: self.killed.subscribe(),
+        };
         let handlers = EffectHandlers::default().with("session", KIND, prompts);
         let stopped = self.stop.subscribe();
         let effects = self.host.clone().run_effects(handlers, stopped.clone());
@@ -247,6 +300,10 @@ impl Actors {
 
     async fn end(self, how: End) {
         if matches!(how, End::Crash) {
+            self.killed.send_replace(true);
+            // The worst order: whoever waits for the connection hears first that it
+            // ended.
+            self.hub.state().runtime_router.disconnect_all();
             self.tasks.iter().for_each(JoinHandle::abort);
             // At once: while this waited, the Hub could begin another attempt, and
             // the crash would then hit a prompt that is on its way.
