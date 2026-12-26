@@ -139,6 +139,19 @@ pub(in crate::store) async fn migrate_evals_sqlite(
         .context("running evals.sqlite migrations")
 }
 
+/// Read the facts of a Store that another process runs.
+pub(super) async fn read_beside(durable_path: &Path) -> Result<SqlitePool> {
+    let options = SqliteConnectOptions::new()
+        .filename(evals_path(durable_path)?)
+        .busy_timeout(BUSY_TIMEOUT)
+        .read_only(true)
+        .create_if_missing(false);
+    pool_options(1)
+        .connect_with(options)
+        .await
+        .context("opening evals.sqlite read-only")
+}
+
 fn pool_options(max_connections: u32) -> SqlitePoolOptions {
     SqlitePoolOptions::new()
         .max_connections(max_connections)

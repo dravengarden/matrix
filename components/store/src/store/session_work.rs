@@ -41,9 +41,14 @@ const NO_OPEN_DRAFT_TRANSFER: &str = " AND NOT EXISTS (SELECT 1 FROM session_dra
 #[must_use]
 pub(in crate::store) fn work_purge_guards(moved: &MovedWork) -> String {
     let no_mark = super::session_marks::NO_MARK;
+    format!("{}{no_mark}", moved_purge_guards(moved))
+}
+
+/// The same for a session that its actor has.
+pub(in crate::store) fn moved_purge_guards(moved: &MovedWork) -> String {
     let domains = moved.domains;
     format!(
-        "{NO_PURGE_BLOCKING_WORK}{NO_PENDING_PLUGIN_UNINSTALL}{NO_OPEN_DRAFT_TRANSFER}{no_mark} \
+        "{NO_PURGE_BLOCKING_WORK}{NO_PENDING_PLUGIN_UNINSTALL}{NO_OPEN_DRAFT_TRANSFER} \
          AND {MOVED} = {domains}"
     )
 }

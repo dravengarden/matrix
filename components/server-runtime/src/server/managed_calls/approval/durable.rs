@@ -529,6 +529,14 @@ impl Approvals {
 
     /// Mirror a decided durable row; a pending deferred launch stays pinned.
     pub(super) fn project_decided(&self, row: &ManagedCallApproval) -> Gate {
+        // Keep both kinds of unfinished work pinned just as the Store does.
+        if row.state != ApprovalState::Decided
+            || (row.expires_at_ms <= now_ms()
+                && !pending_launch(row)
+                && row.policy_apply_state != Some(PolicyApplyState::Pending))
+        {
+            return Gate::Declined;
+        }
         let decision = row
             .decision
             .map_or(Decision::Decline, Decision::from_durable);

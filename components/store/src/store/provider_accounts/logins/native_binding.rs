@@ -4,6 +4,7 @@ use super::{NativeCompletion, Receipt, Registry, Result, Store};
 use crate::store::observed_sql as sql;
 use crate::store::provider_accounts::Change;
 
+use crate::store::provider_accounts::registry_rows::{RegistryRow, RegistryRows as _};
 impl Store {
     #[allow(clippy::too_many_lines)]
     pub async fn bind_native_login_identity(
@@ -21,9 +22,12 @@ impl Store {
         anyhow::ensure!(!profile.account_id.is_default(), "native_account_required");
         Ok({
             let mut tx = sql::begin(&self.sqlite().pool).await?;
-            let locked = sqlite_observe::query_origin("provider_accounts::native_binding", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
-            .bind(owner).execute(&mut *tx)).await?;
-            anyhow::ensure!(locked.rows_affected() == 1, "account_unavailable");
+            let locked = sqlite_observe::query_origin(
+                "provider_accounts::native_binding",
+                tx.lock_registry(owner),
+            )
+            .await?;
+            anyhow::ensure!(locked, "account_unavailable");
             let value: String = sql::query_scalar("SELECT value FROM provider_login_operations WHERE owner_user_id=$1 AND operation_id=$2")
             .bind(owner).bind(operation).fetch_one(&mut *tx).await?;
             let mut receipt: Receipt = serde_json::from_str(&value)?;
@@ -63,13 +67,7 @@ impl Store {
                         == completion.recipient_fingerprint),
                 "machine_enrollment_changed"
             );
-            let value: String = sql::query_scalar(
-                "SELECT value FROM provider_account_registries WHERE owner_user_id=$1",
-            )
-            .bind(owner)
-            .fetch_one(&mut *tx)
-            .await?;
-            let mut registry: Registry = serde_json::from_str(&value)?;
+            let mut registry = RegistryRow::found(tx.registry_row(owner).await?)?.registry()?;
             let account = registry
                 .accounts
                 .iter()
@@ -104,8 +102,7 @@ impl Store {
                     identity: profile.identity.clone(),
                 })
                 .map_err(anyhow::Error::msg)?;
-            sql::query("UPDATE provider_account_registries SET revision=$1,value=$2 WHERE owner_user_id=$3")
-            .bind(registry.revision).bind(serde_json::to_string(&registry)?).bind(owner).execute(&mut *tx).await?;
+            tx.save_registry(owner, &registry).await?;
             receipt.native_binding_revision = Some(registry.revision);
             sql::query("UPDATE provider_login_operations SET value=$3 WHERE owner_user_id=$1 AND operation_id=$2")
             .bind(owner).bind(operation).bind(serde_json::to_string(&receipt)?).execute(&mut *tx).await?;

@@ -110,7 +110,7 @@ impl Settle for Holds {
 
 /// Remove the guard only inside this transaction. The shared return then
 /// rereads and compares every row on both sides before the deciding commit.
-async fn give_back<D: Settle>(store: &Store, rows: D::Rows) -> Result<()> {
+pub(in crate::store) async fn give_back<D: Settle>(store: &Store, rows: D::Rows) -> Result<()> {
     let StorageBackend::Sqlite(db) = &store.backend else {
         bail!("SQLite only")
     };
@@ -159,7 +159,11 @@ macro_rules! handback {
 handback!(Keys);
 handback!(Holds);
 
-async fn choose<D: Settle<With = ()>>(store: &Store, keep: Keep, accept: &str) -> Result<()> {
+pub(in crate::store) async fn choose<D: Settle<With = ()>>(
+    store: &Store,
+    keep: Keep,
+    accept: &str,
+) -> Result<()> {
     store.settle::<D>(keep, accept, &()).await?;
     if keep == Keep::Main
         && let Some(ledger) = D::place(store).opened()

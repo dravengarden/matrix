@@ -191,6 +191,28 @@ pub(super) fn cancel_deleted(tx: &Connection, limit: usize) -> Result<()> {
     Ok(())
 }
 
+/// Nobody knows any more what became of the open effects of `actor`, and it will not hear
+/// of them. As with others that were given up, the reservation stays.
+pub(super) fn give_up(tx: &Connection, actor: &str) -> Result<()> {
+    let open = "charged IS NULL AND receipt IN (SELECT receipt FROM log WHERE actor=?)";
+    tx.execute(
+        &format!(
+            "INSERT INTO effect_schedule(effect_id,reported)
+             SELECT effect_id,1 FROM effects WHERE {open}
+             ON CONFLICT(effect_id) DO UPDATE SET reported=1"
+        ),
+        [actor],
+    )?;
+    tx.execute(
+        &format!(
+            "UPDATE effects SET execution='Abandoned',outcome='Unknown',may_have_sent=1,
+             sent_generation=attempt_generation WHERE {open}"
+        ),
+        [actor],
+    )?;
+    Ok(())
+}
+
 pub(super) fn find(db: &Connection, auth: Authority<'_>, id: &str) -> Result<Effect> {
     authorize(db, auth)?;
     let sql = "SELECT epoch,attempt_generation,class,execution,outcome,may_have_sent,

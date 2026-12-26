@@ -20,7 +20,7 @@ use tokio::{
 use super::preferences::faults;
 use super::{
     StorageBackend, Store, agent_api_operations::ReceiptTables, experiments::ExperimentTables,
-    observed_sql as sql,
+    observed_sql as sql, session_lineage::purge_list,
 };
 use crate::{
     actor_ledger::{CoreTables, CoreTx, Ledger, LocalCas, ObjectRef, WriteClass},
@@ -32,9 +32,10 @@ mod fences;
 mod fits;
 mod settle;
 mod together_back;
-pub(in crate::store) use copies::write_copy;
+pub(crate) use copies::write_copy;
 pub use settle::Keep;
 pub(in crate::store) use settle::Settle;
+pub(crate) use settle::{confirm_choice, present_choice};
 pub(in crate::store) use together_back::{Back, Table, with};
 
 /// The reserved owner of the marks in `agent_api_operations`, one row for each
@@ -82,8 +83,10 @@ pub(in crate::store) trait Domain: CoreTables + Sized {
     }
     /// Deleting a session takes its rows in the `GUARDED` tables with it, also the old
     /// ones that a move left behind. They are guarded against every other change. The
-    /// domain then has to be in `session_lineage::purge_list`.
+    /// domain then has to be in `session_lineage::purge_list`, or it does not move.
     const WITH_SESSION: bool = false;
+    /// A retention purge must still reach the old rows after a move.
+    const EXPIRES: bool = false;
     /// What shows a person how to settle it once its place is in doubt.
     const COMMAND: &'static str = "";
     /// A ledger that was put back from a copy lacks what came after it, which can be a
@@ -369,7 +372,7 @@ impl<D: Domain> Place<D> {
         *self.looked.lock().unwrap_or_else(PoisonError::into_inner) = home;
     }
 
-    fn looked(&self) -> Option<PathBuf> {
+    pub(in crate::store) fn looked(&self) -> Option<PathBuf> {
         let looked = self.looked.lock();
         looked.unwrap_or_else(PoisonError::into_inner).clone()
     }
@@ -398,8 +401,11 @@ impl<D: Domain> Place<D> {
 
 #[derive(Default)]
 pub(in crate::store) struct Places {
+    pub(super) retained: Place<super::retained_settings::Tables>,
     pub(super) creations: Place<super::session_marks::births::keyed::Keys>,
     pub(super) dispatch_holds: Place<super::supply::dispatch::Holds>,
+    pub(super) usage: Place<super::usage::home::Usage>,
+    pub(super) swarm_workers: Place<super::swarm_workers::Workers>,
     pub(super) receipts: Place<ReceiptTables>,
     pub(super) experiments: Place<ExperimentTables>,
     pub(super) holds: Place<super::account_controls::ledger::HoldTables>,
@@ -407,12 +413,14 @@ pub(in crate::store) struct Places {
     /// one, see `account_controls::Deciding`.
     pub(super) hold_changes: tokio::sync::RwLock<()>,
     pub(super) catalog: super::agents::home::place::Catalog,
+    pub(super) account_registry: Place<super::provider_accounts::home::Tables>,
     pub(super) supply: Place<super::supply::home::Supply>,
     pub(super) portolan: Place<super::supply::home::Portolan>,
     pub(super) pins: super::session_pinned_docs::home::PinPlace,
     pub(super) notices: super::notices::start::Notices,
     pub(super) watches: Place<super::notices::watches::WatchTables>,
     pub(super) tasks: Place<super::tasks::TaskTables>,
+    pub(super) outbox: Place<super::task_notifications::outbox::Outbox>,
     pub(super) new_work: Commands<dyn super::notices::new_work::NewWork>,
     pub(super) task_commands: Commands<dyn super::tasks::TaskCommands>,
     pub(super) workflows: Place<super::workflows::ledger::WorkflowTables>,
@@ -424,6 +432,13 @@ pub(in crate::store) struct Places {
     pub(super) sessions: super::session_marks::AtStart,
     pub(super) machines: Place<super::machines::ledger::MachineTables>,
     pub(super) by_session: super::by_session::BySession,
+    pub(super) widgets: Place<super::session_widgets::home::WidgetTables>,
+    pub(super) quota_admission: super::quota_admission::Places,
+    pub(super) plugin_journals: super::plugin_journals::Location,
+    #[cfg_attr(not(test), allow(dead_code, reason = "pending the final purge writer"))]
+    pub(super) worktree_proofs: Place<super::small_homes::Proofs>,
+    #[cfg_attr(not(test), allow(dead_code, reason = "pending fork registration"))]
+    pub(super) fork_receipts: Place<super::small_homes::Receipts>,
     /// The state directory of the configured Home, once a start has looked there.
     pub(super) directory: OnceLock<PathBuf>,
     #[cfg(test)]
@@ -436,6 +451,11 @@ pub(in crate::store) struct Places {
 }
 
 impl Places {
+    #[cfg(test)]
+    pub(in crate::store) fn write_usage(&self) {
+        let _ = self.later.set(&[ledger_format::USAGE]);
+    }
+
     /// The formats that this release may put in use.
     #[cfg(any(test, feature = "test-support"))]
     pub(in crate::store) fn writes(&self) -> &'static [u32] {
@@ -446,6 +466,17 @@ impl Places {
     #[expect(clippy::unused_self, reason = "a test asks a later release")]
     pub(in crate::store) const fn writes(&self) -> &'static [u32] {
         ledger_format::WRITES
+    }
+
+    /// Go on as the first release that writes the rest of a session's state.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(in crate::store) fn write_formats(&self, formats: &'static [u32]) {
+        let _ = self.later.set(formats);
+    }
+
+    #[cfg(test)]
+    pub(super) fn write_retained(&self) {
+        self.later.set(&[ledger_format::RETAINED_SETTINGS]).unwrap();
     }
 
     #[cfg(test)]
@@ -648,13 +679,23 @@ impl Home {
         &self,
         write: impl FnOnce(&CoreTx<'_, D>) -> Result<T> + Send + 'static,
     ) -> Result<T> {
+        self.write_with_admission::<D, T>(WriteClass::Control, write)
+            .await
+    }
+
+    /// Streaming writers keep their byte admission class and the generation check.
+    pub(in crate::store) async fn write_with_admission<D: Domain, T: Send + 'static>(
+        &self,
+        class: WriteClass,
+        write: impl FnOnce(&CoreTx<'_, D>) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
         let ledger = self
             .ledger
             .get()
             .ok_or_else(|| LedgerUnavailable::new::<D>("the Home is not open"))?;
         let expected = self.generation.clone();
         ledger
-            .core::<D, T>(WriteClass::Control, move |tx| {
+            .core::<D, T>(class, move |tx| {
                 check::<D>(tx, expected.as_deref())?;
                 write(tx)
             })
@@ -1175,7 +1216,11 @@ impl Store {
         let opened = Arc::clone(&D::place(self).ledger);
         let _ = opened.set(ledger.clone());
         let install = ledger.clone();
-        spawn_blocking(move || install.install_core::<D>()).await??;
+        let install = move || {
+            install.install_core::<D>()?;
+            install.read(|db| purge_list::reached(db, D::NAME, D::WITH_SESSION))
+        };
+        spawn_blocking(install).await??;
         Ok(Some(Leaving {
             name: D::NAME,
             place,

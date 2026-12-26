@@ -11,7 +11,7 @@
 )]
 
 use crate::store::observed_sql as sql;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use anyhow::{Context as _, Result, ensure};
 use serde_json::{Value, json};
@@ -84,6 +84,61 @@ pub struct ExperimentMetricsReport {
     pub subagent_summary: Value,
     pub guardrail: GuardrailEvaluation,
     pub cohort_counts: Vec<Value>,
+}
+
+/// Sessions in one query. SQLite takes more parameters.
+const SESSIONS: usize = 400;
+
+/// Who takes part in an experiment, and in which layers.
+struct Assigned {
+    sessions: Vec<String>,
+    layers: HashMap<(String, i64, i32), Vec<String>>,
+}
+
+impl Assigned {
+    fn new(rows: Vec<(String, i64, i32, String)>) -> Self {
+        let mut layers = HashMap::<_, Vec<String>>::new();
+        let mut sessions: Vec<String> = Vec::new();
+        for (session, created, agent, layer) in rows {
+            sessions.push(session.clone());
+            layers
+                .entry((session, created, agent))
+                .or_default()
+                .push(layer);
+        }
+        sessions.sort_unstable();
+        sessions.dedup();
+        Self { sessions, layers }
+    }
+
+    fn pages(&self) -> impl Iterator<Item = &[String]> {
+        self.sessions.chunks(SESSIONS)
+    }
+
+    fn of(&self, session: &str, created: i64, agent: i32) -> &[String] {
+        let key = (session.to_owned(), created, agent);
+        self.layers.get(&key).map_or(&[], Vec::as_slice)
+    }
+
+    fn has(&self, session: &str, created: i64, agent: i32) -> bool {
+        !self.of(session, created, agent).is_empty()
+    }
+
+    /// A layer of one MCP server counts only the calls to that server.
+    fn has_call(&self, row: &RawFactRow) -> bool {
+        self.of(&row.session_id, row.session_created_at_ms, row.agent_no)
+            .iter()
+            .any(|layer| match layer.as_str() {
+                "cowboy_mcp" => row.server == "cowboy",
+                "matrix_mcp" => row.server == "matrix",
+                _ => true,
+            })
+    }
+}
+
+fn placeholders(first: usize, count: usize) -> String {
+    let all: Vec<_> = (first..first + count).map(|n| format!("${n}")).collect();
+    all.join(",")
 }
 
 // Session creation in session_metadata and provider_accounts still needs both signatures.
@@ -958,13 +1013,14 @@ impl SqliteStorage {
     /// idempotent `(session_id, session_created_at_ms, producer_kind, event_id)` deduplication.
     pub(super) async fn insert_experiment_mcp_call_facts_batch(
         &self,
+        place: &sqlx::SqlitePool,
         facts: &[ExperimentMcpCallFact],
     ) -> Result<FactBatchIngestResult> {
         if facts.is_empty() {
             return Ok(FactBatchIngestResult::default());
         }
         let mut tx = sql::labeled_begin(
-            &self.pool,
+            place,
             "BEGIN IMMEDIATE",
             "experiments::insert_experiment_mcp_call_facts_batch",
         )
@@ -1020,11 +1076,15 @@ impl SqliteStorage {
         Ok(out)
     }
 
-    pub(super) async fn prune_experiment_mcp_call_facts(&self, retention_days: i64) -> Result<u64> {
+    pub(super) async fn prune_experiment_mcp_call_facts(
+        &self,
+        place: &sqlx::SqlitePool,
+        retention_days: i64,
+    ) -> Result<u64> {
         let cutoff = now_ms() - retention_days.max(1) * 86_400_000;
         let res = sql::query("DELETE FROM experiment_mcp_call_facts WHERE occurred_at_ms < $1")
             .bind(cutoff)
-            .execute(&self.pool)
+            .execute(place)
             .await?;
         Ok(res.rows_affected())
     }
@@ -1086,119 +1146,115 @@ impl SqliteStorage {
     /// status, and `decision_rule_insitu_v1` verdict.
     async fn fetch_call_aggs(
         &self,
-        experiment_id: &str,
+        place: &sqlx::SqlitePool,
+        assigned: &Assigned,
         cutoff_ms: i64,
         window_start_ms: i64,
     ) -> Result<CallAggState> {
-        let fact_rows: Vec<sqlx::sqlite::SqliteRow> = sql::query(
-            "SELECT f.session_id, f.session_created_at_ms, f.agent_no, f.subagent_id, \
-                     f.occurred_at_ms, f.provider, f.model_bucket, f.server, f.tool_name, \
-                     f.mode, f.inner_op, f.is_repeat_help, f.is_paginated, f.status, \
-                     f.truncated, f.duration_ms, f.safety_flag \
-                     FROM experiment_mcp_call_facts f \
-                     WHERE f.occurred_at_ms <= $1 \
-                       AND EXISTS ( \
-                         SELECT 1 FROM session_experiment_assignments a \
-                         WHERE a.experiment_id = $2 \
-                           AND a.session_id = f.session_id \
-                           AND a.session_created_at_ms = f.session_created_at_ms \
-                           AND a.agent_no=f.agent_no \
-                           AND (a.layer NOT IN ('cowboy_mcp', 'matrix_mcp') \
-                             OR (a.layer = 'cowboy_mcp' AND f.server = 'cowboy') \
-                             OR (a.layer = 'matrix_mcp' AND f.server = 'matrix')) \
-                       ) \
-                     ORDER BY f.session_id, f.session_created_at_ms, f.occurred_at_ms ASC",
-        )
-        .bind(cutoff_ms)
-        .bind(experiment_id)
-        .fetch_all(&self.pool)
-        .await?;
-
         let mut state = CallAggState::default();
         let mut streak_state: BTreeMap<(String, i64, i32), (String, u32)> = BTreeMap::new();
-        for r in &fact_rows {
-            let row = RawFactRow {
-                session_id: r.try_get("session_id")?,
-                session_created_at_ms: r.try_get("session_created_at_ms")?,
-                agent_no: r.try_get("agent_no")?,
-                subagent_id: r.try_get("subagent_id")?,
-                occurred_at_ms: r.try_get("occurred_at_ms")?,
-                provider: r.try_get("provider")?,
-                model_bucket: r.try_get("model_bucket")?,
-                server: r.try_get("server")?,
-                tool_name: r.try_get("tool_name")?,
-                call_mode: r.try_get("mode")?,
-                inner_op: r.try_get("inner_op")?,
-                is_repeat_help: r.try_get::<i32, _>("is_repeat_help")? != 0,
-                is_paginated: r.try_get::<i32, _>("is_paginated")? != 0,
-                status: r.try_get("status")?,
-                truncated: r.try_get::<i32, _>("truncated")? != 0,
-                duration_ms: r.try_get("duration_ms")?,
-                safety_flag: r.try_get("safety_flag")?,
-            };
-            fold_call_fact_row(row, window_start_ms, &mut state, &mut streak_state);
+        for sessions in assigned.pages() {
+            let query = format!(
+                "SELECT f.session_id, f.session_created_at_ms, f.agent_no, f.subagent_id, \
+                 f.occurred_at_ms, f.provider, f.model_bucket, f.server, f.tool_name, \
+                 f.mode, f.inner_op, f.is_repeat_help, f.is_paginated, f.status, \
+                 f.truncated, f.duration_ms, f.safety_flag \
+                 FROM experiment_mcp_call_facts f \
+                 WHERE f.occurred_at_ms <= $1 AND f.session_id IN ({}) \
+                 ORDER BY f.session_id, f.session_created_at_ms, f.occurred_at_ms ASC",
+                placeholders(2, sessions.len())
+            );
+            let mut query = sql::query(&query).bind(cutoff_ms);
+            for session in sessions {
+                query = query.bind(session);
+            }
+            let fact_rows: Vec<sqlx::sqlite::SqliteRow> = query.fetch_all(place).await?;
+            for r in &fact_rows {
+                let row = RawFactRow {
+                    session_id: r.try_get("session_id")?,
+                    session_created_at_ms: r.try_get("session_created_at_ms")?,
+                    agent_no: r.try_get("agent_no")?,
+                    subagent_id: r.try_get("subagent_id")?,
+                    occurred_at_ms: r.try_get("occurred_at_ms")?,
+                    provider: r.try_get("provider")?,
+                    model_bucket: r.try_get("model_bucket")?,
+                    server: r.try_get("server")?,
+                    tool_name: r.try_get("tool_name")?,
+                    call_mode: r.try_get("mode")?,
+                    inner_op: r.try_get("inner_op")?,
+                    is_repeat_help: r.try_get::<i32, _>("is_repeat_help")? != 0,
+                    is_paginated: r.try_get::<i32, _>("is_paginated")? != 0,
+                    status: r.try_get("status")?,
+                    truncated: r.try_get::<i32, _>("truncated")? != 0,
+                    duration_ms: r.try_get("duration_ms")?,
+                    safety_flag: r.try_get("safety_flag")?,
+                };
+                if assigned.has_call(&row) {
+                    fold_call_fact_row(row, window_start_ms, &mut state, &mut streak_state);
+                }
+            }
         }
         Ok(state)
     }
 
     async fn fetch_turn_aggs(
         &self,
-        experiment_id: &str,
+        place: &sqlx::SqlitePool,
+        assigned: &Assigned,
         cutoff_ms: i64,
     ) -> Result<BTreeMap<(String, i64, i32), SessionTurnAgg>> {
-        let turn_rows: Vec<sqlx::sqlite::SqliteRow> = sql::query(
-                    "SELECT t.session_id, t.session_created_at_ms, COALESCE(t.agent_no,1) AS agent_no, t.provider, t.model, \
-                     t.stop_reason, t.prompt_origin, t.usage_observed, t.total_tokens \
-                     FROM turn_cache_facts t \
-                     WHERE t.occurred_at_ms <= $1 \
-                       AND EXISTS ( \
-                         SELECT 1 FROM session_experiment_assignments a \
-                         WHERE a.experiment_id = $2 \
-                           AND a.session_id = t.session_id \
-                           AND a.session_created_at_ms = t.session_created_at_ms \
-                           AND a.agent_no=COALESCE(t.agent_no,1) \
-                       )",
-                )
-                .bind(cutoff_ms)
-                .bind(experiment_id)
-                .fetch_all(&self.pool)
-                .await?;
-
         let mut turn_aggs: BTreeMap<(String, i64, i32), SessionTurnAgg> = BTreeMap::new();
-        for r in &turn_rows {
-            let sid: String = r.try_get("session_id")?;
-            let sc: i64 = r.try_get("session_created_at_ms")?;
-            let prov: String = r.try_get("provider")?;
-            let model: Option<String> = r.try_get("model")?;
-            let stop_reason: String = r.try_get("stop_reason")?;
-            let prompt_origin: String = r.try_get("prompt_origin")?;
-            let usage_observed: i32 = r.try_get("usage_observed")?;
-            let total_tokens: Option<i64> = r.try_get("total_tokens")?;
+        for sessions in assigned.pages() {
+            let query = format!(
+                "SELECT t.session_id, t.session_created_at_ms, COALESCE(t.agent_no,1) AS agent_no, \
+                 t.provider, t.model, t.stop_reason, t.prompt_origin, t.usage_observed, t.total_tokens \
+                 FROM turn_cache_facts t \
+                 WHERE t.occurred_at_ms <= $1 AND t.session_id IN ({})",
+                placeholders(2, sessions.len())
+            );
+            let mut query = sql::query(&query).bind(cutoff_ms);
+            for session in sessions {
+                query = query.bind(session);
+            }
+            let turn_rows: Vec<sqlx::sqlite::SqliteRow> = query.fetch_all(place).await?;
+            for r in &turn_rows {
+                let sid: String = r.try_get("session_id")?;
+                let sc: i64 = r.try_get("session_created_at_ms")?;
+                let prov: String = r.try_get("provider")?;
+                let model: Option<String> = r.try_get("model")?;
+                let stop_reason: String = r.try_get("stop_reason")?;
+                let prompt_origin: String = r.try_get("prompt_origin")?;
+                let usage_observed: i32 = r.try_get("usage_observed")?;
+                let total_tokens: Option<i64> = r.try_get("total_tokens")?;
 
-            let agent: i32 = r.try_get("agent_no")?;
-            let agg = turn_aggs.entry((sid, sc, agent)).or_default();
-            if prompt_origin == "human" || prompt_origin.is_empty() {
-                agg.human_turns += 1;
-                if stop_reason == "EndTurn" || stop_reason == "end_turn" {
-                    agg.clean_end_turns += 1;
+                let agent: i32 = r.try_get("agent_no")?;
+                if !assigned.has(&sid, sc, agent) {
+                    continue;
                 }
-            }
-            if usage_observed != 0
-                && let Some(toks) = total_tokens
-                && toks > 0
-            {
-                agg.usage_observed_turns += 1;
-                agg.total_tokens = agg
-                    .total_tokens
-                    .saturating_add(u64::try_from(toks).unwrap_or(0));
-            }
-            if agg.observed_provider.is_none() {
-                agg.observed_provider = Some(prov);
-            }
-            if agg.observed_model.is_none()
-                && let Some(m) = model.filter(|m| !m.is_empty())
-            {
-                agg.observed_model = Some(m);
+                let agg = turn_aggs.entry((sid, sc, agent)).or_default();
+                if prompt_origin == "human" || prompt_origin.is_empty() {
+                    agg.human_turns += 1;
+                    if stop_reason == "EndTurn" || stop_reason == "end_turn" {
+                        agg.clean_end_turns += 1;
+                    }
+                }
+                if usage_observed != 0
+                    && let Some(toks) = total_tokens
+                    && toks > 0
+                {
+                    agg.usage_observed_turns += 1;
+                    agg.total_tokens = agg
+                        .total_tokens
+                        .saturating_add(u64::try_from(toks).unwrap_or(0));
+                }
+                if agg.observed_provider.is_none() {
+                    agg.observed_provider = Some(prov);
+                }
+                if agg.observed_model.is_none()
+                    && let Some(m) = model.filter(|m| !m.is_empty())
+                {
+                    agg.observed_model = Some(m);
+                }
             }
         }
         Ok(turn_aggs)
@@ -1206,6 +1262,7 @@ impl SqliteStorage {
 
     pub(super) async fn compute_experiment_metrics_report(
         &self,
+        place: &sqlx::SqlitePool,
         definition: Definition,
         mode: &str,
         provider_filter: Option<&str>,
@@ -1248,12 +1305,22 @@ impl SqliteStorage {
             assignments.push(rec);
         }
 
+        // The facts are in another database, so nothing joins them.
+        let assigned: Vec<(String, i64, i32, String)> = sql::query_as(
+            "SELECT session_id, session_created_at_ms, agent_no, layer \
+             FROM session_experiment_assignments WHERE experiment_id = $1",
+        )
+        .bind(experiment_id)
+        .fetch_all(&self.pool)
+        .await?;
+        let assigned = Assigned::new(assigned);
+
         let window_start_ms =
             cutoff_ms - i64::from(spec.guardrails.rolling_window_minutes) * 60_000;
         let call_state = self
-            .fetch_call_aggs(experiment_id, cutoff_ms, window_start_ms)
+            .fetch_call_aggs(place, &assigned, cutoff_ms, window_start_ms)
             .await?;
-        let turn_aggs = self.fetch_turn_aggs(experiment_id, cutoff_ms).await?;
+        let turn_aggs = self.fetch_turn_aggs(place, &assigned, cutoff_ms).await?;
 
         assemble_experiment_metrics_report(
             RawMetricsInputs {

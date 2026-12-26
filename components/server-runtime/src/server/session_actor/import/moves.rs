@@ -115,7 +115,11 @@ impl<B: PoolBackend, E: ActorPackExecutor> Moves<'_, B, E> {
         Ok(())
     }
 
-    async fn stored(&self, session: &str) -> Result<StoredSession> {
+    fn owner(&self, session: &str) -> Option<String> {
+        self.hub.session_info(session)?.meta.owner_user_id
+    }
+
+    pub(super) async fn stored(&self, session: &str) -> Result<StoredSession> {
         let stored = self.store.stored_session(session).await?;
         Ok(stored.ok_or_else(|| Stays(vec![Refusal::NoSession]))?)
     }
@@ -123,13 +127,16 @@ impl<B: PoolBackend, E: ActorPackExecutor> Moves<'_, B, E> {
     /// A message that ended a turn holds the queue until it has left. The hold
     /// moves only if nobody works on that message any more, such as after an
     /// answer that never came.
-    async fn nothing_replaces(&self, session: &str, held: Option<&str>) -> Result<()> {
+    pub(super) async fn nothing_replaces(
+        &self,
+        session: &str,
+        owner: Option<&str>,
+        held: Option<&str>,
+    ) -> Result<()> {
         let Some(operation) = held else {
             return Ok(());
         };
-        let info = self.hub.session_info(session);
-        let owner = info.and_then(|info| info.meta.owner_user_id);
-        let owner = owner.as_deref().unwrap_or("system");
+        let owner = owner.unwrap_or("system");
         let receipt = (self.store)
             .agent_operation_receipt(owner, session, &format!("send:{operation}"))
             .await?;
@@ -159,7 +166,8 @@ impl<B: PoolBackend, E: ActorPackExecutor> Moves<'_, B, E> {
             self.flushed(session).await?;
             let stored = self.stored(session).await?;
             let hold = stored.settings.get(keys::SESSION_DELIVERY_HOLD_PREFIX);
-            self.nothing_replaces(session, hold.and_then(Value::as_str))
+            let owner = self.owner(session);
+            self.nothing_replaces(session, owner.as_deref(), hold.and_then(Value::as_str))
                 .await?;
             anyhow::Ok(stored)
         };
@@ -251,7 +259,7 @@ impl<B: PoolBackend, E: ActorPackExecutor> Moves<'_, B, E> {
     /// The Hub would send a notice that has no end yet, also one that the session
     /// has sent or taken back. It would also start a call that a person approves. A
     /// watch that the session has may have no lease.
-    async fn waits_in_the_store(&self, session: &str) -> Result<Option<Refusal>> {
+    pub(super) async fn waits_in_the_store(&self, session: &str) -> Result<Option<Refusal>> {
         let waiting = self.store.waiting_notices(session).await?;
         if self.store.waits_in_a_watch(session).await? {
             return Ok(Some(Refusal::Hub("watch")));
@@ -275,7 +283,8 @@ impl<B: PoolBackend, E: ActorPackExecutor> Moves<'_, B, E> {
         let waits = self.host.ledger().read(|db| prompts_held(db, &payer))?;
         Stays::check(back::holds_prompts(waits))?;
         let trash = self.hub.trash_facts(session);
-        self.nothing_replaces(session, state.delivery_hold.as_deref())
+        let owner = self.owner(session);
+        self.nothing_replaces(session, owner.as_deref(), state.delivery_hold.as_deref())
             .await?;
         Stays::check(self.hub.holds_slot(session).then_some(Refusal::Hub("turn")))?;
         self.flushed(session).await?;

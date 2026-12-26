@@ -28,6 +28,22 @@ families.
 In `off` mode the read reports process counters and empty ledger diagnostics.
 Account windows without a numeric `usedPercent` are skipped.
 
+`evals.sqlite` also has the cache facts of each turn (`turn_cache_facts`) and
+of the MCP calls of experiments. The fact of a turn is written right after the
+turn. When that fails, the next start adds it from the transcript. A clear or
+purge first writes the missing facts of its session. When `evals.sqlite` cannot
+take them, it writes them to the table of the same name in the main database.
+Each start copies the tables of the main database, which otherwise have only the
+rows of earlier releases.
+
+The facts of MCP calls stay until their retention ends, also after a purge of
+the session. They have the id of the session, but no text.
+
+In `monitor` and `full` mode a clear or purge first projects the remaining turns
+of its session to Evals facts. These have no place in the main database. While
+`evals.sqlite` cannot be read or written, such a clear or purge fails and deletes
+nothing. It works again when the file does.
+
 ## Facts in Vela
 
 The Controller writes facts to its ledger (`evals.sqlite`), sends
