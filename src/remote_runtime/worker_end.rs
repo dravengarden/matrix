@@ -104,7 +104,7 @@ mod tests {
             id,
             provider,
             "/".into(),
-            "".into(),
+            String::new(),
             SessionOrigin::Api,
             false,
         );
