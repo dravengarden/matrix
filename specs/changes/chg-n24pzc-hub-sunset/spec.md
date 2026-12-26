@@ -1842,10 +1842,10 @@ actor gets no new field: what a rule needs comes in with the command as a fact.
 
 | Home | Fields of today | Written by |
 | --- | --- | --- |
-| Frozen in the main row until Stage 11, copied to `core_session_records` | `id`, `owner_user_id`, `provider`, `provider_account_id`, `machine_id`, `created_at_ms`, `system`, `origin` | Nobody. Changing the agent of a moved session is refused already, so joins of other domains stay right |
-| `core_session_details` | `workspace_*`, `mobile_review_state`, `required_policy_schema`, policy intent, active spec, agents and their segments | Actor turn |
-| `core_session_settings`, one row per name | The settings that the import lists as `Stays` and that no other row names, also config revert, MCP default and Provider auto-update. A closed enum | Actor turn |
-| `core_session_observed`, `core_session_completions` | `config_options`, `last_usage`; `session_turn_completions` | Ingest |
+| Frozen in the main row until Stage 11, copied to `core_session_details` | `id`, `owner_user_id`, `provider`, `provider_account_id`, `machine_id`, `created_at_ms`, `system`, `origin` | Nobody. Changing the agent of a moved session is refused already, so joins of other domains stay right |
+| `core_session_details`, one row per field or per agent and segment | `workspace_*`, `mobile_review_state`, `required_policy_schema`, policy intent, active spec, agents and their segments | Actor turn |
+| `core_session_details`, one row per name | The settings that the import lists as `Stays` and that no other row names, also config revert, MCP default and Provider auto-update. A closed enum | Actor turn |
+| `core_session_details` for the first two, `core_session_completions` | `config_options`, `last_usage`; `session_turn_completions` | Ingest |
 | `core_session_bindings`, one row with a revision | Agent number, `provider_version`, `provider_generation_digest`, `provider_behavior`, `provider_auth_generation`, `execution_binding`, `cwd`, `agent_session_id`, cleared native IDs, `colocated_*`, reload rollback, login recovery, update when idle, MCP bindings | Binding commit; ingest for a native ID |
 | `core_session_natives` | `session_native_conversations` | With the native ID |
 | `core_session_workers`, one row per epoch | New, instead of the cleared worker: agent number, version, digest, login generation, and `current`, `ended` or `cleared` | Binding commit and ingest |
