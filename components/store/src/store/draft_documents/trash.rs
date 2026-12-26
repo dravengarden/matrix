@@ -1,7 +1,7 @@
 //! Rollback-safe revision-bound Draft Trash metadata, atomic optimistic purge,
 //! retention sweeps, tombstones, and purged-op receipts.
 
-use super::{DraftDocument, DraftResult, StorageBackend, Store};
+use super::{DraftDocument, DraftResult, Store};
 use crate::session_folders::SessionFolder;
 use crate::store::observed_sql as sql;
 use anyhow::Result;
@@ -153,47 +153,46 @@ pub(super) async fn sync_revision_bound_trash_meta(
         return Ok(());
     }
     let now = chrono::Utc::now().timestamp_millis();
-    macro_rules! heal {
-        ($db:expr) => {{
-            let mut tx = sql::begin(&$db.pool).await?;
-            sql::query(
-                "INSERT INTO draft_document_owners (owner_user_id, revision) VALUES ($1, 1) \
+    let resolved = {
+        let mut tx = sql::begin(&store.sqlite().pool).await?;
+        sql::query(
+        "INSERT INTO draft_document_owners (owner_user_id, revision) VALUES ($1, 1) \
                  ON CONFLICT (owner_user_id) DO UPDATE SET revision = draft_document_owners.revision + 1",
+    )
+    .bind(owner)
+    .execute(&mut *tx)
+    .await?;
+        let mut resolved = HashMap::with_capacity(mismatched.len());
+        for (id, observed_rev) in &mismatched {
+            let Some(raw_doc) = sql::query_scalar::<_, String>(
+                "SELECT value FROM draft_documents WHERE owner_user_id = $1 AND id = $2",
             )
             .bind(owner)
-            .execute(&mut *tx)
-            .await?;
-            let mut resolved = HashMap::with_capacity(mismatched.len());
-            for (id, observed_rev) in &mismatched {
-                let Some(raw_doc) = sql::query_scalar::<_, String>(
-                    "SELECT value FROM draft_documents WHERE owner_user_id = $1 AND id = $2",
-                )
-                .bind(owner)
-                .bind(id)
-                .fetch_optional(&mut *tx)
-                .await?
-                else {
-                    continue;
-                };
-                let cur: DraftDocument = serde_json::from_str(&raw_doc)?;
-                if !cur.deleted {
-                    continue;
-                }
-                let current_meta: Option<(i64, i64)> = sql::query_as(
-                    "SELECT revision, trashed_at_ms FROM draft_document_trash_meta \
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?
+            else {
+                continue;
+            };
+            let cur: DraftDocument = serde_json::from_str(&raw_doc)?;
+            if !cur.deleted {
+                continue;
+            }
+            let current_meta: Option<(i64, i64)> = sql::query_as(
+                "SELECT revision, trashed_at_ms FROM draft_document_trash_meta \
                      WHERE owner_user_id = $1 AND document_id = $2",
-                )
-                .bind(owner)
-                .bind(id)
-                .fetch_optional(&mut *tx)
-                .await?;
-                let ts = if let Some((existing_rev, existing_ts)) = current_meta
-                    && existing_rev == cur.revision
-                {
-                    existing_ts
-                } else {
-                    sql::query(
-                        "INSERT INTO draft_document_trash_meta \
+            )
+            .bind(owner)
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            let ts = if let Some((existing_rev, existing_ts)) = current_meta
+                && existing_rev == cur.revision
+            {
+                existing_ts
+            } else {
+                sql::query(
+                    "INSERT INTO draft_document_trash_meta \
                          (owner_user_id, document_id, revision, trashed_at_ms, source_session_id, \
                           raw_content_json, source_origin_json, source_is_recovery) \
                          VALUES ($1, $2, $3, $4, NULL, NULL, NULL, 0) \
@@ -204,26 +203,21 @@ pub(super) async fn sync_revision_bound_trash_meta(
                            raw_content_json = NULL, \
                            source_origin_json = NULL, \
                            source_is_recovery = 0",
-                    )
-                    .bind(owner)
-                    .bind(id)
-                    .bind(cur.revision)
-                    .bind(now)
-                    .execute(&mut *tx)
-                    .await?;
-                    now
-                };
-                if cur.revision == *observed_rev {
-                    resolved.insert(id.clone(), ts);
-                }
+                )
+                .bind(owner)
+                .bind(id)
+                .bind(cur.revision)
+                .bind(now)
+                .execute(&mut *tx)
+                .await?;
+                now
+            };
+            if cur.revision == *observed_rev {
+                resolved.insert(id.clone(), ts);
             }
-            sql::commit(tx).await?;
-            resolved
-        }};
-    }
-    let resolved = match &store.backend {
-        StorageBackend::Postgres(db) => heal!(db),
-        StorageBackend::Sqlite(db) => heal!(db),
+        }
+        sql::commit(tx).await?;
+        resolved
     };
     for (doc, meta_rev) in rows.iter_mut() {
         if doc.deleted && *meta_rev != Some(doc.revision) {
@@ -324,47 +318,41 @@ pub(super) async fn reconcile_tombstone_collisions(
     if docs.is_empty() {
         return Ok(());
     }
-    macro_rules! check_and_fix {
-        ($db:expr) => {{
-            let tombs: Vec<(String, i64)> = sql::query_as(
-                "SELECT document_id, revision FROM draft_document_tombstones WHERE owner_user_id = $1",
-            )
-            .bind(owner)
-            .fetch_all(&$db.pool)
-            .await?;
-            if tombs.is_empty() {
-                return Ok(());
-            }
-            let tomb_map: HashMap<String, i64> = tombs.into_iter().collect();
-            let collisions: Vec<String> = docs
-                .iter()
-                .filter(|doc| tomb_map.contains_key(&doc.id))
-                .map(|doc| doc.id.clone())
-                .collect();
-            if collisions.is_empty() {
-                return Ok(());
-            }
-            let mut tx = sql::begin(&$db.pool).await?;
-            sql::query(
-                "INSERT INTO draft_document_owners (owner_user_id, revision) VALUES ($1, 1) \
+    let bumped = {
+        let tombs: Vec<(String, i64)> = sql::query_as(
+            "SELECT document_id, revision FROM draft_document_tombstones WHERE owner_user_id = $1",
+        )
+        .bind(owner)
+        .fetch_all(&store.sqlite().pool)
+        .await?;
+        if tombs.is_empty() {
+            return Ok(());
+        }
+        let tomb_map: HashMap<String, i64> = tombs.into_iter().collect();
+        let collisions: Vec<String> = docs
+            .iter()
+            .filter(|doc| tomb_map.contains_key(&doc.id))
+            .map(|doc| doc.id.clone())
+            .collect();
+        if collisions.is_empty() {
+            return Ok(());
+        }
+        let mut tx = sql::begin(&store.sqlite().pool).await?;
+        sql::query(
+        "INSERT INTO draft_document_owners (owner_user_id, revision) VALUES ($1, 1) \
                  ON CONFLICT (owner_user_id) DO UPDATE SET revision = draft_document_owners.revision + 1",
-            )
-            .bind(owner)
-            .execute(&mut *tx)
-            .await?;
-            let mut bumped = HashMap::new();
-            for id in collisions {
-                if let Some(healed) = reconcile_doc_tombstone_tx!(tx, owner, &id) {
-                    bumped.insert(id, healed);
-                }
+    )
+    .bind(owner)
+    .execute(&mut *tx)
+    .await?;
+        let mut bumped = HashMap::new();
+        for id in collisions {
+            if let Some(healed) = reconcile_doc_tombstone_tx!(tx, owner, &id) {
+                bumped.insert(id, healed);
             }
-            sql::commit(tx).await?;
-            bumped
-        }};
-    }
-    let bumped = match &store.backend {
-        StorageBackend::Postgres(db) => check_and_fix!(db),
-        StorageBackend::Sqlite(db) => check_and_fix!(db),
+        }
+        sql::commit(tx).await?;
+        bumped
     };
     for doc in docs.iter_mut() {
         if let Some(healed) = bumped.get(&doc.id) {
@@ -448,53 +436,45 @@ impl Store {
         owner: &str,
         id: &str,
     ) -> Result<Option<DraftTombstone>> {
-        macro_rules! read {
-            ($db:expr) => {
-                sql::query_as::<
-                    _,
-                    (
-                        i64,
-                        i64,
-                        Option<String>,
-                        Option<String>,
-                        Option<String>,
-                        Option<i64>,
-                        Option<i64>,
-                    ),
-                >(
-                    "SELECT revision, purged_at_ms, restore_op_id, restored_row_id, \
+        Ok(sql::query_as::<
+            _,
+            (
+                i64,
+                i64,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                Option<i64>,
+                Option<i64>,
+            ),
+        >(
+            "SELECT revision, purged_at_ms, restore_op_id, restored_row_id, \
                             restore_session_id, restore_expected_revision, restore_expected_trashed_at_ms \
                      FROM draft_document_tombstones WHERE owner_user_id = $1 AND document_id = $2",
-                )
-                .bind(owner)
-                .bind(id)
-                .fetch_optional(&$db.pool)
-                .await?
-                .map(
-                    |(
-                        revision,
-                        purged_at_ms,
-                        restore_op_id,
-                        restored_row_id,
-                        restore_session_id,
-                        restore_expected_revision,
-                        restore_expected_trashed_at_ms,
-                    )| DraftTombstone {
-                        revision,
-                        purged_at_ms,
-                        restore_op_id,
-                        restored_row_id,
-                        restore_session_id,
-                        restore_expected_revision,
-                        restore_expected_trashed_at_ms,
-                    },
-                )
-            };
-        }
-        Ok(match &self.backend {
-            StorageBackend::Postgres(db) => read!(db),
-            StorageBackend::Sqlite(db) => read!(db),
-        })
+        )
+        .bind(owner)
+        .bind(id)
+        .fetch_optional(&self.sqlite().pool)
+        .await?
+        .map(
+            |(
+                revision,
+                purged_at_ms,
+                restore_op_id,
+                restored_row_id,
+                restore_session_id,
+                restore_expected_revision,
+                restore_expected_trashed_at_ms,
+            )| DraftTombstone {
+                revision,
+                purged_at_ms,
+                restore_op_id,
+                restored_row_id,
+                restore_session_id,
+                restore_expected_revision,
+                restore_expected_trashed_at_ms,
+            },
+        ))
     }
 
     pub(in crate::store) async fn main_draft_trash_for_restore(
@@ -502,26 +482,29 @@ impl Store {
         owner: &str,
         id: &str,
     ) -> Result<Option<DraftTrashRestoreRecord>> {
-        macro_rules! read {
-            ($db:expr) => {
-                sql::query_as::<_, (String, Option<i64>, Option<i64>, Option<String>, Option<String>, Option<String>, Option<i32>)>(
-                    "SELECT d.value, m.revision, m.trashed_at_ms, m.source_session_id, \
+        let row = sql::query_as::<
+            _,
+            (
+                String,
+                Option<i64>,
+                Option<i64>,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                Option<i32>,
+            ),
+        >(
+            "SELECT d.value, m.revision, m.trashed_at_ms, m.source_session_id, \
                             m.raw_content_json, m.source_origin_json, m.source_is_recovery \
                      FROM draft_documents d \
                      LEFT JOIN draft_document_trash_meta m \
                        ON m.owner_user_id = d.owner_user_id AND m.document_id = d.id \
                      WHERE d.owner_user_id = $1 AND d.id = $2",
-                )
-                .bind(owner)
-                .bind(id)
-                .fetch_optional(&$db.pool)
-                .await?
-            };
-        }
-        let row = match &self.backend {
-            StorageBackend::Postgres(db) => read!(db),
-            StorageBackend::Sqlite(db) => read!(db),
-        };
+        )
+        .bind(owner)
+        .bind(id)
+        .fetch_optional(&self.sqlite().pool)
+        .await?;
         let Some((value, meta_rev, trashed_at, source_session, raw_content, source_origin, is_rec)) =
             row
         else {
@@ -560,106 +543,94 @@ impl Store {
         }
         let now = chrono::Utc::now().timestamp_millis();
 
-        macro_rules! purge_tx {
-            ($db:expr, $folder_query:literal) => {{
-                let mut tx = sql::begin(&$db.pool).await?;
-                sql::query(
-                    "INSERT INTO draft_document_owners (owner_user_id, revision) VALUES ($1, 1) \
+        let purged = {
+            let mut tx = sql::begin(&self.sqlite().pool).await?;
+            sql::query(
+            "INSERT INTO draft_document_owners (owner_user_id, revision) VALUES ($1, 1) \
                      ON CONFLICT (owner_user_id) DO UPDATE SET revision = draft_document_owners.revision + 1",
-                )
-                .bind(owner)
-                .execute(&mut *tx)
-                .await?;
-                let folder_rows: Vec<(String, Option<i64>)> =
-                    sql::query_as($folder_query).bind(owner).fetch_all(&mut *tx).await?;
-                let trashed_folders: HashMap<String, i64> = folder_rows
-                    .into_iter()
-                    .filter_map(|(fid, ts)| ts.map(|at| (fid, at)))
-                    .collect();
+        )
+        .bind(owner)
+        .execute(&mut *tx)
+        .await?;
+            let folder_rows: Vec<(String, Option<i64>)> = sql::query_as(
+                "SELECT id, trashed_at_ms FROM session_folders \
+                 WHERE owner_user_id IS NULL OR owner_user_id = $1",
+            )
+            .bind(owner)
+            .fetch_all(&mut *tx)
+            .await?;
+            let trashed_folders: HashMap<String, i64> = folder_rows
+                .into_iter()
+                .filter_map(|(fid, ts)| ts.map(|at| (fid, at)))
+                .collect();
 
-                let mut doomed: Vec<(String, i64)> = Vec::with_capacity(targets.len());
-                let mut already_purged: Vec<(String, i64)> = Vec::new();
-                let mut seen = std::collections::HashSet::with_capacity(targets.len());
-                for target in targets {
-                    if !super::valid_id(&target.id) {
-                        return Ok(Err(PurgeDraftError::Invalid("Invalid draft id".to_owned())));
-                    }
-                    if !seen.insert(target.id.as_str()) {
-                        continue;
-                    }
-                    let row: Option<(String, Option<i64>, Option<i64>)> = sql::query_as(
-                        "SELECT d.metadata, m.revision, m.trashed_at_ms \
+            let mut doomed: Vec<(String, i64)> = Vec::with_capacity(targets.len());
+            let mut already_purged: Vec<(String, i64)> = Vec::new();
+            let mut seen = std::collections::HashSet::with_capacity(targets.len());
+            for target in targets {
+                if !super::valid_id(&target.id) {
+                    return Ok(Err(PurgeDraftError::Invalid("Invalid draft id".to_owned())));
+                }
+                if !seen.insert(target.id.as_str()) {
+                    continue;
+                }
+                let row: Option<(String, Option<i64>, Option<i64>)> = sql::query_as(
+                    "SELECT d.metadata, m.revision, m.trashed_at_ms \
                          FROM draft_documents d \
                          LEFT JOIN draft_document_trash_meta m \
                            ON m.owner_user_id = d.owner_user_id AND m.document_id = d.id \
                          WHERE d.owner_user_id = $1 AND d.id = $2",
-                    )
-                    .bind(owner)
-                    .bind(&target.id)
-                    .fetch_optional(&mut *tx)
-                    .await?;
-                    let Some((meta, meta_rev, meta_trashed_at)) = row else {
-                        if restore_receipt.is_none()
-                            && let Some(tomb_rev) = sql::query_scalar::<_, i64>(
-                                "SELECT revision FROM draft_document_tombstones \
+                )
+                .bind(owner)
+                .bind(&target.id)
+                .fetch_optional(&mut *tx)
+                .await?;
+                let Some((meta, meta_rev, meta_trashed_at)) = row else {
+                    if restore_receipt.is_none()
+                        && let Some(tomb_rev) = sql::query_scalar::<_, i64>(
+                            "SELECT revision FROM draft_document_tombstones \
                                  WHERE owner_user_id = $1 AND document_id = $2",
-                            )
-                            .bind(owner)
-                            .bind(&target.id)
-                            .fetch_optional(&mut *tx)
-                            .await?
-                        {
-                            already_purged.push((target.id.clone(), tomb_rev));
-                            continue;
-                        }
-                        return Ok(Err(PurgeDraftError::Conflict(
-                            "Draft changed since Trash was opened; refresh and try again"
-                                .to_owned(),
-                        )));
-                    };
-                    let doc: DraftDocument = serde_json::from_str(&meta)?;
-                    if doc.revision != target.expected_revision {
-                        return Ok(Err(PurgeDraftError::Conflict(
-                            "Draft changed since Trash was opened; refresh and try again"
-                                .to_owned(),
-                        )));
+                        )
+                        .bind(owner)
+                        .bind(&target.id)
+                        .fetch_optional(&mut *tx)
+                        .await?
+                    {
+                        already_purged.push((target.id.clone(), tomb_rev));
+                        continue;
                     }
-                    let eligible = if doc.deleted {
-                        meta_rev == Some(doc.revision)
-                            && meta_trashed_at == Some(target.expected_trashed_at_ms)
-                    } else {
-                        doc.parent_id
-                            .as_deref()
-                            .and_then(|parent| trashed_folders.get(parent).copied())
-                            == Some(target.expected_trashed_at_ms)
-                    };
-                    if !eligible {
-                        return Ok(Err(PurgeDraftError::Conflict(
-                            "Only unchanged items still in Trash can be deleted permanently"
-                                .to_owned(),
-                        )));
-                    }
-                    doomed.push((doc.id, doc.revision + 1));
+                    return Ok(Err(PurgeDraftError::Conflict(
+                        "Draft changed since Trash was opened; refresh and try again".to_owned(),
+                    )));
+                };
+                let doc: DraftDocument = serde_json::from_str(&meta)?;
+                if doc.revision != target.expected_revision {
+                    return Ok(Err(PurgeDraftError::Conflict(
+                        "Draft changed since Trash was opened; refresh and try again".to_owned(),
+                    )));
                 }
-                for (id, purged_rev) in &doomed {
-                    purge_doomed_draft_tx!(tx, owner, id, *purged_rev, now, restore_receipt);
+                let eligible = if doc.deleted {
+                    meta_rev == Some(doc.revision)
+                        && meta_trashed_at == Some(target.expected_trashed_at_ms)
+                } else {
+                    doc.parent_id
+                        .as_deref()
+                        .and_then(|parent| trashed_folders.get(parent).copied())
+                        == Some(target.expected_trashed_at_ms)
+                };
+                if !eligible {
+                    return Ok(Err(PurgeDraftError::Conflict(
+                        "Only unchanged items still in Trash can be deleted permanently".to_owned(),
+                    )));
                 }
-                sql::commit(tx).await?;
-                already_purged.extend(doomed);
-                already_purged
-            }};
-        }
-        let purged = match &self.backend {
-            StorageBackend::Postgres(db) => purge_tx!(
-                db,
-                "SELECT id, trashed_at_ms FROM session_folders \
-                 WHERE owner_user_id IS NULL OR owner_user_id = $1 FOR UPDATE"
-            ),
-            StorageBackend::Sqlite(db) => purge_tx!(
-                db,
-                "SELECT id, trashed_at_ms FROM session_folders \
-                 WHERE owner_user_id IS NULL OR owner_user_id = $1"
-            ),
+                doomed.push((doc.id, doc.revision + 1));
+            }
+            for (id, purged_rev) in &doomed {
+                purge_doomed_draft_tx!(tx, owner, id, *purged_rev, now, restore_receipt);
+            }
+            sql::commit(tx).await?;
+            already_purged.extend(doomed);
+            already_purged
         };
         Ok(Ok(purged))
     }
@@ -671,26 +642,15 @@ impl Store {
     pub(in crate::store) async fn main_list_trashed_drafts_for_retention(
         &self,
     ) -> Result<Vec<(String, String, i64)>> {
-        macro_rules! scan {
-            ($db:expr, $cond:literal) => {{
-                sql::query_as::<_, (String, String, Option<i64>, Option<i64>)>(concat!(
-                    "SELECT d.owner_user_id, d.metadata, m.revision, m.trashed_at_ms \
+        let rows = sql::query_as::<_, (String, String, Option<i64>, Option<i64>)>(
+            "SELECT d.owner_user_id, d.metadata, m.revision, m.trashed_at_ms \
                      FROM draft_documents d \
                      LEFT JOIN draft_document_trash_meta m \
                        ON m.owner_user_id = d.owner_user_id AND m.document_id = d.id \
-                     WHERE ",
-                    $cond,
-                ))
-                .fetch_all(&$db.pool)
-                .await?
-            }};
-        }
-        let rows = match &self.backend {
-            StorageBackend::Postgres(db) => {
-                scan!(db, "(d.metadata::jsonb->>'deleted') = 'true'")
-            }
-            StorageBackend::Sqlite(db) => scan!(db, "json_extract(d.metadata, '$.deleted') = 1"),
-        };
+                     WHERE json_extract(d.metadata, '$.deleted') = 1",
+        )
+        .fetch_all(&self.sqlite().pool)
+        .await?;
         let mut by_owner: HashMap<String, Vec<(DraftDocument, Option<i64>)>> = HashMap::new();
         for (owner, raw, meta_rev, trashed_at) in rows {
             let mut doc: DraftDocument = serde_json::from_str(&raw)?;
@@ -723,92 +683,86 @@ impl Store {
         expected_trashed_at_ms: i64,
     ) -> Result<Option<i64>> {
         let now = chrono::Utc::now().timestamp_millis();
-        macro_rules! purge_one {
-            ($db:expr) => {{
-                let mut tx = sql::begin(&$db.pool).await?;
-                sql::query(
-                    "INSERT INTO draft_document_owners (owner_user_id, revision) VALUES ($1, 1) \
+        Ok({
+            let mut tx = sql::begin(&self.sqlite().pool).await?;
+            sql::query(
+            "INSERT INTO draft_document_owners (owner_user_id, revision) VALUES ($1, 1) \
                      ON CONFLICT (owner_user_id) DO UPDATE SET revision = draft_document_owners.revision + 1",
-                )
-                .bind(owner)
-                .execute(&mut *tx)
-                .await?;
-                let row: Option<(String, Option<i64>, Option<i64>)> = sql::query_as(
-                    "SELECT d.metadata, m.revision, m.trashed_at_ms \
+        )
+        .bind(owner)
+        .execute(&mut *tx)
+        .await?;
+            let row: Option<(String, Option<i64>, Option<i64>)> = sql::query_as(
+                "SELECT d.metadata, m.revision, m.trashed_at_ms \
                      FROM draft_documents d \
                      LEFT JOIN draft_document_trash_meta m \
                        ON m.owner_user_id = d.owner_user_id AND m.document_id = d.id \
                      WHERE d.owner_user_id = $1 AND d.id = $2",
-                )
-                .bind(owner)
-                .bind(id)
-                .fetch_optional(&mut *tx)
-                .await?;
-                let Some((meta, meta_rev, trashed_at)) = row else {
-                    return Ok(None);
-                };
-                let doc: DraftDocument = serde_json::from_str(&meta)?;
-                if !doc.deleted
-                    || meta_rev != Some(doc.revision)
-                    || trashed_at != Some(expected_trashed_at_ms)
-                {
-                    return Ok(None);
-                }
-                let purged_rev = doc.revision + 1;
-                sql::query(
-                    "INSERT INTO draft_document_purged_ops \
+            )
+            .bind(owner)
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            let Some((meta, meta_rev, trashed_at)) = row else {
+                return Ok(None);
+            };
+            let doc: DraftDocument = serde_json::from_str(&meta)?;
+            if !doc.deleted
+                || meta_rev != Some(doc.revision)
+                || trashed_at != Some(expected_trashed_at_ms)
+            {
+                return Ok(None);
+            }
+            let purged_rev = doc.revision + 1;
+            sql::query(
+                "INSERT INTO draft_document_purged_ops \
                      (owner_user_id, operation_id, request_hash, document_id, purged_revision) \
                      SELECT owner_user_id, operation_id, request_hash, document_id, $3 \
                      FROM draft_document_operations \
                      WHERE owner_user_id = $1 AND document_id = $2 \
                      ON CONFLICT (owner_user_id, operation_id) DO NOTHING",
-                )
-                .bind(owner)
-                .bind(id)
-                .bind(purged_rev)
-                .execute(&mut *tx)
-                .await?;
-                sql::query(
-                    "INSERT INTO draft_document_tombstones \
+            )
+            .bind(owner)
+            .bind(id)
+            .bind(purged_rev)
+            .execute(&mut *tx)
+            .await?;
+            sql::query(
+                "INSERT INTO draft_document_tombstones \
                      (owner_user_id, document_id, revision, purged_at_ms) \
                      VALUES ($1, $2, $3, $4) \
                      ON CONFLICT (owner_user_id, document_id) DO UPDATE SET \
                        revision = CASE WHEN draft_document_tombstones.revision > excluded.revision \
                          THEN draft_document_tombstones.revision ELSE excluded.revision END, \
                        purged_at_ms = excluded.purged_at_ms",
-                )
+            )
+            .bind(owner)
+            .bind(id)
+            .bind(purged_rev)
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
+            sql::query(
+                "DELETE FROM draft_document_history WHERE owner_user_id = $1 AND document_id = $2",
+            )
+            .bind(owner)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+            sql::query(
+            "DELETE FROM draft_document_trash_meta WHERE owner_user_id = $1 AND document_id = $2",
+        )
+        .bind(owner)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+            sql::query("DELETE FROM draft_documents WHERE owner_user_id = $1 AND id = $2")
                 .bind(owner)
                 .bind(id)
-                .bind(purged_rev)
-                .bind(now)
                 .execute(&mut *tx)
                 .await?;
-                sql::query(
-                    "DELETE FROM draft_document_history WHERE owner_user_id = $1 AND document_id = $2",
-                )
-                .bind(owner)
-                .bind(id)
-                .execute(&mut *tx)
-                .await?;
-                sql::query(
-                    "DELETE FROM draft_document_trash_meta WHERE owner_user_id = $1 AND document_id = $2",
-                )
-                .bind(owner)
-                .bind(id)
-                .execute(&mut *tx)
-                .await?;
-                sql::query("DELETE FROM draft_documents WHERE owner_user_id = $1 AND id = $2")
-                    .bind(owner)
-                    .bind(id)
-                    .execute(&mut *tx)
-                    .await?;
-                sql::commit(tx).await?;
-                Some(purged_rev)
-            }};
-        }
-        Ok(match &self.backend {
-            StorageBackend::Postgres(db) => purge_one!(db),
-            StorageBackend::Sqlite(db) => purge_one!(db),
+            sql::commit(tx).await?;
+            Some(purged_rev)
         })
     }
 }

@@ -6,7 +6,7 @@ use rusqlite::{OptionalExtension as _, params};
 use serde_json::json;
 
 use super::approvals::{self, ManagedCallApproval as Approval, steps::Asked};
-use super::{Record, Request, Row, StorageBackend, Store, checksum, rules, sql};
+use super::{Record, Request, Row, Store, checksum, rules, sql};
 use crate::{
     actor_ledger::{Connection, CoreTables, CoreTx},
     ledger_format,
@@ -568,9 +568,7 @@ impl Domain for CallTables {
     }
 
     async fn read_main(store: &Store) -> Result<Rows> {
-        let StorageBackend::Sqlite(db) = &store.backend else {
-            bail!("only the calls of a SQLite Store move")
-        };
+        let db = store.sqlite();
         let calls: Vec<Stored> = sql::query_as(MAIN).fetch_all(&db.pool).await?;
         for call in &calls {
             fits(call).with_context(|| format!("the call {} cannot move", call.call_id))?;

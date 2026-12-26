@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context as _, Result};
 
-use super::{Home, StorageBackend, Store, forks::ForkRows, has_transcripts, sql};
+use super::{Home, Store, forks::ForkRows, has_transcripts, sql};
 
 /// Everything that the main Store notes about sessions in the ledger, as
 /// `transcript_ledger:<what>:<session>`.
@@ -28,9 +28,7 @@ impl Store {
     /// The notes of each session.
     async fn ledger_notes(&self) -> Result<BTreeMap<String, Vec<String>>> {
         let mut notes = BTreeMap::<String, Vec<String>>::new();
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            return Ok(notes);
-        };
+        let db = self.sqlite();
         let keys: Vec<String> =
             sql::query_scalar("SELECT key FROM settings WHERE substr(key, 1, length($1)) = $1")
                 .bind(NOTES)
@@ -108,9 +106,7 @@ impl Store {
 
     /// The forks that show rows of the session out of the ledger.
     async fn shown_by(&self, id: &str) -> Result<Vec<String>> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            return Ok(Vec::new());
-        };
+        let db = self.sqlite();
         if !self.transcript_marked(id).await? {
             return Ok(Vec::new());
         }
@@ -126,9 +122,7 @@ impl Store {
     }
 
     async fn forget_notes(&self, keys: Option<&Vec<String>>) -> Result<()> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            return Ok(());
-        };
+        let db = self.sqlite();
         for key in keys.into_iter().flatten() {
             sql::query("DELETE FROM settings WHERE key = $1")
                 .bind(key)
