@@ -300,11 +300,18 @@ move, the existing protected write does this job
 **The last check before the frame.** Its latest end is fixed before anything is waited
 for. The check runs on a thread of its own, and the connection waits for its answer.
 Then it looks again at the worker, the key and the time, and awaits nothing until the
-first write. If a hold or a pause of any account changed since before the check, or is
-being changed, nothing is written. A check that ends too late writes nothing, and no write begins or goes on
+first write. A check that ends too late writes nothing, and no write begins or goes on
 after that end. A change of the account that has waited for a second ends the wait.
 Whoever changes an account, revokes it or stores its key takes the same lock in the
 Controller. A command in another process changes none of these.
+
+If a hold or a pause of any account changed since before the check, or is being changed,
+nothing is written. One count serves all accounts, because a restore, a settled doubt and
+a failed load change all of them at once. The cost: such a change also refuses a prompt of
+another account whose check runs at that moment. That prompt goes back to its queue, and
+the start that its account took is used up. The pauses and interrupts of a session have a
+count for each session, so a Stop costs no other session anything. It is built with the
+first caller of this path.
 
 ### Work across sessions
 
