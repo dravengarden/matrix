@@ -5,7 +5,7 @@ use crate::{
     store::{
         session_export::{PROVIDERS, rehearsal::Candidate},
         session_marks::LeftOut,
-        transcript_source::{ANTHROPIC, MOVABLE},
+        transcript_source::{ANTHROPIC, MOVABLE, staying},
         transcripts::{Find, Row},
     },
     transcript::import::{Gate, Handover, Moving, Pace, Returning},
@@ -36,7 +36,11 @@ async fn prepare(dir: tempfile::TempDir, candidate: Candidate) -> Desk {
         .unwrap();
     desk.hub.set_agent_session_id(S, NATIVE.to_owned());
     assert_eq!(desk.hub.agent_session_id_for_resume(S), None);
-    for kind in ["user_message_chunk", "agent_thought_chunk", "agent_message_chunk"] {
+    for kind in [
+        "user_message_chunk",
+        "agent_thought_chunk",
+        "agent_message_chunk",
+    ] {
         let update = json!({
             "sessionUpdate": kind,
             "content": {"type": "text", "text": candidate.name()},
@@ -67,9 +71,17 @@ async fn prepare(dir: tempfile::TempDir, candidate: Candidate) -> Desk {
     );
     let proposed = candidate.transcript(release);
     let before = rows(&desk).await;
-    assert!(before.iter().any(|row| row.payload["update"]["sessionUpdate"] == "agent_thought_chunk"));
+    assert!(
+        before
+            .iter()
+            .any(|row| row.payload["update"]["sessionUpdate"] == "agent_thought_chunk")
+    );
     if matches!(candidate, Candidate::DeepSeekHarness) {
-        assert!(before.iter().any(|row| row.payload["update"]["sessionUpdate"] == "plan"));
+        assert!(
+            before
+                .iter()
+                .any(|row| row.payload["update"]["sessionUpdate"] == "plan")
+        );
     }
     let mut moving = Moving::begin(&proposed, &desk.store, desk.host.ledger(), S)
         .await
@@ -77,6 +89,7 @@ async fn prepare(dir: tempfile::TempDir, candidate: Candidate) -> Desk {
         .unwrap();
     assert!(moving.catch_up(None).await.unwrap());
     moving.seal(Handover::default(), 9).await.unwrap();
+    assert!(desk.store.transcript_moved(S).await.unwrap());
     assert_eq!(rows(&desk).await, before);
     let mut seed = full();
     seed.settings.push((
@@ -101,6 +114,7 @@ async fn round_trip(candidate: Candidate) {
     let before = desk.main().await;
     assert_eq!(before.columns["agent_session_id"], NATIVE);
     let events = rows(&desk).await;
+    assert_eq!(before.settings["transcript_ledger:session:"], "moved");
     let denied = || session_import::refusals(&before);
     assert_eq!(denied(), [Refusal::Provider]);
     for resume in [None, Some("other".into())] {
@@ -154,6 +168,10 @@ async fn protected_history_stays_even_in_a_rehearsal() {
     let mut stored = desk.main().await;
     for protected in ANTHROPIC {
         stored.providers = vec![candidate.name().into(), (*protected).into()];
+        assert_eq!(
+            staying(&stored.providers, &[candidate.name(), *protected]),
+            Some(*protected)
+        );
         assert!(!candidate.transcript(gate(&desk)).admits(&stored.providers));
         let check = async { session_import::refusals(&stored) };
         assert_eq!(

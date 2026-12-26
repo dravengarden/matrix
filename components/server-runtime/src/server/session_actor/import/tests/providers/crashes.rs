@@ -57,7 +57,11 @@ async fn check(dir: &Path, candidate: Candidate, actor: bool) {
     if actor {
         let state = load(host.actor_state(&format!("session:{S}"), SCOPE).unwrap()).unwrap();
         assert!(state.paused);
-        assert!(state.restart.is_some_and(|restart| restart.held && !restart.started));
+        assert!(
+            state
+                .restart
+                .is_some_and(|restart| restart.held && !restart.started)
+        );
         assert_eq!((state.queue.len(), state.drafts.len()), (3, 5));
         // This copy really predates the fence. Without its mark it must not
         // restore the stale queue beside an actor, even on the second start.
