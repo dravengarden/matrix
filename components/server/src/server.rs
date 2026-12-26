@@ -413,43 +413,8 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
     }
 }
 
-async fn fence_revoked_peers(state: &AppState, revoked: &[String]) -> anyhow::Result<()> {
-    let mut publish = false;
-    let mut failure = None;
-    for id in revoked {
-        let reg_guard = machine_handshake::machine_registration_lock(id).await;
-        if let Some(store) = state.store.as_ref() {
-            if id != "local" {
-                match store.revoke_machine(id).await {
-                    Ok(()) => publish = true,
-                    Err(error) if error.to_string() == "unknown or already revoked Machine" => {}
-                    Err(error) => {
-                        tracing::error!(%error, peer = ?id, "Home Machine revocation failed");
-                        failure.get_or_insert(error);
-                    }
-                }
-            }
-            if let Err(error) = store
-                .revoke_user_device(id, chrono::Utc::now().timestamp_millis())
-                .await
-            {
-                tracing::error!(%error, peer = ?id, "Home device revocation failed");
-                failure.get_or_insert(error);
-            }
-        }
-        // Even on storage failure, evict all live bindings and keep trying
-        // the rest of the batch. The HTTP host retains unacknowledged IDs.
-        state.machine_control.disconnect(id);
-        state.runtime_router.remove(id);
-        state.component_convergence.forget(id);
-        state.device_access.revoke_device(id);
-        drop(reg_guard);
-    }
-    if publish {
-        state.machine_snapshots.publish().await;
-    }
-    failure.map_or(Ok(()), Err)
-}
+mod peer_fence;
+use peer_fence::fence_revoked_peers;
 
 fn home_disconnect(state: &Arc<AppState>) -> home_admission_http::startup::Disconnect {
     let state = state.clone();

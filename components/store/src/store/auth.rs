@@ -421,6 +421,14 @@ impl Store {
         dispatch_auth!(self, revoke_user_device(device_id, now_ms))
     }
 
+    /// Evidence for replay after a device revoke affected no rows.
+    pub async fn user_device_revocation_confirmed(&self, device_id: &str) -> Result<bool> {
+        let StorageBackend::Sqlite(db) = self.auth_rows()? else {
+            anyhow::bail!("device revocation history unavailable");
+        };
+        db.user_device_revocation_confirmed(device_id).await
+    }
+
     /// Revoke every device session for a disabled product user.
     pub async fn revoke_user_devices_for_user(&self, user_id: &str, now_ms: i64) -> Result<u64> {
         dispatch_auth!(self, revoke_user_devices_for_user(user_id, now_ms))

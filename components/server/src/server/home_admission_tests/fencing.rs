@@ -64,3 +64,14 @@ async fn completed_fences_allow_recovery() {
             .unwrap(),
     );
 }
+
+#[tokio::test]
+async fn unknown_peer_does_not_prevent_other_fences() {
+    let fixture = Fixture::new(Arc::new(agent_api::Bridge)).await;
+    let state = &fixture.state;
+    enroll(state).await;
+    let ids = ["unknown".into(), "peer".into(), DEVICE.into()];
+    assert!(fence_revoked_peers(state, &ids).await.is_err());
+    assert_fenced(state, true).await;
+    fence_revoked_peers(state, &ids[1..]).await.unwrap();
+}
