@@ -176,7 +176,7 @@ pub mod plugin_journals;
 mod plugin_operations;
 pub use plugin_installations::{InstallJournalFull, InstallNotWritten};
 pub use plugin_operations::PluginOperationPage;
-pub use plugin_operations::UninstallPreEffectRefusal;
+pub use plugin_operations::{SESSIONS_HAVE_MOVED, UninstallPreEffectRefusal};
 pub mod quota_admission;
 mod reset_actions;
 pub use reset_actions::{ProviderActionLog, ScheduledProviderAction};

@@ -30,6 +30,7 @@ use tokio::task::spawn_blocking;
 use super::preferences::faults;
 use super::{
     StorageBackend, Store, observed_sql as sql,
+    plugin_operations::UNINSTALL_RUNS,
     session_fence::{self, MARK},
     session_lineage::moved_purge::{Purged, RECEIPT, purged_under, receipt_of},
     sqlite::SqliteStorage,
@@ -360,6 +361,11 @@ impl Store {
         let generation = before + 1;
         let mut tx = begin(db).await?;
         session_fence::install(&mut tx).await?;
+        let uninstall = sql::query_scalar::<_, bool>(UNINSTALL_RUNS).bind(session_id);
+        ensure!(
+            !uninstall.fetch_one(&mut *tx).await?,
+            "the plugin of this session is being uninstalled"
+        );
         let marked = sql::query(
             "INSERT INTO settings (key, value) VALUES ($1, $2) ON CONFLICT(key) DO NOTHING",
         )

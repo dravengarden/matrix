@@ -448,6 +448,51 @@ async fn nonterminal_agent_advance_and_plugin_uninstall_exclude_each_other() {
     );
 }
 
+/// The actor of a moved session would never hear of its deletion.
+#[tokio::test]
+async fn an_uninstall_leaves_the_sessions_of_an_actor_alone() {
+    let root = tempfile::tempdir().unwrap();
+    let artifacts = root.path().join("artifacts");
+    let store = Store::connect("sqlite::memory:", artifacts).await.unwrap();
+    store.migrate().await.unwrap();
+    let meta = crate::store::fixtures::session("sess-moved");
+    store.insert_session(&meta).await.unwrap();
+    let mut intent = fixture("moved-session");
+    intent.machine_id = meta.machine_id.clone();
+    intent.plugin_id = meta.provider.clone();
+    intent.session_ids = vec![meta.id.clone()];
+    intent.active_session_ids.clear();
+    intent.live_session_ids.clear();
+    let mark = "INSERT INTO settings(key,value) VALUES('session_ledger:session:sess-moved',
+        '{\"state\":\"moved\",\"generation\":1}')";
+    let moved = async || {
+        let moved = store.moved_sessions_of_plugin(&meta.machine_id, &meta.provider);
+        moved.await.unwrap()
+    };
+    assert!(moved().await.is_empty());
+    store.execute_for_test(mark).await.unwrap();
+    assert_eq!(moved().await, ["sess-moved"]);
+    let error = store.begin_checked_plugin_uninstall(&intent).await;
+    let error = error.unwrap_err();
+    assert!(error.is::<UninstallPreEffectRefusal>());
+    assert_eq!(error.to_string(), SESSIONS_HAVE_MOVED);
+    let begun = store.plugin_uninstall_operation(&intent.operation_id).await;
+    assert!(begun.unwrap().is_none());
+
+    // One that began before the mark deletes nothing of the session either.
+    let back = "DELETE FROM settings WHERE key LIKE 'session_ledger:session:%'";
+    store.execute_for_test(back).await.unwrap();
+    store.begin_checked_plugin_uninstall(&intent).await.unwrap();
+    let removed = "UPDATE plugin_uninstall_operations SET phase='machine_uninstalled'";
+    store.execute_for_test(removed).await.unwrap();
+    store.execute_for_test(mark).await.unwrap();
+    assert!(store.commit_plugin_uninstall(&intent).await.is_err());
+    let kept = store.load_restore_index().await.unwrap();
+    assert!(kept.iter().any(|row| row.meta.id == meta.id));
+    store.execute_for_test(back).await.unwrap();
+    store.commit_plugin_uninstall(&intent).await.unwrap();
+}
+
 #[tokio::test]
 async fn checked_uninstall_refuses_impact_approved_before_agent_advance() {
     let root = tempfile::tempdir().unwrap();

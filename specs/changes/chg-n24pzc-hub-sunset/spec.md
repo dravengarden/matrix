@@ -5608,6 +5608,13 @@ Plugin installs and uninstalls follow C in a move of their own. Resolving one on
 reads the connection of the Machine (`plugin_operations.rs:372`), but completing an
 uninstall also deletes its sessions, so they need Stage 8 as well.
 
+Until then the uninstall of a plugin changes only the main Store and tells no actor. So a
+plugin with a session on that Machine that has moved, or is moving, stays: the preview and
+the begin say so and change nothing. A session does not move while its plugin is being
+uninstalled.
+- Verified-by: `test:components/store/src/store/plugin_operations/tests.rs::an_uninstall_leaves_the_sessions_of_an_actor_alone`
+- Verified-by: `test:components/server/src/server/session_marks_tests.rs::a_failed_move_leaves_one_owner`
+
 The end of a revocation reads commands, subagents, swarms and workflows. Either
 they moved in Stage 9, or the check reads them in the main Store under the barrier.
 

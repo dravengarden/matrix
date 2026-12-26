@@ -190,6 +190,23 @@ impl std::fmt::Display for UninstallPreEffectRefusal {
 }
 impl std::error::Error for UninstallPreEffectRefusal {}
 
+/// The sessions of a plugin (`$2`) on a Machine (`$1`) that have a mark. The commit of an
+/// uninstall deletes only rows of the main Store: an actor would keep the session, with
+/// its queue, drafts and notices, and nobody could reach them.
+const MOVED_SESSIONS: &str = "SELECT id FROM sessions WHERE machine_id=$1 AND provider=$2 \
+     AND deleted_at_ms IS NULL AND EXISTS (SELECT 1 FROM settings \
+     WHERE key='session_ledger:session:' || sessions.id) ORDER BY id";
+
+/// Why a plugin with such sessions stays.
+pub const SESSIONS_HAVE_MOVED: &str = "sessions of this plugin have moved to the new session \
+     store, which cannot delete them with the plugin yet; nothing was changed";
+
+/// Whether an uninstall that is not over covers the session of `$1`.
+pub(in crate::store) const UNINSTALL_RUNS: &str = "SELECT EXISTS(SELECT 1 \
+     FROM plugin_uninstall_operations o JOIN sessions s \
+     ON s.machine_id=o.machine_id AND s.provider=o.plugin_id \
+     WHERE s.id=$1 AND o.phase NOT IN ('completed','compensated','aborted'))";
+
 fn pre_intent_refusal(error: anyhow::Error) -> anyhow::Error {
     // Every failure before COMMIT is known not to have durably created this
     // intent: the uncommitted transaction rolls back, even on connection loss.
@@ -205,6 +222,19 @@ impl Store {
     /// compensation may still reactivate the removed generation.
     pub async fn unfinished_plugin_uninstalls(&self) -> Result<Vec<(String, String)>> {
         dispatch!(self, unfinished_plugin_uninstalls())
+    }
+
+    /// The sessions that keep a plugin on a Machine, see [`SESSIONS_HAVE_MOVED`].
+    ///
+    /// # Errors
+    /// When they cannot be read. The plugin stays then too.
+    pub async fn moved_sessions_of_plugin(
+        &self,
+        machine: &str,
+        plugin: &str,
+    ) -> Result<Vec<String>> {
+        let query = sql::query_scalar(MOVED_SESSIONS).bind(machine).bind(plugin);
+        Ok(query.fetch_all(&self.sqlite().pool).await?)
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -429,6 +459,10 @@ macro_rules! implement_journal {
                 if advances.iter().any(|(from,to)| from["provider"]==intent.plugin_id || to["provider"]==intent.plugin_id) {
                     return Err(UninstallPreEffectRefusal("Session agent advance pending".into()).into());
                 }
+                let moved: Vec<String> = sql::query_scalar(MOVED_SESSIONS).bind(&intent.machine_id).bind(&intent.plugin_id).fetch_all(&mut *tx).await?;
+                if !moved.is_empty() {
+                    return Err(UninstallPreEffectRefusal(SESSIONS_HAVE_MOVED.into()).into());
+                }
                 if check_impact {
                     let mut ids: Vec<String> = sql::query_scalar(concat!("SELECT id FROM sessions WHERE machine_id=$1 AND provider=$2 AND ", $not_deleted)).bind(&intent.machine_id).bind(&intent.plugin_id).fetch_all(&mut *tx).await?;
                     ids.sort();
@@ -576,7 +610,8 @@ implement_journal!(
     "UPDATE plugin_uninstall_operations SET phase = phase WHERE 0",
     "UPDATE sessions SET deleted_at_ms = $2, purge_after_at_ms = $3, \
      status = CASE WHEN status IN ('starting','running','busy') THEN 'exited' ELSE status END \
-     WHERE id = $1 AND machine_id = $4 AND provider = $5 AND deleted_at_ms IS NULL",
+     WHERE id = $1 AND machine_id = $4 AND provider = $5 AND deleted_at_ms IS NULL \
+     AND NOT EXISTS (SELECT 1 FROM settings WHERE key='session_ledger:session:' || sessions.id)",
     "deleted_at_ms IS NULL",
     "UPDATE machines SET id = id WHERE id = $1 AND connection_epoch = $2 AND revoked_at_ms IS NULL",
     |tx, session, now| crate::store::session_lineage::seal_lineage_on_delete_sqlite(

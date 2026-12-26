@@ -628,6 +628,17 @@ async fn a_failed_move_leaves_one_owner() {
     let nothing = store.move_session(&ledger, S, |_| async { Ok(()) });
     assert!(nothing.await.is_err());
     assert_eq!(mark(dir), None);
+    // An uninstall of its plugin has begun: it deletes the row here and tells no actor.
+    let begun = "INSERT INTO plugin_uninstall_operations(operation_id,service_id,machine_id,\
+        plugin_id,intent,intent_sha256,phase,created_at_ms,updated_at_ms) \
+        SELECT 'gone','service-test',machine_id,provider,'{}','','prepared',1,1 \
+        FROM sessions WHERE id=?";
+    main_db(dir).execute(begun, [S]).unwrap();
+    let refused = take(store, &ledger).await.unwrap_err();
+    assert!(refused.to_string().contains("uninstalled"), "{refused:#}");
+    assert_eq!(mark(dir), None);
+    let over = "UPDATE plugin_uninstall_operations SET phase='aborted'";
+    main_db(dir).execute(over, []).unwrap();
     // The commit is done, so the move is, whatever happened after it.
     let point = "after the session commit";
     faults::failing_at(point, take(store, &ledger))

@@ -212,6 +212,29 @@ pub async fn preview_machine_plugin_uninstall(
         Ok(installed) => installed,
         Err(error) => return (StatusCode::CONFLICT, error).into_response(),
     };
+    // The Hub does not list the sessions that have left it.
+    if let Some(store) = state.store.as_ref() {
+        match store
+            .moved_sessions_of_plugin(&machine_id, &provider_id)
+            .await
+        {
+            Ok(moved) if moved.is_empty() => {}
+            Ok(moved) => {
+                tracing::warn!(
+                    machine_id,
+                    provider_id,
+                    ?moved,
+                    "a plugin has moved sessions"
+                );
+                return (StatusCode::CONFLICT, crate::store::SESSIONS_HAVE_MOVED).into_response();
+            }
+            Err(error) => {
+                tracing::error!(%error, "the moved sessions of a plugin are unknown");
+                let text = "the sessions of this plugin cannot be read; nothing was changed";
+                return (StatusCode::SERVICE_UNAVAILABLE, text).into_response();
+            }
+        }
+    }
     let mut affected: Vec<_> = state
         .hub
         .session_list()
