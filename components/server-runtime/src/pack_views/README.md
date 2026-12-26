@@ -20,3 +20,22 @@ the safe range. An Int64 on the wire is a canonical signed decimal string.
 Each body is at most 1 MiB. A call has at most 10 seconds.
 
 This is a test fixture. No view is registered or enabled.
+
+## Host boundary
+
+The trusted caller supplies a verified artifact, the pinned workerd binary,
+the exact descriptor covered by the release, and the admitted memory
+allowance. No live route or switch is connected. The first planned use is
+the upgrade overview, followed by Signals. Stateless views can be released
+independently after signature verification and acceptance.
+
+The Rust reader gets the signed-in user ID, bounds its own query and projects
+only visible fields. Each row has an owner from storage. The host checks
+that owner even for privileged users, validates the closed command before
+sending it, and validates the answer against the same descriptor. Neither
+the input nor the output is an instruction to the host. Treat text as data.
+
+Two calls can run per prepared version. A call has its own workerd process
+with no outbound service or host bindings and at most 64 MiB of isolate
+memory. Only the frozen module is reused. A caller that has no active version
+passes `None`. Failures return `Unavailable` without worker text.
