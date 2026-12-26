@@ -227,21 +227,11 @@ pub(super) async fn search(
         .filter(|info| visible(&info.meta))
         .ok_or("not_found")?;
     let source = if store.is_some() { "durable" } else { "memory" };
-    let mut result = search
-        .run(async |cursor, page| {
-            let (events, start) = if let Some(store) = store {
-                let (events, _, start) = store
-                    .history_page(id, cursor, page)
-                    .await
-                    .map_err(|_| "unavailable")?;
-                (events, start)
-            } else {
-                hub.log_window(id, None, Some(cursor), page, visible)
-                    .ok_or("not_found")?
-            };
-            Ok((events, start))
-        })
-        .await?;
+    let pages = match store {
+        Some(store) => SearchPages::Store(store, id),
+        None => SearchPages::Hub(hub, id, parent),
+    };
+    let mut result = search.run(pages).await?;
     hub.session_info(id)
         .filter(|info| visible(&info.meta))
         .ok_or("not_found")?;
@@ -254,15 +244,31 @@ pub(super) async fn actor_search(
     args: &Value,
 ) -> Result<Value, String> {
     only_keys(args, &["query", "before", "limit", "chars"])?;
-    Search::parse(args)?
-        .run(async |cursor, page| {
-            let (events, _, start) = view
-                .history_page(cursor, page)
-                .await
-                .map_err(|_| "unavailable")?;
-            Ok((events, start))
-        })
-        .await
+    Search::parse(args)?.run(SearchPages::Actor(view)).await
+}
+
+enum SearchPages<'a> {
+    Hub(&'a crate::core::Hub, &'a str, &'a SessionMeta),
+    Store(&'a crate::store::Store, &'a str),
+    Actor(&'a mut crate::core::TranscriptView),
+}
+
+impl SearchPages<'_> {
+    async fn fetch(&mut self, cursor: u64, page: usize) -> Result<(Vec<Envelope>, bool), String> {
+        let (events, _, start) = match self {
+            Self::Hub(hub, id, parent) => {
+                return hub
+                    .log_window(id, None, Some(cursor), page, |meta| {
+                        !meta.system && !meta.closing && meta.owner_user_id == parent.owner_user_id
+                    })
+                    .ok_or_else(|| "not_found".into());
+            }
+            Self::Store(store, id) => store.history_page(id, cursor, page).await,
+            Self::Actor(view) => view.history_page(cursor, page).await,
+        }
+        .map_err(|_| "unavailable")?;
+        Ok((events, start))
+    }
 }
 
 struct Search<'a> {
@@ -292,10 +298,7 @@ impl<'a> Search<'a> {
         })
     }
 
-    async fn run(
-        self,
-        mut fetch: impl AsyncFnMut(u64, usize) -> Result<(Vec<Envelope>, bool), String>,
-    ) -> Result<Value, String> {
+    async fn run(self, mut pages: SearchPages<'_>) -> Result<Value, String> {
         let Self {
             query,
             before,
@@ -312,7 +315,7 @@ impl<'a> Search<'a> {
         // session, so most searches came back empty and agents rarely paged on.
         'pages: while scanned < SEARCH_SCAN_EVENTS && started.elapsed() < SEARCH_SCAN_TIME {
             let page = SEARCH_PAGE.min(SEARCH_SCAN_EVENTS - scanned);
-            let (events, start) = fetch(cursor, page).await?;
+            let (events, start) = pages.fetch(cursor, page).await?;
             // Pages are also bounded by bytes, so a short page is not the start.
             reached_start = start;
             for event in events.iter().rev() {
