@@ -9,7 +9,7 @@ export type Shape =
   | { readonly kind: "text"; readonly max: number }
   | { readonly kind: "token"; readonly max: number; readonly first: string; readonly rest: string }
   | { readonly kind: "int"; readonly min: number; readonly max: number }
-  | { readonly kind: "bool" | "int64" }
+  | { readonly kind: "bool" | "int64" | "finite" }
   | { readonly kind: "const"; readonly value: string }
   | { readonly kind: "enum"; readonly values: readonly string[] }
   | { readonly kind: "ref" | "nullable"; readonly item: string }
@@ -54,6 +54,7 @@ export function validate(d: Descriptor): void {
     check(!f.optional && ["state", "command", "effects"].includes(f.name), "unknown entry point");
   }
   let nodes = names.length;
+  const fractions = new Set<string>();
   const depth = new Map<string, number>();
   function visit(name: string, level: number): number {
     check(level <= 24, "too deep");
@@ -108,6 +109,9 @@ export function validate(d: Descriptor): void {
         nodes += t.values.length;
         check(t.values.length > 0 && new Set(t.values).size === t.values.length, "invalid enum");
         break;
+      case "finite":
+        fractions.add(name);
+        break;
       case "text":
       case "bool":
       case "int64":
@@ -118,10 +122,27 @@ export function validate(d: Descriptor): void {
     check(nodes <= 8192, "too many nodes");
     let size = 1;
     for (const child of children) size = Math.max(size, 1 + visit(child, level + 1));
+    if (children.some((child) => fractions.has(child))) fractions.add(name);
     check(size <= 24, "too deep");
     depth.set(name, size);
     return size;
   }
+  // Traverse the input graph first so a shared alias cannot smuggle
+  // fractions into a command, stored state or effect.
+  visit("Contract", 1);
+  check(fractions.size === 0, "finite numbers require a view answer");
+  if (names.includes("Answer")) visit("Answer", 1);
+  const inAnswer = new Set(depth.keys());
   for (const name of names) visit(name, 1);
+  if (fractions.size > 0) {
+    check(
+      root.fields.length === 1 &&
+        root.fields[0]?.name === "command" &&
+        root.fields[0].type === "Command" &&
+        fractions.has("Answer") &&
+        [...fractions].every((id) => inAnswer.has(id)),
+      "finite numbers require a view answer",
+    );
+  }
   check(new TextEncoder().encode(JSON.stringify(d)).length <= 262144, "descriptor too large");
 }
