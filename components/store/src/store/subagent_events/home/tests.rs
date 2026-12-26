@@ -618,3 +618,34 @@ async fn observation_change_within_another_commit_rolls_back_with_it() {
     drop(stay);
     assert_eq!(host.read().await.unwrap(), Some(before));
 }
+
+#[test]
+fn a_choice_keeps_retired_reports_found_only_on_the_other_side() {
+    let report = |owner: &str, exited| -> Task {
+        (
+            "worker".into(),
+            "kind".into(),
+            owner.into(),
+            17,
+            5,
+            "[1]".into(),
+            exited,
+        )
+    };
+    let mut kept = Rows::default();
+    kept.tasks.push(report("b", 0));
+    let mut other = Rows::default();
+    other
+        .tasks
+        .extend([report("a", 1), report("c", 0), report("d", 1)]);
+
+    let joined = Observations::join(kept, Some(&other), &()).unwrap();
+    assert_eq!(
+        joined.tasks,
+        [report("a", 1), report("b", 0), report("d", 1)]
+    );
+    assert_eq!(
+        Observations::join(joined.clone(), Some(&other), &()).unwrap(),
+        joined
+    );
+}

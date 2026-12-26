@@ -191,15 +191,21 @@ impl SessionDomain for Observations {
 
     fn join(mut kept: Rows, other: Option<&Rows>, (): &()) -> Result<Rows> {
         if let Some(other) = other {
-            for (worker, kind, owner, _, _, _, exited) in &mut kept.tasks {
-                let key = (&*worker, &*kind, &*owner);
-                if let Ok(i) = other
+            // Keep the search range sorted until all missing retirements are known.
+            let mut missing = Vec::new();
+            for retired in other.tasks.iter().filter(|t| t.6 != 0) {
+                let key = (&retired.0, &retired.1, &retired.2);
+                match kept
                     .tasks
                     .binary_search_by(|t| (&t.0, &t.1, &t.2).cmp(&key))
-                    && other.tasks[i].6 != 0
                 {
-                    *exited = 1;
+                    Ok(i) => kept.tasks[i].6 = 1,
+                    Err(_) => missing.push(retired.clone()),
                 }
+            }
+            if !missing.is_empty() {
+                kept.tasks.extend(missing);
+                kept.tasks.sort_unstable();
             }
         }
         Ok(kept)
