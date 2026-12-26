@@ -188,7 +188,11 @@ impl Fixture {
             plugin_catalog,
             plugin_storage,
             provider_catalog,
-            provider_auth: provider_accounts::retirement::open_provider_auth(path).unwrap(),
+            // A later Controller of the same directory still has the keys.
+            provider_auth: provider_accounts::retirement::open_provider_auth(
+                catalog_copy.unwrap_or(path),
+            )
+            .unwrap(),
             telemetry_binding_fence: crate::telemetry_binding::LegacyFence::recover(None, service)
                 .await
                 .unwrap(),
