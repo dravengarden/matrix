@@ -966,10 +966,7 @@ impl Hub {
     ) {
         let mut rollbacks = self.inner.provider_reload_rollbacks.lock();
         if let Some(slot) = rollbacks.get_mut(&prepared.session_id)
-            && slot.rollback.targets(
-                &prepared.rollback.target_version,
-                &prepared.rollback.target_digest,
-            )
+            && slot.rollback.operation_id == prepared.rollback.operation_id
         {
             slot.decide(reload::Command::UndoUncertain);
         }
@@ -1001,7 +998,9 @@ impl Hub {
             };
             let auth_matches = session.meta.provider_account_id.is_default()
                 || session.meta.provider_auth_generation == durable_auth_generation;
-            let same_binding = auth_matches && worker_matches_rollback(session, &rollback, worker);
+            let same_binding = auth_matches
+                && !self.is_followed(&worker.session_id, &rollback)
+                && worker_matches_rollback(session, &rollback, worker);
             if reload::settle_uncertain(stored, same_binding) == Uncertain::Restore {
                 Some(restore_session_meta_from_rollback(session, &rollback))
             } else {
@@ -1050,6 +1049,15 @@ impl Hub {
         self.forget_provider_reload(session_id, operation, false);
         self.finish_cancelled_provider_update(session_id, cancelled_update, true);
         true
+    }
+
+    /// Whether the session has the record of another reload than `rollback`. The
+    /// store got that one after everything about `rollback`, so its release
+    /// stands there, and no late answer about `rollback` may change the Hub. The
+    /// caller holds the session, so that none begins meanwhile.
+    fn is_followed(&self, session_id: &str, rollback: &ProviderReloadRollback) -> bool {
+        self.provider_reload_operation(session_id)
+            .is_some_and(|standing| standing != rollback.operation_id)
     }
 
     /// Whether the session has a record of a reload to `target` that is not
@@ -1180,7 +1188,9 @@ impl Hub {
             let Some(session) = sessions.get_mut(&worker.session_id) else {
                 return false;
             };
-            if !worker_matches_rollback(session, rollback, worker) {
+            if self.is_followed(&worker.session_id, rollback)
+                || !worker_matches_rollback(session, rollback, worker)
+            {
                 return false;
             }
             let abandoned = restore_session_meta_from_rollback(session, rollback);
@@ -1348,9 +1358,7 @@ impl Hub {
             .provider_reload_rollbacks
             .lock()
             .get_mut(session_id)
-            && slot
-                .rollback
-                .targets(&rollback.target_version, &rollback.target_digest)
+            && slot.rollback.operation_id == rollback.operation_id
         {
             slot.decide(reload::Command::UndoReleased);
         }
@@ -1371,7 +1379,9 @@ impl Hub {
                 self.clear_slot_in_flight_flags(&session_id, &rollback);
                 return false;
             };
-            if !worker_matches_rollback(session, &rollback, kept_worker) {
+            if self.is_followed(&session_id, &rollback)
+                || !worker_matches_rollback(session, &rollback, kept_worker)
+            {
                 self.clear_slot_in_flight_flags(&session_id, &rollback);
                 return false;
             }
@@ -1403,7 +1413,8 @@ impl Hub {
         let cancelled_update = {
             let mut sessions = self.inner.sessions.lock();
             sessions.get_mut(&session_id).and_then(|session| {
-                (session.meta.provider_version == rollback.target_version
+                (!self.is_followed(&session_id, &rollback)
+                    && session.meta.provider_version == rollback.target_version
                     && session.meta.provider_generation_digest == rollback.target_digest)
                     .then(|| {
                         take_cancelled_update_record(
