@@ -3061,7 +3061,9 @@
     "call:delete_decided_sqlite": 2,
     "call:put_sqlite": 1,
     "sql:insert_into:session_purges": 1,
-    "sql:insert_into:settings": 1
+    "sql:insert_into:settings": 1,
+    "main:insert into:session_purges:Store::stay_deleted:a6b20638e7b3dc90": 1,
+    "main:insert into:settings:put_setting:40344ea10a043630": 1
   },
   "components/store/src/store/session_lineage/pg.rs": {
     "call:enqueue_purged_session_scope_pg": 1,
@@ -3101,9 +3103,10 @@
     "main:insert into:archived_lineage_events:seal_session_prefix_sqlite:d7162561ec31099f": 1,
     "main:update:session_lineage_edges:seal_session_prefix_sqlite:5bbea5d917cdcbb9": 1,
     "main:delete from:archived_lineage_segments:gc_unreferenced_segments_sqlite:e40d91c49578e224": 1,
+    "main:delete from:prompt_dispatches:after_delete_sqlite:1fbb0ee20a4a889d": 1,
+    "main:update:session_duplicate_receipts:after_delete_sqlite:729310de83231192": 1,
+    "main:delete from:sessions:delete_decided_sqlite:8cba5dea89c17f03": 1,
     "main:delete from:sessions:purge_deleted_sqlite:a8d2c332cd013c5a": 1,
-    "main:delete from:prompt_dispatches:purge_deleted_sqlite:1fbb0ee20a4a889d": 1,
-    "main:update:session_duplicate_receipts:purge_deleted_sqlite:729310de83231192": 1,
     "main:update:session_lineage_edges:gc_lineage_edges_sqlite:996fbac3afe230cf": 1,
     "main:delete from:session_lineage_edges:gc_lineage_edges_sqlite:512b34909f979174": 1,
     "main:delete from:session_lineage_edges:gc_lineage_edges_sqlite:3a07a93f48fd895a": 1
@@ -4983,7 +4986,9 @@
     "main:insert into:route_receipts:Store::write_route_receipt:d270cf1d2aeba66f": 1
   },
   "components/store/src/store/session_lineage/worktree_deletions.rs": {
-    "main:insert into:worktree_deletions:archive_sqlite:930f47c5d60047f0": 1
+    "main:insert into:worktree_deletions:PUT_SQLITE:930f47c5d60047f0": 1,
+    "main:insert into:worktree_deletions:put_sqlite:8ed4680e9e335b87": 1,
+    "main:insert into:worktree_deletions:archive_sqlite:8ed4680e9e335b87": 1
   },
   "components/store/src/store/session_work.rs": {
     "main:insert into:scheduled_wakeups:Store::upsert_wakeup:012147ad04320b29": 1
@@ -5640,5 +5645,8 @@
   },
   "migrations/sqlite/0133_session_births.sql": {
     "main:create table:session_births:<migration>:445b71a76af7e5cd": 1
+  },
+  "components/store/src/session_rows/purge.rs": {
+    "main:delete from:{table}:forget:207a6b5027ee357a": 1
   }
 }
