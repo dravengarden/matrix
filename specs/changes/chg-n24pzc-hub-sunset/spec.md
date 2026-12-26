@@ -6353,6 +6353,16 @@ A test is deleted only when a crate or ledger test covers the same behavior.
 2. **The old main Store file** (2.9 GB) can be deleted after one restore from the
    new backup has worked. Deleting cannot be undone. Recommended: yes, then.
 
+Decided on 26 December 2026:
+
+- **Storage interface.** The Hub is removed first. Then the Store methods that the
+  crates above it call are counted again, and the owner decides whether they get a
+  storage interface. There is no new crate for it now.
+- **Checks on rented machines.** They first run only independent work, such as the Mac
+  checks and the build of the shell formatter to WASM. Their results are advisory and
+  never replace the gate. [req-cp1a06](../../architecture/core-principles.md) goes to
+  other projects only after it has worked for these two.
+
 ## Delta
 
 ### ADDED req-hs7a01: One owner writes a session at any time
