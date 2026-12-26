@@ -387,6 +387,7 @@ pub const HELP_TOPICS: &[&str] = &[
 /// Focused review-only schema so review
 /// discovery does not reload the entire 3.2 KiB `ACTION_SDK`.
 const REVIEW_COMPACT_SDK: &str = r#"// cowboy-review-v3: reviews are asks, calls.start({purpose:'review'|'design_review',...})
+// Host-enabled release review only: review.start({purpose:"view_release",commit:"<full main tip>"}).
 // Keys: provider?('auto'|'codex'|'claude-code'|'antigravity'), preset? (omit to route), focus?,
 //   risk:'routine'|'elevated'|'critical'|'high', reason?(required for high/critical), category?, role?, paths?, traits?, escalated_from?, escalation_trigger?, task?, base?(full git SHA), root?(abs dir, required
 //   with base), files?:string[] (<=32), fresh?:bool, notify?:bool, ask?:bool, title?.

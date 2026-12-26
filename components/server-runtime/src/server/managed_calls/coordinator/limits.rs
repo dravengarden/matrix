@@ -105,6 +105,22 @@ pub(super) async fn reserve_and_admit(
     ids: (&str, &str),
 ) -> Result<Record, Value> {
     let (submitted, preset, request, deadline) = retry;
+    if super::super::release::requested(request)
+        && (submitted != "auto"
+            || preset.is_some()
+            || crate::server::agents::calls::active().is_some())
+    {
+        return Err(error("invalid_contract", "not_submitted"));
+    }
+    let claim = super::super::release::prepare(
+        request,
+        meta,
+        &target.agent,
+        target.recorded_preset(),
+        ids.0,
+    )
+    .await
+    .map_err(|_| error("release_review_unavailable", "not_submitted"))?;
     let target_runtime_machine = match continued {
         Some(child) => child.machine_id.clone(),
         None => {
@@ -149,6 +165,15 @@ pub(super) async fn reserve_and_admit(
             return Err(refusal);
         }
     };
+    if super::super::release::reserve(claim).is_err() {
+        drop(fence);
+        drop(serial);
+        super::super::p10_gate::cancel_prepared_on_preinsert_failure(
+            state, meta, ledger, request, owner_turn, false,
+        )
+        .await;
+        return Err(error("release_review_already_reserved", "not_submitted"));
+    }
     let admission =
         preflight::admit_in(state, meta, ledger, &target.agent, request, ids, &choice).await;
     drop(fence);

@@ -606,7 +606,8 @@ pub async fn round_documents(
     record: &Record,
     request: &Request,
 ) -> Result<Vec<ContextDocument>, &'static str> {
-    if request.context.sessions.is_empty() {
+    let release = super::release::requested(request);
+    if request.context.sessions.is_empty() && !release {
         return Ok(Vec::new());
     }
     match state
@@ -620,6 +621,9 @@ pub async fn round_documents(
             return Err("machine_upgrade_required");
         }
         Some(_) => {}
+    }
+    if release {
+        return super::release::documents(record, request).map_err(|_| "invalid_review_record");
     }
     let owner = parent_owner(state, record)?;
     let started = std::time::Instant::now();

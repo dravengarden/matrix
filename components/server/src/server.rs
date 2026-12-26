@@ -981,6 +981,7 @@ fn start_session_recovery(state: &Arc<AppState>) {
     workspace_preparation::start_recovery(state);
     colocated_preparation::start_recovery(state);
     managed_calls::Coordinator::start(state);
+    managed_calls::release::start(state);
     if let Some(store) = state.store.clone() {
         let hub = state.hub.clone();
         tokio::spawn(async move { background_tasks::repair_call_anchors(&hub, &store).await });

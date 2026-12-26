@@ -38,9 +38,13 @@ pub(super) async fn finish_turn(
     else {
         return Step::Wait(Duration::from_secs(1));
     };
-    let wants_schema = request
+    let release = request
         .as_ref()
-        .is_some_and(|request| output_schema(request).is_some());
+        .is_some_and(super::super::release::requested);
+    let wants_schema = release
+        || request
+            .as_ref()
+            .is_some_and(|request| output_schema(request).is_some());
     let code = stop_code(stop_reason);
     let refusal = if code == "completed" {
         provider_refusal(&turn.final_text)
@@ -50,11 +54,12 @@ pub(super) async fn finish_turn(
     let parsed = (wants_schema && code == "completed" && refusal.is_none())
         .then(|| serde_json::from_str::<Value>(turn.final_text.trim()).ok())
         .flatten();
-    let scoped_review = request.as_ref().is_some_and(|request| {
-        request
-            .labels
-            .contains_key(crate::managed_calls::review::BASE)
-    });
+    let scoped_review = release
+        || request.as_ref().is_some_and(|request| {
+            request
+                .labels
+                .contains_key(crate::managed_calls::review::BASE)
+        });
     let incomplete_review = scoped_review
         && parsed.as_ref().is_none_or(|value| {
             value.get("review_complete") != Some(&Value::Bool(true))
@@ -64,6 +69,9 @@ pub(super) async fn finish_turn(
                 )
         });
     let mut result = result_value(&turn.final_text, stop_reason, parsed.as_ref());
+    if release {
+        super::super::release::bind(record, &mut result);
+    }
     // A structured review whose verdict was dropped for size is never
     // completed, whether or not it is base-scoped.
     let truncated_review = (scoped_review || (wants_schema && record.purpose.is_review()))
