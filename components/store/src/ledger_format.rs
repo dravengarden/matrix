@@ -84,6 +84,8 @@ pub const AUTH: u32 = 1015;
 /// The holds of the accounts are in the ledger, with the fences owed to Machines and
 /// the restores dealt with.
 pub const HOLDS: u32 = 1016;
+/// Frozen Supply and Portolan rows, each with its own move generation.
+pub const SUPPLY_PORTOLAN: u32 = 1030;
 /// Everything that writes notices.
 pub const NOTICE_WRITERS: &[u32] = &[WORK];
 
@@ -109,6 +111,7 @@ const KINDS: &[u32] = &[
     MACHINES,
     AUTH,
     HOLDS,
+    SUPPLY_PORTOLAN,
 ];
 
 /// The newest format this release reads.

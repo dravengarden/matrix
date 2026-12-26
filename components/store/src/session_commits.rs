@@ -126,12 +126,19 @@ pub fn operate(
         let before = rows::workers(tx, session)?;
         let mut after = before.clone();
         after.clear();
-        rows::put_workers(tx, session, &next.binding, (&before, &after), now_ms)?;
+        // It ends workers only. How each of them signed in stays as it is stored.
+        let ends = (&next.binding, Login::Default);
+        rows::put_workers(tx, session, ends, (&before, &after), now_ms)?;
     }
     Ok(Operated::Done(next))
 }
 
 /// What a connected worker runs on, as its Machine reports it.
+///
+/// Nothing here can tell its account. So the caller first refuses a launch with another
+/// Provider, account, Machine or execution binding than the session has. And it takes
+/// `login` from the account of the session, never from the report: [`Login::Default`] for
+/// a named account would switch the comparison of its sign-in off, also for good.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Launch {
     pub agent_no: i64,
@@ -187,7 +194,10 @@ fn take(tx: &Tx<'_>, session: &str, report: &Report, now_ms: i64) -> Result<Opti
     if native.is_some_and(|native| stored.binding.has_discarded(native)) {
         return Ok(Some(Fence::Discarded));
     }
-    rows::put_workers(tx, session, &stored.binding, (&before, &after), now_ms)?;
+    // A new worker is here only with a launch that fits.
+    let login = (report.launch.as_ref()).map_or(Login::Default, |launch| launch.login);
+    let runs_on = (&stored.binding, login);
+    rows::put_workers(tx, session, runs_on, (&before, &after), now_ms)?;
     if let Some(next) = native.and_then(|native| stored.reported(native)) {
         rows::replace(tx, session, &next, operation.as_deref())?;
         report.writer.track(tx, session, (&stored, &next), now_ms)?;
