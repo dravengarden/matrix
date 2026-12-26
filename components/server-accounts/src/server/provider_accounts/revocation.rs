@@ -464,7 +464,6 @@ mod tests {
     /// Only a child that no Machine ever got ends without an answer of its Machine.
     #[tokio::test]
     async fn a_subagent_is_not_over_before_its_machine_says_so() {
-        use base64::Engine as _;
         let dir = tempfile::tempdir().unwrap();
         let fixture = crate::server::standalone_browsers::lifecycle_tests::fixture_state;
         let (state, store) = fixture(dir.path()).await;
@@ -480,12 +479,9 @@ mod tests {
             hub.session_info(&id).unwrap().meta
         };
         let (parent, here, lost) = (new("parent"), new("here"), new("lost"));
-        // Any 32 bytes: the row needs an enrolled Machine.
-        let key = base64::engine::general_purpose::STANDARD.encode([13; 32]);
-        let token = store.create_machine_enrollment(&here.machine_id, "Here", 60);
-        let (token, ssh) = (token.await.unwrap(), format!("ssh-ed25519 {key}"));
-        let enrolled = store.consume_machine_enrollment(&token, &ssh, &key);
-        enrolled.await.unwrap();
+        let machine = "INSERT INTO machines(id,display_name,connection_mode,platform,\
+             architecture) VALUES('local','Local','local','linux','x86_64')";
+        store.execute_for_test(machine).await.unwrap();
         for meta in [&parent, &here, &lost] {
             row(meta).await.unwrap();
         }
@@ -501,7 +497,10 @@ mod tests {
                  'unconfirmed',1,1)"
             )
         };
-        let deleted = async |id: &str| store.session_details(id).await.unwrap().is_none();
+        let deleted = async |id: &str| {
+            let kept = store.load_restore_index().await.unwrap();
+            !kept.iter().any(|row| row.meta.id == id)
+        };
         let stop = async || stop_account_subagents(&state, "account").await.unwrap();
         store.execute_for_test(&subagent("never")).await.unwrap();
         assert!(stop().await);
@@ -516,6 +515,7 @@ mod tests {
         state.runtime_router.install(machine, runtime);
         assert!(stop().await);
         assert!(state.hub.session_info("here").is_none());
+        assert!(deleted("here").await);
 
         store.execute_for_test(&subagent("lost")).await.unwrap();
         assert!(!stop().await, "the Hub does not have it");
