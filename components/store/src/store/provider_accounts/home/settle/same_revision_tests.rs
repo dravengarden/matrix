@@ -1,4 +1,5 @@
 use super::{Domain, REGISTRIES, Result, Rows, Settle, Tables, Value, json};
+use crate::store::provider_accounts::{Change, Receipt, Registry, revocation};
 use crate::{
     account_controls::AccountState,
     actor_ledger::WriteClass,
@@ -151,7 +152,7 @@ fn verify_result(rows: &Rows, keep: Keep) -> Result<()> {
     let doc = super::parse(row)?;
     assert_eq!(row[1], 8);
     assert_eq!(doc["revision"], 8);
-    assert_eq!(doc["defaults"], json!({}));
+    assert_eq!(doc["defaults"], document(keep == Keep::Home)["defaults"]);
     let accounts = doc["accounts"].as_array().unwrap();
     assert_eq!(
         accounts[0]["label"],
@@ -294,6 +295,202 @@ fn registry_same_revision_keeps_revoked_metadata_and_excludes_untrusted_fields()
                 .contains("private-")
         );
         assert_eq!(Tables::join(joined.clone(), Some(other), &())?, joined);
+    }
+    Ok(())
+}
+
+fn named_registry() -> Registry {
+    let mut registry = Registry::default();
+    registry
+        .apply(&Change::Create {
+            provider_id: "codex".into(),
+            label: "Sample".into(),
+        })
+        .unwrap();
+    registry
+}
+
+fn snapshot(registry: &Registry) -> Result<Rows> {
+    let mut rows: Rows = super::TABLES
+        .iter()
+        .map(|t| (t.name.into(), Vec::new()))
+        .collect();
+    rows.insert(
+        REGISTRIES.into(),
+        vec![vec![
+            json!("owner"),
+            json!(registry.revision),
+            json!(serde_json::to_string(registry)?),
+        ]],
+    );
+    Ok(rows)
+}
+
+fn lifecycle(rows: &mut Rows, registry: &Registry, state: &str) {
+    rows.insert(
+        "account_metadata".into(),
+        vec![vec![
+            json!("owner"),
+            json!(registry.accounts[0].id),
+            json!("codex"),
+            json!("subscription"),
+            json!("schema"),
+            json!("portable"),
+            json!(state),
+            json!(1),
+            json!("test"),
+            Value::Null,
+            Value::Null,
+        ]],
+    );
+}
+
+#[tokio::test]
+async fn registry_review_one_sided_revocation_can_record_cleanup() -> Result<()> {
+    for state in ["registry", "revoking", "revoked"] {
+        let mut registry = named_registry();
+        let account = &mut registry.accounts[0];
+        account.portable_credentials = true;
+        account.revoking = state == "registry";
+        account.enabled = !account.revoking;
+        let receipt = Receipt {
+            account_id: account.id.clone(),
+            registry: registry.clone(),
+            revocation: Some(revocation::Plan {
+                logins: vec![],
+                grants: vec![],
+                sessions: vec![],
+                browsers: vec![],
+                portable_credentials: true,
+            }),
+            ..Receipt::default()
+        };
+        let mut home = snapshot(&registry)?;
+        if state != "registry" {
+            lifecycle(&mut home, &registry, state);
+        }
+        home.insert(
+            "provider_account_operations".into(),
+            vec![vec![
+                json!("owner"),
+                json!("revoke"),
+                json!("hash"),
+                json!(serde_json::to_string(&receipt)?),
+            ]],
+        );
+        let main = snapshot(&Registry {
+            revision: registry.revision,
+            ..Registry::default()
+        })?;
+        for (selected, other) in [(&main, &home), (&home, &main)] {
+            let joined = Tables::join(selected.clone(), Some(other), &())?;
+            let dir = tempfile::tempdir()?;
+            let (store, _ledger) = start::<Tables>(dir.path()).await;
+            let mut tx = store.sqlite().pool.begin().await?;
+            Tables::change_main(&mut tx, &joined).await?;
+            tx.commit().await?;
+            // Exercise the real account_not_revoking guard with fake evidence only.
+            store
+                .record_portable_local_wipe("owner", "revoke", 1)
+                .await?;
+            let result = store.provider_accounts("owner").await?;
+            let restored = &result.accounts[0];
+            assert_eq!(restored.id, receipt.account_id);
+            assert!(restored.revoking && !restored.enabled && restored.portable_credentials);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn registry_review_default_never_falls_back() -> Result<()> {
+    let mut chosen = named_registry();
+    chosen
+        .defaults
+        .insert("codex".into(), chosen.accounts[0].id.clone());
+    for missing in [false, true] {
+        let mut other = chosen.clone();
+        other.defaults.clear();
+        other.accounts[0].enabled = false;
+        if missing {
+            other.accounts.clear();
+        }
+        let result = Tables::join(snapshot(&chosen)?, Some(&snapshot(&other)?), &())?;
+        let registry: Registry = serde_json::from_value(super::parse(&result[REGISTRIES][0])?)?;
+        assert_eq!(
+            registry.resolve_in_scope("codex", &[], None),
+            Err("account_unavailable")
+        );
+        assert_eq!(registry.defaults, chosen.defaults);
+    }
+    Ok(())
+}
+
+#[test]
+fn registry_review_lifecycle_denies_even_when_only_portable_marks_differ() -> Result<()> {
+    for portable in [false, true] {
+        let mut registry = named_registry();
+        let main = snapshot(&registry)?;
+        registry.accounts[0].portable_credentials = portable;
+        let mut home = snapshot(&registry)?;
+        lifecycle(&mut home, &registry, "revoked");
+        for (selected, other) in [(&main, &home), (&home, &main)] {
+            let joined = Tables::join(selected.clone(), Some(other), &())?;
+            let restored: Registry = serde_json::from_value(super::parse(&joined[REGISTRIES][0])?)?;
+            assert_eq!(restored.revision, registry.revision + 1);
+            let account = &restored.accounts[0];
+            assert!(account.revoking && !account.enabled);
+            assert_eq!(account.portable_credentials, portable);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn registry_review_opposite_choice_after_commit_shows_newer_source() -> Result<()> {
+    for (first, second, point, source) in [
+        (Keep::Main, Keep::Home, "after the settled rows", "main"),
+        (Keep::Home, Keep::Main, "after the ledger commit", "home"),
+    ] {
+        let dir = tempfile::tempdir()?;
+        restored(dir.path(), false).await?;
+        kill(dir.path(), first, point)?;
+        let (store, _ledger) = start::<Tables>(dir.path()).await;
+        let shown = store.doubt::<Tables>(&()).await?.unwrap();
+        assert!(!shown.to_string().contains("private-"));
+        for side in ["main", "home"] {
+            let diff = shown[side]["loses"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["registry_source"] == source)
+                .expect("preview names the newer registry");
+            assert_eq!(
+                diff["main_revision"],
+                if first == Keep::Main { 8 } else { 7 }
+            );
+            assert_eq!(
+                diff["home_revision"],
+                if first == Keep::Home { 8 } else { 7 }
+            );
+            assert!(diff["accounts"].as_array().unwrap().iter().any(|entry| {
+                entry["fields"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|field| field == "label")
+            }));
+        }
+        choose(&store, second).await?;
+        assert_eq!(
+            store.last_choice::<Tables>().await?.unwrap()["keep"],
+            json!(second)
+        );
+        let rows = match second {
+            Keep::Main => Tables::read_main(&store).await?,
+            Keep::Home => store.rows_in_ledger::<Tables>().await?.unwrap(),
+        };
+        verify_result(&rows, first)?;
     }
     Ok(())
 }

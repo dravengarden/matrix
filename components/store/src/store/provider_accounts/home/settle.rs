@@ -55,13 +55,13 @@ fn parse(row: &[Value]) -> Result<Value> {
 fn equal_revision(own: &mut Row, other: &Row, revoked: &BTreeSet<String>) -> Result<()> {
     let mut a = parse(own)?;
     let mut b = parse(other)?;
-    if a == b {
+    if a == b && revoked.is_empty() {
         return Ok(());
     }
     let mut changed = [false; 2];
     let left = a["accounts"].as_array_mut().context("missing accounts")?;
     let right = b["accounts"].as_array_mut().context("missing accounts")?;
-    for first in left {
+    for first in &mut *left {
         let id = first["id"].as_str().context("invalid account identity")?;
         let Some(second) = right.iter_mut().find(|other| other["id"] == id) else {
             continue;
@@ -82,7 +82,13 @@ fn equal_revision(own: &mut Row, other: &Row, revoked: &BTreeSet<String>) -> Res
             }
         }
     }
-    if a != b {
+    let missing_denial = left.iter().any(|account| {
+        account["id"]
+            .as_str()
+            .is_some_and(|id| revoked.contains(id))
+            && (account["revoking"] != true || account["enabled"] != false)
+    });
+    if a != b || missing_denial {
         // Both snapshots may already have callers bound to this revision.
         // Commit the selected document under a new revision, even if the
         // restrictions below make no further changes.
@@ -116,20 +122,28 @@ fn restricted(
         .as_array()
         .context("missing previous accounts")?;
     let mut changed = divergent;
-    let mut unavailable = BTreeSet::new();
-    for account in current["accounts"]
+    let accounts = current["accounts"]
         .as_array_mut()
-        .context("missing current accounts")?
-    {
+        .context("missing current accounts")?;
+    // Cleanup requires the original named account, including its portable mark.
+    // Carry only closed entries across an equal-revision membership difference.
+    if let Some(denied) = revoked {
+        for account in previous {
+            let id = account["id"].as_str().context("invalid account identity")?;
+            if (account["revoking"] == true || denied.contains(id))
+                && !accounts.iter().any(|entry| entry["id"] == id)
+            {
+                accounts.push(account.clone());
+            }
+        }
+    }
+    for account in &mut *accounts {
         let id = account["id"].as_str().context("invalid account identity")?;
         let before = previous.iter().find(|a| a["id"] == id);
         let revoking = account["revoking"] == true
             || before.is_some_and(|a| a["revoking"] == true)
             || revoked.is_some_and(|ids| ids.contains(id));
         let disabled = !before.is_some_and(|a| a["enabled"] == true);
-        if divergent && (disabled || revoking || account["enabled"] != true) {
-            unavailable.insert(id.to_owned());
-        }
         if revoking && account["revoking"] != true {
             account["revoking"] = true.into();
             changed = true;
@@ -147,13 +161,9 @@ fn restricted(
             .and_then(|n| n.checked_add(1))
             .context("registry revision exhausted")?;
         if divergent {
-            if let Some(defaults) = current["defaults"].as_object_mut() {
-                defaults.retain(|_, id| !id.as_str().is_some_and(|id| unavailable.contains(id)));
-            }
-            for account in current["accounts"]
-                .as_array_mut()
-                .context("missing accounts")?
-            {
+            // Leave unavailable defaults in place. Removing one would allow
+            // resolve_in_scope to fall back to a sibling or the Service account.
+            for account in accounts {
                 account["admission_revision"] = next.into();
             }
         }
@@ -216,9 +226,6 @@ fn reconcile_owners(kept: &mut Rows, other: &Rows) -> Result<()> {
     for (i, j, revision, order) in pairs {
         let mut own = kept[REGISTRIES][i].clone();
         let row = &other[REGISTRIES][j];
-        if &own == row {
-            continue;
-        }
         match order {
             std::cmp::Ordering::Equal => {
                 let owner = own[0].as_str().context("missing registry owner")?;
@@ -298,7 +305,7 @@ fn reconcile(table: &Table, kept: &mut Vec<Row>, other: &[Row]) -> Result<()> {
 
 impl Settle for Tables {
     type With = ();
-    const AFTER: &'static str = "Both copies are retained privately. At the same revision, different registries use the chosen side under a new revision. Portable marks survive without a revision change on their own. Disabled, missing or revoking accounts remain unavailable. Holds are unchanged. A retained identity link receipt can report committed even when the selected group no longer contains the link. Conflicting operations require investigation. No sign-in or revocation is restarted.";
+    const AFTER: &'static str = "Both copies are retained privately. The choice sets the destination. For each owner with different revisions, the newer registry and its identity and browser groups continue on either choice. At the same revision, different registries use the chosen side under a new revision. Portable marks survive without a revision change on their own. Disabled, missing or revoking accounts remain unavailable. Unavailable defaults still block automatic selection. Holds are unchanged. A retained identity link receipt can report committed even when the selected group no longer contains the link. Conflicting operations require investigation. No sign-in or revocation is restarted.";
 
     fn join(mut kept: Rows, other: Option<&Rows>, (): &()) -> Result<Rows> {
         if let Some(other) = other {

@@ -75,15 +75,21 @@ pub(super) fn differences(main: &Rows, home: &Rows, lost: &mut Vec<Value>) {
         let Some(&(j, other)) = right.get(owner) else {
             continue;
         };
-        if revision != other || main[REGISTRIES][i] == home[REGISTRIES][j] {
+        if main[REGISTRIES][i] == home[REGISTRIES][j] {
             continue;
         }
         let (Ok(a), Ok(b)) = (parse(&main[REGISTRIES][i]), parse(&home[REGISTRIES][j])) else {
             continue;
         };
         if a != b {
+            let source = match revision.cmp(&other) {
+                std::cmp::Ordering::Greater => "main",
+                std::cmp::Ordering::Less => "home",
+                std::cmp::Ordering::Equal => "chosen",
+            };
             lost.push(json!({"table":REGISTRIES,"main_row":i,"home_row":j,"revision":revision,
-                "fields":fields(&a,&b,&["accounts","defaults"]), "accounts":account_changes(&a,&b)}));
+                "main_revision":revision,"home_revision":other,"registry_source":source,
+                "fields":fields(&a,&b,&["revision","accounts","defaults"]), "accounts":account_changes(&a,&b)}));
         }
     }
 }
