@@ -46,6 +46,8 @@ async fn blocked(dir: &Path) -> (Store, Ledger, PathBuf) {
     db.execute("VACUUM INTO ?", [old.to_str().unwrap()])
         .unwrap();
     let db = Connection::open(&old).unwrap();
+    // Any other journal is refused before somebody looks at where the file is from.
+    db.pragma_update(None, "journal_mode", "WAL").unwrap();
     db.pragma_update(None, "application_id", SNAPSHOT_ID)
         .unwrap();
     let origin = "CREATE TABLE snapshot_origin(id TEXT NOT NULL, taken_at_ms INTEGER NOT NULL)";
