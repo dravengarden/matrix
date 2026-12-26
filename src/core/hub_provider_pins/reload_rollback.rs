@@ -271,10 +271,12 @@ fn take_cancelled_update_record(
 enum RollbackPreparePlan {
     NotApplicable {
         cancelled_update: Option<CancelledUpdateRecord>,
-        clear_rollback: bool,
+        /// The reload whose record goes.
+        ended: Option<String>,
     },
     AppliedWithoutStore {
         cancelled_update: Option<CancelledUpdateRecord>,
+        ended: String,
     },
     Enqueued(
         Box<PreparedProviderReloadRollback>,
@@ -284,16 +286,55 @@ enum RollbackPreparePlan {
 }
 
 impl Hub {
-    pub(crate) fn clear_provider_reload_rollback(&self, session_id: &str) {
-        let slots = &self.inner.provider_reload_rollbacks;
-        slots.lock().remove(session_id);
+    /// Which reload the session has a record of. Whoever ends that one asks while it
+    /// still holds the session: another reload can begin as soon as it lets go.
+    pub(crate) fn provider_reload_operation(&self, session_id: &str) -> Option<String> {
+        let (rollback, ..) = self.load_provider_reload_rollback(session_id)?;
+        Some(rollback.operation_id)
+    }
+
+    /// The reload that ends when the session, which the caller holds, gets `status`.
+    pub(in crate::core) fn reload_ended_by(&self, id: &str, status: Status) -> Option<String> {
+        (status != Status::Starting)
+            .then(|| self.provider_reload_operation(id))
+            .flatten()
+    }
+
+    /// That status is there. A crash alone does not end one that is being undone.
+    pub(in crate::core) fn end_reload(&self, id: &str, status: Status, ended: Option<String>) {
+        if let Some(ended) = ended
+            && !(status == Status::Crashed
+                && self.has_active_or_uncertain_provider_reload_rollback(id))
+        {
+            self.clear_provider_reload_rollback(id, &ended);
+        }
+    }
+
+    /// The reload `operation` is over. Leaves the record of any other alone.
+    pub(crate) fn clear_provider_reload_rollback(&self, session_id: &str, operation: &str) {
+        self.forget_provider_reload(session_id, operation, true);
+    }
+
+    /// Slot, setting and its write change under one lock, as when a reload begins.
+    /// So the store gets the two in the order in which they happened.
+    fn forget_provider_reload(&self, session_id: &str, operation: &str, stored: bool) {
         let key = rollback_setting_key(session_id);
+        let mut slots = self.inner.provider_reload_rollbacks.lock();
+        let ended = match slots.get(session_id) {
+            Some(slot) => slot.rollback.operation_id == operation,
+            None => (self.stored_provider_reload_rollback(session_id))
+                .is_some_and(|rollback| rollback.operation_id == operation),
+        };
+        if !ended {
+            return;
+        }
+        slots.remove(session_id);
         if self.setting(&key).is_some() {
-            self.set_setting(key, serde_json::Value::Null);
-            // Read from storage meanwhile. One that is not is of a newer reload.
-            slots
-                .lock()
-                .retain(|id, slot| id != session_id || !slot.restored);
+            if stored {
+                self.set_setting(key, serde_json::Value::Null);
+            } else {
+                self.inner.settings.lock().remove(&key);
+            }
         }
     }
 
@@ -942,7 +983,7 @@ impl Hub {
             }
         };
         if let Some(cancelled_update) = outcome {
-            self.clear_provider_reload_rollback(&worker.session_id);
+            self.clear_provider_reload_rollback(&worker.session_id, &rollback.operation_id);
             self.finish_cancelled_provider_update(&worker.session_id, cancelled_update, true);
             UncertainRollbackReconcile::RestoredHub
         } else {
@@ -979,14 +1020,7 @@ impl Hub {
             }
             restore_session_meta_from_rollback(session, &rollback)
         };
-        self.inner
-            .provider_reload_rollbacks
-            .lock()
-            .remove(session_id);
-        self.inner
-            .settings
-            .lock()
-            .remove(&rollback_setting_key(session_id));
+        self.forget_provider_reload(session_id, &rollback.operation_id, false);
         self.finish_cancelled_provider_update(session_id, cancelled_update, true);
         true
     }
@@ -1060,8 +1094,7 @@ impl Hub {
         // From here on under one lock: another reload may have begun by now.
         let mut rollbacks = self.inner.provider_reload_rollbacks.lock();
         if !rollbacks.contains_key(id) {
-            // Only stored. If that just ends, `clear_provider_reload_rollback`
-            // removes this too.
+            // Only stored.
             if self.stored_provider_reload_rollback(id).as_ref() != Some(&record) {
                 return false;
             }
@@ -1113,7 +1146,7 @@ impl Hub {
             (session.meta.machine_id.clone(), abandoned)
         };
         let (machine, abandoned) = outcome;
-        self.clear_provider_reload_rollback(&worker.session_id);
+        self.clear_provider_reload_rollback(&worker.session_id, &rollback.operation_id);
         tracing::warn!(
             session = %worker.session_id,
             %machine,
@@ -1156,16 +1189,19 @@ impl Hub {
         match plan {
             RollbackPreparePlan::NotApplicable {
                 cancelled_update,
-                clear_rollback,
+                ended,
             } => {
-                if clear_rollback {
-                    self.clear_provider_reload_rollback(session_id);
+                if let Some(ended) = ended {
+                    self.clear_provider_reload_rollback(session_id, &ended);
                 }
                 self.finish_cancelled_provider_update(session_id, cancelled_update, false);
                 PrepareProviderReloadRollback::NotApplicable
             }
-            RollbackPreparePlan::AppliedWithoutStore { cancelled_update } => {
-                self.clear_provider_reload_rollback(session_id);
+            RollbackPreparePlan::AppliedWithoutStore {
+                cancelled_update,
+                ended,
+            } => {
+                self.clear_provider_reload_rollback(session_id, &ended);
                 self.finish_cancelled_provider_update(session_id, cancelled_update, true);
                 PrepareProviderReloadRollback::AppliedWithoutStore
             }
@@ -1191,7 +1227,7 @@ impl Hub {
         let Some(session) = sessions.get_mut(session_id) else {
             return RollbackPreparePlan::NotApplicable {
                 cancelled_update: None,
-                clear_rollback: false,
+                ended: None,
             };
         };
         let target_still_active = session.meta.provider_version == target_version
@@ -1211,13 +1247,17 @@ impl Hub {
                 .flatten();
             return RollbackPreparePlan::NotApplicable {
                 cancelled_update,
-                clear_rollback: forget_record,
+                ended: (forget_record.then(|| self.provider_reload_operation(session_id)))
+                    .flatten(),
             };
         }
         let rollback = matching_rollback.expect("checked Some above");
         let Some(tx) = self.inner.store_tx.as_ref() else {
             let cancelled_update = restore_session_meta_from_rollback(session, &rollback);
-            return RollbackPreparePlan::AppliedWithoutStore { cancelled_update };
+            return RollbackPreparePlan::AppliedWithoutStore {
+                cancelled_update,
+                ended: rollback.operation_id,
+            };
         };
         let mut restored = session.meta.clone();
         restored.provider_version.clone_from(&rollback.version);
@@ -1291,7 +1331,7 @@ impl Hub {
             }
             restore_session_meta_from_rollback(session, &rollback)
         };
-        self.clear_provider_reload_rollback(&session_id);
+        self.clear_provider_reload_rollback(&session_id, &rollback.operation_id);
         self.finish_cancelled_provider_update(&session_id, cancelled_update, true);
         true
     }
@@ -1307,7 +1347,7 @@ impl Hub {
         let session_id = prepared.session_id;
         let rollback = prepared.rollback;
         if clear_persisted {
-            self.clear_provider_reload_rollback(&session_id);
+            self.clear_provider_reload_rollback(&session_id, &rollback.operation_id);
         } else {
             self.clear_slot_in_flight_flags(&session_id, &rollback);
         }

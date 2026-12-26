@@ -2706,7 +2706,6 @@
     "call:apply_persisted_child_identity": 1,
     "call:arm_draft_timer": 1,
     "call:bump_rollover_policy_epoch": 1,
-    "call:clear_provider_reload_rollback": 1,
     "call:clear_transcript_memory": 1,
     "call:clear_transcript_tail": 1,
     "call:commit_setting_locked": 1,
@@ -2722,6 +2721,7 @@
     "call:record_cleared_native": 1,
     "call:record_restart_interruption": 1,
     "call:record_session_error": 1,
+    "call:reload_ended_by": 1,
     "call:remove_session": 2,
     "call:repair_restored_pending": 1,
     "call:reset_context": 1,
@@ -2945,7 +2945,7 @@
     "store_write:UpdateStatus": 1
   },
   "src/core/hub_provider_pins/reload_rollback.rs": {
-    "call:clear_provider_reload_rollback": 6,
+    "call:clear_provider_reload_rollback": 7,
     "call:clear_slot_in_flight_flags": 4,
     "call:commit_answered": 1,
     "call:enqueue_stop_attempt_cas": 1,

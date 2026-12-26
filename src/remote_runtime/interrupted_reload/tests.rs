@@ -55,7 +55,7 @@ fn scene(stop_left: bool) -> Scene {
         let mut record = scene.hub.setting(&key).unwrap();
         record["phase"] = "stop_attempted".into();
         record["stop_command_id"] = "reset-1".into();
-        scene.hub.clear_provider_reload_rollback(S);
+        scene.end_record();
         scene.hub.set_setting(key, record);
     }
     scene
@@ -85,6 +85,11 @@ impl Scene {
 
     fn wait(&self) -> Option<String> {
         self.hub.session_list()[0].resource_wait.clone()
+    }
+
+    fn end_record(&self) {
+        let reload = self.hub.provider_reload_operation(S).unwrap();
+        self.hub.clear_provider_reload_rollback(S, &reload);
     }
 
     fn has_record(&self) -> bool {
@@ -203,7 +208,7 @@ async fn a_lost_stop_waits_for_the_write_and_brings_no_record_back() {
         let old = scene.old.clone();
         assert!(!scene.hub.give_up_reload_stop(&old, true), "not stored yet");
         if ended {
-            scene.hub.clear_provider_reload_rollback(S);
+            scene.end_record();
         }
         scene.stored();
         assert_eq!(scene.hub.give_up_reload_stop(&old, true), !ended);

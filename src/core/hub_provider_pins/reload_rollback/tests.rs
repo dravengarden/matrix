@@ -2,6 +2,7 @@
 use std::time::Duration;
 
 use super::*;
+use crate::core::{StoreReceiver, StoreSink};
 use crate::remote_runtime::named_reload_fixture;
 
 const S: &str = "s";
@@ -70,25 +71,88 @@ async fn a_newer_reload_keeps_its_own_answer() {
     }
 }
 
-/// While a record ends, a reload that begins keeps its own. One that was read
-/// from storage in between is of the reload that ends.
+/// The reload that `hub` and its cache, and the store after these writes, know.
+fn known(hub: &Hub, writes: &mut StoreReceiver) -> [Option<String>; 3] {
+    let key = rollback_setting_key(S);
+    let operation = |record: serde_json::Value| {
+        let record = serde_json::from_value::<ProviderReloadRollback>(record);
+        record.ok().map(|record| record.operation_id)
+    };
+    let mut stored = None;
+    while let Ok(write) = writes.try_recv() {
+        match write {
+            StoreWrite::ReloadProviderWithRollback { rollback_value, .. } => {
+                stored = operation(rollback_value);
+            }
+            StoreWrite::PutSetting { key: put, value } if put == key => stored = operation(value),
+            _ => {}
+        }
+    }
+    let slots = hub.inner.provider_reload_rollbacks.lock();
+    let slot = (slots.get(S)).map(|slot| slot.rollback.operation_id.clone());
+    [slot, hub.setting(&key).and_then(operation), stored]
+}
+
+/// A person reloads again while the end of the last reload is still cleaned up: at
+/// the step where that changes the setting, or before it begins.
 #[tokio::test]
-async fn the_end_of_a_record_spares_a_newer_reload_only() {
-    for restored in [false, true] {
-        let (hub, _old) = reloading();
-        let mut slot = refused(&hub, NEWER);
-        slot.restored = restored;
-        std::thread::scope(|scope| {
-            let settings = hub.inner.settings.lock();
-            let end = scope.spawn(|| hub.clear_provider_reload_rollback(S));
-            std::thread::sleep(STANDS);
-            let mut slots = hub.inner.provider_reload_rollbacks.lock();
-            slots.insert(S.into(), slot);
-            drop(slots);
-            drop(settings);
-            end.join().unwrap();
-        });
-        let slots = hub.inner.provider_reload_rollbacks.lock();
-        assert_eq!(slots.contains_key(S), !restored);
+async fn the_end_of_a_reload_spares_the_record_of_the_next() {
+    for within in [true, false] {
+        let health = Arc::new(crate::core::PersistenceHealth::default());
+        let (sink, mut writes) = StoreSink::channel(64, health);
+        let (hub, _runtime, _old, before, behavior) = named_reload_fixture(S, Some(sink));
+        let begin = |target: (&str, &str)| {
+            let expected = hub.session_info(S).unwrap().meta;
+            let carry = NamedReleaseCarry {
+                session_id: S.into(),
+                auth_generation: 2,
+                version: target.0.into(),
+                digest: target.1.into(),
+            };
+            hub.begin_provider_reload(
+                &expected,
+                target.0,
+                target.1,
+                &behavior,
+                false,
+                Some(&carry),
+            )
+            .unwrap();
+        };
+        begin(NEW);
+        let ended = hub.provider_reload_operation(S).unwrap();
+        assert_eq!(
+            known(&hub, &mut writes),
+            [(); 3].map(|()| Some(ended.clone()))
+        );
+        {
+            // Its end has the new status already.
+            let mut sessions = hub.inner.sessions.lock();
+            let meta = &mut sessions.get_mut(S).unwrap().meta;
+            meta.status = before.status;
+            meta.provider_update = None;
+        }
+        let end = || hub.clear_provider_reload_rollback(S, &ended);
+        if within {
+            std::thread::scope(|scope| {
+                let settings = hub.inner.settings.lock();
+                let end = scope.spawn(end);
+                std::thread::sleep(STANDS);
+                let next = scope.spawn(|| begin(NEWER));
+                std::thread::sleep(STANDS);
+                drop(settings);
+                end.join().unwrap();
+                next.join().unwrap();
+            });
+        } else {
+            begin(NEWER);
+            end();
+        }
+        let next = hub.provider_reload_operation(S);
+        assert!(next.is_some() && next.as_ref() != Some(&ended), "{next:?}");
+        assert_eq!(known(&hub, &mut writes), [(); 3].map(|()| next.clone()));
+        // Its own end leaves nothing.
+        hub.clear_provider_reload_rollback(S, &next.unwrap());
+        assert_eq!(known(&hub, &mut writes), [None, None, None]);
     }
 }
