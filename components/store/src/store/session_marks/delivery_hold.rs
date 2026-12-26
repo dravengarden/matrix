@@ -989,7 +989,7 @@ mod tests {
         let gone: Damage = |dir| std::fs::remove_file(ledger(dir)).unwrap();
         let unreadable: Damage = |dir| std::fs::write(ledger(dir), "no database").unwrap();
         for (damage, why) in [
-            (gone, "the ledger is gone"),
+            (gone, "home.sqlite3 is gone"),
             (unreadable, "nobody could tell whether the ledger"),
         ] {
             let root = tempfile::tempdir().unwrap();
@@ -1035,7 +1035,7 @@ mod tests {
             let store = looks_with(dir, Some(&floor)).await;
             let held = store.every_session_held().unwrap();
             assert!(held.contains("release the sessions there"), "{held}");
-            assert!(held.contains("the ledger is gone"), "{held}");
+            assert!(held.contains("home.sqlite3 is gone"), "{held}");
             store
         };
         let store = both().await;
@@ -1044,7 +1044,7 @@ mod tests {
         // A person ended the other one, and this one is still there.
         let store = looks_with(dir, Some(&floor)).await;
         let held = store.every_session_held().unwrap();
-        assert!(held.contains("the ledger is gone"), "{held}");
+        assert!(held.contains("home.sqlite3 is gone"), "{held}");
         assert!(!held.contains("release the sessions there"), "{held}");
         ends(store).await;
     }

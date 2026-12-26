@@ -23,7 +23,7 @@ use crate::core_security::ControllerLock;
 use crate::plugin_dir::PluginDir;
 use crate::serve_args::ServeArgs;
 use crate::server::capability_exposure::test_support::Fixture;
-use crate::server::home_admission_http::startup::OpenedHomeAdmission;
+use crate::server::home_admission_http::startup::{Beside, OpenedHomeAdmission};
 use crate::server::persistence_lifetime::PersistenceLifetime;
 use crate::server::principal::tests::{open_with, state};
 use crate::server::session_actor::returning::Returns;
@@ -111,8 +111,12 @@ async fn serve_as(dir: &Path, machine: &Machine, moves: bool, actors: bool) -> H
         Some(dir),
     )
     .await;
-    let sessions = actors.then(|| fixture.state.hub.clone());
-    let home = open_with(dir, sessions).await;
+    let origins = fixture.state.store.as_ref().unwrap().origins();
+    let beside = Beside {
+        origins: Some(Arc::clone(origins)),
+        sessions: actors.then(|| fixture.state.hub.clone()),
+    };
+    let home = open_with(dir, beside).await;
     let ledger = home.service.ledger().await.unwrap();
     let store = fixture.state.store.as_ref().unwrap();
     store.connect_incidents(&ledger).await.unwrap();

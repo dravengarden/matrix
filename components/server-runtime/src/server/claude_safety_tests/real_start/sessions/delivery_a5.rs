@@ -34,6 +34,14 @@ fn put_back(dir: &Path) {
     }
 }
 
+/// In the copy nothing but the hold keeps the queue of the Hub.
+fn copy_goes_on(dir: &Path) {
+    let db = Connection::open(&files(dir)[0].1).unwrap();
+    let key = format!("{SESSION_QUEUE_PAUSED_PREFIX}{MOVED}");
+    let resumed = "UPDATE settings SET value='false' WHERE key=?";
+    db.execute(resumed, [key]).unwrap();
+}
+
 /// The turn of what waits is over, and the session takes the next prompt.
 async fn sent_once(controller: &HubController, machine: &Machine) -> usize {
     assert!(machine.wait_for(1).await, "{}", controller.explain().await);
@@ -66,6 +74,8 @@ fn delivery_a5_after_a_restore_nothing_leaves_until_a_person_has_released_and_re
         let directory = tempfile::tempdir().unwrap();
         let (dir, machine) = (directory.path(), Machine::default());
         signed_in(dir, &machine, true);
+        // An actor takes this along.
+        asleep(dir);
         process(async {
             let controller = runs(dir, &machine).await;
             if home {
@@ -93,12 +103,7 @@ fn delivery_a5_after_a_restore_nothing_leaves_until_a_person_has_released_and_re
         gone(dir);
         asleep(dir);
         copies(dir);
-        // In the copy nothing but the hold keeps the queue of the Hub.
-        let db = Connection::open(&files(dir)[0].1).unwrap();
-        let key = format!("{SESSION_QUEUE_PAUSED_PREFIX}{MOVED}");
-        db.execute("UPDATE settings SET value='false' WHERE key=?", [key])
-            .unwrap();
-        drop(db);
+        copy_goes_on(dir);
         let sent = process(async {
             let controller = runs(dir, &machine).await;
             resume(&controller).await;
@@ -108,6 +113,8 @@ fn delivery_a5_after_a_restore_nothing_leaves_until_a_person_has_released_and_re
         });
         gone(dir);
         let sent = sent.max(process(async { machine.settled().await.len() }));
+        // What else had left ends as well, so only the hold keeps the rest.
+        machine.finish_all();
         put_back(dir);
 
         let hold = process(async {
@@ -216,8 +223,13 @@ fn delivery_a5_after_a_restore_no_notice_leaves_by_itself() {
             }
             let head = commands::run_in(state, MOVED, "head").await;
             let runs = commands::run_in(state, MOVED, "runs").await;
-            // Without its Machine the notice cannot leave.
-            controller.disconnect();
+            // The notice of an actor cannot leave without the Machine. The Hub would take
+            // it out of the queue for that, so there a person has paused it.
+            if home {
+                controller.disconnect();
+            } else {
+                controller.hub().set_paused(MOVED, true);
+            }
             commands::ends(state, &head).await;
             let ids = [head, runs];
             until("the notice is at the head", async || {
@@ -240,8 +252,12 @@ fn delivery_a5_after_a_restore_no_notice_leaves_by_itself() {
         gone(dir);
         asleep(dir);
         copies(dir);
+        copy_goes_on(dir);
         let sent = process(async {
             let controller = runs(dir, &machine).await;
+            if !home {
+                resume(&controller).await;
+            }
             assert!(machine.wait_for(1).await, "{}", controller.explain().await);
             let sent = machine.settled().await;
             assert_eq!(sent[0].id, notices[0], "{case}");
