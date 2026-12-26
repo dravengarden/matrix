@@ -535,3 +535,50 @@ async fn recorded_restores_allow_only_the_reviewed_epochs() -> Result<()> {
 }
 
 mod restored;
+
+fn assert_fenced(db:&Connection,group:Group) {
+    for &(table,keys) in group.definitions() {
+        let column=keys[0];
+        for statement in [
+            format!("INSERT OR IGNORE INTO {table} SELECT * FROM {table} LIMIT 1"),
+            format!("UPDATE {table} SET {column}={column}"),
+            format!("DELETE FROM {table}"),
+        ]{
+            let result=db.execute(&statement,[]);
+            assert!(result.as_ref().is_err_and(|err|err.to_string().contains("have moved to the Home ledger")), "{statement}: {result:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn every_write_is_fenced_before_each_transfer_and_while_moved()->Result<()>{
+    for group in [Group::Resets,Group::Admission] {
+        let start=Start::new().await?;
+        let db=&start.db;
+        let failed=failing_at("before the mark",start.import(group)).await;
+        assert_eq!(failed.unwrap_err().to_string(),"failed before the mark");
+        for (table,_) in group.definitions(){
+            let count:i64=db.query_row("SELECT count(*) FROM sqlite_schema WHERE type='trigger' AND tbl_name=? AND name LIKE '%_moved_%'",[table],|r|r.get(0))?;
+            assert_eq!(count,3,"missing before the mark on {table}");
+        }
+        start.import(group).await?;
+        assert_fenced(db,group);
+        // A main copy prepared by a previous version can lack guards. The
+        // return must install all of them before recording its first mark.
+        for (table,_) in group.definitions(){
+            for verb in ["insert","update","delete"]{
+                db.execute(&format!("DROP TRIGGER {table}_moved_{verb}"),[])?;
+            }
+        }
+        let failed=failing_at("after return witness",group.export(&start.store,&start.ledger)).await;
+        assert_eq!(failed.unwrap_err().to_string(),"failed after return witness");
+        assert_fenced(db,group);
+        group.export(&start.store,&start.ledger).await?;
+        let guarded=match group {
+            Group::Resets=>Resets::GUARDED,
+            Group::Admission=>Admission::GUARDED,
+        };
+        assert_eq!(guarded,group.definitions().iter().map(|(name,_)|*name).collect::<Vec<_>>());
+    }
+    Ok(())
+}
