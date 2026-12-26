@@ -683,12 +683,13 @@ fn choice_keeps_spent_proofs_and_blocks_automatic_repush() {
         "portolan_approvals".into(),
         vec![r#"["proof-two","u","op2","digest"]"#.into()],
     );
-    let joined = Portolan::join(rows.clone(), Some(&other), &()).unwrap();
+    let refs = rows::References::default();
+    let joined = Portolan::join(rows.clone(), Some(&other), &refs).unwrap();
     assert_eq!(joined["portolan_approvals"].len(), 2);
     assert_eq!(joined["portolan_outbox"], rows["portolan_outbox"]);
     assert_eq!(joined["portolan_watermark"], ["[1,1,1,0,1]"]);
     assert_eq!(
-        Portolan::join(joined.clone(), Some(&other), &()).unwrap(),
+        Portolan::join(joined.clone(), Some(&other), &refs).unwrap(),
         joined
     );
     let copy = Portolan::copy(&joined).unwrap();
