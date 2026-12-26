@@ -370,7 +370,7 @@ where
             {
                 settle_dispatched(store, row, &existing.call_id).await
             }
-            Ok(_) => discard(store, row).await,
+            Ok(_) => fail(state, store, row, "the approval expired").await,
             Err(error) => retry(&error, row),
         };
     }

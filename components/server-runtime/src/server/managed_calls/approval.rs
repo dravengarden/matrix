@@ -1445,10 +1445,19 @@ mod tests {
         forget_projection(state);
         assert_eq!(
             recovery::recover(state, store, never_dispatch).await,
-            [(id.clone(), launch::Launch::Discarded)]
+            [(id.clone(), launch::Launch::Failed)]
         );
+        let cmid = format!("approval-notice:{id}:failed");
+        let notice = store.approval_notice(PARENT, &cmid).await.unwrap().unwrap();
+        let text = "[Matrix] Owner approved astra-max for operation expired, but the call could not start (the approval expired).";
+        assert_eq!(notice.ledger.notice_text, text);
+        assert_eq!(notice.ledger.state, NoticeDeliveryState::Enqueued);
         let saved = row(state, &id).await;
-        assert_eq!(saved.state, ApprovalState::Discarded);
+        assert_eq!(saved.state, ApprovalState::Admitted);
+        assert_eq!(
+            saved.deferred_dispatch_state,
+            Some(DeferredDispatchState::Notified)
+        );
         assert!(saved.deferred_call_json.is_some());
         let before = durable::now_ms() - 7 * 86_400_000;
         store
@@ -1462,6 +1471,13 @@ mod tests {
             store.retained_terminal_approvals(before - 1).await.unwrap(),
             0
         );
+        // Even the earlier prune spared outstanding notices. Prove that
+        // the decision stays after the parent has consumed this one too.
+        assert_eq!(store.retained_terminal_approvals(before).await.unwrap(), 0);
+        store
+            .execute_for_test("UPDATE approval_notices SET state='consumed'")
+            .await
+            .unwrap();
         assert_eq!(store.retained_terminal_approvals(before).await.unwrap(), 1);
         let saved = row(state, &id).await;
         forget_projection(state);
@@ -1476,6 +1492,13 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(row(state, &id).await, saved);
+        let (queue, _) = state.hub.queue_and_drafts(PARENT, |_| true).unwrap();
+        let notices: Vec<_> = queue
+            .iter()
+            .filter(|item| item.cmid.as_deref() == Some(cmid.as_str()))
+            .collect();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].text, text);
         assert!(store.managed_calls(PARENT, None).await.unwrap().is_empty());
     }
 
