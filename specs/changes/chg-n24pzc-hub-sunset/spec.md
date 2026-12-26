@@ -522,6 +522,7 @@ another release writes it. The numbers are in `components/store/src/ledger_forma
 | 11 | `CATALOG` | Catalog, read only. No release writes it, see `CATALOG_MOVE` | 10 |
 | 12 | `INCIDENTS` | Incidents | 10 |
 | 13 | `SESSIONS` | Sessions are actors | 7 |
+| 14 | `GUARD` | The storm guard holds and slows lanes; in use from the first attempt to move a session | 7 |
 | Provisional | `ACKNOWLEDGEMENTS` | Task acknowledgements | 9 |
 | Provisional | `WORK` | Notices, watches, background commands, browsers, calls, approvals and workflows, in one move | 9 |
 | Provisional | `WIDGETS` | Widgets | 10 |
@@ -529,7 +530,7 @@ another release writes it. The numbers are in `components/store/src/ledger_forma
 
 13 had a reader first, which runs the actors of sessions and moves none. The release
 that writes it moves none by itself either: only `matrix operator session-moves` does,
-and it answers `rollback_release_unverified` until the floor of the host is 13. That
+and it answers `rollback_release_unverified` until the floor of the host is 14. That
 floor also means that an unreadable ledger holds every session.
 
 Reader N reads every format up to N, so a kind gets its number only when its reader
@@ -2074,13 +2075,21 @@ Where the actor checks it:
 | H42 | The configuration of the worker is not applied yet | `reserve_for_write` | Handler | The same function | `a_hold_that_comes_during_the_preflight_stops_the_prompt` |
 | H43 | The account closes, or its turn is not there, when the frame is written; or the frame starts a worker in a crash loop | `account_gate::admits`, `account_gate::brakes` | Handler | The same function. The command waits in the transport as today | `a_command_that_waits_while_the_account_closes_is_never_written` |
 | H44 | The prompt cannot be stored before it is sent | `admit_and_track_prompt` | Handler | The effect is stored in the turn, before the handler runs | `a_prompt_its_text_and_its_effect_are_one_commit` |
-| H45 | The session was interrupted by more than a restart, and an automatic prompt came back | `retry_waiting_sessions`, `returned_dispatch_head`, `cut_off_by_restart` | Rules | `State::waits_for_a_person`; maintenance shows the reason. See "After an interruption" | `a_session_that_was_stopped_waits_for_a_person`, `a_stop_is_over_when_its_turn_ends_or_the_session_starts_anew`, `an_interrupted_actor_goes_on_only_after_a_restart`, `an_interrupted_session_retries_as_in_the_hub`, `random_commands_decide_the_same_as_in_the_hub` |
+| H45 | The session was interrupted by more than a restart, and an automatic prompt came back | `retry_waiting_sessions`, `returned_dispatch_head`, `cut_off_by_restart`, `Hub::waits_for_a_person` in `drain_head_inner` | Rules | `State::waits_for_a_person`; maintenance shows the reason. See "After an interruption" | `a_session_that_was_stopped_waits_for_a_person`, `a_stop_is_over_when_its_turn_ends_or_the_session_starts_anew`, `an_interrupted_actor_goes_on_only_after_a_restart`, `an_interrupted_session_retries_as_in_the_hub`, `a_round_that_began_before_the_interruption_sends_no_returned_prompt`, `random_commands_decide_the_same_as_in_the_hub` |
 | H46 | The start left the session out: its actor is not there, or no ledger says who has any session | `context_allows_dispatch`, `refuse_trashed`, `check_launch_gate` | Handler | The same functions. The actor takes no command either | `nothing_leaves_while_nobody_knows_which_sessions_moved`, `a_refused_launch_is_not_a_failed_worker` |
 | H48 | The Machine or its worker refused a notice, so it certainly did not leave. The next try comes after 2 s, then after twice as long, up to 60 s. After 10 refusals it waits for a person or for its Machine to connect again; without them a changed session gives it one try an hour at most. Only this notice waits, and queued prompts of a person go before it. A prompt that the store could not record stays until a person sends it, for every Provider, and so does what is queued behind it | `note_notice_refused`, `refused_notice_stays`, `pass_refused_notices`, `head_decision`, `keep_for_person` | Rules | A refused notice stays in the queue. Maintenance tries it once an hour, ten times at most, with all its gates; a new Controller begins again with a whole hour. So does any prompt that the store could not record, and until it leaves the session shows that reason. Not for a session of Claude or of another protected Provider, where it shows the reason and waits for a person, as at the Hub. A session with such a prompt behind another one does not move | `a_prompt_that_was_not_recorded_gets_a_slow_try`, `no_protected_provider_is_tried_again_by_itself`, `a_prompt_that_was_not_recorded_says_so_and_waits_for_a_person`, `running_again_and_again_does_not_send_it`, `a_sleeping_worker_is_not_woken_for_it`, `a_restart_with_a_live_worker_does_not_send_it`, `a_prompt_that_was_not_recorded_leaves_only_for_a_person`, `a_prompt_that_was_not_recorded_stays_while_another_one_goes`, `a_notice_to_claude_that_the_lane_refused_gets_no_slow_try`, `a_notice_to_claude_that_the_dispatcher_refused_gets_no_slow_try`, `a_refused_notice_gets_ten_slow_tries_and_leaves_once`, `an_unclear_refusal_gets_no_slow_try`, `the_gates_of_maintenance_hold_a_slow_retry`, `a_lasting_refusal_is_not_offered_again_by_itself`, `a_worker_that_refuses_for_ever_gets_ten_offers_a_day`, `all_queued_prompts_of_a_person_go_before_a_refused_notice` |
 
 **After an interruption** (H45). An automatic prompt that certainly did not
 leave starts an interrupted session again only when nothing but a restart ended
 the turn.
+
+The Hub's drain and the actor's drain both decide this from the state they hold
+when they take the head. Maintenance may have read the session before it was
+interrupted, so its own answer is not the last one. In the Hub a prompt counts
+as returned before its row is back, and the end of an earlier send does not clear
+the wait of a prompt that came back since
+(`a_retry_that_meets_a_returning_prompt_knows_that_it_came_back`,
+`the_late_end_of_a_send_keeps_the_wait_of_its_returned_prompt`).
 
 This rule is for a prompt that came back. A new wakeup, completion notice or
 other automatic prompt still starts an interrupted session, also one that a
@@ -2099,7 +2108,9 @@ The actor copies these parts:
 3. The stop that somebody asked for (`session_stop_asked:` in the Hub). It is
    noted before the worker is told, and the stop never waits for the Store. It
    ends when that turn ends, a prompt of a person leaves, a person retries or
-   resumes, or the session starts again. A stop command of the actor sets it in
+   resumes, or the session starts again. A cancelled end that arrives after the
+   interruption is only the answer to the stop and does not end it
+   (`restart::ends_stop`). A stop command of the actor sets it in
    its own turn; if that commit fails, the stop still goes to the worker. Import
    carries it.
 4. The reason `wait_reason::STOPPED`, of the kind `stopped`.
@@ -5901,12 +5912,11 @@ loses, and `accept`. The choice is
 - Verified-by: `test:components/store/src/store/machines/ledger_tests/settle_tests.rs::a_choice_that_breaks_off_brings_no_machine_back`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_holds.rs::a_choice_between_two_stores_releases_no_account`
 - Verified-by: `test:components/server-runtime/src/server/local_operator/tests.rs::lost_holds_are_shown_and_settled_without_a_home`
+- Verified-by: `test:components/server-runtime/src/server/local_operator/tests.rs::holds_and_machines_are_not_settled_without_a_doubt`
 
 ##### The same choice for every other domain, and the purge of a session
 
 Every domain that moves with a generation uses the choice above, also the catalog.
-No domain with this choice moves on a host before the purge of a session and an end date
-also reach the files in `before-choices`.
 
 - A person can always go on with one side. A domain refuses a choice only while work goes
   on that ends by itself, never for what its rows say. If both sides have different rows
@@ -5916,9 +5926,10 @@ also reach the files in `before-choices`.
   all its tables while both stores have the rows. Domains that move together all have
   generations.
 - Before anything changes, the main Store notes the choice with the generation, and a
-  file in `before-choices` beside the ledger gets the rows of both sides. A person removes
-  it. It is in no backup of Matrix, and a later purge of a session does not change it.
-  Keys and tokens of Machines are not in it.
+  file in `before-choices` beside the ledger gets the rows of both sides. It is in no
+  backup of Matrix. The purge of a session removes its rows there too, and the file goes
+  after 30 days. For Machines and holds it has only what a person is shown, without a key,
+  a token or a digest of one.
 - Once a move has ended, the main Store refuses to change the old rows of a session, but
   the purge of the session takes them along. The ledger removes its rows in the commit
   that decides the purge, if an actor has the session. Otherwise it does so once the main
@@ -5927,10 +5938,38 @@ also reach the files in `before-choices`.
 - Verified-by: `test:components/store/src/store/ledger_place/model_tests.rs::a_choice_is_refused_after_a_change_and_during_work`
 - Verified-by: `test:components/store/src/store/ledger_place/model_tests.rs::no_domain_has_forgotten_a_table`
 - Verified-by: `test:components/store/src/store/ledger_place/model_tests.rs::a_domain_does_not_move_with_another_fence`
+- Verified-by: `test:components/store/src/store/ledger_place/model_tests.rs::a_move_that_is_not_allowed_changes_no_schema`
 - Verified-by: `test:components/store/src/store/ledger_place/model_tests.rs::a_domain_without_generations_takes_no_other_along`
 - Verified-by: `test:components/store/src/store/ledger_place/model_tests.rs::a_purge_goes_through_after_the_move`
 - Verified-by: `test:components/store/src/store/ledger_place/model_tests.rs::a_purge_goes_through_after_a_choice`
 - Verified-by: `test:components/store/src/store/ledger_place/model_tests.rs::rows_stay_without_a_purge_and_with_an_actor`
+- Verified-by: `test:components/store/src/store/ledger_place/copies.rs::a_purged_session_leaves_every_file_and_each_file_has_an_end`
+
+##### The same choice for one session
+
+Some parts move with each session, not as a whole. The mark in the main Store and the row
+in the ledger are then those of the session, both with the generation of its last move.
+
+- If the two do not belong together, only this session is closed until a person chooses.
+  Every other session goes on, and so does the start. A person can always go on with one
+  side.
+- A session that is purged needs no choice. Its rows, its marks and its part of the files
+  in `before-choices` go by themselves.
+- A restored ledger asks once for each session that it had at that time. It does not ask
+  for one that moves later.
+- Every transaction on its rows in the ledger asks first whether this file is still the
+  one of the move, and not a copy that was put back.
+- What either side has begun and not ended is held as uncertain after a choice. Nothing
+  sends it again.
+- Verified-by: `test:components/store/src/store/by_session/model_tests.rs::one_session_can_always_be_chosen`
+- Verified-by: `test:components/store/src/store/by_session/model_tests.rs::an_uncertain_delivery_stays_held_after_a_choice`
+- Verified-by: `test:components/store/src/store/by_session/model_tests.rs::both_files_agree_after_a_crash_and_offer_a_choice_after_a_restore`
+- Verified-by: `test:components/store/src/store/by_session/model_tests.rs::a_purge_goes_through_without_a_choice`
+- Verified-by: `test:components/store/src/store/by_session/model_tests.rs::a_session_with_open_work_does_not_move`
+- Verified-by: `test:components/store/src/store/by_session/model_tests.rs::a_host_that_was_restored_once_asks_only_for_what_had_moved`
+- Verified-by: `test:components/store/src/store/by_session/model_tests.rs::one_operation_asks_for_several_parts_while_a_move_waits`
+- Verified-by: `test:components/store/src/store/by_session/model_tests.rs::a_move_replaces_the_fence_of_another_release`
+- Verified-by: `test:components/store/src/store/by_session/model_tests.rs::an_older_copy_of_the_same_move_answers_no_reader`
 
 ##### Who decides by a hold and commits in the main Store
 

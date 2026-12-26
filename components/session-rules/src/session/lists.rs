@@ -321,6 +321,7 @@ impl Turn<'_> {
         self.s.deferred.retain(|id| *id != item.id);
         self.s.steered.retain(|held| held.id != item.id);
         self.s.held_drafts.retain(|held| held.id != item.id);
+        self.s.untouched.retain(|draft| draft.id != item.id);
         self.stop_editing(&item.id);
         item
     }
@@ -334,6 +335,7 @@ impl Turn<'_> {
             self.dropped(&item);
             return Ok(());
         }
+        self.s.untouched.retain(|draft| draft.id != id);
         let item = &mut self.s.drafts[at];
         if item.origin.as_ref() != Some(&by) && item.kind != Kind::Recovery {
             item.detach();

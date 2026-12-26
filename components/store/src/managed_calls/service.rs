@@ -465,8 +465,7 @@ pub(super) fn resolve_placement(service: &str, parent: &SessionMeta) -> Result<P
     // cannot change authority. The native conversation id is also absent: it
     // materializes after session/new and is not the Cowboy parent's identity.
     // Owner, Provider generation and execution binding still fence authority.
-    // The binding is an opaque JSONB record whose key order changes when the
-    // parent is reloaded from PostgreSQL; hash it canonically.
+    // Hash the opaque binding canonically so JSON key order cannot change authority.
     let identity = serde_json::json!({
         "service":service,"parent":parent.id,"owner":parent.owner_user_id,
         "runtime":parent.machine_id,"cwd":parent.cwd,"workspace":parent.workspace_id,
@@ -542,7 +541,7 @@ mod tests {
         assert_eq!(remote.cwd, "/tasks/cowboy");
         parent.title = "Renamed".into();
         assert_eq!(resolve_placement("service-test", &parent).unwrap(), remote);
-        // A PostgreSQL JSONB reload reorders binding keys; authority is stable.
+        // Reordering binding keys preserves authority.
         let record = parent.execution_binding.as_ref().unwrap().record().clone();
         let reversed: serde_json::Map<_, _> = record
             .as_object()

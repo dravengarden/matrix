@@ -75,6 +75,11 @@ pub use auth_generation_retention::{NativeAuthRetentionSnapshot, SessionAuthGene
 pub mod automations;
 pub mod background_commands;
 mod browser_devices;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the first domain comes with its move")
+)]
+mod by_session;
 mod cardea_operations;
 pub mod child_capacity;
 mod context_start;
@@ -176,7 +181,7 @@ pub use restored_resets::ResetNotice;
 mod retired_ci;
 pub use restore::{
     AutomationTurnEvidence, RestoreHistory, RestoreIndexRow, RestoreTail, StartupSession,
-    TranscriptUnavailable,
+    TranscriptUnavailable, holds_session,
 };
 mod sqlite;
 pub mod task_notifications;

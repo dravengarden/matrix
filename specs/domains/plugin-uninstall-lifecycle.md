@@ -57,7 +57,6 @@ Source: `components/server-plugins/src/server/plugin_uninstall.rs`,
 - Verified-by: `test:components/server-plugins/src/server/plugin_uninstall/tests.rs::forced_task_interruption_recovers_the_persisted_remote_window`
 - Verified-by: `test:components/store/src/store/plugin_operations/tests.rs::sqlite_reopen_preserves_every_interrupted_phase_without_replaying_it`
 - Verified-by: `test:components/store/src/store/plugin_operations/tests.rs::concurrent_slot_claims_accept_one_intent`
-- Verified-by: `check:test-postgres`
 
 ### req-d3j41r: Pre-effect interruption has one local resolution (CR-10)
 
@@ -82,7 +81,6 @@ Source: `components/store/src/plugin_operation/resolution.rs`,
 - Verified-by: `test:components/server-plugins/src/server/plugin_uninstall/resolution/tests.rs::detached_resolution_closes_only_its_slot_and_replay_is_evidence_only`
 - Verified-by: `test:components/server-plugins/src/server/plugin_uninstall/resolution/tests.rs::changed_or_expired_resolution_never_clears_a_fence`
 - Verified-by: `test:components/store/src/store/plugin_operations/tests/resolution.rs::sqlite_no_effect_resolution_contract`
-- Verified-by: `check:test-postgres`
 
 ### req-f6xp3d: Compensation requires a proven precondition (CR-10)
 

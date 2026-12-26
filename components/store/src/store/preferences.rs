@@ -752,20 +752,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
-    async fn postgres_preferences_contract() {
-        let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated database URL");
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::connect(&url, dir.path().join("artifacts"))
-            .await
-            .unwrap();
-        store.migrate().await.unwrap();
-        contract(&store).await;
-        retired_delegation_contract(&store).await;
-        skills::tests::persistence_contract(&store).await;
-    }
-
-    #[tokio::test]
     async fn replaying_a_committed_legacy_operation_succeeds_under_stricter_validation() {
         let dir = tempfile::tempdir().unwrap();
         let url = format!(

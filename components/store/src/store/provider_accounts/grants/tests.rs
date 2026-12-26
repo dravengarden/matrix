@@ -308,15 +308,3 @@ async fn sqlite_grant_journal_contract() {
         );
     }
 }
-
-#[tokio::test]
-#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
-async fn postgres_grant_journal_contract() {
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated database URL");
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::connect(&url, dir.path().join("artifacts"))
-        .await
-        .unwrap();
-    store.migrate().await.unwrap();
-    contract(&store).await;
-}

@@ -1749,7 +1749,7 @@ pub(super) mod tests {
                 fixture
                     .state
                     .hub
-                    .accept_runtime_snapshot(&worker(target, "busy"))
+                    .accept_runtime_snapshot(&worker(target, "busy"), false)
             );
         }
         assert_eq!(
@@ -1953,7 +1953,7 @@ pub(super) mod tests {
         );
         let hub = Hub::with_store(Some(sink));
         restore_loaded(&hub, loaded);
-        assert!(hub.accept_runtime_snapshot(&worker("peer", "busy")));
+        assert!(hub.accept_runtime_snapshot(&worker("peer", "busy"), false));
         assert_eq!(
             hub.prompt_progress("peer", "brief"),
             PromptProgress::Unknown

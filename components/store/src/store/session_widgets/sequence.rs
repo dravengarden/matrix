@@ -498,14 +498,4 @@ mod tests {
             assert_eq!(recorded(seed, &lines), digest, "seed {seed}");
         }
     }
-
-    #[tokio::test]
-    #[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-    async fn postgres_widget_answers_are_unchanged() {
-        let url = std::env::var("MATRIX_TEST_POSTGRES_URL").expect("isolated database URL");
-        let dir = tempfile::tempdir().unwrap();
-        let (seed, digest) = ANSWERS[0];
-        let lines = answers(seed, &url, dir.path(), None).await;
-        assert_eq!(recorded(seed, &lines), digest);
-    }
 }

@@ -20,6 +20,13 @@ export function isOneOf<T extends string>(value: unknown, words: readonly T[]): 
   return words.some((word) => word === value);
 }
 
+/** The form of the times in alarms, such as 2026-01-01T00:00:00.000Z. */
+export function isTime(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  const time = new Date(value);
+  return !Number.isNaN(time.getTime()) && time.toISOString() === value;
+}
+
 export function parseJson(text: string): unknown {
   try {
     const value: unknown = JSON.parse(text);

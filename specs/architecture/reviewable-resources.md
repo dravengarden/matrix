@@ -131,4 +131,3 @@ Source: `migrations/0125_pinned_doc_plugin_resource.sql`,
 - Verified-by: `test:components/store/src/store/session_pinned_docs/tests.rs::sqlite_pinned_docs_plugin_resource`
 - Verified-by: `test:components/server-runtime/src/server/pinned_docs/tests/review_plugins.rs::review_recognizers_github_pr_issue_snapshots_are_read_only_and_durable`
 - Verified-by: `test:components/server-runtime/src/server/pinned_docs/tests/review_plugins.rs::review_recognizers_github_unmatched_remote_and_changed_identity_fail_closed`
-- Verified-by: `check:test-postgres`
