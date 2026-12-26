@@ -4,13 +4,14 @@
 use super::{At, Here, Location, Stay, Store};
 use crate::{
     actor_ledger::{Connection, CoreTables, Ledger},
-    file_origin::{Origins, has_table},
+    file_origin::{has_table, ledger_restored_since},
     session_binding::rows as binding,
     session_rows,
 };
 use anyhow::{Context as _, Result, ensure};
 use std::{
     marker::PhantomData,
+    path::PathBuf,
     sync::{Arc, OnceLock},
 };
 
@@ -50,7 +51,7 @@ pub struct PromptAccess<'a> {
 
 pub(super) struct Owner {
     generation: u64,
-    origins: Option<Arc<Origins>>,
+    observed: Option<(PathBuf, Option<i64>)>,
     direct: bool,
     part: OnceLock<binding::Part>,
 }
@@ -59,10 +60,11 @@ impl Owner {
     pub(super) fn check(&self, db: &Connection, session: &str) -> Result<()> {
         let installed = has_table(db, "core_session_parts")?;
         if self.direct || installed || has_table(db, "core_delivery_sends")? {
-            self.origins
-                .as_ref()
-                .context("no Home witness")?
-                .check_open_ledger(db)?;
+            let (home, restored) = self.observed.as_ref().context("no Home witness")?;
+            ensure!(
+                !ledger_restored_since(db, home, *restored)?,
+                "ledger copy changed"
+            );
         }
         if installed {
             let part = binding::part(db, session)?;
@@ -76,7 +78,10 @@ impl Owner {
                 "session binding moved"
             );
         } else {
-            ensure!(!self.direct, "no session binding");
+            ensure!(
+                !self.direct && self.part.get().is_none(),
+                "no session binding"
+            );
         }
         ensure!(
             session_rows::generation(db, session)? == Some(self.generation),
@@ -102,7 +107,7 @@ impl<'a> PromptAccess<'a> {
         };
         let owner = Owner {
             generation,
-            origins: store.map(|store| store.origins().clone()),
+            observed: store.and_then(|store| store.origins().observed_ledger()),
             direct,
             part: OnceLock::new(),
         };

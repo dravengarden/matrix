@@ -1179,3 +1179,22 @@ async fn a_snapshot_cannot_answer_even_a_remembered_receipt() -> Result<()> {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn retained_handle_rejects_a_restore_even_after_another_start_observes_it() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path();
+    let d = handler(seed(path, false)?, path, Mode::Normal).await;
+    let access = PromptAccess::acquire(Some(&d.store), &d.ledger, "s", 1, true).await;
+    let here = &access.here;
+    here.rows(|_, _| Ok(())).await?;
+    restore(&d.ledger).await;
+    d.store
+        .origins()
+        .suppose(crate::file_origin::DataFile::Ledger, Some(1));
+    assert!(here.rows(|_, _| Ok(())).await.is_err());
+    assert!(here.rows_now(|_, _| Ok(())).is_err());
+    assert!(here.change(|_, _| Ok(())).await.is_err());
+    assert!(!path.join("frames").exists());
+    Ok(())
+}

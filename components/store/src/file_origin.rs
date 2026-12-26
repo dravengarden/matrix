@@ -221,22 +221,12 @@ impl Origins {
         Some(last.map(|restore| restore.epoch))
     }
 
-    /// Check the ledger in this transaction against the Home observed at startup.
-    /// This detects a replacement after startup. It does not settle any restore
-    /// that startup itself reported to the owner of the rows.
-    ///
-    /// # Errors
-    /// When the ledger is unobserved, unreadable or from another restore.
-    pub(crate) fn check_open_ledger(&self, db: &Connection) -> Result<()> {
-        let dir = self.dir.get().context("no Home state directory")?;
-        let seen = self
-            .last_restore(DataFile::Ledger)
-            .context("unobserved ledger")?;
-        ensure!(
-            !ledger_restored_since(db, dir, seen)?,
-            "ledger copy changed"
-        );
-        Ok(())
+    /// Pin the state directory and restore epoch for an operation on the open Home.
+    pub(crate) fn observed_ledger(&self) -> Option<(PathBuf, Option<i64>)> {
+        Some((
+            self.dir.get()?.clone(),
+            self.last_restore(DataFile::Ledger)?,
+        ))
     }
 
     /// Whether a start of this Service should have observed `file`. Without a
