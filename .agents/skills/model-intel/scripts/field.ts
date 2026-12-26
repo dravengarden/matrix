@@ -370,14 +370,14 @@ export function readCompletedCallCounts(
   }
 }
 
-export function readDeepSeekGatewayStats(database: string, since: number): DeepSeekGatewayStat[] {
+function gatewayRows(database: string, since: number) {
   const db = new Database(database, { readonly: true });
   try {
     const hasTable = db
       .query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'provider_usage_events'")
       .get();
     if (!hasTable) return [];
-    const rows = db
+    return db
       .query(
         `SELECT agent, model_family,
                 COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0) AS total_tokens,
@@ -394,39 +394,54 @@ export function readDeepSeekGatewayStats(database: string, since: number): DeepS
       cache_hit: number;
       cache_miss: number;
     }>;
-    const grouped = new Map<
-      string,
-      { agent: string; model_family: string; totals: number[]; hits: number; misses: number }
-    >();
-    for (const row of rows) {
-      const key = `${row.agent}\u0000${row.model_family}`;
-      const bucket = grouped.get(key) ?? {
-        agent: row.agent,
-        model_family: row.model_family,
-        totals: [],
-        hits: 0,
-        misses: 0,
-      };
-      if (row.total_tokens > 0) bucket.totals.push(row.total_tokens);
-      bucket.hits += row.cache_hit;
-      bucket.misses += row.cache_miss;
-      grouped.set(key, bucket);
-    }
-    return [...grouped.values()]
-      .map((b) => {
-        const cacheDenom = b.hits + b.misses;
-        return {
-          agent: b.agent,
-          model_family: b.model_family,
-          requests: b.totals.length || b.hits + b.misses > 0 ? Math.max(b.totals.length, 1) : 0,
-          median_total_tokens: quantile(b.totals, 0.5),
-          cache_hit_ratio: cacheDenom > 0 ? Math.round((b.hits / cacheDenom) * 1000) / 1000 : null,
-        };
-      })
-      .sort((a, b) => b.requests - a.requests);
   } finally {
     db.close();
   }
+}
+
+export function readDeepSeekGatewayStats(database: string, since: number, usage?: unknown): DeepSeekGatewayStat[] {
+  let rows: ReturnType<typeof gatewayRows>;
+  if (usage === undefined) {
+    rows = gatewayRows(database, since);
+  } else {
+    if (!usage || typeof usage !== "object" || !("since_ms" in usage) || usage.since_ms !== since ||
+        !("provider" in usage) || usage.provider !== "deepseek" || !("rows" in usage) || !Array.isArray(usage.rows) ||
+        !usage.rows.every(row => typeof row?.agent === "string" && typeof row.model_family === "string" &&
+          [row.total_tokens, row.cache_hit, row.cache_miss].every(Number.isSafeInteger))) {
+      throw new Error("invalid Controller usage reply");
+    }
+    rows = usage.rows;
+  }
+  const grouped = new Map<
+    string,
+    { agent: string; model_family: string; totals: number[]; hits: number; misses: number }
+  >();
+  for (const row of rows) {
+    const key = `${row.agent}\u0000${row.model_family}`;
+    const bucket = grouped.get(key) ?? {
+      agent: row.agent,
+      model_family: row.model_family,
+      totals: [],
+      hits: 0,
+      misses: 0,
+    };
+    if (row.total_tokens > 0) bucket.totals.push(row.total_tokens);
+    bucket.hits += row.cache_hit;
+    bucket.misses += row.cache_miss;
+    grouped.set(key, bucket);
+  }
+  return [...grouped.values()]
+    .map((b) => {
+      const cacheDenom = b.hits + b.misses;
+      return {
+        agent: b.agent,
+        model_family: b.model_family,
+        requests: b.totals.length || b.hits + b.misses > 0 ? Math.max(b.totals.length, 1) : 0,
+        median_total_tokens: quantile(b.totals, 0.5),
+        cache_hit_ratio: cacheDenom > 0 ? Math.round((b.hits / cacheDenom) * 1000) / 1000 : null,
+      };
+    })
+    .sort((a, b) => b.requests - a.requests);
 }
 
 type RawUsageNamed = {
