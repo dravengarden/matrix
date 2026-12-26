@@ -71,11 +71,11 @@ pub(super) async fn move_there<D: SessionDomain>(
 /// The rows of the side that answers.
 pub(super) async fn kept<D: SessionDomain>(store: &Store, session: &str) -> D::Rows {
     let stay = store.sessions_stay().await;
-    let generation = stay.side_of::<D>(session).await.unwrap();
+    let here = stay.side_of::<D>(session).await.unwrap();
     let (ledger, pool) = store.by_session::<D>().unwrap();
-    if let Some(generation) = generation {
+    if let Some(here) = here {
         let rows = |db: &Connection| {
-            check::<D>(db, session, &generation)?;
+            here.check::<D>(db)?;
             D::read(db, session)
         };
         ledger.read(rows).unwrap()
@@ -178,8 +178,8 @@ pub(in crate::store) async fn a_session_can_always_be_chosen<D: SessionDomain>(c
         assert_eq!(doubt, agrees.is_none(), "{name}");
         if let Some(side) = agrees {
             let stay = store.sessions_stay().await;
-            let generation = stay.side_of::<D>(&session).await.unwrap();
-            assert_eq!(generation.is_some(), side == Side::Home, "{name}");
+            let here = stay.side_of::<D>(&session).await.unwrap();
+            assert_eq!(here.is_some(), side == Side::Home, "{name}");
             continue;
         }
         choose::<D>(&store, &session, &name, keep, kill, &(case.with)()).await;
