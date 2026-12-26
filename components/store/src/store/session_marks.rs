@@ -256,6 +256,18 @@ impl Store {
         }
     }
 
+    /// Whether the session has a mark of any kind.
+    pub(super) async fn has_session_mark(&self, session_id: &str) -> Result<bool> {
+        let StorageBackend::Sqlite(db) = &self.backend else {
+            return Ok(false);
+        };
+        sql::query_scalar("SELECT EXISTS(SELECT 1 FROM settings WHERE key = $1)")
+            .bind(format!("{MARK}{session_id}"))
+            .fetch_one(&db.pool)
+            .await
+            .context("look for the mark of a session")
+    }
+
     async fn session_marks(&self) -> Result<BTreeMap<String, Mark>> {
         let StorageBackend::Sqlite(db) = &self.backend else {
             return Ok(BTreeMap::new());
