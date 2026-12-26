@@ -26,6 +26,16 @@ mod tests;
 pub use rules::Capacity;
 pub use rules::{Cancellation, Delivery};
 
+// Release blocker. These tables hold every durable subagent. Before assigning a
+// released format, route start, new turn, running, stopping (one and all),
+// killed, failed, Clear and notice withdrawal through Home. Include admission,
+// capacity, revocation and atomic queue repair in the same cutover. Moving
+// earlier would fence the only working Stop and Clear implementations.
+const _: () = assert!(
+    ledger_format::SWARM_WORKERS >= ledger_format::PROVISIONAL,
+    "finish the durable worker lifecycle before releasing Swarm worker storage"
+);
+
 pub(super) struct Workers;
 
 /// A consistent view of workers. Keep admission and revocation under the caller's

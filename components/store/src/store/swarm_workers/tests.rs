@@ -382,6 +382,12 @@ async fn both_restore_choices_survive_interruption() {
         },
         later: |tx| {
             let mut rows = Workers::read(tx)?;
+            let turn = &mut rows.turns[0];
+            turn.cancel_operation_id = Some("cancel".into());
+            turn.cancel_requested_at_ms = Some(7);
+            turn.cancel_state = Some("accepted".into());
+            let update = "UPDATE core_swarm_workers_turns SET entry=?";
+            tx.execute(update, [serde_json::to_string(turn)?])?;
             let notice = &mut rows.notices[0];
             assert!(Delivery::Claim.apply(notice, "once", 10));
             assert!(Delivery::Accepted(7).apply(notice, "once", 11));
@@ -407,6 +413,13 @@ async fn choosing_an_older_copy_does_not_repeat_a_send() {
     let before = store.swarm_workers().await.unwrap();
     assert!(step(&store, "once", Delivery::Claim).await);
     let after = store.swarm_workers().await.unwrap();
+    let mut only_old = after.clone();
+    only_old.notices.clear();
+    for (chosen, other) in [(&after, &before), (&before, &only_old)] {
+        let mut rows = Workers::join(chosen.clone(), Some(other), &()).unwrap();
+        assert_eq!(rows.notices[0].state, NoticeDeliveryState::Unknown);
+        assert!(!Delivery::Claim.apply(&mut rows.notices[0], "retry", 12));
+    }
     let mut joined = Workers::join(before, Some(&after), &()).unwrap();
     let notice = &mut joined.notices[0];
     assert_eq!(notice.state, NoticeDeliveryState::Unknown);
@@ -448,4 +461,159 @@ async fn parent_purge_removes_the_three_tables_and_rollback_keeps_them_empty() {
     assert!(rows.sessions.is_empty() && rows.turns.is_empty() && rows.notices.is_empty());
     store.return_swarm_workers().await.unwrap();
     assert_eq!(store.swarm_workers().await.unwrap(), rows);
+}
+
+#[tokio::test]
+async fn ledger_enforces_the_three_replay_keys() {
+    use crate::actor_ledger::WriteClass;
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let store = start(dir).await;
+    seed(dir);
+    let ledger = ledger(dir);
+    move_in(&store, dir, &ledger).await;
+    ledger
+        .core::<Workers, _>(WriteClass::Control, |tx| {
+            for (insert, index) in [
+                (
+                    "INSERT INTO core_swarm_workers_sessions SELECT 'next',
+                json_set(entry,'$.subagent_id','next','$.child_session_id','other')
+                FROM core_swarm_workers_sessions",
+                    "core_swarm_workers_start_operation",
+                ),
+                (
+                    "INSERT INTO core_swarm_workers_sessions SELECT 'next',
+                json_set(entry,'$.subagent_id','next','$.operation_id','another')
+                FROM core_swarm_workers_sessions",
+                    "core_swarm_workers_child",
+                ),
+                (
+                    "INSERT INTO core_swarm_workers_turns SELECT id,2,
+                json_set(entry,'$.turn_seq',2) FROM core_swarm_workers_turns",
+                    "core_swarm_workers_turn_operation",
+                ),
+            ] {
+                let error = tx.execute(insert, []).unwrap_err();
+                assert!(error.to_string().contains(index), "{error}");
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_non_delivery_receipt_releases_only_the_claim_it_proves() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let store = start(dir).await;
+    seed(dir);
+    let ledger = ledger(dir);
+    move_in(&store, dir, &ledger).await;
+    store.settle_swarm_worker(settle(0)).await.unwrap().unwrap();
+    let release = |stamp, epoch: &str| Delivery::ProvenUndelivered {
+        started_at_ms: stamp,
+        worker_epoch: Some(epoch.into()),
+        receipt_key: "receipt".into(),
+    };
+    assert!(step(&store, "first", Delivery::Claim).await);
+    assert!(step(&store, "first", Delivery::Epoch("epoch".into())).await);
+    assert!(!step(&store, "second", release(10, "epoch")).await);
+    assert!(!step(&store, "first", release(9, "epoch")).await);
+    assert!(!step(&store, "first", release(10, "old")).await);
+    assert!(step(&store, "first", release(10, "epoch")).await);
+    store.return_swarm_workers().await.unwrap();
+    let view = store.swarm_workers().await.unwrap();
+    let n = &view.notices[0];
+    assert_eq!(n.last_undelivered_key.as_deref(), Some("receipt"));
+    assert!(
+        n.dispatch_started_at_ms.is_none()
+            && n.dispatch_command_id.is_none()
+            && n.dispatch_worker_epoch.is_none()
+    );
+    move_in(&store, dir, &ledger).await;
+    assert!(step(&store, "second", Delivery::Claim).await);
+    assert!(step(&store, "second", Delivery::Epoch("epoch".into())).await);
+    assert!(!step(&store, "second", release(10, "epoch")).await);
+    assert!(step(&store, "second", Delivery::Accepted(8)).await);
+    assert!(
+        !step(
+            &store,
+            "second",
+            Delivery::ProvenUndelivered {
+                started_at_ms: 10,
+                worker_epoch: Some("epoch".into()),
+                receipt_key: "other".into()
+            }
+        )
+        .await
+    );
+}
+
+#[tokio::test]
+async fn late_echo_for_a_commandless_main_notice_matches_the_completion() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let store = start(dir).await;
+    let db = seed(dir);
+    db.execute("INSERT INTO subagent_notices
+        (completion_id,subagent_id,turn_seq,parent_session_id,clear_generation,state,reason,notice_text,created_at_ms,updated_at_ms)
+        VALUES(?,'w',1,'parent',0,'unknown','dispatch_unconfirmed','finished',5,5)",
+        [completion_id_for_subagent_turn("w",1)]).unwrap();
+    move_in(&store, dir, &ledger(dir)).await;
+    assert!(!step(&store, "retry", Delivery::Claim).await);
+    assert!(
+        !store
+            .swarm_worker_notice(
+                "parent".into(),
+                0,
+                completion_id_for_subagent_turn("w", 2),
+                String::new(),
+                Delivery::Accepted(9),
+                12
+            )
+            .await
+            .unwrap()
+    );
+    assert!(step(&store, "", Delivery::Accepted(9)).await);
+    assert!(step(&store, "", Delivery::Consumed).await);
+    store.return_swarm_workers().await.unwrap();
+    let view = store.swarm_workers().await.unwrap();
+    assert_eq!(view.notices[0].echo_seq, Some(9));
+    assert_eq!(view.notices[0].state, NoticeDeliveryState::Consumed);
+}
+
+#[tokio::test]
+async fn restore_holds_unconfirmed_workers_and_keeps_later_cancellation_and_kill() {
+    use crate::store::{ledger_place::Settle, subagents::SubagentCleanupState};
+    let dir = tempfile::tempdir().unwrap();
+    let store = start(dir.path()).await;
+    seed(dir.path());
+    let earlier = store.swarm_workers().await.unwrap();
+    let mut later = earlier.clone();
+    let turn = &mut later.turns[0];
+    turn.cancel_requested_at_ms = Some(5);
+    turn.cancel_operation_id = Some("cancel".into());
+    turn.cancel_state = Some("accepted".into());
+    let held = Workers::join(earlier.clone(), Some(&later), &()).unwrap();
+    assert_eq!(held.sessions[0].state, SubagentState::Stopping);
+    assert_eq!(held.turns[0].state, SubagentTurnState::Failed);
+    assert_eq!(held.turns[0].cancel_operation_id.as_deref(), Some("cancel"));
+    assert_eq!(held.turns[0].cancel_state.as_deref(), Some("settled"));
+    assert_eq!(held.capacity("runtime").total, 1);
+    assert_eq!(held.for_revocation("account").len(), 1);
+    later.sessions[0].state = SubagentState::Killed;
+    later.sessions[0].cleanup_state = SubagentCleanupState::Confirmed;
+    later.sessions[0].killed_at_ms = Some(6);
+    later.turns[0].state = SubagentTurnState::Stopped;
+    later.turns[0].finished_at_ms = Some(6);
+    for (chosen, other) in [(&earlier, &later), (&later, &earlier)] {
+        let joined = Workers::join(chosen.clone(), Some(other), &()).unwrap();
+        assert_eq!(joined.sessions[0].state, SubagentState::Killed);
+        assert_eq!(joined.sessions[0].killed_at_ms, Some(6));
+        assert_eq!(joined.turns[0].state, SubagentTurnState::Stopped);
+        assert_eq!(joined.turns[0].cancel_state.as_deref(), Some("settled"));
+        assert_eq!(joined.capacity("runtime").total, 0);
+        assert!(joined.for_revocation("account").is_empty());
+    }
 }

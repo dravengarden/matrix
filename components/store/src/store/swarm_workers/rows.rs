@@ -30,6 +30,14 @@ impl CoreTables for Workers {
             generation TEXT NOT NULL DEFAULT '',
             restored INTEGER
         ) STRICT;
+    ", "
+        CREATE UNIQUE INDEX core_swarm_workers_start_operation
+            ON core_swarm_workers_sessions(json_extract(entry,'$.parent_session_id'),
+                                           json_extract(entry,'$.operation_id'));
+        CREATE UNIQUE INDEX core_swarm_workers_child
+            ON core_swarm_workers_sessions(json_extract(entry,'$.child_session_id'));
+        CREATE UNIQUE INDEX core_swarm_workers_turn_operation
+            ON core_swarm_workers_turns(id,json_extract(entry,'$.operation_id'));
     "];
 }
 

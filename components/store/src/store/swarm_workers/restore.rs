@@ -61,20 +61,27 @@ impl Settle for Workers {
 
     async fn change_main(db: &mut sqlx::SqliteConnection, rows: &WorkersView) -> Result<()> {
         for s in &rows.sessions {
-            sql::query("UPDATE subagent_sessions SET state=?, cleanup_state=? WHERE subagent_id=?")
+            sql::query("UPDATE subagent_sessions SET state=?, cleanup_state=?, killed_at_ms=? WHERE subagent_id=?")
                 .bind(s.state.as_str())
                 .bind(s.cleanup_state.as_str())
+                .bind(s.killed_at_ms)
                 .bind(&s.subagent_id)
                 .execute(&mut *db)
                 .await?;
         }
         for t in &rows.turns {
-            let update = "UPDATE subagent_turns SET state=?, error=?, cancel_state=?
+            let update =
+                "UPDATE subagent_turns SET state=?, error=?, finished_at_ms=?, cancel_state=?,
+                          cancel_operation_id=?, cancel_requested_at_ms=?, cancel_error=?
                           WHERE subagent_id=? AND turn_seq=?";
             sql::query(update)
                 .bind(t.state.as_str())
                 .bind(&t.error)
+                .bind(t.finished_at_ms)
                 .bind(&t.cancel_state)
+                .bind(&t.cancel_operation_id)
+                .bind(t.cancel_requested_at_ms)
+                .bind(&t.cancel_error)
                 .bind(&t.subagent_id)
                 .bind(t.turn_seq)
                 .execute(&mut *db)
