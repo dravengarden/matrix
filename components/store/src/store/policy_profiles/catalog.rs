@@ -80,6 +80,16 @@ impl Store {
     pub(in crate::store) async fn index_catalog(&self) -> Result<()> {
         let turn = self.change_catalog().await?;
         {
+            // Discover owners only. Re-read the settings and marks under the
+            // same writer that publishes this owner's index.
+            const OWNERS: &str = concat!(
+                "SELECT DISTINCT s.owner_user_id FROM sessions s JOIN settings t ON t.key=($1 || s.id) WHERE s.owner_user_id IS NOT NULL AND ",
+                main_session_state!("s.id")
+            );
+            const INPUTS: &str = concat!(
+                "SELECT t.key,t.revision,t.value FROM sessions s JOIN settings t ON t.key=($1 || s.id) WHERE s.owner_user_id=$2 AND ",
+                main_session_state!("s.id")
+            );
             let owners: Vec<(String, String)> = sql::query_as(
                 "SELECT DISTINCT owner_user_id,payload FROM agent_revisions WHERE schema_version=1",
             )
@@ -94,34 +104,49 @@ impl Store {
                     runtimes.insert((owner, d.runtime));
                 }
             }
-            let mut seeds =
-                std::collections::BTreeMap::<String, [Vec<(Resource, String)>; 2]>::new();
+            let mut seeds = std::collections::BTreeMap::<String, Vec<(Resource, String)>>::new();
             for (owner, runtime) in runtimes {
-                let [built_in, _] = seeds.entry(owner).or_default();
+                let built_in = seeds.entry(owner).or_default();
                 built_in.extend(
                     catalog::SKILLS
                         .iter()
                         .map(|def| (skill(def.id, &runtime), def.digest())),
                 );
             }
-            let rows:Vec<(String,String,i64,Value)>=sql::query_as("SELECT s.owner_user_id,t.key,t.revision,t.value FROM sessions s JOIN settings t ON t.key=($1 || s.id) WHERE s.owner_user_id IS NOT NULL").bind(crate::model::settings_keys::SESSION_MCP_BINDINGS_PREFIX).fetch_all(&self.sqlite().pool).await?;
-            for (owner, key, revision, raw) in rows {
-                if let Some(resources) = explicit(&owner, &raw) {
-                    let source = canonical(&(key, revision))?;
-                    let [_, explicit] = seeds.entry(owner).or_default();
-                    explicit.extend(
-                        resources
-                            .into_iter()
-                            .map(|resource| (resource, source.clone())),
-                    );
-                }
+            let prefix = crate::model::settings_keys::SESSION_MCP_BINDINGS_PREFIX;
+            for owner in sql::query_scalar::<_, String>(OWNERS)
+                .bind(prefix)
+                .fetch_all(&self.sqlite().pool)
+                .await?
+            {
+                seeds.entry(owner).or_default();
             }
-            for (owner, [built_in, explicit]) in seeds {
+            for (owner, built_in) in seeds {
+                let mut explicit_rows = Vec::new();
                 let mut tx = self
                     .sqlite()
                     .policy_write_tx("policy_profiles::index_catalog")
                     .await?;
-                for (resource, source) in built_in.iter().chain(&explicit) {
+                let rows: Vec<(String, i64, Value)> = sql::query_as(INPUTS)
+                    .bind(prefix)
+                    .bind(&owner)
+                    .fetch_all(&mut *tx)
+                    .await?;
+                for (key, revision, raw) in rows {
+                    if let Some(resources) = explicit(&owner, &raw) {
+                        let source = canonical(&(key, revision))?;
+                        explicit_rows.extend(
+                            resources
+                                .into_iter()
+                                .map(|resource| (resource, source.clone())),
+                        );
+                    }
+                }
+                if built_in.is_empty() && explicit_rows.is_empty() {
+                    sql::rollback(tx).await?;
+                    continue;
+                }
+                for (resource, source) in built_in.iter().chain(&explicit_rows) {
                     let (digest, payload) = resource.payload()?;
                     let (table, prefix) = resource.table();
                     let id = seed_id(&owner, source, &digest, prefix)?;
@@ -132,7 +157,7 @@ impl Store {
                     }
                 }
                 let change = Change::Seed {
-                    resources: explicit,
+                    resources: explicit_rows,
                 };
                 self.sqlite()
                     .commit_catalog(tx, &turn, &owner, change, &[])

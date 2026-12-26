@@ -36,6 +36,14 @@ use chrono::{DateTime, Utc};
 use sqlx::Row as _;
 use sqlx::postgres::{PgPool, PgPoolOptions};
 
+// Only the state mark fences these projections. A queue mark by itself leaves
+// the binding in Main. Never interpret the value of an in-progress mark.
+macro_rules! main_session_state {
+    ($id:literal) => {
+        concat!("NOT EXISTS (SELECT 1 FROM settings AS state_mark WHERE state_mark.key='session_ledger:state:' || ",$id,")")
+    };
+}
+
 macro_rules! dispatch_storage {
     ($store:expr, $method:ident($($argument:expr),* $(,)?)) => {
         match &$store.backend {

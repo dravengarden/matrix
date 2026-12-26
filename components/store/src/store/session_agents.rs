@@ -6,7 +6,7 @@ use anyhow::Result;
 // Keep the scope predicates static. A nullable OR filter forces SQLite to
 // scan the projection under the metadata writer's immediate transaction.
 macro_rules! projection_sql {
-    ($created:literal, $diff:literal, $session:literal, $agent:literal) => {
+    ($created:literal, $diff:literal, $session:expr, $agent:expr) => {
         [
             concat!(
                 "INSERT INTO session_agents(session_id, agent_no, state, provider, provider_account_id, provider_version, provider_generation_digest, provider_auth_generation, provider_behavior, config_preferences, execution_binding, agent_session_id, created_at_ms) ",
@@ -62,7 +62,7 @@ macro_rules! projection_queries {
         ) -> Result<u64> {
             if session.is_none() {
                 use super::policy_profiles::fence::{Evidence,evidence};
-                let pending:bool=sql::query_scalar("SELECT EXISTS(SELECT 1 FROM session_policy_intents)").fetch_one(&mut **tx).await?;
+                let pending:bool=sql::query_scalar(concat!("SELECT EXISTS(SELECT 1 FROM session_policy_intents i WHERE ",main_session_state!("i.session_id"),")")).fetch_one(&mut **tx).await?;
                 anyhow::ensure!(!pending,"pending_policy_intent");
                 for row in sql::query_as::<_,Evidence>(evidence!($created, all)).fetch_all(&mut **tx).await? {
                     row.verify()?;
@@ -84,7 +84,7 @@ macro_rules! projection_queries {
             if single {
                 projection_sql!($created, $diff, "s.id = $1", "a.session_id = $1")
             } else {
-                projection_sql!($created, $diff, "TRUE", "TRUE")
+                projection_sql!($created, $diff, main_session_state!("s.id"), main_session_state!("a.session_id"))
             }
         }
     };
@@ -568,3 +568,6 @@ async fn durable_fence_capacity_contract(url: &str) {
 async fn rollover_fence_uses_durable_agent_count() {
     durable_fence_capacity_contract("sqlite::memory:").await;
 }
+
+#[cfg(test)]
+mod startup_tests;

@@ -56,15 +56,20 @@ impl Evidence {
 }
 macro_rules! evidence {
     ($stamp:literal, one) => { evidence!($stamp, " AND s.id = $1") };
-    ($stamp:literal, all) => { evidence!($stamp, "") };
-    ($stamp:literal, $filter:literal) => { concat!("SELECT s.required_policy_schema AS schema,s.owner_user_id AS owner,s.id AS session,s.machine_id AS placement,", $stamp," AS incarnation,a.agent_no,a.agent_id AS agent,a.agent_revision AS revision,a.policy_digest,a.policy_snapshot FROM sessions s LEFT JOIN session_agents a ON a.session_id=s.id AND a.state='active' WHERE s.required_policy_schema IS NOT NULL", $filter) };
+    ($stamp:literal, all) => { evidence!($stamp, concat!(" AND ",main_session_state!("s.id"))) };
+    ($stamp:literal, $filter:expr) => { concat!("SELECT s.required_policy_schema AS schema,s.owner_user_id AS owner,s.id AS session,s.machine_id AS placement,", $stamp," AS incarnation,a.agent_no,a.agent_id AS agent,a.agent_revision AS revision,a.policy_digest,a.policy_snapshot FROM sessions s LEFT JOIN session_agents a ON a.session_id=s.id AND a.state='active' WHERE s.required_policy_schema IS NOT NULL", $filter) };
 }
 pub(in crate::store) use evidence;
 
-pub(in crate::store) const PENDING_SESSION: &str =
-    "SELECT EXISTS(SELECT 1 FROM session_policy_intents i WHERE i.session_id = $1)";
-const PENDING_REGISTERED: &str =
-    "SELECT EXISTS(SELECT 1 FROM session_policy_intents i JOIN sessions s ON s.id=i.session_id)";
+pub(in crate::store) const PENDING_SESSION: &str = concat!(
+    "SELECT EXISTS(SELECT 1 FROM session_policy_intents i WHERE i.session_id = $1) OR NOT ",
+    main_session_state!("$1")
+);
+const PENDING_REGISTERED: &str = concat!(
+    "SELECT EXISTS(SELECT 1 FROM session_policy_intents i JOIN sessions s ON s.id=i.session_id WHERE ",
+    main_session_state!("s.id"),
+    ")"
+);
 
 /// [`Store::verify_policy_index`] on a connection that the caller holds.
 pub(in crate::store) async fn verify_sqlite_policies(
@@ -139,40 +144,30 @@ impl Store {
     /// Only during quiescent Controller startup, before accepting any writers.
     pub(in crate::store) async fn discard_abandoned_intents(&self) -> Result<()> {
         const SQL: &str = "DELETE FROM session_policy_intents WHERE required_policy_schema=1 AND NOT EXISTS(SELECT 1 FROM sessions WHERE sessions.id=session_policy_intents.session_id)";
-        sql::query(SQL)
+        let eligible = main_session_state!("session_policy_intents.session_id");
+        sql::query(&format!("{SQL} AND {eligible}"))
             .execute(&self.sqlite().pool)
             .await?
             .rows_affected();
         Ok(())
-    }
-    async fn pending_intent(&self, id: Option<&str>) -> Result<bool> {
-        Ok(match id {
-            Some(session) => {
-                sql::query_scalar(PENDING_SESSION)
-                    .bind(session)
-                    .fetch_one(&self.sqlite().pool)
-                    .await?
-            }
-            None => {
-                sql::query_scalar(PENDING_REGISTERED)
-                    .fetch_one(&self.sqlite().pool)
-                    .await?
-            }
-        })
     }
     pub(in crate::store) async fn verify_policy_index(&self) -> Result<()> {
         // Live Agent advance also reads this index. Leave concurrent registrations intact.
         verify_sqlite_policies(&mut *sql::acquire(&self.sqlite().pool).await?).await
     }
     pub async fn frozen_policy(&self, session: &str) -> Result<Option<Snapshot>> {
-        ensure!(
-            !self.pending_intent(Some(session)).await?,
-            "pending_policy_intent"
-        );
+        // Batch fallback must see the mark and its projection in one snapshot too.
+        let mut tx = sql::begin(&self.sqlite().pool).await?;
+        let pending: bool = sql::query_scalar(PENDING_SESSION)
+            .bind(session)
+            .fetch_one(&mut *tx)
+            .await?;
+        ensure!(!pending, "pending_policy_intent");
         let row = sql::query_as::<_, Evidence>(evidence!("s.created_at_ms", one))
             .bind(session)
-            .fetch_optional(&self.sqlite().pool)
+            .fetch_optional(&mut *tx)
             .await?;
+        sql::rollback(tx).await?;
         row.map(Evidence::verify).transpose()
     }
     pub async fn enforce_policy(

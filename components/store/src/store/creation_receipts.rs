@@ -8,11 +8,17 @@ use serde_json::Value;
 
 pub(super) mod home;
 
+const REGISTERED: &str = "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=$1 AND COALESCE(owner_user_id,CASE WHEN required_policy_schema=1 THEN 'local' END)=$2)";
+
 fn key(scope: &str) -> String {
     format!(
         "session-create:{}",
         crate::digest::hex_sha256(scope.as_bytes())
     )
+}
+
+fn registered(id: &str) -> Value {
+    serde_json::json!({"status":201,"content_type":"application/json","body":serde_json::json!({"session_id":id,"recovered":true}).to_string()})
 }
 
 impl Store {
@@ -72,31 +78,43 @@ impl Store {
         record: &Value,
         receipt: &Value,
     ) -> Result<()> {
-        self.seal_creation(&key(scope), record, receipt).await
+        self.seal_creation(&key(scope), record, receipt, None).await
     }
-    async fn seal_creation(&self, key: &str, record: &Value, receipt: &Value) -> Result<()> {
-        let stay = self.stay::<Keys>().await?;
-        if let Some(home) = stay.home() {
-            let (key, old, value) = (key.to_owned(), record.to_string(), receipt.to_string());
-            return home.write::<Keys,_>(move |tx| {
+    async fn seal_creation(
+        &self,
+        key: &str,
+        record: &Value,
+        receipt: &Value,
+        startup: Option<(&mut sqlx::SqliteConnection, &str)>,
+    ) -> Result<()> {
+        // Retain the placement guard through the Main write. Startup already holds it.
+        let stay;
+        if startup.is_none() {
+            stay = self.stay::<Keys>().await?;
+            if let Some(home) = stay.home() {
+                let (key, old, value) = (key.to_owned(), record.to_string(), receipt.to_string());
+                return home.write::<Keys,_>(move |tx| {
                 let updated = tx.execute("UPDATE core_birth_receipts SET value=?,revision=revision+1,updated_at_ms=? WHERE key=? AND value=?",
                     rusqlite::params![value,chrono::Utc::now().timestamp_millis(),key,old])?;
                 anyhow::ensure!(updated == 1, "creation receipt already sealed");
                 Ok(())
             }).await;
+            }
         }
-        let updated = {
-            let db = self.sqlite();
-            let statement = "UPDATE settings SET value=$2,revision=revision+1,updated_at_ms=$4 WHERE key=$1 AND value=$3";
-            sql::query(statement)
-                .bind(key)
-                .bind(receipt.to_string())
-                .bind(record.to_string())
-                .bind(chrono::Utc::now().timestamp_millis())
-                .execute(&db.pool)
-                .await?
-                .rows_affected()
-        };
+        let statement = "UPDATE settings SET value=$2,revision=revision+1,updated_at_ms=$4 WHERE key=$1 AND value=$3";
+        let query = sql::query(statement).bind(key).bind(receipt.to_string());
+        let now = chrono::Utc::now().timestamp_millis();
+        let updated = match startup {
+            Some((tx, raw)) => query.bind(raw).bind(now).execute(tx).await?,
+            None => {
+                query
+                    .bind(record.to_string())
+                    .bind(now)
+                    .execute(&self.sqlite().pool)
+                    .await?
+            }
+        }
+        .rows_affected();
         anyhow::ensure!(updated == 1, "creation receipt already sealed");
         Ok(())
     }
@@ -106,14 +124,13 @@ impl Store {
     /// Called only with the operation exclusively held, or at quiescent startup.
     /// Registration commits sessions and consumes the matching intent atomically.
     pub async fn resolve_creation(&self, claim: &Value, response: Option<Value>) -> Result<Value> {
-        const SQL: &str = "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=$1 AND COALESCE(owner_user_id,CASE WHEN required_policy_schema=1 THEN 'local' END)=$2)";
         let id = claim["session_id"]
             .as_str()
             .ok_or_else(|| anyhow::anyhow!("legacy uncorrelated creation"))?;
         let owner = claim["owner"]
             .as_str()
             .ok_or_else(|| anyhow::anyhow!("missing creation owner"))?;
-        let committed = sql::query_scalar::<_, bool>(SQL)
+        let committed = sql::query_scalar::<_, bool>(REGISTERED)
             .bind(id)
             .bind(owner)
             .fetch_one(&self.sqlite().pool)
@@ -126,9 +143,7 @@ impl Store {
             }) {
                 return Ok(record);
             }
-            return Ok(
-                serde_json::json!({"status":201,"content_type":"application/json","body":serde_json::json!({"session_id":id,"recovered":true}).to_string()}),
-            );
+            return Ok(registered(id));
         }
         match self.registration_intent(id, owner).await {
             Ok(reservation) => self.cancel_session_policy(&reservation).await?,
@@ -145,18 +160,47 @@ impl Store {
         serde_json::json!({"status":409,"body":"Session was not registered. Submit again."})
     }
     pub(super) async fn recover_creations(&self) -> Result<()> {
+        // Exclude before LIMIT so a full page of marked sessions cannot
+        // starve the rest. Registration and a state move both need this lock.
+        const PENDING: &str = concat!(
+            "SELECT c.key,c.value FROM settings c WHERE c.key LIKE 'session-create:%'
+             AND json_extract(c.value,'$.pending')=1 AND json_extract(c.value,'$.session_id') IS NOT NULL AND ",
+             main_session_state!("json_extract(c.value,'$.session_id')")," LIMIT 100");
         if self.moved_mark::<Keys>().await?.is_some() {
             // Migration runs before Home location. Do not resolve frozen claims.
             return Ok(());
         }
+        let _stay = self.change_in_main::<Keys>().await?;
         loop {
-            let rows:Vec<(String,Value)>=sql::query_as::<_,(String,String)>("SELECT key,value FROM settings WHERE key LIKE 'session-create:%' AND json_extract(value,'$.pending')=1 AND json_extract(value,'$.session_id') IS NOT NULL LIMIT 100").fetch_all(&self.sqlite().pool).await?.into_iter().map(|(k,v)|Ok((k,serde_json::from_str(&v)?))).collect::<Result<_>>()?;
-            if rows.is_empty() {
-                return Ok(());
+            let mut tx = sql::immediate(&self.sqlite().pool, "recover_creations").await?;
+            let rows: Vec<(String, String)> = sql::query_as(PENDING).fetch_all(&mut *tx).await?;
+            let done = rows.len() < 100;
+            for (key, raw) in rows {
+                let claim: Value = serde_json::from_str(&raw)?;
+                let id = claim["session_id"]
+                    .as_str()
+                    .ok_or_else(|| anyhow::anyhow!("legacy uncorrelated creation"))?;
+                let owner = claim["owner"]
+                    .as_str()
+                    .ok_or_else(|| anyhow::anyhow!("missing creation owner"))?;
+                let committed: bool = sql::query_scalar(REGISTERED)
+                    .bind(id)
+                    .bind(owner)
+                    .fetch_one(&mut *tx)
+                    .await?;
+                // The next startup step discards abandoned intents, including
+                // those whose receipt was sealed just before a crash.
+                let result = if committed {
+                    registered(id)
+                } else {
+                    Self::creation_not_started()
+                };
+                self.seal_creation(&key, &claim, &result, Some((&mut tx, &raw)))
+                    .await?;
             }
-            for (key, claim) in rows {
-                let result = self.resolve_creation(&claim, None).await?;
-                self.seal_creation(&key, &claim, &result).await?;
+            sql::commit(tx).await?;
+            if done {
+                return Ok(());
             }
         }
     }
@@ -187,7 +231,7 @@ impl Store {
             for (key, raw) in rows {
                 let claim = serde_json::from_str(&raw)?;
                 let result = self.resolve_creation(&claim, None).await?;
-                self.seal_creation(&key, &claim, &result).await?;
+                self.seal_creation(&key, &claim, &result, None).await?;
             }
         }
     }

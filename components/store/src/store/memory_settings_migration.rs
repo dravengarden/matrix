@@ -14,9 +14,11 @@ use crate::model::settings_keys::{
 };
 use matrix_wire::managed_calls::canonical_digest;
 
-const SELECT: &str = "SELECT key, value FROM settings WHERE key LIKE 'agent_tools:%' \
-    OR key LIKE 'session_tools:%' OR key LIKE 'agent_turn_budget:%' \
-    OR key LIKE 'session_turn_budget:%'";
+const SELECT: &str = concat!(
+    "SELECT key, value FROM settings AS item WHERE key LIKE 'agent_tools:%' OR key LIKE 'agent_turn_budget:%'
+     OR (key LIKE 'session_tools:%' AND ",main_session_state!("substr(item.key,length('session_tools:')+1)"),")
+     OR (key LIKE 'session_turn_budget:%' AND ",main_session_state!("substr(item.key,length('session_turn_budget:')+1)"),")"
+);
 
 fn budget_key(key: &str) -> Option<String> {
     [

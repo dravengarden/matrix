@@ -35,7 +35,12 @@ impl Store {
     }
 
     async fn read_evidences(&self) -> Result<Evidences> {
-        const PENDING: &str = "SELECT session_id FROM session_policy_intents";
+        // A marked session must give a refusal even if there is no legacy policy.
+        const PENDING: &str = concat!(
+            "SELECT session_id FROM session_policy_intents i WHERE ",
+            main_session_state!("i.session_id"),
+            " UNION SELECT substr(key,length('session_ledger:state:')+1) FROM settings WHERE key GLOB 'session_ledger:state:*'"
+        );
         let (pending, evidences) = {
             let mut tx = sql::begin(&self.sqlite().pool).await?;
             let pending: Vec<String> = sql::query_scalar(PENDING).fetch_all(&mut *tx).await?;
@@ -233,5 +238,34 @@ mod tests {
         let mixed = answers(&store, &ids).await;
         assert!(mixed[1].starts_with("refused: "), "{mixed:?}");
         assert_eq!((&mixed[0], &mixed[2]), (&good[0], &good[2]));
+    }
+    #[tokio::test]
+    async fn state_startup_skips_marked_policy_and_pending_intent() -> Result<()> {
+        let (_dir, s) = store(&["marked", "plain"]).await;
+        for id in ["marked", "absent"] {
+            execute(
+                &s,
+                &format!(
+                    "INSERT INTO settings(key,value) VALUES('{}{id}','1')",
+                    crate::store::session_marks::STATE_MARK
+                ),
+            )
+            .await;
+        }
+        execute_all(&s,&[
+          "PRAGMA foreign_keys=OFF",
+          "INSERT INTO session_policy_intents(session_id,owner_user_id,agent_id,agent_revision,inputs,required_policy_schema) VALUES('absent','example','agent',1,'[]',1),('marked','example','agent',1,'[]',1),('old','example','agent',1,'[]',1)",
+          "UPDATE session_agents SET policy_snapshot='broken' WHERE session_id='marked'",
+        ]).await;
+        s.migrate().await?;
+        let ids: Vec<String> =
+            sql::query_scalar("SELECT session_id FROM session_policy_intents ORDER BY session_id")
+                .fetch_all(&s.sqlite().pool)
+                .await?;
+        assert_eq!(ids, ["absent", "marked"]);
+        let answers = s.frozen_policies(&["marked", "plain"]).await;
+        assert!(answers[0].is_err());
+        assert!(matches!(answers[1], Ok(Some(_))));
+        Ok(())
     }
 }
