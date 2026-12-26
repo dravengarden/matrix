@@ -136,8 +136,8 @@ impl Store {
             .filter(|row| row.provider == provider)
             .map(|row| {
                 measurement(
-                    row.agent,
-                    row.model_family,
+                    &row.agent,
+                    &row.model_family,
                     row.input_tokens,
                     row.output_tokens,
                     row.cache_hit_tokens,
