@@ -8,7 +8,7 @@ use std::time::Duration;
 #[cfg(test)]
 mod actor_tests;
 mod holds;
-pub use holds::{settle_message, take_message};
+pub use holds::{RESTORED, release_restored, settle_message, take_message};
 
 static IN_FLIGHT: std::sync::LazyLock<Arc<tokio::sync::Semaphore>> =
     std::sync::LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(16)));
@@ -189,6 +189,9 @@ pub fn begin(
     }
     if state.hub.needs_person(session, caller) {
         return Err(PAUSE_NEEDS_A_PERSON.into());
+    }
+    if state.hub.held_after_restore(session) {
+        return Err(holds::RESTORED.into());
     }
     let origin = crate::prompt_origin::DeliveryOrigin::from_caller(caller);
     if state
@@ -839,6 +842,25 @@ pub async fn submit(
     let pending = serde_json::json!({"status":"pending","delivery":request.delivery,"operation":request.operation});
     let task = tokio::spawn(async move {
         let _permit = permit;
+        // The page of a person queues the same message then, and it waits there.
+        let refused = state.hub.held_after_restore(&session).then(|| {
+            let mut receipt = serde_json::json!({
+                "status": "not_delivered",
+                "delivery": request.delivery,
+                "operation": request.operation,
+                "error": holds::RESTORED,
+            });
+            if caller.is_person() {
+                receipt = turn_unavailable(receipt);
+            }
+            receipt
+        });
+        if let Some(receipt) = refused {
+            let _ = store
+                .finish_agent_operation(&owner, &session, &operation, &receipt)
+                .await;
+            return receipt;
+        }
         // An interrupting message is a prompt of its own, taken when it leaves.
         let interrupts = request.delivery == Some(crate::send_delivery::SendDelivery::Interrupt);
         if (request.consume_source.is_some() || !interrupts)

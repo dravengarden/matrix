@@ -198,6 +198,47 @@ fn hold_key(session: &str) -> String {
     )
 }
 
+/// To whoever sends into a running turn while the session is held after a restore.
+pub const RESTORED: &str = "This session is held after a restore. Nothing is sent to it until a person has looked at it and released it. A message waits in its queue.";
+
+/// `by`, a person, has looked at a session that is held after a restore, and ends the
+/// `hold` that they saw. Nothing leaves: the queue stays paused until a person resumes it.
+///
+/// # Errors
+/// The session is still held then, and the same call may be repeated.
+pub async fn release_restored(
+    state: &AppState,
+    session: &str,
+    hold: &str,
+    by: &serde_json::Value,
+) -> anyhow::Result<()> {
+    use anyhow::{Context as _, anyhow, ensure};
+    let _guard = POLICY_WRITES.lock().await;
+    let store = state.store.as_ref().context("there is no Store")?;
+    let held = store.delivery_hold().await?;
+    ensure!(
+        held.is_some_and(
+            |it| it.hold.as_deref() == Some(hold) && it.sessions.iter().any(|id| id == session)
+        ),
+        "this session is not held by this restore"
+    );
+    if state.hub.is_actor_session(session) {
+        if state.hub.delivery_hold(session).as_deref() == Some(hold) {
+            let rule = Rule::ReleaseDelivery {
+                operation: hold.to_owned(),
+                by_person: true,
+            };
+            let released = tell(state, session, ("person-release", hold), rule, None);
+            refusal(released.await).map_err(|why| anyhow!("its actor still holds it: {why}"))?;
+        }
+        store.release_restored(session, hold, by).await?;
+        return Ok(());
+    }
+    let before = store.release_restored(session, hold, by).await?;
+    state.hub.end_restore_hold(session, before);
+    Ok(())
+}
+
 /// Only for the send that took the hold, once it knows that its message did not
 /// leave, or that it did. Nobody else gets here: see [`super::release`].
 pub(super) async fn release(state: &AppState, session: &str, operation: &str) -> bool {
@@ -212,6 +253,10 @@ pub(super) async fn release_by(
     operation: &str,
     by_person: bool,
 ) -> bool {
+    // That one ends by [`release_restored`] alone, which keeps the queue paused.
+    if crate::store::session_marks::delivery_hold::is_restore_hold(operation) {
+        return false;
+    }
     if state.hub.is_actor_session(session) {
         let rule = Rule::ReleaseDelivery {
             operation: operation.to_owned(),

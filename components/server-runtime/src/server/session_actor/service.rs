@@ -146,6 +146,30 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Service<B, E> {
                 failed.push((session, format!("its actor could not pause: {error}")));
                 continue;
             }
+            // Until a person releases it. Said at each start, it changes nothing.
+            if crate::store::session_marks::delivery_hold::is_restore_hold(&request) {
+                let command = Command::Decide {
+                    rule: Rule::HoldDelivery {
+                        operation: request.clone(),
+                    },
+                    open: false,
+                    unread: false,
+                    context: Context::Open,
+                    text: None,
+                    request: None,
+                    again: false,
+                };
+                let op = format!("after_restore/{request}");
+                let op = (op.as_str(), now_ms());
+                let held = give(&self.host, &self.scope, &session, op, &command).await;
+                if let Err(error) = held {
+                    let error = format!("{error:#}");
+                    tracing::error!(session, error, "an actor could not hold restored work");
+                    let reason = format!("its actor could not hold restored work: {error}");
+                    failed.push((session, reason));
+                    continue;
+                }
+            }
             // The pause told the Hub of the rows without their texts, and what is read
             // later does not replace what an actor has shown.
             let op = format!("show/{}", uuid::Uuid::new_v4().simple());
@@ -153,6 +177,10 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Service<B, E> {
             let shown = give(&self.host, &self.scope, &session, op, &Command::Show).await;
             if let Err(error) = shown {
                 tracing::error!(session, %error, "clients do not see the queue");
+            }
+            if crate::store::session_marks::delivery_hold::is_restore_hold(&request) {
+                // The release ends it.
+                continue;
             }
             if let Err(error) = store.actor_has_paused(&session, &request).await {
                 // It has. The next start asks once more.
@@ -173,6 +201,9 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Service<B, E> {
         let (Some(store), None) = (&state.store, state.hub.every_session_held()) else {
             return Ok(failed);
         };
+        if store.restored_work_waits() {
+            return Ok(failed);
+        }
         let moves = self.moves(&state.hub, store, &state.runtime_router);
         for (session, plan) in store.births().await? {
             // It is left out already, with its reason.

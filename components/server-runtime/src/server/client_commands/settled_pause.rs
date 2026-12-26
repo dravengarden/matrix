@@ -45,18 +45,21 @@ pub(super) fn refuse(
     session: Option<&str>,
     cmid: Option<&str>,
 ) -> bool {
-    let Some(session) = session.filter(|_| refuses(state, caller, cmd)) else {
+    let hub = &state.hub;
+    // After a restore the release comes first, also for a person.
+    let restored = matches!(cmd, Inbound::SetPaused { paused: false, .. })
+        && session.is_some_and(|id| hub.held_after_restore(id));
+    let Some(session) = session.filter(|_| restored || refuses(state, caller, cmd)) else {
         return false;
     };
-    let hub = &state.hub;
+    let why = if restored {
+        crate::server::send_delivery::RESTORED
+    } else {
+        PAUSE_NEEDS_A_PERSON
+    };
     if let Some(cmid) = cmid {
-        hub.command_result(
-            session,
-            cmid,
-            CommandOutcome::Rejected,
-            PAUSE_NEEDS_A_PERSON,
-        );
+        hub.command_result(session, cmid, CommandOutcome::Rejected, why);
     }
-    hub.broadcast_error(Some(session.to_owned()), PAUSE_NEEDS_A_PERSON.to_owned());
+    hub.broadcast_error(Some(session.to_owned()), why.to_owned());
     true
 }
