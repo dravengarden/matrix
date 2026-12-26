@@ -5,7 +5,7 @@ import { ALARM_STATES, type AlarmState, PRIORITIES, type Priority } from "./alar
 import { type Fields, hasExactly, isCount, isFields, isOneOf, isTime } from "./values";
 
 // The last word of each list stands for one that a newer Matrix has and this program not.
-const KINDS = ["work_held", "writer_stuck", "unknown"] as const;
+const KINDS = ["work_held", "writer_stuck", "domain_unavailable", "unknown"] as const;
 export type HomeAlarmKind = (typeof KINDS)[number];
 
 const REASONS = [
@@ -18,6 +18,8 @@ const REASONS = [
   "starts",
   "slow",
   "writer_stuck",
+  "holds_unavailable",
+  "machines_unavailable",
   "other",
 ] as const;
 export type HomeAlarmReason = (typeof REASONS)[number];

@@ -61,6 +61,8 @@ const HOME_TEXTS = {
   starts: "Matrix was started too often.",
   slow: "Actors are too slow.",
   writer_stuck: "No work is stored, so nothing goes on.",
+  holds_unavailable: "Matrix does not know which rows of the account holds are the right ones.",
+  machines_unavailable: "Matrix does not know which rows of the Machines are the right ones.",
   other: "Matrix gives a reason that this program does not know.",
 } as const satisfies Record<HomeAlarmReason, string>;
 
@@ -84,6 +86,13 @@ function textOf(alarm: Alarm): Text {
       return TEXTS[alarm.reason];
     case "writer_stuck":
       return { title: "Matrix cannot store anything", body: HOME_TEXTS.writer_stuck };
+    case "domain_unavailable":
+      return {
+        title: "Matrix needs your choice",
+        body:
+          `${HOME_TEXTS[alarm.reason]} What needs them waits. Look with ` +
+          "`matrix operator home-domains` on the host of this Home, and choose there.",
+      };
     case "unknown":
       return { title: WORK_TEXTS.unknown.title, body: "This program does not know its kind." };
     case "work_held": {

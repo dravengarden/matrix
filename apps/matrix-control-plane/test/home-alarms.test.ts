@@ -199,6 +199,29 @@ test("words of a newer Matrix are told as unknown", async () => {
   expect(JSON.stringify(fleet.told.map(hermesEvent))).not.toContain("new_word");
 });
 
+test("a domain that waits for a choice names the command, and ends", async () => {
+  const fleet = new Simulation();
+  const entry = (reason: string, state: "opened" | "resolved") =>
+    newEntry(1, {
+      kind: "domain_unavailable",
+      priority: "P1",
+      target: { type: "home", alias: "0" },
+      reason,
+      state,
+    });
+  await fleet.runWith(1, "home-1", listed(entry("holds_unavailable", "opened")));
+  await fleet.runWith(1, "home-1", listed(entry("holds_unavailable", "resolved")));
+  expect(fleet.told).toMatchObject([
+    { kind: "domain_unavailable", state: "opened", priority: "P1", target: { alias: "home-1" } },
+    { kind: "domain_unavailable", state: "resolved" },
+  ]);
+  const [opened, ended] = fleet.told.map(hermesEvent);
+  expect(opened).toMatchObject({ title: "Matrix needs your choice: home-1" });
+  expect(opened?.body).toContain("account holds");
+  expect(opened?.body).toContain("`matrix operator home-domains`");
+  expect(ended).toMatchObject({ title: "Ended: Matrix needs your choice: home-1" });
+});
+
 test("the file of Matrix has the form that a report needs", () => {
   const entry = entryOfFile(FROM_MATRIX);
   expect(entry).toEqual({
