@@ -304,3 +304,56 @@ fn a_late_timer_of_an_actor_waits_for_the_machine() {
     assert_eq!(ask(0), Due::Fire);
     assert_eq!(ask(0), wait(10_015_000));
 }
+
+/// Another controller owns these conversations too, and its agents wake
+/// themselves all the same: nothing leaves, so the account waits for nothing.
+#[tokio::test]
+async fn a_retired_wakeup_of_an_owned_session_takes_no_turn() {
+    let digest = format!("sha256:{}", "a".repeat(64));
+    let child = serde_json::json!({
+        "schema": 1, "phase": "managed_child", "session_id": "s",
+        "parent_session_id": "root", "machine_id": "m1",
+        "workspace_id": "repo", "cwd": "/tmp", "profile": "read_only_v1",
+    });
+    let run = serde_json::json!({
+        "schema": 1, "phase": "automation_run", "automation_id": "auto-1",
+        "run_id": "run-1", "revision_id": "rev-1", "session_id": "s",
+        "execution_machine_id": "m1", "runtime_machine_id": "m1",
+        "workspace_incarnation_id": "ws-1", "cwd": "/tmp",
+        "profile": "read_only_v1", "provider_generation_digest": digest,
+        "target_executor_digest": digest,
+    });
+    for json in [child, run] {
+        for (provider, turn, notes) in [("claude-code", false, 1), (PROVIDER, true, 0)] {
+            let (hub, mut rx) = hub();
+            session(&hub, "s", provider);
+            hub.set_status("s", Status::Exited, None);
+            {
+                let binding = crate::execution_environment::ExecutionBinding::from_record;
+                let binding = binding(json.clone());
+                let mut sessions = hub.inner.sessions.lock();
+                sessions.get_mut("s").unwrap().meta.execution_binding = Some(binding);
+            }
+            assert!(hub.is_managed_child("s") || hub.is_automation_run("s"));
+            start(&hub, 60_000);
+            hub.schedule_wakeup_at("s", 1, "wake".into());
+            for _ in 0..100 {
+                if !hub.has_wakeup("s") {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            // The scheduler has counted it by then.
+            tokio::time::sleep(SLACK).await;
+            assert!(!hub.has_wakeup("s") && rx.try_recv().is_err());
+            let account = hub.session_account("s").unwrap();
+            assert_eq!(hub.timer_fired_at(&account).is_some(), turn, "{provider}");
+            let (log, _) = hub.snapshot("s").unwrap();
+            let told = log.iter().filter(|entry| {
+                matches!(&entry.event, Event::Update { update }
+                    if update["title"] == "Scheduled wakeup not sent")
+            });
+            assert_eq!(told.count(), notes, "{provider}");
+        }
+    }
+}

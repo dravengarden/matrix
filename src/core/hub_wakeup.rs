@@ -378,13 +378,13 @@ impl Hub {
                 _ => return false,
             }
         };
-        if self.is_managed_child(session_id) || self.is_automation_run(session_id) {
-            // Another controller owns this conversation and refuses the prompt.
-            return self.clear_persisted_wakeup_if_current(session_id, generation);
-        }
         if self.wakes_itself(session_id) {
             self.retire_wakeup(session_id, generation, fire_at_ms, prompt);
             return false;
+        }
+        if self.is_managed_child(session_id) || self.is_automation_run(session_id) {
+            // Another controller owns this conversation and refuses the prompt.
+            return self.clear_persisted_wakeup_if_current(session_id, generation);
         }
         let cmid = format!(
             "{}{session_id}-{fire_at_ms}",

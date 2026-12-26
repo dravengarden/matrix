@@ -138,9 +138,6 @@ impl Hub {
         let Some((generation, fire_at_ms, prompt)) = held else {
             return !pending;
         };
-        if received {
-            return self.discard_wakeup(source, generation);
-        }
         if self.wakes_itself(destination) {
             // Its process never heard of this one, and Matrix wakes no such agent.
             let discarded = self.discard_wakeup(source, generation);
@@ -148,6 +145,9 @@ impl Hub {
                 self.tell_wakeup_not_sent(destination);
             }
             return discarded;
+        }
+        if received {
+            return self.discard_wakeup(source, generation);
         }
         let delay = (fire_at_ms - chrono::Utc::now().timestamp_millis()).max(0) / 1000;
         self.schedule_wakeup(destination, delay, prompt);
@@ -243,9 +243,16 @@ mod tests {
         assert!(hub.clear_persisted_wakeup_if_current("b", moved));
     }
 
-    /// Claude wakes itself, but not for a wakeup that it never asked for.
+    /// Claude wakes itself, but not for a wakeup that it never asked for. It may
+    /// still have one of its own that an earlier release stored.
     #[test]
     fn a_wakeup_is_not_handed_to_an_agent_that_wakes_itself() {
+        for own in [false, true] {
+            is_not_handed_over(own);
+        }
+    }
+
+    fn is_not_handed_over(own: bool) {
         let hub = hub(&["a"]);
         let (id, cwd, title) = ("b".into(), "/tmp".into(), "b".into());
         hub.create_local_session(
@@ -257,10 +264,14 @@ mod tests {
             false,
         );
         hub.schedule_wakeup("a", 3600, "look again".into());
+        if own {
+            hub.schedule_wakeup("b", 3600, "its own".into());
+        }
         for _ in 0..2 {
             assert!(hub.move_wakeup("a", "b"));
         }
-        assert!(!hub.has_wakeup("a") && !hub.has_wakeup("b"));
+        assert!(!hub.has_wakeup("a"));
+        assert_eq!(hub.has_wakeup("b"), own);
         let (log, _) = hub.snapshot("b").unwrap();
         let told = log.iter().filter(|entry| {
             matches!(&entry.event, crate::core::Event::Update { update }
