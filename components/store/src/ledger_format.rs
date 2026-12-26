@@ -86,6 +86,8 @@ pub const AUTH: u32 = 1015;
 pub const HOLDS: u32 = 1016;
 /// Fork and context receipts, in the same move as the session binding.
 pub const SESSION_CONTEXT: u32 = 1027;
+/// Frozen Supply and Portolan rows, each with its own move generation.
+pub const SUPPLY_PORTOLAN: u32 = 1030;
 /// Everything that writes notices.
 pub const NOTICE_WRITERS: &[u32] = &[WORK];
 
@@ -112,6 +114,7 @@ const KINDS: &[u32] = &[
     AUTH,
     HOLDS,
     SESSION_CONTEXT,
+    SUPPLY_PORTOLAN,
 ];
 
 /// The newest format this release reads.
