@@ -255,7 +255,7 @@ impl<B: PoolBackend, E: ActorPackExecutor> Sessions<'_, B, E> {
             let peer = peer.read(&tx, self.host.ledger(), self.scope)?;
             Ok(cmid.is_some_and(|id| id.starts_with(PROMPT_PREFIX))
                 && rules::participants(&target, &peer, context)
-                && rules::idle(&peer)
+                && rules::participates(&peer)
                 && super::scope::live(target.meta)
                 && target.state.queue.is_empty())
         })

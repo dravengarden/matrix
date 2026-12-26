@@ -26,6 +26,19 @@ pub(super) fn automatic(view: &View<'_>) -> bool {
         && view.meta.attention.is_empty()
 }
 
+// A coordinator can ask for a follow-up inside its own turn. Only the
+// target needs an open dispatch slot. A paused or stopped peer still vetoes.
+pub(super) fn participates(view: &View<'_>) -> bool {
+    use crate::core::Status as Shown;
+    !view.state.stop_asked
+        && !view.state.is_paused()
+        && !view.meta.paused
+        && view.state.queue.is_empty()
+        && view.meta.attention.is_empty()
+        && matches!(view.state.status, Status::Running | Status::Busy)
+        && matches!(view.meta.status, Shown::Running | Shown::Busy)
+}
+
 pub(super) fn idle(view: &View<'_>) -> bool {
     let state = &view.state;
     automatic(view)
@@ -51,7 +64,7 @@ pub(super) fn pending(view: &View<'_>, epoch: u64, cmid: Option<&str>) -> bool {
 }
 
 pub(super) fn pair(target: &View<'_>, peer: &View<'_>, pair: &DispatchContext) -> bool {
-    participants(target, peer, pair) && idle(target) && idle(peer)
+    participants(target, peer, pair) && idle(target) && participates(peer)
 }
 
 pub(super) fn participants(target: &View<'_>, peer: &View<'_>, pair: &DispatchContext) -> bool {
@@ -72,7 +85,7 @@ pub(super) fn maintenance(
     waits: bool,
 ) -> Option<ActorDrain> {
     let mut head = view.head()?;
-    if !automatic(view) || (view.state.status == Status::Interrupted && !head.cut_off) {
+    if !automatic(view) {
         return None;
     }
     head.slow = head.refused && !head.requested && admitted.slow;
