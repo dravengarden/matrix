@@ -110,7 +110,11 @@ Nothing silently disappears after a crash, restart, reconnect, restore, account
 refusal or move to another Home.
 
 [Only a person may resend an item whose delivery is uncertain](../domains/execution/turns-steering-and-recovery.md#req-hd4k8w-an-accepted-prompt-survives-a-controller-crash).
-Every change that ends an item names where its text stays and tests that it
-can be read there in full.
+
+Only a person may end an accepted item without keeping its text by explicitly
+removing it, using Clear or purging the session. Matrix never does so on its own.
+Every other change that ends an item names where its text stays and tests that
+it can be read there in full.
 
 - Verified-by: manual:Accept an item of each kind and exercise each case above. Check for exactly one visible state and compare the retained text with the original. Lose the acknowledgement and verify that no second send occurs without a person choosing to send again.
+- Verified-by: manual:Pause the queue, add two prompts and remove one. Restart Matrix and check that the removed prompt stays gone and the other still waits with its full text.
