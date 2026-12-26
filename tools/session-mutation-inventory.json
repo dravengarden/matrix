@@ -2604,6 +2604,11 @@
     "sql:delete_from:settings": 1,
     "sql:insert_into:settings": 2
   },
+  "components/store/src/store/task_notifications/outbox.rs": {
+    "call:close_domain": 1,
+    "call:move_outbox_as": 1,
+    "call:move_together": 1
+  },
   "components/store/src/store/transcript_anchors.rs": {
     "sql:update:events": 1
   },
