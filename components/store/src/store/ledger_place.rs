@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context as _, Result, bail, ensure};
+use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use rusqlite::{Connection, OpenFlags};
 use tokio::{
     sync::{Mutex, RwLock, RwLockWriteGuard},
@@ -24,11 +24,15 @@ use super::{
 };
 use crate::{
     actor_ledger::{CoreTables, CoreTx, Ledger, LocalCas, ObjectRef, WriteClass},
-    ledger_format,
+    file_origin, ledger_format,
 };
 
+mod fences;
 mod fits;
+mod settle;
 mod together_back;
+pub use settle::Keep;
+pub(in crate::store) use settle::Settle;
 pub(in crate::store) use together_back::{Back, Table, with};
 
 /// The reserved owner of the marks in `agent_api_operations`, one row for each
@@ -45,7 +49,7 @@ const DROP_MARK: &str = "DELETE FROM agent_api_operations \
 pub(in crate::store) const MOVING: &str = "moving";
 /// The main Store knows of no move, but a start could not tell. Only a domain with
 /// `GUARDED` tables leaves this mark. No ledger takes it back: another one, or an
-/// older copy, can also be read. A person does, see `no_move_took_place`.
+/// older copy, can also be read. A person does, see `settle`.
 pub(in crate::store) const UNREADABLE: &str = "unreadable";
 const MOVED: &str = "moved";
 
@@ -60,13 +64,27 @@ pub(in crate::store) trait Domain: CoreTables + Sized {
     /// `core_<NAME>_moved` has it as `generation`, and the mark behind a colon. A
     /// ledger with another one than the mark is not the one of the last move.
     const REPEATS: bool = false;
-    /// If the ledger has it with another generation than the mark, a person can choose
-    /// between the two. The domain then refuses every use by itself.
-    const CHOICE: bool = false;
     /// The tables of the main Store that nobody changes once the rows have left, also
     /// not in a transaction of another domain. A start that finds the domain anywhere
     /// but there guards them in the commit that writes the mark.
     const GUARDED: &'static [&'static str] = &[];
+    /// The tables of the main Store with its rows, all that `read_main` reads. Nobody can
+    /// change them while both stores have the rows: a domain that `REPEATS` does not move
+    /// without this fence, in either direction.
+    fn main_tables() -> Vec<String> {
+        Self::GUARDED.iter().map(|table| (*table).into()).collect()
+    }
+    /// Deleting a session takes its rows in the `GUARDED` tables with it, also the old
+    /// ones that a move left behind. They are guarded against every other change. The
+    /// domain then has to be in `session_lineage::purge_list`.
+    const WITH_SESSION: bool = false;
+    /// What shows a person how to settle it once its place is in doubt.
+    const COMMAND: &'static str = "";
+    /// A ledger that was put back from a copy lacks what came after it, which can be a
+    /// hold or a revocation. With this, it also puts the domain in doubt, after every
+    /// restore: `core_<NAME>_moved` has the last one that somebody has dealt with as
+    /// `restored`, an INTEGER that can be NULL.
+    const COPY_IN_DOUBT: bool = false;
     /// Those that only move together with it, and itself. See `fit_together`.
     const TOGETHER: &'static [&'static str] = &[];
     /// All rows that move.
@@ -103,11 +121,6 @@ pub(in crate::store) trait Return: Domain {
     }
     /// Remove every row, and the one in `core_<NAME>_moved`.
     fn clear(tx: &CoreTx<'_, Self>) -> Result<()>;
-    /// The same after a person has chosen the rows of the main Store, with everything
-    /// that the ledger still wanted to do for its own.
-    fn clear_refused(tx: &CoreTx<'_, Self>) -> Result<()> {
-        Self::clear(tx)
-    }
 }
 
 /// The ledger cannot be read now. Nothing is known about its rows, so nothing
@@ -174,6 +187,8 @@ pub(in crate::store) struct Home {
     path: PathBuf,
     /// Until it is set, the rows can only be read.
     ledger: Opened,
+    /// Of the move that brought the domain here, if the domain has them.
+    generation: Option<String>,
 }
 
 /// A ledger that could not be read is tried again at most this often.
@@ -257,6 +272,7 @@ fn rows_of<D: Domain>(store: &Store) -> Read<'_> {
             ensure!(!has::<D>(&tx)?, "the ledger already has {}", D::NAME);
             condition(&tx)?;
             D::write(&tx, &rows, now)?;
+            deal_with_restores::<D>(&tx)?;
             ensure!(D::read(&tx)? == rows, "the imported {} differ", D::NAME);
             ledger_format::mark_as(&tx, floor, D::FORMAT, writes)
         };
@@ -314,6 +330,8 @@ impl Order {
 pub(in crate::store) struct Place<D> {
     source: RwLock<Source>,
     ledger: Opened,
+    /// Where a start has looked for the ledger.
+    looked: std::sync::Mutex<Option<PathBuf>>,
     /// Held while one request looks again, with the time of the next look.
     next_look: Mutex<Option<Instant>>,
     #[cfg(any(test, feature = "test-support"))]
@@ -326,6 +344,7 @@ impl<D> Default for Place<D> {
         Self {
             source: RwLock::new(Source::Main),
             ledger: Opened::default(),
+            looked: std::sync::Mutex::new(None),
             next_look: Mutex::new(None),
             #[cfg(any(test, feature = "test-support"))]
             order: Order::default(),
@@ -338,6 +357,15 @@ impl<D: Domain> Place<D> {
     /// Where it is, unless it moves just now.
     pub(in crate::store) fn source(&self) -> Option<tokio::sync::RwLockReadGuard<'_, Source>> {
         self.source.try_read().ok()
+    }
+
+    fn look_there(&self, home: Option<PathBuf>) {
+        *self.looked.lock().unwrap_or_else(PoisonError::into_inner) = home;
+    }
+
+    fn looked(&self) -> Option<PathBuf> {
+        let looked = self.looked.lock();
+        looked.unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     /// The open Home, once there is one.
@@ -367,6 +395,9 @@ pub(in crate::store) struct Places {
     pub(super) receipts: Place<ReceiptTables>,
     pub(super) experiments: Place<ExperimentTables>,
     pub(super) holds: Place<super::account_controls::ledger::HoldTables>,
+    /// Held by whoever changes a hold in the ledger, and shared by whoever decides by
+    /// one, see `account_controls::Deciding`.
+    pub(super) hold_changes: tokio::sync::RwLock<()>,
     pub(super) catalog: super::agents::home::place::Catalog,
     pub(super) pins: super::session_pinned_docs::home::PinPlace,
     pub(super) notices: super::notices::start::Notices,
@@ -383,6 +414,8 @@ pub(in crate::store) struct Places {
     pub(super) calls: super::managed_calls::place::Calls,
     pub(super) sessions: super::session_marks::AtStart,
     pub(super) machines: Place<super::machines::ledger::MachineTables>,
+    #[cfg(test)]
+    pub(super) model: Place<model_tests::ModelTables>,
     /// Held during the deletion of a user, and while finishing an earlier one.
     pub(super) deletions: Mutex<()>,
     /// What a later release may write, in a test.
@@ -437,6 +470,8 @@ enum Found {
     Empty,
     /// With the generation of the move, if the domain has them.
     Here(Option<String>),
+    /// The same in a copy that was put back, see `COPY_IN_DOUBT`.
+    Copy,
 }
 
 /// What the ledger under `home` says of the domain, through the open one if there is
@@ -446,8 +481,13 @@ fn look<D: Domain>(home: &Path, ledger: Option<&Ledger>) -> Result<Option<Found>
         Ok(match says(db, &moved_table(D::NAME))? {
             None => None,
             Some(false) => Some(Found::Empty),
-            Some(true) if D::REPEATS => Some(Found::Here(Some(generation(db, D::NAME)?))),
-            Some(true) => Some(Found::Here(None)),
+            Some(true) if !D::REPEATS => Some(Found::Here(None)),
+            Some(true) => {
+                if D::COPY_IN_DOUBT && is_copy::<D>(db, home)? {
+                    return Ok(Some(Found::Copy));
+                }
+                Some(Found::Here(Some(generation(db, D::NAME)?)))
+            }
         })
     };
     match ledger {
@@ -460,6 +500,22 @@ fn look<D: Domain>(home: &Path, ledger: Option<&Ledger>) -> Result<Option<Found>
 fn generation(db: &Connection, name: &str) -> Result<String> {
     let query = format!("SELECT generation FROM {}", moved_table(name));
     Ok(db.query_row(&query, [], |row| row.get(0))?)
+}
+
+/// Whether the ledger in `home` was put back since somebody has looked at its rows.
+fn is_copy<D: Domain>(db: &Connection, home: &Path) -> Result<bool> {
+    let query = format!("SELECT restored FROM {}", moved_table(D::NAME));
+    let dealt_with = db.query_row(&query, [], |row| row.get(0))?;
+    file_origin::ledger_restored_since(db, home, dealt_with)
+}
+
+/// The rows are right for this ledger as it is now.
+fn deal_with_restores<D: Domain>(tx: &CoreTx<'_, D>) -> Result<()> {
+    if D::COPY_IN_DOUBT {
+        let query = format!("UPDATE {} SET restored=?", moved_table(D::NAME));
+        tx.execute(&query, [file_origin::recorded_restore(tx)?])?;
+    }
+    Ok(())
 }
 
 /// A mark with the generation of its move. A query over the marks has to compare only
@@ -502,17 +558,13 @@ pub(in crate::store) fn may_move<D: Domain>(floor: &Path, writes: &[u32]) -> Res
 }
 
 /// Why the rows of a domain with generations are lost, although a ledger has some.
-const ANOTHER_MOVE: &str = "the Home ledger is not the one of the last move";
+pub(in crate::store) const ANOTHER_MOVE: &str = "the Home ledger is not the one of the last move";
+const OLDER_COPY: &str = "the Home ledger was put back from a copy, and may lack later changes";
 /// Why they stay closed after a ledger could not be read, whatever is found since.
 const NOT_PROVEN: &str = "the Home ledger could not be read once, and nothing shows since \
      that no move took place";
 /// Why they are unavailable until the next start, which finds out where they are.
 const NOT_NOTED: &str = "a move has ended and could not be noted; the next start does that";
-
-/// Behind the generation in a mark `moving`: a person chose the rows of the main Store,
-/// and the ledger has not agreed yet. It is not the mark of the ledger's rows, so a
-/// start asks again.
-const CHOSEN: &str = ":main";
 
 fn moved_table(name: &str) -> String {
     format!("core_{name}_moved")
@@ -523,27 +575,16 @@ pub(in crate::store) fn has<D: Domain>(db: &Connection) -> Result<bool> {
     Ok(says(db, &moved_table(D::NAME))? == Some(true))
 }
 
-/// The triggers of `fence_moved`.
-fn guards<D: Domain>(tables: &[&str], changes: &[&str]) -> Vec<String> {
-    let guard = |(table, change): (&str, &str)| {
-        format!(
-            "CREATE TRIGGER IF NOT EXISTS {table}_moved_{} BEFORE {change} ON {table} \
-             WHEN EXISTS(SELECT 1 FROM agent_api_operations \
-                 WHERE owner_user_id='{MARKS}' AND parent_session_id='' \
-                 AND operation_id='{name}') \
-             BEGIN SELECT RAISE(ABORT,'{name} have moved to the Home ledger'); END",
-            change.to_lowercase(),
-            name = D::NAME
-        )
-    };
-    let all = tables
-        .iter()
-        .flat_map(|table| changes.iter().map(move |change| (*table, *change)));
-    all.map(guard).collect()
+/// This ledger has the domain, and from the move that this process knows. Asked in each
+/// transaction, because another file can be in the place of the ledger.
+fn check<D: Domain>(db: &Connection, expected: Option<&str>) -> Result<()> {
+    ensure!(has::<D>(db)?, "{} are not in this ledger", D::NAME);
+    if let Some(expected) = expected {
+        let there = generation(db, D::NAME)?;
+        ensure!(there == expected, "{} lost: {ANOTHER_MOVE}", D::NAME);
+    }
+    Ok(())
 }
-
-/// Every change, for `GUARDED` tables.
-const CHANGES: [&str; 3] = ["INSERT", "UPDATE", "DELETE"];
 
 impl Home {
     /// Read committed rows.
@@ -556,13 +597,17 @@ impl Home {
             // One transaction, so that several queries see the same commit.
             let checked = |db: &Connection| {
                 let tx = db.unchecked_transaction()?;
-                ensure!(has::<D>(&tx)?, "{} are not in this ledger", D::NAME);
+                check::<D>(&tx, home.generation.as_deref())?;
                 read(&tx)
             };
-            match home.ledger.get() {
-                Some(ledger) => ledger.read(checked),
-                None => checked(&open_read_only(&home.path)?.context("the ledger is gone")?),
+            if let Some(ledger) = home.ledger.get() {
+                return ledger.read(checked);
             }
+            let db = open_read_only(&home.path)?.context("the ledger is gone")?;
+            // Until the Home is open, each read can find another file.
+            let copy = D::COPY_IN_DOUBT && has::<D>(&db)? && is_copy::<D>(&db, &home.path)?;
+            ensure!(!copy, "{} lost: {OLDER_COPY}", D::NAME);
+            checked(&db)
         })
         .await?
         .map_err(unavailable::<D>)
@@ -587,9 +632,10 @@ impl Home {
             .ledger
             .get()
             .ok_or_else(|| LedgerUnavailable::new::<D>("the Home is not open"))?;
+        let expected = self.generation.clone();
         ledger
             .core::<D, T>(WriteClass::Control, move |tx| {
-                ensure!(has::<D>(tx)?, "{} are not in this ledger", D::NAME);
+                check::<D>(tx, expected.as_deref())?;
                 write(tx)
             })
             .await
@@ -720,58 +766,6 @@ impl Store {
         Ok(())
     }
 
-    /// Refuse each deletion of a row while its domain is on its way. See
-    /// `fence_moving`.
-    pub(in crate::store) async fn fence_deletions<D: Domain>(&self, tables: &[&str]) -> Result<()> {
-        self.fence_moving::<D>(tables, &["DELETE"]).await
-    }
-
-    /// Refuse these changes (`INSERT`, `UPDATE`, `DELETE`) of `tables` while their domain
-    /// is on its way, for as long as both stores have the rows. The deletion of what a
-    /// row belongs to is refused with it. Once a move has ended, they work as always.
-    pub(in crate::store) async fn fence_moving<D: Domain>(
-        &self,
-        tables: &[&str],
-        changes: &[&str],
-    ) -> Result<()> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            bail!("only a SQLite Store has a ledger")
-        };
-        for table in tables {
-            for change in changes {
-                sql::query(&format!(
-                    "CREATE TRIGGER IF NOT EXISTS {table}_moving_{} BEFORE {change} ON {table} \
-                     WHEN EXISTS(SELECT 1 FROM agent_api_operations \
-                         WHERE owner_user_id='{MARKS}' AND parent_session_id='' \
-                         AND operation_id='{name}' AND request_hash LIKE '{MOVING}%') \
-                     BEGIN SELECT RAISE(ABORT,'{name} are moving, try again'); END",
-                    change.to_lowercase(),
-                    name = D::NAME
-                ))
-                .execute(&db.pool)
-                .await?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Make the main Store refuse these changes (`INSERT`, `UPDATE`) of `tables`
-    /// for as long as the mark of the domain is there. Without a mark this changes nothing.
-    /// A deleted session still takes its old rows with it.
-    pub(in crate::store) async fn fence_moved<D: Domain>(
-        &self,
-        tables: &[&str],
-        changes: &[&str],
-    ) -> Result<()> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            bail!("only a SQLite Store has a ledger")
-        };
-        for guard in guards::<D>(tables, changes) {
-            sql::query(&guard).execute(&db.pool).await?;
-        }
-        Ok(())
-    }
-
     /// The rows of the main Store are the current ones. Asked after a read, it
     /// also covers a move by another process, whose mark comes first.
     pub(in crate::store) async fn still_in_main<D: Domain>(&self) -> Result<()> {
@@ -780,59 +774,6 @@ impl Store {
             "{} have moved to the Home ledger",
             D::NAME
         );
-        Ok(())
-    }
-
-    /// Note what a start, or a later look, has found out. The main Store can be a copy
-    /// from before the move. The transactions of other domains see only its rows, so
-    /// nobody may see the mark before the guards are there: they come in one commit.
-    async fn note_found<D: Domain>(&self, mark: &str) -> Result<()> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            return self.set_moved_mark::<D>(Some(mark)).await;
-        };
-        if D::GUARDED.is_empty() {
-            return self.set_moved_mark::<D>(Some(mark)).await;
-        }
-        let mut tx = sql::immediate(&db.pool, "ledger_place::note_found").await?;
-        let mark = sql::query(PUT_MARK).bind(MARKS).bind(D::NAME).bind(mark);
-        mark.execute(&mut *tx).await?;
-        #[cfg(any(test, feature = "test-support"))]
-        faults::hit("between the found mark and its guards")?;
-        for guard in guards::<D>(D::GUARDED, &CHANGES) {
-            sql::query(&guard).execute(&mut *tx).await?;
-        }
-        sql::commit(tx).await?;
-        #[cfg(any(test, feature = "test-support"))]
-        faults::hit("after the found mark")?;
-        Ok(())
-    }
-
-    /// A person says that no move of this domain took place, so the rows of the main
-    /// Store are the current ones. Nothing else ends the doubt that a ledger left which
-    /// could not be read. `home` is where the ledger should be.
-    ///
-    /// # Errors
-    /// When that ledger has the domain or cannot be read, when the main Store knows of
-    /// a move, and when nothing is in doubt.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(in crate::store) async fn no_move_took_place<D: Domain>(
-        &self,
-        home: PathBuf,
-    ) -> Result<()> {
-        let mut place = D::place(self).source.write().await;
-        ensure!(
-            self.moved_mark::<D>().await?.as_deref() == Some(UNREADABLE),
-            "nobody doubts where the {} are",
-            D::NAME
-        );
-        let found = spawn_blocking(move || look::<D>(&home, None)).await??;
-        ensure!(
-            !matches!(found, Some(Found::Here(_))),
-            "the Home ledger has the {}",
-            D::NAME
-        );
-        self.set_moved_mark::<D>(None).await?;
-        *place = Source::Main;
         Ok(())
     }
 
@@ -852,13 +793,19 @@ impl Store {
     /// `never` says that the host has not run a release that could move the domain.
     async fn locate<D: Domain>(&self, home: Option<PathBuf>, never: bool) -> Result<()> {
         let mut place = D::place(self).source.write().await;
+        D::place(self).look_there(home.clone());
         *place = self.find_domain::<D>(home, never).await?;
         #[cfg(any(test, feature = "test-support"))]
         let located = &D::place(self).order.located;
         #[cfg(any(test, feature = "test-support"))]
         located.store(true, std::sync::atomic::Ordering::SeqCst);
         if let Source::Lost(reason) | Source::Unreadable { reason, .. } = &*place {
-            tracing::error!(%reason, domain = D::NAME, "a moved domain is unavailable");
+            tracing::error!(
+                %reason,
+                domain = D::NAME,
+                command = D::COMMAND,
+                "a moved domain is unavailable"
+            );
         }
         Ok(())
     }
@@ -896,26 +843,24 @@ impl Store {
         let known = mark.as_deref().and_then(|mark| mark.split_once(':'));
         let step = known.map_or(mark.as_deref(), |(step, _)| Some(step));
         let source = match (found, step, home) {
+            (Ok(Some(Found::Copy)), _, _) => Source::Lost(OLDER_COPY.into()),
             // An older copy of either store. Neither has all the rows.
-            (Ok(Some(Found::Here(Some(there)))), _, Some(path))
+            (Ok(Some(Found::Here(Some(there)))), _, Some(_))
                 if known.is_none_or(|(_, here)| here != there) =>
             {
-                if D::CHOICE {
-                    // Its mark stays, so that each start asks for the choice again.
-                    let ledger = Arc::clone(ledger);
-                    Source::Home(Arc::new(Home { path, ledger }))
-                } else {
-                    Source::Lost(ANOTHER_MOVE.into())
-                }
+                Source::Lost(ANOTHER_MOVE.into())
             }
             (Ok(Some(Found::Here(there))), step, Some(path)) => {
                 if step != Some(MOVED) {
-                    let mark = there.map(|there| move_mark(MOVED, &there));
+                    let mark = there.as_deref().map(|there| move_mark(MOVED, there));
                     let mark = mark.as_deref().unwrap_or(MOVED);
                     self.note_found::<D>(mark).await?;
                 }
-                let ledger = Arc::clone(ledger);
-                Source::Home(Arc::new(Home { path, ledger }))
+                Source::Home(Arc::new(Home {
+                    path,
+                    ledger: Arc::clone(ledger),
+                    generation: there,
+                }))
             }
             // Also a new installation, which has no ledger yet.
             (Ok(_), None, _) => Source::Main,
@@ -923,7 +868,7 @@ impl Store {
             (Ok(Some(Found::Empty)), Some(MOVING), Some(home)) => {
                 // The move ended before its commit, or the way back after it. Only
                 // the ledger of that move can say so.
-                if D::CHOICE && !self.began_here::<D>(home, known).await? {
+                if D::REPEATS && !self.began_here::<D>(home, known).await? {
                     Source::Lost(ANOTHER_MOVE.into())
                 } else {
                     self.set_moved_mark::<D>(None).await?;
@@ -955,7 +900,6 @@ impl Store {
         let Some((_, generation)) = known else {
             return Ok(false);
         };
-        let generation = generation.strip_suffix(CHOSEN).unwrap_or(generation);
         let generation = generation.to_owned();
         let ledger = D::place(self).ledger.get().cloned();
         let ask = move |db: &Connection| has_begun(db, D::NAME, &generation);
@@ -974,6 +918,33 @@ impl Store {
             Source::Lost(_) => DomainPlace::Lost,
             Source::Unreadable { .. } => DomainPlace::Unreadable,
         }
+    }
+
+    /// Whether it can be read. Reads every row of the ledger, and looks again at one that
+    /// could not be read. One that fails now is `Unreadable` from here on, so requests
+    /// look again, and a person can choose. Waits for a move.
+    pub(in crate::store) async fn is_available<D: Domain>(&self) -> bool {
+        let home = match self.stay::<D>().await {
+            Ok(stay) => stay.home().cloned(),
+            Err(_) => return false,
+        };
+        let Some(home) = home else {
+            return true;
+        };
+        let read = home.read::<D, _>(|db| D::read(db).map(drop));
+        let Err(error) = read.await else {
+            return true;
+        };
+        let mut source = D::place(self).source.write().await;
+        if matches!(&*source, Source::Home(now) if Arc::ptr_eq(now, &home)) {
+            let reason = format!("{error:#}");
+            tracing::error!(reason, domain = D::NAME, "a moved domain is unavailable");
+            *source = Source::Unreadable {
+                home: home.path.clone(),
+                reason: reason.into(),
+            };
+        }
+        matches!(&*source, Source::Main | Source::Home(_))
     }
 
     /// Where the domain is. Hold it while reading or writing, so that a move
@@ -1117,7 +1088,25 @@ impl Store {
     pub(in crate::store) async fn connect_domain<D: Domain>(&self, ledger: &Ledger) -> Result<()> {
         // First, so that a ledger that can be read again later is complete.
         let _ = D::place(self).ledger.set(ledger.clone());
-        if self.stay::<D>().await?.home().is_some() {
+        let home = self.stay::<D>().await?.home().cloned();
+        if let Some(home) = home {
+            let look = ledger.clone();
+            let opened = spawn_blocking(move || {
+                look.read(|db| {
+                    check::<D>(db, home.generation.as_deref())?;
+                    Ok(D::COPY_IN_DOUBT && is_copy::<D>(db, &home.path)?)
+                })
+            });
+            // Another file than the one that `locate_domain` has read.
+            let (reason, error) = match opened.await? {
+                Ok(false) => (None, None),
+                Ok(true) => (Some(OLDER_COPY), None),
+                Err(error) => (Some(ANOTHER_MOVE), Some(error)),
+            };
+            if let Some(reason) = reason {
+                self.close_domain::<D>(reason).await;
+                return Err(error.unwrap_or_else(|| anyhow!("{} lost: {reason}", D::NAME)));
+            }
             let install = ledger.clone();
             spawn_blocking(move || install.install_core::<D>()).await??;
         }
@@ -1161,6 +1150,7 @@ impl Store {
                 bail!("{} unavailable: {reason}", D::NAME)
             }
         }
+        self.fence::<D>().await?;
         let opened = Arc::clone(&D::place(self).ledger);
         let _ = opened.set(ledger.clone());
         let install = ledger.clone();
@@ -1187,6 +1177,11 @@ impl Store {
         last: Option<LastLook<'_>>,
     ) -> Result<()> {
         let repeats = all.iter().all(|one| one.repeats);
+        // One without a generation would take it away from all the others.
+        ensure!(
+            repeats || all.len() == 1,
+            "only domains with generations move together"
+        );
         let names: Vec<_> = all.iter().map(|one| one.name).collect();
         let generation = repeats.then(|| uuid::Uuid::new_v4().simple().to_string());
         let import = self.import(&all, ledger, (floor, writes), last, generation.clone());
@@ -1224,6 +1219,7 @@ impl Store {
                     *one.place = Source::Home(Arc::new(Home {
                         path: home.to_owned(),
                         ledger: Arc::clone(&one.opened),
+                        generation: generation.clone(),
                     }));
                 }
                 if !repeats {
@@ -1327,27 +1323,12 @@ impl Store {
     /// # Errors
     /// A failure leaves it where the next start finds it.
     pub(in crate::store) async fn return_domain<D: Return>(&self, ledger: &Ledger) -> Result<()> {
-        self.leave_ledger::<D>(ledger, false).await
-    }
-
-    /// Go on with the rows of the main Store, which a person has chosen, although the
-    /// ledger has others. Until the ledger agrees nothing is chosen: a start asks again,
-    /// and the ledger still has all of its own.
-    ///
-    /// # Errors
-    /// Like `return_domain`.
-    pub(in crate::store) async fn refuse_ledger<D: Return>(&self, ledger: &Ledger) -> Result<()> {
-        ensure!(D::REPEATS && D::CHOICE, "{} have no choice", D::NAME);
-        self.leave_ledger::<D>(ledger, true).await
-    }
-
-    async fn leave_ledger<D: Return>(&self, ledger: &Ledger, chosen: bool) -> Result<()> {
         let mut place = D::place(self).source.write().await;
-        let before = self.moved_mark::<D>().await?;
         let home = match &*place {
             Source::Home(home) => home.path.clone(),
             _ => bail!("{} are not in the ledger", D::NAME),
         };
+        self.fence::<D>().await?;
         let look = ledger.clone();
         let (rows, came) = spawn_blocking(move || {
             look.read(|db| {
@@ -1360,18 +1341,13 @@ impl Store {
             // The ledger still has them, so a start before its commit stays there.
             self.set_moved_mark::<D>(Some(MOVING)).await?;
         }
-        let export = self.export_domain::<D>(ledger, rows, came.as_deref(), chosen);
+        let export = self.export_domain::<D>(ledger, rows, came.as_deref());
         let failure = export.await.err();
         let look = ledger.clone();
         let there = spawn_blocking(move || look.read(has::<D>)).await;
         let there = there.map_err(anyhow::Error::from).flatten();
         if let (Some(came), Ok(there)) = (&came, &there) {
-            let mark = match there {
-                false => None,
-                // The two still do not belong together.
-                true if chosen => before,
-                true => Some(move_mark(MOVED, came)),
-            };
+            let mark = there.then(|| move_mark(MOVED, came));
             if let Err(error) = self.note_end(&[D::NAME], mark.as_deref()).await {
                 *place = Source::Lost(NOT_NOTED.into());
                 return Err(error);
@@ -1401,49 +1377,11 @@ impl Store {
         }
     }
 
-    /// Whether the mark is that of the move which brought the domain into this ledger.
-    pub(in crate::store) async fn is_of_last_move<D: Domain>(
-        &self,
-        home: &Arc<Home>,
-    ) -> Result<bool> {
-        let there = home.read::<D, _>(|db| generation(db, D::NAME)).await?;
-        let mark = self.moved_mark::<D>().await?;
-        let here = mark.as_deref().and_then(|mark| mark.split_once(':'));
-        Ok(here.is_some_and(|(_, here)| here == there))
-    }
-
-    /// Go on with the rows of this ledger, although the mark is that of another move.
-    /// Only a person may choose this.
-    pub(in crate::store) async fn take_generation<D: Domain>(
-        &self,
-        home: &Arc<Home>,
-    ) -> Result<()> {
-        let there = home.read::<D, _>(|db| generation(db, D::NAME)).await?;
-        let mark = move_mark(MOVED, &there);
-        self.set_moved_mark::<D>(Some(&mark)).await
-    }
-
-    /// Go on with the rows of the main Store, although the ledger that took
-    /// them is not here. Only a person may choose this.
-    pub(in crate::store) async fn leave_lost_domain<D: Domain>(&self) -> Result<()> {
-        let mut place = D::place(self).source.write().await;
-        match &*place {
-            // The ledger may have them, and the next start finds out.
-            Source::Lost(reason) if &**reason == NOT_NOTED => bail!(NOT_NOTED),
-            Source::Lost(_) => {}
-            _ => bail!("{} are not lost", D::NAME),
-        }
-        self.set_moved_mark::<D>(None).await?;
-        *place = Source::Main;
-        Ok(())
-    }
-
     async fn export_domain<D: Return>(
         &self,
         ledger: &Ledger,
         rows: D::Rows,
         came: Option<&str>,
-        chosen: bool,
     ) -> Result<()> {
         D::write_main(self, rows.clone()).await?;
         #[cfg(any(test, feature = "test-support"))]
@@ -1451,10 +1389,7 @@ impl Store {
         if let Some(came) = came {
             // Only now, because this mark refuses each change, also those of
             // `write_main`. What was changed between the two is found here.
-            let mut mark = move_mark(MOVING, came);
-            if chosen {
-                mark.push_str(CHOSEN);
-            }
+            let mark = move_mark(MOVING, came);
             self.set_marks(&[D::NAME], Some(&mark)).await?;
             D::check_main(self, rows.clone()).await?;
         }
@@ -1463,11 +1398,7 @@ impl Store {
         ledger
             .core::<D, _>(WriteClass::Control, move |tx| {
                 ensure!(D::read(tx)? == rows, "the ledger has other {}", D::NAME);
-                if chosen {
-                    D::clear_refused(tx)
-                } else {
-                    D::clear(tx)
-                }
+                D::clear(tx)
             })
             .await?;
         #[cfg(any(test, feature = "test-support"))]
@@ -1477,4 +1408,8 @@ impl Store {
 }
 
 #[cfg(test)]
+pub(in crate::store) mod choice_tests;
+#[cfg(test)]
 mod missing_tests;
+#[cfg(test)]
+pub(in crate::store) mod model_tests;

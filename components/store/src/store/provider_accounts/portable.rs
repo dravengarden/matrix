@@ -3,7 +3,6 @@
 //! revocation evidence for the account vault and each Machine replica.
 use super::{Account, Receipt, Registry};
 use crate::provider_account::ProviderAccountId;
-use crate::store::account_controls::{hold_on, ledger::HoldTables};
 use crate::store::observed_sql as sql;
 use crate::store::{StorageBackend, Store};
 use anyhow::{Result, bail, ensure};
@@ -131,28 +130,17 @@ macro_rules! insert_portable_session {
 }
 
 /// The durable kill switch, on the owner's transaction. A second connection to the
-/// main Store could deadlock on SQLite. `$holds` is the place of the holds from before
-/// the transaction. Without it every account is refused once they have moved.
+/// main Store could deadlock on SQLite. `$holds` is from `decide_by_holds`, before the
+/// transaction, and lives until its commit.
 macro_rules! observe_account_admitted {
-    ($tx:expr, $account:expr, $provider:expr) => {
-        observe_account_admitted!(@, $provider, {
-            use crate::store::account_controls::ReadHold as _;
-            $tx.hold($account.as_str()).await?
-        })
-    };
-    ($holds:expr, $tx:expr, $account:expr, $provider:expr) => {
-        observe_account_admitted!(@, $provider, {
+    ($holds:expr, $tx:expr, $account:expr, $provider:expr) => {{
+        let provider = $provider;
+        if crate::provider_account::supports_account_controls(provider) {
             let Some(Ok(holds)) = &$holds else {
                 bail!("unavailable")
             };
-            hold_on(holds, &mut *$tx, $account.as_str()).await?
-        })
-    };
-    (@, $provider:expr, $hold:expr) => {{
-        let provider = $provider;
-        if crate::provider_account::supports_account_controls(provider) {
             ensure!(
-                !$hold.blocked()?,
+                !holds.hold(&mut *$tx, $account.as_str()).await?.blocked()?,
                 if provider == "antigravity" {
                     "antigravity_account_blocked"
                 } else {
@@ -373,9 +361,8 @@ impl Store {
             | Use::Existing(_)
             | Use::Observe => {}
         }
-        // Before the transaction, see `hold_on`.
         let holds = match &usage {
-            Use::Observe => Some(self.stay::<HoldTables>().await),
+            Use::Observe => Some(self.decide_by_holds().await),
             _ => None,
         };
         macro_rules! admit { ($db:expr, $enroll_fn:path, $created_column:literal, $created_expr:literal, $backend:ident, $mirror:path) => {{
