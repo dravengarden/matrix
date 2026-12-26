@@ -570,6 +570,8 @@ impl Store {
     }
 }
 
+mod moved;
+pub use moved::AccountUse;
 mod sign_in;
 pub use sign_in::SignInLogin;
 #[cfg(test)]
@@ -579,9 +581,9 @@ mod tests {
     use super::*;
     use crate::store::provider_accounts::{Change, Mutation, MutationResult};
 
-    const OWNER: &str = "fedcba9876543210fedcba9876543210";
+    pub(super) const OWNER: &str = "fedcba9876543210fedcba9876543210";
 
-    async fn fixture(root: &std::path::Path) -> (Store, String) {
+    pub(super) async fn fixture(root: &std::path::Path) -> (Store, String) {
         let url = format!("sqlite://{}", root.join("db.sqlite3").display());
         let store = Store::connect(&url, root.join("artifacts")).await.unwrap();
         store.migrate().await.unwrap();
@@ -601,7 +603,12 @@ mod tests {
         (store, crate::digest::hex_sha256(key.as_bytes()))
     }
 
-    async fn mutate(store: &Store, operation: &str, revision: i64, change: Change) -> Receipt {
+    pub(super) async fn mutate(
+        store: &Store,
+        operation: &str,
+        revision: i64,
+        change: Change,
+    ) -> Receipt {
         let input = Mutation {
             expected_revision: revision,
             change,

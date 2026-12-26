@@ -4,6 +4,8 @@ use super::*;
 use crate::core::Hub;
 use std::sync::atomic::AtomicUsize;
 
+mod account;
+
 fn runtime() -> Arc<RemoteRuntime> {
     let workers = ["s", "other"].map(super::super::tests::snapshot);
     let runtime = RemoteRuntime::for_test(Hub::new(), workers.into());
@@ -24,6 +26,7 @@ fn prompt(session: &str, id: &str) -> Handoff {
         content: vec![serde_json::json!({"type": "text", "text": "work"})],
         provider: "codex".into(),
         account: ProviderAccountId::default(),
+        credential: None,
     }
 }
 
@@ -163,12 +166,25 @@ async fn a_lost_connection_after_the_write_is_unknown_and_nothing_goes_out_again
     let late = answer("s", "lost", true, None);
     write_frame(&mut machine, &late).await.unwrap();
     let repeated = runtime.hand_off(prompt("s", "lost"), open_gate());
-    assert_eq!(
-        repeated.outcome().await.outcome,
-        Outcome::NotWritten(NotWritten::Repeated)
-    );
+    assert_eq!(repeated.outcome().await.outcome, Outcome::Repeated);
     let _fence = runtime.hand_off(prompt("other", "fence"), open_gate());
     assert_eq!(next_prompt(&mut machine).await.unwrap(), "fence");
+    task.abort();
+}
+
+/// Whoever waited is gone, and gives the same prompt again. It does not hear that
+/// nothing was written, or it would send the prompt under another ID.
+#[tokio::test]
+async fn a_repeat_of_a_written_prompt_does_not_say_that_nothing_was_written() {
+    let runtime = runtime();
+    let (mut machine, task) = connect(&runtime).await;
+    let awaiting = runtime.hand_off(prompt("s", "left"), open_gate());
+    assert_eq!(next_prompt(&mut machine).await.unwrap(), "left");
+    drop(awaiting);
+    let again = runtime.hand_off(prompt("s", "left"), open_gate());
+    assert_eq!(again.outcome().await.outcome, Outcome::Repeated);
+    let _fence = runtime.hand_off(prompt("other", "fence-left"), open_gate());
+    assert_eq!(next_prompt(&mut machine).await.unwrap(), "fence-left");
     task.abort();
 }
 
@@ -298,7 +314,7 @@ async fn only_the_machine_can_say_that_no_worker_got_it() {
 #[tokio::test]
 async fn nothing_goes_to_a_worker_that_is_not_the_expected_one_or_not_free() {
     type Change = fn(&RemoteRuntime, &mut Handoff);
-    let cases: [(&str, Change); 13] = [
+    let cases: [(&str, Change); 14] = [
         ("epoch", |_, it| it.worker_epoch = "epoch-0".into()),
         ("no-worker", |rt, _| {
             rt.shared.workers.lock().remove("s");
@@ -331,6 +347,12 @@ async fn nothing_goes_to_a_worker_that_is_not_the_expected_one_or_not_free() {
             let mut workers = rt.shared.workers.lock();
             let launch = workers.get_mut("s").unwrap().launch.as_mut().unwrap();
             launch.provider_account_id = it.account.clone();
+        }),
+        ("sign-in-of-the-default", |_, it| {
+            it.credential = Some(Credential {
+                owner_user: "owner".into(),
+                auth_generation: 1,
+            });
         }),
         ("old-machine", |rt, _| {
             (rt.shared.protocol).store(EPOCH_PROTOCOL - 1, Ordering::Release);

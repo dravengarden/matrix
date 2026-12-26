@@ -4,9 +4,10 @@
 //! reconnect writes it again. Once the write began, only the answer of the Machine says
 //! what became of the prompt; without one it stays unknown and a person settles it.
 use super::{BROKER_FRAME_SEND_TIMEOUT, CoreCommand, Frame, Ordering, RemoteRuntime, Shared};
-use super::{WorkerState, mpsc, oneshot};
+use super::{WorkerState, mpsc, native_admission, oneshot};
 use crate::provider_account::ProviderAccountId;
 use crate::runtime_wire::{CRASHED_WORKER_DRAIN_RUNTIME_PROTOCOL_VERSION, MAX_FRAME_BYTES};
+use crate::store::provider_accounts::portable::AccountUse;
 use anyhow::Context as _;
 use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet};
@@ -30,6 +31,7 @@ const EPOCH_PROTOCOL: u16 = CRASHED_WORKER_DRAIN_RUNTIME_PROTOCOL_VERSION;
 static HANDED_OVER: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
 
 /// Everything is from the ledger, where `command_id` is stored as possibly sent.
+#[derive(Clone)]
 pub struct Handoff {
     pub session_id: String,
     /// The binding generation. It is given back with the receipt.
@@ -42,10 +44,20 @@ pub struct Handoff {
     pub content: Vec<serde_json::Value>,
     pub provider: String,
     pub account: ProviderAccountId,
+    /// Of a named account. The default one has none.
+    pub credential: Option<Credential>,
+}
+
+/// Whose account it is, and the sign-in that the worker was started with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Credential {
+    pub owner_user: String,
+    pub auth_generation: u64,
 }
 
 /// The last look. It runs once, on the task of the connection, directly before the write.
-/// Nothing is awaited in between, and no lock of the transport is held.
+/// Nothing is awaited in between, and no lock of the transport is held. For a named
+/// account the lock of the main Store is held, so the gate must not use that Store.
 pub type FinalGate = Box<dyn FnOnce() -> Result<(), String> + Send>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -56,6 +68,9 @@ pub enum Outcome {
     Delivered,
     /// The Machine says that no worker got it.
     Refused(String),
+    /// This command ID was handed over before in this process. Nothing was written for
+    /// this call, but maybe for the first one: without its outcome this is `Unknown`.
+    Repeated,
     /// Written in part or in full, and nobody said what became of it. It is never sent
     /// again, and only a person settles it.
     Unknown,
@@ -70,8 +85,6 @@ pub enum NotWritten {
     Worker(&'static str),
     /// Nothing of this kind is handed over here.
     Unsupported(&'static str),
-    /// This command ID was handed over before in this process.
-    Repeated,
     /// The answer of the gate.
     Gate(String),
 }
@@ -241,43 +254,123 @@ pub(super) async fn write<W: tokio::io::AsyncWrite + Unpin + Send>(
     writer: &mut W,
     Taken(waiting): Taken,
 ) -> anyhow::Result<()> {
-    let Waiting {
-        prompt,
-        echo_artifacts,
-        gate,
-        reply,
-        deadline,
-    } = waiting;
-    let (session_id, id) = (prompt.session_id.clone(), prompt.command_id.clone());
-    let frame = match ready(shared, &prompt).and_then(|()| encoded(prompt, echo_artifacts)) {
+    let prompt = &waiting.prompt;
+    let frame = match ready(shared, prompt)
+        .and_then(|()| encoded(prompt.clone(), waiting.echo_artifacts))
+    {
         Ok(frame) => frame,
         Err(why) => {
-            reply.tell(Outcome::NotWritten(why));
+            waiting.reply.tell(Outcome::NotWritten(why));
             return Ok(());
         }
     };
-    // From here to the first byte nothing is awaited.
-    if let Err(why) = gate() {
-        reply.tell(Outcome::NotWritten(NotWritten::Gate(why)));
-        return Ok(());
+    let Some(credential) = prompt.credential.clone() else {
+        return last_look(shared, writer, waiting, &frame).await;
+    };
+    let named = Named {
+        session: prompt.session_id.clone(),
+        provider: prompt.provider.clone(),
+        account: prompt.account.clone(),
+        credential,
+    };
+    let mut waiting = Some(waiting);
+    let done = with_account(shared, &named, || async {
+        let waiting = waiting.take().context("it was written already")?;
+        last_look(shared, writer, waiting, &frame).await
+    })
+    .await;
+    match waiting {
+        Some(waiting) => {
+            let why = NotWritten::Worker("its account cannot be used now");
+            waiting.reply.tell(Outcome::NotWritten(why));
+            Ok(())
+        }
+        None => done,
     }
-    if deadline <= Instant::now() {
-        reply.tell(Outcome::NotWritten(NotWritten::TooLate));
+}
+
+/// From the gate to the first byte nothing is awaited.
+async fn last_look<W: tokio::io::AsyncWrite + Unpin + Send>(
+    shared: &Shared,
+    writer: &mut W,
+    waiting: Waiting,
+    frame: &[u8],
+) -> anyhow::Result<()> {
+    let Waiting {
+        prompt,
+        gate,
+        reply,
+        deadline,
+        ..
+    } = waiting;
+    // The account may have been waited for.
+    let refused = match ready(shared, &prompt) {
+        Err(why) => Some(why),
+        Ok(()) => gate().err().map(NotWritten::Gate),
+    };
+    let refused = refused.or_else(|| (deadline <= Instant::now()).then_some(NotWritten::TooLate));
+    if let Some(why) = refused {
+        reply.tell(Outcome::NotWritten(why));
         return Ok(());
     }
     if !reply.stage.leave(WRITING) {
         return Ok(());
     }
+    let (session_id, id) = (prompt.session_id, prompt.command_id);
     (shared.handoff.written.lock()).insert((session_id.clone(), id.clone()));
     let open = Open { reply, deadline };
     (shared.handoff.live.lock().open).insert(session_id, (id, open));
     tokio::time::timeout(BROKER_FRAME_SEND_TIMEOUT, async {
-        writer.write_all(&frame).await?;
+        writer.write_all(frame).await?;
         writer.flush().await
     })
     .await
     .context("Machine broker prompt write timed out")??;
     Ok(())
+}
+
+struct Named {
+    session: String,
+    provider: String,
+    account: ProviderAccountId,
+    credential: Credential,
+}
+
+/// Run `action` while the account is usable and its key is there, and nobody can turn it
+/// off, revoke it or change its key.
+async fn with_account<F: Future<Output = anyhow::Result<()>> + Send>(
+    shared: &Shared,
+    of: &Named,
+    action: impl FnOnce() -> F + Send,
+) -> anyhow::Result<()> {
+    let generation = of.credential.auth_generation;
+    let key = || {
+        native_admission::vault(shared, &of.provider, &of.account, generation)
+            .context("portable_key_unavailable")
+    };
+    let store = shared.native_store.lock().clone();
+    let (machine, store) = store.context("no Store")?;
+    let (vault, scope) = key()?;
+    let serves = |account: &crate::store::provider_accounts::Account| {
+        account.provider_id == of.provider
+            || (vault.status(&account.provider_id))
+                .is_some_and(|own| own.authentication_scope == scope)
+    };
+    let account = AccountUse {
+        session: &of.session,
+        owner_user: &of.credential.owner_user,
+        account: &of.account,
+        machine: &machine,
+        provider: &of.provider,
+        auth_generation: generation,
+    };
+    let action = || async {
+        key()?;
+        action().await
+    };
+    store
+        .with_account_of_moved_session(account, serves, action)
+        .await
 }
 
 /// What the transport itself knows about the worker. It does not ask the Hub.
@@ -289,7 +382,7 @@ fn ready(shared: &Shared, prompt: &Handoff) -> Result<(), NotWritten> {
     if shared.protocol.load(Ordering::Acquire) < EPOCH_PROTOCOL {
         return Err(NotWritten::Unsupported("the Machine is too old"));
     }
-    supported(&prompt.provider, &prompt.account)?;
+    supported(prompt)?;
     (shared.account_admission.lock())
         .check(shared.machine_protocol, &prompt.provider, &prompt.account)
         .map_err(NotWritten::Unsupported)?;
@@ -313,6 +406,12 @@ fn ready(shared: &Shared, prompt: &Handoff) -> Result<(), NotWritten> {
     if launch.provider != prompt.provider || launch.provider_account_id != prompt.account {
         return busy("the worker has another account");
     }
+    if let Some(credential) = &prompt.credential
+        && (launch.provider_auth_generation != Some(credential.auth_generation)
+            || launch.provider_credential_auth_generation.is_some())
+    {
+        return busy("the worker has another sign-in");
+    }
     // One lock at a time.
     let resetting = shared.resetting.lock().contains(session);
     let starting = shared.config_startups.lock().contains(session);
@@ -328,14 +427,13 @@ fn ready(shared: &Shared, prompt: &Handoff) -> Result<(), NotWritten> {
     Ok(())
 }
 
-/// The credential of a named account is leased around the write, which is not done here.
-fn supported(provider: &str, account: &ProviderAccountId) -> Result<(), NotWritten> {
-    if !PROVIDERS.contains(&provider) {
+fn supported(prompt: &Handoff) -> Result<(), NotWritten> {
+    if !PROVIDERS.contains(&prompt.provider.as_str()) {
         return Err(NotWritten::Unsupported("this provider is not handed over"));
     }
-    if !account.is_default() {
+    if prompt.account.is_default() != prompt.credential.is_none() {
         return Err(NotWritten::Unsupported(
-            "named accounts are not handed over",
+            "a named account needs its sign-in, and the default one has none",
         ));
     }
     Ok(())
@@ -392,6 +490,9 @@ impl Awaiting {
 }
 
 impl Drop for Awaiting {
+    /// Takes back only what is not written yet. Afterwards nobody knows whether the
+    /// prompt arrived, so the next one is held back until the receipt or the deadline.
+    /// To open the way at once could send it beside an uncertain prompt.
     fn drop(&mut self) {
         self.stage.leave(WITHDRAWN);
     }
@@ -428,10 +529,10 @@ impl RemoteRuntime {
             return awaiting;
         }
         if !HANDED_OVER.lock().insert(prompt.command_id.clone()) {
-            reply.tell(Outcome::NotWritten(NotWritten::Repeated));
+            reply.tell(Outcome::Repeated);
             return awaiting;
         }
-        if let Err(why) = supported(&prompt.provider, &prompt.account) {
+        if let Err(why) = supported(&prompt) {
             reply.tell(Outcome::NotWritten(why));
             return awaiting;
         }

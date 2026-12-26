@@ -21,6 +21,7 @@ mod survivor;
 pub(super) use awaiting_evidence::{
     retain as retain_awaiting_evidence, retry as retry_awaiting_evidence,
 };
+pub(super) use portable::vault;
 use portable::{admit_portable_snapshot, portable_vault};
 pub(super) use snapshot_epochs::SnapshotAdmission;
 use snapshot_epochs::{
@@ -1490,7 +1491,7 @@ fn validate_delivery(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     mod survivor;
 
@@ -1509,10 +1510,10 @@ mod tests {
         .collect()
     }
 
-    const OWNER: &str = "0123456789abcdef0123456789abcdef";
+    pub const OWNER: &str = "0123456789abcdef0123456789abcdef";
 
     /// A migrated store with the owner user and an enrolled `hawk` Machine.
-    async fn fixture_store(root: &std::path::Path) -> crate::store::Store {
+    pub async fn fixture_store(root: &std::path::Path) -> crate::store::Store {
         let url = format!("sqlite://{}", root.join("db.sqlite3").display());
         let store = crate::store::Store::connect(&url, root.join("artifacts"))
             .await
@@ -1546,7 +1547,7 @@ mod tests {
         store
     }
 
-    fn meta(
+    pub fn meta(
         provider: &str,
         account: &crate::provider_account::ProviderAccountId,
         generation: u64,
@@ -1561,7 +1562,7 @@ mod tests {
         .unwrap()
     }
 
-    async fn persist(
+    pub async fn persist(
         store: &crate::store::Store,
         session: &crate::model::SessionMeta,
     ) -> Result<()> {

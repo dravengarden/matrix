@@ -22,14 +22,20 @@ pub(super) fn portable_vault(
     shared: &Shared,
     meta: &crate::model::SessionMeta,
 ) -> Option<(Arc<crate::provider_service::ProviderAuthService>, String)> {
-    let scope = shared
-        .provider_auth
-        .as_ref()?
-        .existing_account(&meta.provider_account_id)?;
-    let status = scope.status(&meta.provider)?;
-    meta.provider_auth_generation
-        .is_some_and(|generation| vault_admits(&status, generation))
-        .then_some((scope, status.authentication_scope))
+    let (provider, account) = (&meta.provider, &meta.provider_account_id);
+    vault(shared, provider, account, meta.provider_auth_generation?)
+}
+
+/// [`portable_vault`] by what a session has.
+pub(in crate::remote_runtime) fn vault(
+    shared: &Shared,
+    provider: &str,
+    account: &crate::provider_account::ProviderAccountId,
+    generation: u64,
+) -> Option<(Arc<crate::provider_service::ProviderAuthService>, String)> {
+    let scope = shared.provider_auth.as_ref()?.existing_account(account)?;
+    let status = scope.status(provider)?;
+    vault_admits(&status, generation).then_some((scope, status.authentication_scope))
 }
 
 #[allow(clippy::too_many_arguments)]
