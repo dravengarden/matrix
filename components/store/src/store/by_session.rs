@@ -131,6 +131,28 @@ pub(in crate::store) struct Stay<'a> {
 }
 
 impl Stay<'_> {
+    /// Read one part under the operation's guard. Compare its generation
+    /// in the same snapshot as its rows.
+    pub(in crate::store) async fn read_part<D: SessionDomain>(
+        &self,
+        session: &str,
+    ) -> Result<D::Rows> {
+        let (ledger, pool) = self.store.by_session::<D>()?;
+        let Some(generation) = self.side_of::<D>(session).await? else {
+            return D::read_main(&mut *sql::acquire(pool).await?, session).await;
+        };
+        let ledger = ledger.clone();
+        let session = session.to_owned();
+        spawn_blocking(move || {
+            ledger.read(|db| {
+                let tx = db.unchecked_transaction()?;
+                check::<D>(&tx, &session, &generation)?;
+                D::read(&tx, &session)
+            })
+        })
+        .await?
+    }
+
     /// The generation of the ledger's rows, or `None` if the main Store has the session.
     ///
     /// # Errors

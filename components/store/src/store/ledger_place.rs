@@ -417,6 +417,10 @@ pub(in crate::store) struct Places {
     pub(super) sessions: super::session_marks::AtStart,
     pub(super) machines: Place<super::machines::ledger::MachineTables>,
     pub(super) by_session: super::by_session::BySession,
+    #[cfg_attr(not(test), allow(dead_code, reason = "pending the final purge writer"))]
+    pub(super) worktree_proofs: Place<super::small_homes::Proofs>,
+    #[cfg_attr(not(test), allow(dead_code, reason = "pending fork registration"))]
+    pub(super) fork_receipts: Place<super::small_homes::Receipts>,
     /// The state directory of the configured Home, once a start has looked there.
     pub(super) directory: OnceLock<PathBuf>,
     #[cfg(test)]

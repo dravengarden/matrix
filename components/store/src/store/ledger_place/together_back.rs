@@ -140,6 +140,12 @@ async fn put(db: &mut sqlx::SqliteConnection, table: &Table) -> Result<()> {
     Ok(())
 }
 
+impl Table {
+    pub(in crate::store) async fn put_rows(&self, db: &mut sqlx::SqliteConnection) -> Result<()> {
+        put(db, self).await
+    }
+}
+
 impl Store {
     pub(in crate::store) async fn go_back<D: Back>(&self) -> Result<Returning<'_>> {
         let place = D::place(self).source.write().await;

@@ -94,6 +94,11 @@ pub mod experiments;
 pub mod in_flight_prompts;
 mod ledger_images;
 mod ledger_place;
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "no writer until session migration ends")
+)]
+mod small_homes;
 pub use in_flight_prompts::{
     InFlightPromptMutation, InFlightPromptOp, PersistedInFlightRow, PersistedInFlightState,
     apply_mutation_to_state, apply_op_to_state, encode_persisted_in_flight_state,
