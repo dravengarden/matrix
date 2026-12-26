@@ -8,6 +8,8 @@ use serde_json::json;
 use std::collections::BTreeMap;
 
 mod capacity;
+mod renewals;
+mod stops;
 #[cfg(test)]
 mod tests;
 
@@ -641,4 +643,40 @@ impl super::browser::Operations for Tables {
     fn confirm_retirement(tx: &Tx<'_>, owner: &str, slot: &str, hash: &str) -> Result<()> {
         confirm_retirement(tx, owner, slot, hash)
     }
+}
+
+// A route is a locator, never an admission. A dangling, cancelled or rebound
+// receipt cannot direct the caller to another owner.
+fn grant_route(db: &Connection, commitment: &str) -> Result<Option<(String, String)>> {
+    use super::super::grants::{Phase, Receipt};
+    let row = db
+        .query_row(
+            "SELECT r.owner_user_id,r.operation_id,g.value
+        FROM core_account_registry_provider_grant_routes r
+        LEFT JOIN core_account_registry_provider_account_grants g
+          ON g.owner_user_id=r.owner_user_id AND g.operation_id=r.operation_id
+        WHERE r.commitment=?",
+            [commitment],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((owner, id, raw)) = row else {
+        return Ok(None);
+    };
+    let receipt: Receipt = serde_json::from_str(&raw).map_err(|e| invalid("grant", &e))?;
+    ensure!(
+        !owner.is_empty()
+            && !id.is_empty()
+            && receipt.operation_id == id
+            && matches!(receipt.phase, Phase::Committed{generation} if receipt.expected_generation.checked_add(1)==Some(generation))
+            && receipt.commitment()? == commitment,
+        "invalid grant route"
+    );
+    Ok(Some((owner, id)))
 }

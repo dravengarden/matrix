@@ -500,3 +500,5 @@ fn registry_checks_secondary_journal_keys_before_either_choice() -> Result<()> {
     }
     Ok(())
 }
+
+mod helpers;
