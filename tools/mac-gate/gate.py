@@ -182,6 +182,16 @@ class Gate:
             raise RuntimeError(text[-1200:])
         return int(spent * 1000)
 
+    def daemon(self, env):
+        self.step = "nix-daemon"
+        begun = time.monotonic()
+        while self.run([str(NIX), "store", "info"], env)[0]:
+            if time.monotonic() - begun > 60:
+                for command in (["launchctl", "print", "system/org.nixos.nix-daemon"], ["tail", "/var/log/nix-daemon.log"]):
+                    self.notes.append(self.run(["sudo", *command], env)[1][-800:])
+                raise RuntimeError("the Nix daemon does not answer")
+            time.sleep(1)
+
     def actors(self, report):
         env = {
             "HOME": os.environ["HOME"],
@@ -189,6 +199,7 @@ class Gate:
             "TMPDIR": tempfile.gettempdir(),
             "PATH": f"{NIX.parent}:/usr/bin:/bin:/usr/sbin:/sbin",
             "NIX_CONFIG": "experimental-features = nix-command flakes",
+            "NIX_REMOTE": "daemon",
         }
         if not NIX.exists():
             install = [str(self.tool("nix")), "--daemon", "--yes", "--no-channel-add", "--no-modify-profile"]
@@ -202,6 +213,7 @@ class Gate:
                 self.timed("install-nix", install, env)
             finally:
                 os.umask(mask)
+        self.daemon(env)
         shell = [str(NIX), "develop", "./actors", "-c"]
         report["build_ms"] = self.timed("shell", [*shell, "true"], env)
         shutil.rmtree(ROOT / "actors/node_modules", ignore_errors=True)
