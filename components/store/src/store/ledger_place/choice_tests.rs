@@ -5,7 +5,6 @@ use futures::future::BoxFuture;
 use serde_json::{Value, json};
 
 use super::{
-    fences::refused,
     settle::{There, in_ledger},
     *,
 };
@@ -20,6 +19,8 @@ pub(in crate::store) struct Restored<D: Settle> {
     pub main: for<'a> fn(&'a Store) -> BoxFuture<'a, Result<()>>,
     /// What the ledger does after the move: that one ends, under the same ID.
     pub later: fn(&CoreTx<'_, D>) -> Result<()>,
+    /// What `read_main` reads besides the rows that move, of another domain.
+    pub also_reads: &'static [&'static str],
     /// Without any work that goes on.
     pub with: fn() -> D::With,
 }
@@ -47,10 +48,6 @@ pub(super) async fn move_out<D: Domain>(dir: &Path, store: &Store, ledger: &Ledg
     let floor = dir.join("floor");
     let text = json!({"schema": 1, "readerSchema": D::FORMAT}).to_string();
     std::fs::write(&floor, text).unwrap();
-    // The purge of a session takes its old rows along, but not while they move.
-    store.fence_deletions::<D>(D::GUARDED).await.unwrap();
-    let fenced = store.fence_moved::<D>(D::GUARDED, refused::<D>());
-    fenced.await.unwrap();
     let writes: &'static [u32] = Box::leak(Box::new([D::FORMAT]));
     let home = dir.join("home");
     let moved = store.move_domain::<D>(&home, ledger, &floor, writes);
@@ -91,6 +88,10 @@ pub(super) async fn settle<D: Settle>(store: &Store, keep: Keep, with: &D::With)
 /// A person can still go on with either side, also after a crash during the choice, and
 /// also without the ledger. Both sides stay readable.
 pub(in crate::store) async fn a_choice_always_works<D: Settle>(case: &Restored<D>) {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _ledger) = start::<D>(dir.path()).await;
+    (case.main)(&store).await.unwrap();
+    every_table_has_a_fence::<D>(dir.path(), &store, case.also_reads).await;
     for (keep, point) in [
         (Keep::Main, None),
         (Keep::Main, Some("after the choice is noted")),
@@ -182,4 +183,44 @@ async fn choose<D: Settle>(
         assert_eq!(store.place_of::<D>().await, DomainPlace::Home, "{name}");
         assert!(there.unwrap().rows == joined, "{name}");
     }
+}
+
+/// Without one of its tables a domain cannot read its rows. So each table of the main
+/// Store that this shows has to be in `main_tables`, or a change of it during a move is lost.
+pub(in crate::store) async fn every_table_has_a_fence<D: Domain>(
+    dir: &Path,
+    store: &Store,
+    also_reads: &[&str],
+) {
+    D::read_main(store).await.unwrap();
+    store.fence::<D>().await.unwrap();
+    let own = D::main_tables();
+    let db = Connection::open(dir.join("main.sqlite")).unwrap();
+    db.busy_timeout(Duration::from_secs(5)).unwrap();
+    // Nothing that names the table follows it to its other name.
+    let quiet = "PRAGMA synchronous=OFF; PRAGMA foreign_keys=OFF; PRAGMA legacy_alter_table=ON";
+    db.execute_batch(quiet).unwrap();
+    let tables: Vec<String> = {
+        let query = "SELECT name FROM pragma_table_list \
+             WHERE schema='main' AND type='table' AND name NOT LIKE 'sqlite_%'";
+        let mut query = db.prepare(query).unwrap();
+        let names = query.query_map([], |row| row.get(0)).unwrap();
+        names.collect::<Result<_, _>>().unwrap()
+    };
+    assert!(own.iter().all(|table| tables.contains(table)), "{own:?}");
+    let mut wrong = Vec::new();
+    for table in tables {
+        let rename = |from: &str, to: &str| {
+            let rename = format!("ALTER TABLE \"{from}\" RENAME TO \"{to}\"");
+            db.execute_batch(&rename).unwrap();
+        };
+        rename(&table, "away_for_a_moment");
+        let reads = D::read_main(store).await.is_err();
+        rename("away_for_a_moment", &table);
+        let known = own.contains(&table) || also_reads.contains(&&*table);
+        if reads != known {
+            wrong.push(table);
+        }
+    }
+    assert!(wrong.is_empty(), "{}: {wrong:?}", D::NAME);
 }
