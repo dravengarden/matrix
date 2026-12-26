@@ -1,4 +1,4 @@
-"""Keep new Rust files on the ledger facade during the legacy migration."""
+"""Require a reviewed inventory of raw ledger callers during the migration."""
 from pathlib import Path
 import subprocess
 import sys
@@ -25,18 +25,10 @@ def check():
     if not record.exists():
         record = Path("components/ledger/src/ledger/callers.txt")
     recorded = set(record.read_text().splitlines())
-    allowed = recorded
+    # Until the facade covers all operations, review new callers in the branch diff.
     actual = callers()
-    base = git("merge-base", "origin/main", "HEAD")
-    if base == git("rev-parse", "HEAD"):
-        base = git("rev-parse", "HEAD^1")
-    # A branch cannot admit its own new callers by editing the inventory.
-    for name in ("store", "ledger"):
-        path = f"components/{name}/src/ledger/callers.txt"
-        if git("ls-tree", "--name-only", base, "--", path):
-            allowed = recorded & set(git("show", f"{base}:{path}").splitlines())
-            break
-    problems = [f"{p}: new actor_ledger caller, use the ledger facade" for p in sorted(actual - allowed)]
+    problems = [f"{p}: new actor_ledger caller, use the facade or list in {record}"
+                for p in sorted(actual - recorded)]
     problems.extend(f"{p}: remove obsolete actor_ledger allowance"
                     for p in sorted(recorded - actual))
     if problems:

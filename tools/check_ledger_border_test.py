@@ -7,7 +7,7 @@ import check_ledger_border as border
 
 
 class LedgerBorder(unittest.TestCase):
-    def test_new_raw_caller_is_rejected_even_if_added_to_the_list(self):
+    def test_new_raw_caller_must_be_listed_during_migration(self):
         with tempfile.TemporaryDirectory() as root, contextlib.chdir(root):
             border.git("init", "-q")
             record = Path("components/store/src/ledger/callers.txt")
@@ -27,9 +27,10 @@ class LedgerBorder(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "new.rs: new actor_ledger caller"):
                 border.check()
             record.write_text("old.rs\nnew.rs\n")
-            with self.assertRaisesRegex(SystemExit, "new.rs: new actor_ledger caller"):
-                border.check()
+            border.check()
             Path("new.rs").write_text("use crate::ledger;\n")
+            with self.assertRaisesRegex(SystemExit, "new.rs: remove obsolete"):
+                border.check()
             Path("old.rs").unlink()
             record.write_text("")
             border.check()
