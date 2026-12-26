@@ -1,6 +1,22 @@
 //! The handler that sends the prompts of session actors, over the real gates,
 //! the real Hub, a real ledger and the Machine of these tests. Sessions of
 //! Claude do not leave through the lane, so their cases ask the handler itself.
+// A fresh ledger and broker per row. Keep the original test name as the
+// filter for all its cases and let the runner bound their concurrency.
+macro_rules! prompt_cases {
+    ($name:ident, $check:ident, $($case:ident => ($($arg:expr),*)),+ $(,)?) => {
+        mod $name {
+            use super::*;
+            $(
+                #[tokio::test]
+                async fn $case() {
+                    $check($($arg),*).await;
+                }
+            )+
+        }
+    };
+}
+
 mod after_restarts;
 mod approved_calls;
 mod evidence;
@@ -839,35 +855,35 @@ async fn cut(mut actors: Actors, machine: &Machine, at: At, how: End) {
 
 /// A process ends at each step. The next one sends nothing by itself, and
 /// what may have left never leaves again.
-#[tokio::test]
-async fn a_prompt_cut_at_any_step_is_never_sent_twice() {
-    for (at, how, left, stage) in [
-        (At::Stored, End::Crash, 0, None),
-        (At::Stored, End::Release, 0, None),
-        // Nobody can tell after a crash; a stop takes the command back.
-        (At::Waiting, End::Crash, 0, Some(Stage::Unconfirmed)),
-        (At::Waiting, End::Release, 0, None),
-        (At::Written, End::Crash, 1, Some(Stage::Unconfirmed)),
-        (At::Written, End::Release, 1, Some(Stage::Unconfirmed)),
-        (At::Accepted, End::Crash, 1, Some(Stage::Delivered)),
-        (At::Accepted, End::Release, 1, Some(Stage::Delivered)),
-    ] {
-        let directory = tempfile::tempdir().unwrap();
-        let machine = Machine::default();
-        let actors = ended_at(directory.path(), &machine, at, how, false).await;
-        actors.stage("s", stage).await;
-        let sent = machine.settled().await.len();
-        assert_eq!(sent, left, "{at:?} {how:?}: sent by a restart");
-        // The owner asks again. Only a prompt that never left does so now.
-        give(&actors.host, "s", "client/again", &drain()).await;
-        give(&actors.host, "s", "client/repeat", &submit("a")).await;
-        let expected = 1.min(left + usize::from(stage.is_none()));
-        let arrived = machine.wait_for(expected).await;
-        assert!(arrived, "{at:?} {how:?}: {}", actors.hub.explain().await);
-        let again = machine.settled().await;
-        assert_eq!(again.len(), expected, "{at:?} {how:?}");
-        actors.end(End::Release).await;
-    }
+prompt_cases! {
+    a_prompt_cut_at_any_step_is_never_sent_twice, check_cut,
+    stored_crash => (At::Stored, End::Crash, 0, None),
+    stored_release => (At::Stored, End::Release, 0, None),
+    // Nobody can tell after a crash; a stop takes the command back.
+    waiting_crash => (At::Waiting, End::Crash, 0, Some(Stage::Unconfirmed)),
+    waiting_release => (At::Waiting, End::Release, 0, None),
+    written_crash => (At::Written, End::Crash, 1, Some(Stage::Unconfirmed)),
+    written_release => (At::Written, End::Release, 1, Some(Stage::Unconfirmed)),
+    accepted_crash => (At::Accepted, End::Crash, 1, Some(Stage::Delivered)),
+    accepted_release => (At::Accepted, End::Release, 1, Some(Stage::Delivered)),
+}
+
+async fn check_cut(at: At, how: End, left: usize, stage: Option<Stage>) {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let actors = ended_at(directory.path(), &machine, at, how, false).await;
+    actors.stage("s", stage).await;
+    let sent = super::clock::drive(machine.settled()).await.len();
+    assert_eq!(sent, left, "{at:?} {how:?}: sent by a restart");
+    // The owner asks again. Only a prompt that never left does so now.
+    give(&actors.host, "s", "client/again", &drain()).await;
+    give(&actors.host, "s", "client/repeat", &submit("a")).await;
+    let expected = 1.min(left + usize::from(stage.is_none()));
+    let arrived = machine.wait_for(expected).await;
+    assert!(arrived, "{at:?} {how:?}: {}", actors.hub.explain().await);
+    let again = super::clock::drive(machine.settled()).await;
+    assert_eq!(again.len(), expected, "{at:?} {how:?}");
+    actors.end(End::Release).await;
 }
 
 /// One prompt of `session` that the actor decided to send, for the handler.
