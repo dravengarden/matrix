@@ -72,7 +72,7 @@ test-support = []
     replace(store, "full = [\n", 'full = [\n  "dep:matrix-ledger",\n')
     replace(store, 'test-support = [', 'test-support = ["matrix-ledger?/test-support", ')
     replace(store, '[dependencies]\n', '[dependencies]\nmatrix-ledger = { version = "0.1.0", path = "../ledger", optional = true }\n')
-    replace("Cargo.toml", '"components/store",', '"components/ledger", "components/store",')
+    replace("Cargo.toml", '"components/store", "components/wire",', '"components/ledger", "components/store", "components/wire",')
     lock = Path("Cargo.lock")
     package = next(p for p in tomllib.loads(lock.read_text())["package"] if p["name"] == "matrix-store")
     names = set(deps + dev)
