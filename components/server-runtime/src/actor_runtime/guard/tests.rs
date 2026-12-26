@@ -636,6 +636,47 @@ async fn an_alarm_about_the_writer_outlives_its_process() {
     assert_eq!(files.owed()["writer_works"], true);
 }
 
+/// The new process has a writer that has not committed anything. That it does not stand
+/// still says nothing, so the alarm of the process before stays open until it writes.
+#[tokio::test]
+async fn an_alarm_about_the_writer_does_not_end_before_the_next_process_writes() {
+    let (home, files) = (Home::new(), Files::new());
+    let go = home.block();
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    let receiver: Arc<dyn Receiver> = files.list.clone();
+    let before = Watchdog::new(home.ledger.clone(), Some(receiver), "home-1", nowhere());
+    let mut before = Watchdog {
+        stuck: Duration::from_millis(50),
+        ..before
+    };
+    before.pass(Instant::now()).await;
+    drop(go);
+    let told = files.incidents();
+    assert_eq!(told.len(), 1);
+    files.store(&told);
+
+    let next = Home::new();
+    let receiver: Arc<dyn Receiver> = Arc::new(list::List::new(files.directory.path()));
+    let mut after = Watchdog::new(next.ledger.clone(), Some(receiver), "home-1", nowhere());
+    // Somebody has it, so nothing is owed before its end.
+    for _ in 0..2 {
+        after.pass(Instant::now()).await;
+    }
+    for hours in 0..3 {
+        after.pass(Instant::now() + HOUR * hours).await;
+        assert_eq!(files.incidents(), [], "after {hours} hours");
+    }
+    next.raise(&row());
+    let ended = vec![(told[0].0.clone(), "resolved".to_owned())];
+    let written = async {
+        while files.incidents() != ended {
+            after.pass(Instant::now()).await;
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    };
+    tokio::time::timeout(LIMIT, written).await.unwrap();
+}
+
 /// The alarm of the process before may still be open outside.
 #[tokio::test]
 async fn a_new_process_says_that_the_writer_works_only_after_a_write() {

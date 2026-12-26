@@ -262,7 +262,7 @@ impl Hub {
             self.status(session_id),
             Some(Status::Exited | Status::Running)
         ) {
-            let (by, row, revive) = (queue::Drain::Automatic, Some(notice), true);
+            let (by, row, revive) = (queue::Drain::WorkerBack, Some(notice), true);
             self.tell_actor(session_id, Rule::Drain { by, row, revive });
         }
     }

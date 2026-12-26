@@ -82,7 +82,7 @@ fn head(state: &State, facts: (&Context, bool)) -> Option<ActorHead> {
     let refused = view.returned_head().is_some_and(|back| !back.passes);
     let sent = state.sent.iter().map(|sent| &sent.item);
     let notices = (state.queue.iter().chain(sent)).filter(|item| item.kind == Kind::Notice);
-    let by_itself = |revive| leaves(state, facts, Drain::Automatic, revive, &first.id);
+    let leaves = |by, revive| leaves(state, facts, by, revive, &first.id);
     Some(ActorHead {
         row: first.id.clone(),
         cmid: first.cmid.clone(),
@@ -91,10 +91,10 @@ fn head(state: &State, facts: (&Context, bool)) -> Option<ActorHead> {
         came_back: view.returned_head().is_some_and(|back| back.passes),
         refused,
         slow: false,
-        by_wake: refused && by_itself(true),
+        by_wake: refused && leaves(Drain::SlowRetry, true),
         // As maintenance does it in the Hub.
-        after_wait: leaves(state, facts, after, true, &first.id),
-        by_itself: by_itself(false),
+        after_wait: leaves(after, true),
+        by_itself: leaves(Drain::Automatic, false),
         awaits_target: state.requests.awaits_target,
         reason: view.returned_head().and_then(|back| back.reason.clone()),
         cut_off: state.cut_off(),

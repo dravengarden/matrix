@@ -49,10 +49,11 @@ async fn a_refused_notice_gets_ten_slow_tries_and_leaves_once() {
     }
     assert!(machine.settled().await.is_empty());
     machine.refuse_prompts(None);
-    let rule = Rule::Drain {
-        by: Drain::Requested,
-        row: None,
-        revive: true,
+    let id = state(&actors.host, "s").queue[0].id.clone();
+    let rule = Rule::SendNow {
+        id,
+        by: Origin::Owner,
+        command: None,
     };
     give(&actors.host, "s", "go on", &decide(rule, None)).await;
     assert!(machine.wait_for(1).await);
@@ -99,7 +100,7 @@ async fn a_refused_notice_waits_for_the_owner_and_keeps_its_tries() {
     // The last end of the waits is over: from now on the wait is a whole hour again.
     let source = &actors.hub.state().session_maintenance.actors;
     source.begin_slow_waits();
-    let sql = "UPDATE guard_balances SET at_ms=at_ms-30000 WHERE source='prompts'";
+    let sql = "UPDATE guard_balances SET at_ms=at_ms-30000 WHERE source IN ('prompts','left')";
     let ledger = actors.host.ledger();
     let later =
         ledger.core::<SessionTables, _>(WriteClass::Control, move |tx| Ok(tx.execute(sql, [])?));
@@ -112,6 +113,32 @@ async fn a_refused_notice_waits_for_the_owner_and_keeps_its_tries() {
     actors.stage("s", Some(Stage::Delivered)).await;
     hour(&actors).await;
     assert_eq!(machine.settled().await.len(), 2);
+    actors.end(End::Release).await;
+}
+
+/// Nothing holds the automatic prompts. A person's prompt passes the refused notice, is
+/// no try of it, and the notice leaves after its hour.
+#[tokio::test]
+async fn a_person_does_not_wait_behind_a_refused_notice() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let actors = storms::guarded(directory.path(), &machine).await;
+    refuse(&actors, &machine, "the worker takes no prompt").await;
+    machine.refuse_prompts(None);
+    storms::person_submits(&actors.host, "mine").await;
+    assert!(machine.wait_for(1).await, "{}", actors.hub.explain().await);
+    assert_eq!(machine.delivered()[0].id, "mine");
+    actors.stage("s", Some(Stage::Delivered)).await;
+    machine.finish("s");
+    actors.stage("s", None).await;
+    tokio::time::sleep(ROUNDS).await;
+    let kept = state(&actors.host, "s");
+    assert!(!kept.returned_head().unwrap().passes);
+    assert_eq!((offers(&actors), machine.settled().await.len()), (2, 1));
+    hour(&actors).await;
+    let left = machine.wait_for(2).await;
+    let now = state(&actors.host, "s");
+    assert!(left, "{now:?}\n{}", actors.hub.explain().await);
     actors.end(End::Release).await;
 }
 
@@ -167,7 +194,15 @@ async fn a_refused_notice_to_claude(first: First) {
     let machine = Machine::default();
     let actors = Actors::start(directory.path(), &machine).await;
     actors.hub.add_session("s").await;
-    begin(&actors.host, "s").await;
+    let of_claude = Command::Begin {
+        identity: Identity {
+            counts_restarts: true,
+            ..Identity::default()
+        },
+        status: Status::Exited,
+        settings: Settings::default(),
+    };
+    give(&actors.host, "s", "begin", &of_claude).await;
     maintain(&actors);
     let places = actors.hub.hub().dispatch_places();
     let all = u32::try_from(places.available_permits()).unwrap();
@@ -215,6 +250,14 @@ async fn a_refused_notice_to_claude(first: First) {
     }
     assert_eq!(offers(&actors), epoch, "offered again");
     refused();
+    // When the queue goes on, it is still offered, as it always was there.
+    let goes_on = Rule::Drain {
+        by: Drain::Automatic,
+        row: None,
+        revive: true,
+    };
+    give(&actors.host, "s", "goes on", &decide(goes_on, None)).await;
+    assert_eq!(offers(&actors), epoch + 1, "the queue goes on");
     assert!(machine.settled().await.is_empty());
     assert!(machine.asked_to_start().is_empty(), "a worker was started");
     actors.end(End::Release).await;

@@ -489,12 +489,14 @@ impl Watchdog {
     }
 
     /// It ends only after an hour without another stop, so a writer that stops again and
-    /// again is one alarm. After a restart, [`Look::Writer`] ends it.
+    /// again is one alarm. That of an earlier process ends only after a commit of this one,
+    /// which alone shows that the writer works; [`Look::Writer`] says the same.
     fn goes_on(&mut self, now: Instant) {
         let quiet = self
             .stood_still
             .is_none_or(|at| now.saturating_duration_since(at) >= HOUR);
-        if let Some(open) = self.open.as_ref().filter(|_| quiet && self.owed.is_none()) {
+        let works = quiet && self.ledger.has_written();
+        if let Some(open) = self.open.as_ref().filter(|_| works && self.owed.is_none()) {
             self.owed = Some(open.clone().ended(super::now_ms()));
         }
     }

@@ -255,7 +255,8 @@ counts as automatic.
   late one, changes nothing.
 - **After a release**, also of one session only, the automatic prompts of the whole account
   leave at least 30 s apart, for an hour and across restarts. Without this, all its sessions that waited would send at the same
-  moment. The pace of Claude accounts is older, stays as it is and applies too. A prompt that
+  moment. When the last one left is kept apart from the points for these 30 s: a refund, a
+  full balance or another release does not change it. The pace of Claude accounts is older, stays as it is and applies too. A prompt that
   may have arrived is not sent again.
 - **A change of the agent** takes the queue to a new session with a balance of its own. If
   something held the prompts that does not hold those of the new session as well, the new
@@ -263,10 +264,16 @@ counts as automatic.
   account. They wait there for the same button.
 - **The slow retry** of a refused notice (once an hour, ten times) goes on after a hold as
   before: other prompts that pass do not end its wait, and only a try that was sent counts.
-  Each notice has its own tries and hour while it is queued. The end of a turn or a change
-  of the queue does not send it. Beside the slow retry, only the return of its worker or
-  Machine does, and a person who asks for it. Sessions of Claude have no slow retry, so
-  there the end of a turn may send it, as before.
+  Each notice has its own tries and hour while it is queued. One rule of the session,
+  asked when a prompt is about to leave, says what sends it: its slow retry when that is due;
+  the return of its Machine, or of its worker from any stopped state to a running one; and a
+  person who asks for it. Nothing else does: no end of a turn, change of the queue, repeated
+  or stopped status, request of a program, or command that maintenance decided earlier.
+  Admission and the preview of maintenance use the same rule.
+- **For a person's prompt a refused notice is not there.** It passes it always, with a hold
+  or without. The stored order stays, and automatic prompts behind the notice wait with it.
+- Sessions of Claude have no slow retry, so nothing of the last two points applies there. A
+  refused notice leaves as it does in the Hub, also at the end of a turn.
 
 Every path that can carry a prompt, and when the limit covers it:
 
@@ -394,7 +401,8 @@ A second, independent task watches the writer in memory only: work that waits or
 the last successful commit. After 30 s without one its alarm is in the same file, also while
 the ledger cannot be read. It ends after an hour without another stop. After a restart of
 Matrix the control plane ends it, as soon as the file says that the new process has changed
-the ledger and committed that. A restart alone ends nothing: if nobody had taken the alarm yet, the new process reads it
+the ledger and committed that. The new process itself says that it is over only after such a
+commit; that its writer does not stand still is not enough. A restart alone ends nothing: if nobody had taken the alarm yet, the new process reads it
 from its own last list and goes on offering it, with the same incident. That alarm and its
 end always have a place in the list, however many others wait. If the whole process is dead, the
 missing health check is the alarm of the control plane.
@@ -569,6 +577,11 @@ Each protection has a test that fails when only that protection is taken out:
 | Hold that goes along | The agent changes while prompts are held: the message of the person leaves, the held prompt waits in the new session |
 | Tries of a refused notice | Twelve hours with a hold use up no try; after the release it leaves once |
 | End of a turn is no try | A person's prompt passes a refused notice and the hold ends: the end of that turn, a pause and a repeated status send nothing |
+| One rule for a refused notice | All pairs of 14 causes and 3 kinds of head, for notices and prompts, with Claude and without: exactly four causes send a refused notice |
+| Judged at the actor | Maintenance decides, the Machine refuses, the late command comes: nothing leaves |
+| A person passes it | No hold: the person's prompts leave at once and at the end of each turn, the order stays, the automatic one behind the notice waits |
+| Commit before the end of the writer's alarm | The new process has committed nothing: the alarm stays open for hours, and ends after a write |
+| Time of the last departure | The only prompt after a release is refunded and the process starts again: the next one of the account still waits its 30 s |
 | Own hold beside that of the account | The hold of the new account is released elsewhere: the session that brought its own still waits |
 | Tries of each notice | Two refused notices take turns at the head for 100 hours: ten tries each |
 | Number of the holds | A hold comes beside another and then replaces it: three different numbers |

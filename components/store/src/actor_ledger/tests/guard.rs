@@ -626,7 +626,10 @@ fn automatic_prompts_wait_for_the_owner_by_session_and_account() -> Result<()> {
         assert_eq!(home.release_prompts(&other, &ids)?, 0, "of somebody else");
         assert_eq!(home.release_prompts(&one[0], &ids)?, 2);
         assert_eq!(home.release_prompts(&one[0], &ids)?, 0, "twice is once");
-        // They go on one after another, and none is left behind.
+        // They go on one after another, also after the last one before the release, and
+        // none is left behind.
+        assert_eq!(leave(&mut home, &one, "at once")?, 0);
+        earlier(&home, 30_000)?;
         assert!(prompt_holds(&home.db, &one[0])?.is_empty());
         let mut went = 0;
         while leave(&mut home, &one, &format!("d{went}-"))? == 1 {
@@ -642,7 +645,8 @@ fn automatic_prompts_wait_for_the_owner_by_session_and_account() -> Result<()> {
 
 /// Each balance is this much older.
 fn earlier(home: &HomeWriter, ms: i64) -> Result<()> {
-    let sql = "UPDATE guard_balances SET at_ms=at_ms-? WHERE source IN ('prompts','released')";
+    let sql =
+        "UPDATE guard_balances SET at_ms=at_ms-? WHERE source IN ('prompts','left','released')";
     home.db.execute(sql, [ms])?;
     Ok(())
 }
@@ -671,6 +675,7 @@ fn released_sessions_of_an_account_do_not_send_together() -> Result<()> {
         }
         Ok(went)
     };
+    earlier(&home, 30_000)?;
     assert_eq!(went(&mut home, "c")?, 1);
     // A restart is no way around it.
     drop(home);
@@ -710,6 +715,37 @@ fn a_prompt_that_was_not_sent_is_paid_back_once() -> Result<()> {
     home.core::<Prompts, _>(|tx| tx.prompt_ended("b", false))?;
     home.core::<Prompts, _>(|tx| tx.prompt_ended("b", true))?;
     assert_eq!(used(&home), 1);
+    Ok(())
+}
+
+/// The first prompt after a release certainly did not arrive, so its point is back and
+/// nothing is used. The next one still waits for its time, also after a restart.
+#[test]
+fn a_refund_and_a_restart_forget_no_departure() -> Result<()> {
+    let dir = tempdir()?;
+    let mut home = open(dir.path())?;
+    home.install_core::<Prompts>()?;
+    home.enforce_guard()?;
+    let (one, two) = (payer("one", "codex"), payer("two", "codex"));
+    // The hold of the account, whose balance the release empties.
+    assert_eq!(leave(&mut home, &[one.clone(), two.clone()], "a")?, 60);
+    let held = prompt_holds(&home.db, &one)?;
+    assert_eq!(home.release_prompts(&one, &[held[0].id])?, 1);
+    earlier(&home, 30_000)?;
+    assert!(one_leaves(&mut home, &one, "b")?);
+    home.core::<Prompts, _>(|tx| tx.prompt_ended("b", true))?;
+    let used = "SELECT max(used) FROM guard_balances
+        WHERE source='prompts' AND actor LIKE 'account:%'";
+    assert_eq!(scalar(&home, used), 0);
+    assert!(!one_leaves(&mut home, &two, "c")?, "after the refund");
+    drop(home);
+    let mut home = open(dir.path())?;
+    home.install_core::<Prompts>()?;
+    assert!(!one_leaves(&mut home, &two, "c")?, "after the restart");
+    earlier(&home, 29_000)?;
+    assert!(!one_leaves(&mut home, &two, "c")?, "too early");
+    earlier(&home, 1_000)?;
+    assert!(one_leaves(&mut home, &two, "c")?);
     Ok(())
 }
 
@@ -796,6 +832,7 @@ fn a_late_refund_gives_a_new_balance_nothing() -> Result<()> {
     assert_eq!(leave(&mut home, &all, "old")?, 60);
     let held = prompt_holds(&home.db, &all[0])?;
     assert_eq!(home.release_prompts(&all[0], &[held[0].id])?, 1);
+    earlier(&home, 30_000)?;
     let third = payer("three", "codex");
     assert!(one_leaves(&mut home, &third, "new")?);
     let used = |home: &HomeWriter, of: &str| {

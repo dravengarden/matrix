@@ -13,6 +13,10 @@ use crate::actor_ledger::{CoreTables, CoreTx, HomeWriter};
 pub(super) const SOURCE: &str = "prompts";
 /// Marks for an hour that the owner let the automatic prompts of a key go on.
 const RELEASED: &str = "released";
+const RELEASED_MS: i64 = 3_600_000;
+/// When the last one of a key left. Apart from what it has used: a refund, a full balance
+/// or a release does not change when that was.
+const LEFT: &str = "left";
 /// Meanwhile those of an account leave this far apart, as the prompts of Packs do.
 /// Without it each session that waited would send at the same moment.
 const SPACING_MS: i64 = 30_000;
@@ -54,6 +58,11 @@ impl PromptPayer {
             session: actor,
             account,
         }
+    }
+
+    /// Whose prompts leave one after another.
+    fn last(&self) -> &str {
+        self.account.as_deref().unwrap_or(&self.session)
     }
 
     fn keys(&self) -> impl Iterator<Item = &str> {
@@ -115,12 +124,12 @@ pub fn only_held_before(db: &Connection, from: &PromptPayer, to: &PromptPayer) -
     Ok(!prompt_holds(db, from)?.iter().all(known))
 }
 
-/// Remember a release, in its own commit. A full balance takes an hour to be
-/// forgotten, and so does this.
-fn released(tx: &Connection, key: &str, now: i64) -> Result<()> {
+/// Remember for `ms` that this happened to `key`, in the commit in which it does. It is
+/// forgotten like a balance that is full by then, see [`super::forget_full`].
+fn remember(tx: &Connection, key: &str, what: &str, ms: i64, now: i64) -> Result<()> {
     let now = time(tx, now)?;
     tx.prepare_cached("INSERT OR REPLACE INTO guard_balances VALUES(?,?,?,?,0)")?
-        .execute(params![key, RELEASED, 12 * super::POINT, now])?;
+        .execute(params![key, what, 12 * ms, now])?;
     Ok(())
 }
 
@@ -137,10 +146,9 @@ fn spaced(db: &Connection, payer: &PromptPayer, now: i64) -> Result<bool> {
     };
     let mut recent = false;
     for key in payer.keys() {
-        recent |= within(key, RELEASED, 3_600_000)?;
+        recent |= within(key, RELEASED, RELEASED_MS)?;
     }
-    let last = payer.account.as_deref().unwrap_or(&payer.session);
-    Ok(recent && within(last, SOURCE, SPACING_MS)?)
+    Ok(recent && within(payer.last(), LEFT, SPACING_MS)?)
 }
 
 impl HomeWriter {
@@ -166,7 +174,7 @@ impl HomeWriter {
         }
         if !held.is_empty() {
             for key in payer.keys() {
-                released(&tx, key, now)?;
+                remember(&tx, key, RELEASED, RELEASED_MS, now)?;
             }
         }
         tx.commit()?;
@@ -204,6 +212,7 @@ impl<D: CoreTables> CoreTx<'_, D> {
             return Err(GuardRefused.into());
         }
         let now = now_ms();
+        remember(self, payer.last(), LEFT, SPACING_MS, now)?;
         let session = charge(self, &payer.session, now)?;
         let account = payer.account.as_deref();
         let of_account = account.map(|key| charge(self, key, now)).transpose()?;

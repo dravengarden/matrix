@@ -69,7 +69,7 @@ fn automatic(id: &str) -> Command {
 /// The last prompt left half a minute ago.
 async fn later(desk: &Desk) {
     let ledger = desk.host.ledger();
-    let sql = "UPDATE guard_balances SET at_ms=at_ms-30000 WHERE source='prompts'";
+    let sql = "UPDATE guard_balances SET at_ms=at_ms-30000 WHERE source IN ('prompts','left')";
     let passed =
         ledger.core::<SessionTables, _>(WriteClass::Control, move |tx| Ok(tx.execute(sql, [])?));
     passed.await.unwrap();
@@ -210,6 +210,55 @@ async fn a_person_behind_a_held_prompt_is_offered_and_the_order_stays() {
         Some("mine")
     );
     assert_eq!(&desk.state().queue[0].id, held);
+    desk.host.shutdown().await.unwrap();
+}
+
+/// Maintenance decided about a notice before the Machine refused it. The actor judges the
+/// late command by what is there now.
+#[tokio::test]
+async fn a_late_command_of_maintenance_sends_no_refused_notice() {
+    let mut desk = Desk::new("codex").await;
+    let mut notice = automatic("call-notice:n");
+    if let Command::Decide {
+        rule: Rule::Submit { new, .. },
+        ..
+    } = &mut notice
+    {
+        new.kind = Kind::Notice;
+    }
+    desk.tell(&from_the_worker(Rule::Pause { on: true })).await;
+    desk.tell(&notice).await;
+    let mut resume = from_the_worker(Rule::Pause { on: false });
+    if let Command::Decide { open, .. } = &mut resume {
+        *open = false;
+    }
+    desk.tell(&resume).await;
+    let queues = Queues::new(Arc::clone(&desk.host), SCOPE.to_owned(), desk.hub().clone());
+    let head = queues.heads().await.unwrap().remove(ACTOR).unwrap();
+    let head = head.unwrap();
+    assert!(head.by_itself && !head.refused);
+    let late = head.drain(ACTOR, false);
+    let also_late = head.drain(ACTOR, true);
+
+    assert!(queues.go_on(late.clone()).await.unwrap());
+    let returned = Rule::Returned {
+        epoch: desk.state().sent.unwrap().epoch,
+        keeps_request: false,
+        passes: false,
+        reason: None,
+    };
+    desk.worker(returned).await;
+    assert_eq!(desk.state().queue[0].id, late.row);
+    for late in [late, also_late] {
+        assert!(!queues.go_on(late).await.unwrap());
+    }
+    assert_eq!(desk.scalar(EFFECTS), 1);
+    // Maintenance sees the same rule, and only the slow retry offers it.
+    let head = queues.heads().await.unwrap().remove(ACTOR).unwrap();
+    let head = head.unwrap();
+    assert!(head.refused && head.by_wake && !head.by_itself && !head.after_wait);
+    assert!(queues.go_on(head.drain(ACTOR, false)).await.unwrap());
+    assert_eq!(desk.scalar(EFFECTS), 2);
     desk.host.shutdown().await.unwrap();
 }
 

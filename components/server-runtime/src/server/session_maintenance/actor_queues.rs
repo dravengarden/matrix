@@ -28,8 +28,7 @@ pub struct ActorHead {
     pub refused: bool,
     /// Its hour is over, so it takes part in this round.
     pub slow: bool,
-    /// The rules let a refused one leave if it may also wake its session, as when the
-    /// Machine of a notice returns.
+    /// The rules let a refused one leave when its slow retry is due.
     pub by_wake: bool,
     /// The rules of the session let it leave when what it waits for is there.
     pub after_wait: bool,
@@ -87,14 +86,15 @@ impl ActorHead {
         crate::core::Asked::of(self.cmid.as_deref(), None)
     }
 
-    pub(super) fn drain(&self, session: &str, waits: bool) -> ActorDrain {
+    pub(in crate::server) fn drain(&self, session: &str, waits: bool) -> ActorDrain {
         ActorDrain {
             session: session.to_owned(),
             row: self.row.clone(),
-            by: match (self.requested, waits) {
-                (true, _) => Drain::RepeatedRequest,
-                (false, true) if !self.refused => Drain::Retry,
-                (false, _) => Drain::Automatic,
+            by: match (self.requested, self.refused, waits) {
+                (true, _, _) => Drain::RepeatedRequest,
+                (false, true, _) => Drain::SlowRetry,
+                (false, false, true) => Drain::Retry,
+                (false, false, false) => Drain::Automatic,
             },
             revive: self.requested || waits || self.refused,
         }

@@ -59,7 +59,7 @@ fn held_prompts_wait_for_the_owner_in_the_new_session_as_well() {
 
         let ids = holds().iter().map(|hold| hold.id).collect();
         host.release_prompts(payer(id), ids).unwrap();
-        let sql = "UPDATE guard_balances SET at_ms=at_ms-30000 WHERE source='prompts'";
+        let sql = "UPDATE guard_balances SET at_ms=at_ms-30000 WHERE source IN ('prompts','left')";
         let later = ledger
             .core::<SessionTables, _>(WriteClass::Control, move |tx| Ok(tx.execute(sql, [])?));
         later.await.unwrap();

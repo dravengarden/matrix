@@ -61,8 +61,12 @@ fn idle() -> State {
 }
 
 fn drain(row: &str) -> Command {
+    drain_by(Drain::Automatic, row)
+}
+
+fn drain_by(by: Drain, row: &str) -> Command {
     Command::Drain {
-        by: Drain::Automatic,
+        by,
         row: Some(row.to_owned()),
         revive: false,
     }
@@ -288,7 +292,7 @@ fn a_refused_notice_stays_refused_until_it_leaves() {
 
     let removed = Command::RemoveQueued { id: "n".to_owned() };
     assert!(decide(&state, true, removed).state.still_refused.is_empty());
-    let left = decide(&state, false, drain("n"));
+    let left = decide(&state, false, drain_by(Drain::SlowRetry, "n"));
     assert_eq!(sent(&left), Some("n"));
     assert!(left.state.still_refused.is_empty() && left.state.came_back.is_none());
 }
@@ -355,7 +359,8 @@ fn the_end_of_a_turn_is_no_try_of_a_refused_notice() {
             Some("n")
         );
         // What maintenance does after its hour, and what a person may do at any time.
-        assert_eq!(sent(&decide(&state, false, drain("n"))), Some("n"));
+        let slow = drain_by(Drain::SlowRetry, "n");
+        assert_eq!(sent(&decide(&state, false, slow)), Some("n"));
         let now = Command::SendNow {
             id: "n".to_owned(),
             by: Origin::Owner,
