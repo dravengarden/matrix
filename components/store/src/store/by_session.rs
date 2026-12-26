@@ -66,6 +66,14 @@ pub(in crate::store) trait SessionDomain: CoreTables {
         session: &str,
         rows: &Self::Rows,
     ) -> impl Future<Output = Result<()>> + Send;
+    /// Main rows without a cascading foreign key need explicit cleanup
+    /// in the transaction removing the marks of a confirmed purge.
+    fn purge_main(
+        _db: &mut sqlx::SqliteConnection,
+        _session: &str,
+    ) -> impl Future<Output = Result<()>> + Send {
+        std::future::ready(Ok(()))
+    }
     /// Every row of the ledger, sorted.
     fn read(db: &Connection, session: &str) -> Result<Self::Rows>;
     /// The ledger has none of the session yet.
@@ -137,6 +145,40 @@ pub struct Stay<'a> {
 }
 
 impl Stay<'_> {
+    /// Resolve an index key to a candidate ID only. A hit still needs
+    /// side_of and Here::rows. An unresolved move can hide a missing hit.
+    async fn indexed_session<D: SessionDomain>(
+        &self,
+        lookup: impl FnOnce(&Connection) -> Result<Option<String>> + Send + 'static,
+    ) -> Result<Option<String>> {
+        let ledger = self.store.by_session::<D>()?.0.clone();
+        let home = self
+            .store
+            .moved
+            .directory
+            .get()
+            .context("the Home is not open")?
+            .clone();
+        let found = spawn_blocking(move || {
+            ledger.read(|db| {
+                let tx = db.unchecked_transaction()?;
+                ensure!(
+                    !ledger_restored_since(&tx, &home, recorded_restore(&tx)?)?,
+                    "{OLDER_COPY}"
+                );
+                lookup(&tx)
+            })
+        })
+        .await??;
+        if found.is_none() {
+            // A missing destination in a restored file is not proof of absence.
+            for id in self.store.known_sessions::<D>().await? {
+                self.side_of::<D>(&id).await?;
+            }
+        }
+        Ok(found)
+    }
+
     /// The rows in the ledger, or `None` if the main Store has the session.
     ///
     /// # Errors
@@ -550,9 +592,8 @@ impl Store {
     }
 
     /// The last thing of a purge, once the ledger has nothing of these sessions.
-    pub(in crate::store) async fn forget_session_marks(
+    pub(in crate::store) async fn forget_session_marks<D: SessionDomain>(
         &self,
-        domain: &str,
         sessions: &BTreeSet<String>,
     ) -> Result<()> {
         let StorageBackend::Sqlite(db) = &self.backend else {
@@ -560,20 +601,9 @@ impl Store {
         };
         let mut tx = sql::immediate(&db.pool, "by_session::purge").await?;
         for session in sessions {
-            put_mark(&mut tx, &format!("{domain}:{session}"), None).await?;
-            put_mark(&mut tx, &format!("choice:{domain}:{session}"), None).await?;
-            // Settings have no session foreign key. Remove the stale copies
-            // only with the marks, after the ledger purge has committed.
-            if domain == session_context_home::ContextTables::NAME {
-                session_context_home::ContextTables::write_main(
-                    &mut tx,
-                    session,
-                    &Default::default(),
-                )
-                .await?;
-                #[cfg(test)]
-                faults::hit("inside context cleanup")?;
-            }
+            put_mark(&mut tx, &name::<D>(session), None).await?;
+            put_mark(&mut tx, &choice::<D>(session), None).await?;
+            D::purge_main(&mut tx, session).await?;
         }
         sql::commit(tx).await?;
         Ok(())

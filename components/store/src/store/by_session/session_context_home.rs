@@ -84,6 +84,13 @@ impl SessionDomain for ContextTables {
         Ok(())
     }
 
+    async fn purge_main(db: &mut sqlx::SqliteConnection, session: &str) -> Result<()> {
+        Self::write_main(db, session, &Stored::default()).await?;
+        #[cfg(test)]
+        faults::hit("inside context cleanup")?;
+        Ok(())
+    }
+
     fn read(db: &Connection, session: &str) -> Result<Stored> {
         Ok(db.query_row(
             "SELECT fork,context FROM core_session_context_rows WHERE session=?",
@@ -224,36 +231,39 @@ impl Stay<'_> {
         Ok(self.side_of::<ContextTables>(session).await?.map(Here))
     }
 
-    /// A fork receipt belongs to its destination. Enumerate just placement
-    /// metadata, then ask each destination's handle for its own receipt.
-    /// A doubtful destination must never look like permission to retry.
+    /// The index identifies a candidate. Only its handle can give us the receipt.
     pub async fn moved_fork(
         &self,
         source: &str,
         operation: &str,
     ) -> Result<Option<(String, Stored)>> {
-        for id in self.store.known_sessions::<ContextTables>().await? {
-            let Some(here) = self.session_context(&id).await? else {
-                continue;
-            };
-            let (from, op) = (source.to_owned(), operation.to_owned());
-            let found = here
-                .0
-                .rows(move |db, session| {
-                    let query = "SELECT EXISTS(SELECT 1 FROM core_session_context_rows
-                    WHERE session=? AND fork IS NOT NULL
-                    AND json_extract(fork,'$.source_session_id')=?
-                    AND json_extract(fork,'$.operation')=?)";
-                    let same: bool =
-                        db.query_row(query, params![session, from, op], |row| row.get(0))?;
-                    same.then(|| ContextTables::read(db, session)).transpose()
-                })
-                .await?;
-            if let Some(rows) = found {
-                return Ok(Some((id, rows)));
-            }
-        }
-        Ok(None)
+        let (from, op) = (source.to_owned(), operation.to_owned());
+        let id = self
+            .indexed_session::<ContextTables>(move |db| {
+                if !has_table(db, "core_session_context_rows")? {
+                    return Ok(None);
+                }
+                let query = "SELECT session FROM core_session_context_rows
+                INDEXED BY core_session_context_operations WHERE fork IS NOT NULL
+                AND json_extract(fork,'$.source_session_id')=?
+                AND json_extract(fork,'$.operation')=?";
+                Ok(db
+                    .query_row(query, params![from, op], |row| row.get(0))
+                    .optional()?)
+            })
+            .await?;
+        let Some(id) = id else { return Ok(None) };
+        let here = self
+            .session_context(&id)
+            .await?
+            .context("fork destination is not here")?;
+        let rows = here.rows().await?;
+        let receipt = value(&rows.fork)?;
+        ensure!(
+            receipt["source_session_id"] == source && receipt["operation"] == operation,
+            "fork changed"
+        );
+        Ok(Some((id, rows)))
     }
 }
 

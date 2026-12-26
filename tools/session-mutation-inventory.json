@@ -1894,12 +1894,14 @@
     "main:update:background_commands:$backend::confirm_background_command_cleanup:0381e07bd3b66060": 1
   },
   "components/store/src/store/by_session.rs": {
-    "call:write_main": 2,
+    "call:purge_main": 1,
+    "call:write_main": 1,
     "ordering:sessions": 2,
     "main:create trigger:{text}:fence:c55103ccf4120110": 1,
     "main:drop trigger if exists:{named}:fence:e51bf9639fece36a": 1
   },
   "components/store/src/store/by_session/session_context_home.rs": {
+    "call:write_main": 1,
     "sql:delete_from:settings": 1,
     "sql:insert_into:settings": 1,
     "main:delete from:settings:ContextTables::write_main:96ada9da35d0665e": 1,

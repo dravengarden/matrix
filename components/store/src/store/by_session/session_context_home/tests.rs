@@ -150,6 +150,52 @@ async fn record_restore(ledger: &Ledger) -> Result<()> {
 }
 
 #[tokio::test]
+async fn fork_index_finds_only_the_destination_and_checks_its_ownership() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path();
+    let (store, _ledger) = start(dir).await;
+    assert!(
+        store
+            .sessions_stay()
+            .await
+            .moved_fork("source", "s")
+            .await?
+            .is_none()
+    );
+    fill(&CASE, &store, "s").await;
+    (CASE.ends)(&store, "s").await?;
+    let before = kept::<ContextTables>(&store, "s").await;
+    move_there::<ContextTables>(&store, dir, "s", true).await?;
+    {
+        let stay = store.sessions_stay().await;
+        assert!(stay.moved_fork("other", "s").await?.is_none());
+        assert!(stay.moved_fork("source", "other").await?.is_none());
+    }
+    // An unrelated hold must not hide a receipt. A miss cannot authorize
+    // another fork while a restored file could have lost its destination.
+    store.change_mark::<ContextTables>("a", Some(DOUBT)).await?;
+    {
+        let stay = store.sessions_stay().await;
+        assert!(stay.session_context("a").await.is_err());
+        assert_eq!(
+            stay.moved_fork("source", "s").await?,
+            Some(("s".into(), before))
+        );
+        assert!(stay.moved_fork("source", "missing").await.is_err());
+    }
+    store.change_mark::<ContextTables>("s", Some(DOUBT)).await?;
+    assert!(
+        store
+            .sessions_stay()
+            .await
+            .moved_fork("source", "s")
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_new_session_after_a_restore_can_move_restart_and_return() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let dir = tmp.path();
@@ -180,6 +226,8 @@ async fn a_new_session_after_a_restore_can_move_restart_and_return() -> Result<(
         let live: i64 = file.query_row("PRAGMA application_id", [], |r| r.get(0))?;
         file.pragma_update(None, "application_id", crate::file_origin::SNAPSHOT_ID)?;
         assert!(here.rows().await.is_err());
+        assert!(stay.moved_fork("source", "s").await.is_err());
+        assert!(stay.moved_fork("source", "missing").await.is_err());
         assert!(here.0.change(|_, _| Ok(())).await.is_err());
         let joined = ledger
             .core::<SessionTables, _>(WriteClass::Control, move |tx| here.within(tx))

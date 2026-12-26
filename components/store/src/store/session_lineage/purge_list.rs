@@ -7,6 +7,7 @@
 use std::collections::BTreeSet;
 
 use anyhow::Result;
+use futures::future::BoxFuture;
 use tokio::task::spawn_blocking;
 
 use crate::{
@@ -33,13 +34,15 @@ pub(in crate::store) trait SessionRows: Domain {
 /// Its ledger, and the domain does not move as long as the first is held.
 type Open<'a> = (Box<dyn Send + 'a>, Ledger);
 
+type ClearMarks = for<'a> fn(&'a Store, &'a BTreeSet<String>) -> BoxFuture<'a, Result<()>>;
+
 struct Entry {
     name: &'static str,
     open: fn(&Store) -> Option<Open<'_>>,
     sessions: fn(&Connection) -> Result<Vec<String>>,
     forget: fn(&CoreTx<'_, SessionTables>, &str) -> Result<()>,
     /// Each session has marks of its own in the main Store, see `by_session`.
-    marks: bool,
+    marks: Option<ClearMarks>,
     #[cfg(test)]
     part: fn() -> &'static str,
 }
@@ -83,7 +86,7 @@ const fn entry<D: SessionRows>() -> Entry {
             }
             Ok(())
         },
-        marks: false,
+        marks: None,
         #[cfg(test)]
         part: std::any::type_name::<D>,
     }
@@ -98,7 +101,7 @@ const fn one_by_one<D: SessionDomain>() -> Entry {
         },
         sessions: |db| by_session::sessions(db, D::NAME),
         forget: |tx, session| by_session::forget(&tx.of::<D>(), session),
-        marks: true,
+        marks: Some(|store, gone| Box::pin(store.forget_session_marks::<D>(gone))),
         #[cfg(test)]
         part: std::any::type_name::<D>,
     }
@@ -107,7 +110,7 @@ const fn one_by_one<D: SessionDomain>() -> Entry {
 /// The name and the type of every part whose sessions move one by one.
 #[cfg(test)]
 pub(in crate::store) fn one_by_one_parts() -> Vec<(&'static str, &'static str)> {
-    let parts = DOMAINS.iter().filter(|domain| domain.marks);
+    let parts = DOMAINS.iter().filter(|domain| domain.marks.is_some());
     let parts = parts.map(|domain| (domain.name, (domain.part)()));
     parts
         .map(|(name, part)| (name, part.rsplit("::").next().unwrap_or(part)))
@@ -156,7 +159,7 @@ impl Store {
             };
             let look = ledger.clone();
             let mut sessions = spawn_blocking(move || look.read(domain.sessions)).await??;
-            if domain.marks {
+            if domain.marks.is_some() {
                 sessions.extend(self.marked_sessions(domain.name).await?);
                 sessions.sort_unstable();
                 sessions.dedup();
@@ -185,9 +188,9 @@ impl Store {
                     Ok(gone)
                 })
                 .await?;
-            if domain.marks {
+            if let Some(clear) = domain.marks {
                 // Only now, or the rest in the ledger would look like that of another line.
-                self.forget_session_marks(domain.name, &gone).await?;
+                clear(self, &gone).await?;
             }
             forgotten += gone.len();
         }
