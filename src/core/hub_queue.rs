@@ -411,6 +411,10 @@ impl Hub {
         retry: bool,
         command: Option<&str>,
     ) {
+        // Nobody asked: every change of a status and every end of a turn comes here.
+        if !manual && trigger.is_none() && self.actor_has_all_rows(session_id) {
+            return;
+        }
         if self.refuses_actor(session_id, None) {
             return;
         }

@@ -122,6 +122,13 @@ impl Hub {
         self.is_actor_session(session_id)
     }
 
+    /// The same, and the queue of the Hub is empty as it should be. A row that was left
+    /// there would never leave.
+    pub(in crate::core) fn actor_has_all_rows(&self, session_id: &str) -> bool {
+        let left = |s: &Session| !s.queue.is_empty();
+        self.actor_has_rows(session_id) && self.inspect_session(session_id, left) != Some(true)
+    }
+
     /// For a comparison: the Hub keeps its own queue beside that of the actor,
     /// and still reports what its worker does.
     #[cfg(test)]

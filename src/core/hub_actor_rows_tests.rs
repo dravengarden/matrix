@@ -251,6 +251,63 @@ async fn no_command_of_the_hub_touches_the_rows_of_an_actors_session() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+#[derive(Clone, Default)]
+struct Lines(std::sync::Arc<parking_lot::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Lines {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A status changes many times in a turn, and the log is for what somebody asked.
+#[tokio::test]
+async fn only_a_change_that_was_asked_for_or_a_row_left_behind_is_logged() {
+    let hub = Hub::new();
+    let (tx, mut rx) = mpsc::channel(8);
+    hub.set_dispatch_tx(tx);
+    hub.create_local_session(
+        S.to_owned(),
+        "codex".to_owned(),
+        "/tmp".to_owned(),
+        "t".to_owned(),
+        SessionOrigin::Web,
+        false,
+    );
+    hub.show_actor(S, Some(ActorView::default()));
+    let logged = |act: &dyn Fn()| {
+        let lines = Lines::default();
+        let writer = lines.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .finish();
+        tracing::subscriber::with_default(subscriber, act);
+        let log = String::from_utf8(lines.0.lock().clone()).unwrap();
+        log.matches("refused a change of the Hub's queue").count()
+    };
+    let turn = || {
+        for status in [
+            Status::Starting,
+            Status::Running,
+            Status::Busy,
+            Status::Running,
+        ] {
+            hub.set_status(S, status, None);
+        }
+    };
+    assert_eq!(logged(&turn), 0);
+    assert_eq!(logged(&|| hub.drain_now(S, BY)), 1);
+    assert_eq!(logged(&|| hub.clear_queue(S)), 1);
+    (hub.inner.sessions.lock().get_mut(S).unwrap().queue).push(row("q1", None));
+    assert!(logged(&turn) > 0);
+    assert!(rx.try_recv().is_err());
+}
+
 /// A function that refuses an actor's session has a case above.
 #[test]
 fn every_function_that_refuses_is_called_here() {
