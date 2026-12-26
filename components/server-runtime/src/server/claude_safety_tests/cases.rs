@@ -381,10 +381,18 @@ pub(super) async fn a_rejected_sign_in_holds_the_account_until_the_next_one<C: C
 /// new sign-in ends the hold of a rejected one, a person every other.
 pub(super) async fn a_lost_hold_sends_nothing_until_it_is_really_released<C: Controller>() {
     let [login, person, _] = refusals();
-    let check = async |error: String, by_sign_in: bool| {
+    // A crash in held() stops the SQLite writer immediately. Give the
+    // completed turns their full observation window before that crash.
+    // Drive only the account timers after both Controllers have restarted.
+    let prepare = async |error: String| {
         let directory = tempfile::tempdir().unwrap();
         let machine = Machine::default();
         let controller: C = held(directory.path(), &machine, &error).await;
+        (directory, machine, controller)
+    };
+    let (signed_in, cleared) = tokio::join!(prepare(login), prepare(person));
+    let check = async |(_directory, machine, controller): (tempfile::TempDir, Machine, C),
+                       by_sign_in: bool| {
         machine.finish(HELD[3]);
         controller.lose_holds().await;
         tokio::time::sleep(RELEASES_OVER).await;
@@ -403,7 +411,7 @@ pub(super) async fn a_lost_hold_sends_nothing_until_it_is_really_released<C: Con
         assert_eq!(machine.after_drive().await.len(), SENT + 3, "sent twice");
     };
     super::clock::drive(async {
-        tokio::join!(check(login, true), check(person, false));
+        tokio::join!(check(signed_in, true), check(cleared, false));
     })
     .await;
 }
