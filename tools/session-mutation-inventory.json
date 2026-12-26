@@ -333,9 +333,6 @@
     "call:rollback_parity": 1,
     "call:set_memory_ceiling": 2
   },
-  "components/server-runtime/src/server/agents/policy/advance.rs": {
-    "call:install_advance_policy": 1
-  },
   "components/server-runtime/src/server/agents/policy/parity.rs": {
     "call:admit_managed_call": 1
   },
@@ -1264,7 +1261,6 @@
     "call:freeze_lineage_prefix": 3,
     "call:move_asked_library": 1,
     "call:observe_origin": 1,
-    "call:restore_agent_advance_reservations": 1,
     "call:restore_continuations": 1,
     "call:restore_forks": 1,
     "call:restore_reconciling_runtime_with_cold_tails": 1,
@@ -4331,9 +4327,7 @@
     "ordering:sessions": 2
   },
   "src/core/session_agent_advance.rs": {
-    "call:apply_canonical_hot_log": 1,
-    "call:finish_pushed_event": 1,
-    "ordering:sessions": 2
+    "ordering:sessions": 1
   },
   "src/core/session_attention.rs": {
     "ordering:sessions": 4
@@ -4623,13 +4617,6 @@
   "src/remote_runtime/reset_lifecycle.rs": {
     "call:set_status": 3
   },
-  "src/remote_runtime/session_agent_advance.rs": {
-    "call:apply_committed_agent_advance": 1,
-    "call:commit_agent_advance": 1,
-    "call:record_machine_agent_advance": 1,
-    "call:release_agent_advance": 3,
-    "call:restore_agent_advance_reservations": 1
-  },
   "src/remote_runtime/snapshot.rs": {
     "call:clear_recoverable_live_workers_for_machine": 1,
     "call:observe_worker_background_snapshot": 1,
@@ -4701,7 +4688,6 @@
     "call:admit_idle_hibernation": 1
   },
   "src/supervisor/session_agent_advance.rs": {
-    "call:reserve_agent_advance": 1,
     "call:set_status": 1
   },
   "src/supervisor/session_lifecycle.rs": {
