@@ -6,6 +6,7 @@ import type { SessionFolder, SessionFoldersValue } from "./sessionFolders";
 import { effectiveSessionFolder } from "./sessionFolders";
 import {
   buildTrashTree,
+  trashWorkerReason,
   DAY_MS,
   emptiableTrash,
   folderDeletePlan,
@@ -204,4 +205,12 @@ test("passive-only daemon sessions still require background-work Trash protectio
   assertEquals(sessionIsWorking(session("daemon", {
     status: "running", background_tasks: 1, passive_background_tasks: 1,
   })), true);
+});
+
+test("Trash explains why a worker still needs confirmation", () => {
+  const row = session("away", { trashed_at_ms: 1, status: "busy" });
+  assertEquals(trashWorkerReason(row), "Still running, not stopped. The turn has not ended.");
+  assertEquals(trashWorkerReason({ ...row, attention: { approvals: 1, questions: 0 } }),
+    "Still running, not stopped. A permission request is pending.");
+  assertEquals(trashWorkerReason({ ...row, status: "exited" }), undefined);
 });

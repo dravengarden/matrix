@@ -346,6 +346,18 @@ export interface FolderDeletePlan {
   readonly subfolders: number;
 }
 
+/** An idle report alone does not confirm that the worker exited. */
+export function trashWorkerReason(session: SessionMeta): string | undefined {
+  if (!isTrashedSession(session) || session.status === "exited") return undefined;
+  if (session.attention?.approvals)
+    return "Still running, not stopped. A permission request is pending.";
+  if (session.status === "busy")
+    return "Still running, not stopped. The turn has not ended.";
+  if (session.worker_pinned)
+    return "Still running, not stopped. Background work may still be active.";
+  return "The Machine has not confirmed that the worker stopped.";
+}
+
 /** Whether a session cannot move to Trash now (the Controller's refusal). */
 export function sessionIsWorking(session: SessionMeta): boolean {
   return session.status === "busy" ||

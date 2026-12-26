@@ -2,6 +2,7 @@ import { Button, Stack, Typography } from "@mui/material";
 import { sessionListProjectLabel } from "./sessionProject";
 import {
   describeTrashAge,
+  trashWorkerReason,
   describeTrashRemaining,
   TRASH_URGENT_MS,
   type TrashRow,
@@ -53,6 +54,7 @@ export function TrashItemDetails({
   onRestoreAsDraft: () => void;
   onConfirmDelete: () => void;
 }): React.JSX.Element {
+  const reason = row.kind === "trash-session" ? trashWorkerReason(row.session) : undefined;
   const kept = row.kind === "trash-session" && row.session.trash_kept === true;
   return (
     <Stack spacing={1}>
@@ -66,7 +68,8 @@ export function TrashItemDetails({
           deleted automatically. To delete it, restore it first, then delete it.
         </Typography>
       )}
-      {deadline !== null && !kept && (
+      {reason && <Typography variant="body2" color="warning.main">{reason}</Typography>}
+      {deadline !== null && !kept && !reason && (
         <Typography
           variant="body2"
           color={deadline - now < TRASH_URGENT_MS ? "warning.main" : "text.secondary"}
@@ -77,8 +80,8 @@ export function TrashItemDetails({
       )}
       {row.kind === "trash-session" && (
         <Typography variant="caption" color="text.secondary">
-          {sessionListProjectLabel(row.session)} · {row.session.machine_id}. It stays asleep after
-          restore and resumes when you send it work.
+          {sessionListProjectLabel(row.session)} · {row.session.machine_id}.
+          {!reason && " It stays asleep after restore and resumes when you send it work."}
         </Typography>
       )}
       {row.kind === "trash-folder" && (

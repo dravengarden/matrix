@@ -30,6 +30,7 @@ import {
   TRASH_ROOT_KEY,
   TRASH_URGENT_MS,
   trashDeadline,
+  trashWorkerReason,
   type TrashRow,
   type TrashTree,
 } from "./trashModel";
@@ -176,6 +177,7 @@ function SessionTrashRow({
   onToggle: (key: string) => void;
   onOpenRow: (row: TrashRow) => void;
 }): React.JSX.Element {
+  const reason = row.kind === "trash-session" ? trashWorkerReason(row.session) : undefined;
   return (
     <ReliableListItemButton
       key={row.key}
@@ -232,17 +234,17 @@ function SessionTrashRow({
             )}
           </Stack>
         }
-        secondary={row.origin ? `from ${row.origin}` : undefined}
+        secondary={reason ?? (row.origin ? `from ${row.origin}` : undefined)}
         slotProps={{
           primary: { component: "div" },
-          secondary: { noWrap: true, sx: { fontSize: "0.75rem" } },
+          secondary: { noWrap: !reason, sx: { fontSize: "0.75rem" } },
         }}
       />
       {row.kind === "trash-session" && row.session.trash_kept ? (
         <Typography variant="caption" color="warning.main" sx={{ flexShrink: 0 }}>
           Kept
         </Typography>
-      ) : !row.sharesDeadline && (
+      ) : !reason && !row.sharesDeadline && (
         <Countdown trashedAt={row.trashedAt} retentionDays={retentionDays} now={now} />
       )}
       <IconButton
