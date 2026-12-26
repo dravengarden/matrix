@@ -161,6 +161,7 @@ async fn what_is_open_in_the_actor_keeps_a_deleted_session() {
                     requested: false,
                     cancelled: false,
                     over: false,
+                    shown: false,
                 });
             },
             &["prompt_in_flight"],
