@@ -892,15 +892,35 @@ async fn nothing_is_kept_about_a_notice_whose_record_is_gone() {
     worker.last_runtime_seq = 9;
     let runtime = connection(hub, vec![worker]);
     assert!(waits(start.round(&store, &runtime).await));
-    assert_eq!(hub.known_handoffs(), 1);
+    assert_eq!(hub.known_handoffs().0, 1);
     let command_id = "cmd-1".to_owned();
     let retired = crate::store::InFlightPromptMutation::RetireCommand { command_id };
     hub.mutate_in_flight_prompts(S, retired);
-    assert_eq!(hub.known_handoffs(), 0);
+    assert_eq!(hub.known_handoffs().0, 0);
     // A look that had begun before notes its wait too late. The next one clears that.
     hub.has_waited(S, "cmd-1", why);
     assert!(!start.record());
-    assert_eq!(hub.known_handoffs(), 0);
+    assert_eq!(hub.known_handoffs().0, 0);
+}
+
+/// A change of one session looks only at what is noted about that session.
+#[tokio::test]
+async fn a_change_of_a_record_does_not_look_at_the_notices_of_other_sessions() {
+    let directory = tempfile::tempdir().unwrap();
+    let (start, _store) = first(directory.path()).await;
+    let (hub, why) = (&start.hub, "its worker repeats what it did");
+    for n in 0..500 {
+        hub.has_waited(&format!("other-{n}"), "cmd-1", why);
+    }
+    hub.has_waited(S, "cmd-1", why);
+    hub.has_waited(S, "cmd-gone", why);
+    let (known, before) = hub.known_handoffs();
+    assert_eq!(known, 502);
+    let command_id = "cmd-1".to_owned();
+    let retired = crate::store::InFlightPromptMutation::RetireCommand { command_id };
+    hub.mutate_in_flight_prompts(S, retired);
+    let (known, after) = hub.known_handoffs();
+    assert_eq!((known, after - before), (500, 2));
 }
 
 /// A worker ends with a notice that is not clear, on the way that asks nobody.

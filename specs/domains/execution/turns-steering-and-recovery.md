@@ -293,6 +293,8 @@ this. When the agent shows the notice after all, the same Controller process rem
 unchanged draft. After another restart the draft stays also then, until a person removes
 it. The draft says for as long as it exists, also after a restart, that the agent may
 already have it. Sending all drafts at once leaves it out.
+When the worker of a notice ends after a person has removed or sent its draft, the draft can
+come back once. It is labelled the same way, and nothing sends it by itself.
 
 The notice of an actor is not in question here. Its actor keeps the text and ends the
 wait the same way, with a draft in its own list. After a lost connection it first waits
