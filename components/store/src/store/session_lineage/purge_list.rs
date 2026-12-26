@@ -52,6 +52,7 @@ struct Entry {
 static DOMAINS: &[Entry] = &[
     entry::<crate::store::session_widgets::home::WidgetTables>(),
     one_by_one::<crate::store::subagent_events::home::Observations>(),
+    one_by_one::<crate::store::small_homes::Assignments>(),
     #[cfg(test)]
     entry::<crate::store::ledger_place::model_tests::ModelTables>(),
     #[cfg(test)]
