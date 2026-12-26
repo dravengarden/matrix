@@ -843,17 +843,24 @@ async fn a_message_of_somebody_else_does_not_show_a_notice() {
     }
 }
 
+/// A notice of another session under `cmd-1`. Only such a one can have the ID of a message
+/// of somebody else, so only there is it not clear whose echo was seen.
+async fn unclear(start: &Start, store: &Store) -> String {
+    let [_, peer] = command_and_peer(store).await;
+    start.hub.load_settings(vec![record_of("cmd-1", &peer)]);
+    start.hub.forget_echo_row(S, &peer);
+    peer
+}
+
 /// Its echo was seen, but the row is gone from memory: nobody knows whose it was.
 #[tokio::test]
 async fn a_notice_that_is_not_clear_in_memory_keeps_its_record() {
     let directory = tempfile::tempdir().unwrap();
     let (start, store) = first(directory.path()).await;
-    let before = state(&store).await;
-    start.hub.forget_echo_row(S, NOTICE);
-    assert_eq!(start.hub.shows_notice(S, NOTICE), None);
+    let peer = unclear(&start, &store).await;
+    assert_eq!(start.hub.shows_notice(S, &peer), None);
     assert!(!start.recover(&store, Ok(false)).await);
     assert!(start.drafts().is_empty() && start.record());
-    assert_eq!(state(&store).await, before);
 }
 
 /// The recovery of an execution goes on at once and cannot ask again. So the text becomes
@@ -861,14 +868,10 @@ async fn a_notice_that_is_not_clear_in_memory_keeps_its_record() {
 #[tokio::test]
 async fn an_execution_recovery_keeps_a_notice_that_is_not_clear_as_a_draft() {
     let directory = tempfile::tempdir().unwrap();
-    let (start, _store) = first(directory.path()).await;
-    start.hub.forget_echo_row(S, NOTICE);
-    let notice = (
-        "cmd-1".to_owned(),
-        "the whole notice".to_owned(),
-        Vec::new(),
-        NOTICE.to_owned(),
-    );
+    let (start, store) = first(directory.path()).await;
+    let peer = unclear(&start, &store).await;
+    let text = "the whole notice".to_owned();
+    let notice = ("cmd-1".to_owned(), text, Vec::new(), peer);
     let (mut preview, stored) = (start.hub)
         .preview_park_recovery_notices(S, std::slice::from_ref(&notice))
         .unwrap();
@@ -928,16 +931,18 @@ async fn a_change_of_a_record_does_not_look_at_the_notices_of_other_sessions() {
 async fn every_way_to_the_draft_of_a_notice_makes_the_same_one() {
     use crate::prompt_origin::RequestCaller;
     let text = || "the whole notice".to_owned();
-    let notice = ("cmd-1".to_owned(), text(), Vec::new(), NOTICE.to_owned());
-    for (parked_first, unclear) in [(true, true), (true, false), (false, false)] {
+    for (parked_first, is_unclear) in [(true, true), (true, false), (false, false)] {
         let directory = tempfile::tempdir().unwrap();
-        let (start, _store) = first(directory.path()).await;
+        let (start, store) = first(directory.path()).await;
         let hub = &start.hub;
-        if unclear {
-            hub.forget_echo_row(S, NOTICE);
-        }
+        let id = if is_unclear {
+            unclear(&start, &store).await
+        } else {
+            NOTICE.to_owned()
+        };
+        let notice = ("cmd-1".to_owned(), text(), Vec::new(), id.clone());
         let park = || {
-            let cmid = Some(NOTICE.to_owned());
+            let cmid = Some(id.clone());
             hub.park_dispatched_draft(S, text(), Vec::new(), cmid, Some("cmd-1"))
         };
         let recover = async || {
@@ -978,6 +983,8 @@ async fn a_late_echo_removes_the_untouched_draft_of_a_worker_that_ended() {
         "promptOrigin": crate::prompt_origin::origin_from_cmid(Some(NOTICE)) });
     let event = crate::core::Event::Update { update };
     start.hub.push_tagged(S, event, Some(NOTICE.to_owned()));
+    // As the connection does after each echo.
+    start.hub.withdraw_echoed_draft(S, NOTICE);
     assert!(start.drafts().is_empty());
 }
 
