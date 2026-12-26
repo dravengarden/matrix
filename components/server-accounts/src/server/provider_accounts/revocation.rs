@@ -464,6 +464,7 @@ mod tests {
     /// Only a child that no Machine ever got ends without an answer of its Machine.
     #[tokio::test]
     async fn a_subagent_is_not_over_before_its_machine_says_so() {
+        use base64::Engine as _;
         let dir = tempfile::tempdir().unwrap();
         let fixture = crate::server::standalone_browsers::lifecycle_tests::fixture_state;
         let (state, store) = fixture(dir.path()).await;
@@ -479,6 +480,12 @@ mod tests {
             hub.session_info(&id).unwrap().meta
         };
         let (parent, here, lost) = (new("parent"), new("here"), new("lost"));
+        // Any 32 bytes: the row needs an enrolled Machine.
+        let key = base64::engine::general_purpose::STANDARD.encode([13; 32]);
+        let token = store.create_machine_enrollment(&here.machine_id, "Here", 60);
+        let (token, ssh) = (token.await.unwrap(), format!("ssh-ed25519 {key}"));
+        let enrolled = store.consume_machine_enrollment(&token, &ssh, &key);
+        enrolled.await.unwrap();
         for meta in [&parent, &here, &lost] {
             row(meta).await.unwrap();
         }
