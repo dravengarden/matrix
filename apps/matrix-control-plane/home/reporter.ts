@@ -98,14 +98,15 @@ async function readAlarms(directory: string): Promise<HomeAlarms> {
   if (!isFields(list) || list["v"] !== 1) return null;
   const { written_at_ms, read_at_ms, writer_works, more, alarms } = list;
   // Matrix and this program have the same clock.
-  const recent = (at: unknown) => isCount(at) && Math.abs(Date.now() - at) <= OLDEST_LIST_MS;
+  const recent = (at: unknown): at is number =>
+    isCount(at) && Math.abs(Date.now() - at) <= OLDEST_LIST_MS;
   if (!recent(written_at_ms) || !isCount(more) || !Array.isArray(alarms)) return null;
   const entries = alarms
     .map((alarm: unknown) => (isFields(alarm) ? entryOfFile(alarm) : null))
     .filter((entry) => entry !== null);
   const broken = alarms.length - entries.length;
   const complete = recent(read_at_ms);
-  return { complete, writer_works: writer_works === true, more, broken, entries };
+  return { complete, written_at_ms, writer_works: writer_works === true, more, broken, entries };
 }
 
 /** The list has the most urgent first. What does not fit waits for a later minute. */
@@ -137,7 +138,7 @@ class Memory {
   }
 
   /** The report itself has arrived, or not, whatever becomes of this. */
-  async write(answer: unknown): Promise<void> {
+  async write(answer: unknown): Promise<boolean> {
     const taken = isFields(answer) && answer["v"] === 1;
     const list = taken && Array.isArray(answer["stored"]) ? answer["stored"] : [];
     const stored = list.map(readStored).filter((pair) => pair !== null);
@@ -147,9 +148,11 @@ class Memory {
       // Whatever the umask of the unit is: Matrix is another user.
       await chmod(next, 0o644);
       await rename(next, this.#file);
+      return true;
     } catch (error) {
       process.exitCode = 1;
       console.error("cannot remember which alarms are stored:", String(error));
+      return false;
     }
   }
 }
@@ -197,13 +200,14 @@ async function main(options: Options): Promise<void> {
     disk_free_mib: Math.floor((bavail * bsize) / MIB),
   };
   const memory = options.alarms === undefined ? null : new Memory(options.alarms);
-  const alarms =
+  let alarms =
     options.alarms !== undefined && (await memory?.taken()) === true
       ? await readAlarms(options.alarms)
       : undefined;
   let offset = 0;
   let above = 0;
-  for (let attempt = 1; attempt <= 3; attempt++) {
+  let attempts = 3;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
     const sent_at_ms = Date.now() + offset;
     const seq = Math.max(sent_at_ms, above + 1);
     const report: Report = {
@@ -225,7 +229,23 @@ async function main(options: Options): Promise<void> {
     }
     if (!isFields(answer)) break;
     if (answer["accepted"] === true) {
-      await memory?.write(answer["alarms"]);
+      const receipt = answer["alarms"];
+      const remembered = await memory?.write(receipt);
+      // An accepted probe is proof enough for this run. If the directory
+      // stays unwritable, every run can still send alarms and flag the gap.
+      if (
+        remembered === false &&
+        alarms === undefined &&
+        options.alarms !== undefined &&
+        isFields(receipt) &&
+        receipt["v"] === 1
+      ) {
+        const list = await readAlarms(options.alarms);
+        alarms = list === null ? null : { ...list, complete: false };
+        above = seq;
+        attempts++;
+        continue;
+      }
       console.log(JSON.stringify({ state: answer["state"], matrix, clock_offset_ms: offset }));
       return;
     }
