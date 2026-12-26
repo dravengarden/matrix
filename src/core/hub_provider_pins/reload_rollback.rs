@@ -95,12 +95,20 @@ fn commit_answer(
 }
 
 /// What a caller does about a commit in this state, once it has settled.
-fn commit_outcome(session_id: &str, commit: &Commit) -> Option<ReloadCommitOutcome> {
+fn commit_outcome(
+    session_id: &str,
+    operation: &str,
+    commit: &Commit,
+) -> Option<ReloadCommitOutcome> {
     Some(match commit {
         Commit::Waiting => return None,
         Commit::Confirmed => ReloadCommitOutcome::Confirmed,
-        Commit::Rejected { reason } => ReloadCommitOutcome::DefinitivelyRejected(reason.clone()),
+        Commit::Rejected { reason } => ReloadCommitOutcome::DefinitivelyRejected {
+            operation: operation.to_owned(),
+            reason: reason.clone(),
+        },
         Commit::Unknown { reason } => ReloadCommitOutcome::Unknown {
+            operation: operation.to_owned(),
             rollback_key: rollback_setting_key(session_id),
             reason: reason.clone(),
         },
@@ -117,12 +125,16 @@ pub(crate) enum ReloadCommitOutcome {
     Confirmed,
     PendingRetry,
     /// SQL definitively refused the CAS write (nothing committed); safe to
-    /// revert Hub in-memory.
-    DefinitivelyRejected(String),
+    /// revert Hub in-memory, for exactly this reload.
+    DefinitivelyRejected {
+        operation: String,
+        reason: String,
+    },
     /// Ambiguous store/transport error or dropped ack where SQL may have
     /// committed and lost the reply; caller MUST reconcile by durable
     /// `operation_id` before reverting Hub (R3-H8).
     Unknown {
+        operation: String,
         rollback_key: String,
         reason: String,
     },
@@ -395,7 +407,8 @@ impl Hub {
             else {
                 return ReloadCommitOutcome::Confirmed;
             };
-            if let Some(outcome) = commit_outcome(session_id, &slot.state.commit) {
+            let operation = &slot.rollback.operation_id;
+            if let Some(outcome) = commit_outcome(session_id, operation, &slot.state.commit) {
                 return outcome;
             }
             (slot.rollback.operation_id.clone(), slot.commit_ack.clone())
@@ -416,7 +429,8 @@ impl Hub {
             else {
                 return ReloadCommitOutcome::Confirmed;
             };
-            if let Some(outcome) = commit_outcome(session_id, &slot.state.commit) {
+            let operation = &slot.rollback.operation_id;
+            if let Some(outcome) = commit_outcome(session_id, operation, &slot.state.commit) {
                 return outcome;
             }
         }
@@ -485,7 +499,8 @@ impl Hub {
         {
             slot.decide(command);
         }
-        commit_outcome(session_id, &answer.state.commit).expect("an answer settles the commit")
+        commit_outcome(session_id, operation, &answer.state.commit)
+            .expect("an answer settles the commit")
     }
 
     /// Reconcile an ambiguous `ReloadProviderWithRollback` store error against
@@ -494,16 +509,15 @@ impl Hub {
     pub(crate) fn reconcile_provider_reload_commit_from_store(
         &self,
         session_id: &str,
-        expected_target: (&str, &str),
+        operation: &str,
         durable_version: &str,
         durable_digest: &str,
         durable_setting: Option<&serde_json::Value>,
     ) -> CommitReconcile {
-        let (target_version, target_digest) = expected_target;
         let mut rollbacks = self.inner.provider_reload_rollbacks.lock();
         let Some(slot) = rollbacks
             .get_mut(session_id)
-            .filter(|slot| slot.rollback.targets(target_version, target_digest))
+            .filter(|slot| slot.rollback.operation_id == operation)
         else {
             return CommitReconcile::Superseded;
         };
@@ -564,9 +578,7 @@ impl Hub {
         let existing_ack = {
             let rollbacks = self.inner.provider_reload_rollbacks.lock();
             if let Some(slot) = rollbacks.get(session_id)
-                && slot
-                    .rollback
-                    .targets(&rollback.target_version, &rollback.target_digest)
+                && slot.rollback.operation_id == rollback.operation_id
             {
                 slot.stop_attempt_ack
                     .as_ref()
@@ -592,8 +604,8 @@ impl Hub {
                     reason: "Provider reload persistence commit still pending".to_owned(),
                 };
             }
-            ReloadCommitOutcome::DefinitivelyRejected(error) => {
-                return StopAttemptOutcome::DefinitivelyRejected(error);
+            ReloadCommitOutcome::DefinitivelyRejected { reason, .. } => {
+                return StopAttemptOutcome::DefinitivelyRejected(reason);
             }
             ReloadCommitOutcome::Unknown { reason, .. } => {
                 return StopAttemptOutcome::PendingRetry {
@@ -642,9 +654,7 @@ impl Hub {
             };
         };
         if let Some(slot) = self.inner.provider_reload_rollbacks.lock().get(session_id)
-            && slot
-                .rollback
-                .targets(&updated.target_version, &updated.target_digest)
+            && slot.rollback.operation_id == updated.operation_id
             && slot.stop_attempt_confirmed.as_deref() == Some(stop_command_id)
         {
             return StopAttemptOutcome::Confirmed;
@@ -789,8 +799,7 @@ impl Hub {
         let should_spawn = {
             let mut rollbacks = self.inner.provider_reload_rollbacks.lock();
             if let Some(slot) = rollbacks.get_mut(session_id).filter(|slot| {
-                slot.rollback
-                    .targets(&updated.target_version, &updated.target_digest)
+                slot.rollback.operation_id == updated.operation_id
                     && !slot.stop_attempt_wake_spawned
             }) {
                 slot.stop_attempt_wake_spawned = true;
@@ -843,16 +852,17 @@ impl Hub {
         match outcome {
             Ok(Ok(true)) => {
                 let mut rollbacks = self.inner.provider_reload_rollbacks.lock();
-                if let Some(slot) = rollbacks.get_mut(session_id)
-                    && slot.rollback.operation_id == updated.operation_id
-                {
-                    let mut settings = self.inner.settings.lock();
-                    settings.insert(key.to_owned(), value.clone());
-                    slot.rollback = updated.clone();
-                    slot.stop_attempt_confirmed = Some(stop_command_id.to_owned());
-                    slot.stop_attempt_ack = None;
-                    slot.stop_attempt_wake_spawned = false;
-                }
+                let Some(slot) = (rollbacks.get_mut(session_id))
+                    .filter(|slot| slot.rollback.operation_id == updated.operation_id)
+                else {
+                    return stop_of_an_earlier_reload();
+                };
+                let mut settings = self.inner.settings.lock();
+                settings.insert(key.to_owned(), value.clone());
+                slot.rollback = updated.clone();
+                slot.stop_attempt_confirmed = Some(stop_command_id.to_owned());
+                slot.stop_attempt_ack = None;
+                slot.stop_attempt_wake_spawned = false;
                 StopAttemptOutcome::Confirmed
             }
             Ok(Ok(false)) => {
@@ -1008,34 +1018,49 @@ impl Hub {
     /// Restore Hub in-memory to the pre-reload binding ONLY when the atomic
     /// `ReloadProviderWithRollback` transaction definitively failed before
     /// committing to SQL (so SQL still holds the pre-reload binding and no
-    /// reset frame ever reached Machine; R2-H7).
+    /// reset frame ever reached Machine; R2-H7). The refusal of the reload
+    /// `operation` says nothing about one that began after it, also to the
+    /// same release.
     pub(crate) fn rollback_uncommitted_provider_reload(
         &self,
         session_id: &str,
-        expected_target: (&str, &str),
+        operation: &str,
     ) -> bool {
-        let (target_version, target_digest) = expected_target;
-        let Some((rollback, _, _)) = self.load_provider_reload_rollback(session_id) else {
-            return false;
-        };
-        if !rollback.targets(target_version, target_digest) {
-            return false;
-        }
         let cancelled_update = {
+            // No other reload begins while the session is held.
             let mut sessions = self.inner.sessions.lock();
             let Some(session) = sessions.get_mut(session_id) else {
                 return false;
             };
-            if session.meta.provider_version != target_version
-                || session.meta.provider_generation_digest != target_digest
-            {
+            let Some(rollback) = (self.load_provider_reload_rollback(session_id))
+                .map(|(rollback, ..)| rollback)
+                .filter(|rollback| rollback.operation_id == operation)
+            else {
+                return false;
+            };
+            let meta = &session.meta;
+            if !rollback.targets(&meta.provider_version, &meta.provider_generation_digest) {
                 return false;
             }
             restore_session_meta_from_rollback(session, &rollback)
         };
-        self.forget_provider_reload(session_id, &rollback.operation_id, false);
+        self.forget_provider_reload(session_id, operation, false);
         self.finish_cancelled_provider_update(session_id, cancelled_update, true);
         true
+    }
+
+    /// Whether the session has a record of a reload to `target` that is not
+    /// `operation`.
+    pub(crate) fn has_another_reload_to(
+        &self,
+        session_id: &str,
+        operation: &str,
+        target: (&str, &str),
+    ) -> bool {
+        self.load_provider_reload_rollback(session_id)
+            .is_some_and(|(standing, ..)| {
+                standing.operation_id != operation && standing.targets(target.0, target.1)
+            })
     }
 
     /// Look up a durable pre-reload rollback that matches a live connected

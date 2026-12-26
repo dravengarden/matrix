@@ -177,9 +177,7 @@ impl SqliteStorage {
         let queue = columns.messages("queue", queue);
         let drafts = columns.messages("drafts", drafts);
         let last_usage = columns.usage(last_usage);
-        let config_preferences = config_preferences
-            .filter(serde_json::Value::is_object)
-            .unwrap_or_else(|| serde_json::json!({}));
+        let config_preferences = columns.object("config_preferences", config_preferences);
         let mobile_review_state = mobile_review_state.unwrap_or_else(|| serde_json::json!({}));
         let folder_id = row.folder_id.clone();
         let behavior = row.provider_behavior.take();

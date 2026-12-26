@@ -5,11 +5,12 @@ use super::machine::Machine;
 use super::{Controller, End};
 
 /// No JSON, as in a damaged file; JSON for SQLite, which checks what is written,
-/// but not for this release; and no list of messages.
-const BROKEN: [&str; 3] = [
+/// but not for this release; and neither a list of messages nor an object.
+const BROKEN: [&str; 4] = [
     r#"[{"secret":"#,
     r#"[{"id":"secret\ud800"}]"#,
     r#"[{"secret":1}]"#,
+    "null",
 ];
 
 /// `column` of one session has `text`. With `held` the session is not there,
@@ -101,10 +102,11 @@ async fn unreadable_drafts_are_kept() {
 /// It would run somewhere else, or with other settings than its own.
 #[tokio::test]
 async fn a_session_does_not_run_without_its_environment_or_settings() {
-    for column in ["execution_binding", "config_preferences"] {
-        for text in &BROKEN[..2] {
-            is_kept(column, text, true).await;
-        }
+    for text in &BROKEN[..2] {
+        is_kept("execution_binding", text, true).await;
+    }
+    for text in BROKEN {
+        is_kept("config_preferences", text, true).await;
     }
 }
 

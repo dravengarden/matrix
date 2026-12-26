@@ -3573,8 +3573,12 @@ pub(super) mod tests {
 
             acks.complete(stop_written.unwrap_or(written), Ok(true));
             let stop = stop.await;
+            // The stop is not for whatever the session has now.
+            assert!(
+                matches!(stop, StopAttemptOutcome::DefinitivelyRejected(_)),
+                "{case}"
+            );
             if !stop_is_written {
-                assert!(matches!(stop, StopAttemptOutcome::DefinitivelyRejected(_)));
                 assert!(asked(true).is_none(), "{case}: nothing is written for it");
             }
             assert_eq!(hub.setting(&key), known, "{case}");
@@ -3586,7 +3590,10 @@ pub(super) mod tests {
             acks.complete(next_written.unwrap(), Ok(false));
             let outcome = hub.confirm_provider_reload_committed_with_wake(S, next, wait, None);
             assert!(
-                matches!(outcome.await, ReloadCommitOutcome::DefinitivelyRejected(_)),
+                matches!(
+                    outcome.await,
+                    ReloadCommitOutcome::DefinitivelyRejected { .. }
+                ),
                 "{case}"
             );
         }

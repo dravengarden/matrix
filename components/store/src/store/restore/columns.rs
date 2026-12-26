@@ -32,19 +32,37 @@ impl Columns {
         value
     }
 
-    /// The messages in this value, none for one that has another shape.
+    /// The messages in this value. Everything else is unreadable, also `null`:
+    /// no messages are stored as an empty list.
     pub(in crate::store) fn messages(
         &mut self,
         column: &'static str,
         value: Option<serde_json::Value>,
     ) -> Vec<QueuedMessage> {
-        let Some(value) = value.filter(|value| !value.is_null()) else {
+        let Some(value) = value else {
             return Vec::new();
         };
         serde_json::from_value(value).unwrap_or_else(|_| {
             self.unreadable.push(column);
             Vec::new()
         })
+    }
+
+    /// The settings in this value. No settings are stored as an empty object.
+    pub(in crate::store) fn object(
+        &mut self,
+        column: &'static str,
+        value: Option<serde_json::Value>,
+    ) -> serde_json::Value {
+        let empty = || serde_json::json!({});
+        let Some(value) = value else {
+            return empty();
+        };
+        if value.is_object() {
+            return value;
+        }
+        self.unreadable.push(column);
+        empty()
     }
 
     pub(in crate::store) fn usage(
