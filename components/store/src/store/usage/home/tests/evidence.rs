@@ -17,6 +17,8 @@ async fn dispute(root: &Path) -> (Vec<Value>, Vec<Value>) {
         start.there().await;
         let mut later = event();
         later.sequence = 2;
+        later.model = "model name[1m] @ v2".into();
+        later.agent = "task-runner".into();
         later.occurred_at_ms = at + 1;
         later.schema_version = 4;
         later.search_requests = Some(3);
@@ -42,6 +44,8 @@ async fn dispute(root: &Path) -> (Vec<Value>, Vec<Value>) {
     let main = Usage::read_main(&start.store).await.unwrap().events;
     assert_eq!(main.len(), 1);
     assert_eq!(home.len(), 2);
+    assert_eq!(home[1]["model"], "model name[1m] @ v2");
+    assert_eq!(home[1]["agent"], "task-runner");
     assert_ne!(main[0], home[0]);
     (main, home)
 }
@@ -166,7 +170,8 @@ async fn unrecognized_or_sensitive_usage_evidence_refuses_settlement() {
     assert!(Usage::copy(&rows).is_ok());
     for (key, value) in [
         ("credential", json!("private")),
-        ("model", json!("Bearer private")),
+        ("account_fingerprint", json!("Bearer private")),
+        ("model", json!("invalid\nmodel")),
         ("gateway_build", json!({"token":"private"})),
     ] {
         let mut unsafe_rows = rows.clone();

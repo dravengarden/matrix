@@ -25,34 +25,32 @@ fn lost(kept: &[Value], other: &[Value], keys: &[&str]) -> Vec<Value> {
         .collect()
 }
 
-// Stored events contain integer counters and flags, nulls, identifiers,
-// labels and fingerprints. Refuse unexpected payloads instead of redacting
-// them and then discarding the only complete record.
-fn evidence_value(value: &Value) -> bool {
-    let Some(text) = value.as_str() else {
-        return value.is_null() || value.is_i64();
-    };
-    let lower = text.to_ascii_lowercase();
-    text.len() <= 128
-        && text
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-_./:+".contains(&b))
-        && ![
-            "bearer:",
-            "password:",
-            "secret:",
-            "token:",
-            "api_key:",
-            "api-key:",
-            "sk-",
-            "cow_",
-            "ghp_",
-            "github_pat_",
-            "-----begin",
-            "://",
-        ]
-        .iter()
-        .any(|prefix| lower.contains(prefix))
+// Undo SQLite flag encoding only for validation. The private copy keeps
+// the original row, including nulls, integers and the receive timestamp.
+fn validate_evidence(row: &Value) -> Result<()> {
+    ensure!(
+        row["machine_id"]
+            .as_str()
+            .is_some_and(crate::store::valid_machine_id)
+            && row["received_at_ms"].is_i64(),
+        "invalid usage envelope"
+    );
+    let mut wire = row.clone();
+    for name in [
+        "usage_observed",
+        "completed",
+        "streaming",
+        "has_previous_response_id",
+    ] {
+        match wire[name].as_i64() {
+            Some(flag @ (0 | 1)) => wire[name] = Value::Bool(flag == 1),
+            _ if wire[name].is_null() => {}
+            _ => bail!("invalid usage flag"),
+        }
+    }
+    let event: crate::machine_protocol::ProviderUsageEvent =
+        serde_json::from_value(wire).map_err(|_| anyhow::anyhow!("invalid usage evidence"))?;
+    super::super::event::validate_provider_usage_event(&event.producer_id, &event)
 }
 
 impl Settle for Usage {
@@ -83,10 +81,10 @@ impl Settle for Usage {
             let fields = event.as_object().context("invalid usage evidence")?;
             ensure!(
                 fields.len() == columns.len()
-                    && columns.iter().all(|name| fields.contains_key(*name))
-                    && fields.values().all(evidence_value),
+                    && columns.iter().all(|name| fields.contains_key(*name)),
                 "cannot safely retain a complete usage event"
             );
+            validate_evidence(event)?;
         }
         let mut copy = Self::facts(rows);
         copy["events"] = serde_json::to_value(&rows.events)?;
