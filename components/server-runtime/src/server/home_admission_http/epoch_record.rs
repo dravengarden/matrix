@@ -26,12 +26,12 @@ struct Record {
 
 /// Offline admission under the Controller lock. Open authorizes recovery only.
 pub fn start_without_main(
-    home: &cowboy::home_start::Home<'_>,
+    home: &crate::home_start::Home<'_>,
     fresh: bool,
-) -> cowboy::home_start::Decision {
+) -> crate::home_start::Decision {
     match read(home.dir, home.id) {
         Ok(epoch) => home.inspect(epoch, fresh),
-        Err(_) => cowboy::home_start::Decision::Stop("invalid Home epoch record"),
+        Err(_) => crate::home_start::Decision::Stop("invalid Home epoch record"),
     }
 }
 
