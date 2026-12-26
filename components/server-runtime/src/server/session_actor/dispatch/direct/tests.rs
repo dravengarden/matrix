@@ -844,12 +844,15 @@ async fn only_a_person_with_a_fresh_message_can_send_a_parked_item_again() -> Re
         let dir = tempfile::tempdir()?;
         let path = dir.path();
         let mut home = seed_prompt(path, false, requested)?;
-        home.core::<record::Sends, _>(|tx| {
+        home.core::<rows::SessionTables, _>(|tx| {
             tx.execute(
                 "INSERT INTO core_session_prompts SELECT session_id,generation,0,item_id,?,
                  origin,sender,'old-effect',?,NULL,0,0 FROM core_session_prompts WHERE effect_id=?",
                 (old_message, stage, ID),
             )?;
+            Ok(())
+        })?;
+        home.core::<record::Sends, _>(|tx| {
             tx.execute(
                 "INSERT INTO core_delivery_sends VALUES
                  ('old-effect','handoff:old-effect','s',1,0,'item',?,1,1,'worker','unknown',NULL)",
