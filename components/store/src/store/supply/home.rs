@@ -78,7 +78,7 @@ async fn prerequisite<D: Set>(store: &Store) -> Result<Condition> {
 }
 
 macro_rules! collection {
-    ($part:ident, $name:literal, $($index:literal),+) => {
+    ($part:ident, $name:literal, $after:literal, $($index:literal),+) => {
         impl CoreTables for $part {
             const NAME: &'static str = $name;
             const STEPS: &'static [&'static str] = &[concat!(
@@ -127,14 +127,22 @@ macro_rules! collection {
 
         impl Settle for $part {
             type With = ();
-            const AFTER: &'static str = "The selected collection is kept as a whole. No action is started or approval applied.";
+            const AFTER: &'static str = $after;
 
-            fn join(kept: Rows, _: Option<&Rows>, (): &()) -> Result<Rows> {
-                Ok(kept)
+            fn join(kept: Rows, other: Option<&Rows>, (): &()) -> Result<Rows> {
+                rows::join(kept, other)
             }
 
             fn facts(rows: &Rows) -> serde_json::Value {
-                rows::counts(rows)
+                rows::facts(rows)
+            }
+
+            fn copy(rows: &Rows) -> Result<serde_json::Value> {
+                if rows.contains_key("portolan_approvals") {
+                    Ok(Self::facts(rows))
+                } else {
+                    Ok(serde_json::to_value(rows)?)
+                }
             }
 
             fn loses(joined: &Rows, sides: &[&Rows]) -> serde_json::Value {
@@ -165,8 +173,25 @@ macro_rules! collection {
         }
     };
 }
-collection!(Supply, "supply", 0, 1, 2, 3, 4);
-collection!(Portolan, "portolan", 0, 1, 2, 3);
+collection!(
+    Supply,
+    "supply",
+    "The selected definitions and shortlists go on. No account changes.",
+    0,
+    1,
+    2,
+    3,
+    4
+);
+collection!(
+    Portolan,
+    "portolan",
+    "Pending delivery requires reconciliation before the mirror can push. Used approval proofs remain spent.",
+    0,
+    1,
+    2,
+    3
+);
 
 async fn inspect<D: Set + Domain<Rows = Rows>>(store: &Store) -> Result<Rows> {
     let stay = store.stay::<D>().await?;

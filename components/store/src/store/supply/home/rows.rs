@@ -46,9 +46,70 @@ pub(super) const PORTOLAN: &[Table] = &[
 /// encoded as JSON arrays in the column order above.
 pub type Rows = BTreeMap<String, Vec<String>>;
 
-pub(super) fn counts(rows: &Rows) -> serde_json::Value {
+// A used proof is a replay guard, not an instruction to apply the change.
+// Keep the selected row on either unique-key collision. No proof is shown.
+pub(super) fn join(mut kept: Rows, other: Option<&Rows>) -> Result<Rows> {
+    use std::collections::BTreeSet;
+    let Some(approvals) = kept.get_mut("portolan_approvals") else {
+        return Ok(kept);
+    };
+    let mut proofs = BTreeSet::new();
+    let mut operations = BTreeSet::new();
+    let mut remember = |cells: &str| -> Result<bool> {
+        let (proof, owner, operation, _): (String, String, String, String) =
+            serde_json::from_str(cells)?;
+        Ok(proofs.insert(proof) && operations.insert((owner, operation)))
+    };
+    for row in &*approvals {
+        remember(row)?;
+    }
+    if let Some(other) = other {
+        for row in &other["portolan_approvals"] {
+            if remember(row)? {
+                approvals.push(row.clone());
+            }
+        }
+        approvals.sort();
+    }
+    // A push can have succeeded without its receipt. Mirror startup checks
+    // capture_gap before starting delivery. Never advance a cursor on a choice.
+    for row in &kept["portolan_outbox"] {
+        let (_, _, pushed): (i64, Option<String>, i64) = serde_json::from_str(row)?;
+        if pushed == 0 {
+            if let Some(mark) = kept
+                .get_mut("portolan_watermark")
+                .and_then(|marks| marks.first_mut())
+            {
+                let (id, accepted, exported, pushed, _): (i64, i64, i64, i64, i64) =
+                    serde_json::from_str(mark)?;
+                *mark = serde_json::to_string(&(id, accepted, exported, pushed, 1))?;
+            }
+            break;
+        }
+    }
+    Ok(kept)
+}
+
+// Identify rows by their natural keys. For approvals use the unique operation,
+// never the proof or its digest. Projections, endpoints and payloads stay private.
+fn key(table: &str, row: &str) -> serde_json::Value {
+    let columns: &[usize] = match table {
+        "providers" | "models" | "offerings" | "custom_endpoints" => &[0, 1, 2],
+        "agent_offering_shortlists" => &[0, 1, 2, 3],
+        "portolan_audit" | "portolan_outbox" | "portolan_watermark" => &[0],
+        "portolan_approvals" => &[1, 2],
+        _ => return serde_json::Value::Null,
+    };
+    let cells: serde_json::Value = serde_json::from_str(row).unwrap_or_default();
+    columns.iter().map(|&i| cells[i].clone()).collect()
+}
+
+pub(super) fn facts(rows: &Rows) -> serde_json::Value {
     rows.iter()
-        .map(|(name, values)| (name.clone(), values.len()))
+        .map(|(name, values)| {
+            let ids: Vec<_> = values.iter().map(|row| key(name, row)).collect();
+            (name.clone(), ids)
+        })
         .collect()
 }
 
@@ -61,7 +122,8 @@ pub(super) fn losses(joined: &Rows, sides: &[&Rows]) -> serde_json::Value {
                 .flat_map(|side| &side[name])
                 .filter(|row| kept.binary_search(row).is_err())
                 .collect::<std::collections::BTreeSet<_>>();
-            (name.clone(), lost.len())
+            let ids: Vec<_> = lost.into_iter().map(|row| key(name, row)).collect();
+            (name.clone(), ids)
         })
         .collect()
 }

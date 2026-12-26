@@ -33,6 +33,20 @@ impl CoreTables for Registry {
     ];
 }
 
+async fn registry(store: &Store, ledger: &Ledger) -> Result<()> {
+    ledger.install_core::<Registry>()?;
+    ledger
+        .core::<Registry, _>(WriteClass::Control, |tx| {
+            tx.execute(
+                "INSERT INTO core_account_registry_moved VALUES(1,'reg')",
+                [],
+            )?;
+            Ok(())
+        })
+        .await?;
+    store.set_mark(Supply::PREDECESSOR, Some("moved:reg")).await
+}
+
 struct Host {
     root: PathBuf,
     home: PathBuf,
@@ -75,23 +89,7 @@ impl Host {
 
     async fn prepare(&self, part: Collection) {
         match part {
-            Collection::Supply => {
-                self.ledger.install_core::<Registry>().unwrap();
-                self.ledger
-                    .core::<Registry, _>(WriteClass::Control, |tx| {
-                        tx.execute(
-                            "INSERT INTO core_account_registry_moved VALUES(1,'reg')",
-                            [],
-                        )?;
-                        Ok(())
-                    })
-                    .await
-                    .unwrap();
-                self.store
-                    .set_mark(Supply::PREDECESSOR, Some("moved:reg"))
-                    .await
-                    .unwrap();
-            }
+            Collection::Supply => registry(&self.store, &self.ledger).await.unwrap(),
             Collection::Portolan => {
                 Box::pin(
                     self.store
@@ -296,8 +294,14 @@ async fn an_older_main_copy_requires_a_fresh_explicit_choice() {
             } else {
                 "portolan_outbox"
             };
-            assert_eq!(shown["main"]["loses"][table], 1);
-            assert_eq!(shown["home"]["loses"][table], 1);
+            let ids = if part == Collection::Supply {
+                serde_json::json!([["u", "m", 1]])
+            } else {
+                serde_json::json!([[1]])
+            };
+            assert_eq!(shown["main"]["loses"][table], ids);
+            assert_eq!(shown["home"]["loses"][table], ids);
+            assert!(!shown.to_string().contains("\"proof\""));
             assert!(part.settle(&host.store, keep, "stale").await.is_err());
             part.settle(&host.store, keep, token).await.unwrap();
             assert!(part.doubt(&host.store).await.unwrap().is_none());
@@ -482,4 +486,92 @@ async fn killed_moves_resume() {
             }
         }
     }
+}
+
+// Use the shared harness with the actual prerequisite check still in the move.
+// The host has opened our ledger before it asks for the fixture's main rows.
+async fn seed<D: Set + Domain>(store: &Store) -> Result<()> {
+    use crate::store::agents::home::rows::CatalogTables;
+    let ledger = D::place(store).opened().context("test Home is not open")?;
+    if D::PREDECESSOR == "catalog" {
+        ledger.install_core::<CatalogTables>()?;
+        ledger.core::<CatalogTables, _>(WriteClass::Control, |tx| {
+            tx.execute("INSERT INTO core_catalog_moved(singleton,rows,digest,at_ms,generation) VALUES(1,0,'',1,'cat')",[])?;
+            Ok(())
+        }).await?;
+        store.set_mark(D::PREDECESSOR, Some("moved:cat")).await?;
+    } else {
+        registry(store, &ledger).await?;
+    }
+    for statement in DATA.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+        store.execute_for_test(statement).await?;
+    }
+    Ok(())
+}
+
+// A later revision of a model payload or a delivery receipt under the same key.
+// Update the integrity digest in the same transaction as the row.
+fn later<D: Set + Domain<Rows = Rows>>(tx: &CoreTx<'_, D>, table: &str, cells: &str) -> Result<()> {
+    let mut rows = D::read(tx)?;
+    let name = D::NAME;
+    rows.get_mut(table).context("missing test table")?[0] = cells.to_owned();
+    let update = format!("UPDATE core_{name}_rows SET cells=? WHERE source=? AND position=0");
+    ensure!(
+        tx.execute(&update, [cells, table])? == 1,
+        "missing test row"
+    );
+    let digest = hex_sha256(&serde_json::to_vec(&rows)?);
+    tx.execute(&format!("UPDATE core_{name}_moved SET digest=?"), [digest])?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn both_collections_pass_the_shared_choice_suite() {
+    use crate::store::ledger_place::choice_tests::{Restored, a_choice_always_works};
+    Box::pin(a_choice_always_works(&Restored::<Supply> {
+        main: |store| Box::pin(seed::<Supply>(store)),
+        later: |tx| later(tx, "models", r#"["u","m",1,"later"]"#),
+        also_reads: &[],
+        with: || (),
+    }))
+    .await;
+    Box::pin(a_choice_always_works(&Restored::<Portolan> {
+        main: |store| Box::pin(seed::<Portolan>(store)),
+        later: |tx| later(tx, "portolan_outbox", r#"[1,"commit",1]"#),
+        also_reads: &[],
+        with: || (),
+    }))
+    .await;
+}
+
+#[test]
+fn choice_keeps_spent_proofs_and_blocks_automatic_repush() {
+    let rows = Rows::from([
+        (
+            "portolan_approvals".into(),
+            vec![r#"["proof-one","u","op1","digest"]"#.into()],
+        ),
+        ("portolan_outbox".into(), vec![r#"[1,"commit",0]"#.into()]),
+        ("portolan_watermark".into(), vec!["[1,1,1,0,0]".into()]),
+    ]);
+    let mut other = rows.clone();
+    other.insert(
+        "portolan_approvals".into(),
+        vec![r#"["proof-two","u","op2","digest"]"#.into()],
+    );
+    let joined = Portolan::join(rows.clone(), Some(&other), &()).unwrap();
+    assert_eq!(joined["portolan_approvals"].len(), 2);
+    assert_eq!(joined["portolan_outbox"], rows["portolan_outbox"]);
+    assert_eq!(joined["portolan_watermark"], ["[1,1,1,0,1]"]);
+    assert_eq!(
+        Portolan::join(joined.clone(), Some(&other), &()).unwrap(),
+        joined
+    );
+    let copy = Portolan::copy(&joined).unwrap();
+    assert_eq!(
+        copy["portolan_approvals"],
+        serde_json::json!([["u", "op1"], ["u", "op2"]])
+    );
+    assert!(!copy.to_string().contains("proof"));
+    assert!(!copy.to_string().contains("digest"));
 }
