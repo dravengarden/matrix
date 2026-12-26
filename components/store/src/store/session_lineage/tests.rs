@@ -1176,7 +1176,7 @@ async fn purge_waits_for_uninstall_of_any_agent_provider_contract(url: &str) {
         .unwrap();
     crate::store::fixtures::advance_agent(&store, "guarded", 2, "claude-code", "default", None)
         .await;
-    store.execute_for_test("INSERT INTO plugin_uninstall_operations(operation_id,service_id,machine_id,plugin_id,intent,intent_sha256,phase,created_at_ms,updated_at_ms) VALUES ('op','svc','hawk','codex','{}','digest','prepared',0,0)").await.unwrap();
+    store.execute_for_test("INSERT INTO plugin_uninstall_operations(operation_id,service_id,machine_id,plugin_id,intent,intent_sha256,phase,created_at_ms,updated_at_ms) SELECT 'op','svc',machine_id,'codex','{}','digest','prepared',0,0 FROM sessions WHERE id='guarded'").await.unwrap();
     store.delete_session("guarded").await.unwrap();
     assert_eq!(store.purge_deleted(-1).await.unwrap(), 0);
     store
