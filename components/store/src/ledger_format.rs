@@ -46,7 +46,7 @@ pub const NOTIFICATIONS: u32 = 9;
 /// main Store.
 pub const PINS: u32 = 10;
 /// Agents, what they may use, and routes are in the ledger. Its reader starts
-/// sessions from there.
+/// sessions from there. No release writes it: a catalog moves with `CATALOG_MOVE`.
 pub const CATALOG: u32 = 11;
 /// The incidents are in the ledger. Its reader stores those of a moved session in
 /// the commit of their rows.
@@ -71,6 +71,9 @@ pub const ACKNOWLEDGEMENTS: u32 = 1001;
 pub const WORK: u32 = 1002;
 /// Widgets are in the ledger. All of them move at once, after the last session.
 pub const WIDGETS: u32 = 1003;
+/// The catalog is in the ledger, and each of its moves has a generation. A reader of
+/// `CATALOG` alone would write its mark without one.
+pub const CATALOG_MOVE: u32 = 1004;
 /// The enrolled Machines and the tokens to enrol one are in the ledger, no longer in
 /// the main Store.
 pub const MACHINES: u32 = 1014;
@@ -103,6 +106,7 @@ const KINDS: &[u32] = &[
     ACKNOWLEDGEMENTS,
     WORK,
     WIDGETS,
+    CATALOG_MOVE,
     MACHINES,
     AUTH,
     HOLDS,
