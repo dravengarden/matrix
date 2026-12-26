@@ -5,7 +5,7 @@
 //! what became of the prompt; without one it stays unknown and a person settles it.
 use super::{BROKER_FRAME_SEND_TIMEOUT, CoreCommand, Frame, Ordering, RemoteRuntime, Shared};
 use super::{WorkerState, mpsc, oneshot};
-use crate::provider_account::{ProviderAccountId, native_only};
+use crate::provider_account::ProviderAccountId;
 use crate::runtime_wire::{CRASHED_WORKER_DRAIN_RUNTIME_PROTOCOL_VERSION, MAX_FRAME_BYTES};
 use anyhow::Context as _;
 use parking_lot::Mutex;
@@ -13,15 +13,20 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::AtomicU8;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
-use tokio::io::AsyncWriteExt as _;
+use tokio::{io::AsyncWriteExt as _, time::Instant};
 
-/// A Machine that writes no answer for so long says nothing any more.
-const RECEIPT_TIMEOUT: Duration = Duration::from_secs(60);
+/// The Providers whose prompts are handed over. All others are refused, also those that
+/// nobody has thought of: more than one runs Claude Code.
+pub const PROVIDERS: &[&str] = &["codex"];
+/// How the command ID of each handoff begins, and of nothing that the Hub sends.
+pub const ID_PREFIX: &str = "handoff:";
+/// From the handoff to the answer. Later nothing is written, and no answer counts.
+const LIMIT: Duration = Duration::from_secs(60);
 /// Every Machine since then compares the epoch of a prompt with its worker.
 const EPOCH_PROTOCOL: u16 = CRASHED_WORKER_DRAIN_RUNTIME_PROTOCOL_VERSION;
 
-/// The command IDs handed over in this process, whatever became of them. As for the
-/// worker, which keeps the IDs that it took, there is no end to it before the process ends.
+/// The command IDs handed over in this process, whatever became of them, so that none is
+/// used twice. The worker, too, keeps the IDs that it took for as long as it lives.
 static HANDED_OVER: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
 
 /// Everything is from the ledger, where `command_id` is stored as possibly sent.
@@ -30,6 +35,7 @@ pub struct Handoff {
     /// The binding generation. It is given back with the receipt.
     pub part: u64,
     pub worker_epoch: String,
+    /// Begins with [`ID_PREFIX`].
     pub command_id: String,
     pub turn_id: String,
     pub cmid: Option<String>,
@@ -58,6 +64,8 @@ pub enum Outcome {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NotWritten {
     NotConnected,
+    /// It waited too long.
+    TooLate,
     /// This worker cannot take a prompt now.
     Worker(&'static str),
     /// Nothing of this kind is handed over here.
@@ -124,34 +132,60 @@ struct Waiting {
     echo_artifacts: bool,
     gate: FinalGate,
     reply: Reply,
+    deadline: Instant,
 }
 
 struct Open {
-    session_id: String,
     reply: Reply,
+    deadline: Instant,
 }
 
 #[derive(Default)]
-pub(super) struct Channel(Mutex<Live>);
+pub(super) struct Channel {
+    live: Mutex<Live>,
+    /// Session and command ID of everything that this runtime began to write, on any
+    /// connection. An answer to one of them is never one to a command of the Hub.
+    written: Mutex<HashSet<(String, String)>>,
+}
 
 #[derive(Default)]
 struct Live {
     tx: Option<mpsc::Sender<Waiting>>,
-    /// What was written, or began to be, without an answer so far, by command ID.
-    open: HashMap<String, Open>,
+    /// What was written, or began to be, without an answer so far, by session. A session
+    /// has one at a time.
+    open: HashMap<String, (String, Open)>,
+}
+
+impl Live {
+    /// Whether a prompt of `session` still waits for its answer. One whose time is over
+    /// does not: it is unknown, and says so when it is dropped.
+    fn is_open(&mut self, session: &str) -> bool {
+        let now = Instant::now();
+        self.open.retain(|_, (_, open)| now < open.deadline);
+        self.open.contains_key(session)
+    }
 }
 
 impl Channel {
-    /// Whether the answer belongs to a handoff. One that comes too late, or for
-    /// another session, settles nothing.
+    /// Whether the answer belongs to a handoff of this runtime. One that comes too late
+    /// settles nothing. Any other is for the Hub.
     pub(super) fn ack(&self, session: &str, id: &str, accepted: bool, why: Option<&str>) -> bool {
+        if !id.starts_with(ID_PREFIX)
+            || !(self.written.lock()).contains(&(session.to_owned(), id.to_owned()))
+        {
+            return false;
+        }
         let answered = {
-            let mut live = self.0.lock();
-            let mine = live.open.get(id).is_some_and(|it| it.session_id == session);
-            if mine { live.open.remove(id) } else { None }
+            let mut live = self.live.lock();
+            let mine = live.is_open(session) && live.open[session].0 == id;
+            if mine {
+                live.open.remove(session)
+            } else {
+                None
+            }
         };
-        let Some(answered) = answered else {
-            return HANDED_OVER.lock().contains(id);
+        let Some((_, answered)) = answered else {
+            return true;
         };
         answered.reply.tell(match why {
             _ if accepted => Outcome::Delivered,
@@ -176,7 +210,7 @@ pub(super) struct Taken(Waiting);
 impl Attached {
     pub(super) fn new(shared: &Arc<Shared>) -> Self {
         let (tx, waiting) = mpsc::channel(64);
-        *shared.handoff.0.lock() = Live {
+        *shared.handoff.live.lock() = Live {
             tx: Some(tx),
             open: HashMap::new(),
         };
@@ -194,7 +228,7 @@ impl Attached {
 impl Drop for Attached {
     fn drop(&mut self) {
         // The replies speak when they are dropped, after the lock.
-        let live = std::mem::take(&mut *self.shared.handoff.0.lock());
+        let live = std::mem::take(&mut *self.shared.handoff.live.lock());
         drop(live);
     }
 }
@@ -210,6 +244,7 @@ pub(super) async fn write<W: tokio::io::AsyncWrite + Unpin + Send>(
         echo_artifacts,
         gate,
         reply,
+        deadline,
     } = waiting;
     let (session_id, id) = (prompt.session_id.clone(), prompt.command_id.clone());
     let frame = match ready(shared, &prompt).and_then(|()| encoded(prompt, echo_artifacts)) {
@@ -224,11 +259,16 @@ pub(super) async fn write<W: tokio::io::AsyncWrite + Unpin + Send>(
         reply.tell(Outcome::NotWritten(NotWritten::Gate(why)));
         return Ok(());
     }
+    if deadline <= Instant::now() {
+        reply.tell(Outcome::NotWritten(NotWritten::TooLate));
+        return Ok(());
+    }
     if !reply.stage.leave(WRITING) {
         return Ok(());
     }
-    let open = Open { session_id, reply };
-    shared.handoff.0.lock().open.insert(id, open);
+    (shared.handoff.written.lock()).insert((session_id.clone(), id.clone()));
+    let open = Open { reply, deadline };
+    (shared.handoff.live.lock().open).insert(session_id, (id, open));
     tokio::time::timeout(BROKER_FRAME_SEND_TIMEOUT, async {
         writer.write_all(&frame).await?;
         writer.flush().await
@@ -279,7 +319,7 @@ fn ready(shared: &Shared, prompt: &Handoff) -> Result<(), NotWritten> {
         return busy("the worker is being replaced");
     }
     let pending = (shared.pending.lock().values()).any(|it| it.session_id() == Some(session));
-    let open = (shared.handoff.0.lock().open.values()).any(|it| it.session_id == *session);
+    let open = shared.handoff.live.lock().is_open(session);
     if pending || open || worker.pending_prompt_count > 0 {
         return busy("another command is on its way");
     }
@@ -288,9 +328,7 @@ fn ready(shared: &Shared, prompt: &Handoff) -> Result<(), NotWritten> {
 
 /// The credential of a named account is leased around the write, which is not done here.
 fn supported(provider: &str, account: &ProviderAccountId) -> Result<(), NotWritten> {
-    if native_only(provider)
-        || crate::provider_account::NO_DEFAULT_ACCOUNT_PROVIDERS.contains(&provider)
-    {
+    if !PROVIDERS.contains(&provider) {
         return Err(NotWritten::Unsupported("this provider is not handed over"));
     }
     if !account.is_default() {
@@ -329,14 +367,15 @@ pub struct Awaiting {
     settled: Settled,
     stage: Arc<Stage>,
     told: Option<oneshot::Receiver<Outcome>>,
+    deadline: Instant,
 }
 
 impl Awaiting {
     pub async fn outcome(mut self) -> Settled {
         if let Some(told) = self.told.take() {
-            self.settled.outcome = match tokio::time::timeout(RECEIPT_TIMEOUT, told).await {
+            self.settled.outcome = match tokio::time::timeout_at(self.deadline, told).await {
                 Ok(Ok(outcome)) => outcome,
-                _ if self.stage.leave(WITHDRAWN) => Outcome::NotWritten(NotWritten::NotConnected),
+                _ if self.stage.leave(WITHDRAWN) => Outcome::NotWritten(NotWritten::TooLate),
                 _ => Outcome::Unknown,
             };
         }
@@ -356,6 +395,7 @@ impl RemoteRuntime {
     ///
     /// The owner of the session must not change before the outcome is known.
     pub fn hand_off(&self, prompt: Handoff, gate: FinalGate) -> Awaiting {
+        let deadline = Instant::now() + LIMIT;
         let stage = Arc::new(Stage(AtomicU8::new(WAITING)));
         let (told, outcome) = oneshot::channel();
         let awaiting = Awaiting {
@@ -368,11 +408,17 @@ impl RemoteRuntime {
             },
             stage: Arc::clone(&stage),
             told: Some(outcome),
+            deadline,
         };
         let reply = Reply {
             stage,
             told: Some(told),
         };
+        if !prompt.command_id.starts_with(ID_PREFIX) {
+            let why = NotWritten::Unsupported("the command ID is not one of a handoff");
+            reply.tell(Outcome::NotWritten(why));
+            return awaiting;
+        }
         if !HANDED_OVER.lock().insert(prompt.command_id.clone()) {
             reply.tell(Outcome::NotWritten(NotWritten::Repeated));
             return awaiting;
@@ -387,9 +433,10 @@ impl RemoteRuntime {
             echo_artifacts,
             gate,
             reply,
+            deadline,
         };
         // Without a connection, or with a full queue, the reply says so as it is dropped.
-        let tx = self.shared.handoff.0.lock().tx.clone();
+        let tx = self.shared.handoff.live.lock().tx.clone();
         if let Some(tx) = tx {
             drop(tx.try_send(waiting));
         }

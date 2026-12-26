@@ -18,7 +18,7 @@ fn prompt(session: &str, id: &str) -> Handoff {
         session_id: session.into(),
         part: 7,
         worker_epoch: "epoch-1".into(),
-        command_id: id.into(),
+        command_id: format!("{ID_PREFIX}{id}"),
         turn_id: format!("turn-{id}"),
         cmid: Some(format!("cmid-{id}")),
         content: vec![serde_json::json!({"type": "text", "text": "work"})],
@@ -32,6 +32,11 @@ fn open_gate() -> FinalGate {
 }
 
 fn answer(session: &str, id: &str, accepted: bool, reason: Option<&str>) -> Frame {
+    let id = format!("{ID_PREFIX}{id}");
+    raw_answer(session, &id, accepted, reason)
+}
+
+fn raw_answer(session: &str, id: &str, accepted: bool, reason: Option<&str>) -> Frame {
     Frame::CommandAck {
         session_id: session.into(),
         command_id: id.into(),
@@ -48,7 +53,8 @@ async fn next_prompt<R: tokio::io::AsyncRead + Unpin>(machine: &mut R) -> Option
             command: CoreCommand::Prompt { command_id, .. },
         } = frame
         {
-            return Some(command_id);
+            let id = command_id.strip_prefix(ID_PREFIX);
+            return Some(id.unwrap_or(&command_id).to_owned());
         }
     }
     None
@@ -75,7 +81,7 @@ async fn connect(
         ))
         .await
     });
-    while runtime.shared.handoff.0.lock().tx.is_none() {
+    while runtime.shared.handoff.live.lock().tx.is_none() {
         tokio::task::yield_now().await;
     }
     (machine, task)
@@ -109,7 +115,7 @@ async fn the_worker_gets_the_prompt_once_and_its_answer_settles_it() {
         }
     };
     assert_eq!(sent["session_id"], "s");
-    assert_eq!(sent["command_id"], "once");
+    assert_eq!(sent["command_id"], "handoff:once");
     assert_eq!(sent["turn_id"], "turn-once");
     assert_eq!(sent["cmid"], "cmid-once");
     assert_eq!(sent["expected_worker_epoch"], "epoch-1");
@@ -135,7 +141,7 @@ async fn the_worker_gets_the_prompt_once_and_its_answer_settles_it() {
         session_id: "s".into(),
         part: 7,
         worker_epoch: "epoch-1".into(),
-        command_id: "once".into(),
+        command_id: "handoff:once".into(),
         outcome: Outcome::Delivered,
     };
     assert_eq!(settled, expected);
@@ -227,7 +233,7 @@ async fn a_missing_answer_is_unknown_and_who_waits_no_longer_withdraws() {
     // Nobody waits any more, or not long enough: nothing is written later.
     drop(runtime.hand_off(prompt("s", "dropped"), open_gate()));
     let slow = runtime.hand_off(prompt("s", "slow"), open_gate());
-    let gone = Outcome::NotWritten(NotWritten::NotConnected);
+    let gone = Outcome::NotWritten(NotWritten::TooLate);
     assert_eq!(slow.outcome().await.outcome, gone);
     for _ in 0..2 {
         let taken = line.next().await.unwrap();
@@ -256,7 +262,7 @@ async fn the_gate_is_asked_last_and_its_refusal_writes_nothing() {
     let gate = Box::new(move || {
         assert!(shared.workers.try_lock().is_some());
         assert!(shared.pending.try_lock().is_some());
-        assert!(shared.handoff.0.lock().open.is_empty());
+        assert!(shared.handoff.live.lock().open.is_empty());
         Ok(())
     });
     let (wire, outcome) = written(&runtime, prompt("s", "let-through"), gate).await;
@@ -292,7 +298,7 @@ async fn only_the_machine_can_say_that_no_worker_got_it() {
 #[tokio::test]
 async fn nothing_goes_to_a_worker_that_is_not_the_expected_one_or_not_free() {
     type Change = fn(&RemoteRuntime, &mut Handoff);
-    let cases: [(&str, Change); 14] = [
+    let cases: [(&str, Change); 13] = [
         ("epoch", |_, it| it.worker_epoch = "epoch-0".into()),
         ("no-worker", |rt, _| {
             rt.shared.workers.lock().remove("s");
@@ -320,12 +326,6 @@ async fn nothing_goes_to_a_worker_that_is_not_the_expected_one_or_not_free() {
         ("hub-command", |rt, _| {
             rt.set_config_option("s", "effort", "high".into());
         }),
-        ("claude", |rt, it| {
-            it.provider = "claude-code".into();
-            let mut workers = rt.shared.workers.lock();
-            let launch = workers.get_mut("s").unwrap().launch.as_mut().unwrap();
-            launch.provider = "claude-code".into();
-        }),
         ("named", |rt, it| {
             it.account = uuid::Uuid::new_v4().to_string().try_into().unwrap();
             let mut workers = rt.shared.workers.lock();
@@ -351,4 +351,139 @@ async fn nothing_goes_to_a_worker_that_is_not_the_expected_one_or_not_free() {
             "{id}: {outcome:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn of_the_shipped_providers_only_the_listed_ones_get_a_prompt() {
+    let plugins = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins");
+    let mut handed_over = Vec::new();
+    let mut refused = Vec::new();
+    for plugin in std::fs::read_dir(plugins).unwrap() {
+        let path = plugin.unwrap().path();
+        if !path.join("provider.json").exists() {
+            continue;
+        }
+        let provider = path.file_name().unwrap().to_str().unwrap().to_owned();
+        let runtime = runtime();
+        // Its worker runs on the same provider and the default account.
+        let launch = |shared: &Shared| {
+            let mut workers = shared.workers.lock();
+            let launch = workers.get_mut("s").unwrap().launch.as_mut().unwrap();
+            launch.provider.clone_from(&provider);
+        };
+        launch(&runtime.shared);
+        let mut prompt = prompt("s", &format!("shipped-{provider}"));
+        prompt.provider.clone_from(&provider);
+        let (wire, outcome) = written(&runtime, prompt, open_gate()).await;
+        if outcome == Outcome::Unknown {
+            handed_over.push(provider);
+        } else {
+            assert!(wire.is_empty(), "{provider}");
+            refused.push(provider);
+        }
+    }
+    assert_eq!(handed_over, ["codex"]);
+    for claude in ["claude-code", "claude-deepseek", "matrix-pi-anthropic"] {
+        assert!(refused.iter().any(|it| it == claude), "{claude}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unanswered_prompt_does_not_hold_up_the_next_one_for_ever() {
+    let runtime = runtime();
+    let shared = &runtime.shared;
+    let mut line = Attached::new(shared);
+    let mut wire = Vec::new();
+    let silent = runtime.hand_off(prompt("s", "unanswered"), open_gate());
+    let taken = line.next().await.unwrap();
+    write(shared, &mut wire, taken).await.unwrap();
+    assert_eq!(silent.outcome().await.outcome, Outcome::Unknown);
+    // Nobody waits for this one, and it is over all the same.
+    for id in ["next", "after-next"] {
+        let next = runtime.hand_off(prompt("s", id), open_gate());
+        let taken = line.next().await.unwrap();
+        wire.clear();
+        write(shared, &mut wire, taken).await.unwrap();
+        assert_eq!(next_prompt(&mut wire.as_slice()).await.unwrap(), id);
+        drop(next);
+        tokio::time::advance(LIMIT).await;
+    }
+    // Its late answer settles neither itself nor the one that waits now.
+    let waits = runtime.hand_off(prompt("s", "waits"), open_gate());
+    let taken = line.next().await.unwrap();
+    write(shared, &mut wire, taken).await.unwrap();
+    let late = |id: &str| {
+        shared
+            .handoff
+            .ack("s", &format!("{ID_PREFIX}{id}"), true, None)
+    };
+    assert!(late("unanswered") && late("next"));
+    assert!(shared.handoff.live.lock().open.contains_key("s"));
+    assert!(late("waits"));
+    assert_eq!(waits.outcome().await.outcome, Outcome::Delivered);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_time_runs_from_the_handoff_on() {
+    let runtime = runtime();
+    let shared = &runtime.shared;
+    let mut line = Attached::new(shared);
+    let mut wire = Vec::new();
+    let queued = runtime.hand_off(prompt("s", "queued-long"), open_gate());
+    tokio::time::advance(LIMIT).await;
+    let taken = line.next().await.unwrap();
+    write(shared, &mut wire, taken).await.unwrap();
+    assert!(wire.is_empty());
+    let late = Outcome::NotWritten(NotWritten::TooLate);
+    assert_eq!(queued.outcome().await.outcome, late);
+
+    let answered = runtime.hand_off(prompt("s", "answered-late"), open_gate());
+    let taken = line.next().await.unwrap();
+    write(shared, &mut wire, taken).await.unwrap();
+    tokio::time::advance(LIMIT).await;
+    let answer = answer("s", "answered-late", true, None);
+    handle_frame(shared, answer, &mut Vec::new()).await.unwrap();
+    assert_eq!(answered.outcome().await.outcome, Outcome::Unknown);
+}
+
+/// The answers to the commands of the Hub arrive on the same connection.
+#[tokio::test]
+async fn an_answer_to_the_hub_reaches_the_hub() {
+    let runtime = runtime();
+    let shared = &runtime.shared;
+    let hubs = |id: &str| {
+        let command = CoreCommand::Cancel {
+            session_id: "s".into(),
+            command_id: id.into(),
+        };
+        shared.pending.lock().insert(id.into(), command);
+    };
+    // Its ID cannot be taken by a handoff, whatever the caller says.
+    let mut taken = prompt("s", "hub");
+    taken.command_id = "cmd-hub".into();
+    let (wire, outcome) = written(&runtime, taken, open_gate()).await;
+    assert!(wire.is_empty() && matches!(outcome, Outcome::NotWritten(_)));
+    // Nor by one that was refused, is for another session, or left another runtime.
+    let elsewhere = self::runtime();
+    let (_, sent) = written(&elsewhere, prompt("s", "elsewhere-1"), open_gate()).await;
+    assert_eq!(sent, Outcome::Unknown);
+    let refuse = Box::new(|| Err("held".to_owned()));
+    let _ = written(&runtime, prompt("s", "refused-1"), refuse).await;
+    let _ = written(&runtime, prompt("other", "other-1"), open_gate()).await;
+    for id in [
+        "cmd-hub",
+        "handoff:elsewhere-1",
+        "handoff:refused-1",
+        "handoff:other-1",
+    ] {
+        hubs(id);
+        let answer = raw_answer("s", id, true, None);
+        handle_frame(shared, answer, &mut Vec::new()).await.unwrap();
+        assert!(!shared.pending.lock().contains_key(id), "{id}");
+    }
+    // And one of its own does not touch what the Hub waits for.
+    hubs("handoff:other-1");
+    let own = answer("other", "other-1", true, None);
+    handle_frame(shared, own, &mut Vec::new()).await.unwrap();
+    assert!(shared.pending.lock().contains_key("handoff:other-1"));
 }
