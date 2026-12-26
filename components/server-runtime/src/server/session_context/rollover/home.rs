@@ -125,7 +125,10 @@ mod tests {
         facts.native_fork = true;
         assert!(facts.renewal(&prompt, Digest::default()).is_none());
         facts.native_fork = false;
-        let pending = crate::session_context::Context { revision: 1, ..Default::default() };
+        let pending = crate::session_context::Context {
+            revision: 1,
+            ..Default::default()
+        };
         facts.context = &pending;
         assert!(facts.renewal(&prompt, Digest::default()).is_none());
         facts.context = &context;

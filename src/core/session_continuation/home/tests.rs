@@ -1,7 +1,10 @@
 use super::{moving::*, *};
 use crate::actor_ledger::{HomeWriter, RecoveryEvidence, Startup};
+use crate::file_origin::{DataFile, Origins};
 use crate::session_rows::SessionTables;
 use serde_json::json;
+
+mod recovery;
 
 const AT: At<'static> = At {
     session: "s",
@@ -35,6 +38,13 @@ fn main_db(path: &std::path::Path) -> Result<Connection> {
     db.execute_batch("CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL CHECK(json_valid(value)));
         INSERT INTO settings VALUES('session_context:s','{\"revision\":1,\"applied_revision\":1,\"extra\":2}');
         INSERT INTO settings VALUES('session_fork:s','{\"source_session_id\":\"a\",\"source_agent_session_id\":\"thread\",\"operation\":\"fork\",\"state\":\"forked\"}');")?;
+    db.execute_batch(
+        "CREATE TABLE sessions(id TEXT PRIMARY KEY);
+        INSERT INTO sessions VALUES('s');",
+    )?;
+    db.execute_batch(include_str!(
+        "../../../../migrations/sqlite/0132_session_purges.sql"
+    ))?;
     Ok(db)
 }
 
@@ -55,8 +65,14 @@ fn initialize(w: &mut HomeWriter) -> Result<()> {
 }
 
 fn recover(w: &mut HomeWriter, main: &mut Connection) -> Result<Place> {
-    w.core::<SessionTables, _>(|tx| recover_home(tx, main, "s"))?;
-    w.core::<SessionTables, _>(|home| commit(main, |tx| recover_main(tx, home, "s")))
+    moving::recover(w, main, &observed(None, None), "s")?.context("unexpected purge")
+}
+
+fn observed(main: Option<i64>, ledger: Option<i64>) -> Origins {
+    let origins = Origins::default();
+    origins.suppose(DataFile::Main, main);
+    origins.suppose(DataFile::Ledger, ledger);
+    origins
 }
 
 #[test]
@@ -97,6 +113,12 @@ fn every_commit_of_a_move_and_return_survives_a_restart() -> Result<()> {
                 w.core::<SessionTables, _>(|db| {
                     commit(&mut main, |tx| restore_context_rows(tx, db, AT, "back"))
                 })?;
+            }
+            if stop >= 6 {
+                assert!(
+                    main.execute("DELETE FROM settings WHERE key='session_context:s'", [])
+                        .is_err()
+                );
             }
             if stop >= 7 {
                 w.core::<SessionTables, _>(|tx| finish_return(tx, &main, AT))?;

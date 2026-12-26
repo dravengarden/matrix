@@ -7,6 +7,11 @@ use super::*;
 use crate::ledger_format;
 use rusqlite::Transaction;
 
+mod recovery;
+#[cfg(test)]
+pub(super) use recovery::decide;
+pub use recovery::{Epochs, acknowledge_restore, purge, recover};
+
 const KEYS: [&str; 2] = [keys::SESSION_FORK_PREFIX, keys::SESSION_CONTEXT_PREFIX];
 
 pub(super) fn main_rows(db: &Connection, id: &str) -> Result<Rows> {
@@ -25,6 +30,11 @@ pub(super) fn main_rows(db: &Connection, id: &str) -> Result<Rows> {
 }
 
 fn install(tx: &Transaction<'_>) -> Result<()> {
+    // Replace the earlier all-places DELETE guard once, in the transaction
+    // that installs restore decisions.
+    if !tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='session_context_restores')", [], |r| r.get::<_, bool>(0))? {
+        tx.execute_batch("DROP TRIGGER IF EXISTS session_context_guard_DELETE")?;
+    }
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS session_context_moves(
             session TEXT PRIMARY KEY, owner INTEGER NOT NULL,
@@ -32,6 +42,11 @@ fn install(tx: &Transaction<'_>) -> Result<()> {
             place TEXT NOT NULL CHECK(place IN ('moving','actor','returning','main')),
             CHECK((other IS NOT NULL) = (place IN ('moving','returning'))),
             CHECK(other IS NULL OR (length(other)>0 AND other<>generation))
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS session_context_restores(
+            session TEXT PRIMARY KEY, main_epoch INTEGER, ledger_epoch INTEGER,
+            source TEXT NOT NULL CHECK(source IN ('main','actor')),
+            generation TEXT NOT NULL, owner INTEGER NOT NULL
         ) STRICT;",
     )?;
     for (op, sides) in [
@@ -50,10 +65,15 @@ fn install(tx: &Transaction<'_>) -> Result<()> {
             }
         }
         let condition = conditions.join(" OR ");
+        let fenced = if op == "DELETE" {
+            "place IN ('moving','returning')"
+        } else {
+            "place<>'main'"
+        };
         tx.execute_batch(&format!(
             "CREATE TRIGGER IF NOT EXISTS session_context_guard_{op} BEFORE {op} ON settings
              WHEN EXISTS(SELECT 1 FROM session_context_moves
-                         WHERE place<>'main' AND ({condition}))
+                         WHERE {fenced} AND ({condition}))
              BEGIN SELECT RAISE(ABORT,'the session context has moved'); END;"
         ))?;
     }
@@ -256,7 +276,7 @@ pub(super) fn seed(tx: &Tx<'_>, at: At<'_>) -> Result<()> {
 /// Called for the union of the two sets of sessions. A missing main mark
 /// is legal only for a witness before the first move. With the lane closed,
 /// commit the ledger repair first, then the main repair. Either can repeat.
-pub fn recover_home(tx: &Tx<'_>, main: &Connection, id: &str) -> Result<()> {
+fn recover_home(tx: &Tx<'_>, main: &Connection, id: &str) -> Result<()> {
     let (place, generation, owner): (String, String, u64) = tx.query_row(
         "SELECT place,generation,owner FROM core_session_context_rows WHERE session=?",
         [id],
@@ -278,13 +298,13 @@ pub fn recover_home(tx: &Tx<'_>, main: &Connection, id: &str) -> Result<()> {
     switch(tx, at, "leaving", "actor", at.generation, None)
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Place {
     Main,
     Actor,
 }
 
-pub fn recover_main(tx: &Transaction<'_>, home: &Connection, id: &str) -> Result<Place> {
+fn recover_main(tx: &Transaction<'_>, home: &Connection, id: &str) -> Result<Place> {
     let (place, generation, owner, initial): (String, String, u64, bool) = home.query_row(
         "SELECT place,generation,owner,initial FROM core_session_context_rows WHERE session=?",
         [id],
@@ -295,7 +315,6 @@ pub fn recover_main(tx: &Transaction<'_>, home: &Connection, id: &str) -> Result
         generation: &generation,
         owner,
     };
-    install(tx)?;
     let known: Option<(String, String, Option<String>, u64)> = tx
         .query_row(
             "SELECT place,generation,other,owner FROM session_context_moves WHERE session=?",
