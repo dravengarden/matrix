@@ -5958,7 +5958,8 @@ in the ledger are then those of the session, both with the generation of its las
 - A restored ledger asks once for each session that it had at that time. It does not ask
   for one that moves later.
 - Every transaction on its rows in the ledger asks first whether this file is still the
-  one of the move, and not a copy that was put back.
+  one of the move, and not a copy that was put back. The code offers no other way to them,
+  and a check of the sources refuses one.
 - What either side has begun and not ended is held as uncertain after a choice. Nothing
   sends it again.
 - Verified-by: `test:components/store/src/store/by_session/model_tests.rs::one_session_can_always_be_chosen`
@@ -5970,6 +5971,7 @@ in the ledger are then those of the session, both with the generation of its las
 - Verified-by: `test:components/store/src/store/by_session/model_tests.rs::one_operation_asks_for_several_parts_while_a_move_waits`
 - Verified-by: `test:components/store/src/store/by_session/model_tests.rs::a_move_replaces_the_fence_of_another_release`
 - Verified-by: `test:components/store/src/store/by_session/model_tests.rs::an_older_copy_of_the_same_move_answers_no_reader`
+- Verified-by: `test:components/store/src/store/by_session/choice_tests.rs::every_part_reaches_its_rows_through_the_handle`
 
 ##### Who decides by a hold and commits in the main Store
 
