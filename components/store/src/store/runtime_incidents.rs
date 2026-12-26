@@ -1,6 +1,5 @@
 //! Incidents of sessions, Machines and the Controller: every statement that
-//! reads or writes only `runtime_incidents`. The PostgreSQL diagnostic log joins
-//! the table itself.
+//! reads or writes only `runtime_incidents`.
 
 use anyhow::{Context as _, Result};
 
@@ -13,12 +12,10 @@ pub(super) use ledger::SignalTables;
 pub(crate) use with_rows::store as store_with_rows;
 pub use with_rows::{IncidentChange, RowIncident};
 
-use super::eval_sources::{millis, read_source};
 use super::ledger_place::Stay;
 use super::{
     DiagnosticLogFilter, DiagnosticLogSummary, PostgresStorage, RuntimeIncident,
-    RuntimeIncidentWrite, SqliteStorage, StorageBackend, Store, observed_sql as sql, strip_nul,
-    strip_nul_str,
+    RuntimeIncidentWrite, SqliteStorage, Store, observed_sql as sql, strip_nul, strip_nul_str,
 };
 
 fn merge_jsonb_values(
@@ -47,15 +44,6 @@ fn merge_jsonb_values(
     }
 }
 
-macro_rules! dispatch_storage {
-    ($store:expr, $method:ident($($argument:expr),* $(,)?)) => {
-        match &$store.backend {
-            StorageBackend::Postgres(backend) => backend.$method($($argument),*).await,
-            StorageBackend::Sqlite(backend) => backend.$method($($argument),*).await,
-        }
-    };
-}
-
 /// What Evals counts of an incident.
 #[derive(sqlx::FromRow)]
 pub struct ReceivedIncident {
@@ -81,25 +69,20 @@ impl Store {
         if let Some(home) = place.home() {
             return ledger::received(home, since, through, after, limit).await;
         }
-        Ok(read_source!(self, |pool, postgres| {
-            let received = millis("i.received_at", postgres);
-            let occurred = millis("i.occurred_at", postgres);
-            let query = format!(
-                "SELECT id, {received} AS received_ms, {occurred} AS occurred_ms,
+        Ok(sql::query_as(
+                "SELECT id, i.received_at_ms AS received_ms, i.occurred_at_ms AS occurred_ms,
                         classification, session_id, machine_id
                  FROM runtime_incidents i
-                 WHERE {received} >= $1 AND {received} <= $2 AND ({received}, id) > ($3, $4)
+                 WHERE i.received_at_ms >= $1 AND i.received_at_ms <= $2 AND (i.received_at_ms, id) > ($3, $4)
                  ORDER BY received_ms, id LIMIT $5",
-            );
-            sql::query_as(&query)
+            )
                 .bind(since)
                 .bind(through)
                 .bind(after.0)
                 .bind(after.1)
                 .bind(limit)
-                .fetch_all(pool)
-                .await
-        })?)
+                .fetch_all(&self.sqlite().pool)
+                .await?)
     }
 
     pub async fn upsert_runtime_incident(&self, incident: &RuntimeIncidentWrite) -> Result<()> {
@@ -121,209 +104,10 @@ impl Store {
             };
             return ledger::upsert(home, incident, machine).await;
         }
-        dispatch_storage!(self, upsert_runtime_incident(incident))
-    }
-
-    /// End the active incidents of the session that began before its event
-    /// `seq`. The event can come again, and a crash after it is still open.
-    pub async fn recover_runtime_incident(
-        &self,
-        session_id: &str,
-        seq: u64,
-        recovered_at_ms: i64,
-        outcome: &str,
-    ) -> Result<u64> {
-        let place = self.stay::<SignalTables>().await?;
-        self.recover_incident_at(&place, session_id, seq, recovered_at_ms, outcome)
-            .await
-    }
-
-    async fn recover_incident_at(
-        &self,
-        place: &Stay<'_>,
-        session_id: &str,
-        seq: u64,
-        recovered_at_ms: i64,
-        outcome: &str,
-    ) -> Result<u64> {
-        let seq = i64::try_from(seq).context("the sequence of a recovery")?;
-        if let Some(home) = place.home() {
-            return ledger::recover(home, session_id, seq, recovered_at_ms, outcome).await;
-        }
-        dispatch_storage!(
-            self,
-            recover_runtime_incident(session_id, seq, recovered_at_ms, outcome)
-        )
-    }
-
-    pub async fn runtime_incidents(&self, limit: i64) -> Result<Vec<RuntimeIncident>> {
-        let place = self.stay::<SignalTables>().await?;
-        if let Some(home) = place.home() {
-            return ledger::newest(home, limit.clamp(1, 500)).await;
-        }
-        dispatch_storage!(self, runtime_incidents(limit))
-    }
-
-    async fn machine_of_session(&self, session: &str) -> Result<Option<String>> {
-        const QUERY: &str = "SELECT machine_id FROM sessions WHERE id=$1";
-        Ok(match &self.backend {
-            StorageBackend::Postgres(db) => {
-                let query = sql::query_scalar(QUERY).bind(session);
-                query.fetch_optional(&db.pool).await?
-            }
-            StorageBackend::Sqlite(db) => {
-                let query = sql::query_scalar(QUERY).bind(session);
-                query.fetch_optional(&db.pool).await?
-            }
-        })
-    }
-
-    pub(super) async fn diagnostic_logs_of(
-        &self,
-        filter: &DiagnosticLogFilter,
-    ) -> Result<Vec<DiagnosticLogSummary>> {
-        let place = self.stay::<SignalTables>().await?;
-        let home = place.home();
-        match &self.backend {
-            StorageBackend::Postgres(db) => {
-                anyhow::ensure!(home.is_none(), "incidents move only from SQLite");
-                db.diagnostic_logs(filter).await
-            }
-            StorageBackend::Sqlite(db) => {
-                let (since, until) = (filter.since_ms, filter.until_ms);
-                let incidents = match home {
-                    Some(home) => ledger::between(home, since, until).await?,
-                    None => db.runtime_incidents_between(since, until).await?,
-                };
-                db.diagnostic_logs(filter, incidents).await
-            }
-        }
-    }
-
-    /// An incident in the ledger, `None` if the main Store has them.
-    pub(super) async fn moved_incident(&self, id: &str) -> Result<Option<Option<RuntimeIncident>>> {
-        let place = self.stay::<SignalTables>().await?;
-        Ok(match place.home() {
-            Some(home) => Some(ledger::one(home, id).await?),
-            None => None,
-        })
-    }
-}
-
-impl PostgresStorage {
-    /// Insert an incident idempotently. Raw evidence is retained in local logs;
-    /// this row is the durable index and recovery record.
-    pub(super) async fn upsert_runtime_incident(
-        &self,
-        incident: &RuntimeIncidentWrite,
-    ) -> Result<()> {
-        let mut detail = incident.detail.clone();
-        strip_nul(&mut detail);
-        sql::query(
-            "INSERT INTO runtime_incidents (id, occurred_at, source, classification, severity, \
-             state, summary, fingerprint, session_id, client_id, machine_id, trace_id, build, \
-             evidence_start, evidence_end, detail) VALUES ( \
-             $1, to_timestamp($2::double precision / 1000), $3, $4, $5, $6, $7, $8, $9, $10, \
-             COALESCE($11, (SELECT machine_id FROM sessions WHERE id = $9)), \
-             $12, $13, to_timestamp($14::double precision / 1000), \
-             to_timestamp($15::double precision / 1000), $16) \
-             ON CONFLICT (id) DO UPDATE SET updated_at = now(), \
-             evidence_end = GREATEST(runtime_incidents.evidence_end, EXCLUDED.evidence_end), \
-             detail = runtime_incidents.detail || EXCLUDED.detail",
-        )
-        .bind(strip_nul_str(&incident.id).as_ref())
-        .bind(incident.occurred_at_ms)
-        .bind(strip_nul_str(&incident.source).as_ref())
-        .bind(strip_nul_str(&incident.classification).as_ref())
-        .bind(strip_nul_str(&incident.severity).as_ref())
-        .bind(strip_nul_str(&incident.state).as_ref())
-        .bind(strip_nul_str(&incident.summary).as_ref())
-        .bind(strip_nul_str(&incident.fingerprint).as_ref())
-        .bind(incident.session_id.as_deref())
-        .bind(incident.client_id.as_deref())
-        .bind(incident.machine_id.as_deref())
-        .bind(incident.trace_id.as_deref())
-        .bind(incident.build.as_deref())
-        .bind(incident.evidence_start_ms)
-        .bind(incident.evidence_end_ms)
-        .bind(detail)
-        .execute(&self.pool)
-        .await
-        .context("UPSERT runtime incident")?;
-        Ok(())
-    }
-
-    /// Mark every active controller runtime incident for a session as recovered.
-    /// Terminal failed-turn and command-error records remain immutable evidence.
-    pub(super) async fn recover_runtime_incident(
-        &self,
-        session_id: &str,
-        seq: i64,
-        recovered_at_ms: i64,
-        outcome: &str,
-    ) -> Result<u64> {
-        let done = sql::query(
-            "UPDATE runtime_incidents SET state = 'recovered', \
-             recovered_at = to_timestamp($2::double precision / 1000), \
-             recovery_outcome = $3, updated_at = now() WHERE session_id = $1 \
-               AND source = 'controller' AND state = 'active' \
-               AND COALESCE((detail->>'lifecycle_seq')::bigint, -1) < $4",
-        )
-        .bind(session_id)
-        .bind(recovered_at_ms)
-        .bind(outcome)
-        .bind(seq)
-        .execute(&self.pool)
-        .await
-        .with_context(|| format!("recover runtime incident for {session_id}"))?;
-        Ok(done.rows_affected())
-    }
-
-    /// Query recent incident summaries, newest first.
-    pub(super) async fn runtime_incidents(&self, limit: i64) -> Result<Vec<RuntimeIncident>> {
-        sql::query_as(
-            "SELECT id, (extract(epoch FROM occurred_at) * 1000)::bigint AS occurred_at_ms, \
-             (extract(epoch FROM updated_at) * 1000)::bigint AS updated_at_ms, source, \
-             classification, severity, state, summary, fingerprint, session_id, client_id, \
-             machine_id, trace_id, build, \
-             (extract(epoch FROM evidence_start) * 1000)::bigint AS evidence_start_ms, \
-             (extract(epoch FROM evidence_end) * 1000)::bigint AS evidence_end_ms, detail, \
-             (extract(epoch FROM recovered_at) * 1000)::bigint AS recovered_at_ms, \
-             recovery_outcome FROM runtime_incidents ORDER BY occurred_at DESC LIMIT $1",
-        )
-        .bind(limit.clamp(1, 500))
-        .fetch_all(&self.pool)
-        .await
-        .context("SELECT runtime incidents")
-    }
-
-    pub(super) async fn runtime_incident(&self, id: &str) -> Result<Option<RuntimeIncident>> {
-        sql::query_as(
-            "SELECT id, (extract(epoch FROM occurred_at) * 1000)::bigint AS occurred_at_ms, \
-                 (extract(epoch FROM updated_at) * 1000)::bigint AS updated_at_ms, source, \
-                 classification, severity, state, summary, fingerprint, session_id, client_id, \
-                 machine_id, trace_id, build, \
-                 (extract(epoch FROM evidence_start) * 1000)::bigint AS evidence_start_ms, \
-                 (extract(epoch FROM evidence_end) * 1000)::bigint AS evidence_end_ms, detail, \
-                 (extract(epoch FROM recovered_at) * 1000)::bigint AS recovered_at_ms, \
-                 recovery_outcome FROM runtime_incidents WHERE id = $1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await
-        .context("load runtime diagnostic detail")
-    }
-}
-
-impl SqliteStorage {
-    pub(super) async fn upsert_runtime_incident(
-        &self,
-        incident: &RuntimeIncidentWrite,
-    ) -> Result<()> {
         let mut detail = incident.detail.clone();
         strip_nul(&mut detail);
         let id = strip_nul_str(&incident.id);
-        let mut connection = sql::acquire(&self.pool)
+        let mut connection = sql::acquire(&self.sqlite().pool)
             .await
             .context("acquire SQLite incident connection")?;
         let mut transaction = sql::immediate_conn(&mut connection, "runtime_incidents::upsert")
@@ -375,13 +159,32 @@ impl SqliteStorage {
         Ok(())
     }
 
-    pub(super) async fn recover_runtime_incident(
+    /// End the active incidents of the session that began before its event
+    /// `seq`. The event can come again, and a crash after it is still open.
+    pub async fn recover_runtime_incident(
         &self,
         session_id: &str,
-        seq: i64,
+        seq: u64,
         recovered_at_ms: i64,
         outcome: &str,
     ) -> Result<u64> {
+        let place = self.stay::<SignalTables>().await?;
+        self.recover_incident_at(&place, session_id, seq, recovered_at_ms, outcome)
+            .await
+    }
+
+    async fn recover_incident_at(
+        &self,
+        place: &Stay<'_>,
+        session_id: &str,
+        seq: u64,
+        recovered_at_ms: i64,
+        outcome: &str,
+    ) -> Result<u64> {
+        let seq = i64::try_from(seq).context("the sequence of a recovery")?;
+        if let Some(home) = place.home() {
+            return ledger::recover(home, session_id, seq, recovered_at_ms, outcome).await;
+        }
         let result = sql::query(
             "UPDATE runtime_incidents SET state = 'recovered', recovered_at_ms = ?2, \
              recovery_outcome = ?3, updated_at_ms = ?4 WHERE session_id = ?1 \
@@ -393,13 +196,17 @@ impl SqliteStorage {
         .bind(outcome)
         .bind(chrono::Utc::now().timestamp_millis())
         .bind(seq)
-        .execute(&self.pool)
+        .execute(&self.sqlite().pool)
         .await
         .with_context(|| format!("recover SQLite runtime incident for {session_id}"))?;
         Ok(result.rows_affected())
     }
 
-    pub(super) async fn runtime_incidents(&self, limit: i64) -> Result<Vec<RuntimeIncident>> {
+    pub async fn runtime_incidents(&self, limit: i64) -> Result<Vec<RuntimeIncident>> {
+        let place = self.stay::<SignalTables>().await?;
+        if let Some(home) = place.home() {
+            return ledger::newest(home, limit.clamp(1, 500)).await;
+        }
         sql::query_as(
             "SELECT id, occurred_at_ms, updated_at_ms, source, classification, severity, state, \
              summary, fingerprint, session_id, client_id, machine_id, trace_id, build, \
@@ -407,11 +214,63 @@ impl SqliteStorage {
              FROM runtime_incidents ORDER BY occurred_at_ms DESC LIMIT ?1",
         )
         .bind(limit.clamp(1, 500))
-        .fetch_all(&self.pool)
+        .fetch_all(&self.sqlite().pool)
         .await
         .context("SELECT SQLite runtime incidents")
     }
 
+    async fn machine_of_session(&self, session: &str) -> Result<Option<String>> {
+        const QUERY: &str = "SELECT machine_id FROM sessions WHERE id=$1";
+        let query = sql::query_scalar(QUERY).bind(session);
+        Ok(query.fetch_optional(&self.sqlite().pool).await?)
+    }
+
+    pub(super) async fn diagnostic_logs_of(
+        &self,
+        filter: &DiagnosticLogFilter,
+    ) -> Result<Vec<DiagnosticLogSummary>> {
+        let place = self.stay::<SignalTables>().await?;
+        let home = place.home();
+        let db = self.sqlite();
+        let (since, until) = (filter.since_ms, filter.until_ms);
+        let incidents = match home {
+            Some(home) => ledger::between(home, since, until).await?,
+            None => db.runtime_incidents_between(since, until).await?,
+        };
+        db.diagnostic_logs(filter, incidents).await
+    }
+
+    /// An incident in the ledger, `None` if the main Store has them.
+    pub(super) async fn moved_incident(&self, id: &str) -> Result<Option<Option<RuntimeIncident>>> {
+        let place = self.stay::<SignalTables>().await?;
+        Ok(match place.home() {
+            Some(home) => Some(ledger::one(home, id).await?),
+            None => None,
+        })
+    }
+}
+
+// Still used by the diagnostic detail reader in store.rs.
+impl PostgresStorage {
+    pub(super) async fn runtime_incident(&self, id: &str) -> Result<Option<RuntimeIncident>> {
+        sql::query_as(
+            "SELECT id, (extract(epoch FROM occurred_at) * 1000)::bigint AS occurred_at_ms, \
+                 (extract(epoch FROM updated_at) * 1000)::bigint AS updated_at_ms, source, \
+                 classification, severity, state, summary, fingerprint, session_id, client_id, \
+                 machine_id, trace_id, build, \
+                 (extract(epoch FROM evidence_start) * 1000)::bigint AS evidence_start_ms, \
+                 (extract(epoch FROM evidence_end) * 1000)::bigint AS evidence_end_ms, detail, \
+                 (extract(epoch FROM recovered_at) * 1000)::bigint AS recovered_at_ms, \
+                 recovery_outcome FROM runtime_incidents WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .context("load runtime diagnostic detail")
+    }
+}
+
+impl SqliteStorage {
     async fn runtime_incidents_between(
         &self,
         since_ms: i64,

@@ -165,9 +165,7 @@ async fn login_stop_journal_validates_scope_and_survives_restart() {
             .login_stops["login"],
         evidence
     );
-    let StorageBackend::Sqlite(db) = &store.backend else {
-        panic!("SQLite")
-    };
+    let db = store.sqlite();
     sql::query("UPDATE machines SET encryption_public_key='replacement' WHERE id='machine'")
         .execute(&db.pool)
         .await
@@ -242,9 +240,7 @@ async fn login_stop_journal_refuses_changed_enrollment_before_recording() {
         .await
         .unwrap();
     let evidence = fixture(&store).await;
-    let StorageBackend::Sqlite(db) = &store.backend else {
-        panic!("SQLite")
-    };
+    let db = store.sqlite();
     sql::query("UPDATE machines SET encryption_public_key='replacement' WHERE id='machine'")
         .execute(&db.pool)
         .await

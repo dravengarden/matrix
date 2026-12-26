@@ -6,10 +6,10 @@ use anyhow::{Context as _, Result};
 use serde_json::Value;
 
 use super::{BackfillState, ProjectionMode, Turn, Window, retained_since};
+use crate::store::Store;
 use crate::store::observed_sql as sql;
 use crate::store::transcript_steps::{Segments, TURN_END};
 use crate::store::transcripts::{Find, Row, Transcript};
-use crate::store::{StorageBackend, Store};
 
 /// What one step of the backfill found.
 pub(super) struct Scan {
@@ -35,14 +35,7 @@ pub(super) const KNOWN_SQLITE: &str = known!("s.created_at_ms");
 
 macro_rules! all {
     ($store:expr, $query:expr $(, $value:expr)*) => {
-        match &$store.backend {
-            StorageBackend::Postgres(db) => {
-                sql::query_as($query)$(.bind($value))*.fetch_all(&db.pool).await
-            }
-            StorageBackend::Sqlite(db) => {
-                sql::query_as($query)$(.bind($value))*.fetch_all(&db.pool).await
-            }
-        }
+        sql::query_as($query)$(.bind($value))*.fetch_all(&$store.sqlite().pool).await
     };
 }
 
@@ -127,10 +120,9 @@ impl Store {
         } else {
             ProjectionMode::Replay
         };
-        match &self.backend {
-            StorageBackend::Postgres(db) => db.write_turn_cache_fact(session_id, &turn, mode).await,
-            StorageBackend::Sqlite(db) => db.write_turn_cache_fact(session_id, &turn, mode).await,
-        }
+        self.sqlite()
+            .write_turn_cache_fact(session_id, &turn, mode)
+            .await
     }
 
     /// Record the turns without a fact, before a clear or purge takes their rows
@@ -148,14 +140,9 @@ impl Store {
         };
         for turn in &turns {
             let mode = ProjectionMode::BackfillMissing;
-            match &self.backend {
-                StorageBackend::Postgres(db) => {
-                    db.write_turn_cache_fact(session_id, turn, mode).await?
-                }
-                StorageBackend::Sqlite(db) => {
-                    db.write_turn_cache_fact(session_id, turn, mode).await?
-                }
-            };
+            self.sqlite()
+                .write_turn_cache_fact(session_id, turn, mode)
+                .await?;
         }
         Ok(())
     }
@@ -194,10 +181,7 @@ impl Store {
     }
 
     async fn known_turns(&self, session_id: &str) -> Result<Vec<(i64,)>> {
-        let known = match &self.backend {
-            StorageBackend::Postgres(_) => KNOWN_PG,
-            StorageBackend::Sqlite(_) => KNOWN_SQLITE,
-        };
+        let known = KNOWN_SQLITE;
         Ok(all!(self, known, session_id)?)
     }
 

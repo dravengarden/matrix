@@ -1,6 +1,9 @@
 //! Account metadata, membership, links and quota evidence. Operations which
 //! participate in another domain's commit stay on its transaction.
-use super::*;
+use super::{
+    Account, BTreeMap, Group, IdentityChange, Link, Method, Outcome, Registry, Result, Store,
+    TIER_M, is_prefixed_crockford, members, sql, validated, verified_groups,
+};
 use crate::model::short_id::mint_m;
 use crate::store::provider_accounts::registry_rows::{RegistryRow, RegistryRows as _};
 use anyhow::ensure;
@@ -69,10 +72,7 @@ impl Store {
         account: &Account,
         method: &Method,
     ) -> Result<Outcome> {
-        let begin = match &self.backend {
-            StorageBackend::Postgres(_) => "BEGIN",
-            StorageBackend::Sqlite(_) => "BEGIN IMMEDIATE",
-        };
+        let begin = "BEGIN IMMEDIATE";
         let id = account.id.as_str();
         both!(self, db, {
             let mut tx = sql::labeled_begin(&db.pool, begin, "identities::link_account").await?;
@@ -162,10 +162,7 @@ impl Store {
         person: impl Fn() -> bool,
         method: impl Fn(&str) -> Option<Method>,
     ) -> Result<()> {
-        let (begin, lock) = match self.backend {
-            StorageBackend::Postgres(_) => ("BEGIN", " FOR UPDATE"),
-            StorageBackend::Sqlite(_) => ("BEGIN IMMEDIATE", ""),
-        };
+        let (begin, lock) = ("BEGIN IMMEDIATE", "");
         let request = serde_json::to_string(change)?;
         both!(self, db, {
             let mut tx = sql::labeled_begin(&db.pool, begin, "identities::change_identity").await?;
@@ -669,9 +666,7 @@ async fn sqlite_identity_rows_keep_owner_pairs_and_transaction() -> Result<()> {
     let root = tempfile::tempdir()?;
     let store = Store::connect("sqlite::memory:", root.path().join("artifacts")).await?;
     store.migrate().await?;
-    let StorageBackend::Sqlite(db) = &store.backend else {
-        unreachable!()
-    };
+    let db = store.sqlite();
     let mut tx = sql::begin(&db.pool).await?;
     for owner in ["a", "b"] {
         tx.create_registry(owner, &Registry::default()).await?;

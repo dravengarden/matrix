@@ -1,7 +1,7 @@
 //! Widget interaction records (docs/widgets.md §8). The decision travels as an
 //! ordinary user prompt; this table only remembers which input, revision and
 //! option labels it answered, keyed by that prompt's client message id.
-use super::super::{StorageBackend, Store};
+use super::super::Store;
 use super::StoredWidget;
 use crate::store::observed_sql as sql;
 use crate::store::transcripts::Find;
@@ -58,21 +58,13 @@ impl Store {
              WHERE session_id = $1 AND widget_id = $2 AND ($3 = FALSE OR retired = FALSE) \
              ORDER BY created_at_ms DESC, cmid LIMIT $4"
         );
-        macro_rules! read {
-            ($db:expr) => {
-                sql::query_as::<_, Row>(&sql)
-                    .bind(session_id)
-                    .bind(widget_id)
-                    .bind(active)
-                    .bind(limit)
-                    .fetch_all(&$db.pool)
-                    .await?
-            };
-        }
-        let rows = match &self.backend {
-            StorageBackend::Postgres(db) => read!(db),
-            StorageBackend::Sqlite(db) => read!(db),
-        };
+        let rows = sql::query_as::<_, Row>(&sql)
+            .bind(session_id)
+            .bind(widget_id)
+            .bind(active)
+            .bind(limit)
+            .fetch_all(&self.sqlite().pool)
+            .await?;
         rows.into_iter().map(interaction).collect()
     }
 
@@ -85,19 +77,11 @@ impl Store {
         let sql = format!(
             "SELECT {COLUMNS} FROM session_widget_interactions WHERE session_id = $1 AND cmid = $2"
         );
-        macro_rules! read {
-            ($db:expr) => {
-                sql::query_as::<_, Row>(&sql)
-                    .bind(session_id)
-                    .bind(cmid)
-                    .fetch_optional(&$db.pool)
-                    .await?
-            };
-        }
-        let row = match &self.backend {
-            StorageBackend::Postgres(db) => read!(db),
-            StorageBackend::Sqlite(db) => read!(db),
-        };
+        let row = sql::query_as::<_, Row>(&sql)
+            .bind(session_id)
+            .bind(cmid)
+            .fetch_optional(&self.sqlite().pool)
+            .await?;
         row.map(interaction).transpose()
     }
 
@@ -120,20 +104,12 @@ impl Store {
              WHERE i.session_id = $1 AND i.cmid = $2 AND i.retired = FALSE AND i.delivery_settled = FALSE AND w.cleared = FALSE \
              AND COALESCE((SELECT c.generation FROM session_widget_clears c WHERE c.session_id = $1), 0) = $3 \
              AND (i.generation IS NULL OR i.generation = $3)";
-        macro_rules! read {
-            ($db:expr) => {
-                sql::query_as::<_, (i64,)>(sql)
-                    .bind(write.session_id())
-                    .bind(cmid)
-                    .bind(write.generation())
-                    .fetch_one(&$db.pool)
-                    .await?
-            };
-        }
-        let (rows,) = match &self.backend {
-            StorageBackend::Postgres(db) => read!(db),
-            StorageBackend::Sqlite(db) => read!(db),
-        };
+        let (rows,) = sql::query_as::<_, (i64,)>(sql)
+            .bind(write.session_id())
+            .bind(cmid)
+            .bind(write.generation())
+            .fetch_one(&self.sqlite().pool)
+            .await?;
         Ok(rows > 0)
     }
 
@@ -149,21 +125,13 @@ impl Store {
         for cmid in cmids {
             let sql = "UPDATE session_widget_interactions SET retired = TRUE \
                        WHERE session_id = $1 AND widget_id = $2 AND cmid = $3";
-            macro_rules! retire {
-                ($db:expr) => {
-                    sql::query(sql)
-                        .bind(session_id)
-                        .bind(widget_id)
-                        .bind(cmid)
-                        .execute(&$db.pool)
-                        .await?
-                        .rows_affected()
-                };
-            }
-            match &self.backend {
-                StorageBackend::Postgres(db) => retire!(db),
-                StorageBackend::Sqlite(db) => retire!(db),
-            };
+            sql::query(sql)
+                .bind(session_id)
+                .bind(widget_id)
+                .bind(cmid)
+                .execute(&self.sqlite().pool)
+                .await?
+                .rows_affected();
         }
         Ok(())
     }
@@ -192,18 +160,10 @@ impl Store {
              JOIN session_widgets w ON w.session_id = i.session_id AND w.widget_id = i.widget_id \
              WHERE i.retired = FALSE AND i.delivery_settled = FALSE AND w.cleared = FALSE AND i.created_at_ms >= $1 \
              ORDER BY i.created_at_ms";
-        macro_rules! read {
-            ($db:expr) => {
-                sql::query_as(select)
-                    .bind(since_ms)
-                    .fetch_all(&$db.pool)
-                    .await?
-            };
-        }
-        let rows: Vec<(String, String, String, Option<i64>)> = match &self.backend {
-            StorageBackend::Postgres(db) => read!(db),
-            StorageBackend::Sqlite(db) => read!(db),
-        };
+        let rows: Vec<(String, String, String, Option<i64>)> = sql::query_as(select)
+            .bind(since_ms)
+            .fetch_all(&self.sqlite().pool)
+            .await?;
         let mut pending = Vec::with_capacity(rows.len());
         for (session_id, cmid, message, generation) in rows {
             match self.prompt_echoed(&session_id, &cmid).await {
@@ -249,63 +209,57 @@ impl Store {
         let session_id = write.session_id();
         let admitted = write.generation();
         let labels = serde_json::to_string(&record.labels)?;
-        macro_rules! record {
-            ($db:expr, $lock:expr) => {{
-                let mut tx = sql::begin(&$db.pool).await?;
-                // Reserve the writer first (SQLite deferred-upgrade rule).
-                sql::query("UPDATE session_widgets SET revision = revision WHERE FALSE")
-                    .execute(&mut *tx)
-                    .await?;
-                if let Some(refused) =
-                    super::lock_admitted!(tx, $lock, session_id, admitted)
-                {
-                    sql::rollback(tx).await?;
-                    return refused.map(|()| None);
-                }
-                let bumped = sql::query(
-                    "UPDATE session_widgets SET state_version = state_version + 1, updated_at_ms = $3 \
-                     WHERE session_id = $1 AND widget_id = $2 AND cleared = FALSE",
-                )
-                .bind(session_id)
-                .bind(widget_id)
-                .bind(record.created_at_ms)
+        {
+            let mut tx = sql::begin(&self.sqlite().pool).await?;
+            // Reserve the writer first (SQLite deferred-upgrade rule).
+            sql::query("UPDATE session_widgets SET revision = revision WHERE FALSE")
                 .execute(&mut *tx)
-                .await?
-                .rows_affected();
-                if bumped != 1 {
-                    sql::rollback(tx).await?;
-                    return Ok(None);
-                }
-                let inserted = sql::query(
-                    "INSERT INTO session_widget_interactions \
+                .await?;
+            if let Some(refused) =
+                super::lock_admitted!(tx, super::LOCK_SESSION_SQLITE, session_id, admitted)
+            {
+                sql::rollback(tx).await?;
+                return refused.map(|()| None);
+            }
+            let bumped = sql::query(
+                "UPDATE session_widgets SET state_version = state_version + 1, updated_at_ms = $3 \
+                     WHERE session_id = $1 AND widget_id = $2 AND cleared = FALSE",
+            )
+            .bind(session_id)
+            .bind(widget_id)
+            .bind(record.created_at_ms)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+            if bumped != 1 {
+                sql::rollback(tx).await?;
+                return Ok(None);
+            }
+            let inserted = sql::query(
+            "INSERT INTO session_widget_interactions \
                      (session_id, widget_id, cmid, revision, node_id, group_key, signature, labels, message, created_at_ms, generation) \
                      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) ON CONFLICT DO NOTHING",
-                )
-                .bind(session_id)
-                .bind(widget_id)
-                .bind(&record.cmid)
-                .bind(record.revision)
-                .bind(&record.node_id)
-                .bind(&record.group_key)
-                .bind(&record.signature)
-                .bind(&labels)
-                .bind(&record.message)
-                .bind(record.created_at_ms)
-                .bind(admitted)
-                .execute(&mut *tx)
-                .await?
-                .rows_affected();
-                if inserted != 1 {
-                    sql::rollback(tx).await?;
-                    return Ok(None);
-                }
-                sql::commit(tx).await?;
-            }};
-        }
-        match &self.backend {
-            StorageBackend::Postgres(db) => record!(db, super::LOCK_SESSION_PG),
-            StorageBackend::Sqlite(db) => record!(db, super::LOCK_SESSION_SQLITE),
-        }
+        )
+        .bind(session_id)
+        .bind(widget_id)
+        .bind(&record.cmid)
+        .bind(record.revision)
+        .bind(&record.node_id)
+        .bind(&record.group_key)
+        .bind(&record.signature)
+        .bind(&labels)
+        .bind(&record.message)
+        .bind(record.created_at_ms)
+        .bind(admitted)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+            if inserted != 1 {
+                sql::rollback(tx).await?;
+                return Ok(None);
+            }
+            sql::commit(tx).await?;
+        };
         self.session_widget(session_id, widget_id).await
     }
 }

@@ -3,7 +3,7 @@ use anyhow::Result;
 use matrix_wire::worker_task::{Report, Source};
 
 use super::{
-    PostgresStorage, SqliteStorage, StorageBackend, Store,
+    SqliteStorage, Store,
     managed_calls::ledger::{CallTables, reads},
     tasks::{TaskTables, commands},
 };
@@ -48,10 +48,7 @@ impl Store {
         let calls = self.stay::<CallTables>().await?;
         let tasks = self.stay::<TaskTables>().await?;
         let here = (tasks.home().is_none(), calls.home().is_none());
-        let mut ids = match &self.backend {
-            StorageBackend::Postgres(db) => db.active_task_session_ids(here).await,
-            StorageBackend::Sqlite(db) => db.active_task_session_ids(here).await,
-        }?;
+        let mut ids = self.sqlite().active_task_session_ids(here).await?;
         if let Some(home) = calls.home() {
             ids.extend(home.read::<CallTables, _>(reads::busy_parents).await?);
         }
@@ -91,16 +88,9 @@ impl Store {
         anyhow::ensure!(!report.owner.is_empty() && report.owner.len() <= 256);
         anyhow::ensure!(report.tasks.len() <= 256);
         let revision = i64::try_from(revision)?;
-        match &self.backend {
-            StorageBackend::Postgres(db) => {
-                db.observe_worker_tasks(session, worker, revision, report, is_current)
-                    .await
-            }
-            StorageBackend::Sqlite(db) => {
-                db.observe_worker_tasks(session, worker, revision, report, is_current)
-                    .await
-            }
-        }
+        self.sqlite()
+            .observe_worker_tasks(session, worker, revision, report, is_current)
+            .await
     }
 
     /// Retire observations without comparing revisions across incarnations.
@@ -110,35 +100,22 @@ impl Store {
         session: &str,
         active_worker_incarnation: Option<&str>,
     ) -> Result<u64> {
-        match &self.backend {
-            StorageBackend::Postgres(db) => {
-                db.retire_superseded_worker_tasks(session, active_worker_incarnation)
-                    .await
-            }
-            StorageBackend::Sqlite(db) => {
-                db.retire_superseded_worker_tasks(session, active_worker_incarnation)
-                    .await
-            }
-        }
+        self.sqlite()
+            .retire_superseded_worker_tasks(session, active_worker_incarnation)
+            .await
     }
 
     /// Retire only an incarnation already observed to be gone. A passive
     /// observer's snapshot cannot authorize retiring an unseen incarnation
     /// that may have reported between the polling read and this write.
     pub async fn retire_worker_task_incarnation(&self, session: &str, worker: &str) -> Result<u64> {
-        match &self.backend {
-            StorageBackend::Postgres(db) => {
-                db.retire_worker_task_incarnation(session, worker).await
-            }
-            StorageBackend::Sqlite(db) => db.retire_worker_task_incarnation(session, worker).await,
-        }
+        self.sqlite()
+            .retire_worker_task_incarnation(session, worker)
+            .await
     }
 
     pub async fn worker_task_observations(&self, session: &str) -> Result<Vec<Observation>> {
-        let rows = match &self.backend {
-            StorageBackend::Postgres(db) => db.worker_task_observations(session).await,
-            StorageBackend::Sqlite(db) => db.worker_task_observations(session).await,
-        }?;
+        let rows = self.sqlite().worker_task_observations(session).await?;
         rows.into_iter()
             .map(|row| {
                 let mut report: Report = serde_json::from_str(&row.observations_json)?;
@@ -162,56 +139,55 @@ impl Store {
         revision: u64,
     ) -> Result<()> {
         let revision = i64::try_from(revision)?;
-        match &self.backend {
-            StorageBackend::Postgres(db) => {
-                db.observe_worker_tasks_exit(session, worker, revision)
-                    .await
-            }
-            StorageBackend::Sqlite(db) => {
-                db.observe_worker_tasks_exit(session, worker, revision)
-                    .await
-            }
-        }
+        self.sqlite()
+            .observe_worker_tasks_exit(session, worker, revision)
+            .await
     }
 }
 
-macro_rules! queries {
-    ($backend:ty, $deleted:literal, $begin:literal, $lock:literal) => {
-        impl $backend {
-            async fn active_task_session_ids(&self, (tasks, calls): (bool, bool)) -> Result<Vec<String>> {
-                Ok(sql::query_scalar(concat!(
-                    "SELECT session_id FROM background_commands WHERE $1 AND state IN ('starting','running','stopping')
+impl SqliteStorage {
+    async fn active_task_session_ids(&self, (tasks, calls): (bool, bool)) -> Result<Vec<String>> {
+        Ok(sql::query_scalar("SELECT session_id FROM background_commands WHERE $1 AND state IN ('starting','running','stopping')
                      UNION SELECT parent_session_id FROM subagent_sessions WHERE state IN ('starting','running')
                      UNION SELECT parent_session_id FROM managed_agent_calls WHERE $2 AND state IN ('queued','starting','running','waiting_input','stopping')
                      UNION SELECT observation.session_id FROM session_worker_task_observations observation
                      JOIN sessions s ON s.id = observation.session_id
                      LEFT JOIN session_widget_clears c ON c.session_id = s.id
-                     WHERE NOT observation.worker_exited AND s.", $deleted, " IS NULL
-                       AND COALESCE(c.generation, 0) = observation.clear_generation"
-                )).bind(tasks).bind(calls).fetch_all(&self.pool).await?)
-            }
+                     WHERE NOT observation.worker_exited AND s.deleted_at_ms IS NULL
+                       AND COALESCE(c.generation, 0) = observation.clear_generation").bind(tasks).bind(calls).fetch_all(&self.pool).await?)
+    }
 
-            async fn observe_worker_tasks(
-                &self, session: &str, worker: &str, revision: i64, report: &Report,
-                is_current: impl FnOnce() -> bool + Send,
-            ) -> Result<bool> {
-                // Serialize accepted observations for a session, including
-                // first reports from different incarnations. Otherwise two
-                // concurrent inserts could each miss retiring the other.
-                let mut tx = sql::labeled_begin(&self.pool, $begin, "worker_tasks::observe_worker_tasks").await?;
-                let present: Option<String> = sql::query_scalar(concat!(
-                    "SELECT id FROM sessions WHERE id = $1 AND ", $deleted, " IS NULL", $lock
-                )).bind(session).fetch_optional(&mut *tx).await?;
-                if present.is_none() || !is_current() {
-                    sql::rollback(tx).await?;
-                    return Ok(false);
-                }
-                let write = sql::query(concat!(
-                    "INSERT INTO session_worker_task_observations (session_id, worker_incarnation,
+    async fn observe_worker_tasks(
+        &self,
+        session: &str,
+        worker: &str,
+        revision: i64,
+        report: &Report,
+        is_current: impl FnOnce() -> bool + Send,
+    ) -> Result<bool> {
+        // Serialize accepted observations for a session, including
+        // first reports from different incarnations. Otherwise two
+        // concurrent inserts could each miss retiring the other.
+        let mut tx = sql::labeled_begin(
+            &self.pool,
+            "BEGIN IMMEDIATE",
+            "worker_tasks::observe_worker_tasks",
+        )
+        .await?;
+        let present: Option<String> =
+            sql::query_scalar("SELECT id FROM sessions WHERE id = $1 AND deleted_at_ms IS NULL")
+                .bind(session)
+                .fetch_optional(&mut *tx)
+                .await?;
+        if present.is_none() || !is_current() {
+            sql::rollback(tx).await?;
+            return Ok(false);
+        }
+        let write = sql::query("INSERT INTO session_worker_task_observations (session_id, worker_incarnation,
                        source_rev, source_kind, owner_acp_session_id, clear_generation, observations_json)
                      SELECT s.id, $2, $3, $4, $5, COALESCE(c.generation, 0), $6
                      FROM sessions s LEFT JOIN session_widget_clears c ON c.session_id = s.id
-                     WHERE s.id = $1 AND s.", $deleted, " IS NULL
+                     WHERE s.id = $1 AND s.deleted_at_ms IS NULL
                        AND NOT EXISTS (SELECT 1 FROM session_worker_task_observations old
                          WHERE old.session_id = s.id AND old.worker_incarnation = $2
                            AND (old.clear_generation <> COALESCE(c.generation, 0) OR old.worker_exited))
@@ -220,56 +196,74 @@ macro_rules! queries {
                        observations_json = excluded.observations_json
                      WHERE session_worker_task_observations.source_rev < excluded.source_rev
                        AND session_worker_task_observations.clear_generation = excluded.clear_generation
-                       AND NOT session_worker_task_observations.worker_exited"
-                ))
-                .bind(session).bind(worker).bind(revision).bind(report.source.as_str()).bind(&report.owner)
-                .bind(stored_report(report)?).execute(&mut *tx).await?;
-                let accepted = write.rows_affected() == 1;
-                if accepted {
-                    sql::query(RETIRE_SUPERSEDED)
-                        .bind(session).bind(Some(worker)).execute(&mut *tx).await?;
-                }
-                sql::commit(tx).await?;
-                Ok(accepted)
-            }
+                       AND NOT session_worker_task_observations.worker_exited")
+        .bind(session).bind(worker).bind(revision).bind(report.source.as_str()).bind(&report.owner)
+        .bind(stored_report(report)?).execute(&mut *tx).await?;
+        let accepted = write.rows_affected() == 1;
+        if accepted {
+            sql::query(RETIRE_SUPERSEDED)
+                .bind(session)
+                .bind(Some(worker))
+                .execute(&mut *tx)
+                .await?;
+        }
+        sql::commit(tx).await?;
+        Ok(accepted)
+    }
 
-            async fn retire_superseded_worker_tasks(&self, session: &str, active: Option<&str>) -> Result<u64> {
-                Ok(sql::query(RETIRE_SUPERSEDED)
-                    .bind(session).bind(active).execute(&self.pool).await?.rows_affected())
-            }
+    async fn retire_superseded_worker_tasks(
+        &self,
+        session: &str,
+        active: Option<&str>,
+    ) -> Result<u64> {
+        Ok(sql::query(RETIRE_SUPERSEDED)
+            .bind(session)
+            .bind(active)
+            .execute(&self.pool)
+            .await?
+            .rows_affected())
+    }
 
-            async fn retire_worker_task_incarnation(&self, session: &str, worker: &str) -> Result<u64> {
-                Ok(sql::query(
-                    "UPDATE session_worker_task_observations SET worker_exited = TRUE
-                     WHERE session_id = $1 AND worker_incarnation = $2 AND NOT worker_exited"
-                ).bind(session).bind(worker).execute(&self.pool).await?.rows_affected())
-            }
+    async fn retire_worker_task_incarnation(&self, session: &str, worker: &str) -> Result<u64> {
+        Ok(sql::query(
+            "UPDATE session_worker_task_observations SET worker_exited = TRUE
+                     WHERE session_id = $1 AND worker_incarnation = $2 AND NOT worker_exited",
+        )
+        .bind(session)
+        .bind(worker)
+        .execute(&self.pool)
+        .await?
+        .rows_affected())
+    }
 
-            async fn worker_task_observations(&self, session: &str) -> Result<Vec<Row>> {
-                Ok(sql::query_as(concat!(
-                    "SELECT observation.worker_incarnation, observation.source_rev, observation.source_kind, observation.worker_exited,
+    async fn worker_task_observations(&self, session: &str) -> Result<Vec<Row>> {
+        Ok(sql::query_as("SELECT observation.worker_incarnation, observation.source_rev, observation.source_kind, observation.worker_exited,
                        observation.observations_json
                      FROM session_worker_task_observations observation
                      JOIN sessions s ON s.id = observation.session_id
                      LEFT JOIN session_widget_clears c ON c.session_id = s.id
-                     WHERE s.id = $1 AND s.", $deleted, " IS NULL
-                       AND COALESCE(c.generation, 0) = observation.clear_generation"
-                )).bind(session).fetch_all(&self.pool).await?)
-            }
+                     WHERE s.id = $1 AND s.deleted_at_ms IS NULL
+                       AND COALESCE(c.generation, 0) = observation.clear_generation").bind(session).fetch_all(&self.pool).await?)
+    }
 
-            async fn observe_worker_tasks_exit(&self, session: &str, worker: &str, revision: i64) -> Result<()> {
-                sql::query(
-                    "UPDATE session_worker_task_observations SET worker_exited = TRUE, source_rev = $3
-                     WHERE session_id = $1 AND worker_incarnation = $2 AND source_rev <= $3"
-                ).bind(session).bind(worker).bind(revision).execute(&self.pool).await?;
-                Ok(())
-            }
-        }
-    };
+    async fn observe_worker_tasks_exit(
+        &self,
+        session: &str,
+        worker: &str,
+        revision: i64,
+    ) -> Result<()> {
+        sql::query(
+            "UPDATE session_worker_task_observations SET worker_exited = TRUE, source_rev = $3
+                     WHERE session_id = $1 AND worker_incarnation = $2 AND source_rev <= $3",
+        )
+        .bind(session)
+        .bind(worker)
+        .bind(revision)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
 }
-
-queries!(PostgresStorage, "deleted_at", "BEGIN", " FOR UPDATE");
-queries!(SqliteStorage, "deleted_at_ms", "BEGIN IMMEDIATE", "");
 
 #[cfg(test)]
 mod tests {
@@ -467,11 +461,11 @@ mod tests {
                 .await
                 .unwrap()
         );
-        let persisted = match &restored.backend {
-            StorageBackend::Postgres(db) => db.worker_task_observations(id).await,
-            StorageBackend::Sqlite(db) => db.worker_task_observations(id).await,
-        }
-        .unwrap();
+        let persisted = restored
+            .sqlite()
+            .worker_task_observations(id)
+            .await
+            .unwrap();
         assert_eq!(persisted.len(), 1);
         assert_eq!(persisted[0].source_kind, "remote_claude_keeper");
         let compatible: Report = serde_json::from_str(&persisted[0].observations_json).unwrap();

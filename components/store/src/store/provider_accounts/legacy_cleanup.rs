@@ -13,7 +13,7 @@
 //! in the same transaction, so a share reset or an account mutation captured
 //! against the earlier membership fails its compare. Family bindings a card
 //! left stay: they keep its family out of the profile until a confirmed reset.
-use super::super::{StorageBackend, Store};
+use super::super::Store;
 use crate::store::observed_sql as sql;
 use crate::store::provider_accounts::registry_rows::RegistryRows as _;
 use anyhow::{Context as _, Result};
@@ -39,61 +39,58 @@ macro_rules! rejected_intake_registration {
     };
 }
 
-macro_rules! retire_rows {
-    ($db:expr) => {{
-        let mut tx = sql::begin(&$db.pool).await?;
-        let owners: Vec<String> = sql::query_scalar(
+impl Store {
+    /// Remove the retired cards' share members and browser enablements;
+    /// returns the number of owners it changed.
+    pub async fn retire_legacy_card_rows(&self) -> Result<usize> {
+        let owners = {
+            let mut tx = sql::begin(&self.sqlite().pool).await?;
+            let owners: Vec<String> = sql::query_scalar(
             "SELECT owner_user_id FROM provider_browser_share_members WHERE member LIKE 'card:%' \
              UNION SELECT owner_user_id FROM provider_legacy_browsers",
         )
         .fetch_all(&mut *tx)
         .await?;
-        for owner in &owners {
-            // The account writer's owner lock (`locked_replay`): a write to
-            // the registry row first, so a concurrent mutation either
-            // commits before this read or waits for this transaction.
-            sqlite_observe::query_origin("provider_accounts::legacy_cleanup", tx.lock_registry(owner)).await?;
-            let row = tx.registry_row(owner).await?;
-            if let Some(row) = row {
-                let mut registry = row.registry().context("decoding an account registry")?;
-                registry.revision = registry
-                    .revision
-                    .checked_add(1)
-                    .context("account registry revision exhausted")?;
-                tx.save_registry(owner, &registry).await?;
-            }
-            sql::query(
-                "UPDATE provider_browser_shares SET revision=revision+1 WHERE owner_user_id=$1 \
+            for owner in &owners {
+                // The account writer's owner lock (`locked_replay`): a write to
+                // the registry row first, so a concurrent mutation either
+                // commits before this read or waits for this transaction.
+                sqlite_observe::query_origin(
+                    "provider_accounts::legacy_cleanup",
+                    tx.lock_registry(owner),
+                )
+                .await?;
+                let row = tx.registry_row(owner).await?;
+                if let Some(row) = row {
+                    let mut registry = row.registry().context("decoding an account registry")?;
+                    registry.revision = registry
+                        .revision
+                        .checked_add(1)
+                        .context("account registry revision exhausted")?;
+                    tx.save_registry(owner, &registry).await?;
+                }
+                sql::query(
+                    "UPDATE provider_browser_shares SET revision=revision+1 WHERE owner_user_id=$1 \
                  AND share_id IN (SELECT share_id FROM provider_browser_share_members \
                  WHERE owner_user_id=$1 AND member LIKE 'card:%')",
-            )
-            .bind(owner)
-            .execute(&mut *tx)
-            .await?;
-            sql::query(
+                )
+                .bind(owner)
+                .execute(&mut *tx)
+                .await?;
+                sql::query(
                 "DELETE FROM provider_browser_share_members WHERE owner_user_id=$1 AND member LIKE 'card:%'",
             )
             .bind(owner)
             .execute(&mut *tx)
             .await?;
-            // The table stays, empty, for a rolled-back Controller.
-            sql::query("DELETE FROM provider_legacy_browsers WHERE owner_user_id=$1")
-                .bind(owner)
-                .execute(&mut *tx)
-                .await?;
-        }
-        sql::commit(tx).await?;
-        owners.len()
-    }};
-}
-
-impl Store {
-    /// Remove the retired cards' share members and browser enablements;
-    /// returns the number of owners it changed.
-    pub async fn retire_legacy_card_rows(&self) -> Result<usize> {
-        let owners = match &self.backend {
-            StorageBackend::Postgres(db) => retire_rows!(db),
-            StorageBackend::Sqlite(db) => retire_rows!(db),
+                // The table stays, empty, for a rolled-back Controller.
+                sql::query("DELETE FROM provider_legacy_browsers WHERE owner_user_id=$1")
+                    .bind(owner)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            sql::commit(tx).await?;
+            owners.len()
         };
         if owners > 0 {
             tracing::info!(
@@ -127,41 +124,28 @@ impl Store {
         let live = self.live_retired_default_sessions_settleable().await?;
         let empty = live.into_iter().filter(|(_, settleable)| *settleable);
         let empty: Vec<String> = empty.map(|(id, _)| id).collect();
-        macro_rules! settle {
-            ($db:expr, $updated:literal, $deleted:literal, $empty_queue:literal) => {{
-                let mut tx = sql::begin(&$db.pool).await?;
-                let mut settled = Vec::new();
-                for provider in super::legacy_cards::retired_providers() {
-                    for id in &empty {
-                        // A session that has begun since then fails `next_seq`.
-                        let ids = sql::query_scalar::<_, String>(concat!(
-                            "UPDATE sessions SET status='crashed', ",
-                            $updated,
-                            " WHERE id=$2 AND ",
-                            rejected_intake_registration!($deleted, $empty_queue),
-                            "RETURNING id",
-                        ))
-                        .bind(provider)
-                        .bind(id)
-                        .fetch_all(&mut *tx)
-                        .await?;
-                        settled.extend(ids);
-                    }
+        Ok({
+            let mut tx = sql::begin(&self.sqlite().pool).await?;
+            let mut settled = Vec::new();
+            for provider in super::legacy_cards::retired_providers() {
+                for id in &empty {
+                    // A session that has begun since then fails `next_seq`.
+                    let ids = sql::query_scalar::<_, String>(concat!(
+                        "UPDATE sessions SET status='crashed', ",
+                        "updated_at_ms=CAST(strftime('%s','now') AS INTEGER)*1000",
+                        " WHERE id=$2 AND ",
+                        rejected_intake_registration!("deleted_at_ms", "json(queue)='[]'"),
+                        "RETURNING id",
+                    ))
+                    .bind(provider)
+                    .bind(id)
+                    .fetch_all(&mut *tx)
+                    .await?;
+                    settled.extend(ids);
                 }
-                sql::commit(tx).await?;
-                settled
-            }};
-        }
-        Ok(match &self.backend {
-            StorageBackend::Postgres(db) => {
-                settle!(db, "updated_at=now()", "deleted_at", "queue='[]'::jsonb")
             }
-            StorageBackend::Sqlite(db) => settle!(
-                db,
-                "updated_at_ms=CAST(strftime('%s','now') AS INTEGER)*1000",
-                "deleted_at_ms",
-                "json(queue)='[]'"
-            ),
+            sql::commit(tx).await?;
+            settled
         })
     }
 
@@ -170,31 +154,25 @@ impl Store {
     /// when it cannot read the transcript. The startup admission
     /// preflight runs it beside the serving Controller.
     pub async fn live_retired_default_sessions_settleable(&self) -> Result<Vec<(String, bool)>> {
-        macro_rules! classify {
-            ($db:expr, $deleted:literal, $empty_queue:literal) => {{
-                let mut rows = Vec::new();
-                for provider in super::legacy_cards::retired_providers() {
-                    rows.extend(
-                        sql::query_as::<_, (String, bool)>(concat!(
-                            "SELECT id, CASE WHEN ",
-                            rejected_intake_registration!($deleted, $empty_queue),
-                            " THEN TRUE ELSE FALSE END FROM sessions WHERE provider=$1 AND ",
-                            $deleted,
-                            " IS NULL AND provider_account_id='default' ",
-                            "AND status IN ('starting','running','busy')",
-                        ))
-                        .bind(provider)
-                        .fetch_all(&$db.pool)
-                        .await?,
-                    );
-                }
-                rows.sort();
-                rows
-            }};
-        }
-        let mut sessions = match &self.backend {
-            StorageBackend::Postgres(db) => classify!(db, "deleted_at", "queue='[]'::jsonb"),
-            StorageBackend::Sqlite(db) => classify!(db, "deleted_at_ms", "json(queue)='[]'"),
+        let mut sessions = {
+            let mut rows = Vec::new();
+            for provider in super::legacy_cards::retired_providers() {
+                rows.extend(
+                    sql::query_as::<_, (String, bool)>(concat!(
+                        "SELECT id, CASE WHEN ",
+                        rejected_intake_registration!("deleted_at_ms", "json(queue)='[]'"),
+                        " THEN TRUE ELSE FALSE END FROM sessions WHERE provider=$1 AND ",
+                        "deleted_at_ms",
+                        " IS NULL AND provider_account_id='default' ",
+                        "AND status IN ('starting','running','busy')",
+                    ))
+                    .bind(provider)
+                    .fetch_all(&self.sqlite().pool)
+                    .await?,
+                );
+            }
+            rows.sort();
+            rows
         };
         for (id, settleable) in &mut sessions {
             if *settleable {
@@ -223,22 +201,12 @@ impl Store {
     /// `default` account: their workers may still hold a card credential.
     pub async fn live_retired_default_sessions(&self) -> Result<Vec<String>> {
         let providers = super::legacy_cards::retired_providers();
-        macro_rules! read {
-            ($db:expr, $deleted:literal) => {
-                sql::query_as::<_, (String, String)>(concat!(
-                    "SELECT id, provider FROM sessions WHERE ",
-                    $deleted,
-                    " IS NULL AND provider_account_id='default' \
-                     AND status IN ('starting','running','busy') ORDER BY id"
-                ))
-                .fetch_all(&$db.pool)
-                .await?
-            };
-        }
-        let rows = match &self.backend {
-            StorageBackend::Postgres(db) => read!(db, "deleted_at"),
-            StorageBackend::Sqlite(db) => read!(db, "deleted_at_ms"),
-        };
+        let rows = sql::query_as::<_, (String, String)>(
+            "SELECT id, provider FROM sessions WHERE deleted_at_ms IS NULL AND provider_account_id='default' \
+                     AND status IN ('starting','running','busy') ORDER BY id",
+        )
+        .fetch_all(&self.sqlite().pool)
+        .await?;
         Ok(rows
             .into_iter()
             .filter(|(_, provider)| providers.contains(&provider.as_str()))

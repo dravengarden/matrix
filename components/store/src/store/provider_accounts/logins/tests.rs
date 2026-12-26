@@ -614,24 +614,12 @@ async fn changed_enrollment_cannot_complete_old_dispatch(
     original_key: &str,
 ) {
     async fn replace_key(store: &Store, machine: &str, key: &str) {
-        macro_rules! update {
-            ($db:expr) => {
-                sql::query("UPDATE machines SET encryption_public_key=$2 WHERE id=$1")
-                    .bind(machine)
-                    .bind(key)
-                    .execute(&$db.pool)
-                    .await
-                    .unwrap()
-            };
-        }
-        match &store.backend {
-            StorageBackend::Sqlite(db) => {
-                update!(db);
-            }
-            StorageBackend::Postgres(db) => {
-                update!(db);
-            }
-        }
+        sql::query("UPDATE machines SET encryption_public_key=$2 WHERE id=$1")
+            .bind(machine)
+            .bind(key)
+            .execute(&store.sqlite().pool)
+            .await
+            .unwrap();
     }
     let changed_key = "replacement-enrollment-fixture";
     replace_key(store, &completion.machine_id, changed_key).await;
@@ -1528,13 +1516,11 @@ async fn setup_sqlite_native_donor_fixture() -> SqliteNativeDonorFixture {
         .unwrap();
     store.migrate().await.unwrap();
     let owner = "login-owner";
-    if let StorageBackend::Sqlite(db) = &store.backend {
-        sql::query("INSERT INTO users (id,username,password_algo,password_hash) VALUES ($1,$1,'fixture','fixture')")
-            .bind(owner)
-            .execute(&db.pool)
-            .await
-            .unwrap();
-    }
+    sql::query("INSERT INTO users (id,username,password_algo,password_hash) VALUES ($1,$1,'fixture','fixture')")
+        .bind(owner)
+        .execute(&store.sqlite().pool)
+        .await
+        .unwrap();
     let created = create_account(&store).await;
     let machine_id = "native-machine";
     let key = base64::engine::general_purpose::STANDARD.encode(

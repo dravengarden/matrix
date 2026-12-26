@@ -33,11 +33,10 @@ impl Store {
     /// an actor now. Nothing else reads these rows, and nothing writes them.
     pub async fn old_automations(&self) -> Result<Vec<String>> {
         const IDS: &str = "SELECT id FROM automations ORDER BY id";
-        let found: Vec<(String,)> = match &self.backend {
-            StorageBackend::Postgres(db) => sql::query_as(IDS).fetch_all(&db.pool).await,
-            StorageBackend::Sqlite(db) => sql::query_as(IDS).fetch_all(&db.pool).await,
-        }
-        .context("read the automations of earlier releases")?;
+        let found: Vec<(String,)> = sql::query_as(IDS)
+            .fetch_all(&self.sqlite().pool)
+            .await
+            .context("read the automations of earlier releases")?;
         Ok(found.into_iter().map(|(id,)| id).collect())
     }
 
@@ -46,7 +45,9 @@ impl Store {
         owner: &str,
         category: &str,
     ) -> Result<Vec<(String, i64)>> {
-        dispatch_auth!(self, automation_push_targets(owner, category))
+        self.sqlite_auth()?
+            .automation_push_targets(owner, category)
+            .await
     }
 
     pub async fn fetch_eligible_automation_delivery_target(
@@ -56,15 +57,14 @@ impl Store {
         expected_generation: i64,
         category: &str,
     ) -> Result<Option<EligiblePushDeliveryTarget>> {
-        dispatch_auth!(
-            self,
-            fetch_eligible_automation_delivery_target(
+        self.sqlite_auth()?
+            .fetch_eligible_automation_delivery_target(
                 owner,
                 endpoint_sha256,
                 expected_generation,
-                category
+                category,
             )
-        )
+            .await
     }
 
     #[allow(clippy::too_many_arguments)]

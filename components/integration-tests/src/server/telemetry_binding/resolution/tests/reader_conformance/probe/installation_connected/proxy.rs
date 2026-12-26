@@ -249,7 +249,7 @@ fn command_frame(command: MachineCommand, record: &mut Record) -> Result<Action,
                 step.service_id == SERVICE
                     && step.machine_id == MACHINE
                     && step.plugin_id == "victoria"
-                    && step.plugin_kind == cowboy_plugin_sdk::PluginKind::TelemetryBackend
+                    && step.plugin_kind == plugin_sdk::PluginKind::TelemetryBackend
                     && step.plugin_version == "1.1.0"
                     && step.operation_id == operation
                     && request_id == format!("plugin-install-{operation}")

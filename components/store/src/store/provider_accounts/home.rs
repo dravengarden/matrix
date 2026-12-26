@@ -47,8 +47,12 @@ impl Domain for Tables {
     // Only the fake Store fixtures may exercise the generic move. This also
     // blocks a caller supplying its own writer list, even with test-support.
     #[cfg(not(test))]
-    async fn condition(_: &Store) -> Result<crate::store::ledger_place::Condition> {
-        bail!("account registry readers and restore checks are not ready")
+    fn condition(
+        _: &Store,
+    ) -> impl Future<Output = Result<crate::store::ledger_place::Condition>> + Send {
+        std::future::ready(Err(anyhow::anyhow!(
+            "account registry readers and restore checks are not ready"
+        )))
     }
 
     async fn read_main(store: &Store) -> Result<Rows> {

@@ -12,7 +12,7 @@ use super::SessionWorkRow;
 use crate::{
     actor_ledger::Connection,
     store::{
-        StorageBackend, Store,
+        Store,
         ledger_place::Domain,
         managed_calls::ledger::CallTables,
         notices::{ledger::NoticeTables, watches::WatchTables},
@@ -231,9 +231,7 @@ impl Store {
         &self,
         sessions: &HashSet<&str>,
     ) -> Result<HashMap<String, (bool, bool)>> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            unreachable!("only a SQLite Store has a ledger");
-        };
+        let db = self.sqlite();
         let query = "SELECT id, status = 'crashed', deleted_at_ms IS NOT NULL FROM sessions \
              WHERE id IN (SELECT value FROM json_each($1))";
         let all: Vec<(String, bool, bool)> = sql::query_as(query)

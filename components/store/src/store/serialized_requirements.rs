@@ -1,7 +1,7 @@
 //! Sticky account admission requirements survive Machine and Controller rollback.
 //! Only this explicit removal API clears a requirement; hello only adds rows.
 
-use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
+use super::{SqliteStorage, Store};
 use crate::store::observed_sql as sql;
 use anyhow::Result;
 use matrix_wire::machine_protocol::account_admission::SerializedAccount;
@@ -14,10 +14,9 @@ impl Store {
         machine: &str,
         accounts: &[SerializedAccount],
     ) -> Result<Vec<SerializedAccount>> {
-        match &self.backend {
-            StorageBackend::Postgres(db) => db.latch_serialized_accounts(machine, accounts).await,
-            StorageBackend::Sqlite(db) => db.latch_serialized_accounts(machine, accounts).await,
-        }
+        self.sqlite()
+            .latch_serialized_accounts(machine, accounts)
+            .await
     }
 
     pub async fn remove_serialized_account_requirement(
@@ -25,69 +24,58 @@ impl Store {
         machine: &str,
         account: &SerializedAccount,
     ) -> Result<()> {
-        match &self.backend {
-            StorageBackend::Postgres(db) => {
-                db.remove_serialized_account_requirement(machine, account)
-                    .await
-            }
-            StorageBackend::Sqlite(db) => {
-                db.remove_serialized_account_requirement(machine, account)
-                    .await
-            }
-        }
+        self.sqlite()
+            .remove_serialized_account_requirement(machine, account)
+            .await
     }
 }
 
-macro_rules! requirements {
-    ($backend:ty) => {
-        impl $backend {
-            async fn latch_serialized_accounts(
-                &self,
-                machine: &str,
-                accounts: &[SerializedAccount],
-            ) -> Result<Vec<SerializedAccount>> {
-                let mut tx = sql::begin(&self.pool).await?;
-                for account in accounts {
-                    sql::query("INSERT INTO serialized_account_requirements (machine_id, provider, account_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING")
-                        .bind(machine)
-                        .bind(&account.provider)
-                        .bind(account.account_id.as_str())
-                        .execute(&mut *tx)
-                        .await?;
-                }
-                let rows: Vec<(String, String)> = sql::query_as("SELECT provider, account_id FROM serialized_account_requirements WHERE machine_id = $1 ORDER BY provider, account_id")
-                    .bind(machine)
-                    .fetch_all(&mut *tx)
-                    .await?;
-                let result = rows.into_iter().map(|(provider, account)| {
-                    Ok(SerializedAccount {
-                        provider,
-                        account_id: account.try_into().map_err(anyhow::Error::msg)?,
-                    })
-                }).collect::<Result<Vec<_>>>()?;
-                sql::commit(tx).await?;
-                Ok(result)
-            }
-
-            async fn remove_serialized_account_requirement(
-                &self,
-                machine: &str,
-                account: &SerializedAccount,
-            ) -> Result<()> {
-                sql::query("DELETE FROM serialized_account_requirements WHERE machine_id = $1 AND provider = $2 AND account_id = $3")
-                    .bind(machine)
-                    .bind(&account.provider)
-                    .bind(account.account_id.as_str())
-                    .execute(&self.pool)
-                    .await?;
-                Ok(())
-            }
+impl SqliteStorage {
+    async fn latch_serialized_accounts(
+        &self,
+        machine: &str,
+        accounts: &[SerializedAccount],
+    ) -> Result<Vec<SerializedAccount>> {
+        let mut tx = sql::begin(&self.pool).await?;
+        for account in accounts {
+            sql::query("INSERT INTO serialized_account_requirements (machine_id, provider, account_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING")
+                .bind(machine)
+                .bind(&account.provider)
+                .bind(account.account_id.as_str())
+                .execute(&mut *tx)
+                .await?;
         }
-    };
-}
+        let rows: Vec<(String, String)> = sql::query_as("SELECT provider, account_id FROM serialized_account_requirements WHERE machine_id = $1 ORDER BY provider, account_id")
+            .bind(machine)
+            .fetch_all(&mut *tx)
+            .await?;
+        let result = rows
+            .into_iter()
+            .map(|(provider, account)| {
+                Ok(SerializedAccount {
+                    provider,
+                    account_id: account.try_into().map_err(anyhow::Error::msg)?,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        sql::commit(tx).await?;
+        Ok(result)
+    }
 
-requirements!(PostgresStorage);
-requirements!(SqliteStorage);
+    async fn remove_serialized_account_requirement(
+        &self,
+        machine: &str,
+        account: &SerializedAccount,
+    ) -> Result<()> {
+        sql::query("DELETE FROM serialized_account_requirements WHERE machine_id = $1 AND provider = $2 AND account_id = $3")
+            .bind(machine)
+            .bind(&account.provider)
+            .bind(account.account_id.as_str())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+}
 
 #[cfg(test)]
 mod tests {

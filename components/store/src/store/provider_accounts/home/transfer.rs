@@ -64,6 +64,8 @@ pub(super) fn write(tx: &CoreTx<'_, Tables>, rows: &Rows, at_ms: i64) -> Result<
             add.execute(rusqlite::params_from_iter(values))?;
         }
     }
+    #[cfg(test)]
+    crate::store::preferences::faults::hit("inside registry import")?;
     tx.execute(
         "INSERT INTO core_account_registry_moved(singleton,at_ms) VALUES(1,?)",
         [at_ms],
@@ -78,6 +80,8 @@ pub(super) fn clear(tx: &CoreTx<'_, Tables>) -> Result<()> {
             [],
         )?;
     }
+    #[cfg(test)]
+    crate::store::preferences::faults::hit("inside registry clear")?;
     tx.execute("DELETE FROM core_account_registry_moved", [])?;
     Ok(())
 }
@@ -99,6 +103,8 @@ pub(super) async fn replace(db: &mut SqliteConnection, rows: &Rows) -> Result<()
             .execute(&mut *db)
             .await?;
     }
+    #[cfg(test)]
+    crate::store::preferences::faults::hit("inside registry replacement")?;
     for table in TABLES {
         let insert = table.insert(table.name);
         for row in &rows[table.name] {

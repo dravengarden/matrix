@@ -1,5 +1,5 @@
 //! Optional enrichment only. Registry membership and signed methods remain authoritative.
-use super::{Account, Registry, StorageBackend, Store, sql};
+use super::{Account, Registry, Store, sql};
 use crate::model::short_id::{TIER_M, is_prefixed_crockford};
 use anyhow::Result;
 use cowboy_provider_sdk::backend::{CredentialKind, legacy_backend};
@@ -117,12 +117,10 @@ fn validated(rows: &[Link]) -> Option<Group> {
 }
 
 macro_rules! both {
-    ($store:expr, $db:ident, $body:block) => {
-        match &$store.backend {
-            StorageBackend::Postgres($db) => $body,
-            StorageBackend::Sqlite($db) => $body,
-        }
-    };
+    ($store:expr, $db:ident, $body:block) => {{
+        let $db = $store.sqlite();
+        $body
+    }};
 }
 
 fn members(registry: &Registry) -> BTreeMap<&str, Option<&Account>> {
