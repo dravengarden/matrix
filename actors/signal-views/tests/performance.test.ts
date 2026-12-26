@@ -16,6 +16,9 @@ const filters = {
   build: [],
 };
 const day = 86_400_000;
+const sampleBuild = fixture.expected[0]?.build;
+assert(sampleBuild !== undefined);
+const buildPrefix = sampleBuild.replace(/[0-9]+$/, "");
 const points = fixture.items.map(({ observed_ms, attributes, metric, event }) => {
   const { platform, surface, engine, build, source, milestone, outcome, page, ...batch } =
     attributes;
@@ -112,7 +115,7 @@ test("build_comparison_flags_the_24_december_builds_and_no_ordinary_one", () => 
     for (const expected of group.expected) {
       const to_ms = Number(expected.day.slice(-2)) * day;
       const rows = group.days.map((row) => ({
-        labels: { ...group.labels, build: "cowboy-v" + row.build },
+        labels: { ...group.labels, build: buildPrefix + row.build },
         at: Number(row.day.slice(-2)) * day - 1,
         buckets: row.bucket_counts.split(",").map(Number),
       }));
@@ -126,7 +129,7 @@ test("build_comparison_flags_the_24_december_builds_and_no_ordinary_one", () => 
       assertEquals(from_ms, to_ms - 7 * day);
       assertEquals(counts, expected.counts);
       const actual = view.build_regressions.map((r) => ({
-        build: r.labels.build.slice(8),
+        build: r.labels.build.slice(buildPrefix.length),
         over_ms: r.slower.map((s) => s.over_ms),
       }));
       assertEquals(
@@ -143,7 +146,7 @@ test("analytical coverage and counts survive filters and candidate caps", () => 
   const all = Array.from({ length: 10 }, (_, i) =>
     points.map((p) => ({
       ...p,
-      labels: { ...p.labels, build: "cowboy-v" + (i + 1) },
+      labels: { ...p.labels, build: buildPrefix + (i + 1) },
       delivery: i === 9 && p.labels.engine === "blink" ? undefined : p.delivery,
     })),
   ).flat();
@@ -161,7 +164,7 @@ test("analytical coverage and counts survive filters and candidate caps", () => 
     filters: {
       ...filters,
       operation: ["session.switch"],
-      build: ["cowboy-v1"],
+      build: [buildPrefix + "1"],
       budget_status: ["warn", "breach"],
     },
   });
@@ -170,7 +173,7 @@ test("analytical coverage and counts survive filters and candidate caps", () => 
   assertEquals(first.local_query_complete, true);
   assertEquals(first.status_counts, selected.status_counts);
   assertEquals(selected.coverage_status, first.coverage_status);
-  assertEquals(selected.slo_rows[0]?.labels.build, "cowboy-v1");
+  assertEquals(selected.slo_rows[0]?.labels.build, buildPrefix + "1");
 });
 
 test("conflicting retry suppresses percentiles", () => {
@@ -292,7 +295,7 @@ test("retained trace groups use only request-local bindings and newest-first ord
     trace_id: "1".repeat(32),
     span_id: "2".repeat(16),
     parent_span_id: null,
-    stage: "cowboy.worker.prompt",
+    stage: "worker.prompt",
     role: "worker",
     outcome: "ok",
     machine: "test",
