@@ -25,6 +25,8 @@ pub enum Priority {
 pub enum Kind {
     WorkHeld,
     WriterStuck,
+    /// A person has to choose its store.
+    DomainUnavailable,
 }
 
 /// What became of the work.
@@ -51,8 +53,26 @@ pub enum Reason {
     Starts,
     Slow,
     WriterStuck,
+    HoldsUnavailable,
+    MachinesUnavailable,
     /// One that this release does not know.
     Other,
+}
+
+/// A domain that has no store while nobody knows which one is right.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Unavailable {
+    Holds,
+    Machines,
+}
+
+impl Unavailable {
+    pub(super) const fn name(self) -> &'static str {
+        match self {
+            Self::Holds => "holds",
+            Self::Machines => "machines",
+        }
+    }
 }
 
 impl Reason {
@@ -152,8 +172,9 @@ impl Alarm {
         }
     }
 
-    pub(super) const fn is_writers(&self) -> bool {
-        matches!(self.kind, Kind::WriterStuck)
+    /// About the protection itself, so it always has a place in a list.
+    pub(super) const fn is_first(&self) -> bool {
+        matches!(self.kind, Kind::WriterStuck | Kind::DomainUnavailable)
     }
 
     pub(super) fn is_end(&self) -> bool {
@@ -172,6 +193,17 @@ impl Alarm {
 
     pub(super) fn writer_stuck(home: &str, since_ms: i64) -> Self {
         Self::opened(Kind::WriterStuck, home, 0, since_ms)
+    }
+
+    pub(super) fn unavailable(home: &str, domain: Unavailable, since_ms: i64) -> Self {
+        let (number, reason) = match domain {
+            Unavailable::Holds => (1, Reason::HoldsUnavailable),
+            Unavailable::Machines => (2, Reason::MachinesUnavailable),
+        };
+        Self {
+            reason,
+            ..Self::opened(Kind::DomainUnavailable, home, number, since_ms)
+        }
     }
 
     /// One that was written down before. None if it is about something else, or not from
@@ -264,6 +296,8 @@ pub enum Look {
     /// `works`: this process has written to the ledger, and none of its alarms about the
     /// writer is open. So one of an earlier process is over.
     Writer { works: bool },
+    /// An alarm about a domain was offered. This says nothing about the ledger.
+    Domains,
 }
 
 /// Takes alarms out of Matrix. It must use no actor, no effect and no ledger, and may

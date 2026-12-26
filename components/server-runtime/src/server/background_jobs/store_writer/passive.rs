@@ -273,9 +273,4 @@ mod tests {
     async fn sqlite_passive_writer_across_batches() {
         writer("sqlite::memory:").await;
     }
-    #[tokio::test]
-    #[ignore = "run nix develop -c just test-postgres"]
-    async fn postgres_passive_writer_across_batches() {
-        writer(&std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap()).await;
-    }
 }

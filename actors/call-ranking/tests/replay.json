@@ -1,0 +1,411 @@
+{
+  "actorId": "ranking:sample",
+  "initialState": null,
+  "turns": [
+    {
+      "nowMs": 0,
+      "opId": "case-0",
+      "input": {
+        "tag": "reviewers",
+        "items": [
+          {
+            "family": 1,
+            "variant": 1,
+            "effort": 1,
+            "sameFamily": true
+          },
+          {
+            "family": 2,
+            "variant": 2,
+            "effort": 1,
+            "sameFamily": false
+          },
+          {
+            "family": 2,
+            "variant": 2,
+            "effort": 2,
+            "sameFamily": false
+          }
+        ],
+        "preferred": [
+          {
+            "family": 3,
+            "efforts": []
+          },
+          {
+            "family": 2,
+            "efforts": []
+          }
+        ],
+        "fallback": [
+          {
+            "family": 1,
+            "efforts": []
+          }
+        ]
+      },
+      "expect": {
+        "state": {
+          "choice": 1
+        },
+        "events": []
+      }
+    },
+    {
+      "nowMs": 1,
+      "opId": "case-1",
+      "input": {
+        "tag": "models",
+        "items": [
+          {
+            "family": 1,
+            "variant": 1,
+            "effort": 1,
+            "sameFamily": true
+          },
+          {
+            "family": 2,
+            "variant": 2,
+            "effort": 1,
+            "sameFamily": false
+          },
+          {
+            "family": 2,
+            "variant": 2,
+            "effort": 2,
+            "sameFamily": false
+          }
+        ],
+        "avoidSame": true,
+        "contextFirst": false,
+        "preferred": [
+          {
+            "family": 1,
+            "efforts": []
+          }
+        ],
+        "fallback": [
+          {
+            "family": 2,
+            "efforts": [
+              2,
+              1
+            ]
+          }
+        ],
+        "context": [
+          {
+            "family": 2,
+            "efforts": []
+          }
+        ]
+      },
+      "expect": {
+        "state": {
+          "choice": 2
+        },
+        "events": []
+      }
+    },
+    {
+      "nowMs": 2,
+      "opId": "case-2",
+      "input": {
+        "tag": "models",
+        "items": [
+          {
+            "family": 1,
+            "variant": 1,
+            "effort": 1,
+            "sameFamily": true
+          },
+          {
+            "family": 2,
+            "variant": 2,
+            "effort": 1,
+            "sameFamily": false
+          },
+          {
+            "family": 2,
+            "variant": 2,
+            "effort": 2,
+            "sameFamily": false
+          }
+        ],
+        "avoidSame": true,
+        "contextFirst": true,
+        "preferred": [
+          {
+            "family": 1,
+            "efforts": []
+          }
+        ],
+        "fallback": [
+          {
+            "family": 2,
+            "efforts": [
+              2,
+              1
+            ]
+          }
+        ],
+        "context": [
+          {
+            "family": 2,
+            "efforts": []
+          }
+        ]
+      },
+      "expect": {
+        "state": {
+          "choice": 1
+        },
+        "events": []
+      }
+    },
+    {
+      "nowMs": 3,
+      "opId": "case-3",
+      "input": {
+        "tag": "models",
+        "items": [
+          {
+            "family": 1,
+            "variant": 1,
+            "effort": 1,
+            "sameFamily": true
+          }
+        ],
+        "avoidSame": true,
+        "contextFirst": false,
+        "preferred": [
+          {
+            "family": 1,
+            "efforts": []
+          }
+        ],
+        "fallback": [
+          {
+            "family": 2,
+            "efforts": [
+              2,
+              1
+            ]
+          }
+        ],
+        "context": [
+          {
+            "family": 2,
+            "efforts": []
+          }
+        ]
+      },
+      "expect": {
+        "state": {
+          "choice": 0
+        },
+        "events": []
+      }
+    },
+    {
+      "nowMs": 4,
+      "opId": "case-4",
+      "input": {
+        "tag": "reviewers",
+        "items": [
+          {
+            "family": 1,
+            "variant": 1,
+            "effort": 1,
+            "sameFamily": true
+          },
+          {
+            "family": 2,
+            "variant": 2,
+            "effort": 1,
+            "sameFamily": false
+          },
+          {
+            "family": 2,
+            "variant": 2,
+            "effort": 2,
+            "sameFamily": false
+          }
+        ],
+        "preferred": [],
+        "fallback": []
+      },
+      "expect": {
+        "state": {
+          "choice": null
+        },
+        "events": []
+      }
+    },
+    {
+      "nowMs": 5,
+      "opId": "case-5",
+      "input": {
+        "tag": "reviewers",
+        "items": [],
+        "preferred": [
+          {
+            "family": 3,
+            "efforts": []
+          },
+          {
+            "family": 2,
+            "efforts": []
+          }
+        ],
+        "fallback": [
+          {
+            "family": 1,
+            "efforts": []
+          }
+        ]
+      },
+      "expect": {
+        "state": {
+          "choice": null
+        },
+        "events": []
+      }
+    },
+    {
+      "nowMs": 6,
+      "opId": "case-6",
+      "input": {
+        "tag": "reviewers",
+        "items": [
+          {
+            "family": 1,
+            "variant": 1,
+            "effort": 1,
+            "sameFamily": true
+          },
+          {
+            "family": 2,
+            "variant": 2,
+            "effort": 1,
+            "sameFamily": false
+          },
+          {
+            "family": 2,
+            "variant": 2,
+            "effort": 2,
+            "sameFamily": false
+          }
+        ],
+        "preferred": [
+          {
+            "family": 2,
+            "variant": 8,
+            "efforts": []
+          }
+        ],
+        "fallback": [
+          {
+            "family": 1,
+            "efforts": []
+          }
+        ]
+      },
+      "expect": {
+        "state": {
+          "choice": 0
+        },
+        "events": []
+      }
+    },
+    {
+      "nowMs": 7,
+      "opId": "case-7",
+      "input": {
+        "tag": "unknown",
+        "items": [
+          {
+            "family": 1,
+            "variant": 1,
+            "effort": 1,
+            "sameFamily": true
+          },
+          {
+            "family": 2,
+            "variant": 2,
+            "effort": 1,
+            "sameFamily": false
+          },
+          {
+            "family": 2,
+            "variant": 2,
+            "effort": 2,
+            "sameFamily": false
+          }
+        ],
+        "preferred": [
+          {
+            "family": 3,
+            "efforts": []
+          },
+          {
+            "family": 2,
+            "efforts": []
+          }
+        ],
+        "fallback": [
+          {
+            "family": 1,
+            "efforts": []
+          }
+        ]
+      },
+      "expect": "refuse"
+    },
+    {
+      "nowMs": 8,
+      "opId": "case-8",
+      "input": {
+        "tag": "reviewers",
+        "items": [
+          {
+            "family": 1,
+            "variant": 1,
+            "effort": 1,
+            "sameFamily": true
+          },
+          {
+            "family": 2,
+            "variant": 2,
+            "effort": 1,
+            "sameFamily": false
+          },
+          {
+            "family": 2,
+            "variant": 2,
+            "effort": 2,
+            "sameFamily": false
+          }
+        ],
+        "preferred": [
+          {
+            "family": 3,
+            "efforts": []
+          },
+          {
+            "family": 2,
+            "efforts": []
+          }
+        ],
+        "fallback": [
+          {
+            "family": 1,
+            "efforts": []
+          }
+        ],
+        "extra": true
+      },
+      "expect": "refuse"
+    }
+  ]
+}

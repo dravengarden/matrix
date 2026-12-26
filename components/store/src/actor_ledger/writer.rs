@@ -76,6 +76,10 @@ struct Job {
 
 #[derive(Default)]
 struct Waiting {
+    /// A write that must not wait. It goes first, in a commit of its own.
+    now: Option<Job>,
+    /// The writer has taken work and has not come back for more.
+    working: bool,
     urgent: VecDeque<Job>,
     commands: usize,
     background: VecDeque<Job>,
@@ -161,6 +165,23 @@ impl Queue {
         Ok(())
     }
 
+    /// Only if the writer would take it at once. Background work that still gathers
+    /// waits behind it.
+    fn push_now(&self, work: Work) -> Result<()> {
+        let mut waiting = self.waiting.lock();
+        ensure!(!waiting.closed, "ledger closed");
+        let busy = waiting.working
+            || waiting.now.is_some()
+            || !waiting.urgent.is_empty()
+            || !waiting.outside.is_empty();
+        ensure!(!busy, LedgerBusy);
+        waiting.now = Some(Job { work, bytes: 0 });
+        waiting.progress.owed_since.get_or_insert_with(Instant::now);
+        drop(waiting);
+        self.changed.notify_one();
+        Ok(())
+    }
+
     fn push_outside(&self, work: Outside) -> Result<()> {
         let mut waiting = self.waiting.lock();
         ensure!(!waiting.closed, "ledger closed");
@@ -180,8 +201,14 @@ impl Queue {
     /// Wait for work. What was accepted before closing is still written.
     fn next(&self) -> Next {
         let mut waiting = self.waiting.lock();
+        waiting.working = false;
         loop {
+            if let Some(job) = waiting.now.take() {
+                waiting.working = true;
+                return Next::Commit(vec![job]);
+            }
             if let Some(work) = waiting.outside.pop_front() {
+                waiting.working = true;
                 return Next::Outside(work);
             }
             let due = waiting.background_since.map(|since| since + GATHER);
@@ -190,6 +217,7 @@ impl Queue {
                 || waiting.background_bytes >= BATCH_BYTES
                 || due.is_some_and(|due| waiting.closed || due <= Instant::now())
             {
+                waiting.working = true;
                 return Next::Commit(waiting.take());
             }
             match due {
@@ -457,6 +485,29 @@ impl Ledger {
         result.await.context("ledger write lost")?
     }
 
+    /// `core` for a caller that holds a lock on which others wait, such as the one of the
+    /// main Store. It never stands in line: if the writer has other work, or has not quite
+    /// finished the write before, it is refused.
+    ///
+    /// Background and stream work that was accepted earlier can follow it. So that work
+    /// has to check place and generation in its own commit, not when it is queued.
+    ///
+    /// # Errors
+    /// `LedgerBusy`: `write` did not run. After any other error the commit may have
+    /// happened, so ask the ledger.
+    pub async fn core_now<D: CoreTables, T: Send + 'static>(
+        &self,
+        write: impl FnOnce(&CoreTx<'_, D>) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let (reply, result) = oneshot::channel();
+        let work = work(
+            move |home| home.core::<D, T>(write),
+            move |value| drop(reply.send(value)),
+        );
+        self.0.queue.push_now(work)?;
+        result.await.context("ledger write lost")?
+    }
+
     /// Write Core rows, and any messages to actors, in one commit.
     pub async fn core<D: CoreTables, T: Send + 'static>(
         &self,
@@ -579,3 +630,6 @@ fn checkpoint_beside(writer: &HomeWriter, queue: &Arc<Queue>, checkpointer: &Che
         tracing::warn!(%error, "could not start a ledger checkpoint");
     }
 }
+
+#[cfg(test)]
+mod tests;

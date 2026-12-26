@@ -665,12 +665,6 @@ mod tests {
         exercise("sqlite::memory:").await;
     }
 
-    #[tokio::test]
-    #[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-    async fn postgres_peer_watch_restart_records() {
-        exercise(&std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap()).await;
-    }
-
     async fn exercise(url: &str) {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::connect(url, directory.path().to_owned())

@@ -1,0 +1,40 @@
+{
+  "actorId": "example:counter",
+  "initialState": null,
+  "turns": [
+    {
+      "nowMs": 10,
+      "opId": "one",
+      "input": {},
+      "expect": {
+        "state": {
+          "count": 1
+        },
+        "events": [
+          10
+        ]
+      }
+    },
+    {
+      "nowMs": 12,
+      "opId": "bad",
+      "input": {
+        "unknown": true
+      },
+      "expect": "refuse"
+    },
+    {
+      "nowMs": 15,
+      "opId": "two",
+      "input": {},
+      "expect": {
+        "state": {
+          "count": 2
+        },
+        "events": [
+          15
+        ]
+      }
+    }
+  ]
+}

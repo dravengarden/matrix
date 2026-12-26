@@ -11,8 +11,8 @@ impl SessionRow {
     pub(super) fn into_meta(
         self,
         account_id: crate::provider_account::ProviderAccountId,
+        last_usage: Option<crate::agent_model::SessionUsage>,
     ) -> SessionMeta {
-        let last_usage = decode_last_usage(self.last_usage, &self.id);
         let provider_behavior = decode_provider_behavior(self.provider_behavior, &self.id);
         SessionMeta {
             active_agent_no: u32::try_from(self.active_agent_no).unwrap_or(1),
@@ -96,22 +96,6 @@ impl SessionRow {
             owner_user_id: self.owner_user_id,
             owner_username: self.owner_username,
             trashed_at_ms: self.trashed_at_ms,
-        }
-    }
-}
-
-/// Decode a session's persisted `last_usage`, degrading a malformed or legacy
-/// value to "not reported" so one bad row never blocks the restore.
-pub fn decode_last_usage(
-    value: Option<serde_json::Value>,
-    session_id: &str,
-) -> Option<crate::agent_model::SessionUsage> {
-    let value = value.filter(|value| !value.is_null())?;
-    match serde_json::from_value(value) {
-        Ok(usage) => Some(usage),
-        Err(error) => {
-            tracing::warn!(%error, session = %session_id, "ignoring undecodable last_usage");
-            None
         }
     }
 }

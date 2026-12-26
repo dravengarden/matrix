@@ -67,8 +67,7 @@ impl SqliteStorage {
             .await
             .context("BEGIN SQLite active-client admission")?;
         // This first write acquires SQLite's database-wide writer lock before
-        // any capacity counts are read, giving the same serial admission
-        // invariant as PostgreSQL's advisory transaction lock.
+        // any capacity counts are read, serializing admission.
         sql::query(
             "UPDATE active_client_leases SET revoked_at_ms = ?1, \
              revoke_reason = 'lease_expired' WHERE revoked_at_ms IS NULL \

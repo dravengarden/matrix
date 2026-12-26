@@ -371,15 +371,6 @@ async fn sqlite_notification_storage_contract() {
     unowned_contract(&url, other.path()).await;
 }
 
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_notification_storage_contract() {
-    let root = tempfile::tempdir().unwrap();
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL")
-        .expect("COWBOY_TEST_POSTGRES_URL must name an isolated empty database");
-    storage_contract(&url, root.path()).await;
-}
-
 fn snapshot(state: &str, revision: u64, extra: &Value) -> Event {
     let mut update = json!({
         "sessionUpdate": "cowboy_subagent",
