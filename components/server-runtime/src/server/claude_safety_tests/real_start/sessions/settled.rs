@@ -200,6 +200,12 @@ fn check_pause(home: bool) {
             let case = format!("actor={home}, {when}");
             drive(programs_get_nothing(&controller, &machine, &case)).await;
             if let Some(to_home) = to {
+                if controller.hub().is_actor_session(MOVED) {
+                    assert!(
+                        machine.after_actor_drive().await.is_empty(),
+                        "{case}: sent before move"
+                    );
+                }
                 let to = if to_home { "home" } else { "main" };
                 shifts(&controller, dir, to).await;
                 assert_eq!(controller.hub().is_actor_session(MOVED), to_home);
@@ -244,7 +250,12 @@ fn check_pause(home: bool) {
             hub.publish_delivery_hold(MOVED, None);
             drive(nothing_leaves(&machine, 1)).await;
         }
-        assert_eq!(machine.after_drive().await.len(), 1, "sent before resume");
+        let sent = if home {
+            machine.after_actor_drive().await
+        } else {
+            machine.after_drive().await
+        };
+        assert_eq!(sent.len(), 1, "sent before resume");
         resume(&controller).await;
         assert!(machine.wait_for(2).await, "{}", controller.explain().await);
         assert_eq!(drive(machine.settled()).await[1].id, "next");

@@ -877,7 +877,7 @@ async fn check_cut(at: At, how: End, left: usize, stage: Option<Stage>) {
     let sent = super::clock::drive(machine.settled()).await.len();
     assert_eq!(sent, left, "{at:?} {how:?}: sent by a restart");
     assert_eq!(
-        machine.after_drive().await.len(),
+        machine.after_actor_drive().await.len(),
         left,
         "{at:?} {how:?}: late restart send"
     );
