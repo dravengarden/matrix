@@ -1,9 +1,9 @@
 # Matrix — build + quality tasks. Run `just` to list.
 
-# The one all-feature Rust test graph. `test`, `composition-check` and
-# `test-postgres` share it, so each gate run compiles it once; a different
-# package or feature selection unifies dependency features differently and
-# recompiles the workspace.
+# The one all-feature Rust test graph. `test` and `composition-check` share
+# it, so each gate run compiles it once; a different package or feature
+# selection unifies dependency features differently and recompiles the
+# workspace.
 # The graph links its binaries into an artifact directory of its own. Every
 # Cargo run re-links the binaries it uplifts, fresh ones included, so in
 # target/debug it would swap the Machine execution host the script suites run
@@ -273,9 +273,11 @@ site-check:
     bun test ./site/build_test.ts
     just build-site
 
+shellfmt-test:
+    cd web/shellfmt-wasm && go test -count=1 ./...
+
 # Rebuild the project-owned browser bridge around mvdan/sh's core parser.
-shellfmt-wasm:
-    cd web/shellfmt-wasm && go test ./...
+shellfmt-wasm: shellfmt-test
     cd web/shellfmt-wasm && GOOS=js GOARCH=wasm go build -trimpath -ldflags="-s -w" -o ../public/shellfmt.wasm .
     chmod 0644 web/public/shellfmt.wasm
     rm -f web/public/wasm_exec.js
@@ -979,18 +981,19 @@ provider-build-check:
 composition-generate:
     bun tools/generate-composition-contract.ts --write
 
-composition-check:
+edge-worker-check:
+    bun x --no-install tsc -p apps/matrix-edge-worker/tsconfig.json
+    bun test ./apps/matrix-edge-worker/src/routing.test.ts
+
+composition-check: edge-worker-check
     bun x --no-install biome format tools/generate-composition-contract.ts tools/generate-composition-contract_test.ts tools/composition-link-conformance.ts contracts apps/matrix-edge-worker
     if [ "${MATRIX_CHECK_DEDUPE:-0}" != "1" ]; then bun run typecheck; fi
-    bun x --no-install tsc -p apps/matrix-edge-worker/tsconfig.json
     bun test --timeout 60000 ./tools/generate-composition-contract_test.ts
     bun tools/generate-composition-contract.ts
-    bun test ./contracts/composition.test.ts ./contracts/composition-check.test.ts ./contracts/widget-v1.test.ts ./contracts/actor-sdk-v1/actor-sdk-v1.test.ts ./contracts/actor-sdk-v1/provider-packs/provider-packs.test.ts ./contracts/actor-sdk-v1/session-supervisor-pack/session-supervisor.test.ts ./contracts/actor-sdk-v1/session-supervisor-pack/strategy.test.ts ./contracts/actor-sdk-v1/session-supervisor-pack/top-arbiter.test.ts ./tools/replay-supervisor-strategy_test.ts ./contracts/actor-sdk-v1/automation/automation.test.ts ./contracts/actor-sdk-v1/swarm/swarm.test.ts ./apps/matrix-edge-worker/src/routing.test.ts
+    bun test ./contracts/composition.test.ts ./contracts/composition-check.test.ts ./contracts/widget-v1.test.ts ./contracts/actor-sdk-v1/actor-sdk-v1.test.ts ./contracts/actor-sdk-v1/provider-packs/provider-packs.test.ts ./contracts/actor-sdk-v1/session-supervisor-pack/session-supervisor.test.ts ./contracts/actor-sdk-v1/session-supervisor-pack/strategy.test.ts ./contracts/actor-sdk-v1/session-supervisor-pack/top-arbiter.test.ts ./contracts/actor-sdk-v1/session-supervisor-pack/arbiter-batches.test.ts ./tools/replay-supervisor-strategy_test.ts ./contracts/actor-sdk-v1/automation/automation.test.ts ./contracts/actor-sdk-v1/swarm/swarm.test.ts
     if [ "${MATRIX_CHECK_DEDUPE:-0}" != "1" ]; then {{rust_test_env}} cargo test {{rust_test_args}} composition::; fi
     cowboy="$(just test-graph-bin matrix)" && bun tools/composition-link-conformance.ts "$cowboy"
 
-# Prototype of the cloud control plane. Not in `check`: it has dependencies of its
-# own (the Workers runtime), which the hermetic build does not provide yet.
 control-plane-check:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -1204,12 +1207,17 @@ failure-signals-approval-check:
     echo "failure-signals approval base: $base"
     just failure-signals-diff "$base"
 
+# Build the scripts that the Controller release bundles, from the same files. A
+# list in flake.nix that misses an imported file fails here in seconds.
+release-bundles-check:
+    nix build --no-link .#matrix-review-signal-checker .#matrix-frontend-performance-report
+
 # Release packages compile hand-listed source closures which a full-checkout
 # cargo run never sees. Type-check inside the exact filtered trees with the
 # package features, including the Plugin SDK's test targets (and their embedded
 # fixtures), so a missing source fails here rather than in a release build.
 # One shared target directory keeps reruns incremental.
-release-sources-check:
+release-sources-check: release-bundles-check
     #!/usr/bin/env bash
     set -euo pipefail
     target="$PWD/target/release-sources"
@@ -1261,6 +1269,11 @@ evals-stats-oracle:
 
 test: test-rust zed-test test-web
 
+test-support: shellfmt-test
+    bun test --timeout 60000 ./tools/codex-storage-hygiene_test.ts ./tools/context-rollover-report_test.ts ./tools/desktop-perf-react-hook_test.ts ./tools/test-assert_test.ts ./tools/vendor-runtime-artifacts_test.ts ./components/state-sync/hydration.test.ts
+    bun test --timeout 60000 ./components/provider-runtime/*.test.ts
+    node --test components/provider-runtime/packages/claude-agent-acp/launch.test.mjs
+
 test-web:
     cd web && bun run test
 
@@ -1302,8 +1315,8 @@ test-rust-sources:
 
 # Compiles the shared test graph, so `check` can start it before the static
 # checks rather than after them, and records the JSON artifact map so later
-# steps (`test-graph-bin`, `test-postgres`, `logs-conformance`) do not rerun
-# Cargo's fingerprint/link pass just to discover executable paths.
+# steps (`test-graph-bin`, `logs-conformance`) do not rerun Cargo's
+# fingerprint/link pass just to discover executable paths.
 test-graph-build:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -1319,11 +1332,6 @@ test-graph-build:
 test-rust-slices-build: claude-remote-prepare
     {{rust_slice_env}} cargo test --profile {{rust_slice_profile}} {{rust_machine_args}} --no-run
     {{rust_slice_env}} cargo test --profile {{rust_slice_profile}} {{rust_code_adapter_args}} --no-run
-
-# Ignored PostgreSQL tests each get a fresh database in a private, temporary
-# cluster. Never consumes a caller-provided database URL or starts a TCP listener.
-test-postgres:
-    {{rust_test_env}} MATRIX_RUST_TEST_ARGS="{{rust_test_args}}" bash tools/test-postgres.sh
 
 # Actual immutable private writer ELFs; no production writer or host namespace.
 session-deletion-writer-conformance OLD NEW READER RECEIPT:
@@ -1376,6 +1384,10 @@ check:
 model-intel-audit:
     bun .agents/skills/model-intel/scripts/score.ts --audit --strict
 
+# Read-only checks that can share a small slice with a single build lane.
+[private]
+gate-audits: namespace-check public-names-check dependencies
+
 check-gate: toolchain-check
     #!/usr/bin/env bash
     set -euo pipefail
@@ -1383,7 +1395,7 @@ check-gate: toolchain-check
     logs="$(mktemp -d -p "$scratch" cowboy-check.XXXXXX)"
     pending=()
     form=full why="not asked for web-only" base="" noted="not recorded"
-    skipped="test-rust-main test-rust-clock machine-slice code-adapter test-postgres"
+    skipped="test-rust-main test-rust-clock machine-slice code-adapter"
     began="$(bun tools/gate-scope.ts state || true)"
     if [[ "${MATRIX_GATE_WEB_ONLY:-}" == 1 ]]; then
       why="$(bun tools/gate-scope.ts decide)" || why="full: gate-scope.ts failed"
@@ -1399,6 +1411,27 @@ check-gate: toolchain-check
       about="NOT a full gate, compared with the full gate of $base; skipped: $skipped"
       echo "GATE START: web-only gate of $began; $about"
     fi
+    monitor=""
+    # The end of a failed gate: each lane that failed, each test it names and where it panicked, once,
+    # as nextest, bun, cargo test and unittest print them.
+    failed_tests() {
+      local log
+      echo "GATE FAILED:"
+      { grep -v '(exit 0)$' "$logs/times" || true; } 2>/dev/null | sed 's/^[0-9]*s /  lane /'
+      for log in "$logs"/*.log; do
+        [[ -f "$log" ]] || continue
+        sed 's/\x1b\[[0-9;]*m//g' "$log" | awk -v lane="$(basename "${log/post-/}" .log)" '
+          function add(name) { if (!(name in seen)) { seen[name]; if (++n <= 40) print "  " lane ": " substr(name, 1, 240) } }
+          function print_reason(line) { gsub(/ +/, " ", line); if (!(line in told)) { told[line]; if (++reasons <= 12) print "  " lane ": at " substr(line, 1, 240) } }
+          /^ *(FAIL|LEAK-FAIL|TIMEOUT|ABORT|SIG[A-Z0-9]+) +\[[^]]*\]/ { nextest = 1; sub(/^[^]]*\] *(\([^)]*\) *)?/, ""); add($0) }
+          /^\(fail\) / { sub(/ \[[0-9.]+m?s\]$/, ""); add(substr($0, 8)) }
+          !nextest && /^test .* \.\.\. FAILED$/ { add($2) }
+          /^(FAIL|ERROR): / { add($2 " " $3) }
+          reason != "" { print_reason(reason ": " $0); reason = "" }
+          / panicked at / { reason = $0; sub(/.* panicked at /, "", reason); sub(/:$/, "", reason) }
+          END { if (n > 40) print "  " lane ": and " n - 40 " more" }'
+      done
+    }
     cleanup() {
       local status=$? job result=passed
       if ((status != 0)); then result="failed ($status)"; fi
@@ -1407,6 +1440,16 @@ check-gate: toolchain-check
         kill -- "-${job%%:*}" 2>/dev/null || kill "${job%%:*}" 2>/dev/null || true
       done
       { exec 9>&-; } 2>/dev/null || true
+      if [[ -n ${monitor:-} ]]; then
+        kill "$monitor" 2>/dev/null || true
+        wait "$monitor" 2>/dev/null || true
+      fi
+      if [[ ${serial:-0} == 1 ]]; then
+        echo "gate: serialized build lanes at $gate_memory_mib MiB ($tokens tokens)"
+        # Fleet retains only the tail of the job log.
+        if [[ -s "$logs/times" ]]; then sort -nr "$logs/times" | sed -n '1,5p'; fi
+      fi
+      if ((status != 0)); then failed_tests; fi
       rm -rf -- "$logs"
       if [[ "$form" == full ]]; then about="$noted; $about"; fi
       echo "GATE END: $form gate $result, ${began:-a checkout with changes}; $about"
@@ -1419,19 +1462,37 @@ check-gate: toolchain-check
     exec 9<>"$js_fifo"
     # Coordinate the 6 concurrent Cargo lanes through one POSIX FIFO jobserver
     # so they share the CPU quota instead of spawning 6 * nproc rustc jobs.
-    cores="$(bash tools/gate-cores.sh)"
-    tokens=$((cores > 4 ? cores - 4 : 2))
-    printf "%${tokens}s" "" | tr ' ' '+' >&9
-    echo "gate: $cores CPUs, $tokens shared compile jobs"
-    cargo_js="MAKEFLAGS=--jobserver-auth=fifo:$js_fifo"
+    source tools/gate-memory.sh
+    gate_budget "$js_fifo"
+    if ((tokens)); then printf "%${tokens}s" "" | tr ' ' '+' >&9; fi
+    bash tools/gate-memory.test.sh > /dev/null
+    bash tools/gate-tmpdir.test.sh
+    if ((serial)); then
+      bash tools/gate-rustc.test.sh
+      gate_memory_watch "$gate_memory_mib" "$logs/times" &
+      monitor=$!
+    fi
+    timed_lane() {
+      local name="$1" start=$SECONDS status=0
+      shift
+      "$@" 2>&1 | tee "$logs/$name.log" || status=$?
+      echo "$((SECONDS - start))s $name (exit $status)" >>"$logs/times"
+      return "$status"
+    }
     export MATRIX_CHECK_DEDUPE=1
     rm -f target/test-graph/artifacts.json
     background() {
       local name="$1"
       shift
+      # Stream a lone lane so the log identifies the active crate even on OOM.
+      if ((serial)) && [[ "$name" != test-rust-clock && "$name" != gate-audits ]]; then
+        echo "==> $name (serial)"
+        timed_lane "$name" env "$@" just "$name"
+        return
+      fi
       # A process group of its own, so an early failure stops the whole job.
       # The status file lets `reap` see the outcome before the job is collected.
-      setsid bash -c 'SECONDS=0; env "${@:3}" just "$2"; status=$?; echo "($2 took ${SECONDS}s)"; echo "$status" >"$1.status"; exit "$status"' \
+      setsid bash -c 'SECONDS=0; env "${@:3}" just "$2"; status=$?; echo "($2 took ${SECONDS}s)"; echo "${SECONDS}s $2 (exit $status)" >>"${1%/*}/times"; echo "$status" >"$1.status"; exit "$status"' \
         background "$logs/$name" "$name" "$@" >"$logs/$name.log" 2>&1 &
       pending+=("$!:$name")
     }
@@ -1475,23 +1536,32 @@ check-gate: toolchain-check
     background claude-remote-scripts "$cargo_js"
     background test-rust-slices-build "$cargo_js"
     background clippy "$cargo_js"
+    # Keep timing-sensitive script suites and the Web build off the Rust
+    # lanes on small slices. Only overlap the light metadata/source audits.
+    if ((serial)); then background gate-audits; fi
     background release-sources-check "$cargo_js"
+    if ((serial)); then collect_named gate-audits; fi
     background zed-check "$cargo_js"
     background provider-runtime-scripts
     background test-web
+    background control-plane-check
+    background test-support
     background build-web
-    background dependencies
+    if ((!serial)); then background dependencies; fi
     # The MCP relay is a Cargo workspace of its own (plugins/claude-code/relay).
     background claude-remote-relay "$cargo_js"
     # Antigravity's native facade relay and PreToolUse hook live in their own workspace too.
     background antigravity-remote-relay "$cargo_js"
     background session-rules-check "$cargo_js"
-    just namespace-check
-    just public-names-check
+    just release-bundles-check
+    if ((!serial)); then
+      just namespace-check
+      just public-names-check
+    fi
     just retained-worker-interface-check failure-signals-check failure-signals-approval-check fmt structure-check docs-index-check protocol-contract-check typecheck model-intel-audit
     just design-check
     reap
-    env "$cargo_js" just evals-stats-oracle
+    timed_lane evals-stats-oracle env "$cargo_js" just evals-stats-oracle
     reap
     just query-benchmark-check idb-conformance-check site-check native-shell-check lint-plugins plugin-check
     reap
@@ -1502,8 +1572,9 @@ check-gate: toolchain-check
     background provider-build-check "$cargo_js"
     collect_named test-graph-build
     export MATRIX_TEST_GRAPH_ARTIFACTS="$PWD/target/test-graph/artifacts.json"
-    just test-rust-halves-check test-rust-sources
-    just composition-check
+    just test-rust-halves-check
+    timed_lane test-rust-sources just test-rust-sources
+    timed_lane composition-check just composition-check
     just evals-registry-check
     reap
     while ((${#pending[@]})); do
@@ -1518,32 +1589,31 @@ check-gate: toolchain-check
       # The clock tests only wait, so they run beside everything below.
       background test-rust-clock
       # Run the two full-core nextest suites one after the other, then overlap the
-      # small post-suites (code-adapter, python, postgres, logs-conformance).
+      # small post-suites (code-adapter, python, logs-conformance).
       # One gate names every failing test of both halves.
       main_status=0
-      just test-rust-main || main_status=$?
+      timed_lane test-rust-main just test-rust-main || main_status=$?
       if ((main_status != 0)); then
         collect_named test-rust-clock
         exit "$main_status"
       fi
       reap
-      {{rust_slice_env}} cargo nextest run --cargo-profile {{rust_slice_profile}} {{rust_machine_args}}
+      timed_lane test-rust-machine {{rust_slice_env}} cargo nextest run --cargo-profile {{rust_slice_profile}} {{rust_machine_args}}
     fi
     post_jobs=()
     run_post() {
       local name="$1"; shift
       (
-        SECONDS=0
-        "$@"
-        status=$?
+        SECONDS=0 status=0
+        "$@" || status=$?
         echo "($name took ${SECONDS}s)"
+        echo "${SECONDS}s $name (exit $status)" >>"$logs/times"
         exit "$status"
       ) >"$logs/post-$name.log" 2>&1 &
       post_jobs+=("$!:$name")
     }
     [[ "$form" == web-only ]] || run_post code-adapter {{rust_slice_env}} cargo test --profile {{rust_slice_profile}} {{rust_code_adapter_args}}
     run_post idle-sessions python3 -m unittest discover -s tools -p ovh_machine_idle_sessions_test.py
-    [[ "$form" == web-only ]] || run_post test-postgres just test-postgres
     run_post logs-conformance just logs-conformance
     post_status=0
     for job in "${post_jobs[@]}"; do
@@ -1641,10 +1711,10 @@ warm-lanes:
     js_fifo="$js_dir/jobserver.fifo"
     mkfifo "$js_fifo"
     exec 9<>"$js_fifo"
-    cores="$(bash tools/gate-cores.sh)"
-    tokens=$((cores > 4 ? cores - 4 : 2))
-    printf "%${tokens}s" "" | tr ' ' '+' >&9
-    export MAKEFLAGS="--jobserver-auth=fifo:$js_fifo"
+    source tools/gate-memory.sh
+    gate_budget "$js_fifo"
+    if ((tokens)); then printf "%${tokens}s" "" | tr ' ' '+' >&9; fi
+    export "$cargo_js"
     lane() {
       local log="$js_dir/$1.log" status=0
       SECONDS=0
@@ -1652,13 +1722,9 @@ warm-lanes:
       echo "warm: $1 exit $status after ${SECONDS}s"
       if ((status != 0)); then tail -n 20 "$log"; fi
     }
-    lane test-graph-build &
-    lane clippy &
-    lane test-rust-slices-build &
-    lane release-sources-check &
-    lane zed-check &
-    lane claude-remote-relay &
-    lane antigravity-remote-relay &
+    for name in test-graph-build clippy test-rust-slices-build release-sources-check zed-check claude-remote-relay antigravity-remote-relay; do
+      if ((serial)); then lane "$name"; else lane "$name" & fi
+    done
     wait
 
 # Run RECIPE through the private compiler cache described above.
@@ -1892,3 +1958,7 @@ query-benchmark-check:
     bun x --no-install biome format tools/query-benchmark.ts tools/query-benchmark_test.ts
     bun x --no-install tsc --ignoreConfig --noEmit --target esnext --module preserve --types bun --allowJs --allowImportingTsExtensions --strict --skipLibCheck tools/query-benchmark_test.ts
     bun test --timeout 60000 tools/query-benchmark_test.ts
+
+# Offline, unsigned Pack checks. Omit the directory to check every Pack.
+check-actors directory="" stored="":
+    bash actors/check.sh {{quote(directory)}} {{quote(stored)}}

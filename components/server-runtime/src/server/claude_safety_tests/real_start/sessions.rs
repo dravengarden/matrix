@@ -28,9 +28,11 @@ use crate::store::preferences::faults::{KILL_AT, failing_at};
 mod beginnings;
 mod births;
 mod held;
+mod held_change;
 mod prompts;
 mod restored;
 mod settled;
+mod unreadable;
 mod widgets;
 
 mod cancelling;
@@ -51,7 +53,7 @@ pub(super) async fn runs(dir: &Path, machine: &Machine) -> HubController {
 /// The host refuses every release that cannot read the format.
 fn let_sessions_move(dir: &Path) -> PathBuf {
     let floor = dir.join(SESSIONS_FLOOR);
-    let reader = crate::ledger_format::SESSIONS;
+    let reader = crate::ledger_format::GUARD;
     let text = json!({"schema": 1, "readerSchema": reader}).to_string();
     std::fs::write(&floor, text).unwrap();
     floor
@@ -162,14 +164,20 @@ pub(super) async fn nothing_leaves(machine: &Machine, before: usize) {
 
 /// A person takes the draft out through whoever has the session.
 async fn remove_draft(controller: &HubController) {
-    let id = first_draft(controller);
+    let id = first_draft(controller).await;
     give(controller, Rule::RemoveDraft { id }).await;
 }
 
-fn first_draft(controller: &HubController) -> String {
+async fn first_draft(controller: &HubController) -> String {
+    draft_of(controller, MOVED).await
+}
+
+/// Clients see a draft just after it is stored, and only then can they name it.
+async fn draft_of(controller: &HubController, session: &str) -> String {
     let hub = controller.hub();
-    let (_, drafts) = hub.queue_and_drafts(MOVED, |_| true).unwrap();
-    hub.actor_item(MOVED, &drafts[0].id)
+    let drafts = || hub.queue_and_drafts(session, |_| true).unwrap().1;
+    until("the draft is shown", async || !drafts().is_empty()).await;
+    hub.actor_item(session, &drafts()[0].id)
 }
 
 pub(super) async fn give(controller: &HubController, rule: Rule) {
@@ -378,6 +386,22 @@ fn killed(dir: &Path, to: &str, point: &str) {
     assert_eq!(status.signal(), Some(9), "{to}, {point}: {status}");
 }
 
+/// Overlap quiet periods only across independent directories and Machines.
+/// Each case owns a succession of runtimes, so keep at most two cases active.
+fn in_pairs<T: Send>(cases: impl IntoIterator<Item = T>, run: impl Fn(T) + Sync) {
+    let mut cases = cases.into_iter();
+    while let Some(first) = cases.next() {
+        let Some(second) = cases.next() else {
+            run(first);
+            break;
+        };
+        std::thread::scope(|scope| {
+            scope.spawn(|| run(first));
+            run(second);
+        });
+    }
+}
+
 /// Whatever step a kill hits, one side has the session with everything in it,
 /// nothing is sent, and the same move works afterwards.
 #[test]
@@ -393,7 +417,8 @@ fn a_kill_at_any_step_of_a_move_leaves_a_whole_session() {
         ("after the return commit", false),
     ];
     let steps = there.map(|step| ("home", step)).into_iter();
-    for (to, (point, actor)) in steps.chain(back.map(|step| ("main", step))) {
+    let steps = steps.chain(back.map(|step| ("main", step)));
+    in_pairs(steps, |(to, (point, actor))| {
         let directory = tempfile::tempdir().unwrap();
         let (dir, machine) = (directory.path(), Machine::default());
         process(seeded(dir, &machine));
@@ -430,16 +455,15 @@ fn a_kill_at_any_step_of_a_move_leaves_a_whole_session() {
             controller.end(End::Release).await;
         });
         gone(dir);
-    }
+    });
 }
 
 /// Ask for the draft as a client does. Whether it has moved.
 async fn move_draft(controller: &HubController, from: &str, to: &str) -> bool {
-    let (state, hub) = (controller.state(), controller.hub());
-    let (_, drafts) = hub.queue_and_drafts(from, |_| true).unwrap();
+    let state = controller.state();
     let draft = Draft {
         from: from.to_owned(),
-        draft: hub.actor_item(from, &drafts[0].id),
+        draft: draft_of(controller, from).await,
         to: to.to_owned(),
         caller: RequestCaller::Person,
     };

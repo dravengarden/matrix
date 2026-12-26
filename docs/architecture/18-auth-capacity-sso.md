@@ -98,8 +98,7 @@ logout.
 
 ## Exact admission and fair waiting
 
-PostgreSQL is authoritative in production and SQLite implements the same
-transactional contract for local development and tests. Admission serializes
+SQLite is authoritative, in production as in tests. Admission serializes
 the global decision before counting, then applies the service limit before the
 per-user limit. A reconnect with the same stable client ID renews its own lease
 instead of consuming another seat.

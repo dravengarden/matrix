@@ -6,7 +6,8 @@ use super::*;
 use crate::{
     actor_ledger::{HomeWriter, RecoveryEvidence, Startup},
     store::{
-        agents::home::rows::CatalogTables, managed_calls::ledger::CallTables,
+        account_controls::ledger::HoldTables, agents::home::rows::CatalogTables,
+        machines::ledger::MachineTables, managed_calls::ledger::CallTables,
         notices::ledger::NoticeTables, notices::watches::WatchTables,
         runtime_incidents::SignalTables, session_pinned_docs::home::PinTables, tasks::TaskTables,
         workflows::ledger::WorkflowTables,
@@ -82,15 +83,34 @@ async fn case<D: Domain>(ended: Ended) {
         moved.await.unwrap();
     } else {
         open.install_core::<D>().unwrap();
+        open.install_core::<Begun>().unwrap();
+        let begun = |tx: &CoreTx<'_, Begun>| {
+            let row = "INSERT INTO core_begun_moves VALUES(?,'g')";
+            Ok(tx.execute(row, [D::NAME])?)
+        };
+        open.core(WriteClass::Control, begun).await.unwrap();
     }
-    store.set_moved_mark::<D>(Some(MOVING)).await.unwrap();
+    // Of the same move, but its end is not noted.
+    let mark = store.moved_mark::<D>().await.unwrap();
+    let begun = if D::REPEATS {
+        move_mark(MOVING, "g")
+    } else {
+        MOVING.to_owned()
+    };
+    let mark = mark.map_or(begun, |mark| mark.replace(MOVED, MOVING));
+    store.set_moved_mark::<D>(Some(&mark)).await.unwrap();
+    // Those that move together have the same mark.
+    for name in D::TOGETHER {
+        store.set_mark(name, Some(&mark)).await.unwrap();
+    }
     drop((store, open));
+    let unfinished = mark;
 
     let file = home.join("home.sqlite3");
     put(&home, &away);
     let lost = |(place, mark, refused): (DomainPlace, Option<String>, Option<String>)| {
         assert_eq!(place, DomainPlace::Lost, "{name} {ended:?}");
-        assert_eq!(mark.as_deref(), Some(MOVING), "{name} {ended:?}");
+        assert_eq!(mark.as_deref(), Some(&*unfinished), "{name} {ended:?}");
         // The person reads what is wrong, and never gets the old rows.
         assert_eq!(refused.unwrap(), format!("{name} lost: {NO_WITNESS}"));
     };
@@ -104,13 +124,17 @@ async fn case<D: Domain>(ended: Ended) {
     std::fs::write(&file, b"damaged".repeat(1000)).unwrap();
     let (place, mark, refused) = found::<D>(dir).await;
     assert_eq!(place, DomainPlace::Unreadable, "{name} {ended:?}");
-    assert_eq!(mark.as_deref(), Some(MOVING), "{name} {ended:?}");
+    assert_eq!(mark.as_deref(), Some(&*unfinished), "{name} {ended:?}");
     assert!(refused.unwrap().contains(name));
 
     // Its own ledger still knows how the move ended.
     put(&away, &home);
     let known = match ended {
-        Ended::AfterTheCommit => (DomainPlace::Home, Some(MOVED.to_owned()), None),
+        Ended::AfterTheCommit => (
+            DomainPlace::Home,
+            Some(unfinished.replace(MOVING, MOVED)),
+            None,
+        ),
         Ended::BeforeTheCommit => main,
     };
     assert_eq!(found::<D>(dir).await, known, "{name} {ended:?}");
@@ -137,4 +161,10 @@ async fn an_open_move_of_a_later_domain_without_its_ledger_is_lost() {
     both::<WorkflowTables>().await;
     both::<WatchTables>().await;
     both::<NoticeTables>().await;
+}
+
+#[tokio::test]
+async fn an_open_move_of_a_dark_domain_without_its_ledger_is_lost() {
+    both::<HoldTables>().await;
+    both::<MachineTables>().await;
 }

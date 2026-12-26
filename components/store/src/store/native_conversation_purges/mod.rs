@@ -157,6 +157,9 @@ pub enum NativeConversationReferenceState {
     /// A session that still exists had it and was not cleared by its owner, or
     /// is in the Trash, from where it can be restored.
     KeptForSession,
+    /// The ledger has, or may have, the binding of a session that could use it.
+    /// What the main Store says about its conversations may be old.
+    BindingMoved,
     /// The source session still participates in an unfinished managed call.
     ActiveManagedCall,
     /// An unfinished plugin uninstall operation still protects sessions on

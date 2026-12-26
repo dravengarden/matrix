@@ -1,0 +1,916 @@
+{
+  "actorId": "calls:sample",
+  "initialState": null,
+  "turns": [
+    {
+      "nowMs": 1,
+      "opId": "stop-0",
+      "input": {
+        "facts": [
+          {
+            "tag": "outcome",
+            "stop": "end_turn",
+            "stopping": true,
+            "cancel_requested": false,
+            "truncated": false,
+            "invalid": false,
+            "incomplete": false
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "outcome",
+            "state": "completed",
+            "error": null
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 2,
+      "opId": "stop-1",
+      "input": {
+        "facts": [
+          {
+            "tag": "outcome",
+            "stop": "Done",
+            "stopping": false,
+            "cancel_requested": false,
+            "truncated": false,
+            "invalid": false,
+            "incomplete": false
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "outcome",
+            "state": "completed",
+            "error": null
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 3,
+      "opId": "stop-2",
+      "input": {
+        "facts": [
+          {
+            "tag": "outcome",
+            "stop": "CANCELED",
+            "stopping": true,
+            "cancel_requested": false,
+            "truncated": false,
+            "invalid": false,
+            "incomplete": false
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "outcome",
+            "state": "cancelled",
+            "error": null
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 4,
+      "opId": "stop-3",
+      "input": {
+        "facts": [
+          {
+            "tag": "outcome",
+            "stop": "cancelled",
+            "stopping": false,
+            "cancel_requested": true,
+            "truncated": false,
+            "invalid": false,
+            "incomplete": false
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "outcome",
+            "state": "stopping",
+            "error": null
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 5,
+      "opId": "stop-4",
+      "input": {
+        "facts": [
+          {
+            "tag": "outcome",
+            "stop": "cancelled",
+            "stopping": false,
+            "cancel_requested": false,
+            "truncated": false,
+            "invalid": false,
+            "incomplete": false
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "outcome",
+            "state": "failed",
+            "error": {
+              "code": "cancelled"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 6,
+      "opId": "stop-5",
+      "input": {
+        "facts": [
+          {
+            "tag": "outcome",
+            "stop": "maxTokens",
+            "stopping": false,
+            "cancel_requested": false,
+            "truncated": false,
+            "invalid": false,
+            "incomplete": false
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "outcome",
+            "state": "failed",
+            "error": {
+              "code": "max_tokens"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 7,
+      "opId": "stop-6",
+      "input": {
+        "facts": [
+          {
+            "tag": "outcome",
+            "stop": "max_turn_requests",
+            "stopping": false,
+            "cancel_requested": false,
+            "truncated": false,
+            "invalid": false,
+            "incomplete": false
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "outcome",
+            "state": "failed",
+            "error": {
+              "code": "max_turn_requests"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 8,
+      "opId": "stop-7",
+      "input": {
+        "facts": [
+          {
+            "tag": "outcome",
+            "stop": "refusal",
+            "stopping": false,
+            "cancel_requested": false,
+            "truncated": false,
+            "invalid": false,
+            "incomplete": false
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "outcome",
+            "state": "failed",
+            "error": {
+              "code": "refusal"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 9,
+      "opId": "stop-8",
+      "input": {
+        "facts": [
+          {
+            "tag": "outcome",
+            "stop": "other",
+            "stopping": false,
+            "cancel_requested": false,
+            "truncated": false,
+            "invalid": false,
+            "incomplete": false
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "outcome",
+            "state": "failed",
+            "error": {
+              "code": "provider_error"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 10,
+      "opId": "stop-9",
+      "input": {
+        "facts": [
+          {
+            "tag": "outcome",
+            "stop": "done",
+            "stopping": false,
+            "cancel_requested": false,
+            "truncated": true,
+            "invalid": true,
+            "incomplete": true,
+            "refusal": "cyber_flag",
+            "image_error": "image_failure"
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "outcome",
+            "state": "failed",
+            "error": {
+              "code": "refusal",
+              "detail": "cyber_flag"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 11,
+      "opId": "stop-10",
+      "input": {
+        "facts": [
+          {
+            "tag": "outcome",
+            "stop": "done",
+            "stopping": false,
+            "cancel_requested": false,
+            "truncated": true,
+            "invalid": true,
+            "incomplete": true,
+            "image_error": "image_failure"
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "outcome",
+            "state": "failed",
+            "error": {
+              "code": "review_output_truncated"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 12,
+      "opId": "stop-11",
+      "input": {
+        "facts": [
+          {
+            "tag": "outcome",
+            "stop": "done",
+            "stopping": false,
+            "cancel_requested": false,
+            "truncated": false,
+            "invalid": true,
+            "incomplete": true,
+            "image_error": "image_failure"
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "outcome",
+            "state": "failed",
+            "error": {
+              "code": "image_failure"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 13,
+      "opId": "stop-12",
+      "input": {
+        "facts": [
+          {
+            "tag": "outcome",
+            "stop": "done",
+            "stopping": false,
+            "cancel_requested": false,
+            "truncated": false,
+            "invalid": true,
+            "incomplete": true
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "outcome",
+            "state": "failed",
+            "error": {
+              "code": "structured_output_invalid"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 14,
+      "opId": "stop-13",
+      "input": {
+        "facts": [
+          {
+            "tag": "outcome",
+            "stop": "done",
+            "stopping": false,
+            "cancel_requested": false,
+            "truncated": false,
+            "invalid": false,
+            "incomplete": true
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "outcome",
+            "state": "failed",
+            "error": {
+              "code": "review_incomplete"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 15,
+      "opId": "round-0",
+      "input": {
+        "facts": [
+          {
+            "tag": "rounds",
+            "purpose": "review",
+            "high": true,
+            "child_total": 2,
+            "high_max": 3,
+            "reviews": [
+              {
+                "purpose": "review",
+                "child": "child-1",
+                "task": "t1",
+                "high": true,
+                "completed": true,
+                "reused": false
+              },
+              {
+                "purpose": "review",
+                "child": "child-1",
+                "origin": "t1",
+                "high": true,
+                "completed": true,
+                "reused": false
+              },
+              {
+                "purpose": "review",
+                "child": "child-reused",
+                "task": "t1",
+                "high": false,
+                "completed": true,
+                "reused": true
+              },
+              {
+                "purpose": "design_review",
+                "child": "child-design",
+                "task": "t1",
+                "high": false,
+                "completed": true,
+                "reused": false
+              }
+            ],
+            "child": "child-1",
+            "task": "t1"
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "rounds",
+            "child_total": 2,
+            "child_in_turn": 2,
+            "task_in_turn": 2,
+            "routine_in_turn": 0,
+            "total_in_turn": 2,
+            "last_structured_clean": false,
+            "logged": 2,
+            "budgets": {
+              "routine_per_task": 1,
+              "routine_per_turn": 2,
+              "high_per_task": 3,
+              "total_per_turn": 6
+            },
+            "hint": null
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 16,
+      "opId": "round-1",
+      "input": {
+        "facts": [
+          {
+            "tag": "rounds",
+            "purpose": "design_review",
+            "high": false,
+            "child_total": 2,
+            "high_max": 3,
+            "reviews": [
+              {
+                "purpose": "review",
+                "child": "child-1",
+                "task": "t1",
+                "high": true,
+                "completed": true,
+                "reused": false
+              },
+              {
+                "purpose": "review",
+                "child": "child-1",
+                "origin": "t1",
+                "high": true,
+                "completed": true,
+                "reused": false
+              },
+              {
+                "purpose": "review",
+                "child": "child-reused",
+                "task": "t1",
+                "high": false,
+                "completed": true,
+                "reused": true
+              },
+              {
+                "purpose": "design_review",
+                "child": "child-design",
+                "task": "t1",
+                "high": false,
+                "completed": true,
+                "reused": false
+              }
+            ],
+            "child": "child-1",
+            "task": "t1"
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "rounds",
+            "child_total": 2,
+            "child_in_turn": 0,
+            "task_in_turn": 1,
+            "routine_in_turn": 1,
+            "total_in_turn": 1,
+            "last_structured_clean": false,
+            "logged": 2,
+            "budgets": {
+              "routine_per_task": 1,
+              "routine_per_turn": 2,
+              "high_per_task": 3,
+              "total_per_turn": 6
+            },
+            "hint": "routine plan/design reviews are limited to 1 round per task in a turn (already used 1); fix valid findings, verify with tests/gates, and finish instead of running fix-confirmation loops. Only truly critical work (risk:'high' with a concrete reason) may iterate up to 3 rounds while critical/high findings remain, or wait for a new user message asking for another review"
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 17,
+      "opId": "round-2",
+      "input": {
+        "facts": [
+          {
+            "tag": "rounds",
+            "purpose": "review",
+            "high": false,
+            "child_total": 3,
+            "high_max": 3,
+            "reviews": [
+              {
+                "purpose": "review",
+                "child": "child-1",
+                "high": false,
+                "completed": true,
+                "reused": false,
+                "task": "t1"
+              }
+            ],
+            "child": "child-1",
+            "task": "t1"
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "rounds",
+            "child_total": 3,
+            "child_in_turn": 1,
+            "task_in_turn": 1,
+            "routine_in_turn": 1,
+            "total_in_turn": 1,
+            "last_structured_clean": false,
+            "logged": 3,
+            "budgets": {
+              "routine_per_task": 1,
+              "routine_per_turn": 2,
+              "high_per_task": 3,
+              "total_per_turn": 6
+            },
+            "hint": "this review child already completed 3 rounds (max 3); stop looping and rethink or redesign the mechanism, or check with the user instead of running another round"
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 18,
+      "opId": "round-3",
+      "input": {
+        "facts": [
+          {
+            "tag": "rounds",
+            "purpose": "review",
+            "high": false,
+            "child_total": 1,
+            "high_max": 3,
+            "reviews": [
+              {
+                "purpose": "review",
+                "child": "child-1",
+                "high": false,
+                "completed": true,
+                "reused": false
+              }
+            ],
+            "child": "child-1"
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "rounds",
+            "child_total": 1,
+            "child_in_turn": 1,
+            "task_in_turn": 0,
+            "routine_in_turn": 1,
+            "total_in_turn": 1,
+            "last_structured_clean": false,
+            "logged": 1,
+            "budgets": {
+              "routine_per_task": 1,
+              "routine_per_turn": 2,
+              "high_per_task": 3,
+              "total_per_turn": 6
+            },
+            "hint": "routine reviews are limited to 1 round per task/child in a turn (already used 1); fix valid findings, verify with tests/gates, and finish instead of running fix-confirmation loops. Only truly critical work (risk:'high' with a concrete reason) may iterate up to 3 rounds while critical/high findings remain, or wait for a new user message asking for another review"
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 19,
+      "opId": "round-4",
+      "input": {
+        "facts": [
+          {
+            "tag": "rounds",
+            "purpose": "review",
+            "high": true,
+            "child_total": 0,
+            "high_max": 3,
+            "reviews": [
+              {
+                "purpose": "review",
+                "child": "other",
+                "high": true,
+                "completed": true,
+                "reused": false,
+                "task": "t1"
+              },
+              {
+                "purpose": "review",
+                "child": "other",
+                "high": true,
+                "completed": true,
+                "reused": false,
+                "origin": "t1"
+              },
+              {
+                "purpose": "review",
+                "child": "other",
+                "high": true,
+                "completed": true,
+                "reused": false,
+                "origin": "t1"
+              }
+            ],
+            "task": "t1"
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "rounds",
+            "child_total": 0,
+            "child_in_turn": 0,
+            "task_in_turn": 3,
+            "routine_in_turn": 0,
+            "total_in_turn": 3,
+            "last_structured_clean": false,
+            "logged": 3,
+            "budgets": {
+              "routine_per_task": 1,
+              "routine_per_turn": 2,
+              "high_per_task": 3,
+              "total_per_turn": 6
+            },
+            "hint": "this task already used 3 code review rounds in this owner turn (max 3 for high-risk work); stop looping and rethink or redesign the mechanism, or check with the user instead of running more rounds"
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 20,
+      "opId": "round-5",
+      "input": {
+        "facts": [
+          {
+            "tag": "rounds",
+            "purpose": "review",
+            "high": false,
+            "child_total": 0,
+            "high_max": 3,
+            "reviews": [
+              {
+                "purpose": "review",
+                "child": "other",
+                "high": false,
+                "completed": true,
+                "reused": false
+              },
+              {
+                "purpose": "review",
+                "child": "other",
+                "high": false,
+                "completed": true,
+                "reused": false
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "rounds",
+            "child_total": 0,
+            "child_in_turn": 0,
+            "task_in_turn": 0,
+            "routine_in_turn": 2,
+            "total_in_turn": 2,
+            "last_structured_clean": false,
+            "logged": 2,
+            "budgets": {
+              "routine_per_task": 1,
+              "routine_per_turn": 2,
+              "high_per_task": 3,
+              "total_per_turn": 6
+            },
+            "hint": "this owner turn already used 2 routine code reviews (max 2); stop reviewing and verify with tests/gates instead of looping, or wait for a new user message"
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 21,
+      "opId": "round-6",
+      "input": {
+        "facts": [
+          {
+            "tag": "rounds",
+            "purpose": "review",
+            "high": true,
+            "child_total": 0,
+            "high_max": 3,
+            "reviews": [
+              {
+                "purpose": "review",
+                "child": "other",
+                "high": false,
+                "completed": true,
+                "reused": false
+              },
+              {
+                "purpose": "review",
+                "child": "other",
+                "high": true,
+                "completed": true,
+                "reused": false
+              },
+              {
+                "purpose": "review",
+                "child": "other",
+                "high": true,
+                "completed": true,
+                "reused": false
+              },
+              {
+                "purpose": "review",
+                "child": "other",
+                "high": true,
+                "completed": true,
+                "reused": false
+              },
+              {
+                "purpose": "review",
+                "child": "other",
+                "high": true,
+                "completed": true,
+                "reused": false
+              },
+              {
+                "purpose": "review",
+                "child": "other",
+                "high": true,
+                "completed": true,
+                "reused": false
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "rounds",
+            "child_total": 0,
+            "child_in_turn": 0,
+            "task_in_turn": 0,
+            "routine_in_turn": 1,
+            "total_in_turn": 6,
+            "last_structured_clean": false,
+            "logged": 6,
+            "budgets": {
+              "routine_per_task": 1,
+              "routine_per_turn": 2,
+              "high_per_task": 3,
+              "total_per_turn": 6
+            },
+            "hint": "this owner turn already used 6 code reviews (max 6); stop reviewing and report to the user (a new user message starts a fresh budget)"
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 22,
+      "opId": "round-7",
+      "input": {
+        "facts": [
+          {
+            "tag": "rounds",
+            "purpose": "review",
+            "high": false,
+            "child_total": 1,
+            "high_max": 3,
+            "reviews": [
+              {
+                "purpose": "review",
+                "child": "child-1",
+                "high": false,
+                "completed": true,
+                "reused": false,
+                "task": "t1",
+                "complete": true,
+                "verdict": "needs-attention",
+                "severities": [
+                  "medium"
+                ]
+              }
+            ],
+            "child": "child-1",
+            "task": "t1"
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "rounds",
+            "child_total": 1,
+            "child_in_turn": 1,
+            "task_in_turn": 1,
+            "routine_in_turn": 1,
+            "total_in_turn": 1,
+            "last_structured_clean": true,
+            "logged": 1,
+            "budgets": {
+              "routine_per_task": 1,
+              "routine_per_turn": 2,
+              "high_per_task": 3,
+              "total_per_turn": 6
+            },
+            "hint": "the latest completed code review for this task/child in this turn reported no critical or high findings; fix any worthwhile medium/low items, verify with tests/gates, and finish instead of running another round (a new user message starts a fresh turn budget)"
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 23,
+      "opId": "bad",
+      "input": {
+        "facts": [
+          {
+            "tag": "outcome",
+            "permit": true
+          }
+        ]
+      },
+      "expect": "refuse"
+    }
+  ]
+}

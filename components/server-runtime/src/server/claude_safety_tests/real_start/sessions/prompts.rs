@@ -366,6 +366,17 @@ fn child() {
         shifts(&controller, &dir, "home").await;
         record_without_a_worker(&controller, &machine).await;
         hit("after the record").unwrap();
+        // The report that the start ended comes from another task, and may be stored
+        // before the process ends. From here on it stays in this channel.
+        let _unheard = if std::env::var("MATRIX_ACTOR_TEST_POINT").as_deref() == Ok("AfterSettle") {
+            until("the actor has the start", async || {
+                in_ledger(&dir).status == json!("starting")
+            })
+            .await;
+            Some(controller.hub().listen_for_actors())
+        } else {
+            None
+        };
         controller.disconnect();
         tokio::time::sleep(Duration::from_secs(60)).await;
         unreachable!("the process ends first");
@@ -414,12 +425,13 @@ fn a_prompt_whose_outcome_was_not_stored_becomes_a_draft_and_never_leaves_by_its
 /// stored "not applied" lets it go again, so nothing leaves.
 #[test]
 fn a_prompt_whose_outcome_is_missing_or_unreadable_never_leaves_by_itself() {
-    for change in [
+    let changes = [
         "DELETE FROM effects WHERE class=3",
         "UPDATE effects SET outcome='torn' WHERE class=3",
         "UPDATE effects SET execution='Stopped', outcome='torn' WHERE class=3",
         "UPDATE effects SET execution='Stopped', outcome='Unknown' WHERE class=3",
-    ] {
+    ];
+    in_pairs(changes, |change| {
         let directory = tempfile::tempdir().unwrap();
         let (dir, machine) = (directory.path(), Machine::default());
         signed_in(dir, &machine, false);
@@ -438,7 +450,7 @@ fn a_prompt_whose_outcome_is_missing_or_unreadable_never_leaves_by_itself() {
             controller.end(End::Release).await;
         });
         gone(dir);
-    }
+    });
 }
 
 /// The process before ended without an outcome for the prompt.

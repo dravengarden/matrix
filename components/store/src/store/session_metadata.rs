@@ -11,8 +11,9 @@ impl SessionRow {
     pub(super) fn into_meta(
         self,
         account_id: crate::provider_account::ProviderAccountId,
+        last_usage: Option<crate::agent_model::SessionUsage>,
     ) -> SessionMeta {
-        let last_usage = decode_last_usage(self.last_usage, &self.id);
+        let provider_behavior = decode_provider_behavior(self.provider_behavior, &self.id);
         SessionMeta {
             active_agent_no: u32::try_from(self.active_agent_no).unwrap_or(1),
             agent_count: u32::try_from(self.agent_count).unwrap_or(1).max(1),
@@ -38,9 +39,7 @@ impl SessionRow {
                 .provider_auth_generation
                 .and_then(|value| u64::try_from(value).ok()),
             provider_account_id: account_id,
-            provider_behavior: self
-                .provider_behavior
-                .and_then(|value| serde_json::from_value(value).ok()),
+            provider_behavior,
             machine_id: self.machine_id,
             workspace_id: self.workspace_id,
             workspace_name: self.workspace_name,
@@ -91,6 +90,7 @@ impl SessionRow {
             resource_wait: None,
             resource_wait_kind: None,
             resource_wait_action: None,
+            prompts_held_mark: None,
             // Derived from restored drafts in `session_list`, not stored here.
             next_schedule_ms: None,
             owner_user_id: self.owner_user_id,
@@ -100,20 +100,32 @@ impl SessionRow {
     }
 }
 
-/// Decode a session's persisted `last_usage`, degrading a malformed or legacy
-/// value to "not reported" so one bad row never blocks the restore.
-pub fn decode_last_usage(
+/// The behavior in this text. One that is no JSON becomes a value that is no
+/// behavior either.
+pub fn stored_behavior(text: &[u8]) -> serde_json::Value {
+    serde_json::from_slice(text).unwrap_or(serde_json::Value::Bool(false))
+}
+
+/// Without its behavior a session is not launched, and what its worker reports
+/// does not count. The line has no content of the value.
+pub fn decode_provider_behavior(
     value: Option<serde_json::Value>,
     session_id: &str,
-) -> Option<crate::agent_model::SessionUsage> {
-    let value = value.filter(|value| !value.is_null())?;
-    match serde_json::from_value(value) {
-        Ok(usage) => Some(usage),
-        Err(error) => {
-            tracing::warn!(%error, session = %session_id, "ignoring undecodable last_usage");
-            None
-        }
+) -> Option<cowboy_provider_sdk::ProviderBehaviorContract> {
+    let behavior = serde_json::from_value(value.filter(|value| !value.is_null())?).ok();
+    if behavior.is_none() {
+        tracing::error!(session = %session_id, "the stored Provider behavior cannot be read");
     }
+    behavior
+}
+
+/// Whether there is a behavior that `decode_provider_behavior` cannot read.
+#[must_use]
+pub fn is_behavior_unreadable(value: Option<&serde_json::Value>) -> bool {
+    use serde::Deserialize as _;
+    value.filter(|value| !value.is_null()).is_some_and(|value| {
+        cowboy_provider_sdk::ProviderBehaviorContract::deserialize(value).is_err()
+    })
 }
 
 impl Store {

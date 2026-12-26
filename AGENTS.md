@@ -11,6 +11,10 @@ Frontend specifics live in `web/AGENTS.md`; this is the cross-cutting layer.
 
 - [Living Specs](specs/README.md) in `specs/` are the normative contracts.
 - New work flows through `specs/changes/` using the `spec` skill.
+- [Core principles](specs/architecture/core-principles.md) decide where code goes:
+  a small Rust core with stable APIs, business logic in strict TypeScript, one
+  directory per actor, and speed without loss of quality. Read them before you
+  add a crate, an actor or new Rust logic.
 - `docs/` holds guides, runbooks, explanations and evidence. Do not add new
   dated plan or design files there.
 
@@ -312,7 +316,7 @@ list and the affected paths, and give a reason for `high`.
 - Web app-shell primitives and the Bun/Vite builder are owned by Matrix under
   `components/app-shell` and `nix/`; fresh worktrees must build without
   links to another repository.
-- The consolidated PostgreSQL and SQLite SQLx baselines are immutable after
+- The consolidated SQLx baselines are immutable after
   deployment, including comments and whitespace because their exact bytes are
   checksummed. Add a new migration;
   never edit an applied file or alter stored checksum records. If startup

@@ -9,6 +9,7 @@ use super::{
 };
 
 pub(super) mod lost_handoffs;
+mod stored_status;
 
 /// `--check-plugin-catalog`: report the Catalog releases this Controller can
 /// read without activating any host.
@@ -249,7 +250,47 @@ pub fn spawn_runtime_reconciliation(
     // A turn whose history cannot be read is judged after that is back.
     super::startup_restore::spawn_history_recovery(hub, store, shutdown);
     let grace = RUNTIME_RECONCILIATION_GRACE;
-    reconcile_runtimes(hub, store, machine_control, router, shutdown, grace)
+    keep_reconciling(hub, store, machine_control, router, shutdown, grace)
+}
+
+/// Judge what the last process left, and then what each worker that ends in this
+/// one leaves behind.
+pub(super) fn keep_reconciling(
+    hub: &Hub,
+    store: Option<&Store>,
+    machine_control: &Arc<MachineControl>,
+    router: &Arc<crate::runtime_router::RuntimeRouter>,
+    shutdown: &watch::Receiver<bool>,
+    grace: std::time::Duration,
+) -> tokio::task::JoinHandle<()> {
+    let store = store.cloned();
+    let (hub, machine_control, router, mut shutdown) = (
+        hub.clone(),
+        Arc::clone(machine_control),
+        Arc::clone(router),
+        shutdown.clone(),
+    );
+    tokio::spawn(async move {
+        let mut wait = grace;
+        loop {
+            let judged = reconcile_runtimes(
+                &hub,
+                store.as_ref(),
+                &machine_control,
+                &router,
+                &shutdown,
+                wait,
+            );
+            if let Err(error) = judged.await {
+                tracing::error!(%error, "runtime reconciliation failed");
+            }
+            tokio::select! {
+                biased;
+                _ = shutdown.wait_for(|stop| *stop) => return,
+                () = hub.handoff_left() => wait = MACHINE_RECONNECT_SWEEP_INTERVAL,
+            }
+        }
+    })
 }
 
 /// [`spawn_runtime_reconciliation`] with the time that workers have to come back.
@@ -275,6 +316,7 @@ pub(super) fn reconcile_runtimes(
         }
         let mut wait = grace.saturating_sub(started.elapsed());
         let mut handoffs = lost_handoffs::LostHandoffs::default();
+        let mut statuses = stored_status::StoredStatuses::default();
         loop {
             tokio::select! {
                 () = tokio::time::sleep(wait) => {}
@@ -303,7 +345,8 @@ pub(super) fn reconcile_runtimes(
             let next = handoffs
                 .settle(&hub, store.as_ref(), &router, settled)
                 .await;
-            wait = if hub.runtime_reconciliation_pending() {
+            let waits = statuses.settle(&hub, store.as_ref(), settled).await;
+            wait = if hub.runtime_reconciliation_pending() || waits {
                 MACHINE_RECONNECT_SWEEP_INTERVAL
             } else if let Some(next) = next {
                 next
@@ -324,6 +367,19 @@ async fn notices_ready(store: Option<&Store>, shutdown: &mut watch::Receiver<boo
         () = store.notices_ready() => true,
         _ = shutdown.wait_for(|stop| *stop) => false,
     }
+}
+
+/// Whether the interruption that a restart is blamed for may still be withdrawn:
+/// a Machine that has just connected reports its idle worker before it repeats
+/// the events of that worker, and the end of the turn can be among them.
+pub(super) fn cut_off_may_be_withdrawn(state: &AppState, session: &str) -> bool {
+    let window = std::time::Duration::from_secs(RUNTIME_SNAPSHOT_SETTLEMENT_SECONDS);
+    state.hub.is_reported_cut_off(session)
+        && state
+            .hub
+            .session_info(session)
+            .and_then(|info| state.machine_control.connection_age(&info.meta.machine_id))
+            .is_some_and(|age| age < window)
 }
 
 pub(super) fn runtime_machine_settled(

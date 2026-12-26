@@ -17,7 +17,8 @@ use crate::store::subagents::{
 };
 use cowboy::model::Envelope;
 
-use super::super::AppState;
+use super::super::startup_tasks::cut_off_may_be_withdrawn;
+use super::super::{AppState, RUNTIME_SNAPSHOT_SETTLEMENT_SECONDS};
 use super::{
     emit_parent_subagent_update, format_subagent_notice, now_ms, submit_subagent_notice_if_enqueued,
 };
@@ -115,7 +116,9 @@ pub async fn run_reconciler(state: Arc<AppState>, mut shutdown: watch::Receiver<
                 }
             }
             _ = ticker.tick() => {
-                reconcile_once(&state).await;
+                if reconcile_once(&state).await {
+                    ticker.reset_after(Duration::from_secs(RUNTIME_SNAPSHOT_SETTLEMENT_SECONDS));
+                }
             }
         }
     }
@@ -141,14 +144,16 @@ async fn on_child_turn_started(state: &Arc<AppState>, child: &str) {
     }
 }
 
-async fn reconcile_once(state: &Arc<AppState>) {
+/// Whether an interrupted child has to be looked at again soon.
+async fn reconcile_once(state: &Arc<AppState>) -> bool {
     recover_unsettled_notices(state).await;
     let Some(store) = state.store.as_ref() else {
-        return;
+        return false;
     };
     let Ok(rows) = store.non_terminal_or_unconfirmed_subagents().await else {
-        return;
+        return false;
     };
+    let mut waits = false;
     let now = now_ms();
     for rec in rows {
         if state
@@ -170,6 +175,11 @@ async fn reconcile_once(state: &Arc<AppState>) {
                 }
             }
             SubagentState::Running => {
+                // Its worker may still report how the turn ended.
+                if cut_off_may_be_withdrawn(state, &rec.child_session_id) {
+                    waits = true;
+                    continue;
+                }
                 if let Ok(Some(turn)) = store
                     .subagent_turn(&rec.subagent_id, rec.active_turn_seq)
                     .await
@@ -203,6 +213,7 @@ async fn reconcile_once(state: &Arc<AppState>) {
             SubagentState::Idle | SubagentState::Failed | SubagentState::Killed => {}
         }
     }
+    waits
 }
 
 async fn reconcile_running_subagent(state: &Arc<AppState>, rec: &SubagentSessionRecord, now: i64) {
@@ -680,6 +691,11 @@ pub async fn recover_unsettled_notices(state: &Arc<AppState>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::server::capability_exposure::test_support::{Fixture, OWNER_ID};
+    use crate::server::peer_notices::tests::fixture;
+    use crate::store::subagents::{
+        AdmitSubagentStart, AdmitSubagentStartOutcome, SubagentWorkspaceMode,
+    };
     use serde_json::json;
 
     fn user_chunk(seq: u64, cmid: Option<&str>) -> Envelope {
@@ -753,5 +769,109 @@ mod tests {
             turn_end_for_active_turn(&long_turn2, sub, 2),
             Some(("EndTurn".to_owned(), 104))
         );
+    }
+
+    /// Its child finished while no Controller ran, and is interrupted until its
+    /// Machine, which has just connected, repeats the end of the turn.
+    async fn cut_off_child(provider: &str) -> Fixture {
+        let fixture = fixture().await;
+        fixture.add("parent", "codex", false).await;
+        fixture.add("child", provider, false).await;
+        let machine = machine_of_child(&fixture);
+        let store = fixture.state.store.clone().unwrap();
+        let start = AdmitSubagentStart {
+            subagent_id: "sub-00000001".into(),
+            parent_session_id: "parent".into(),
+            child_session_id: "child".into(),
+            operation_id: "start".into(),
+            args_hash: "args".into(),
+            owner_user_id: OWNER_ID.into(),
+            provider_account_id: String::new(),
+            runtime_machine_id: machine.clone(),
+            target_machine_id: machine.clone(),
+            type_name: "research".into(),
+            role: "Inspect".into(),
+            workspace_mode: SubagentWorkspaceMode::Branch,
+            model: None,
+            enable_write_tools: false,
+            enable_mcp_tools: false,
+            prompt_preview: "First".into(),
+            clear_generation: 0,
+            now_ms: 2,
+        };
+        let admitted = store.admit_subagent_start(start).await.unwrap();
+        assert!(matches!(admitted, AdmitSubagentStartOutcome::Admitted(_)));
+        let running = store.mark_subagent_running("sub-00000001", 1, None, None, 6);
+        running.await.unwrap().unwrap();
+        let (tx, _commands) = tokio::sync::mpsc::unbounded_channel();
+        fixture
+            .state
+            .machine_control
+            .install(machine, "epoch".into(), true, 70, tx);
+        let hub = &fixture.state.hub;
+        let echo = user_chunk(0, None).event;
+        hub.push_tagged("child", echo, Some("subagent-turn:sub-00000001:1".into()));
+        let cut_off = Some(crate::core::RESTART_DETAIL.to_owned());
+        hub.set_status("child", Status::Interrupted, cut_off);
+        fixture
+    }
+
+    fn machine_of_child(fixture: &Fixture) -> String {
+        let child = fixture.state.hub.session_info("child").unwrap();
+        child.meta.machine_id
+    }
+
+    /// The state of the subagent and how many notices its parent got.
+    async fn told(fixture: &Fixture) -> (SubagentState, usize) {
+        let store = fixture.state.store.as_ref().unwrap();
+        let row = store.subagent_session_by_child("child").await.unwrap();
+        let notices = store.unsettled_subagent_notices_page(None, 100).await;
+        (row.unwrap().state, notices.unwrap().len())
+    }
+
+    #[tokio::test]
+    async fn a_child_whose_end_is_still_repeated_does_not_fail() {
+        for provider in ["codex", "claude-code"] {
+            let fixture = cut_off_child(provider).await;
+            assert!(reconcile_once(&fixture.state).await, "{provider}");
+            assert_eq!(told(&fixture).await, (SubagentState::Running, 0));
+            fixture
+                .state
+                .hub
+                .push("child", turn_end(0, "end_turn").event);
+            let end = on_child_turn_end(&fixture.state, "child", "end_turn", None, None);
+            end.await;
+            assert_eq!(told(&fixture).await, (SubagentState::Idle, 1));
+            assert!(!reconcile_once(&fixture.state).await);
+            assert_eq!(told(&fixture).await, (SubagentState::Idle, 1));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_child_that_was_cut_off_fails_once_its_machine_had_its_time() {
+        for provider in ["codex", "claude-code"] {
+            let fixture = cut_off_child(provider).await;
+            let settled = Duration::from_secs(RUNTIME_SNAPSHOT_SETTLEMENT_SECONDS);
+            fixture
+                .state
+                .machine_control
+                .age_connection(&machine_of_child(&fixture), settled);
+            for _ in 0..2 {
+                assert!(!reconcile_once(&fixture.state).await);
+                let (state, notices) = told(&fixture).await;
+                assert_ne!(state, SubagentState::Running, "{provider}");
+                assert_eq!(notices, 1, "{provider}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn any_other_interruption_fails_the_child_at_once() {
+        let fixture = cut_off_child("codex").await;
+        let reloaded = Some("current turn stopped by session reload".to_owned());
+        let hub = &fixture.state.hub;
+        hub.set_status("child", Status::Interrupted, reloaded);
+        assert!(!reconcile_once(&fixture.state).await);
+        assert_ne!(told(&fixture).await.0, SubagentState::Running);
     }
 }

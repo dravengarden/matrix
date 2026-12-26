@@ -3,9 +3,9 @@
 //! notifications, in their first place or in the Home ledger.
 //!
 //! A start only finds out where each of them is and serves it from there. A
-//! person moves one, or takes it back, through the local operator endpoint of
-//! the running Controller. The library is moved by the next start, which the
-//! endpoint only asks for it.
+//! person moves one through the local operator endpoint of the running
+//! Controller, and takes the placement or the catalog back. The library and the
+//! sign-ins are moved by the next start, which the endpoint only asks for it.
 use std::{
     path::PathBuf,
     sync::{Arc, Weak},
@@ -17,6 +17,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::{sync::Mutex, task::spawn_blocking};
 
+pub mod doubts;
+
 use super::{
     actor_commands::Source, catalog, home_admission_http::HomeAdmissionHttpService,
     notifications::Deliveries, principal, work_commands,
@@ -27,9 +29,7 @@ use crate::{
     project_placement::{self, Places},
     serve_args::ServeArgs,
     store::{
-        DomainPlace, Store,
-        agents::home::{place::CatalogCommands, restored::Keep},
-        notices::start::NoticeHold,
+        DomainPlace, Keep, Store, agents::home::place::CatalogCommands, notices::start::NoticeHold,
         session_pinned_docs::home::PinCommands,
     },
 };
@@ -48,10 +48,16 @@ pub enum Domain {
     Notifications,
     /// Folders, places, drafts and Trash. Only a start moves them.
     Library,
+    /// Who may sign in. They go to a file beside the main Store and not into the
+    /// ledger. Only a start moves them, and they do not move back.
+    SignIns,
+    /// Calls, commands, workflows, watches, approvals and all their notices. Only a
+    /// start moves them.
+    Work,
 }
 
 impl Domain {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 10] = [
         Self::Placement,
         Self::Receipts,
         Self::Experiments,
@@ -60,6 +66,8 @@ impl Domain {
         Self::Incidents,
         Self::Notifications,
         Self::Library,
+        Self::SignIns,
+        Self::Work,
     ];
 
     const fn format(self) -> u32 {
@@ -67,11 +75,13 @@ impl Domain {
             Self::Placement => ledger_format::PLACEMENT,
             Self::Receipts => ledger_format::RECEIPTS,
             Self::Experiments => ledger_format::EXPERIMENTS,
-            Self::Catalog => ledger_format::CATALOG,
+            Self::Catalog => ledger_format::CATALOG_MOVE,
             Self::PinnedDocuments => ledger_format::PINS,
             Self::Incidents => ledger_format::INCIDENTS,
             Self::Notifications => ledger_format::NOTIFICATIONS,
             Self::Library => ledger_format::LIBRARY,
+            Self::SignIns => ledger_format::AUTH,
+            Self::Work => ledger_format::WORK,
         }
     }
 }
@@ -117,8 +127,8 @@ pub fn open_placement(args: &ServeArgs) -> anyhow::Result<(project_placement::St
     Ok((project_placement::Store::open(source, default)?, files))
 }
 
-/// Before anything else starts: hold the notices, if this start may move the work of
-/// the sessions or has to open the Home that has it. Otherwise nothing waits.
+/// Before anything else starts: hold the notices, if this start was asked to move the
+/// work of the sessions or has to open the Home that has it. Otherwise nothing waits.
 pub async fn hold_work(store: Option<&Store>, files: &Files) -> Option<NoticeHold> {
     let held = store?.hold_notices_at_start(files.floor.as_deref()).await;
     held.unwrap_or_else(|error| {
@@ -128,9 +138,9 @@ pub async fn hold_work(store: Option<&Store>, files: &Files) -> Option<NoticeHol
     })
 }
 
-/// Move the calls, tasks, workflows, watches and notices into the open Home, before
-/// their first use. If that is refused or fails, all of them stay where they are, and
-/// the start goes on. Nothing is sent, started or asked.
+/// If a person has asked for it, move the calls, tasks, workflows, watches and notices
+/// into the open Home, or back, before their first use. If that is refused or fails,
+/// all of them stay where they are, and the start goes on. Nothing is sent or started.
 pub async fn move_work(
     store: Option<&Store>,
     hold: Option<&NoticeHold>,
@@ -145,13 +155,13 @@ pub async fn move_work(
         let directory = files.places.home.as_deref();
         let directory = directory.context("no Home is configured")?;
         let floor = files.floor.as_deref();
-        let floor = floor.context("rollback_release_unverified")?;
-        store.move_notices(hold, directory, &ledger, floor).await
+        store.move_asked_work(hold, directory, &ledger, floor).await;
+        anyhow::Ok(())
     };
     if let Err(error) = moved.await {
         tracing::error!(
             error = format!("{error:#}"),
-            "calls, tasks, workflows, watches and notices were not moved"
+            "calls, tasks, workflows, watches and notices could not move"
         );
     }
 }
@@ -261,8 +271,11 @@ impl Parts {
                     .connect(Some(&self.store), Some(&home))
                     .await
             }
-            // `library::start` does it, once everything else is connected.
-            Domain::Library => Ok(()),
+            // `library::start` does it, once everything else is connected, and
+            // `connect` the work.
+            Domain::Library | Domain::Work => Ok(()),
+            // The start has found them, before the Home was open.
+            Domain::SignIns => Ok(()),
         }
     }
 
@@ -276,6 +289,8 @@ impl Parts {
             Domain::Incidents => self.store.incidents_place().await,
             Domain::Notifications => self.deliveries.domain_place(),
             Domain::Library => self.store.library_place().await,
+            Domain::SignIns => self.store.sign_ins_place(),
+            Domain::Work => self.store.work_place().await,
         })
     }
 
@@ -292,7 +307,7 @@ impl Parts {
                         Target::Main => Keep::Main,
                         Target::Home => Keep::Home,
                     };
-                    self.store.settle_catalog(&self.ledger, keep, &accept).await
+                    self.store.settle_catalog(keep, &accept).await
                 }
                 Domain::PinnedDocuments if target == Target::Home => {
                     self.store.settle_pins(&accept).await
@@ -306,6 +321,14 @@ impl Parts {
         }
         if domain == Domain::Library {
             return self.store.ask_library(target.place()).await;
+        }
+        if domain == Domain::SignIns {
+            let floor = self.files.floor.as_deref();
+            return self.store.ask_sign_ins(target.place(), floor).await;
+        }
+        if domain == Domain::Work {
+            let floor = self.files.floor.as_deref();
+            return self.store.ask_work(target.place(), floor).await;
         }
         let mut place = self.place(domain).await?;
         if place == DomainPlace::Unreadable {
@@ -323,16 +346,20 @@ impl Parts {
                     self.placement(|own| own.placement.move_to_file(&own.files.places, &own.ledger))
                         .await
                 }
-                Domain::Receipts => self.store.return_receipts(ledger).await,
-                Domain::Experiments => self.store.return_experiments(ledger).await,
                 Domain::Catalog => self.store.return_catalog(ledger).await,
-                Domain::PinnedDocuments => self.store.return_pins(ledger).await,
-                Domain::Incidents => self.store.return_incidents(ledger).await,
+                // A row that is deleted during the way back, or a mark that is not
+                // removed at its end, would leave the main Store with wrong rows.
+                Domain::Receipts
+                | Domain::Experiments
+                | Domain::PinnedDocuments
+                | Domain::Incidents => anyhow::bail!(NO_WAY_BACK),
                 Domain::Notifications => anyhow::bail!(
                     "waiting pushes do not move back; \
                      every release that may run here sends them from the ledger"
                 ),
-                Domain::Library => unreachable!("a start moves the library"),
+                Domain::Library | Domain::SignIns | Domain::Work => {
+                    unreachable!("a start moves them")
+                }
             };
         }
         let (Some(home), Some(floor)) = (&self.files.places.home, &self.files.floor) else {
@@ -363,10 +390,13 @@ impl Parts {
                     .move_there(&self.store, &service, moving)
                     .await
             }
-            Domain::Library => unreachable!("a start moves the library"),
+            Domain::Library | Domain::SignIns | Domain::Work => unreachable!("a start moves them"),
         }
     }
 }
+
+const NO_WAY_BACK: &str = "this domain does not move back, and nothing has changed; \
+     every release that may run here serves it from the ledger";
 
 /// Another move has not ended.
 #[derive(Debug, PartialEq, Eq)]
@@ -404,10 +434,21 @@ impl HomeDomains {
                     shown["asked"] = serde_json::to_value(asked)?;
                 }
             }
+            if domain == Domain::SignIns
+                && let Some(asked) = self.parts.store.sign_ins_asked().await?
+            {
+                shown["asked"] = serde_json::to_value(asked)?;
+            }
+            if domain == Domain::Work
+                && let Some(asked) = self.parts.store.work_asked().await?
+            {
+                shown["asked"] = serde_json::to_value(asked)?;
+            }
             let name = serde_json::to_value(domain)?;
             domains.insert(name.as_str().unwrap_or_default().to_owned(), shown);
         }
-        // They move together, and only while a Controller starts.
+        domains.extend(doubts::shown(&self.parts.store).await?);
+        // The parts of `work`, which move together.
         let at_start: serde_json::Map<_, _> = (self.parts.store.notice_places().await)
             .into_iter()
             .map(|(name, place)| (name.to_owned(), json!({ "place": place })))
@@ -465,7 +506,7 @@ impl HomeDomains {
             let moved = parts.move_to(domain, target, accept).await;
             let took_ms = started.elapsed().as_millis();
             match &moved {
-                Ok(()) if domain == Domain::Library => {}
+                Ok(()) if matches!(domain, Domain::Library | Domain::Work) => {}
                 Ok(()) => tracing::info!(?domain, ?target, took_ms, "a domain was moved"),
                 Err(error) => tracing::error!(
                     ?domain,

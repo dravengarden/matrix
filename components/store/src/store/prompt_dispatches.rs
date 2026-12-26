@@ -549,15 +549,6 @@ async fn expired_dispatch_purge_waits_for_any_agent_provider_uninstall_contract(
 async fn expired_dispatch_purge_waits_for_any_agent_provider_uninstall() {
     expired_dispatch_purge_waits_for_any_agent_provider_uninstall_contract("sqlite::memory:").await;
 }
-#[cfg(test)]
-#[tokio::test]
-#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
-async fn postgres_expired_dispatch_purge_waits_for_any_agent_provider_uninstall() {
-    expired_dispatch_purge_waits_for_any_agent_provider_uninstall_contract(
-        &std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap(),
-    )
-    .await;
-}
 
 #[cfg(test)]
 async fn dispatch_count(store: &Store, session_id: &str) -> i64 {
@@ -629,16 +620,6 @@ async fn expired_dispatch_purge_is_atomic_with_session_purge() {
 }
 
 #[cfg(test)]
-#[tokio::test]
-#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
-async fn postgres_expired_dispatch_purge_is_atomic_with_session_purge() {
-    expired_dispatch_purge_is_atomic_with_session_purge_contract(
-        &std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap(),
-    )
-    .await;
-}
-
-#[cfg(test)]
 async fn only_a_later_prompt_of_a_person_counts_contract(url: &str) {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::connect(url, dir.path().join("artifacts"))
@@ -676,12 +657,4 @@ async fn only_a_later_prompt_of_a_person_counts_contract(url: &str) {
 #[tokio::test]
 async fn only_a_later_prompt_of_a_person_counts() {
     only_a_later_prompt_of_a_person_counts_contract("sqlite::memory:").await;
-}
-
-#[cfg(test)]
-#[tokio::test]
-#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
-async fn postgres_only_a_later_prompt_of_a_person_counts() {
-    let url = std::env::var("MATRIX_TEST_POSTGRES_URL").unwrap();
-    only_a_later_prompt_of_a_person_counts_contract(&url).await;
 }

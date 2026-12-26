@@ -207,15 +207,6 @@ async fn sqlite_large_then_small_and_reserved_writes_survive_shutdown_and_reopen
 }
 
 #[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_large_then_small_and_reserved_writes_survive_shutdown_and_reopen() {
-    let root = tempfile::tempdir().unwrap();
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL")
-        .expect("COWBOY_TEST_POSTGRES_URL must name an isolated empty database");
-    large_event_contract(&url, root.path()).await;
-}
-
-#[tokio::test]
 async fn queued_clear_and_later_events_keep_fifo_through_shutdown() {
     let root = tempfile::tempdir().unwrap();
     let store = Store::connect("sqlite::memory:", root.path().join("artifacts"))
@@ -367,15 +358,6 @@ async fn sqlite_t3_writer_restart_keeps_one_subagent_anchor() {
     writer_restart_keeps_one_anchor_contract(&url, root.path()).await;
 }
 
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_t3_writer_restart_keeps_one_subagent_anchor() {
-    let root = tempfile::tempdir().unwrap();
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL")
-        .expect("COWBOY_TEST_POSTGRES_URL must name an isolated empty database");
-    writer_restart_keeps_one_anchor_contract(&url, root.path()).await;
-}
-
 /// T4: more than 4096 children across sessions must not make a known child
 /// look new (the reducer used to clear its whole map at that bound).
 async fn reducer_eviction_keeps_one_anchor_contract(url: &str, root: &FsPath) {
@@ -477,14 +459,5 @@ async fn reducer_eviction_keeps_one_anchor_contract(url: &str, root: &FsPath) {
 async fn sqlite_t4_reducer_eviction_keeps_one_subagent_anchor() {
     let root = tempfile::tempdir().unwrap();
     let url = format!("sqlite://{}", root.path().join("fixture.sqlite").display());
-    reducer_eviction_keeps_one_anchor_contract(&url, root.path()).await;
-}
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_t4_reducer_eviction_keeps_one_subagent_anchor() {
-    let root = tempfile::tempdir().unwrap();
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL")
-        .expect("COWBOY_TEST_POSTGRES_URL must name an isolated empty database");
     reducer_eviction_keeps_one_anchor_contract(&url, root.path()).await;
 }

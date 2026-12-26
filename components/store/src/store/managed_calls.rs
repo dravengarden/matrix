@@ -31,7 +31,6 @@ pub use notice_delivery::{
 pub(in crate::store) use notice_delivery::{
     clear_calls_on_transcript_clear_pg, clear_calls_on_transcript_clear_sqlite,
     echo_origin_compatible, kind_key, kind_table, project_events_pg, project_events_sqlite,
-    trusted_origin_list,
 };
 pub use peer_approval_notices::{
     ApprovalNoticeOutcome, ApprovalNoticeRecord, IrrecoverableReason, NewPeerNotice,
@@ -415,13 +414,6 @@ mod tests {
     #[tokio::test]
     async fn duplicate_admission_and_cancellation_race_have_one_owner() {
         conformance("sqlite::memory:").await;
-    }
-
-    #[tokio::test]
-    #[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-    async fn postgres_managed_calls_have_the_same_admission_and_retention_contract() {
-        let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated database URL");
-        conformance(&url).await;
     }
 
     async fn conformance(url: &str) {

@@ -1,6 +1,7 @@
 use super::{Hub, RestoredSession, Store};
 use crate::core::{ColdRestoreProjection, SessionMark, settings_keys as keys};
 use crate::store::session_marks::LeftOut;
+use crate::store::{RestoreIndexRow, StartupSession, holds_session};
 use anyhow::Context as _;
 use std::collections::{HashMap, HashSet};
 
@@ -143,8 +144,19 @@ pub(super) async fn load_restored_sessions(
         .load_startup_beside(&pins, &left_out.keys().cloned().collect())
         .await
         .context("loading persisted session index and live tails")?;
+    let index = loaded.iter().map(|row| &row.index).chain(&old);
+    for row in index.clone().filter(|row| row.behavior_unreadable) {
+        report_unreadable_behavior(store, &row.meta).await;
+    }
+    for row in index.filter(|row| !row.unreadable.is_empty()) {
+        let moved = matches!(left_out.get(&row.meta.id), Some(LeftOut::Moved { .. }));
+        let columns = missing(row, moved || hub.is_actor_session(&row.meta.id));
+        report_unreadable_columns(store, &row.meta.id, columns).await;
+    }
+    let loaded = leave_out_unreadable(hub, loaded);
     let mut old: HashMap<_, _> = old
         .into_iter()
+        .map(|row| row.meta)
         .filter(|meta| !is_orchestrated_child(hub, &meta.id))
         .map(|mut meta| {
             hub.hydrate_session_sidebar_meta(&mut meta);
@@ -217,6 +229,96 @@ pub(super) async fn load_restored_sessions(
         })
         .collect();
     Ok((restored, cold))
+}
+
+/// What the actor of a session has instead of its row in the main Store.
+const OF_THE_ACTOR: [&str; 3] = ["queue", "drafts", "config_preferences"];
+
+/// The columns of this row that nobody can read and that somebody needs.
+fn missing(row: &RestoreIndexRow, actor: bool) -> Vec<&'static str> {
+    let missing = row.unreadable.iter().copied();
+    let missing = missing.filter(|column| !(actor && OF_THE_ACTOR.contains(column)));
+    missing.collect()
+}
+
+/// A session that cannot be read stays as it is stored. It is shown, but sends
+/// nothing and takes nothing.
+fn leave_out_unreadable(hub: &Hub, loaded: Vec<StartupSession>) -> Vec<StartupSession> {
+    let left = |row: &StartupSession| {
+        let missing = missing(&row.index, hub.is_actor_session(&row.index.meta.id));
+        let held: Vec<_> = missing.into_iter().filter(|it| holds_session(it)).collect();
+        if held.is_empty() {
+            return true;
+        }
+        let mut meta = row.index.meta.clone();
+        // Its actor finds no session in the Hub then, and does not begin.
+        hub.forget_birth(&meta.id);
+        let shown = !is_orchestrated_child(hub, &meta.id);
+        hub.hydrate_session_sidebar_meta(&mut meta);
+        let reason = format!("what is stored of it cannot be read: {}", held.join(", "));
+        let id = meta.id.clone();
+        hub.leave_out(&id, shown.then_some(meta), SessionMark::Unavailable(reason));
+        false
+    };
+    loaded.into_iter().filter(left).collect()
+}
+
+/// There is one incident for the session, however often the Controller starts.
+/// It names the columns and has nothing of what they contain.
+async fn report_unreadable_columns(store: &Store, session: &str, columns: Vec<&'static str>) {
+    if columns.is_empty() {
+        return;
+    }
+    tracing::error!(%session, ?columns, "what is stored of a session cannot be read");
+    let now = chrono::Utc::now().timestamp_millis();
+    let incident = crate::store::RuntimeIncidentWrite {
+        id: format!("unreadable-session:{session}"),
+        occurred_at_ms: now,
+        source: "controller".to_owned(),
+        classification: "session_row_unreadable".to_owned(),
+        severity: "error".to_owned(),
+        state: "failed".to_owned(),
+        summary: "This release cannot read a part of what is stored of the session".to_owned(),
+        fingerprint: "session_row_unreadable".to_owned(),
+        session_id: Some(session.to_owned()),
+        client_id: None,
+        machine_id: None,
+        trace_id: None,
+        build: Some(env!("CARGO_PKG_VERSION").to_owned()),
+        evidence_start_ms: now,
+        evidence_end_ms: now,
+        detail: serde_json::json!({ "source": "startup", "columns": columns }),
+    };
+    if let Err(error) = store.note_runtime_incident(&incident).await {
+        tracing::error!(%session, %error, "an unreadable session was not reported");
+    }
+}
+
+/// The session stays as it is until a release reads its Provider behavior.
+/// There is one incident for it, however often the Controller starts.
+async fn report_unreadable_behavior(store: &Store, meta: &crate::core::SessionMeta) {
+    let now = chrono::Utc::now().timestamp_millis();
+    let incident = crate::store::RuntimeIncidentWrite {
+        id: format!("unreadable-behavior:{}", meta.id),
+        occurred_at_ms: now,
+        source: "controller".to_owned(),
+        classification: "provider_behavior_unreadable".to_owned(),
+        severity: "error".to_owned(),
+        state: "failed".to_owned(),
+        summary: "This release cannot read the stored Provider behavior of the session".to_owned(),
+        fingerprint: "provider_behavior_unreadable".to_owned(),
+        session_id: Some(meta.id.clone()),
+        client_id: None,
+        machine_id: None,
+        trace_id: None,
+        build: Some(env!("CARGO_PKG_VERSION").to_owned()),
+        evidence_start_ms: now,
+        evidence_end_ms: now,
+        detail: serde_json::json!({ "source": "startup" }),
+    };
+    if let Err(error) = store.note_runtime_incident(&incident).await {
+        tracing::error!(session = %meta.id, %error, "an unreadable Provider behavior was not reported");
+    }
 }
 
 #[cfg(test)]

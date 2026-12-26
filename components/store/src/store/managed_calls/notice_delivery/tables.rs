@@ -93,7 +93,7 @@ pub(super) fn notice_lookup(cmid: &str) -> &'static str {
 /// SQL `IN (...)` list of the serialized trusted Cowboy dispatch origins for
 /// `kind` (exact `prompt_dispatches.origin` text).
 #[must_use]
-pub(in crate::store) fn trusted_origin_list(kind: NoticeKind) -> String {
+fn trusted_origin_list(kind: NoticeKind) -> String {
     kind.cowboy_sources()
         .iter()
         .map(|source| {

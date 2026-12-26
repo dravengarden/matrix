@@ -183,7 +183,7 @@ async fn prepare_target(
     let selected = agent_target::select(
         state,
         parent,
-        &auth.principal.user_id,
+        &auth.principal,
         &input.name,
         &mut input.input,
     )
@@ -399,6 +399,21 @@ fn prefer_async_receipt(
         && let Some(earlier) = asynchronous
     {
         *result = earlier;
+    }
+}
+
+#[cfg(test)]
+pub(super) fn test_auth(parent: &SessionMeta) -> web::AuthenticatedProductRequest {
+    web::AuthenticatedProductRequest {
+        principal: crate::product_auth::ProductPrincipal {
+            user_id: web::capability_exposure::test_support::OWNER_ID.into(),
+            username: "owner".into(),
+            role: crate::admin::AdminRole::Owner,
+        },
+        caller: crate::prompt_origin::RequestCaller::agent(&parent.id),
+        cookie_session: None,
+        device_identity: None,
+        permissions: None,
     }
 }
 
@@ -693,6 +708,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sessions_create_keeps_folder_machine() {
+        use crate::session_folders::defaults::DefaultKey;
+
+        let fixture = Fixture::new(Arc::new(crate::server::agent_api::Bridge)).await;
+        let state = &fixture.state;
+        let caller = fixture.add("caller", "codex", false).await;
+        let auth = test_auth(&caller);
+        state
+            .hub
+            .sync_apply_as(
+                &web::folder_actor(state, &auth.principal),
+                "folders",
+                "create-work".into(),
+                "create",
+                &json!({"id":"work","name":"Work","defaults":{"machine":"other","project":"project"}}),
+            )
+            .unwrap();
+        let mut create = Apply {
+            name: "sessions.create".into(),
+            input: json!({"body":{"folder_id":"work"}}),
+        };
+        prepare_target(state, &caller, &auth, &mut create)
+            .await
+            .unwrap();
+        let body = &create.input["body"];
+        let defaults =
+            web::folder_defaults::resolve(state, &auth.principal, body["folder_id"].as_str())
+                .unwrap();
+        let machine = web::folder_defaults::value(&defaults, DefaultKey::Machine);
+        assert_eq!(
+            body["machine_id"].as_str().or(machine.as_deref()),
+            Some("other")
+        );
+        assert!(body["runtime_machine_id"].is_null());
+        assert!(body["cwd"].is_null());
+        assert_eq!(
+            web::folder_defaults::value(&defaults, DefaultKey::Project).as_deref(),
+            Some("project")
+        );
+        assert!(!placement_stays_on(body, &caller.machine_id, &caller));
+    }
+
+    #[tokio::test]
     async fn prepare_target_records_agent_pin_and_rejects_conflicting_runtime() {
         let fixture = Fixture::with_pins(
             Arc::new(crate::server::agent_api::Bridge),
@@ -750,17 +808,7 @@ mod tests {
             )
             .await
             .unwrap();
-        let auth = web::AuthenticatedProductRequest {
-            principal: crate::product_auth::ProductPrincipal {
-                user_id: OWNER_ID.into(),
-                username: "owner".into(),
-                role: crate::admin::AdminRole::Owner,
-            },
-            caller: crate::prompt_origin::RequestCaller::agent(&parent.id),
-            cookie_session: None,
-            device_identity: None,
-            permissions: None,
-        };
+        let auth = test_auth(&parent);
 
         // Omitted runtime_machine_id clears the placeholder and records the pin.
         let mut omitted = Apply {

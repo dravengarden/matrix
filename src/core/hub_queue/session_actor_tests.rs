@@ -153,6 +153,8 @@ struct Pair {
     armed: bool,
     /// What the Hub says of the Trash in every turn, if the session stays there.
     trash: Option<crate::matrix_session_rules::trash::State>,
+    /// Matrix tells the session of finished work as well.
+    notices: bool,
 }
 
 impl Pair {
@@ -194,6 +196,7 @@ impl Pair {
             timers,
             armed: false,
             trash: None,
+            notices: false,
         }
     }
 
@@ -273,6 +276,7 @@ impl Pair {
     fn actor(&mut self, command: Command, text: Option<&str>) -> Option<String> {
         let input = actor::Input {
             facts: actor::Facts {
+                prompts_held: false,
                 open: true,
                 unread: self.unread,
                 context: actor::Context::Open,
@@ -465,6 +469,25 @@ impl Pair {
         let draft = dice.pick(&Self::ids(&self.state.drafts));
         let name = format!("{choice} {caller:?} {queued:?} {draft:?}");
         let sent = match choice {
+            0..=4 if self.notices && dice.roll(3) == 0 => {
+                let (id, text, new) = self.new_text();
+                let cmid = format!("call-notice:{id}");
+                let new = actor::New {
+                    cmid: Some(cmid.clone()),
+                    kind: actor::Kind::Notice,
+                    ..new
+                };
+                (self.hub).submit_automatic(S, text.clone(), cmid, "managed_call");
+                let by = Origin::controller("managed_call");
+                let command = Command::Submit {
+                    new,
+                    origin: Some(by.clone()),
+                    by,
+                    front: false,
+                    managed: false,
+                };
+                self.actor(command, Some(&text))
+            }
             0..=4 => {
                 let (_, text, mut new) = self.new_text();
                 match dice.roll(8) {
@@ -729,7 +752,14 @@ impl Pair {
         // A time of its own, and so a message ID of its own.
         let at_ms = self.now + ahead + i64::try_from(self.count).unwrap();
         self.hub.schedule_wakeup_at(S, at_ms, text.clone());
-        self.actor(Command::ArmWakeup { id, at_ms }, Some(&text))
+        self.actor(
+            Command::ArmWakeup {
+                id,
+                at_ms,
+                asked: None,
+            },
+            Some(&text),
+        )
     }
 
     fn wakes(&mut self) -> Option<String> {
@@ -745,6 +775,10 @@ impl Pair {
             return self.actor(Command::KeepMissed, None);
         }
         let held = self.state.wakeup.clone()?;
+        if self.hub.wakes_itself(S) {
+            let (id, at_ms) = (held.id, held.at_ms);
+            return self.actor(Command::RetireWakeup { id, at_ms }, None);
+        }
         let cmid = format!("{WAKEUP_PREFIX}{S}-{}", held.at_ms);
         let due = Command::WakeupDue {
             id: held.id,
@@ -837,7 +871,14 @@ impl Pair {
         // Nothing is armed there.
         let armed = (self.state.wakeup.clone(), self.armed);
         let (id, text) = (self.fresh("w"), self.fresh("text "));
-        self.actor(Command::ArmWakeup { id, at_ms }, Some(&text));
+        self.actor(
+            Command::ArmWakeup {
+                id,
+                at_ms,
+                asked: None,
+            },
+            Some(&text),
+        );
         assert_eq!((self.state.wakeup.clone(), self.armed), armed);
         assert!(settle(&self.hub, trash::Command::Restore));
         let timers = {
@@ -1059,6 +1100,8 @@ impl Pair {
             .filter_map(|item| item.cmid.clone())
             // The ID of a timer differs on both sides.
             .filter(|cmid| !cmid.starts_with(SCHED_PREFIX))
+            // No client sent a notice, so none cancels it.
+            .filter(|cmid| !cmid.starts_with("call-notice:"))
             .collect();
         cmids.sort();
         let cmid = dice.pick(&cmids)?;
@@ -1165,6 +1208,17 @@ fn random_commands_decide_the_same_as_in_the_hub() {
 #[test]
 fn random_commands_hold_automatic_restarts_as_in_the_hub() {
     compare(|| Pair::new("claude-code"));
+}
+
+/// A notice to Claude that was refused has no slow retry. It leaves as in the Hub.
+#[test]
+fn random_commands_treat_notices_to_claude_as_in_the_hub() {
+    let with_notices = |pair: Pair| Pair {
+        notices: true,
+        ..pair
+    };
+    compare(|| with_notices(Pair::new("claude-code")));
+    compare(|| with_notices(Pair::reported("claude-code")));
 }
 
 /// What a session in the Trash, on its way there or to its deletion still does.

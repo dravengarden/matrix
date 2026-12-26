@@ -1020,21 +1020,6 @@ mod tests {
         cancellation_scope_contract(&store).await;
     }
 
-    #[tokio::test]
-    #[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
-    async fn postgres_revocation_fence() {
-        let url = std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap();
-        let temp = tempfile::tempdir().unwrap();
-        let store = Store::connect(&url, temp.path().join("artifacts"))
-            .await
-            .unwrap();
-        store.migrate().await.unwrap();
-        revocation_contract(&store).await;
-        revocation::grant_tests::contract(&store).await;
-        stop_evidence_contract(&store).await;
-        cancellation_scope_contract(&store).await;
-    }
-
     async fn cancellation_scope_contract(store: &Store) {
         let owner = "cancel-scope-owner";
         let mut claims = Vec::new();
@@ -1851,18 +1836,6 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(bad, "../default");
-    }
-
-    #[tokio::test]
-    #[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
-    async fn postgres_accounts_contract() {
-        let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated database URL");
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::connect(&url, dir.path().join("artifacts"))
-            .await
-            .unwrap();
-        store.migrate().await.unwrap();
-        contract(&store).await;
     }
 
     #[test]

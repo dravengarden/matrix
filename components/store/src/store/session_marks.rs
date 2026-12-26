@@ -43,6 +43,11 @@ pub use settle::Side;
 pub(super) const NO_MARK: &str = " AND NOT EXISTS (SELECT 1 FROM settings AS mark \
      WHERE mark.key = 'session_ledger:session:' || sessions.id)";
 
+/// Before the ID of a session whose details and worker binding move or have moved,
+/// whatever the value says. Its native conversations in the main Store may be old then.
+/// Nothing writes this mark yet.
+pub(in crate::store) const STATE_MARK: &str = "session_ledger:state:";
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
 enum Mark {
@@ -257,6 +262,18 @@ impl Store {
             StorageBackend::Sqlite(db) => Ok(db),
             StorageBackend::Postgres(_) => bail!("only a SQLite Store has a ledger"),
         }
+    }
+
+    /// Whether the session has a mark of any kind.
+    pub(super) async fn has_session_mark(&self, session_id: &str) -> Result<bool> {
+        let StorageBackend::Sqlite(db) = &self.backend else {
+            return Ok(false);
+        };
+        sql::query_scalar("SELECT EXISTS(SELECT 1 FROM settings WHERE key = $1)")
+            .bind(format!("{MARK}{session_id}"))
+            .fetch_one(&db.pool)
+            .await
+            .context("look for the mark of a session")
     }
 
     async fn session_marks(&self) -> Result<BTreeMap<String, Mark>> {

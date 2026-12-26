@@ -457,27 +457,9 @@ async fn retired_agent_target_is_stopped_from_exit_evidence_contract(url: &str) 
 async fn begin_revocation_captures_retired_agents_on_the_account() {
     begin_revocation_captures_retired_agents_on_the_account_contract("sqlite::memory:").await;
 }
-#[cfg(test)]
-#[tokio::test]
-#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
-async fn postgres_begin_revocation_captures_retired_agents_on_the_account() {
-    begin_revocation_captures_retired_agents_on_the_account_contract(
-        &std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap(),
-    )
-    .await;
-}
 
 #[cfg(test)]
 #[tokio::test]
 async fn retired_agent_target_is_stopped_from_exit_evidence() {
     retired_agent_target_is_stopped_from_exit_evidence_contract("sqlite::memory:").await;
-}
-#[cfg(test)]
-#[tokio::test]
-#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
-async fn postgres_retired_agent_target_is_stopped_from_exit_evidence() {
-    retired_agent_target_is_stopped_from_exit_evidence_contract(
-        &std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap(),
-    )
-    .await;
 }
