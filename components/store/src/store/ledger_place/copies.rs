@@ -87,7 +87,10 @@ pub(in crate::store) fn archive_copy(
     );
     let staged = tempfile::Builder::new()
         .prefix(".archive-")
-        .tempdir_in(home)?;
+        .suffix(&format!(".{NEW}"))
+        .tempdir_in(&directory)?;
+    let lease = fs::File::open(staged.path())?;
+    lease.lock()?;
     fill(staged.path())?;
     let at = copy["at_ms"].as_i64().context("a copy without its time")?;
     copy[UNTIL] = at.saturating_add(KEPT_MS).into();
@@ -99,7 +102,7 @@ pub(in crate::store) fn archive_copy(
         .open(&manifest)?;
     serde_json::to_writer(&mut file, &copy)?;
     file.sync_all()?;
-    sync(staged.path())?;
+    lease.sync_all()?;
     let path = directory.join(format!("{domain}-{}", uuid::Uuid::new_v4()));
     fs::rename(staged.path(), &path)?;
     sync(&directory)?;
@@ -126,7 +129,10 @@ fn visit_widgets(path: &Path, mut visit: impl FnMut(&str, &str) -> Result<()>) -
 
 fn forget_widgets(path: &Path, gone: &BTreeSet<String>) -> Result<()> {
     let directory = path.parent().context("no choice directory")?;
-    let mut new = tempfile::NamedTempFile::new_in(directory)?;
+    let before = directory.parent().context("no copy directory")?;
+    let mut new = tempfile::Builder::new()
+        .suffix(&format!(".{NEW}"))
+        .tempfile_in(before)?;
     {
         let mut output = BufWriter::new(&mut new);
         visit_widgets(path, |session, line| {
@@ -139,6 +145,7 @@ fn forget_widgets(path: &Path, gone: &BTreeSet<String>) -> Result<()> {
     }
     new.as_file().sync_all()?;
     new.persist(path)?;
+    sync(before)?;
     sync(directory)
 }
 
@@ -250,7 +257,20 @@ fn end_new(path: &Path, now_ms: i64) -> Result<()> {
     let written = written.duration_since(UNIX_EPOCH).unwrap_or_default();
     let now = Duration::from_millis(u64::try_from(now_ms).unwrap_or_default());
     if now.saturating_sub(written) >= LEFT_AFTER {
-        fs::remove_file(path)?;
+        if path
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with(".archive-"))
+            && path.symlink_metadata()?.is_dir()
+        {
+            let directory = fs::File::open(path)?;
+            match directory.try_lock() {
+                Ok(()) => fs::remove_dir_all(path)?,
+                Err(fs::TryLockError::WouldBlock) => (),
+                Err(error) => return Err(error.into()),
+            }
+        } else {
+            fs::remove_file(path)?;
+        }
     }
     Ok(())
 }
@@ -380,6 +400,23 @@ mod tests {
 
         assert!(end_copies(home, 5 + KEPT_MS).unwrap().0.is_empty());
         assert!(files(home).is_empty());
+    }
+
+    #[test]
+    fn interrupted_archive_expires_only_after_the_writer_leaves() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let home = temp.path();
+        let manifest = archive_copy(home, json!({"domain":"images","at_ms":5}), |dir| {
+            fs::write(dir.join("partial"), b"bytes")?;
+            assert!(end_copies(home, i64::MAX)?.1.is_none());
+            assert!(dir.join("partial").exists());
+            Ok(())
+        })?;
+        let left = home.join(BEFORE).join(".archive-abandoned.new");
+        fs::rename(manifest.parent().unwrap(), &left)?;
+        assert!(end_copies(home, i64::MAX)?.1.is_none());
+        assert!(!left.exists());
+        Ok(())
     }
 
     fn files(home: &Path) -> Vec<PathBuf> {
