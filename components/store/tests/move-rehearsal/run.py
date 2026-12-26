@@ -56,7 +56,7 @@ machines usage registry holds journals dispatch supply portolan admission images
 """.split())
 RUNTIME = {"placement", *[s for s in ORDER if s.startswith("sessions-")]}
 ONE_WAY = set("translations preferences acknowledgements auth orders notifications machines holds".split())
-ABSENT = """
+NOT_REHEARSED = """
 registry session-details worker-binding prompt-handoff eval-sources turn-cache-facts
 route-receipts notification-outbox managed-subagents native-conversation-purges
 """.split()
@@ -245,8 +245,12 @@ def records(db, table, columns, aliases=None):
 # Only public key families can appear in reports, never an arbitrary prefix.
 SETTING_KEYS = set((Path(__file__).resolve().parents[4] / "src/portolan/settings.txt")
                    .read_text().splitlines()) | {
-    "session_ledger:session:", "session_ledger:state:", "session_ledger:begin:", "transcript_ledger:session:",
-    "transcript_ledger:in_use", "notification_ledger:in_use", "session-create:",
+    "session_ledger:session:", "session_ledger:state:", "session_ledger:begin:",
+    "session_ledger:purged:", "session_ledger:pause_actor:", "session_ledger:decision:",
+    "session_ledger:hold", "transcript_ledger:session:", "transcript_ledger:in_use",
+    "transcript_ledger:restore:", "transcript_ledger:returned:", "transcript_ledger:held:",
+    "transcript_ledger:abandoned:", "transcript_ledger:clear:", "work_ledger:clear:",
+    "notification_ledger:in_use", "session-create:",
     "matrix.preferences", "matrix.library", "images_directory",
 }
 PREFIXES = sorted((k for k in SETTING_KEYS if k.endswith(":")), key=len, reverse=True)
@@ -442,8 +446,8 @@ def run(source, store, runtime, group):
             snapshot(current, work / "input")
         (current / "artifacts").mkdir(exist_ok=True)
         (current / "floor").write_text('{"schema":1,"readerSchema":1040}')
-        plan = [d for d in ORDER if d not in ABSENT and (group or d not in LATER)]
-        report(without_mover=sorted(set(ABSENT) | (set() if group else LATER)),
+        plan = [d for d in ORDER if d not in NOT_REHEARSED and (group or d not in LATER)]
+        report(not_rehearsed=sorted(set(NOT_REHEARSED) | (set() if group else LATER)),
                without_return=sorted(ONE_WAY))
         if step(current, store, "initialize", "copy" if source else "fixture") != "ok":
             raise ValueError("initialization failed")

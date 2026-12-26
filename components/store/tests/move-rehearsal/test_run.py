@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import sqlite3
 import sys
@@ -102,6 +103,30 @@ class Rehearsal(unittest.TestCase):
         event = json.loads(output.getvalue().splitlines()[0])
         self.assertEqual(event["added_by_prefix"], {"session_ledger:session:": 1,
                          "transcript_ledger:session:": 2, "other": 1})
+
+    def test_returned_transcript_settings_are_counted_separately(self):
+        self.change("MAIN", "CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT);")
+        tool["seed"](self.source, self.dest)
+        self.change("MAIN", """
+            WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<1101)
+            INSERT INTO settings SELECT 'transcript_ledger:restore:' || i, 'private' FROM ids
+                UNION ALL SELECT 'transcript_ledger:returned:' || i, 'private' FROM ids WHERE i<=413;
+        """)
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            tool["compare"](self.dest / tool["MAIN"], self.source / tool["MAIN"],
+                            "back", "main", {"settings", "key", "value"})
+        event = json.loads(output.getvalue().splitlines()[0])
+        self.assertEqual(event["added_by_prefix"], {"transcript_ledger:restore:": 1101,
+                                                   "transcript_ledger:returned:": 413})
+
+    def test_all_store_ledger_settings_have_public_names(self):
+        # A trailing semicolon is the exclusive upper bound of a prefix range.
+        name = re.compile(r"""\b[a-z][a-z0-9_]*_ledger:[a-z][a-z0-9_]*(?::|(?=["']))""")
+        source = Path(__file__).resolve().parents[2] / "src"
+        keys = {key for path in source.rglob("*.rs") for key in name.findall(path.read_text())}
+        self.assertIn("session_ledger:hold", keys)
+        self.assertEqual(keys - tool["SETTING_KEYS"], set())
 
     def worker_report(self, reply):
         worker = self.root / "child"

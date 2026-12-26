@@ -38,8 +38,8 @@ on private local storage. Never send the backup to a build machine.
   process or power, remove its private scratch tree before another run.
 
 Library installs its fence before Catalog moves. The plan attempts transcripts before sessions in provider order, then work,
-widgets, Machines, usage, holds, journals and policy. It records missing
-movers and missing return APIs. It never fabricates a prerequisite. A blocked
+widgets, Machines, usage, holds, journals and policy. It lists domains outside the plan under
+`not_rehearsed` and missing return APIs under `without_return`. It never fabricates a prerequisite. A blocked
 domain does not stop the other attempts. The reverse pass targets only
 moves made by the run, in reverse order. It cannot restore a one-way domain.
 
