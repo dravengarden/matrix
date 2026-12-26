@@ -131,8 +131,8 @@ async fn authorized(state: &AppState, machine: &str, candidate: &WorktreeCandida
                         Some(Response::Terminal { deleted: true })
                     ))
         }
-        // The journal of a Machine alone is no proof: a hard stop writes it too, also
-        // for an automation run that lives on, or before an uninstall that is given up.
+        // The journal of a Machine alone is no proof: every plain stop
+        // writes it, also the one before a Plugin uninstall that is then given up.
         Ok(Evidence::LiveOrUnsupported | Evidence::Missing) => false,
         Err(error) => {
             tracing::warn!(session = %id, %error, "worktree deletion evidence unavailable");
@@ -303,8 +303,8 @@ mod tests {
         }
     }
 
-    /// The backup is from before the session. Its Machine has stopped it for good once,
-    /// as it does with an automation run, and the session lives.
+    /// The backup is from before the session. Its Machine has stopped it for good
+    /// before a Plugin uninstall that was given up, and the session lives.
     #[tokio::test]
     async fn an_older_main_store_gives_no_worktree_away() {
         let fixture = document_fixture().await;

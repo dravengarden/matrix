@@ -299,6 +299,91 @@ async fn authority_loss_between_worker_stops_preserves_the_partial_operation() {
     );
 }
 
+/// The stop is the one of `LiveEffects`; the Machine's answer is unknown.
+struct GivenUp(Supervisor);
+
+impl Effects for GivenUp {
+    async fn authorized(&self, _: &UninstallIntent) -> bool {
+        true
+    }
+    fn stop(&self, id: &str) -> bool {
+        self.0.delete_session(id)
+    }
+    fn reload(&self, _: &str) -> Result<(), String> {
+        unreachable!("nothing is restored")
+    }
+    async fn uninstall(&self, _: &UninstallIntent) -> Result<(), CommandRequestError> {
+        Err(CommandRequestError {
+            certainty: CommandFailure::Unknown,
+            detail: String::new(),
+        })
+    }
+    async fn reactivate(&self, _: &UninstallIntent) -> Result<(), CommandRequestError> {
+        unreachable!("nothing is restored")
+    }
+}
+
+/// So the deletion journal of a Machine also names living sessions.
+#[tokio::test]
+async fn an_uninstall_that_is_given_up_has_stopped_living_sessions_for_good() {
+    use crate::remote_runtime::RemoteRuntime;
+    use crate::runtime_router::RuntimeRouter;
+    use crate::runtime_wire::CoreCommand;
+    use crate::store::session_lineage::worktree_deletions::Evidence;
+
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::connect("sqlite::memory:", root.path().join("artifacts"))
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    let meta = crate::store::fixtures::session("sess-lives");
+    store.insert_session(&meta).await.unwrap();
+    let hub = Hub::new();
+    hub.restore_reconciling_runtime(vec![crate::core::RestoredSession {
+        meta: meta.clone(),
+        log: vec![],
+        event_count: 0,
+        reached_start: true,
+        next_seq: 0,
+        queue: vec![],
+        drafts: vec![],
+        config_options: None,
+        config_preferences: Default::default(),
+        mobile_review_state: serde_json::Value::Null,
+        folder_id: None,
+        last_event_at_ms: None,
+    }]);
+    let router = RuntimeRouter::new();
+    let runtime = RemoteRuntime::for_test(hub.clone(), Vec::new());
+    router.install(meta.machine_id.clone(), Arc::clone(&runtime));
+    let effects = GivenUp(Supervisor::new(
+        hub.clone(),
+        root.path().to_path_buf(),
+        0,
+        router,
+    ));
+    let mut intent = fixture("given-up");
+    intent.machine_id = meta.machine_id;
+    intent.plugin_id = meta.provider;
+    intent.session_ids = vec![meta.id.clone()];
+    store.begin_plugin_uninstall(&intent).await.unwrap();
+
+    assert_eq!(
+        execute(&store, &intent, &effects).await.unwrap(),
+        Phase::NeedsAttention
+    );
+    assert!(matches!(
+        runtime.pending_for_test().as_slice(),
+        [CoreCommand::StopSession { session_id, command_id }]
+            if *session_id == meta.id && command_id.starts_with("stop-")
+    ));
+    assert!(hub.session_info(&meta.id).is_some());
+    assert_eq!(
+        store.worktree_deletion(&meta.id).await.unwrap(),
+        Evidence::LiveOrUnsupported
+    );
+}
+
 #[tokio::test]
 async fn compensation_and_worker_reload_cannot_use_revoked_forward_approval() {
     for denied in [Phase::RestoringMachine, Phase::RestoringSessions] {

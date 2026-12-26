@@ -339,8 +339,8 @@ current agent.
   against worktrees still reported by connected execution Machines. Advance across pages so retained entries
   cannot starve later ones. Include pre-upgrade deletions with durable terminal evidence. Preserve
   outstanding cleanup evidence through row purge. A missing Session row, directory name or disconnected
-  broker alone cannot establish permanent deletion. Neither can the deletion journal of a Machine: a hard
-  stop writes it too, also for an automation run that lives on. So a Session without a row counts as deleted
+  broker alone cannot establish permanent deletion. Neither can the deletion journal of a Machine: every
+  plain stop writes it, also the one before a Plugin uninstall that is then given up. So a Session without a row counts as deleted
   only when the Controller's database has its deletion, purge note or worktree record. That database can be
   an older copy that never knew a living Session. While a Session has a mark of a move, or is held, its
   worktree stays.
@@ -358,4 +358,6 @@ current agent.
 - Verified-by: `test:components/server-runtime/src/server/session_trash/worktree_cleanup.rs::deleted_session_worktree_web_placement_survives_hard_purge`
 - Verified-by: `test:components/server-runtime/src/server/session_trash/worktree_cleanup.rs::deleted_session_worktree_archived_delete_and_purge_exclude_clear`
 - Verified-by: `test:components/server-runtime/src/server/session_trash/worktree_cleanup.rs::an_older_main_store_gives_no_worktree_away`
+- Verified-by: `test:components/machine/src/machine_cli/execution/worktree_cleanup.rs::a_plain_stop_offers_the_worktree_as_deleted`
+- Verified-by: `test:components/server-plugins/src/server/plugin_uninstall/tests.rs::an_uninstall_that_is_given_up_has_stopped_living_sessions_for_good`
 - Verified-by: `test:components/server-runtime/src/server/session_trash/worktree_cleanup.rs::a_worktree_stays_while_its_session_has_a_mark`
