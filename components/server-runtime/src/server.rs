@@ -486,6 +486,10 @@ pub async fn run_purge_sweeper(store: Store, config: crate::config::Handle) {
         if let Err(error) = store.forget_pins_of_purged_sessions().await {
             tracing::warn!(%error, "pinned documents of purged sessions stay for now");
         }
+        if let Err(error) = store.forget_purged_session_rows().await {
+            let error = format!("{error:#}");
+            tracing::warn!(error, "rows of purged sessions stay in the ledger for now");
+        }
         match store.forget_purged_transcripts().await {
             Ok(0) => {}
             Ok(sessions) => tracing::info!(sessions, "purged transcripts left the ledger"),
@@ -776,7 +780,7 @@ pub struct VersionResponse {
 /// for the unbounded growers (events) + the deleted-session purge backlog.
 #[derive(Debug, Serialize)]
 pub struct Metrics {
-    /// postgres database size (bytes).
+    /// Database size (bytes).
     pub db_bytes: i64,
     /// total rows in the events log (the unbounded grower).
     pub events_rows: i64,

@@ -251,7 +251,10 @@ impl HubController {
         if let Some(Holds { home, ledger }) = &gate.holds {
             store.locate_holds(Some(home.clone())).await.unwrap();
             if let Some(ledger) = ledger {
-                store.connect_holds(ledger).await.unwrap();
+                let connected = store.connect_holds(ledger).await;
+                // Like a start, which goes on while the holds are in doubt.
+                let lost = store.holds_place().await == crate::store::DomainPlace::Lost;
+                assert!(connected.is_ok() || lost, "{connected:?}");
             }
         }
         let mut lane = None;

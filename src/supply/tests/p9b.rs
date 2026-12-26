@@ -2347,140 +2347,32 @@ async fn openrouter_catalog_refresh_preserves_verified_and_invalidates_breaking_
 }
 
 #[tokio::test]
-#[ignore = "requires isolated PostgreSQL test fixture"]
-async fn postgres_p9b_concurrent_catalog_ingest_and_custom_endpoint_tx() -> Result<()> {
-    let url = std::env::vars()
-        .find_map(|(k, v)| k.ends_with("_TEST_POSTGRES_URL").then_some(v))
-        .expect("isolated PostgreSQL gate required");
+async fn concurrent_catalog_ingests_agree_on_every_pin() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let db = std::sync::Arc::new(Store::connect(&url, dir.path().join("artifacts")).await?);
+    let url = format!("sqlite://{}", dir.path().join("state.sqlite").display());
+    let db = Store::connect(&url, dir.path().join("artifacts")).await?;
     db.migrate().await?;
-
-    let d = std::sync::Arc::new(descriptor::openrouter()?);
+    let d = descriptor::openrouter()?;
     let provider = d.register(&db, "owner", None, &GOOD).await?;
-    let registry = std::sync::Arc::new(LineageRegistry::new(1)?);
-    let entries: std::sync::Arc<Vec<OpenRouterCatalogEntry>> = std::sync::Arc::new(
-        (0..40)
-            .map(|i| OpenRouterCatalogEntry {
-                remote_id: format!("seller-{i}/model-{i}"),
-                context_window: 65_536,
-                pricing_revision: 1,
-                data_policy: "standard".into(),
-                zdr_supported: false,
-                serving_hosts: vec!["fireworks".into()],
-            })
-            .collect(),
-    );
-    let mut handles = Vec::new();
-    for _ in 0..4 {
-        let db = db.clone();
-        let provider = provider.clone();
-        let d = d.clone();
-        let registry = registry.clone();
-        let entries = entries.clone();
-        handles.push(tokio::spawn(async move {
-            ingest_openrouter_catalog(&db, "owner", &provider, &d, &registry, &entries).await
-        }));
-    }
-    let mut first_pins: Option<Vec<Pin>> = None;
-    for handle in handles {
-        let pins = handle.await??;
-        assert_eq!(pins.len(), 40);
-        if let Some(expected) = &first_pins {
-            assert_eq!(&pins, expected);
-        } else {
-            first_pins = Some(pins);
-        }
-    }
+    let registry = LineageRegistry::new(1)?;
+    let entries: Vec<OpenRouterCatalogEntry> = (0..40)
+        .map(|i| OpenRouterCatalogEntry {
+            remote_id: format!("seller-{i}/model-{i}"),
+            context_window: 65_536,
+            pricing_revision: 1,
+            data_policy: "standard".into(),
+            zdr_supported: false,
+            serving_hosts: vec!["fireworks".into()],
+        })
+        .collect();
+    let ingest = || ingest_openrouter_catalog(&db, "owner", &provider, &d, &registry, &entries);
+    let (one, two, three, four) = tokio::try_join!(ingest(), ingest(), ingest(), ingest())?;
+    assert_eq!(one.len(), 40);
+    assert!(one == two && one == three && one == four);
     let page = db
         .page_offerings("owner", Some(&provider.id), Some(Task::Agentic), "", 100)
         .await?;
     assert_eq!(page.len(), 40);
-
-    // Verify single-tx custom_endpoints + providers insert and idempotent replay on PostgreSQL.
-    let auth = ProviderAuthService::open(dir.path())?;
-    let spec = CustomEndpointSpec {
-        provider_key: "pg-custom".into(),
-        revision: 1,
-        label: "PG Custom".into(),
-        base_url: "https://pg.example.org/v1/chat/completions".into(),
-        protocol: descriptor::Protocol::OpenaiChat,
-        auth: Auth::Bearer,
-        models: vec!["pg-m1".into()],
-    };
-    let reg = CustomEndpointRegistration {
-        owner: "owner",
-        account_id: "77777777-7777-4777-8777-777777777777",
-        expected_revision: 0,
-        provider_head: None,
-        credential_generation: 1,
-        owner_confirmed_origin_change: false,
-        api_token: "pg-opaque-1",
-        now_ms: 1_000,
-    };
-    let r1 = register_custom_endpoint(&db, &auth, &spec, &reg, &GOOD).await?;
-    let r1_replay = register_custom_endpoint(&db, &auth, &spec, &reg, &GOOD).await?;
-    assert_eq!(r1_replay.record, r1.record);
-    assert_eq!(r1_replay.provider_pin, r1.provider_pin);
-
-    // Verify PostgreSQL paths for custom account provisioning, offering-embedded pin, and SQL passive spend rollup.
-    let ensured = db
-        .ensure_custom_endpoint_account("owner", "pg-custom-2", "PG Custom 2", None)
-        .await?;
-    assert_eq!(
-        db.account_entitlement_id("owner", &ensured.account_id)
-            .await?,
-        Some(ensured.entitlement_id.clone())
-    );
-    let pin_target = page[0].0.clone();
-    let pin_card = page[0].1.clone();
-    let shp = ServingHostPin {
-        pinned_hosts: vec!["fireworks".into()],
-        allow_fallbacks: false,
-        require_zdr: false,
-        data_collection_deny: true,
-    };
-    let pinned_rev = db
-        .append_offering_with_pin("owner", Some(&pin_target), &pin_card, Some(&shp))
-        .await?;
-    let (_, loaded_pin) = db
-        .supply_offering_revision_with_pin("owner", &pinned_rev)
-        .await?;
-    assert_eq!(loaded_pin, Some(shp));
-
-    for i in 0..3_i64 {
-        db.append_passive_spend(
-            "owner",
-            &PassiveSpendRecord {
-                receipt_id: format!("pg-rcpt-{i}"),
-                contribution_key: "turn:1".into(),
-                account_id: ensured.account_id.clone(),
-                entitlement_id: Some(ensured.entitlement_id.clone()),
-                provider_key: Some("pg-custom-2".into()),
-                offering_id: None,
-                offering_revision: None,
-                model_id: None,
-                runtime: Some("pi".into()),
-                agent_id: None,
-                pricing_revision: Some(1),
-                downstream_host: Some("fireworks".into()),
-                cost_provenance: CostProvenance::Reported,
-                cost_usd_micros: Some(1_000),
-                billing_mode: BillingMode::ApiUsd,
-                charge_kind: ChargeKind::Turn,
-                input_tokens: Some(10),
-                output_tokens: Some(5),
-                recorded_at_ms: 5_000 + i,
-            },
-        )
-        .await?;
-    }
-    let agg = db.aggregate_passive_spend("owner").await?;
-    assert_eq!(agg.total_rows, 3);
-    assert!(!agg.truncated);
-    assert_eq!(agg.buckets.len(), 1);
-    assert_eq!(agg.buckets[0].row_count, 3);
-    assert_eq!(agg.buckets[0].total_cost_usd_micros, Some(3_000));
     Ok(())
 }
 

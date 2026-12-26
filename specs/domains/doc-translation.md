@@ -115,7 +115,6 @@ not share entries.
 - Verified-by: `test:components/store/src/store/doc_translation_cache.rs::sqlite_doc_translation_cache_contract`
 - Verified-by: `test:components/store/src/store/doc_translation_cache.rs::a_trim_within_the_caps_and_a_lookup_take_no_write_lock`
 - Verified-by: `test:components/server-runtime/src/server/doc_translation/tests.rs::a_trim_stops_on_shutdown_and_does_not_start_after_it`
-- Verified-by: `check:test-postgres`
 
 ### req-9d4t6e: Translation is opt-in and refresh-free
 

@@ -131,7 +131,6 @@ forced through the portable test).
 - Verified-by: `manual:Run just plugin-isolation-check for each affected Provider from clean source (parameterized recipe).`
 - Verified-by: `check:provider-build-check`
 - Verified-by: `check:plugin-check`
-- Verified-by: `check:test-postgres`
 - Verified-by: `test:components/store/src/provider_service.rs::runtime_refresh_is_a_single_service_generation_cas`
 - Verified-by: `test:components/store/src/store/storage_contract_tests.rs::sqlite_purge_prunes_only_unreferenced_aged_artifacts`
 

@@ -166,10 +166,4 @@ mod tests {
     async fn account_admission_sqlite_latch() {
         exercise("sqlite::memory:").await;
     }
-
-    #[tokio::test]
-    #[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-    async fn postgres_account_admission_latch() {
-        exercise(&std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap()).await;
-    }
 }

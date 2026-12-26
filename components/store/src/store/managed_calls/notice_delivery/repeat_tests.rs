@@ -95,10 +95,3 @@ async fn every_event_again(url: &str) {
 async fn an_event_read_twice_changes_no_notice() {
     every_event_again("sqlite::memory:").await;
 }
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_an_event_read_twice_changes_no_notice() {
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated database URL");
-    every_event_again(&url).await;
-}

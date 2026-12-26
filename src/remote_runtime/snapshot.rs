@@ -112,7 +112,7 @@ pub(super) fn apply_snapshot(shared: &Shared, worker: &WorkerSnapshot) -> bool {
     shared.hub.set_current_turn_support(
         &worker.session_id,
         worker.supports_current_turn && draining_delivery,
-        super::btw::offered(shared, worker),
+        super::btw::projected(shared, worker),
     );
     shared.hub.set_wrap_up_steering(
         &worker.session_id,
@@ -1392,6 +1392,11 @@ pub(super) fn project_snapshot_with_protocol(
         );
         raw_wrap = preserved_raw;
         worker = merged;
+    }
+    if matches!(worker.state, WorkerState::Exited | WorkerState::Crashed)
+        && admits_worker(shared, &worker)
+    {
+        super::prompt_tracking::worker_left(shared, &worker.session_id);
     }
     let applied = apply_snapshot(shared, &worker);
     let repaired = update_declaration(shared, &worker);

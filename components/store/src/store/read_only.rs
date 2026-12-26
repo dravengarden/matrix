@@ -9,70 +9,57 @@ use std::str::FromStr as _;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
-use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 
-use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
+use super::{SqliteStorage, StorageBackend, Store};
 
 impl Store {
     /// Serving persistence isolation applies only to the writable file Store.
     pub fn has_writable_sqlite_file(&self) -> bool {
-        matches!(&self.backend, StorageBackend::Sqlite(db) if db.reservations.is_some())
+        self.sqlite().reservations.is_some()
+    }
+
+    /// The main database. Whatever builds a Store refuses any other kind.
+    pub(in crate::store) fn sqlite(&self) -> &SqliteStorage {
+        match &self.backend {
+            StorageBackend::Sqlite(db) => db,
+            StorageBackend::Postgres(_) => unreachable!("a Store is built on SQLite only"),
+        }
     }
 }
 
 impl Store {
     /// Open an existing database read-only. `SQLite` opens the file with
-    /// `SQLITE_OPEN_READONLY` (a missing file is an error, never created);
-    /// `PostgreSQL` sessions default every transaction to read-only and
-    /// bound each statement to 10 s. No migration runs, so queries see the
-    /// schema the serving Controller left.
+    /// `SQLITE_OPEN_READONLY` (a missing file is an error, never created).
+    /// No migration runs, so queries see the schema the serving Controller left.
     pub async fn connect_read_only(url: &str, artifact_dir: std::path::PathBuf) -> Result<Self> {
         let artifacts = crate::artifacts::ArtifactStore::unopened(artifact_dir);
-        let backend = if url.starts_with("postgres://") || url.starts_with("postgresql://") {
-            let options = PgConnectOptions::from_str(url)
-                .context("parsing PostgreSQL URL")?
-                .options([
-                    ("default_transaction_read_only", "on"),
-                    ("statement_timeout", "10000"),
-                ]);
-            let pool = PgPoolOptions::new()
-                .max_connections(1)
-                .acquire_timeout(Duration::from_secs(5))
-                .connect_with(options)
-                .await
-                .context("connecting to PostgreSQL read-only")?;
-            StorageBackend::Postgres(PostgresStorage {
-                pool,
-                artifacts,
-                runtime_policy: crate::store::automations::RuntimePolicy::default(),
-            })
-        } else if url.starts_with("sqlite:") {
-            let options = SqliteConnectOptions::from_str(url)
-                .with_context(|| format!("parsing SQLite URL {url}"))?
-                .read_only(true)
-                .create_if_missing(false)
-                .busy_timeout(Duration::from_secs(5));
-            let pool = SqlitePoolOptions::new()
-                .max_connections(1)
-                .acquire_timeout(Duration::from_secs(5))
-                .connect_with(options)
-                .await
-                .with_context(|| format!("connecting to SQLite {url} read-only"))?;
-            StorageBackend::Sqlite(SqliteStorage {
-                runtime_policy: crate::store::automations::RuntimePolicy::default(),
-                _observe_lifeline: None,
-                reservations: None,
-                pool,
-                artifacts,
-                #[cfg(any(test, feature = "test-support"))]
-                seeded: false,
-                database_path: None,
-                auth: std::sync::Arc::default(),
-            })
-        } else {
-            anyhow::bail!("unsupported database URL scheme")
-        };
+        anyhow::ensure!(
+            url.starts_with("sqlite:"),
+            "unsupported database URL scheme"
+        );
+        let options = SqliteConnectOptions::from_str(url)
+            .with_context(|| format!("parsing SQLite URL {url}"))?
+            .read_only(true)
+            .create_if_missing(false)
+            .busy_timeout(Duration::from_secs(5));
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(Duration::from_secs(5))
+            .connect_with(options)
+            .await
+            .with_context(|| format!("connecting to SQLite {url} read-only"))?;
+        let backend = StorageBackend::Sqlite(SqliteStorage {
+            runtime_policy: crate::store::automations::RuntimePolicy::default(),
+            _observe_lifeline: None,
+            reservations: None,
+            pool,
+            artifacts,
+            #[cfg(any(test, feature = "test-support"))]
+            seeded: false,
+            database_path: None,
+            auth: std::sync::Arc::default(),
+        });
         Ok(Self {
             backend,
             passkey_storage: std::sync::Arc::default(),
@@ -125,9 +112,7 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
-        let StorageBackend::Sqlite(db) = &reader.backend else {
-            panic!("sqlite")
-        };
+        let db = reader.sqlite();
         assert!(
             sql::query("DELETE FROM sessions")
                 .execute(&db.pool)
