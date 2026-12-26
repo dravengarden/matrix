@@ -139,23 +139,14 @@ async fn sqlite_eval_ledger_insert_is_idempotent_and_retains_session_ids() {
 }
 
 async fn reject_projector_checkpoint_in_ledger(store: &Store) {
-    match store.eval_ledger().unwrap() {
-        EvalLedger::Postgres(pool) => {
-            sql::query("ALTER TABLE eval_projector_state ADD CHECK (cursor <> '12')")
-                .execute(pool)
-                .await
-                .unwrap();
-        }
-        EvalLedger::Sqlite(ledger) => {
-            sql::query(
-                "CREATE TRIGGER reject_checkpoint BEFORE UPDATE ON eval_projector_state
-                WHEN NEW.cursor = '12' BEGIN SELECT RAISE(ABORT, 'fixture write error'); END",
-            )
-            .execute(ledger.writer())
-            .await
-            .unwrap();
-        }
-    }
+    let ledger = store.eval_ledger().unwrap();
+    sql::query(
+        "CREATE TRIGGER reject_checkpoint BEFORE UPDATE ON eval_projector_state
+        WHEN NEW.cursor = '12' BEGIN SELECT RAISE(ABORT, 'fixture write error'); END",
+    )
+    .execute(ledger.writer())
+    .await
+    .unwrap();
 }
 
 async fn cursor_advance_contract(store: &Store) {
@@ -555,9 +546,7 @@ async fn sqlite_eval_ledger_refuses_symlinked_database_and_sidecar() {
 async fn writes_get_later_times_when_the_clock_goes_back() {
     let (_dir, store) = fixture("sqlite::memory:").await;
     store.set_evals_mode(EvalsMode::Monitor);
-    let EvalLedger::Sqlite(ledger) = store.eval_ledger().unwrap() else {
-        unreachable!()
-    };
+    let ledger = store.eval_ledger().unwrap();
     let facts = ["a", "b"].map(|label| sample(Family::Turn, 1, label));
     store.insert_eval_facts(&facts[..1]).await.unwrap();
     let ahead = now_ms() + 3_600_000;
