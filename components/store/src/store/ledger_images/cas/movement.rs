@@ -1,14 +1,18 @@
 //! Offline only. Stop directory writers and the sweeper before taking the
 //! snapshot. The SQL fence covers the collector's note, not filesystem I/O.
-//! Leave an interrupted move fenced for an operator. Neither an empty
+//! Reconcile an interrupted move by its generation. Neither an empty
 //! directory nor a missing ledger identifies the authoritative generation.
 use super::*;
 use crate::ledger_format::IMAGES;
 use crate::store::{StorageBackend, observed_sql as sql};
-use ledger_place::{Domain, DomainPlace, Place, Return};
+use ledger_place::{Back, Domain, DomainPlace, Place, Table};
 use std::sync::Arc;
 
 const DIRECTORY: &str = "images_directory";
+const ATTEMPT: &str = "images_attempt";
+
+#[cfg(test)]
+use crate::store::preferences::faults::hit;
 
 fn sqlite(store: &Store) -> Result<&crate::store::SqliteStorage> {
     let StorageBackend::Sqlite(db) = &store.backend else {
@@ -151,6 +155,12 @@ impl Domain for Images {
 
     async fn read_main(store: &Store) -> Result<Rows> {
         let dir = directory(store).await?;
+        // return_together rereads only the directory we just wrote. The
+        // fallback directory may still contain names from other domains.
+        let returning = match store.mark(DIRECTORY).await? {
+            Some(id) => store.moved_mark::<Self>().await? == Some(format!("moving:{id}")),
+            None => false,
+        };
         let old = store.artifacts().root;
         let ledger = Self::place(store)
             .opened()
@@ -159,7 +169,7 @@ impl Domain for Images {
             let mut pins = Pins::new();
             let mut inventory = BTreeMap::new();
             let mut dirs = vec![&dir];
-            if old != dir {
+            if !returning && old != dir {
                 dirs.push(&old);
             }
             for source in dirs {
@@ -169,7 +179,11 @@ impl Domain for Images {
                     }
                     let bytes = directory_read(source, &name)?.context("image disappeared")?;
                     inventory.insert(name.clone(), digest(&name)?);
-                    pins.insert(name, ledger.cas().stage(&bytes)?);
+                    if !returning {
+                        pins.insert(name, ledger.cas().stage(&bytes)?);
+                        #[cfg(test)]
+                        hit("staged image")?;
+                    }
                 }
             }
             Ok(Rows {
@@ -199,35 +213,52 @@ impl Domain for Images {
                 .context("image pins already consumed")?,
         )?;
         #[cfg(test)]
-        crate::store::preferences::faults::hit("image holders")?;
+        hit("image holders")?;
         tx.execute("DELETE FROM core_images_returned", [])?;
         tx.execute("INSERT INTO core_images_moved(singleton) VALUES(1)", [])?;
         Ok(())
     }
 }
 
-impl Return for Images {
-    async fn write_main(store: &Store, rows: Rows) -> Result<()> {
+impl Images {
+    async fn prepare_return(store: &Store) -> Result<()> {
         let ledger = Self::place(store)
             .opened()
             .context("missing image ledger")?;
         let old = store.artifacts().root;
         let id = tokio::task::spawn_blocking(move || {
-            let id: String = ledger.read(|db| {
-                Ok(
-                    db.query_row("SELECT generation FROM core_images_moved", [], |row| {
-                        row.get(0)
-                    })?,
-                )
+            let (id, rows) = ledger.read(|db| {
+                let tx = db.unchecked_transaction()?;
+                let id: String = tx.query_row("SELECT generation FROM core_images_moved", [], |row| {
+                    row.get(0)
+                })?;
+                Ok((id, Self::read(&tx)?))
             })?;
             let path = returned(&old, &id)?;
-            fs::create_dir(&path)?;
+            let existing = match fs::create_dir(&path) {
+                Ok(()) => Vec::new(),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    // Verify the whole partial copy before reusing any file.
+                    let partial = names(&path)?;
+                    for name in &partial {
+                        ensure!(rows.names.contains_key(name), "unexpected returned image");
+                        directory_read(&path, name)?.context("missing returned image")?;
+                        File::open(path.join(name))?.sync_all()?;
+                    }
+                    partial
+                }
+                Err(e) => return Err(e.into()),
+            };
+            #[cfg(test)]
+            hit("return directory")?;
             let output = ArtifactStore::new(path.clone())?;
             for (name, hash) in &rows.names {
-                output.write_object(name, &ledger.cas().read(hash)?, ArtifactCaller::Other)?;
-                directory_read(&path, name)?.context("missing returned image")?;
+                if existing.binary_search(name).is_err() {
+                    output.write_object(name, &ledger.cas().read(hash)?, ArtifactCaller::Other)?;
+                    directory_read(&path, name)?.context("missing returned image")?;
+                }
                 #[cfg(test)]
-                crate::store::preferences::faults::hit("returned file")?;
+                hit("returned file")?;
             }
             ensure!(
                 names(&path)?.into_iter().eq(rows.names.into_keys()),
@@ -238,10 +269,26 @@ impl Return for Images {
             Ok::<_, anyhow::Error>(id)
         })
         .await??;
-        store.set_mark(DIRECTORY, Some(&id)).await
+        store.set_mark(DIRECTORY, Some(&id)).await?;
+        #[cfg(test)]
+        hit("return pointer")?;
+        Ok(())
+    }
+}
+
+impl Back for Images {
+    const TABLES: &'static [&'static str] = &["core_images_moved"];
+
+    fn for_main(db: &Connection) -> Result<Rows> {
+        Self::read(db)
     }
 
-    fn clear(tx: &CoreTx<'_, Self>) -> Result<()> {
+    fn tables(_: &Rows) -> Result<Vec<Table>> {
+        // The files were synced before the main commit.
+        Ok(Vec::new())
+    }
+
+    fn before_clear(tx: &CoreTx<'_, Self>) -> Result<()> {
         for name in holders(tx)?.keys() {
             tx.release(name)?;
         }
@@ -249,11 +296,68 @@ impl Return for Images {
             "INSERT INTO core_images_returned SELECT * FROM core_images_moved",
             [],
         )?;
-        tx.execute("DELETE FROM core_images_moved", [])?;
+
         #[cfg(test)]
-        crate::store::preferences::faults::hit("released holders")?;
+        hit("released holders")?;
         Ok(())
     }
+}
+
+// The base move helper chooses the generation inside move_domain. Pair
+// the files before it can write "moving" so even a ledger with no images
+// must prove it participated in this attempt. No attempt alone moves data.
+async fn begin_attempt(store: &Store, ledger: &Ledger) -> Result<()> {
+    use crate::actor_ledger::WriteClass;
+    let install = ledger.clone();
+    tokio::task::spawn_blocking(move || install.install_core::<Images>()).await??;
+    let token = uuid::Uuid::new_v4().simple().to_string();
+    let copy = token.clone();
+    ledger.core::<Images, _>(WriteClass::Control, move |tx| {
+        ensure!(!ledger_place::has::<Images>(tx)?, "images already moved");
+        tx.execute("INSERT OR REPLACE INTO core_images_attempt VALUES(1,?)", [copy])?;
+        Ok(())
+    }).await?;
+    #[cfg(test)]
+    hit("ledger attempt")?;
+    store.set_mark(ATTEMPT, Some(&token)).await?;
+    #[cfg(test)]
+    hit("main attempt")?;
+    Ok(())
+}
+
+fn matches_move(
+    db: &Connection,
+    found: Option<&str>,
+    mark: Option<&str>,
+    back: Option<&str>,
+    attempt: Option<&str>,
+) -> Result<bool> {
+    let returned = back.map(|id| format!("main:{id}"));
+    let Some(mark) = mark else {
+        return Ok(found == returned.as_deref());
+    };
+    let Some(id) = mark.strip_prefix("moving:") else {
+        return Ok(mark.starts_with("moved:") && found == Some(mark));
+    };
+    ensure!(uuid::Uuid::parse_str(id)?.simple().to_string() == id, "invalid move generation");
+    if found == Some(format!("moved:{id}").as_str()) {
+        // Either the import committed or the return has not committed.
+        return Ok(true);
+    }
+    if found != returned.as_deref() {
+        return Ok(false);
+    }
+    if back == Some(id) {
+        // The ledger released its holders and recorded the same directory.
+        return Ok(true);
+    }
+    // Import stopped before its ledger commit. An unrelated empty ledger
+    // (or the one from an earlier attempt) must never clear this fence.
+    let Some(token) = attempt else { return Ok(false) };
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM core_images_attempt WHERE token=?)",
+        [token], |r| r.get(0),
+    )?)
 }
 
 impl ImageReader {
@@ -263,15 +367,19 @@ impl ImageReader {
         sqlite(store)?;
         let moved = store.moved_mark::<Images>().await?;
         let back = store.mark(DIRECTORY).await?;
-        let expected = moved
-            .clone()
-            .or_else(|| back.map(|id| format!("main:{id}")));
+        let attempt = store.mark(ATTEMPT).await?;
+        if moved.is_some() {
+            fence(store, false).await?;
+        }
         let reader = ledger.clone();
         let mark = tokio::task::spawn_blocking(move || {
             reader.read(|db| {
                 let tx = db.unchecked_transaction()?;
                 let found = place(&tx)?;
-                ensure!(found == expected, "image generations disagree");
+                ensure!(
+                    matches_move(&tx, found.as_deref(), moved.as_deref(), back.as_deref(), attempt.as_deref())?,
+                    "image generations disagree"
+                );
                 if found.is_some() {
                     ensure!(
                         ledger_format::required_reader(&tx)? >= Some(IMAGES),
@@ -289,13 +397,11 @@ impl ImageReader {
             })
         })
         .await??;
-        if moved.is_some() {
-            fence(store, false).await?;
-        }
+        let in_home = mark.as_deref().is_some_and(|m| m.starts_with("moved:"));
         store.locate_domain::<Images>(Some(home.to_owned())).await?;
         let side = store.place_of::<Images>().await;
         ensure!(
-            side == if moved.is_some() {
+            side == if in_home {
                 DomainPlace::Home
             } else {
                 DomainPlace::Main
@@ -303,7 +409,7 @@ impl ImageReader {
             "image location unknown"
         );
         store.connect_domain::<Images>(ledger).await?;
-        let directory = if moved.is_some() {
+        let directory = if in_home {
             store.artifacts().root
         } else {
             directory(store).await?
@@ -357,14 +463,20 @@ impl ImageReader {
             "image writer disabled or rollback_release_unverified"
         );
         let current = Self::open(store, ledger, home).await?;
-        ensure!(current.in_home() != to_home, "wrong direction");
+        if current.in_home() == to_home {
+            // A lost reply after the deciding commit is a successful retry.
+            return Ok(());
+        }
         if to_home {
             fence(store, true).await?;
+            begin_attempt(store, ledger).await?;
             store
                 .move_domain::<Images>(home, ledger, floor, writes)
                 .await
         } else {
-            store.return_domain::<Images>(ledger).await
+            let returning = store.go_back::<Images>().await?;
+            Images::prepare_return(store).await?;
+            store.return_together(vec![returning], ledger, Box::new(|_| Ok(()))).await
         }
     }
 }

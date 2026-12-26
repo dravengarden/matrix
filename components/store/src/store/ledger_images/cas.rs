@@ -34,7 +34,12 @@ impl CoreTables for Images {
         CREATE TABLE core_images_returned (
             singleton INTEGER PRIMARY KEY CHECK(singleton=1),
             generation TEXT NOT NULL
-        ) STRICT;"];
+        ) STRICT;",
+        "CREATE TABLE core_images_attempt (
+            singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+            token TEXT NOT NULL
+        ) STRICT;",
+    ];
 }
 
 fn digest(name: &str) -> Result<String> {
