@@ -442,6 +442,19 @@ mod tests {
             );
         }
 
+        /// The Controller's plain stop, as it arrives.
+        pub(crate) async fn stop_from_controller(&self, id: &str, command: &str) {
+            let broker = self.0.lock().as_ref().unwrap().upgrade().unwrap();
+            super::super::handle_core_command(
+                &broker,
+                CoreCommand::StopSession {
+                    session_id: id.into(),
+                    command_id: command.into(),
+                },
+            )
+            .await;
+        }
+
         pub(crate) fn cleanup_fixture(state: &Path) -> (Self, impl Sized) {
             let broker = broker(state, true);
             broker.attach_deletion_journal(
