@@ -3289,11 +3289,12 @@
     "setting:SESSION_CLEARED_NATIVE_PREFIX": 1
   },
   "src/core/runtime_reconciliation.rs": {
-    "call:record_restart_interruption_at": 1,
+    "call:record_restart_interruption_at": 2,
     "call:set_setting": 2,
     "call:set_status_if_revision": 1,
     "call:settle_restart": 4,
-    "ordering:sessions": 5,
+    "call:settle_restart_interruption": 1,
+    "ordering:sessions": 6,
     "setting:SESSION_STOP_ASKED_PREFIX": 1
   },
   "src/core/session_agent_advance.rs": {
