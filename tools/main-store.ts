@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import { sqliteTables } from "./check-legacy-inventory.ts";
-import { rustFunctions, matching, tsCode, tsFunctions } from "./check-structure.ts";
+import { rustFunctions, tsCode } from "./check-structure.ts";
 
 type Domain = { domain: string; state: string; branch: string };
 const owners = new Map<string, Domain>();
@@ -54,8 +54,9 @@ group(
   "Session: context, lineage, agent",
   "partial",
   "session-details",
-  "archived_lineage_events archived_lineage_segments pi_dispatch_reservations serialized_account_requirements session_active_spec session_agent_segments session_agents session_duplicate_receipts session_experiment_assignments session_lineage_edges session_native_conversations session_policy_intents session_turn_completions",
+  "archived_lineage_events archived_lineage_segments serialized_account_requirements session_active_spec session_agent_segments session_agents session_duplicate_receipts session_experiment_assignments session_lineage_edges session_native_conversations session_policy_intents session_turn_completions",
 );
+group("Pi dispatch receipts", "nobody", "", "pi_dispatch_reservations");
 group("Session: agent advance", "never", "", "session_agent_advances");
 group(
   "Session: provider sign-in transition",
@@ -263,14 +264,35 @@ export function key(edge: Access): string {
   return `main:${edge.operation}:${edge.table}:${edge.fn}:${digest}`;
 }
 
+// Look up source offsets in lexed text. The structure checker already
+// supplies qualified Rust names in declaration order, but no positions.
+function matching(code: string, open: number) {
+  const left = code[open];
+  const right = left === "(" ? ")" : "}";
+  let depth = 0;
+  for (let i = open; i < code.length; i++) {
+    if (code[i] === left) depth++;
+    else if (code[i] === right && --depth === 0) return i;
+  }
+  return -1;
+}
+
 type Range = { name: string; start: number; end: number };
 function locator(path: string, source: string, code: string, ts = false) {
   const ranges: Range[] = [];
   const add = (name: string, start: number, end: number) => {
     ranges.push({ name, start, end });
   };
-  if (ts) tsFunctions(code, add);
-  else {
+  if (ts) {
+    for (const m of code.matchAll(
+      /\b(?:function\s+(\w+)|const\s+(\w+)\s*=\s*(?:async\s*)?)\s*\(/g,
+    )) {
+      const close = matching(code, code.indexOf("(", m.index));
+      const body = code.slice(close + 1).match(/^[^;{]*\{/);
+      if (!body || (m[2] && !body[0].includes("=>"))) continue;
+      add((m[1] ?? m[2])!, m.index, matching(code, close + body[0].length));
+    }
+  } else {
     for (const m of code.matchAll(/\bmacro_rules!\s*(\w+)\s*[{(]/g)) {
       add(m[1] + "!", m.index, matching(code, m.index + m[0].length - 1));
     }
@@ -284,10 +306,23 @@ function locator(path: string, source: string, code: string, ts = false) {
       add(m[1]!, m.index, matching(code, code.indexOf("(", m.index)));
     }
     // A semicolon inside an array return type does not end a signature.
-    rustFunctions(
-      code.replace(/\[[^\[\]]*;\s*\d+\]/g, (s) => s.replace(";", " ")),
-      add,
-    );
+    const signatures = code.replace(/\[[^\[\]]*;\s*\d+\]/g, (s) => s.replace(";", " "));
+    const names = rustFunctions(signatures);
+    let index = 0;
+    for (const m of signatures.matchAll(/\bfn\s+(\w+)/g)) {
+      const params = signatures.indexOf("(", m.index);
+      if (params < 0) continue;
+      const close = matching(signatures, params);
+      const body = signatures.slice(close + 1).match(/^[^;{]*\{/);
+      if (!body || close < 0) continue;
+      const end = matching(code, close + body[0].length);
+      if (end < 0) continue;
+      const name = names[index]?.name;
+      if (name?.split("::").at(-1) === m[1]) {
+        add(name!, m.index, end);
+        index++;
+      } else add(m[1]!, m.index, end);
+    }
   }
   return (at: number, sql: string): Site => {
     const fn = ranges.findLast((r) => r.start <= at && r.end >= at)?.name ?? "<module>";

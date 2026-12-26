@@ -4972,7 +4972,7 @@
     "main:insert into:sessions:<module>:16374c4125115258": 1,
     "main:insert into:events:<module>:a45a25d139f83705": 1,
     "main:insert into:events:<module>:6460ad4a829d6f63": 3,
-    "main:update:events:next:90bf988f967b180d": 1,
+    "main:update:events:<module>:90bf988f967b180d": 1,
     "main:update:sessions:<module>:6416542af95d4911": 1
   },
   "migrations/sqlite/0008_baseline.sql": {
