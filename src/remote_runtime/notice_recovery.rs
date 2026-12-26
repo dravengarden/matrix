@@ -104,7 +104,7 @@ fn keeps_refused_notice(shared: &Shared, key: &str, reason: Option<&str>) -> Opt
     if !why.starts_with("unhanded:") {
         return Some(why.to_owned());
     }
-    teardown::refused_for_a_person(shared, session_id, key).then(|| {
+    teardown::refused_for_a_person(shared, session_id).then(|| {
         format!("{why}; the worker of this notice was replaced, so it is retained as draft")
     })
 }

@@ -307,6 +307,8 @@ enum Before {
     Returned,
     /// The Store refuses that return.
     NotReturned,
+    /// The wait for the answer ends before the recovery has its turn.
+    TimedOut,
     /// Another command has claimed it since, and ends as [`Ends`] says.
     Claimed(Ends),
 }
@@ -320,6 +322,7 @@ async fn a_recovery_makes_a_draft_only_of_a_notice_that_is_nowhere_else() {
         Before::Shown,
         Before::Returned,
         Before::NotReturned,
+        Before::TimedOut,
         Before::Claimed(Ends::Refused),
         Before::Claimed(Ends::Unclear),
         Before::Claimed(Ends::ConnectionLost),
@@ -379,6 +382,9 @@ async fn a_recovery_makes_a_draft_only_of_a_notice_that_is_nowhere_else() {
             world.command = world.runtime.prompt("s", content, Some(NOTICE.to_owned()));
             hub.record_notice_claim("s", NOTICE, 2, world.command.clone());
         }
+        if before == Before::TimedOut {
+            tokio::time::sleep(Duration::from_secs(31)).await;
+        }
         drop(lock);
         tokio::time::sleep(Duration::from_secs(31)).await;
         assert!(
@@ -395,7 +401,7 @@ async fn a_recovery_makes_a_draft_only_of_a_notice_that_is_nowhere_else() {
             (queue.len(), drafts.len())
         };
         let expected = match before {
-            Before::Nothing | Before::NotReturned => (0, 1),
+            Before::Nothing | Before::NotReturned | Before::TimedOut => (0, 1),
             Before::Shown | Before::Claimed(_) => (0, 0),
             Before::Returned => (1, 0),
         };
@@ -438,15 +444,14 @@ async fn a_notice_that_is_queued_again_gets_no_draft() {
     }
 }
 
-/// No other worker ran in between: the notice goes back as without the report.
+/// The refusal is still about a former worker, so the same Providers wait for a person.
 #[tokio::test(start_paused = true)]
-async fn a_worker_that_never_ran_does_not_change_a_clear_refusal() {
+async fn a_replacement_that_never_ran_leaves_the_notice_once() {
     for provider in PROVIDERS {
-        let world = written(provider);
-        world.second_ends(provider, WorkerState::Crashed).await;
-        for _ in 0..2 {
-            world.answer(false, Some("unhanded: gone")).await;
-            assert_eq!(world.queued(), 1, "{provider}");
+        for state in [WorkerState::Crashed, WorkerState::Exited] {
+            let world = written(provider);
+            world.second_ends(provider, state).await;
+            world.is_refused_twice(provider, "unhanded: gone").await;
         }
     }
 }

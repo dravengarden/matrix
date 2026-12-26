@@ -747,7 +747,7 @@ pub(super) fn bound_to_former_worker(
     else {
         return false;
     };
-    if shared.superseded_notices.lock().contains_key(command_id) {
+    if shared.superseded_notices.lock().contains(command_id) {
         return true;
     }
     let workers = shared.workers.lock();
@@ -759,14 +759,11 @@ fn runs(worker: &WorkerSnapshot) -> bool {
         && !matches!(worker.state, WorkerState::Exited | WorkerState::Crashed)
 }
 
-/// Whether a person decides about this notice although no worker had it: a report of
-/// another worker that ran came before the refusal, and the session is not known to be of
-/// one of [`RETRIED_PROVIDERS`].
-pub(super) fn refused_for_a_person(shared: &Shared, session: &str, key: &str) -> bool {
-    let replaced = shared.superseded_notices.lock().get(key) == Some(&true);
-    replaced
-        && (shared.hub.session_info(session))
-            .is_none_or(|info| !RETRIED_PROVIDERS.contains(&info.meta.provider.as_str()))
+/// Whether a person decides about a notice of a former worker although no worker had it:
+/// the session is not known to be of one of [`RETRIED_PROVIDERS`].
+pub(super) fn refused_for_a_person(shared: &Shared, session: &str) -> bool {
+    (shared.hub.session_info(session))
+        .is_none_or(|info| !RETRIED_PROVIDERS.contains(&info.meta.provider.as_str()))
 }
 
 /// The Machine names what is not a worker by an epoch of its own.
@@ -780,8 +777,7 @@ fn note_superseded_notices(shared: &Shared, worker: &WorkerSnapshot) {
     let pending = shared.pending.lock();
     let attempted = shared.attempted_sends.lock();
     let mut superseded = shared.superseded_notices.lock();
-    superseded.retain(|key, _| pending.contains_key(key));
-    let runs = runs(worker);
+    superseded.retain(|key| pending.contains_key(key));
     for (key, command) in pending.iter() {
         if let CoreCommand::Prompt {
             session_id,
@@ -793,7 +789,7 @@ fn note_superseded_notices(shared: &Shared, worker: &WorkerSnapshot) {
             && is_notice(command)
             && is_another_worker(worker, bound)
         {
-            *superseded.entry(key.clone()).or_default() |= runs;
+            superseded.insert(key.clone());
         }
     }
 }

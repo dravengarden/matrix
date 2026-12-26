@@ -24,8 +24,8 @@ impl Hub {
     /// plain drafts (`cmid: None`) with `execution_recovery_parked`, fence the
     /// session's pending snapshots, and enqueue the atomic FIFO
     /// `StoreWrite::UpdatePending` UNDER `sessions.lock()`. Each prompt comes with its
-    /// command. One that the transcript shows, or that is queued or has left again since,
-    /// gets no draft.
+    /// command. One that the transcript shows, or that is queued, has left again or is a
+    /// draft since, gets no draft.
     pub fn preview_park_recovery_notices(
         &self,
         session_id: &str,
@@ -42,7 +42,12 @@ impl Hub {
         let mut settled_notices = Vec::with_capacity(prompts.len());
         for (command, text, content, cid) in prompts {
             let key = (session_id.to_owned(), cid.clone());
-            if is_shown(s, cid) || is_elsewhere(s, &self.inner.notice_claims.lock(), &key, command)
+            // Its wait for an answer may have ended while this waited for its turn.
+            let kept = (self.inner.lost_drafts.lock().get(&key))
+                .is_some_and(|made| s.drafts.iter().any(|draft| draft.id == made.id));
+            if kept
+                || is_shown(s, cid)
+                || is_elsewhere(s, &self.inner.notice_claims.lock(), &key, command)
             {
                 continue;
             }

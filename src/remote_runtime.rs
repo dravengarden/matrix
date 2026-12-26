@@ -197,9 +197,8 @@ pub struct Shared {
     attempted_sends: Mutex<HashSet<String>>,
     /// Commands written to the transport more than once (retries after lost ACK).
     retransmitted_sends: Mutex<HashSet<String>>,
-    /// Commands of notices whose worker was replaced before the Machine answered, and
-    /// whether a worker that ran was reported in its place.
-    superseded_notices: Mutex<HashMap<String, bool>>,
+    /// Commands of notices whose worker was replaced before the Machine answered.
+    superseded_notices: Mutex<HashSet<String>>,
     /// Uncertain pre-recovery commands fenced from replay after a failed
     /// execution recovery (skipped by `send_pending` even across reconnects).
     fenced_commands: Mutex<HashSet<String>>,
