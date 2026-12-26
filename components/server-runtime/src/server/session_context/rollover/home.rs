@@ -23,6 +23,9 @@ pub struct Dormant<'a> {
     pub revision: u64,
     pub dormant: bool,
     pub managed_child: bool,
+    /// Presence of any native fork receipt, including a settled fork.
+    pub native_fork: bool,
+    pub context: &'a crate::session_context::Context,
     pub advancing: bool,
     pub policy: Option<&'a Policy>,
     pub idle: Duration,
@@ -39,6 +42,8 @@ impl<'a> Dormant<'a> {
         if !self.dormant
             || meta.status != Status::Exited
             || self.managed_child
+            || self.native_fork
+            || self.context.pending()
             || self.advancing
             || meta.system
             || meta.closing
@@ -93,11 +98,14 @@ mod tests {
         meta.agent_session_id = Some("thread".into());
         meta.context_used = 100_000;
         let policy = crate::context_rollover::policy(None, None, &meta.provider);
+        let context = crate::session_context::Context::default();
         let mut facts = Dormant {
             meta: &meta,
             revision: 1,
             dormant: true,
             managed_child: false,
+            native_fork: false,
+            context: &context,
             advancing: false,
             policy: Some(&policy),
             idle: Duration::from_secs(4000),
@@ -114,6 +122,14 @@ mod tests {
         let renewal = facts.renewal(&prompt, Digest::default()).unwrap();
         assert_eq!(renewal.rollover.before, 11);
         assert_eq!(renewal.native, "thread");
+        facts.native_fork = true;
+        assert!(facts.renewal(&prompt, Digest::default()).is_none());
+        facts.native_fork = false;
+        let pending = crate::session_context::Context { revision: 1, ..Default::default() };
+        facts.context = &pending;
+        assert!(facts.renewal(&prompt, Digest::default()).is_none());
+        facts.context = &context;
+        assert!(facts.renewal(&prompt, Digest::default()).is_some());
         prompt.dispatch_origin = &DeliveryOrigin::Automation;
         assert!(facts.renewal(&prompt, Digest::default()).is_none());
         prompt.dispatch_origin = &DeliveryOrigin::Owner;

@@ -68,7 +68,7 @@ pub const WORK: u32 = 1002;
 /// Widgets are in the ledger. All of them move at once, after the last session.
 pub const WIDGETS: u32 = 1003;
 /// Fork and context receipts, in the same move as the session binding.
-pub const SESSION_CONTEXT: u32 = 1021;
+pub const SESSION_CONTEXT: u32 = 1027;
 /// Everything that writes notices.
 pub const NOTICE_WRITERS: &[u32] = &[WORK];
 
