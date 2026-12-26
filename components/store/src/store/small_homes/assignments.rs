@@ -26,7 +26,7 @@ impl CoreTables for Assignments {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, sqlx::FromRow)]
-pub(in crate::store) struct Assignment {
+pub(in crate::store) struct ExperimentAssignment {
     session_id: String,
     session_created_at_ms: i64,
     experiment_id: String,
@@ -42,7 +42,7 @@ pub(in crate::store) struct Assignment {
     agent_no: i64,
 }
 
-impl Assignment {
+impl ExperimentAssignment {
     fn key(&self) -> (i64, &str) {
         (self.session_created_at_ms, &self.experiment_id)
     }
@@ -94,7 +94,7 @@ impl SessionDomain for Assignments {
         "Matching assignments retain exposure and safety fences. Conflicting arms are fenced.";
     const MAIN: &'static [(&'static str, &'static str)] =
         &[("session_experiment_assignments", "{}.session_id")];
-    type Rows = Vec<Assignment>;
+    type Rows = Vec<ExperimentAssignment>;
     type With = ();
 
     async fn read_main(db: &mut sqlx::SqliteConnection, session: &str) -> Result<Self::Rows> {
@@ -137,7 +137,7 @@ impl SessionDomain for Assignments {
         let mut result = Vec::new();
         let mut rows = query.query([session])?;
         while let Some(raw) = rows.next()? {
-            let row: Assignment = serde_json::from_str(&raw.get::<_, String>(2)?)?;
+            let row: ExperimentAssignment = serde_json::from_str(&raw.get::<_, String>(2)?)?;
             ensure!(
                 row.session_id == session
                     && row.session_created_at_ms == raw.get::<_, i64>(0)?
@@ -201,7 +201,7 @@ impl SessionDomain for Assignments {
     }
 
     fn facts(rows: &Self::Rows) -> Value {
-        Value::Array(rows.iter().map(Assignment::fact).collect())
+        Value::Array(rows.iter().map(ExperimentAssignment::fact).collect())
     }
 
     fn copy(rows: &Self::Rows) -> Result<Value> {
@@ -213,7 +213,7 @@ impl SessionDomain for Assignments {
             .iter()
             .flat_map(|side| side.iter())
             .filter(|row| !joined.contains(row));
-        Value::Array(gone.map(Assignment::fact).collect())
+        Value::Array(gone.map(ExperimentAssignment::fact).collect())
     }
 }
 
@@ -221,8 +221,8 @@ impl SessionDomain for Assignments {
 mod tests {
     use super::*;
 
-    fn row(state: &str) -> Assignment {
-        Assignment {
+    fn row(state: &str) -> ExperimentAssignment {
+        ExperimentAssignment {
             session_id: "s".into(),
             session_created_at_ms: 1,
             experiment_id: "exp".into(),
@@ -239,7 +239,7 @@ mod tests {
         }
     }
 
-    fn joined(own: &Assignment, other: &Assignment) -> Assignment {
+    fn joined(own: &ExperimentAssignment, other: &ExperimentAssignment) -> ExperimentAssignment {
         let rows = Assignments::join(vec![own.clone()], Some(&vec![other.clone()]), &()).unwrap();
         assert_eq!(rows.len(), 1);
         rows.into_iter().next().unwrap()
@@ -274,19 +274,19 @@ mod tests {
         assert_eq!(joined(&unarmed, &stop), stop);
         assert_eq!(joined(&own, &own), own);
         for other in [
-            Assignment {
+            ExperimentAssignment {
                 experiment_id: "other".into(),
                 ..own.clone()
             },
-            Assignment {
+            ExperimentAssignment {
                 experiment_revision: 3,
                 ..own.clone()
             },
-            Assignment {
+            ExperimentAssignment {
                 arm_id: Some("c".into()),
                 ..own.clone()
             },
-            Assignment {
+            ExperimentAssignment {
                 resolved_target_json: "{}".into(),
                 ..own.clone()
             },

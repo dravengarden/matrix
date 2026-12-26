@@ -158,7 +158,7 @@ macro_rules! evidence {
             fn join(mut kept: Self::Rows, other: Option<&Self::Rows>, _with: &()) -> Result<Self::Rows> {
                 let other = other.map_or(&[][..],Vec::as_slice);
                 for row in &mut kept {
-                    if !other.contains(row) || row.open() { row.uncertain(); }
+                    if !other.contains(row) || $row::open(row) { row.uncertain(); }
                 }
                 for row in other {
                     if !kept.iter().any(|own| own.key()==row.key()) {
@@ -201,7 +201,7 @@ macro_rules! evidence {
 }
 
 impl Proof {
-    const fn open(&self) -> bool {
+    const fn open(_: &Self) -> bool {
         false
     }
 }
