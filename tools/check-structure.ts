@@ -284,7 +284,7 @@ function lineAt(code: string, index: number): number {
 }
 
 /** Index of the bracket closing the one at `open`, or -1. */
-function matching(code: string, open: number): number {
+export function matching(code: string, open: number): number {
   const opener = code[open];
   const closer = opener === "{" ? "}" : opener === "(" ? ")" : "]";
   let depth = 0;
@@ -351,7 +351,10 @@ interface Found {
 }
 
 /** Rust functions with bodies, qualified by enclosing impl/trait/mod names. */
-export function rustFunctions(code: string): Found[] {
+export function rustFunctions(
+  code: string,
+  visit?: (name: string, start: number, end: number) => void,
+): Found[] {
   const scopes: { name: string; end: number }[] = [];
   const found: Found[] = [];
   const token = /\b(impl|trait|mod|fn)\b/g;
@@ -372,6 +375,7 @@ export function rustFunctions(code: string): Found[] {
       const end = matching(code, k);
       if (end === -1) continue;
       const qualified = [...scopes.map((scope) => scope.name), name[1]].join("::");
+      visit?.(qualified, match.index, end);
       found.push({
         name: qualified,
         size: lineAt(code, end) - lineAt(code, match.index) + 1,
@@ -421,7 +425,10 @@ const NOT_METHODS = new Set([
 ]);
 
 /** Named TypeScript functions, arrow functions, components and methods. */
-export function tsFunctions(code: string): Found[] {
+export function tsFunctions(
+  code: string,
+  visit?: (name: string, start: number, end: number) => void,
+): Found[] {
   const found = new Map<number, Found>();
   for (const pattern of TS_DECLARATIONS) {
     pattern.lastIndex = 0;
@@ -452,6 +459,7 @@ export function tsFunctions(code: string): Found[] {
       if (body === -1) continue;
       const end = matching(code, body);
       if (end === -1) continue;
+      visit?.(name, match.index, end);
       const lineStart = code.lastIndexOf("\n", match.index) + 1;
       const size = lineAt(code, end) - lineAt(code, match.index) + 1;
       const previous = found.get(lineStart);

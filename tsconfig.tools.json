@@ -18,6 +18,7 @@
     "noEmit": true
   },
   "files": [
+    "tools/check-session-mutation-inventory_test.ts",
     "components/provider-runtime/build.ts",
     "components/provider-runtime/check.ts",
     "tools/mcp-bindings_test.ts",
