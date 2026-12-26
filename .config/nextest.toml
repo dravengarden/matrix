@@ -15,6 +15,15 @@ filter = '''
   | test(claude_safety_tests::interrupted::a_worker_that_never_starts)
   | test(claude_safety_tests::automation::a_waiting_run_is_not_sent)
   | test(claude_safety_tests::automation::a_run_held_at_the_transport)
+  | test(claude_safety_tests::real_start::sessions::changes::a_kill_at_any_step)
+  | test(claude_safety_tests::real_start::sessions::a_kill_at_any_step)
+  | test(claude_safety_tests::real_start::sessions::settled::only_a_person_goes_past)
+  | test(claude_safety_tests::real_start::sessions::held::only_a_person_releases)
+  | test(claude_safety_tests::crash_loop::a_loop_of_five_crashes)
+  | test(claude_safety_tests::crash_loop::a_new_session_that_waits)
+  | test(claude_safety_tests::actor::evidence::a_prompt_returned)
+  | test(claude_safety_tests::actor::evidence::an_actor_that_cannot_be_read)
+  | test(claude_safety_tests::actor::a_prompt_cut_at_any_step)
   | test(any_split_into_crash_and_resume_stores_the_same_record)
   | test(the_actor_answers_like_the_tables_over_random_changes)
   | test(an_imported_session_goes_on_as_the_hub_would)
@@ -32,3 +41,34 @@ filter = '''
   | test(deletion_reaps_a_direct_owner_after_its_ipc_peer_disappears)
 '''
 priority = 100
+
+# Keep the remaining long waits ahead of short tests. The first matching
+# override wins, so the two-minute cases above still start in the first wave.
+[[profile.default.overrides]]
+filter = '''
+  test(claude_safety_tests::real_start::sessions::unfinished::)
+  | test(claude_safety_tests::real_start::sessions::prompts::)
+  | test(claude_safety_tests::real_start::sessions::changes::)
+  | test(claude_safety_tests::real_start::sessions::beginnings::)
+  | test(claude_safety_tests::actor::after_restarts::)
+  | test(claude_safety_tests::actor::interrupted_update::)
+  | test(claude_safety_tests::actor::lost_connections::what_was_written)
+  | test(claude_safety_tests::actor::slow_retry::a_refused_notice_gets_ten)
+  | test(claude_safety_tests::crash_loop::what_waited)
+  | test(claude_safety_tests::launch::a_restart_launches)
+  | test(claude_safety_tests::cleared::replacements_of_one_account)
+  | test(claude_safety_tests::hub_runtime::a_requested_verification)
+  | test(usage_restart::several::resets_of_accounts_released_together)
+'''
+priority = 90
+
+[[profile.default.overrides]]
+filter = '''
+  test(claude_safety_tests::real_start::)
+  | test(claude_safety_tests::crash_loop::)
+  | test(claude_safety_tests::hub_runtime::)
+  | test(claude_safety_tests::moved_session::)
+  | test(claude_safety_tests::cleared::)
+  | test(usage_restart::a_due_reset_waits_for_every_refusal)
+'''
+priority = 80
