@@ -10,8 +10,12 @@ export function sidebarParentId(session: SessionMeta | undefined): string | unde
   return session?.sidebar_parent_id ?? session?.parent_session_id ?? session?.forked_from;
 }
 
+function displayOnly(session: SessionMeta): boolean {
+  return !!session.sidebar_parent_id && !session.parent_session_id && !session.forked_from;
+}
+
 export function childRelation(session: SessionMeta): SessionChildRelation {
-  return session.parent_session_id ? (session.parent_relation ?? "spawned") : "forked";
+  return session.forked_from && !session.parent_session_id ? "forked" : (session.parent_relation ?? "spawned");
 }
 
 export function eligibleSidebarSession(session: SessionMeta): boolean {
@@ -38,6 +42,9 @@ function walkParents(
   let current = child;
   let root: SessionMeta | undefined;
   for (;;) {
+    // Only the Trash preview supplies a visitor. Its traversal must stop
+    // at a manually attached root, just like the Controller's cascade.
+    if (visit && displayOnly(current)) return root;
     const parent = byId.get(sidebarParentId(current) ?? "");
     if (!parent || parent.owner_user_id !== child.owner_user_id) return root;
     if (seen.has(parent.id)) return undefined;
@@ -106,7 +113,7 @@ export function groupSessionChildren(
   const childrenByParent = new Map<string, SessionMeta[]>();
   for (const child of byId.values()) {
     const root = walkParents(child, byId);
-    if (!root || !sharesSidebarFolder(child, root, folderOf, explicitPlacements)) continue;
+    if (!root || (!displayOnly(child) && !sharesSidebarFolder(child, root, folderOf, explicitPlacements))) continue;
     parentOf.set(child.id, root.id);
     const children = childrenByParent.get(root.id) ?? [];
     children.push(child);

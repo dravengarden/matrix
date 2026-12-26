@@ -442,11 +442,3 @@ async fn contract(url: &str) {
 async fn sqlite_approval_store_contract() {
     contract("sqlite::memory:").await;
 }
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_approval_store_contract() {
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap();
-    contract(&url).await;
-    super::launch_tests::launches(&url).await;
-}

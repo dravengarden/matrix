@@ -314,10 +314,3 @@ async fn sqlite_clear_and_purge_keep_eval_facts_and_skip_mode_off() {
     let (_dir, store) = super::super::tests::fixture("sqlite::memory:").await;
     clear_and_purge_contract(&store).await;
 }
-
-#[tokio::test]
-#[ignore = "requires isolated COWBOY_TEST_POSTGRES_URL"]
-async fn postgres_clear_and_purge_keep_eval_facts_and_skip_mode_off() {
-    let (_dir, store) = super::super::tests::fixture(&super::super::tests::postgres_url()).await;
-    clear_and_purge_contract(&store).await;
-}

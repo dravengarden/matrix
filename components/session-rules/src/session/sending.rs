@@ -2,6 +2,8 @@
 
 use std::borrow::Cow;
 
+use serde::{Deserialize, Serialize};
+
 use super::super::{Rules, Status, flight, queue, request, restart, settled, stop};
 use super::items::{CameBack, has_cmid, position};
 use super::{
@@ -9,6 +11,14 @@ use super::{
 };
 
 type Done = Result<(), Refusal>;
+
+/// A recovery draft as it was made, and what its prompt left under.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Untouched {
+    pub id: String,
+    /// Message IDs that were certainly its own when it left.
+    pub left_as: Vec<String>,
+}
 
 /// What waits in the queue and a new prompt may pass.
 #[derive(Clone, Copy)]
@@ -828,7 +838,7 @@ impl Turn<'_> {
     /// The only way out of "unconfirmed" without evidence of the prompt. It
     /// sends nothing: the text becomes a draft that only a person can send. The
     /// same holds for a prompt that the Machine accepted and no agent showed.
-    pub(super) fn no_trace(&mut self, epoch: u64, absent: &[String]) -> Done {
+    pub(super) fn no_trace(&mut self, epoch: u64, absent: &[String], left_as: Vec<String>) -> Done {
         let sent = self.sent(epoch)?;
         if sent.stage == Stage::Leaving {
             return Err(Refusal::NotUnconfirmed);
@@ -850,8 +860,39 @@ impl Turn<'_> {
             by: None,
             ..sent.item
         });
-        self.events.push(Event::Parked { id });
+        self.parked(id, left_as);
         Ok(())
+    }
+
+    fn parked(&mut self, id: String, left_as: Vec<String>) {
+        let draft = Untouched {
+            id: id.clone(),
+            left_as,
+        };
+        self.s.untouched.push(draft);
+        self.events.push(Event::Parked { id });
+    }
+
+    /// See [`super::Command::Shown`].
+    pub(super) fn shown(&mut self, cmid: &str, origin: Option<&Origin>) {
+        let at = self.s.drafts.iter().position(|item| {
+            let left = |draft: &Untouched| {
+                draft.id == item.id && draft.left_as.iter().any(|left| left == cmid)
+            };
+            // Another prompt can use the message ID as well.
+            let its = origin.is_none_or(|by| item.origin.as_ref() == Some(by));
+            let own = item.cmid.as_deref() != Some(cmid) || its;
+            item.kind == Kind::Recovery
+                && own
+                && self.s.untouched.iter().any(left)
+                && !self.s.is_steered(&item.id)
+                && !self.s.is_held(&item.id)
+                && (self.s.editing.as_ref()).is_none_or(|open| open.id != item.id)
+        });
+        if let Some(at) = at {
+            let item = self.take_draft(at);
+            self.dropped(&item);
+        }
     }
 
     /// See [`super::Command::CameBack`].
@@ -890,8 +931,9 @@ impl Turn<'_> {
             item.kind = Kind::Recovery;
             item.by = None;
             let id = item.id.clone();
+            let left_as = item.cmid.iter().chain([&id]).cloned().collect();
             self.s.drafts.push(item);
-            self.events.push(Event::Parked { id });
+            self.parked(id, left_as);
             return Ok(());
         }
         let at = queue::return_position(self.s.queue_facts().head_requested);
@@ -919,6 +961,7 @@ impl Turn<'_> {
         }
         self.put(&new.id);
         let id = new.id.clone();
+        let left_as = new.cmid.iter().cloned().collect();
         self.s.drafts.push(Item {
             id: new.id,
             cmid: new.cmid,
@@ -928,7 +971,7 @@ impl Turn<'_> {
             schedule: None,
             request: None,
         });
-        self.events.push(Event::Parked { id });
+        self.parked(id, left_as);
     }
 
     /// The turn is over, so its prompt needs no copy any more.
@@ -953,7 +996,9 @@ impl Turn<'_> {
             return Err(Refusal::NotCurrent);
         }
         if let Some(freed) = freed {
-            self.s.stop_asked = false;
+            if restart::ends_stop(self.s.status, normal) {
+                self.s.stop_asked = false;
+            }
             if freed {
                 self.forget_sent();
                 self.drain_automatic();

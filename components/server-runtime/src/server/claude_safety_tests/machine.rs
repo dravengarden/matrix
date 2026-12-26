@@ -75,6 +75,8 @@ struct Worker {
 #[derive(Default)]
 struct State {
     workers: BTreeMap<String, Worker>,
+    /// Running, but not connected to the Machine again.
+    apart: BTreeMap<String, Worker>,
     /// They run, but the broker does not know them.
     unregistered: BTreeMap<String, Worker>,
     /// What a session's worker is started from when the Controller resets it,
@@ -96,6 +98,8 @@ struct State {
     refused_at: Vec<(String, Instant)>,
     /// Keep every event of a worker from the Controller until it connects anew.
     holds_events: bool,
+    /// Every later event than this one is lost on the way to the Controller.
+    loses_events_after: Option<u64>,
     /// Still answer commands while it does.
     answers: bool,
     /// Lose every acknowledgement of an event, so that it is sent again.
@@ -153,11 +157,31 @@ impl State {
         let worker = self.workers.get_mut(session).unwrap();
         worker.last_seq += 1;
         worker.unread.push((worker.last_seq, event.clone()));
-        if self.holds_events {
+        let last = self.loses_events_after;
+        if self.holds_events || last.is_some_and(|last| worker.last_seq > last) {
             return;
         }
         let frame = event_frame(session, worker, worker.last_seq, event);
         self.send(frame);
+    }
+
+    /// The worker repeats what no Controller has acknowledged.
+    fn repeat_unread(&self, session: &str) {
+        let worker = &self.workers[session];
+        for (seq, event) in &worker.unread {
+            self.send(event_frame(session, worker, *seq, event.clone()));
+        }
+    }
+
+    /// The worker of `session` finds the broker again, which has it repeat its
+    /// events before anything new.
+    fn register(&mut self, session: String, worker: Worker) {
+        self.workers.insert(session.clone(), worker);
+        let worker = Box::new(self.snapshot(&session));
+        self.send(Frame::Snapshot { worker });
+        if !self.holds_events {
+            self.repeat_unread(&session);
+        }
     }
 
     /// Start a worker, in place of the session's last one.
@@ -322,14 +346,17 @@ impl Machine {
         self.0.lock().holds_events = hold;
     }
 
+    /// Lose every event after `last` on the way to the Controller, or none. The
+    /// worker keeps them.
+    pub(super) fn lose_events_after(&self, last: Option<u64>) {
+        self.0.lock().loses_events_after = last;
+    }
+
     /// Hold no more events, and send those of `session` over this connection.
     pub(super) fn send_held(&self, session: &str) {
         let mut state = self.0.lock();
         state.holds_events = false;
-        let worker = &state.workers[session];
-        for (seq, event) in &worker.unread {
-            state.send(event_frame(session, worker, *seq, event.clone()));
-        }
+        state.repeat_unread(session);
     }
 
     /// The Controller hears that its commands arrived, also while it hears of
@@ -444,6 +471,33 @@ impl Machine {
         });
     }
 
+    /// The Machine started again, and the worker has not found it yet.
+    pub(super) fn part_worker(&self, session: &str) {
+        let mut state = self.0.lock();
+        let worker = state.workers.remove(session).unwrap();
+        state.apart.insert(session.to_owned(), worker);
+    }
+
+    pub(super) fn rejoin_worker(&self, session: &str) {
+        let mut state = self.0.lock();
+        let worker = state.apart.remove(session).unwrap();
+        state.register(session.to_owned(), worker);
+    }
+
+    /// The worker of `session` says that it crashed, and nothing of its turn.
+    pub(super) fn crash_worker(&self, session: &str) {
+        let mut state = self.0.lock();
+        let worker = state.workers.get_mut(session).unwrap();
+        (worker.crashed, worker.turn) = (true, None);
+        state.event(
+            session,
+            RuntimeEvent::Status {
+                state: WorkerState::Crashed,
+                detail: None,
+            },
+        );
+    }
+
     /// The worker of `session` is of `release`, whoever started it.
     pub(super) fn is_of_release(&self, session: &str, release: &str) {
         let mut state = self.0.lock();
@@ -513,9 +567,7 @@ impl Machine {
         let mut state = self.0.lock();
         for (session, worker) in std::mem::take(&mut state.unregistered) {
             assert!(!state.workers.contains_key(&session), "a second worker");
-            state.workers.insert(session.clone(), worker);
-            let worker = Box::new(state.snapshot(&session));
-            state.send(Frame::Snapshot { worker });
+            state.register(session, worker);
         }
     }
 
@@ -747,12 +799,9 @@ impl Machine {
                 });
                 // The broker has every worker repeat what no Controller has
                 // acknowledged, right after the welcome.
-                for (session, worker) in &state.workers {
-                    if state.holds_events {
-                        break;
-                    }
-                    for (seq, event) in &worker.unread {
-                        state.send(event_frame(session, worker, *seq, event.clone()));
+                if !state.holds_events {
+                    for session in state.workers.keys() {
+                        state.repeat_unread(session);
                     }
                 }
             }

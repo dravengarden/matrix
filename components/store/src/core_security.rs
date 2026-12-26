@@ -22,9 +22,11 @@ impl TryFrom<String> for NamespaceId {
     fn try_from(value: String) -> Result<Self> {
         crate::plugin_host::validate_plugin_id(&value)
             .map_err(|_| anyhow::anyhow!("invalid CoreSecurity namespace identity"))?;
-        crate::plugin_host::postgres_schema_name(&value).map_err(|_| {
-            anyhow::anyhow!("CoreSecurity namespace exceeds its portable identity budget")
-        })?;
+        // Keep the original portable namespace budget for existing identities.
+        ensure!(
+            value.len() <= 56,
+            "CoreSecurity namespace exceeds its portable identity budget"
+        );
         Ok(Self(value))
     }
 }
@@ -111,11 +113,8 @@ pub enum Phase {
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(tag = "backend", rename_all = "snake_case", deny_unknown_fields)]
+// The tag is part of the durable authority. Unknown locations must fail closed.
 pub enum StorageLocation {
-    Postgres {
-        data_root: PathBuf,
-        schema: String,
-    },
     Sqlite {
         database: PathBuf,
         namespace: PathBuf,
@@ -123,28 +122,17 @@ pub enum StorageLocation {
 }
 
 impl StorageLocation {
-    fn validate(&self, id: &NamespaceId) -> Result<()> {
-        let paths = match self {
-            Self::Postgres { data_root, schema } => {
-                ensure!(
-                    *schema == crate::plugin_host::postgres_schema_name(id.as_str())?,
-                    "CoreSecurity schema identity mismatch"
-                );
-                vec![data_root]
-            }
-            Self::Sqlite {
-                database,
-                namespace,
-            } => {
-                ensure!(
-                    database != namespace,
-                    "core database and Passkey namespace must be distinct"
-                );
-                vec![database, namespace]
-            }
-        };
+    fn validate(&self) -> Result<()> {
+        let Self::Sqlite {
+            database,
+            namespace,
+        } = self;
         ensure!(
-            paths
+            database != namespace,
+            "core database and Passkey namespace must be distinct"
+        );
+        ensure!(
+            [database, namespace]
                 .iter()
                 .all(|path| path.is_absolute()
                     && path.to_str().is_some_and(|text| text.len() <= 2048)),
@@ -176,7 +164,7 @@ impl Authority {
                     .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f')),
             "invalid CoreSecurity authority"
         );
-        self.location.validate(&self.passkeys.namespace_id)
+        self.location.validate()
     }
 
     pub fn inspect(dir: &crate::plugin_dir::PluginDir) -> Result<Option<Self>> {

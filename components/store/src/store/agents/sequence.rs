@@ -1297,14 +1297,6 @@ mod tests {
         open(&url, dir, capture).await
     }
 
-    /// The empty database that `just test-postgres` made for this test.
-    pub(super) async fn postgres(dir: &Path, capture: bool) -> Store {
-        let (_, url) = std::env::vars()
-            .find(|(key, _)| key.ends_with("_TEST_POSTGRES_URL"))
-            .expect("run nix develop -c just test-postgres");
-        open(&url, dir, capture).await
-    }
-
     async fn open(url: &str, dir: &Path, capture: bool) -> Store {
         let patience = std::time::Duration::from_secs(600);
         let connect = Store::connect(url, dir.into());
@@ -1446,6 +1438,8 @@ mod tests {
                 "store/session_agents.rs",
                 // The agent that a shortlist or a tool grant is for.
                 "store/supply.rs",
+                // Seeds the agent that its rows are for.
+                "store/supply/home/tests.rs",
                 "store/supply/tool_grants.rs",
             ]
         );

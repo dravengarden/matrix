@@ -42,7 +42,10 @@ impl Spawn {
             .get_mut("body")
             .and_then(Value::as_object_mut)
             .ok_or("invalid_argument")?;
-        if body.contains_key("system")
+        if body.contains_key("parent_session_id")
+            || body.contains_key("parent_relation")
+            || body.contains_key("sidebar_parent_id")
+            || body.contains_key("system")
             || body.contains_key("owner_user_id")
             || body.contains_key("origin")
         {
@@ -205,6 +208,59 @@ mod tests;
 mod sidebar_parent_tests {
     use super::*;
     use crate::core::SessionParentRelation;
+
+    #[test]
+    fn nested_forged_parent_is_refused() {
+        for key in ["parent_session_id", "sidebar_parent_id", "parent_relation"] {
+            let mut input = json!({"body":{(key):"forged"}});
+            assert!(Spawn::prepare(&mut input).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn nested_creation_uses_verified_caller() {
+        use crate::server::capability_exposure::test_support::{Fixture, OWNER_ID};
+
+        let fixture = Fixture::new(Arc::new(crate::server::agent_api::Bridge)).await;
+        let state = &fixture.state;
+        let caller = fixture.add("caller", "codex", false).await;
+        let mut input = json!({"body":{}});
+        let user = apply::test_auth(&caller).principal;
+        agent_target::select(state, &caller, &user, "sessions.create", &mut input)
+            .await
+            .unwrap();
+        assert_eq!(input["body"]["machine_id"], caller.machine_id);
+        assert_eq!(
+            input["body"]["cwd"],
+            caller.workspace_id.as_deref().unwrap()
+        );
+        let spawn = Spawn::prepare_for("sessions.create", &mut input)
+            .unwrap()
+            .unwrap();
+        let actor = FolderActor {
+            user_id: Some(OWNER_ID.into()),
+            sees_all: false,
+        };
+        let outside = fixture.add("ordinary", "codex", false).await;
+        assert!(outside.parent_session_id.is_none());
+        fixture.add("created", "codex", false).await;
+        let mut receipt = json!({"http_status":201, "result":{"session_id":"created"}});
+        spawn
+            .finish(state, &caller.id, &actor, &mut receipt, None)
+            .await;
+        let meta = state.hub.session_info("created").unwrap().meta;
+        assert_eq!(meta.parent_session_id.as_deref(), Some(caller.id.as_str()));
+        assert_eq!(meta.parent_relation, Some(SessionParentRelation::Spawned));
+        assert!(
+            state
+                .hub
+                .session_info("ordinary")
+                .unwrap()
+                .meta
+                .parent_session_id
+                .is_none()
+        );
+    }
 
     #[tokio::test]
     async fn session_parent_is_projected_by_spawn_finish() {

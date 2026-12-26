@@ -133,7 +133,6 @@ Source: `components/store/src/store/provider_accounts.rs`,
 `components/server-accounts/src/server/provider_accounts/revocation/`.
 
 - Verified-by: `test:components/store/src/store/provider_accounts.rs::sqlite_revocation_fence_survives_restart`
-- Verified-by: `check:test-postgres`
 - Verified-by: `test:components/server-accounts/src/server/provider_accounts/revocation/native/tests.rs::native_logout_reconciles_typed_results_and_recovers_without_redispatch`
 - Verified-by: `test:components/server-accounts/src/server/provider_accounts/revocation/sandbox/tests.rs::a_revoked_named_only_account_completes_only_after_its_sandbox_is_removed`
 
@@ -218,7 +217,6 @@ Source: `components/store/src/provider_service.rs`,
 
 - Verified-by: `test:components/store/src/provider_service.rs::corrupt_named_vault_does_not_disable_default_authentication`
 - Verified-by: `test:components/store/src/store/provider_accounts.rs::identity_binding_rejects_duplicates_disabled_accounts_and_wrong_providers`
-- Verified-by: `check:test-postgres`
 - Verified-by: `test:components/server-auth/src/server/provider_auth_sync/tests.rs::account_identity_is_bound_and_not_coalesced_with_the_default`
 - Verified-by: `manual:Record exact-native, owner-authorized account acceptance for the affected path separately; never infer it from synthetic tests.`
 

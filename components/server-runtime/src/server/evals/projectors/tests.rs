@@ -102,14 +102,6 @@ async fn projector_resumes_from_watermark_without_duplicates() {
     events_resume_contract(&store).await;
 }
 
-#[tokio::test]
-#[ignore = "requires isolated COWBOY_TEST_POSTGRES_URL"]
-async fn postgres_projector_resumes_from_watermark_without_duplicates() {
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap();
-    let (_dir, store) = store(&url).await;
-    events_resume_contract(&store).await;
-}
-
 async fn window_reset_contract(store: &Store) {
     store.set_evals_mode(EvalsMode::Monitor);
     let now = now_ms() - 1000;
@@ -159,14 +151,6 @@ async fn window_reset_contract(store: &Store) {
 #[tokio::test]
 async fn sqlite_account_window_reset_uses_last_pre_reset_snapshot() {
     let (_dir, store) = store("sqlite::memory:").await;
-    window_reset_contract(&store).await;
-}
-
-#[tokio::test]
-#[ignore = "requires isolated COWBOY_TEST_POSTGRES_URL"]
-async fn postgres_account_window_reset_uses_last_pre_reset_snapshot() {
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap();
-    let (_dir, store) = store(&url).await;
     window_reset_contract(&store).await;
 }
 
@@ -284,13 +268,5 @@ async fn request_and_incident_contract(store: &Store) {
 #[tokio::test]
 async fn sqlite_eval_durable_request_and_incident_replays() {
     let (_dir, store) = store("sqlite::memory:").await;
-    request_and_incident_contract(&store).await;
-}
-
-#[tokio::test]
-#[ignore = "requires isolated COWBOY_TEST_POSTGRES_URL"]
-async fn postgres_eval_durable_request_and_incident_replays() {
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap();
-    let (_dir, store) = store(&url).await;
     request_and_incident_contract(&store).await;
 }
