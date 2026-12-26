@@ -205,13 +205,18 @@ impl Domain for Images {
         let mut pointer = pointer(store).await?;
         let dir = directory(&old, &pointer)?;
         let mark = store.moved_mark::<Self>().await?;
-        let moving = mark.as_deref().and_then(|s| s.strip_prefix("moving:"))
+        let moving = mark
+            .as_deref()
+            .and_then(|s| s.strip_prefix("moving:"))
             .filter(|_| CHOOSING.try_with(|()| ()).is_err());
         let returning = moving.is_some() && moving == pointer.directory.as_deref();
         let importing = moving.is_some() && !returning;
         let ledger = Self::place(store).opened();
         tokio::task::spawn_blocking(move || {
-            if !importing && !returning && let Some(ledger) = &ledger {
+            if !importing
+                && !returning
+                && let Some(ledger) = &ledger
+            {
                 pointer.observed = ledger
                     .read(place)?
                     .and_then(|s| s.strip_prefix("main:").map(str::to_owned));
@@ -400,7 +405,12 @@ impl ImageReader {
         store.locate_domain::<Images>(Some(home.to_owned())).await?;
         // connect_domain retains its first ledger. An unproven empty copy
         // has no rows to settle and must not prevent retry with the real one.
-        if found.is_none() && matches!(store.place_of::<Images>().await, DomainPlace::Lost | DomainPlace::Unreadable) {
+        if found.is_none()
+            && matches!(
+                store.place_of::<Images>().await,
+                DomainPlace::Lost | DomainPlace::Unreadable
+            )
+        {
             anyhow::bail!("unproven image ledger");
         }
         store.connect_domain::<Images>(ledger).await?;

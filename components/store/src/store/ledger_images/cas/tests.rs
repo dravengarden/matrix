@@ -596,10 +596,19 @@ async fn older_empty_home_requires_a_recorded_main_choice() -> Result<()> {
     assert!(ImageReader::open(&main, &home, path).await.is_err());
     let shown = ImageReader::doubt(&main).await?.unwrap();
     assert!(shown["home"].is_null());
-    ImageReader::settle(&main, ledger_place::Keep::Main, shown["accept"].as_str().unwrap()).await?;
+    ImageReader::settle(
+        &main,
+        ledger_place::Keep::Main,
+        shown["accept"].as_str().unwrap(),
+    )
+    .await?;
     let reopened = ImageReader::open(&main, &home, path).await?;
     assert!(!reopened.in_home());
-    assert!(reopened.read(&format!("{}.png", hex_sha256(b"main")))?.is_some());
+    assert!(
+        reopened
+            .read(&format!("{}.png", hex_sha256(b"main")))?
+            .is_some()
+    );
     assert!(main.last_choice::<Images>().await?.is_some());
     Ok(())
 }

@@ -91,6 +91,8 @@ impl ImageReader {
 
     /// Only an explicit offline choice with the current form's acceptance token.
     pub async fn settle(store: &Store, keep: Keep, accept: &str) -> Result<()> {
-        super::CHOOSING.scope((), store.settle::<Images>(keep, accept, &())).await
+        super::CHOOSING
+            .scope((), store.settle::<Images>(keep, accept, &()))
+            .await
     }
 }
