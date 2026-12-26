@@ -85,7 +85,9 @@ impl Doubts {
                 }
             }
             let waits = self.again.as_ref().is_some_and(|again| again.at > now);
-            let Some(alarm) = doubt.alarm(&self.home).filter(|_| !waits) else {
+            // A beginning or an end that the next process would not know is not told yet.
+            let ready = !doubt.unsaved && !waits;
+            let Some(alarm) = doubt.alarm(&self.home).filter(|_| ready) else {
                 continue;
             };
             offered = true;

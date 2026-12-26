@@ -607,16 +607,14 @@ impl Home {
                 check::<D>(&tx, home.generation.as_deref())?;
                 read(&tx)
             };
-            match home.ledger.get() {
-                Some(ledger) => ledger.read(checked),
-                None => {
-                    let db = open_read_only(&home.path)?.context("the ledger is gone")?;
-                    // Until the Home is open, each read can find another file.
-                    let copy = D::COPY_IN_DOUBT && has::<D>(&db)? && is_copy::<D>(&db, &home.path)?;
-                    ensure!(!copy, "{} lost: {OLDER_COPY}", D::NAME);
-                    checked(&db)
-                }
+            if let Some(ledger) = home.ledger.get() {
+                return ledger.read(checked);
             }
+            let db = open_read_only(&home.path)?.context("the ledger is gone")?;
+            // Until the Home is open, each read can find another file.
+            let copy = D::COPY_IN_DOUBT && has::<D>(&db)? && is_copy::<D>(&db, &home.path)?;
+            ensure!(!copy, "{} lost: {OLDER_COPY}", D::NAME);
+            checked(&db)
         })
         .await?
         .map_err(unavailable::<D>)

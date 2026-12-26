@@ -6,7 +6,10 @@ use parking_lot::Mutex;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::actor_ledger::{HomeWriter, RecoveryEvidence, Startup};
+use crate::{
+    actor_ledger::{HomeWriter, RecoveryEvidence, Startup},
+    store::account_controls::test_home,
+};
 
 /// A session that must never be seen outside.
 const SESSION: &str = "sess-secret";
@@ -794,4 +797,63 @@ async fn the_owner_is_told_of_unavailable_holds_without_a_home_and_once() {
     let key = "unavailable_domain:holds";
     let kept = store.get_setting(key).await.unwrap();
     assert!(kept.is_none_or(|kept| kept.is_null()));
+}
+
+/// The next process would know nothing of it.
+#[tokio::test]
+async fn the_owner_is_told_of_holds_only_what_the_next_process_knows() {
+    let (dir, files) = (tempfile::tempdir().unwrap(), Files::new());
+    let store = without_its_ledger(dir.path()).await;
+    let refuse = "CREATE TRIGGER refuse BEFORE INSERT ON settings \
+        WHEN NEW.key LIKE 'unavailable_domain:%' BEGIN SELECT RAISE(ABORT,'no'); END";
+    let works = "DROP TRIGGER refuse";
+    let receiver: Arc<dyn Receiver> = Arc::new(list::List::new(files.directory.path()));
+    let mut doubts = doubts::Doubts::new(store.clone(), receiver, "home-1");
+    let now = Instant::now();
+    store.execute_for_test(refuse).await.unwrap();
+    doubts.pass(now).await;
+    doubts.pass(now + STUCK).await;
+    let list = files.directory.path().join("owed/list.json");
+    assert!(!list.exists(), "told, and not noted");
+    store.execute_for_test(works).await.unwrap();
+    doubts.pass(now + STUCK * 2).await;
+    let told = files.incidents();
+    assert_eq!(told.len(), 1);
+    files.store(&told);
+    doubts.pass(now + STUCK * 3).await;
+    assert!(files.incidents().is_empty());
+
+    let shown = store.holds_doubt().await.unwrap().unwrap();
+    let accept = shown["accept"].as_str().unwrap();
+    let settled = store.settle_holds(crate::store::Keep::Main, accept, &[], 1);
+    settled.await.unwrap();
+    store.execute_for_test(refuse).await.unwrap();
+    doubts.pass(now + STUCK * 4).await;
+    assert!(files.incidents().is_empty(), "the end is not noted");
+    store.execute_for_test(works).await.unwrap();
+    doubts.pass(now + STUCK * 5).await;
+    let ended = vec![(told[0].0.clone(), "resolved".to_owned())];
+    assert_eq!(files.incidents(), ended);
+}
+
+/// They were found, and the Home is open. Then the ledger is not the one of the move any
+/// more.
+#[tokio::test]
+async fn the_owner_is_told_of_holds_that_fail_after_the_start() {
+    let (dir, files) = (tempfile::tempdir().unwrap(), Files::new());
+    let dir = dir.path();
+    let store = start_of_store(dir).await;
+    let ledger = test_home::open(dir);
+    test_home::move_out(&store, &ledger, dir).await.unwrap();
+    let receiver: Arc<dyn Receiver> = Arc::new(list::List::new(files.directory.path()));
+    let mut doubts = doubts::Doubts::new(store.clone(), receiver, "home-1");
+    let now = Instant::now();
+    doubts.pass(now).await;
+    let another = "UPDATE provider_account_moved SET generation='another'";
+    test_home::execute(dir, another);
+    doubts.pass(now + STUCK).await;
+    doubts.pass(now + STUCK * 2).await;
+    assert_eq!(files.incidents().len(), 1);
+    assert!(store.holds_doubt().await.unwrap().is_some());
+    assert!(store.account_controls().await.is_err());
 }

@@ -176,9 +176,10 @@ pub(super) fn in_ledger<D: Domain>(tx: &Connection, home: &Path) -> Result<Optio
     if !has::<D>(tx)? {
         return Ok(None);
     }
-    let restored = match D::COPY_IN_DOUBT {
-        true => Some((file_origin::recorded_restore(tx)?, is_copy::<D>(tx, home)?)),
-        false => None,
+    let restored = if D::COPY_IN_DOUBT {
+        Some((file_origin::recorded_restore(tx)?, is_copy::<D>(tx, home)?))
+    } else {
+        None
     };
     Ok(Some(There {
         generation: generation(tx, D::NAME)?,

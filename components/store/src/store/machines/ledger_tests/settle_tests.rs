@@ -5,9 +5,11 @@ use super::*;
 use crate::store::ledger_place::Keep;
 
 const FILE: &str = "main.sqlite3";
+const ANOTHER_KEY: &str = "ssh-ed25519 Z2FtbWE=";
 
 fn put(from: &Path, to: &Path) {
-    for more in ["-wal", "-shm"] {
+    // Another file, so that a connection that is not closed yet cannot touch the copy.
+    for more in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(format!("{}{more}", to.display()));
     }
     std::fs::copy(from, to).unwrap();
@@ -105,28 +107,87 @@ async fn either_choice_keeps_every_revocation_and_used_token() {
     }
 }
 
-/// A key is replaced only after its revocation. The side that has the older one does not
-/// know of it.
+/// A key is replaced only after its revocation, and no clock says for certain which one
+/// is the older. The Machine enrols again.
 #[tokio::test]
-async fn an_older_key_is_a_revoked_one() {
+async fn no_key_goes_on_if_both_sides_have_another_one() {
+    let both = [Keep::Home, Keep::Main];
+    let cases = both.map(|keep| [1_000, 0, -1_000].map(|later| (keep, later)));
+    for (keep, enrolled_later_by) in cases.into_iter().flatten() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        restored(dir).await;
+        let (store, ledger) = start(dir).await;
+        settle(&store, Keep::Home).await.unwrap();
+        let token = store.create_machine_enrollment("alpha", "Same", 60).await;
+        let token = token.unwrap();
+        let enrolled = store.consume_machine_enrollment(&token, NEXT_KEY, ENCRYPTION);
+        enrolled.await.unwrap();
+        drop((store, ledger));
+        let before = rusqlite::Connection::open(dir.join("before.sqlite3")).unwrap();
+        let first = "SELECT enrolled_at_ms FROM machines WHERE id='alpha'";
+        let first: i64 = before.query_row(first, [], |row| row.get(0)).unwrap();
+        drop(before);
+        let db = rusqlite::Connection::open(dir.join("home/home.sqlite3")).unwrap();
+        let clock = "UPDATE core_machines_rows SET enrolled_at_ms=? WHERE id='alpha'";
+        db.execute(clock, [first + enrolled_later_by]).unwrap();
+        drop(db);
+        put(&dir.join("before.sqlite3"), &dir.join(FILE));
+        let (store, _ledger) = start(dir).await;
+        let shown = settle(&store, keep).await.unwrap();
+        let there = store.machine_public_key("alpha").await.unwrap();
+        assert!(there.is_none(), "{keep:?}, {enrolled_later_by}");
+        for side in ["main", "home"] {
+            let again = shown[side]["loses"]["enrol_again"].to_string();
+            assert!(again.contains("alpha"), "{again}");
+        }
+    }
+}
+
+/// The revocation removed the used token, so nothing in the ledger says that it was used.
+#[tokio::test]
+async fn a_token_that_was_used_before_a_revocation_does_not_come_back() {
+    for keep in [Keep::Main, Keep::Home] {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let store = main_store(dir).await;
+        machines(&store).await;
+        // Beta is revoked already.
+        let token = store.create_machine_enrollment("beta", "Beta", 60).await;
+        let token = token.unwrap();
+        let before = dir.join("before.sqlite3");
+        let copy = format!("VACUUM INTO '{}'", before.display());
+        store.execute_for_test(&copy).await.unwrap();
+        let ledger = ledger(dir);
+        move_out(&store, &ledger, dir).await.unwrap();
+        let enrolled = store.consume_machine_enrollment(&token, NEXT_KEY, ENCRYPTION);
+        enrolled.await.unwrap();
+        store.revoke_machine("beta").await.unwrap();
+        drop((store, ledger));
+        put(&before, &dir.join(FILE));
+        let (store, _ledger) = start(dir).await;
+        settle(&store, keep).await.unwrap();
+        let again = store.consume_machine_enrollment(&token, ANOTHER_KEY, ENCRYPTION);
+        assert!(again.await.is_err(), "{keep:?}");
+        assert!(store.machine_public_key("beta").await.unwrap().is_none());
+    }
+}
+
+/// Nobody is shown a key, but a choice stands for the ones that were there.
+#[tokio::test]
+async fn a_choice_is_refused_if_a_key_has_changed() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
     restored(dir).await;
-    let (store, ledger) = start(dir).await;
-    settle(&store, Keep::Home).await.unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-    let token = store.create_machine_enrollment("alpha", "Same", 60).await;
-    let token = token.unwrap();
-    let enrolled = store.consume_machine_enrollment(&token, NEXT_KEY, ENCRYPTION);
-    enrolled.await.unwrap();
-    drop((store, ledger));
-    for (keep, key) in [(Keep::Home, Some(NEXT_KEY)), (Keep::Main, None)] {
-        put(&dir.join("before.sqlite3"), &dir.join(FILE));
-        let (store, _ledger) = start(dir).await;
-        settle(&store, keep).await.unwrap();
-        let there = store.machine_public_key("alpha").await.unwrap();
-        assert!(there.as_deref() == key, "{keep:?}");
-    }
+    let (store, _ledger) = start(dir).await;
+    let shown = store.machines_doubt().await.unwrap().unwrap();
+    let db = rusqlite::Connection::open(dir.join("home/home.sqlite3")).unwrap();
+    let key = "UPDATE core_machines_rows SET public_key=? WHERE id='gamma'";
+    assert_eq!(db.execute(key, [ANOTHER_KEY]).unwrap(), 1);
+    let now = store.machines_doubt().await.unwrap().unwrap();
+    assert_eq!(now["home"]["rows"], shown["home"]["rows"]);
+    let accept = shown["accept"].as_str().unwrap();
+    assert!(store.settle_machines(Keep::Home, accept).await.is_err());
 }
 
 #[tokio::test]
