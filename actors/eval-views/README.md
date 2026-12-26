@@ -62,3 +62,10 @@ truncate units to fit a view.
 The tests use the same synthetic vectors as `components/evals-stats`.
 Every number is checked within `1e-9 * max(1, abs(expected))`. Field sets,
 array lengths, ordering, missing values and reason codes must agree exactly.
+
+[Recorded projections](tests/recorded.json) come from the Rust
+`query::tests::run_fixture` with the cache registry and its two-unit
+minimum. The metric, provider comparison and provider breakdown use 12
+turns on one day. The overview uses 21 turns on each of two days eight
+days apart. The fixture retains the numerical projections and their
+labels. Request fingerprints, cursors and host metadata stay outside it.

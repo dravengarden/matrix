@@ -1,3 +1,5 @@
+import { check } from "./check";
+import recorded from "./recorded.json";
 import { test } from "bun:test";
 import { assert, assertEquals } from "../../../tools/test-assert.ts";
 import { decodeCommand, Refusal } from "../contract.generated";
@@ -281,4 +283,51 @@ test("missing spark buckets stay in the grid and absent totals consume no bootst
   assert(r.tag === "overview");
   assertEquals(r.value.domains[0]?.metrics[0]?.sparkline?.length, 7);
   assertEquals(r.value.budget, { points: 0, exhausted: [metric.id] });
+});
+
+test("the four Rust query projections agree field for field", () => {
+  const at = 1798243200000;
+  const groups = ["codex", "claude"].map((value, i) => ({
+    value,
+    buckets: [{ at, cell: turns(12, i) }],
+  }));
+  const result = answer({
+    ...series,
+    total: turns(12),
+    groups,
+    window: { from_ms: at, to_ms: at + day },
+  });
+  assert(result.tag === "metric");
+  check({ series: result.value.series, summary: result.value.summary }, recorded.metric, "metric");
+  const paired = answer({ ...base, tag: "compare", a: turns(12, 0), b: turns(12, 1) });
+  assert(paired.tag === "compare");
+  const { a, b, difference, relative, shared_units, observational } = paired.value;
+  check({ a, b, difference, relative, shared_units, observational }, recorded.compare, "compare");
+  const strata = groups.map(({ value }, i) => ({ value, cell: turns(12, i) }));
+  const drill = answer({ ...base, tag: "drilldown", strata, direction: "higher_is_better" });
+  assert(drill.tag === "drilldown");
+  check(drill.value.rows, recorded.drill, "drilldown");
+  const score = {
+    metric,
+    domain: "cache",
+    version: 1,
+    role: "driver",
+    unit: "ratio",
+    direction: "higher_is_better",
+    lifecycle: "active",
+    current: turns(21),
+    previous: turns(21),
+    updated: [day - 4],
+  };
+  const overview = answer({
+    tag: "overview",
+    remaining: 262144,
+    watermark: day,
+    previous: { from_ms: at - 13 * day, to_ms: at - 6 * day },
+    emitted: 0,
+    dropped: 0,
+    scores: [score],
+  });
+  assert(overview.tag === "overview");
+  check(overview.value.domains[0]?.metrics[0], recorded.score, "overview");
 });

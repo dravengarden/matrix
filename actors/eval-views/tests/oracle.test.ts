@@ -1,29 +1,11 @@
 import { test } from "bun:test";
-import { assert, assertEquals } from "../../../tools/test-assert.ts";
+import { assert } from "../../../tools/test-assert.ts";
 import vectors from "../../../components/evals-stats/oracle/vectors.json";
 import { bootstrap, ratio, quantile, difference, type Unit } from "../statistics";
 import { laney, xmr } from "../charts";
 import { betaPrior, normalPrior, design } from "../shrink";
 
-function record(raw: unknown): raw is Readonly<Record<string, unknown>> {
-  return raw !== null && typeof raw === "object" && !Array.isArray(raw);
-}
-function object(raw: unknown) {
-  assert(record(raw));
-  return raw;
-}
-function list(raw: unknown): readonly unknown[] {
-  assert(Array.isArray(raw));
-  return raw;
-}
-function text(raw: unknown) {
-  assert(typeof raw === "string");
-  return raw;
-}
-function number(raw: unknown) {
-  assert(typeof raw === "number");
-  return raw;
-}
+import { check, list, number, object, text } from "./check";
 function nullable(raw: unknown) {
   return raw === null ? null : number(raw);
 }
@@ -33,24 +15,6 @@ function pair(raw: unknown): readonly [number, number] {
 }
 function bins(raw: unknown) {
   return Object.entries(object(raw)).map(([k, v]) => ({ bits: Number(k), count: number(v) }));
-}
-// Compare every field with one fixed absolute + relative tolerance across engines.
-function check(actual: unknown, expected: unknown, path: string) {
-  if (typeof expected === "number") {
-    const x = number(actual);
-    assert(
-      Math.abs(x - expected) <= 1e-9 * Math.max(1, Math.abs(expected)),
-      path + " " + x + " vs " + expected,
-    );
-  } else if (Array.isArray(expected)) {
-    const values = list(actual);
-    assertEquals(values.length, expected.length, path);
-    list(expected).forEach((v, i) => check(values[i], v, path + "[" + i + "]"));
-  } else if (record(expected)) {
-    const values = object(actual);
-    assertEquals(Object.keys(values).sort(), Object.keys(expected).sort(), path);
-    for (const [k, v] of Object.entries(expected)) check(values[k], v, path + "." + k);
-  } else assertEquals(actual, expected, path);
 }
 function evaluate(kind: string, input: unknown): unknown {
   const data = object(input);
