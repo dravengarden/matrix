@@ -299,7 +299,7 @@ fn registry_same_revision_keeps_revoked_metadata_and_excludes_untrusted_fields()
     Ok(())
 }
 
-fn named_registry() -> Registry {
+pub(super) fn named_registry() -> Registry {
     let mut registry = Registry::default();
     registry
         .apply(&Change::Create {
@@ -310,7 +310,7 @@ fn named_registry() -> Registry {
     registry
 }
 
-fn snapshot(registry: &Registry) -> Result<Rows> {
+pub(super) fn snapshot(registry: &Registry) -> Result<Rows> {
     let mut rows: Rows = super::TABLES
         .iter()
         .map(|t| (t.name.into(), Vec::new()))
@@ -326,7 +326,7 @@ fn snapshot(registry: &Registry) -> Result<Rows> {
     Ok(rows)
 }
 
-fn lifecycle(rows: &mut Rows, registry: &Registry, state: &str) {
+pub(super) fn lifecycle(rows: &mut Rows, registry: &Registry, state: &str) {
     rows.insert(
         "account_metadata".into(),
         vec![vec![

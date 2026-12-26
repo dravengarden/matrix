@@ -1,10 +1,12 @@
-//! Shared settlement stores the complete rows in a private before-choice
+//! Shared settlement saves both sides in a private before-choice
 //! file. The preview names changed fields and account labels only.
 use super::*;
 use schema::Table;
 use serde_json::json;
 use std::collections::BTreeSet;
 
+#[cfg(test)]
+mod denial_tests;
 mod preview;
 #[cfg(test)]
 mod same_revision_tests;
@@ -92,7 +94,7 @@ fn equal_revision(own: &mut Row, other: &Row, revoked: &BTreeSet<String>) -> Res
         // Both snapshots may already have callers bound to this revision.
         // Commit the selected document under a new revision, even if the
         // restrictions below make no further changes.
-        return restricted(own, a, &b, Some(revoked));
+        return restricted(own, a, &b, revoked, true);
     }
     if changed[0] {
         own[2] = if changed[1] {
@@ -104,37 +106,29 @@ fn equal_revision(own: &mut Row, other: &Row, revoked: &BTreeSet<String>) -> Res
     Ok(())
 }
 
-// The newer registry owns membership. Never resurrect a removed account.
-// A denial from the other side still wins. Leave all unknown fields intact.
-fn restrict(newer: &mut [Value], older: &[Value]) -> Result<()> {
-    let current = parse(newer)?;
-    restricted(newer, current, &parse(older)?, None)
-}
-
 fn restricted(
     newer: &mut [Value],
     mut current: Value,
     old: &Value,
-    revoked: Option<&BTreeSet<String>>,
+    revoked: &BTreeSet<String>,
+    divergent: bool,
 ) -> Result<()> {
-    let divergent = revoked.is_some();
     let previous = old["accounts"]
         .as_array()
         .context("missing previous accounts")?;
     let mut changed = divergent;
+    let mut marked = false;
     let accounts = current["accounts"]
         .as_array_mut()
         .context("missing current accounts")?;
     // Cleanup requires the original named account, including its portable mark.
-    // Carry only closed entries across an equal-revision membership difference.
-    if let Some(denied) = revoked {
-        for account in previous {
-            let id = account["id"].as_str().context("invalid account identity")?;
-            if (account["revoking"] == true || denied.contains(id))
-                && !accounts.iter().any(|entry| entry["id"] == id)
-            {
-                accounts.push(account.clone());
-            }
+    for account in previous {
+        let id = account["id"].as_str().context("invalid account identity")?;
+        if (account["revoking"] == true || revoked.contains(id))
+            && !accounts.iter().any(|entry| entry["id"] == id)
+        {
+            accounts.push(account.clone());
+            changed = true;
         }
     }
     for account in &mut *accounts {
@@ -142,8 +136,14 @@ fn restricted(
         let before = previous.iter().find(|a| a["id"] == id);
         let revoking = account["revoking"] == true
             || before.is_some_and(|a| a["revoking"] == true)
-            || revoked.is_some_and(|ids| ids.contains(id));
+            || revoked.contains(id);
         let disabled = !before.is_some_and(|a| a["enabled"] == true);
+        if before.is_some_and(|a| a["portable_credentials"] == true)
+            && account["portable_credentials"] != true
+        {
+            account["portable_credentials"] = true.into();
+            marked = true;
+        }
         if revoking && account["revoking"] != true {
             account["revoking"] = true.into();
             changed = true;
@@ -153,6 +153,27 @@ fn restricted(
             changed = true;
         }
     }
+    // An unavailable default on either side must still stop automatic selection.
+    ensure!(
+        current.get("defaults").is_none_or(Value::is_object),
+        "invalid defaults"
+    );
+    if let Some(defaults) = old.get("defaults") {
+        for (provider, id) in defaults.as_object().context("invalid defaults")? {
+            let unavailable = |value: &Value| {
+                value.as_str().is_some_and(|v| v != "default")
+                    && !current["accounts"].as_array().is_some_and(|list| {
+                        list.iter().any(|a| {
+                            a["id"] == *value && a["enabled"] == true && a["revoking"] != true
+                        })
+                    })
+            };
+            if unavailable(id) && !unavailable(&current["defaults"][provider]) {
+                current["defaults"][provider] = id.clone();
+                changed = true;
+            }
+        }
+    }
     if changed {
         // A newly restricted registry must never share a revision with the
         // original, even if a kill interrupts settlement before the other side clears.
@@ -160,88 +181,138 @@ fn restricted(
             .as_i64()
             .and_then(|n| n.checked_add(1))
             .context("registry revision exhausted")?;
-        if divergent {
-            // Leave unavailable defaults in place. Removing one would allow
-            // resolve_in_scope to fall back to a sibling or the Service account.
-            for account in accounts {
+        for account in current["accounts"]
+            .as_array_mut()
+            .context("missing accounts")?
+        {
+            if divergent || account.get("admission_revision").is_some() {
                 account["admission_revision"] = next.into();
             }
         }
         current["revision"] = next.into();
         newer[1] = next.into();
+    }
+    if changed || marked {
         newer[2] = serde_json::to_string(&current)?.into();
     }
     Ok(())
 }
 
-// A lifecycle denial may be present even when the selected metadata
-// still says ready. Keep the selected identity and only strengthen its
-// lifecycle. A missing metadata row must not lift the registry denial.
-fn lifecycle_denials(kept: &mut Rows, other: &Rows, owner: &str) -> BTreeSet<String> {
+// Resolve a missing owner to disabled named defaults, never to Service.
+// An empty registry cannot express this restriction, so leave the choice held.
+fn close_owner(row: &mut Row, revoked: &BTreeSet<String>) -> Result<()> {
+    let mut doc = parse(row)?;
+    let mut defaults = doc.get("defaults").cloned().unwrap_or_else(|| json!({}));
+    let map = defaults.as_object_mut().context("invalid defaults")?;
+    let mut candidates = BTreeMap::new();
+    for account in doc["accounts"].as_array().context("missing accounts")? {
+        let provider = account["provider_id"]
+            .as_str()
+            .context("missing account provider")?;
+        let id = account["id"].as_str().context("missing account identity")?;
+        ensure!(id != "default" && !id.is_empty(), "invalid named account");
+        candidates
+            .entry(provider.to_owned())
+            .or_insert(id.to_owned());
+    }
+    ensure!(
+        !candidates.is_empty(),
+        "Owner missing on one side. Restore a registry with named accounts before choosing."
+    );
+    for (provider, id) in candidates {
+        if map.get(&provider).is_none_or(|v| v == "default") {
+            map.insert(provider, id.into());
+        }
+    }
+    ensure!(
+        map.values()
+            .all(|id| id.as_str().is_some_and(|s| s != "default")),
+        "Cannot close every provider. Review the account defaults before choosing."
+    );
+    let changed = doc["defaults"] != defaults;
+    doc["defaults"] = defaults;
+    restricted(row, doc, &json!({"accounts":[]}), revoked, changed)
+}
+
+const ONE_SIDE: &str = "This owner was missing from one copy. Named accounts are disabled. After review, explicitly choose a default account or re-enable a verified account.";
+
+// Read both lifecycles before replacing either group. A newer ready row
+// cannot prove that a prior revocation was withdrawn.
+fn reconcile_owners(kept: &mut Rows, other: &Rows) -> Result<()> {
     const METADATA: &str = "account_metadata";
-    let mut denials = BTreeMap::new();
-    for row in kept[METADATA]
-        .iter()
-        .chain(&other[METADATA])
-        .filter(|row| row[0] == owner)
-    {
-        if let (Some(id), Some(state @ ("revoking" | "revoked"))) =
-            (row[1].as_str(), row[6].as_str())
-        {
-            let prior = denials.entry(id.to_owned()).or_insert("revoking");
+    let mut states = BTreeMap::<String, BTreeMap<String, &str>>::new();
+    for row in kept[METADATA].iter().chain(&other[METADATA]) {
+        let state = row
+            .get(6)
+            .and_then(Value::as_str)
+            .context("invalid account lifecycle")?;
+        if matches!(state, "revoked" | "revoking") {
+            let by_id = states
+                .entry(row[0].as_str().context("missing owner")?.to_owned())
+                .or_default();
+            let prior = by_id
+                .entry(row[1].as_str().context("missing account")?.to_owned())
+                .or_insert("revoking");
             if state == "revoked" {
                 *prior = "revoked";
             }
         }
     }
-    if let Some(metadata) = kept.get_mut(METADATA) {
-        for row in metadata.iter_mut().filter(|row| row[0] == owner) {
-            if let Some(state) = row[1].as_str().and_then(|id| denials.get(id)) {
-                row[6] = (*state).into();
-            }
-        }
-    }
-    denials.into_keys().collect()
-}
-
-// Pick the authoritative side for all dependent tables before restrict
-// changes a revision. Absent owners stay absent on the chosen side.
-fn reconcile_owners(kept: &mut Rows, other: &Rows) -> Result<()> {
     let selected = owners(kept)?;
     let alternative = owners(other)?;
     let mut replace = BTreeSet::new();
-    let mut pairs = Vec::new();
-    for (owner, (i, rev)) in selected {
-        let Some(&(j, next)) = alternative.get(owner) else {
-            continue;
+    let mut registries = Vec::new();
+    for owner in selected
+        .keys()
+        .chain(alternative.keys())
+        .copied()
+        .collect::<BTreeSet<_>>()
+    {
+        let denied = states
+            .get(owner)
+            .into_iter()
+            .flat_map(|map| map.keys().cloned())
+            .collect();
+        let mut row = match (selected.get(owner), alternative.get(owner)) {
+            (Some(&(i, rev)), Some(&(j, next))) => {
+                let (mut row, prior) = if next > rev {
+                    replace.insert(owner.to_owned());
+                    (other[REGISTRIES][j].clone(), &kept[REGISTRIES][i])
+                } else {
+                    (kept[REGISTRIES][i].clone(), &other[REGISTRIES][j])
+                };
+                if rev == next {
+                    equal_revision(&mut row,prior,&denied).with_context(|| format!("conflicting registries at revision {rev} in selected row {i} and other row {j}"))?;
+                } else {
+                    let current = parse(&row)?;
+                    restricted(&mut row, current, &parse(prior)?, &denied, false)?;
+                }
+                row
+            }
+            (Some(&(i, _)), None) => kept[REGISTRIES][i].clone(),
+            (None, Some(&(j, _))) => {
+                replace.insert(owner.to_owned());
+                other[REGISTRIES][j].clone()
+            }
+            _ => unreachable!(),
         };
-        let order = next.cmp(&rev);
-        if order.is_gt() {
-            replace.insert(owner.to_owned());
+        if !selected.contains_key(owner) || !alternative.contains_key(owner) {
+            close_owner(&mut row, &denied)?;
         }
-        pairs.push((i, j, rev, order));
+        registries.push(row);
     }
     identity::reconcile_owners(kept, other, &replace)?;
     browser::reconcile_owners(kept, other, &replace)?;
-    for (i, j, revision, order) in pairs {
-        let mut own = kept[REGISTRIES][i].clone();
-        let row = &other[REGISTRIES][j];
-        match order {
-            std::cmp::Ordering::Equal => {
-                let owner = own[0].as_str().context("missing registry owner")?;
-                let revoked = lifecycle_denials(kept, other, owner);
-                equal_revision(&mut own, row, &revoked).with_context(|| {
-                    format!("conflicting registries at revision {revision} in selected row {i} and other row {j}")
-                })?;
-            }
-            std::cmp::Ordering::Greater => {
-                let older = std::mem::replace(&mut own, row.clone());
-                restrict(&mut own, &older)?;
-            }
-            std::cmp::Ordering::Less => restrict(&mut own, row)?,
+    for row in kept.get_mut(METADATA).context("missing metadata")? {
+        if let Some(state) = row[0]
+            .as_str()
+            .and_then(|owner| states.get(owner))
+            .and_then(|by_id| by_id.get(row[1].as_str()?))
+        {
+            row[6] = (*state).into();
         }
-        kept.get_mut(REGISTRIES).context("missing registries")?[i] = own;
     }
+    kept.insert(REGISTRIES.into(), registries);
     Ok(())
 }
 
@@ -305,9 +376,13 @@ fn reconcile(table: &Table, kept: &mut Vec<Row>, other: &[Row]) -> Result<()> {
 
 impl Settle for Tables {
     type With = ();
-    const AFTER: &'static str = "Both copies are retained privately. The choice sets the destination. For each owner with different revisions, the newer registry and its identity and browser groups continue on either choice. At the same revision, different registries use the chosen side under a new revision. Portable marks survive without a revision change on their own. Disabled, missing or revoking accounts remain unavailable. Unavailable defaults still block automatic selection. Holds are unchanged. A retained identity link receipt can report committed even when the selected group no longer contains the link. Conflicting operations require investigation. No sign-in or revocation is restarted.";
+    const AFTER: &'static str = "Both copies are retained privately. The choice sets the destination. For each owner with different revisions, the newer registry and its identity and browser groups continue on either choice. At the same revision, different registries use the chosen side under a new revision. Portable marks survive without a revision change on their own. Disabled, missing or revoking accounts remain unavailable. Unavailable defaults still block automatic selection. If an owner is missing on one side, review the disabled accounts and explicitly choose a default. Holds are unchanged. A retained identity link receipt can report committed even when the selected group no longer contains the link. Conflicting operations require investigation. No sign-in or revocation is restarted.";
 
     fn join(mut kept: Rows, other: Option<&Rows>, (): &()) -> Result<Rows> {
+        if other.is_none() {
+            let empty = TABLES.iter().map(|t| (t.name.into(), Vec::new())).collect();
+            reconcile_owners(&mut kept, &empty)?;
+        }
         if let Some(other) = other {
             reconcile_owners(&mut kept, other)?;
             for table in TABLES {
@@ -344,6 +419,13 @@ impl Settle for Tables {
         }
         if let [main, home] = sides {
             preview::differences(main, home, &mut lost);
+            if let (Ok(left), Ok(right)) = (owners(main), owners(home)) {
+                for owner in left.keys().chain(right.keys()) {
+                    if left.contains_key(owner) != right.contains_key(owner) {
+                        lost.push(json!({"owner":owner,"reason":ONE_SIDE}));
+                    }
+                }
+            }
         }
         Value::Array(lost)
     }

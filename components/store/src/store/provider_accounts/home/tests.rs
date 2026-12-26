@@ -450,9 +450,50 @@ fn registry_displaced_groups_are_named_and_retained_privately() -> Result<()> {
 
 #[test]
 fn registry_unchosen_owner_is_named_and_retained_privately() -> Result<()> {
-    let selected: Rows = TABLES.iter().map(|t| (t.name.into(), Vec::new())).collect();
-    let other = related_rows("other", 2);
-    check_copy(&selected, &other, "provider_account_registries")?;
-    check_copy(&selected, &other, "account_metadata")?;
-    check_copy(&selected, &other, "provider_browser_shares")
+    let empty: Rows = TABLES.iter().map(|t| (t.name.into(), Vec::new())).collect();
+    let mut present = related_rows("other", 2);
+    let row = &mut present.get_mut("provider_account_registries").unwrap()[0];
+    let mut doc: Value = serde_json::from_str(row[2].as_str().unwrap())?;
+    for account in doc["accounts"].as_array_mut().unwrap() {
+        account["provider_id"] = "test".into();
+    }
+    row[2] = doc.to_string().into();
+    let joined = Tables::join(empty.clone(), Some(&present), &())?;
+    let lost = Tables::loses(&joined, &[&empty, &present]);
+    let dir = tempfile::tempdir()?;
+    let path = copies::write_copy(
+        dir.path(),
+        Tables::NAME,
+        json!({"at_ms":1,"main":Tables::copy(&empty)?,"home":Tables::copy(&present)?}),
+    )?;
+    assert_eq!(path.metadata()?.permissions().mode() & 0o777, 0o600);
+    let saved: Value = serde_json::from_slice(&std::fs::read(path)?)?;
+    assert!(saved["main"] == json!(empty) && saved["home"] == json!(present));
+    assert!(
+        lost.as_array()
+            .unwrap()
+            .contains(&json!({"side":1,"table":"provider_account_registries","row":0}))
+    );
+    assert!(
+        lost.as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["owner"] == "o" && v["reason"].is_string())
+    );
+    for name in ["account_metadata", "provider_browser_shares"] {
+        assert_eq!(joined[name], present[name]);
+    }
+    let closed: Value = serde_json::from_str(
+        joined["provider_account_registries"][0][2]
+            .as_str()
+            .unwrap(),
+    )?;
+    assert!(
+        closed["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|a| a["enabled"] == false)
+    );
+    Ok(())
 }
