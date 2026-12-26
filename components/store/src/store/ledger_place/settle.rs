@@ -333,6 +333,8 @@ impl Store {
                 Ok((path, both))
             });
             let (path, both) = write.await?.context("keep a copy of both sides")?;
+            #[cfg(test)]
+            faults::hit("after the evidence is durable")?;
             choice["both_sides"] = path.display().to_string().into();
             both
         } else {
