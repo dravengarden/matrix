@@ -354,13 +354,22 @@ pub(crate) fn clear_natives(tx: &Tx<'_>, session: &str, now_ms: i64) -> Result<(
 /// # Errors
 /// When the ledger cannot be read.
 pub fn workers(db: &Connection, session: &str) -> Result<Workers> {
-    let mut query =
-        db.prepare_cached("SELECT epoch, state FROM core_session_workers WHERE session_id=?")?;
-    let rows = query.query_map([session], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    // What a worker started with against what the session has now. Without a binding
+    // nothing fits.
+    let mut query = db.prepare_cached(
+        "SELECT w.epoch, w.state, EXISTS(SELECT 1 FROM core_session_bindings b
+             WHERE b.session_id=w.session_id AND b.agent_no=w.agent_no
+               AND b.provider_version IS w.provider_version
+               AND b.provider_generation_digest IS w.provider_generation_digest
+               AND b.provider_auth_generation IS w.provider_auth_generation)
+         FROM core_session_workers w WHERE w.session_id=?",
+    )?;
+    let rows = query.query_map([session], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
     let all = rows.map(|row| {
-        let (epoch, code): (String, String) = row?;
+        let (epoch, code, fits): (String, String, bool) = row?;
         let state = Epoch::of(&code).context("an unknown state of a worker")?;
-        Ok((epoch, state))
+        let outdated = state == Epoch::Current && !fits;
+        Ok((epoch, if outdated { Epoch::Outdated } else { state }))
     });
     all.collect()
 }
