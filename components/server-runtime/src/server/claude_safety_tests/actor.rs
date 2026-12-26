@@ -890,7 +890,7 @@ async fn check_cut(at: At, how: End, left: usize, stage: Option<Stage>) {
     let again = super::clock::drive(machine.settled()).await;
     assert_eq!(again.len(), expected, "{at:?} {how:?}");
     assert_eq!(
-        machine.after_drive().await.len(),
+        machine.after_actor_drive().await.len(),
         expected,
         "{at:?} {how:?}: late repeat"
     );

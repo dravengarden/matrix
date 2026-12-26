@@ -198,7 +198,7 @@ async fn check_return(case: Return) {
     let sent = super::super::clock::drive(machine.settled()).await;
     assert_eq!(sent.len(), 2, "{case:?}: {}", actors.hub.explain().await);
     assert_eq!(
-        machine.after_drive().await.len(),
+        machine.after_actor_drive().await.len(),
         2,
         "{case:?}: late repeat"
     );

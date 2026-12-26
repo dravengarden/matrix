@@ -743,8 +743,18 @@ impl Machine {
     /// SQLite threads and the Unix socket need a chance to expose a late send
     /// before a restart or a person's next action can hide it.
     pub(super) async fn after_drive(&self) -> Vec<Delivered> {
+        self.real_quiet(Duration::from_millis(1_500)).await
+    }
+
+    /// Keep the last window of each actor Controller open for the full five
+    /// seconds. Actor delivery retries use wall time (one second, then two
+    /// more), so advancing Tokio alone would miss the second retry.
+    pub(super) async fn after_actor_drive(&self) -> Vec<Delivered> {
+        self.real_quiet(QUIET).await
+    }
+
+    async fn real_quiet(&self, quiet: Duration) -> Vec<Delivered> {
         let start = Instant::now();
-        let quiet = Duration::from_millis(1_500);
         while let Some(left) = quiet.checked_sub(start.elapsed()) {
             tokio::time::sleep(left).await;
         }

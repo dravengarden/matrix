@@ -472,7 +472,10 @@ fn check_move(to: &str, point: &str, actor: bool) {
             assert!(!hub.is_left_out(MOVED), "{case}");
             assert_eq!(items(&controller), waiting(), "{case}");
             drive(nothing_leaves(&machine, 0)).await;
-            assert!(machine.after_drive().await.is_empty(), "{case}: late send");
+            assert!(
+                machine.after_actor_drive().await.is_empty(),
+                "{case}: late send"
+            );
             controller.end(End::Crash).await;
         });
     }
@@ -483,7 +486,10 @@ fn check_move(to: &str, point: &str, actor: bool) {
         shifts(&controller, dir, other).await;
         assert_eq!(items(&controller), waiting());
         drive(nothing_leaves(&machine, 0)).await;
-        assert!(machine.after_drive().await.is_empty(), "sent after move");
+        assert!(
+            machine.after_actor_drive().await.is_empty(),
+            "sent after move"
+        );
         controller.end(End::Release).await;
     });
     gone(dir);
