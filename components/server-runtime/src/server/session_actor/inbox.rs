@@ -57,7 +57,10 @@ impl Ended {
                 from_seq: self.result.get(dispatch::FROM_SEQ).and_then(Value::as_u64),
             },
             _ if !leaves => Rule::Unconfirmed { epoch },
-            "not_applied" if says(dispatch::DROPPED) == Some(true) => Rule::Dropped { epoch },
+            "not_applied" if says(dispatch::DROPPED) == Some(true) => Rule::Dropped {
+                epoch,
+                retired: false,
+            },
             "not_applied" => Rule::Returned {
                 epoch,
                 keeps_request: says(dispatch::KEEPS_REQUEST).unwrap_or(true),
