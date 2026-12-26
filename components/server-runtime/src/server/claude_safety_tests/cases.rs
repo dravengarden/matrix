@@ -254,8 +254,7 @@ pub(super) async fn prompts_queued_before_the_trash_are_not_sent_after_the_resto
     // Each is tried as soon as it is due, and the Trash refuses a session meanwhile. So
     // both have to be back in the queue, not only out of the drafts.
     let waiting = |controller: &C| {
-        ["wakeup", "scheduled draft"]
-            .map(|text| <[usize; 3]>::from(controller.seen("other", text)))
+        ["wakeup", "scheduled draft"].map(|text| <[usize; 3]>::from(controller.seen("other", text)))
     };
     let queued = [[1, 0, 0]; 2];
     for _ in 0..500 {
