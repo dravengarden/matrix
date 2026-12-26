@@ -22,8 +22,9 @@ land. Preserve the SQL bytes, recovery checks and snapshot pins.
 
 `just structure-check` compares the SQL file set and hashes and checks
 `callers.txt` against Rust files naming `actor_ledger` outside the implementation
-and facade. Remove a path when its last reference goes away. New files must
-use the facade. The full gate runs the rustdoc comparison in
+and facade. Remove a path when its last reference goes away. Use the facade for new files. If it lacks a required operation, include
+the exact caller path in the same change and explain the need in review.
+The check rejects unlisted callers and obsolete entries. The full gate runs the rustdoc comparison in
 `just test-rust-sources`.
 
 Before counting API additions, cover writes without a turn, domain installation,
