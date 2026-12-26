@@ -106,7 +106,8 @@ async fn serve_as(dir: &Path, machine: &Machine, moves: bool, actors: bool) -> H
         opened.hub,
         SERVICE,
         Some(shutdown.clone()),
-        &[],
+        // Claude runs only on the Machine it is pinned to.
+        &[format!("claude-code={}", super::login::MACHINE)],
         Some(dir),
     )
     .await;

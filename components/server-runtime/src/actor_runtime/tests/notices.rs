@@ -404,34 +404,22 @@ impl Decides {
     }
 }
 
-/// Nothing is left to deliver, and no wake is waited for. A command that is refused
-/// again comes no third time: its session may refuse it for ever.
+/// Failed deliveries, and questions after a refusal.
+const COMES_AGAIN: &str = "kind='message' OR CAST(payload AS TEXT) LIKE '%\"again\"%'";
+
+/// Nothing is left to deliver, and no wake is waited for. What failed or was refused
+/// comes once more, but not what is refused again: a session may refuse for ever.
 pub(crate) async fn settle(host: &Host) -> Result<()> {
     let last = host.scalar("SELECT coalesce(max(id),0) FROM deliveries");
-    loop {
-        due_until(host, last)?;
-        if host.deliver_due().await? == 0 {
-            return Ok(());
-        }
-    }
+    let which = format!("kind='message' OR (id<={last} AND ({COMES_AGAIN}))");
+    let mut forward = Forward::default();
+    host.until_empty(|| forward.bring(host, &which)).await
 }
 
 /// Failed deliveries and refused commands come again now. Wakes that wait for
 /// a time stay.
 fn due_now(host: &Host) -> Result<()> {
-    due_until(host, i64::MAX)
-}
-
-/// Of the refused commands only those that were queued up to `last`.
-fn due_until(host: &Host, last: i64) -> Result<()> {
-    host.ledger().write(WriteClass::Control, move |home| {
-        home.db().execute(
-            "UPDATE deliveries SET due_at_ms=0 WHERE kind='message'
-                OR (id<=? AND CAST(payload AS TEXT) LIKE '%\"again\"%')",
-            [last],
-        )?;
-        Ok(())
-    })
+    Forward::default().bring(host, COMES_AGAIN)
 }
 
 /// The transcript settles only IDs of notices.

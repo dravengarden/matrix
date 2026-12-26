@@ -3,9 +3,10 @@
 //! revocation evidence for the account vault and each Machine replica.
 use super::{Account, Receipt, Registry};
 use crate::provider_account::ProviderAccountId;
+use crate::store::account_controls::{hold_on, ledger::HoldTables};
 use crate::store::observed_sql as sql;
 use crate::store::{StorageBackend, Store};
-use anyhow::{Result, ensure};
+use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
 const LOCK_OWNER: &str =
@@ -129,15 +130,29 @@ macro_rules! insert_portable_session {
     }};
 }
 
-/// The durable kill switch is checked on the owner's transaction, never
-/// via a second Store connection (which could deadlock on SQLite).
+/// The durable kill switch, on the owner's transaction. A second connection to the
+/// main Store could deadlock on SQLite. `$holds` is the place of the holds from before
+/// the transaction. Without it every account is refused once they have moved.
 macro_rules! observe_account_admitted {
-    ($tx:expr, $account:expr, $provider:expr) => {{
+    ($tx:expr, $account:expr, $provider:expr) => {
+        observe_account_admitted!(@, $provider, {
+            use crate::store::account_controls::ReadHold as _;
+            $tx.hold($account.as_str()).await?
+        })
+    };
+    ($holds:expr, $tx:expr, $account:expr, $provider:expr) => {
+        observe_account_admitted!(@, $provider, {
+            let Some(Ok(holds)) = &$holds else {
+                bail!("unavailable")
+            };
+            hold_on(holds, &mut *$tx, $account.as_str()).await?
+        })
+    };
+    (@, $provider:expr, $hold:expr) => {{
         let provider = $provider;
         if crate::provider_account::supports_account_controls(provider) {
-            use crate::store::account_controls::ReadHold as _;
             ensure!(
-                !$tx.hold($account.as_str()).await?.blocked()?,
+                !$hold.blocked()?,
                 if provider == "antigravity" {
                     "antigravity_account_blocked"
                 } else {
@@ -358,6 +373,11 @@ impl Store {
             | Use::Existing(_)
             | Use::Observe => {}
         }
+        // Before the transaction, see `hold_on`.
+        let holds = match &usage {
+            Use::Observe => Some(self.stay::<HoldTables>().await),
+            _ => None,
+        };
         macro_rules! admit { ($db:expr, $enroll_fn:path, $created_column:literal, $created_expr:literal, $backend:ident, $mirror:path) => {{
             let mut tx = sql::begin(&$db.pool).await?;
             let locked = sqlite_observe::query_origin(origin, sql::query(LOCK_OWNER)
@@ -392,7 +412,7 @@ impl Store {
                     }
                 }
                 Use::Observe => {
-                    observe_account_admitted!(tx, account, &registry.accounts[index].provider_id);
+                    observe_account_admitted!(holds, tx, account, &registry.accounts[index].provider_id);
                 }
                 Use::Existing(m) => {
                     let row = sql::query("UPDATE sessions SET id=id WHERE id=$1 AND COALESCE(owner_user_id,CASE WHEN required_policy_schema=1 THEN 'local' END)=$2 AND provider_account_id=$3 AND machine_id=$4 AND provider=$5 AND provider_version=$6 AND provider_generation_digest=$7 AND provider_auth_generation=$8")

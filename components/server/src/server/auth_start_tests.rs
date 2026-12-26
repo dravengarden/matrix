@@ -12,7 +12,13 @@ use crate::admin::{
 };
 use crate::core_security::ControllerLock;
 use crate::store::preferences::faults::KILL_AT;
-use crate::store::{ProductUser, ProductUserSession, Store, auth_file::AuthFile};
+use crate::store::{
+    DomainPlace, ProductUser, ProductUserSession, Store,
+    auth_file::AuthFile,
+    auth_switch::{ALLOWED_IN_A_TEST, Asked, Step},
+};
+
+use std::sync::atomic::Ordering;
 
 const ANN: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const ROOT: &str = "AUTH_START_ROOT";
@@ -79,6 +85,37 @@ impl Host {
         })
     }
 
+    /// A start in a process of its own that is killed there.
+    async fn start_dies_at(&self, point: &str) {
+        use std::os::unix::process::ExitStatusExt as _;
+        let name = module_path!().split_once("::").unwrap().1;
+        let status = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args([&format!("{name}::a_start_that_dies"), "--exact"])
+            .env(ROOT, &self.0)
+            .env(KILL_AT, point)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .await
+            .unwrap();
+        assert_eq!(status.signal(), Some(9), "{point}");
+    }
+
+    /// A Service in use in which somebody has asked for the move.
+    async fn asked(&self) {
+        self.in_use().await;
+        ALLOWED_IN_A_TEST.store(true, Ordering::Relaxed);
+        let started = self.start().await.unwrap();
+        started.ask(DomainPlace::Home).await.unwrap();
+        assert_eq!(
+            started.shown().await,
+            (DomainPlace::Main, Some(Step::Waiting))
+        );
+        assert_eq!(started.signed_in().await, (true, true));
+        started.stop().await;
+        assert!(!self.file().exists(), "it only asked");
+    }
+
     /// A statement on one of the files, without the Store.
     async fn count(&self, path: &std::path::Path, sql: &'static str) -> i64 {
         let options = sqlx::sqlite::SqliteConnectOptions::new().filename(path);
@@ -121,9 +158,8 @@ impl Host {
             .unwrap();
     }
 
-    /// A Service in use whose sign-ins have moved. The rows left behind would let
-    /// other people in.
-    async fn moved(&self) {
+    /// A Service in use with a user and an administrator who are signed in.
+    async fn in_use(&self) {
         let started = self.start().await.unwrap();
         let store = started.store();
         let user = ProductUser {
@@ -156,7 +192,11 @@ impl Host {
             .await
             .unwrap();
         started.stop().await;
+    }
 
+    /// Its sign-ins have moved. The rows left behind would let other people in.
+    async fn moved(&self) {
+        self.in_use().await;
         // Both wait for the lock of the database, so not on the runtime's thread.
         let (home, main) = (self.0.join("home"), self.main());
         tokio::task::spawn_blocking(move || {
@@ -209,6 +249,20 @@ impl Started {
         self.persistence.store.as_ref().unwrap()
     }
 
+    async fn ask(&self, to: DomainPlace) -> anyhow::Result<()> {
+        self.store().ask_sign_ins(to, None).await
+    }
+
+    async fn note(&self) -> Option<Asked> {
+        self.store().sign_ins_asked().await.unwrap()
+    }
+
+    /// Where the sign-ins are, and what became of the request.
+    async fn shown(&self) -> (DomainPlace, Option<Step>) {
+        let step = self.note().await.map(|asked| asked.step);
+        (self.store().sign_ins_place(), step)
+    }
+
     /// Whether the user and the administrator are still signed in.
     async fn signed_in(&self) -> (bool, bool) {
         let user = self.store().user_session_by_token_hash("made up").await;
@@ -243,6 +297,7 @@ impl Started {
 #[tokio::test]
 async fn a_start_that_dies() {
     if let Some(root) = std::env::var_os(ROOT) {
+        ALLOWED_IN_A_TEST.store(true, Ordering::Relaxed);
         let _ = Host(root.into()).start().await;
     }
 }
@@ -277,18 +332,7 @@ async fn a_start_after_a_restore_ends_every_sign_in_also_after_a_crash() {
         host.restore(&host.main()).await;
         host.restore(&host.file()).await;
         if crash {
-            use std::os::unix::process::ExitStatusExt as _;
-            let name = module_path!().split_once("::").unwrap().1;
-            let status = tokio::process::Command::new(std::env::current_exe().unwrap())
-                .args([&format!("{name}::a_start_that_dies"), "--exact"])
-                .env(ROOT, &host.0)
-                .env(KILL_AT, CRASH)
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-                .await
-                .unwrap();
-            assert_eq!(status.signal(), Some(9));
+            host.start_dies_at(CRASH).await;
             // The file is done, the main Store is not.
             let users = "SELECT count(*) FROM user_sessions";
             assert_eq!(host.count(&host.file(), users).await, 0);
@@ -340,4 +384,110 @@ async fn a_start_before_the_move_changes_nothing() {
     let marks = "SELECT (SELECT count(*) FROM agent_api_operations WHERE operation_id LIKE 'auth%')
         + (SELECT count(*) FROM sqlite_schema WHERE sql LIKE '%have moved to auth.sqlite3%')";
     assert_eq!(host.count(&host.main(), marks).await, 0);
+}
+
+/// Nobody signs in again, and one request is one move.
+#[tokio::test]
+async fn the_start_after_a_request_moves_the_sign_ins_and_keeps_them() {
+    let root = tempfile::tempdir().unwrap();
+    let host = Host(root.path().canonicalize().unwrap());
+    host.asked().await;
+    for _ in 0..2 {
+        let started = host.start().await.unwrap();
+        assert_eq!(started.shown().await, (DomainPlace::Home, Some(Step::Done)));
+        assert_eq!(started.signed_in().await, (true, true));
+        let note = started.note().await.unwrap();
+        assert_eq!(note.rows.unwrap()["user_sessions"], 1);
+        assert_eq!(note.reason, None);
+        // There is no way back with a command, and a repeat changes nothing.
+        assert!(started.ask(DomainPlace::Main).await.is_err());
+        started.ask(DomainPlace::Home).await.unwrap();
+        started.stop().await;
+    }
+}
+
+/// In both cases everybody is still signed in.
+#[tokio::test]
+async fn a_start_that_ends_during_the_move_is_tried_once() {
+    for (point, place, step) in [
+        ("after the sign-ins' note", DomainPlace::Main, Step::Stopped),
+        (
+            "before the sign-ins are found",
+            DomainPlace::Home,
+            Step::Done,
+        ),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let host = Host(root.path().canonicalize().unwrap());
+        host.asked().await;
+        host.start_dies_at(point).await;
+        for _ in 0..2 {
+            let started = host.start().await.unwrap();
+            assert_eq!(started.shown().await, (place, Some(step)), "{point}");
+            assert_eq!(started.signed_in().await, (true, true), "{point}");
+            started.stop().await;
+        }
+        assert_eq!(host.file().exists(), place == DomainPlace::Home);
+        // Who asks again gets another try.
+        let started = host.start().await.unwrap();
+        started.ask(DomainPlace::Home).await.unwrap();
+        started.stop().await;
+        let started = host.start().await.unwrap();
+        assert_eq!(started.shown().await, (DomainPlace::Home, Some(Step::Done)));
+        assert_eq!(started.signed_in().await, (true, true));
+        started.stop().await;
+    }
+}
+
+/// The release or the host does not allow it, or the main Store was restored from a
+/// backup with the request in it. The start goes on as before, and no later one tries.
+#[tokio::test]
+async fn a_start_refuses_a_request_that_does_not_hold_any_more() {
+    for restored in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let host = Host(root.path().canonicalize().unwrap());
+        host.asked().await;
+        if restored {
+            host.restore(&host.main()).await;
+        }
+        ALLOWED_IN_A_TEST.store(restored, Ordering::Relaxed);
+        for _ in 0..2 {
+            let started = host.start().await.unwrap();
+            assert_eq!(
+                started.shown().await,
+                (DomainPlace::Main, Some(Step::Refused))
+            );
+            assert_eq!(started.signed_in().await, (true, true));
+            let reason = started.note().await.unwrap().reason.unwrap();
+            let says = if restored {
+                "restored"
+            } else {
+                "rollback_release_unverified"
+            };
+            assert!(reason.contains(says), "{reason}");
+            started.stop().await;
+            ALLOWED_IN_A_TEST.store(true, Ordering::Relaxed);
+        }
+        assert!(!host.file().exists());
+    }
+}
+
+/// Nothing moves without a request, and one can be taken back.
+#[tokio::test]
+async fn a_request_that_is_refused_or_taken_back_moves_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    let host = Host(root.path().canonicalize().unwrap());
+    host.in_use().await;
+    let started = host.start().await.unwrap();
+    let refused = started.ask(DomainPlace::Home).await.unwrap_err();
+    assert_eq!(refused.to_string(), "rollback_release_unverified");
+    assert_eq!(started.shown().await, (DomainPlace::Main, None));
+    ALLOWED_IN_A_TEST.store(true, Ordering::Relaxed);
+    started.ask(DomainPlace::Home).await.unwrap();
+    started.ask(DomainPlace::Main).await.unwrap();
+    started.stop().await;
+    let started = host.start().await.unwrap();
+    assert_eq!(started.shown().await, (DomainPlace::Main, None));
+    started.stop().await;
+    assert!(!host.file().exists());
 }

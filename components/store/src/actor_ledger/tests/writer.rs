@@ -335,3 +335,108 @@ async fn a_stream_is_stored_while_a_backup_stops_background_work() -> Result<()>
     assert_eq!(ledger.collect_orphans()?, 0, "now the row keeps it");
     Ok(())
 }
+
+/// What `stalled_for` says once the writer has done what it has.
+fn quiet(ledger: &Ledger) -> bool {
+    let until = std::time::Instant::now() + Duration::from_secs(20);
+    while std::time::Instant::now() < until {
+        if ledger.stalled_for().is_zero() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    false
+}
+
+#[test]
+fn a_writer_that_does_not_commit_is_seen_without_asking_it() -> Result<()> {
+    let dir = tempdir()?;
+    let ledger = ledger(dir.path())?;
+    ledger.write(WriteClass::Control, |home| insert(home, b"a"))?;
+    assert!(quiet(&ledger), "an idle writer owes nothing");
+
+    // One job hangs. Nothing waits behind it, and nobody gets an answer.
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let other = ledger.clone();
+    let hangs = std::thread::spawn(move || {
+        other.write(WriteClass::Control, move |home| {
+            wait.recv().ok();
+            insert(home, b"b")
+        })
+    });
+    let until = std::time::Instant::now() + Duration::from_secs(20);
+    while ledger.stalled_for() < Duration::from_millis(60) {
+        assert!(std::time::Instant::now() < until, "nobody saw it");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    go.send(())?;
+    hangs.join().unwrap()?;
+    assert!(quiet(&ledger));
+    Ok(())
+}
+
+#[test]
+fn commits_that_all_fail_are_a_stall_and_the_first_good_one_ends_it() -> Result<()> {
+    let dir = tempdir()?;
+    let ledger = ledger(dir.path())?;
+    // As a full disk does it: the whole transaction is gone.
+    let fail = || {
+        let lost = ledger.write(WriteClass::Control, |home| {
+            home.db.execute_batch("ROLLBACK")?;
+            Ok(())
+        });
+        assert!(lost.is_err());
+    };
+    fail();
+    std::thread::sleep(Duration::from_millis(40));
+    fail();
+    std::thread::sleep(Duration::from_millis(5));
+    // The writer is idle now, and still nothing could be stored for that long.
+    assert!(ledger.stalled_for() >= Duration::from_millis(40));
+    ledger.write(WriteClass::Control, |home| insert(home, b"a"))?;
+    assert!(quiet(&ledger));
+    assert_eq!(bodies(&ledger)?, "a");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_write_that_must_not_wait_is_alone_or_refused() -> Result<()> {
+    let dir = tempdir()?;
+    let ledger = ledger(dir.path())?;
+    let ran = Arc::new(AtomicUsize::new(0));
+    let now = |body: &'static str| {
+        let ran = ran.clone();
+        ledger.core_now::<Rows, _>(move |tx| {
+            ran.fetch_add(1, Ordering::SeqCst);
+            tx.execute(
+                "INSERT INTO core_rows_log(body) VALUES(?)",
+                [body.as_bytes()],
+            )?;
+            anyhow::ensure!(body != "refused", "refused");
+            Ok(body)
+        })
+    };
+    // The writer can still be busy with the end of the write before.
+    let idle = async |body| {
+        loop {
+            match now(body).await {
+                Err(error) if error.is::<LedgerBusy>() => tokio::task::yield_now().await,
+                result => return result,
+            }
+        }
+    };
+    assert_eq!(idle("a").await?, "a");
+    assert_eq!(bodies(&ledger)?, "a", "durable once it returns");
+    assert_eq!(idle("refused").await.unwrap_err().to_string(), "refused");
+    assert_eq!(bodies(&ledger)?, "a");
+
+    // The writer works, and nothing waits.
+    let (release, holding) = hold(&ledger)?;
+    assert_eq!(ledger.waiting(), 0);
+    assert!(now("-").await.unwrap_err().is::<LedgerBusy>());
+    drop(release);
+    holding.join().unwrap()?;
+    assert_eq!(ran.load(Ordering::SeqCst), 2, "a refused one never ran");
+    assert_eq!(bodies(&ledger)?, "a");
+    Ok(())
+}
