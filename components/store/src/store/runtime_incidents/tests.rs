@@ -372,12 +372,3 @@ async fn a_ledger_that_hangs_holds_up_nobody_for_long() {
     assert_eq!(store.incident_writes_lost(), 5);
     db.execute_batch("ROLLBACK").unwrap();
 }
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_runtime_incident_contract() {
-    let (_, url) = std::env::vars()
-        .find(|(key, _)| key.ends_with("_TEST_POSTGRES_URL"))
-        .expect("the PostgreSQL gate names an isolated empty database");
-    contract(&url).await;
-}

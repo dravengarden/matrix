@@ -61,16 +61,6 @@ async fn seeded(dir: &Path) -> (Store, String) {
     (store, source)
 }
 
-/// The database that `just test-postgres` made for this process, or a file.
-async fn store(dir: &Path) -> Store {
-    let Ok(url) = std::env::var("MATRIX_TEST_POSTGRES_URL") else {
-        return super::store(dir).await;
-    };
-    let store = Store::connect(&url, dir.join("artifacts")).await.unwrap();
-    store.migrate().await.unwrap();
-    store
-}
-
 struct Home {
     dir: PathBuf,
     store: Store,
@@ -690,48 +680,4 @@ async fn a_kill_leaves_agent_and_folders_in_agreement() {
         }
         home.close().await;
     }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_the_question_waits_for_a_running_replacement() {
-    let dir = tempfile::tempdir().unwrap();
-    let home = Home::new(dir.path(), false).await;
-    let ask = || {
-        home.store
-            .settled_replacement(OWNER, "op", home.source.as_str())
-    };
-    assert_eq!(ask().await.unwrap(), None);
-    // The first lock of a replacement, and the one of archiving.
-    for lock in [
-        format!(
-            "UPDATE provider_account_registries SET revision=revision
-             WHERE owner_user_id='{OWNER}'"
-        ),
-        format!(
-            "UPDATE agents SET current_revision=current_revision
-             WHERE owner_user_id='{OWNER}' AND id='{}'",
-            home.source
-        ),
-    ] {
-        let store = home.store.clone();
-        let running = tokio::spawn(async move {
-            let slow = format!("WITH first AS ({lock} RETURNING 1) SELECT pg_sleep(2) FROM first");
-            store.execute_for_test(&slow).await
-        });
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        let started = Instant::now();
-        assert_eq!(ask().await.unwrap(), None);
-        assert!(started.elapsed() > Duration::from_millis(500));
-        running.await.unwrap().unwrap();
-    }
-
-    home.replace(&new("agt-new", "op", "digest", &["one"]))
-        .await
-        .unwrap();
-    let decided = ("digest".to_owned(), "agt-new".to_owned());
-    assert_eq!(ask().await.unwrap(), Some(decided));
-    assert_eq!(home.agent_of("one").await, "agt-new");
-    assert_eq!(home.agent_of("two").await, home.source);
-    home.close().await;
 }

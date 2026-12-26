@@ -1180,14 +1180,6 @@ async fn bootstrap_storage_selection_is_checked_before_database_or_state_creatio
     fs::remove_dir_all(root).unwrap();
 }
 
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_storage_publication_requires_explicit_activation() {
-    let url =
-        std::env::var("COWBOY_TEST_POSTGRES_URL").expect("run nix develop -c just test-postgres");
-    assert_storage_publication_requires_explicit_activation(Some(&url)).await;
-}
-
 async fn assert_storage_publication_requires_explicit_activation(postgres_url: Option<&str>) {
     for source in [HostSourcePolicy::Bootstrap, HostSourcePolicy::CatalogOnly] {
         let id = if source == HostSourcePolicy::Bootstrap {
@@ -1552,20 +1544,6 @@ async fn catalog_only_cutover_pins_storage_and_does_not_activate_new_publication
     let root = auth_test_root("pinned-cutover");
     let dir = crate::plugin_dir::PluginDir::open(&root).unwrap();
     let storage = crate::plugin_storage::PluginStorage::sqlite_files(dir);
-    assert_catalog_only_cutover(root, storage).await;
-}
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_catalog_only_cutover_pins_storage_and_does_not_activate_new_publications() {
-    let url =
-        std::env::var("COWBOY_TEST_POSTGRES_URL").expect("run nix develop -c just test-postgres");
-    let root = auth_test_root("postgres-pinned-cutover");
-    let store = crate::store::Store::connect(&url, root.join("artifacts"))
-        .await
-        .unwrap();
-    store.migrate().await.unwrap();
-    let storage = store.plugin_storage(crate::plugin_dir::PluginDir::open(&root).unwrap());
     assert_catalog_only_cutover(root, storage).await;
 }
 

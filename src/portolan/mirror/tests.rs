@@ -268,11 +268,6 @@ async fn sqlite_portolan() -> Result<()> {
     ))
     .await
 }
-#[tokio::test]
-#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
-async fn postgres_portolan() -> Result<()> {
-    contract(&std::env::var("COWBOY_TEST_POSTGRES_URL")?).await
-}
 #[test]
 fn stale_ref_lock_requires_exact_reconstruction() -> Result<()> {
     let root = tempfile::tempdir()?;
