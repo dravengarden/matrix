@@ -7,7 +7,7 @@
 
 use super::{StorageBackend, Store, sql};
 use anyhow::{Context as _, Result};
-pub(in crate::store) use moved::{MOVED, MovedWork, work_here};
+pub(in crate::store) use moved::{MOVED, MovedWork, all_in_ledger, work_here};
 
 mod leases;
 mod moved;

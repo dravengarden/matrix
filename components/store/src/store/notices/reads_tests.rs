@@ -386,7 +386,7 @@ async fn move_there(store: &Store, dir: &Path) -> Ledger {
     let reads = format!(r#"{{"schema":1,"readerSchema":{}}}"#, ledger_format::WORK);
     std::fs::write(&floor, reads).unwrap();
     let hold = store.hold_notices().unwrap();
-    let moved = store.move_notices_for_test(&hold, &home, &ledger, &floor);
+    let moved = store.move_with_open_for_test(&hold, &home, &ledger, &floor);
     moved.await.unwrap();
     ledger
 }

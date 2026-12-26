@@ -36,6 +36,8 @@ const START: Record<string, string> = {
   "tests/visual/app.ts": "visual\n",
   "ops/namespace-baseline.jsonl":
     '["W2-client","web/src/App.tsx",{"x":1}]\n["W1","src/lib.rs",{"x":1}]\n',
+  // `check-gate` sources it.
+  "tools/gate-memory.sh": readFileSync(join(import.meta.dir, "gate-memory.sh"), "utf8"),
 };
 
 function repository(more: Record<string, string> = {}) {
@@ -324,16 +326,19 @@ async function gate(r: Repository, env: Record<string, string>) {
   mkdirSync(scratch, { recursive: true });
   writeFileSync(calls, "");
   const programs: Record<string, string> = {
-    just: `echo "just $*" >>"${calls}"; for name; do [ "$name" != "\${FAIL:-}" ] || exit 1; done; [ -z "\${TOUCH:-}" ] || echo x >"$TOUCH"`,
+    just: `echo "just $*" >>"${calls}"; for name; do [ "$name" != "\${FAIL:-}" ] || { printf '%s\\n' "\${SAYS:-}"; exit 1; }; done; [ -z "\${TOUCH:-}" ] || echo x >"$TOUCH"`,
     cargo: `echo "cargo $*" >>"${calls}"`,
-    python3: `echo "python3 $*" >>"${calls}"`,
-    bash: `case "$1" in tools/gate-tmpdir.sh) echo "${scratch}";; tools/gate-cores.sh) echo 8;; *) exec "$REAL_BASH" "$@";; esac`,
+    // "-" is the memory monitor of a small slice, which stops with the gate.
+    python3: `[ "$1" != - ] || exec sleep 600; echo "python3 $*" >>"${calls}"`,
+    bash: `case "$1" in tools/gate-tmpdir.sh) echo "${scratch}";; tools/gate-cores.sh) echo 8;; tools/gate-*.test.sh) ;; *) exec "$REAL_BASH" "$@";; esac`,
     bun: `[ "$1" = tools/gate-scope.ts ] || exit 1; shift; exec "$REAL_BUN" "${join(root, "tools/gate-scope.ts")}" "$@"`,
   };
   const bash = Bun.which("bash") ?? "";
   for (const [name, line] of Object.entries(programs)) {
     writeFileSync(join(bin, name), `#!${bash}\n${line}\n`, { mode: 0o755 });
   }
+  writeFileSync(join(r.dir, "group"), "0::/\n");
+  writeFileSync(join(r.dir, "meminfo"), `MemTotal: ${env.MEMORY_GIB ?? 64}${"0".repeat(6)} kB\n`);
   const run = Bun.spawn([bash, script], {
     cwd: r.root,
     stdout: "pipe",
@@ -344,6 +349,9 @@ async function gate(r: Repository, env: Record<string, string>) {
       XDG_STATE_HOME: r.state,
       REAL_BASH: bash,
       REAL_BUN: process.execPath,
+      GATE_CGROUP_ROOT: r.dir,
+      GATE_CGROUP_FILE: join(r.dir, "group"),
+      GATE_MEMINFO: join(r.dir, "meminfo"),
       ...env,
     },
   });
@@ -354,6 +362,7 @@ async function gate(r: Repository, env: Record<string, string>) {
   const [head, tree] = r.git("rev-parse", "HEAD", "HEAD^{tree}").split("\n");
   return {
     status,
+    out,
     start: lines[0] ?? "",
     end: lines[1] ?? "",
     called: readFileSync(calls, "utf8").trimEnd().split("\n").sort(),
@@ -416,6 +425,62 @@ test("a gate that asks for web-only is full, and says why, for any other change"
   assert.match(dirty.end, /^GATE END: full gate passed, .*; not recorded; nothing skipped$/);
   assert.ok(dirty.called.includes("just test-rust-main"));
 }, 60_000);
+
+test("a gate on a small slice keeps its form, shows its lanes and stops its monitor", async () => {
+  const r = repository();
+  r.write("web/src/App.tsx", "new\n");
+  r.commit();
+  const small = { MEMORY_GIB: "20" };
+  const web = await gate(r, { ...WEB, ...small });
+  assert.equal(web.status, 0, web.out);
+  assert.match(web.end, /^GATE END: web-only gate passed, /);
+  assert.ok(!web.called.some((call) => /test-rust-(main|clock)|test-postgres/.test(call)));
+  const failed = await gate(r, { ...small, FAIL: "test-rust-main" });
+  assert.equal(failed.status, 1);
+  assert.match(failed.out, /^gate: serialized build lanes at /m);
+  assert.match(failed.out, /^\d+s test-rust-main \(exit 1\)$/m);
+  assert.match(failed.end, /^GATE END: full gate failed \(1\), /);
+}, 60_000);
+
+test("a failed gate ends with the tests that failed and why, each once", async () => {
+  const r = repository();
+  const at = (log: string) =>
+    log.slice(log.indexOf("GATE FAILED:")).trimEnd().split("\n").slice(0, -1);
+  const SAYS = [
+    "        PASS [   0.1s] (1/3) pkg a::passes",
+    "\u001b[31m        FAIL\u001b[0m [   1.824s] ( 2/3) pkg a::fails",
+    "    thread 'a::fails' (17) panicked at src/a.rs:7:5:",
+    "    assertion `left == right` failed: it   holds",
+    "test a::fails ... FAILED",
+    "     SIGKILL [   2.000s] ( 3/3) pkg a::killed",
+    "        FAIL [   1.824s] ( 2/3) pkg a::fails",
+  ].join("\n");
+  for (const env of [{}, { MEMORY_GIB: "20" }]) {
+    const rust = await gate(r, { ...env, SAYS, FAIL: "test-rust-clock" });
+    assert.deepEqual(at(rust.out), [
+      "GATE FAILED:",
+      "  lane test-rust-clock (exit 1)",
+      "  test-rust-clock: pkg a::fails",
+      "  test-rust-clock: at src/a.rs:7:5: assertion `left == right` failed: it holds",
+      "  test-rust-clock: pkg a::killed",
+    ]);
+  }
+  const FEW =
+    "(fail) a page > opens [81.39ms]\ntest b::fails ... FAILED\nFAIL: test_c (m.C.test_c)";
+  const post = await gate(r, { SAYS: FEW, FAIL: "test-postgres" });
+  assert.deepEqual(at(post.out), [
+    "GATE FAILED:",
+    "  lane test-postgres (exit 1)",
+    "  test-postgres: a page > opens",
+    "  test-postgres: b::fails",
+    "  test-postgres: test_c (m.C.test_c)",
+  ]);
+  const many = Array.from({ length: 45 }, (_, i) => `(fail) t${i}`).join("\n");
+  const web = at((await gate(r, { SAYS: many, FAIL: "test-web" })).out);
+  assert.equal(web.length, 43);
+  assert.equal(web.at(-1), "  test-web: and 5 more");
+  assert.ok(!(await gate(r, {})).out.includes("GATE FAILED"));
+}, 120_000);
 
 test("a gate that failed or whose checkout changed is not recorded", async () => {
   const r = repository();

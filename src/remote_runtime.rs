@@ -54,6 +54,7 @@ mod cache_events;
 mod departing_cleanup;
 mod hibernation;
 mod highwaters;
+mod interrupted_reload;
 mod subagent_delivery;
 #[cfg(test)]
 mod undelivered_replay_tests;
@@ -72,6 +73,8 @@ pub mod pump_observation;
 mod refused_start;
 mod repeats;
 mod reset_admission;
+#[cfg(test)]
+pub(crate) use reset_admission::tests::named_reload_fixture;
 mod reset_lifecycle;
 pub mod session_agent_advance;
 mod startup_watch;
@@ -266,6 +269,7 @@ pub struct Shared {
     /// sequence whose admission or call-notice settlement was retryable/unresolved.
     unresolved_highwater_floors: Mutex<HashMap<(String, String), u64>>,
     snapshot_admission: native_admission::SnapshotAdmission,
+    interrupted_reloads: interrupted_reload::Interrupted,
     notify: mpsc::UnboundedSender<()>,
     pump_observation: pump_observation::PumpObservation,
     command_counter: AtomicU64,
@@ -426,6 +430,7 @@ impl RemoteRuntime {
                 highwaters: Mutex::new(Arc::new(RuntimeHighwaters::new())),
                 unresolved_highwater_floors: Mutex::new(HashMap::new()),
                 snapshot_admission: native_admission::SnapshotAdmission::default(),
+                interrupted_reloads: interrupted_reload::Interrupted::default(),
                 notify,
                 pump_observation: pump_observation::PumpObservation::default(),
                 command_counter: AtomicU64::new(seed_counter()),
@@ -538,6 +543,7 @@ impl RemoteRuntime {
                 highwaters: Mutex::new(Arc::new(RuntimeHighwaters::new())),
                 unresolved_highwater_floors: Mutex::new(HashMap::new()),
                 snapshot_admission: native_admission::SnapshotAdmission::default(),
+                interrupted_reloads: interrupted_reload::Interrupted::default(),
                 notify,
                 pump_observation: pump_observation::PumpObservation::default(),
                 command_counter: AtomicU64::new(seed_counter()),
@@ -676,10 +682,24 @@ impl RemoteRuntime {
                     return;
                 }
                 runtime.recover_stalled_startups(&mut watch, tokio::time::Instant::now());
+                runtime.settle_interrupted_reloads(Duration::ZERO);
                 runtime.refresh_pending_delivery();
                 runtime.refresh_wrap_up_steering();
             }
         });
+    }
+
+    /// Have the pump look at them, as if `later` had passed already. See
+    /// [`interrupted_reload`].
+    pub fn settle_interrupted_reloads(&self, later: Duration) {
+        self.shared.interrupted_reloads.ask(later);
+        let _ = self.shared.notify.send(());
+    }
+
+    /// Whether the pump has not looked yet.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn interrupted_reloads_asked(&self) -> bool {
+        self.shared.interrupted_reloads.asked()
     }
 
     /// Content-free reader-stage evidence when the local runtime tunnel stalls.
@@ -2054,6 +2074,7 @@ async fn connection_manager(
         shared.withheld_events.lock().clear();
         shared.stored_acks.lock().clear();
         shared.pending_inventory.lock().clear();
+        shared.interrupted_reloads.disconnected();
         notice_recovery::set_connected(&shared, false);
         if shared.shutdown.load(Ordering::Acquire) {
             return;
@@ -2104,6 +2125,7 @@ async fn connected(
     pump_observation::observe_phase!(pump, "send_pending", send_pending(shared, &mut writer))?;
     let mut heartbeat = tokio::time::interval(Duration::from_secs(10));
     let mut btw = btw::Attached::new(shared);
+    let mut reload_waits = interrupted_reload::Waits::default();
     let mut last_broker_frame = tokio::time::Instant::now();
     loop {
         tokio::select! {
@@ -2145,6 +2167,10 @@ async fn connected(
                 pump_observation::observe_phase!(pump, "send_pending", send_pending(shared, &mut writer))?;
                 pump_observation::observe_phase!(pump, "heartbeat_write", write_broker_frame(&mut writer, &Frame::Heartbeat))?;
             }
+        }
+        // Only once everything the Machine said is read.
+        if !ingress.has_backlog() {
+            interrupted_reload::settle_when_asked(shared, &mut reload_waits);
         }
     }
 }

@@ -110,7 +110,7 @@ async fn real_rows_move_there_and_back_unchanged() {
             let ledger = Connection::open(state(dir).join("home.sqlite3")).unwrap();
             let count: i64 = ledger.query_row(pending, [], |row| row.get(0)).unwrap();
             println!("trial {count} pushes wait in the ledger");
-        } else {
+        } else if BACK.contains(&domain) {
             let started = Instant::now();
             let back = server.domains.move_to(domain, Target::Main).await.unwrap();
             assert!(back.is_ok(), "{domain:?} did not come back");

@@ -350,8 +350,7 @@ fn nobody_sends_an_unconfirmed_notice_again() {
     world
         .give(Command::NoTrace {
             epoch: 1,
-            absent: vec!["a".into()],
-        })
+            left_as: vec!["a".into()], absent: vec!["a".into()], })
         .unwrap();
     assert_eq!(world.said("a"), [], "it stays unconfirmed as a draft");
     world.tell("a");
@@ -801,8 +800,7 @@ proptest! {
                 Step::Unconfirmed => world.give(Command::Unconfirmed { epoch: epoch.unwrap_or(0) }),
                 Step::NoTrace => world.give(Command::NoTrace {
                     epoch: epoch.unwrap_or(0),
-                    absent: on_its_way.into_iter().collect(),
-                }),
+                    left_as: on_its_way.iter().cloned().collect(), absent: on_its_way.into_iter().collect(), }),
                 Step::Over => world.give(Command::Over { epoch }),
                 Step::Pause(on) => world.give(Command::Pause { on: *on }),
                 Step::Clear => {

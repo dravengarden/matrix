@@ -11,6 +11,7 @@ use crate::store::{
     TrashIdleResult,
     library::{
         marks as library_marks,
+        side::HomeLibrary,
         trash::{Sessions, open_operation},
     },
 };
@@ -25,6 +26,18 @@ pub(super) async fn quiet(server: &Server) {
     let ended = tokio::time::timeout(Duration::from_secs(20), ended).await;
     ended.expect("sessions stay held");
     assert_eq!(ledger.read(open_operation).unwrap(), None);
+}
+
+/// A move goes on without whoever asked, and has the library until it has ended. Before
+/// its record nothing else tells of it.
+async fn ended(library: &Arc<HomeLibrary>, idle: usize) {
+    let ended = async {
+        while Arc::strong_count(library) > idle {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let ended = tokio::time::timeout(Duration::from_secs(20), ended).await;
+    ended.expect("the move ends");
 }
 
 /// Today's server and one that has moved get the same requests.
@@ -129,6 +142,8 @@ async fn a_refusal_of_either_side_holds_and_moves_nothing() {
     twins(old_dir.path(), dir.path()).await;
     let server = Server::start(dir.path()).await;
     move_contents(&server, dir.path()).await.unwrap();
+    let library = server.store.library_home().await.unwrap().unwrap();
+    let idle = Arc::strong_count(&library);
     let before = (marks(dir.path()), ledger_folders(&server.home).await);
     let refused = ask(&server, "z", "ghost").await.unwrap();
     assert_eq!(refused, TrashIdleResult::SessionRefused("ghost".into()));
@@ -142,7 +157,7 @@ async fn a_refusal_of_either_side_holds_and_moves_nothing() {
     for wait in 0..20 {
         let asked = tokio::time::timeout(Duration::from_millis(wait), ask(&server, "z", "f"));
         let answered = asked.await.is_ok();
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        ended(&library, idle).await;
         quiet(&server).await;
         let now = (marks(dir.path()), ledger_folders(&server.home).await);
         if now != before {

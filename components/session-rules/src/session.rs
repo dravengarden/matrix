@@ -544,6 +544,8 @@ pub enum Command {
         epoch: u64,
         /// The message IDs under which nothing was found.
         absent: Vec<String>,
+        /// Those that were certainly its own when it left.
+        left_as: Vec<String>,
     },
     /// The prompt of `epoch` never reached the agent, but its turn seemed over
     /// and the item is gone. The caller has its text and has checked that it
@@ -566,7 +568,7 @@ pub enum Command {
         origin: Option<Origin>,
     },
     /// The agent shows the prompt that left under this message ID, as one of
-    /// `origin`. Its recovery draft goes, unless somebody changed it or holds it.
+    /// `origin` if that is still known. Its recovery draft goes, unless somebody changed it or holds it.
     Shown {
         cmid: String,
         origin: Option<Origin>,
@@ -1006,7 +1008,11 @@ impl Turn<'_> {
             } => self.returned(epoch, keeps_request, passes, reason),
             Command::Dropped { epoch } => self.never_leaves(epoch),
             Command::Unconfirmed { epoch } => self.unconfirmed(epoch),
-            Command::NoTrace { epoch, absent } => self.no_trace(epoch, &absent),
+            Command::NoTrace {
+                epoch,
+                absent,
+                left_as,
+            } => self.no_trace(epoch, &absent, left_as),
             Command::CameBack {
                 epoch,
                 new,

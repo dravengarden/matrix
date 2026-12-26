@@ -397,7 +397,7 @@ impl Hub {
         target: &crate::provider_account::NativeProfileReceipt,
         behavior: &ProviderBehaviorContract,
     ) -> Result<(), String> {
-        {
+        let ended = {
             let mut sessions = self.inner.sessions.lock();
             let session = sessions
                 .get_mut(&expected.id)
@@ -451,8 +451,11 @@ impl Hub {
             session.config_previews.initial = None;
             session.provider_generation_missing = false;
             session.lifecycle_epoch = session.lifecycle_epoch.wrapping_add(1);
+            self.provider_reload_operation(&expected.id)
+        };
+        if let Some(ended) = ended {
+            self.clear_provider_reload_rollback(&expected.id, &ended);
         }
-        self.clear_provider_reload_rollback(&expected.id);
         self.broadcast_session(&expected.id);
         Ok(())
     }
@@ -466,7 +469,7 @@ impl Hub {
         after_rejected_launch: bool,
         carry: Option<&NamedReleaseCarry>,
     ) -> Result<(), String> {
-        let meta = {
+        let (meta, ended) = {
             let mut sessions = self.inner.sessions.lock();
             let session = sessions
                 .get_mut(&expected.id)
@@ -486,9 +489,12 @@ impl Hub {
             session.provider_generation_missing = false;
             session.config_previews.initial = None;
             session.lifecycle_epoch = session.lifecycle_epoch.wrapping_add(1);
-            session.meta.clone()
+            let ended = self.provider_reload_operation(&expected.id);
+            (session.meta.clone(), ended)
         };
-        self.clear_provider_reload_rollback(&expected.id);
+        if let Some(ended) = ended {
+            self.clear_provider_reload_rollback(&expected.id, &ended);
+        }
         if let Some(tx) = self.inner.store_tx.as_ref() {
             let _ = tx.send(StoreWrite::ReloadProvider(Box::new(meta)));
         }
@@ -509,7 +515,7 @@ impl Hub {
         automatic: bool,
         carry: Option<&NamedReleaseCarry>,
     ) -> Result<(), String> {
-        let (rollback_key, rollback_value, resumes) = {
+        let resumes = {
             let mut sessions = self.inner.sessions.lock();
             let session = sessions
                 .get_mut(&expected.id)
@@ -549,6 +555,8 @@ impl Hub {
             // Auth generation owns the native runtime home. Never replace it
             // with the active installation's credential generation here.
             candidate.status = Status::Starting;
+            // Until all of the record is there, see `clear_provider_reload_rollback`.
+            let mut slots = self.inner.provider_reload_rollbacks.lock();
             let (commit_ack, commit) = if let Some(tx) = self.inner.store_tx.as_ref() {
                 let (ack_id, rx) = self.inner.store_acks.allocate();
                 // Commit the rollback intent and target release pin in ONE
@@ -574,27 +582,21 @@ impl Hub {
             } else {
                 (None, Commit::Confirmed)
             };
+            slots.insert(
+                expected.id.clone(),
+                ProviderReloadRollbackSlot::new(rollback, commit, commit_ack),
+            );
+            // Mirror the rollback setting into Hub's in-memory settings cache
+            // without enqueuing a second PutSetting (persistence rides inside the
+            // atomic ReloadProviderWithRollback transaction above).
+            (self.inner.settings.lock()).insert(rollback_key, rollback_value);
+            drop(slots);
             session.meta = candidate;
             session.config_previews.initial = None;
             session.lifecycle_epoch = session.lifecycle_epoch.wrapping_add(1);
             self.tell_actor(&expected.id, session::Command::Reloading);
-            self.inner.provider_reload_rollbacks.lock().insert(
-                expected.id.clone(),
-                ProviderReloadRollbackSlot::new(rollback, commit, commit_ack),
-            );
-            (
-                rollback_key,
-                rollback_value,
-                current_context_has_user_message(session),
-            )
+            current_context_has_user_message(session)
         };
-        // Mirror the rollback setting into Hub's in-memory settings cache
-        // without enqueuing a second PutSetting (persistence rides inside the
-        // atomic ReloadProviderWithRollback transaction above).
-        self.inner
-            .settings
-            .lock()
-            .insert(rollback_key, rollback_value);
         self.push(
             &expected.id,
             Event::Lifecycle {
@@ -843,10 +845,13 @@ impl Hub {
                 .provider_behavior
                 .clone_from(&launch.provider_behavior);
             let abandoned_update = session.meta.provider_update.take();
-            (session.meta.clone(), abandoned_update)
+            let ended = self.provider_reload_operation(&worker.session_id);
+            (session.meta.clone(), abandoned_update, ended)
         };
-        let (reconciled, abandoned_update) = reconciled;
-        self.clear_provider_reload_rollback(&worker.session_id);
+        let (reconciled, abandoned_update, ended) = reconciled;
+        if let Some(ended) = ended {
+            self.clear_provider_reload_rollback(&worker.session_id, &ended);
+        }
         if let Some(update) = abandoned_update {
             let elapsed_ms = now_ms().saturating_sub(update.started_at_ms);
             tracing::warn!(

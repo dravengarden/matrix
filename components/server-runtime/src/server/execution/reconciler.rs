@@ -53,8 +53,8 @@ async fn pass(state: &Arc<AppState>, shutdown: &tokio::sync::watch::Receiver<boo
         // waits safely for it, and a later pass finishes the worker move.
         let replaced = {
             let fences = state.plugin_lifecycle_fences.read();
-            (!provider_fenced(state, &meta.id, &fences) && idle_now(state, &meta.id))
-                .then(|| state.supervisor.recover_execution_handoff(&meta.id, intent))
+            let idle = || !provider_fenced(state, &meta.id, &fences) && idle_now(state, &meta.id);
+            (state.supervisor).recover_idle_execution(&meta.id, intent, idle)
         };
         match replaced {
             None => {}

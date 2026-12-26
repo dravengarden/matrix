@@ -85,7 +85,14 @@ async fn a_late_echo_takes_back_the_draft_that_nobody_changed() {
         let epoch = state(&actors.host, "s").sent.unwrap().epoch;
         let absent = actors.hub.hub().actor_view("s").unwrap().way.unwrap();
         let absent = absent.sought;
-        let gone = decide(Rule::NoTrace { epoch, absent }, None);
+        let gone = decide(
+            Rule::NoTrace {
+                epoch,
+                left_as: absent.clone(),
+                absent,
+            },
+            None,
+        );
         give(&actors.host, "s", "gone", &gone).await;
         let id = state(&actors.host, "s").drafts[0].id.clone();
         if edited {
@@ -207,6 +214,9 @@ async fn a_prompt_whose_worker_is_missing_after_a_reconnect_becomes_one_draft() 
                 1,
                 "claude {claude}: sent again"
             );
+            if claude {
+                forget_dispatches(&actors);
+            }
             // The worker was there after all.
             if missing {
                 machine.rejoin_worker("s");
@@ -216,6 +226,20 @@ async fn a_prompt_whose_worker_is_missing_after_a_reconnect_becomes_one_draft() 
             assert_eq!(machine.settled().await.len(), 1, "claude {claude}");
             actors.end(End::Release).await;
         }
+    }
+}
+
+/// So many prompts left since then that the Hub knows none of before.
+fn forget_dispatches(actors: &Actors) {
+    let (hub, by) = (
+        actors.hub.hub(),
+        crate::prompt_origin::DeliveryOrigin::Owner,
+    );
+    for n in 0.. {
+        if hub.prompt_dispatch_record("s", "a").is_none() {
+            return;
+        }
+        hub.record_prompt_dispatch("s", format!("later-{n}"), by.clone(), by.clone(), n);
     }
 }
 
@@ -244,7 +268,14 @@ async fn a_late_echo_under_the_id_of_the_attempt_takes_back_the_draft() {
     assert_eq!(sent[0].id, attempt);
     let absent = actors.hub.hub().actor_view("s").unwrap().way.unwrap();
     let absent = absent.sought;
-    let gone = decide(Rule::NoTrace { epoch, absent }, None);
+    let gone = decide(
+        Rule::NoTrace {
+            epoch,
+            left_as: absent.clone(),
+            absent,
+        },
+        None,
+    );
     give(&actors.host, "s", "gone", &gone).await;
     assert_eq!(kept(&actors).len(), 1);
     machine.echo("s", &attempt, "a");

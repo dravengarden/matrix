@@ -138,7 +138,11 @@ fn happens(session: &Held, n: usize, generation: &mut u64) -> Rule {
         9 => {
             let sent = session.sent.as_ref();
             let absent = sent.map(|sent| sought("s", 1, sent)).unwrap_or_default();
-            Rule::NoTrace { epoch, absent }
+            Rule::NoTrace {
+                epoch,
+                left_as: absent.clone(),
+                absent,
+            }
         }
         10 => {
             *generation += 1;
