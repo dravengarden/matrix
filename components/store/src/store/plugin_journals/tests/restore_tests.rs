@@ -1,7 +1,5 @@
-//! Pending the shared ledger_place::Settle implementation for Tables.
-//! Use the shared review and commit points, never a journal-specific decision.
 use super::*;
-use crate::store::ledger_place::Keep;
+use crate::store::ledger_place::choice_tests::{Restored, a_choice_always_works};
 
 const BACKUP: &str = "before.sqlite";
 
@@ -19,14 +17,14 @@ async fn restored(dir: &Path) -> Host {
 }
 
 async fn choose(host: &Host, keep: Keep, seen: &str) -> Result<()> {
-    host.store.settle::<Tables>(keep, seen, &()).await
+    host.store.settle_plugin_journals(keep, seen).await
 }
 
 async fn refused(host: &Host) -> String {
     assert!(read(&host.store, &host.ledger).await.is_err());
     assert!(host.there().await.is_err());
     assert!(host.back().await.is_err());
-    let shown = host.store.doubt::<Tables>(&()).await.unwrap().unwrap();
+    let shown = host.store.plugin_journals_doubt().await.unwrap().unwrap();
     shown["accept"].as_str().unwrap().to_owned()
 }
 
@@ -81,25 +79,24 @@ async fn a_home_without_the_move_can_be_paired_to_newer_main() {
 async fn a_changed_digest_or_witness_refuses_the_choice() {
     let dir = tempfile::tempdir().unwrap();
     let host = Host::open(dir.path()).await;
-    let expected = host.seed().await;
+    host.seed().await;
     backup(&host, dir.path());
     host.there().await.unwrap();
     drop(host);
     let old = restored(dir.path()).await;
     let seen = refused(&old).await;
-    old.db
-        .execute(
-            "UPDATE plugin_uninstall_operations SET updated_at_ms=updated_at_ms+1",
-            [],
-        )
+    old.ledger
+        .core::<Tables, _>(WriteClass::Control, Rows::finish_for_test)
+        .await
         .unwrap();
+    let expected = old.ledger.read(|db| Tables::read(db)?.decode()).unwrap();
     assert!(choose(&old, Keep::Main, &seen).await.is_err());
     let changed = refused(&old).await;
     assert_ne!(seen, changed);
     old.ledger
         .core::<Tables, _>(WriteClass::Control, |tx| {
             tx.execute(
-                "UPDATE core_plugin_journals_pair SET token=lower(hex(randomblob(16)))",
+                "UPDATE core_plugin_journals_moved SET generation=lower(hex(randomblob(16)))",
                 [],
             )?;
             Ok(())
@@ -120,21 +117,24 @@ async fn reviewed_choice_accepts_either_version_of_the_same_operation() {
         let host = Host::open(dir.path()).await;
         let main = host.seed().await;
         backup(&host, dir.path());
-        // Prepare the newer version before import because the dark Home has
-        // no operation writer. Both files retain the very same operation ID.
-        let open = fixture("open");
-        host.store
-            .recover_plugin_uninstalls(&open.service_id)
+        host.there().await.unwrap();
+        host.ledger
+            .core::<Tables, _>(WriteClass::Control, Rows::finish_for_test)
             .await
             .unwrap();
         let home = read(&host.store, &host.ledger).await.unwrap();
         assert_ne!(main.uninstalls, home.uninstalls);
         assert!(main.uninstalls.keys().eq(home.uninstalls.keys()));
-        host.there().await.unwrap();
         drop(host);
 
         let old = restored(dir.path()).await;
         let seen = refused(&old).await;
+        let shown = old.store.plugin_journals_doubt().await.unwrap().unwrap();
+        for side in ["main", "home"] {
+            let lost = shown[side]["loses"].as_array().unwrap();
+            assert_eq!(lost.len(), 1);
+            assert_eq!(lost[0]["id"], fixture("open").operation_id);
+        }
         choose(&old, keep, &seen).await.unwrap();
         let expected = if keep == Keep::Home { &home } else { &main };
         old.check(expected, keep == Keep::Home).await;
@@ -154,6 +154,7 @@ async fn restore_child() {
     let (home, seen): (bool, String) =
         serde_json::from_slice(&std::fs::read(dir.join("review")).unwrap()).unwrap();
     let side = if home { Keep::Home } else { Keep::Main };
+    assert_eq!(refused(&host).await, seen);
     choose(&host, side, &seen).await.unwrap();
 }
 
@@ -192,11 +193,27 @@ async fn a_killed_choice_resumes_only_the_reviewed_repair() {
         assert_eq!(status.signal(), Some(9), "{point}");
         let old = restored(dir.path()).await;
         let reviewed = refused(&old).await;
-        let shown = old.store.doubt::<Tables>(&()).await.unwrap().unwrap();
+        let shown = old.store.plugin_journals_doubt().await.unwrap().unwrap();
         assert_eq!(shown["last_choice"]["keep"], serde_json::json!(keep));
         choose(&old, keep, &reviewed).await.unwrap();
         old.check(&expected, keep == Keep::Home).await;
         old.back().await.unwrap();
         old.check(&expected, false).await;
     }
+}
+
+#[tokio::test]
+async fn a_person_can_choose_either_side_after_an_operation_finished() {
+    a_choice_always_works(&Restored::<Tables> {
+        main: |store| {
+            Box::pin(async move {
+                store.begin_plugin_uninstall(&fixture("open")).await?;
+                Ok(())
+            })
+        },
+        later: Rows::finish_for_test,
+        also_reads: &[],
+        with: || (),
+    })
+    .await;
 }

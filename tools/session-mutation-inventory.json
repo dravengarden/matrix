@@ -2111,7 +2111,6 @@
   },
   "components/store/src/store/plugin_journals.rs": {
     "call:move_domain": 1,
-    "call:set_mark": 1,
     "call:stage_objects": 1
   },
   "components/store/src/store/plugin_operations.rs": {

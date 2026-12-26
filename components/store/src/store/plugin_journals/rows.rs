@@ -123,6 +123,24 @@ impl Rows {
             .collect()
     }
 
+    // Show identities and phases, never the serialized intents or receipts.
+    // A replacement under the same ID also loses the old version.
+    pub(super) fn describe(&self, kept: Option<&Self>) -> Vec<Value> {
+        let mut facts = Vec::new();
+        for (index, rows) in self.0.iter().enumerate() {
+            for (id, row) in rows {
+                if kept.is_some_and(|other| other.0[index].get(id) == Some(row)) {
+                    continue;
+                }
+                facts.push(serde_json::json!({
+                    "journal": NAMES[index], "id": id, "phase": row["phase"],
+                    "updated_at_ms": row["updated_at_ms"],
+                }));
+            }
+        }
+        facts
+    }
+
     pub(super) fn digest(&self) -> Result<String> {
         Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(self)?)))
     }
@@ -188,5 +206,28 @@ impl Rows {
             "plugin journal evidence missing or changed"
         );
         Ok(rows)
+    }
+}
+
+#[cfg(test)]
+impl Rows {
+    // Model the receipt of the same operation after the move. Preserve the
+    // CAS-backed intent, which is null only in the ledger's inline body.
+    pub(super) fn finish_for_test(tx: &CoreTx<'_, Tables>) -> Result<()> {
+        use crate::store::ledger_place::Domain as _;
+        let mut rows = Tables::read(tx)?;
+        let id = crate::plugin_operation::fixture("open").operation_id;
+        rows.0[2].get_mut(&id).context("missing open operation")?["phase"] =
+            Value::from("completed");
+        tx.execute(
+            "UPDATE core_plugin_journals_rows SET body=json_set(body,'$.phase','completed')
+            WHERE journal='plugin_uninstall_operations' AND id=?",
+            [&id],
+        )?;
+        tx.execute(
+            "UPDATE core_plugin_journals_moved SET digest=?",
+            [rows.digest()?],
+        )?;
+        Ok(())
     }
 }

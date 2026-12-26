@@ -2,7 +2,7 @@ use std::{os::unix::process::ExitStatusExt as _, path::PathBuf};
 
 use super::*;
 use crate::{
-    actor_ledger::{HomeWriter, RecoveryEvidence, Startup},
+    actor_ledger::{HomeWriter, RecoveryEvidence, Startup, WriteClass},
     machine_protocol::plugin_install::{InstallOutcome, InstallPhase, InstallUncertainty},
     plugin_operation::{
         Actor, fixture,
@@ -274,8 +274,6 @@ async fn kill_at_each_step_then_reopen_both_files() {
             vec!["before the main commit", "after the main commit"]
         } else {
             vec![
-                "after fences",
-                "before pairing",
                 "before the mark",
                 "between the first marks",
                 "after the mark",
@@ -320,5 +318,4 @@ async fn kill_at_each_step_then_reopen_both_files() {
     }
 }
 
-// Register tests/restore_tests.rs with the shared ledger_place::Settle
-// implementation. The offline move alone must continue to refuse mismatches.
+mod restore_tests;
