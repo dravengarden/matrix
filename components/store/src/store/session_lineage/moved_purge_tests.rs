@@ -13,7 +13,7 @@ use crate::{
     digest::hex_sha256,
     ledger_format::LedgerState,
     store::{
-        by_session::model_tests::NoteTables,
+        by_session::{Places, model_tests::NoteTables},
         ledger_place::model_tests::ModelTables,
         preferences::faults::KILL_AT,
         session_lineage::worktree_deletions::Evidence,
@@ -877,4 +877,56 @@ async fn a_sweep_finishes_an_open_purge() {
     store.open_session_ledger(&ledger);
     assert_eq!(store.finish_open_purges().await.unwrap(), 1);
     is_purged(dir, &ledger, "by the sweep");
+}
+
+/// Whatever keeps one session, the others go on.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_refused_session_does_not_stop_the_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    seed(dir).await;
+    let (store, ledger) = (start(dir).await, ledger(dir).await);
+    store.connect_by_session(&ledger, &state(dir));
+    store.open_session_ledger(&ledger);
+    ledger.install_core::<NoteTables>().unwrap();
+    ledger.install_core::<Places>().unwrap();
+    let rows_of = |tx: &CoreTx<'_, NoteTables>| {
+        for id in ["a-kept", "b-goes"] {
+            tx.execute(
+                "INSERT INTO core_notes_deliveries VALUES(?1,?1,'done')",
+                [id],
+            )?;
+            tx.execute(
+                "INSERT INTO core_by_session_places VALUES('notes',?,'home','g',NULL)",
+                [id],
+            )?;
+        }
+        Ok(tx.execute_batch(
+            "CREATE TRIGGER core_notes_keep BEFORE DELETE ON core_notes_deliveries
+             WHEN OLD.session_id='a-kept' BEGIN SELECT RAISE(ABORT,'it is open'); END",
+        )?)
+    };
+    ledger.core(WriteClass::Control, rows_of).await.unwrap();
+    for id in ["a-kept", "b-goes"] {
+        let purged =
+            format!("INSERT INTO session_purges(session_id,purged_at_ms) VALUES('{id}',1)");
+        store.execute_for_test(&purged).await.unwrap();
+    }
+    let error = store.forget_purged_session_rows().await.unwrap_err();
+    assert!(format!("{error:#}").contains("it is open"), "{error:#}");
+    let left = "SELECT 'row', session_id FROM core_notes_deliveries";
+    let left = ledger.read(|db| Ok(rows(db, left))).unwrap();
+    assert_eq!(left, ["row a-kept"]);
+
+    // A purge that was decided, and whose note this release cannot read, comes first.
+    let failed = faults::failing_at("after the purge commit", purge(&store, &ledger));
+    assert!(failed.await.is_err());
+    let unreadable = |tx: &Tx<'_>| {
+        let row = "INSERT INTO core_purge_sessions VALUES('a-kept',1,'d',1,'{\"new\":1}',1)";
+        Ok(tx.execute(row, [])?)
+    };
+    ledger.core(WriteClass::Control, unreadable).await.unwrap();
+    assert_eq!(store.finish_open_purges().await.unwrap(), 1);
+    assert!(ledger_rows(&ledger).contains(&"purge a-kept 1".to_owned()));
+    assert!(ledger_rows(&ledger).contains(&format!("purge {S} 0")));
 }

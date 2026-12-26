@@ -156,50 +156,72 @@ impl Store {
         self.forget_purged_in_copies().await.and(forgotten)
     }
 
+    /// What stops one session or one domain does not stop the others. The last error comes
+    /// back once all of them had their turn.
     async fn forget_purged_in_domains(&self) -> Result<usize> {
-        let mut forgotten = 0;
+        let (mut forgotten, mut failed) = (0, None);
         for domain in DOMAINS {
-            let Some((_stay, ledger)) = (domain.open)(self) else {
-                continue;
-            };
-            let look = ledger.clone();
-            let mut sessions = spawn_blocking(move || look.read(domain.sessions)).await??;
-            if domain.marks {
-                sessions.extend(self.marked_sessions(domain.name).await?);
-                sessions.sort_unstable();
-                sessions.dedup();
-            }
-            let missing = self.missing_sessions(sessions).await?;
-            if !missing.unknown.is_empty() {
-                tracing::warn!(
-                    domain = domain.name,
-                    sessions = missing.unknown.len(),
-                    "the ledger has rows of sessions that are missing without a purge; they stay"
-                );
-            }
-            if missing.purged.is_empty() {
-                continue;
-            }
-            let purged: BTreeSet<String> = missing.purged.into_iter().collect();
-            let gone = ledger
-                .core::<SessionTables, _>(WriteClass::Control, move |tx| {
-                    let mut gone = BTreeSet::new();
-                    for session in purged {
-                        if !lives_here(tx, &session)? {
-                            (domain.forget)(tx, &session)?;
-                            gone.insert(session);
-                        }
-                    }
-                    Ok(gone)
-                })
-                .await?;
-            if domain.marks {
-                // Only now, or the rest in the ledger would look like that of another line.
-                self.forget_session_marks(domain.name, &gone).await?;
-            }
-            forgotten += gone.len();
+            let done = self.forget_purged_in(domain, &mut forgotten).await;
+            failed = done.err().or(failed);
         }
-        Ok(forgotten)
+        failed.map_or(Ok(forgotten), Err)
+    }
+
+    async fn forget_purged_in(&self, domain: &'static Entry, forgotten: &mut usize) -> Result<()> {
+        let Some((_stay, ledger)) = (domain.open)(self) else {
+            return Ok(());
+        };
+        let look = ledger.clone();
+        let mut sessions = spawn_blocking(move || look.read(domain.sessions)).await??;
+        if domain.marks {
+            sessions.extend(self.marked_sessions(domain.name).await?);
+            sessions.sort_unstable();
+            sessions.dedup();
+        }
+        let missing = self.missing_sessions(sessions).await?;
+        if !missing.unknown.is_empty() {
+            tracing::warn!(
+                domain = domain.name,
+                sessions = missing.unknown.len(),
+                "the ledger has rows of sessions that are missing without a purge; they stay"
+            );
+        }
+        let (mut gone, mut failed) = (BTreeSet::new(), None);
+        for session in missing.purged {
+            let id = session.clone();
+            // Each in its own commit, or one that is refused would keep the rows of all.
+            let done = ledger
+                .core::<SessionTables, _>(WriteClass::Control, move |tx| {
+                    let goes = !lives_here(tx, &id)?;
+                    if goes {
+                        (domain.forget)(tx, &id)?;
+                    }
+                    Ok(goes)
+                })
+                .await;
+            match done {
+                Ok(true) => {
+                    gone.insert(session);
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    let reason = format!("{error:#}");
+                    tracing::warn!(
+                        domain = domain.name,
+                        session,
+                        reason,
+                        "the rows of a purged session stay in the ledger for now"
+                    );
+                    failed = Some(error);
+                }
+            }
+        }
+        *forgotten += gone.len();
+        if domain.marks && !gone.is_empty() {
+            // Only now, or the rest in the ledger would look like that of another line.
+            self.forget_session_marks(domain.name, &gone).await?;
+        }
+        failed.map_or(Ok(()), Err)
     }
 
     /// The digests in the creation keys of sessions that went back and were purged there.

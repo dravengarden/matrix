@@ -144,7 +144,8 @@ pub(in crate::store) fn purged(db: &Connection) -> Result<BTreeMap<String, Purge
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-fn decided(db: &Connection) -> Result<Vec<Decided>> {
+/// Every open purge by its session. One that cannot be read does not hide the others.
+fn decided(db: &Connection) -> Result<Vec<(String, Result<Decided>)>> {
     if !has_tables(db)? {
         return Ok(Vec::new());
     }
@@ -155,14 +156,18 @@ fn decided(db: &Connection) -> Result<Vec<Decided>> {
     let mut rows = query.query([])?;
     let mut found = Vec::new();
     while let Some(row) = rows.next()? {
-        let rest: String = row.get(3)?;
-        found.push(Decided {
-            session: row.get(0)?,
-            generation: row.get(1)?,
-            deleted_at_ms: row.get(2)?,
-            decision: row.get(4)?,
-            rest: serde_json::from_str(&rest).context("read what a purge has left to do")?,
+        let session: String = row.get(0)?;
+        let (generation, deleted_at_ms) = (row.get(1)?, row.get(2)?);
+        let (rest, decision): (String, String) = (row.get(3)?, row.get(4)?);
+        let rest = serde_json::from_str(&rest).context("read what a purge has left to do");
+        let purge = rest.map(|rest| Decided {
+            session: session.clone(),
+            generation,
+            decision,
+            deleted_at_ms,
+            rest,
         });
+        found.push((session, purge));
     }
     Ok(found)
 }
@@ -409,10 +414,11 @@ impl Store {
         let done = done.await;
         // Whatever the commit reported, the ledger tells whether it happened.
         let stored = read(ledger, decided).await?.into_iter();
-        let Some(stored) = stored.into_iter().find(|entry| entry.session == session) else {
+        let Some((_, stored)) = stored.into_iter().find(|(id, _)| id == session) else {
             done?;
             bail!("the commit did not decide the purge");
         };
+        let stored = stored?;
         purge.rest.clone_from(&stored.rest);
         ensure!(
             stored == purge,
@@ -447,11 +453,15 @@ impl Store {
             return Ok(0);
         }
         let mut finished = 0;
-        for purge in read(ledger, decided).await? {
-            match self.go_on(ledger, &purge).await {
+        for (session, purge) in read(ledger, decided).await? {
+            let done = match purge {
+                Ok(purge) => self.go_on(ledger, &purge).await,
+                Err(error) => Err(error),
+            };
+            match done {
                 Ok(()) => finished += 1,
                 Err(error) => tracing::error!(
-                    session = %purge.session,
+                    session,
                     error = %format_args!("{error:#}"),
                     "the purge of a session cannot be finished"
                 ),

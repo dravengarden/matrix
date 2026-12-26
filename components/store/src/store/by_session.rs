@@ -98,7 +98,7 @@ pub(in crate::store) trait SessionDomain: CoreTables {
 }
 
 /// Where the ledger is with each session, for all these parts.
-struct Places;
+pub(in crate::store) struct Places;
 
 impl CoreTables for Places {
     const NAME: &'static str = "by_session";
