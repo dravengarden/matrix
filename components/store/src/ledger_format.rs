@@ -63,8 +63,6 @@ pub const GUARD: u32 = 14;
 /// these kinds completely gives it the number `READER + 1`, and raises `READER`
 /// to it. No number is kept for a kind before that.
 pub const PROVISIONAL: u32 = 1001;
-/// Completed moves and the minimum reader for starting without the main Store.
-pub const HOME_START: u32 = 1036;
 /// What users have seen of their sessions' tasks is in the ledger.
 pub const ACKNOWLEDGEMENTS: u32 = 1001;
 /// Notices, watches, background commands, browsers, calls with their approvals, and
@@ -90,6 +88,8 @@ pub const AUTH: u32 = 1015;
 pub const HOLDS: u32 = 1016;
 /// Frozen Supply and Portolan rows, each with its own move generation.
 pub const SUPPLY_PORTOLAN: u32 = 1030;
+/// Completed moves and the minimum reader for starting without the main Store.
+pub const HOME_START: u32 = 1036;
 /// Everything that writes notices.
 pub const NOTICE_WRITERS: &[u32] = &[WORK];
 
