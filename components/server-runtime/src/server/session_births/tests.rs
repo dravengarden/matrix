@@ -415,7 +415,7 @@ async fn an_experiment_requires_its_registered_assignment_and_never_redraws() {
         )
         .await
         .unwrap();
-    let spec = crate::server::experiments_api::tests::sample_cowboy_spec("birth-test");
+    let spec = crate::server::experiments_api::tests::sample_tool_spec("birth-test");
     let exp = store
         .create_experiment(
             "o",
@@ -458,9 +458,10 @@ async fn an_experiment_requires_its_registered_assignment_and_never_redraws() {
             .is_err()
     );
     assert!(store.stored_session(ID).await.unwrap().is_none());
-    input
-        .endpoint_readiness
-        .insert("cowboy_mcp:v1_current".into(), EndpointReadiness::ready());
+    input.endpoint_readiness.insert(
+        crate::server::experiments_api::tests::CONTROL_ENDPOINT.into(),
+        EndpointReadiness::ready(),
+    );
     let before = store
         .insert_session_with_enrollment(&meta, Some(&input))
         .await
