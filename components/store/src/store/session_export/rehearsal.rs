@@ -15,6 +15,8 @@ pub enum Candidate {
     PiGemini,
     // Pi state belongs to this plug-in even when another harness uses the same model.
     PiDeepSeek,
+    // Keep the harness session and its cwd. The adapter also emits ACP plan rows.
+    DeepSeekHarness,
 }
 
 impl Candidate {
@@ -24,6 +26,7 @@ impl Candidate {
             Self::PiOpenAi => &["matrix-pi-openai"],
             Self::PiGemini => &["matrix-pi-gemini"],
             Self::PiDeepSeek => &["matrix-pi-deepseek"],
+            Self::DeepSeekHarness => &["deepseek-harness"],
         }
     }
 

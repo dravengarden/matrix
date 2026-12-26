@@ -43,6 +43,13 @@ async fn prepare(dir: tempfile::TempDir, candidate: Candidate) -> Desk {
         });
         desk.hub.push(S, Output::Update { update });
     }
+    if matches!(candidate, Candidate::DeepSeekHarness) {
+        let update = json!({
+            "sessionUpdate": "plan",
+            "entries": [{"content": "one", "status": "completed", "priority": "medium"}],
+        });
+        desk.hub.push(S, Output::Update { update });
+    }
     desk.hub.push(
         S,
         Output::TurnEnd {
@@ -60,7 +67,10 @@ async fn prepare(dir: tempfile::TempDir, candidate: Candidate) -> Desk {
     );
     let proposed = candidate.transcript(release);
     let before = rows(&desk).await;
-    assert!(before.len() >= 3);
+    assert!(before.iter().any(|row| row.payload["update"]["sessionUpdate"] == "agent_thought_chunk"));
+    if matches!(candidate, Candidate::DeepSeekHarness) {
+        assert!(before.iter().any(|row| row.payload["update"]["sessionUpdate"] == "plan"));
+    }
     let mut moving = Moving::begin(&proposed, &desk.store, desk.host.ledger(), S)
         .await
         .unwrap()
@@ -172,4 +182,9 @@ async fn matrix_pi_gemini() {
 #[tokio::test]
 async fn matrix_pi_deepseek() {
     round_trip(Candidate::PiDeepSeek).await;
+}
+
+#[tokio::test]
+async fn deepseek_harness() {
+    round_trip(Candidate::DeepSeekHarness).await;
 }
