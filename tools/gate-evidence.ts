@@ -185,7 +185,37 @@ function validHash(value: unknown) {
   return typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
 }
 
+// These are the only inputs admitted before entering the pinned shell.
+// Nix then supplies the compiler flags. A matching pair of records cannot
+// authorize a different launch policy.
+function requireEnvironment(current: Record<string, unknown>) {
+  const { environment, flags } = current as Record<string, Record<string, unknown>>;
+  const keys =
+    "HOME USER PATH TMPDIR XDG_RUNTIME_DIR XDG_CACHE_HOME SCCACHE_DIR SCCACHE_SERVER_PORT SCCACHE_IDLE_TIMEOUT SCCACHE_CACHE_SIZE CARGO_BUILD_BUILD_DIR CARGO_BUILD_JOBS RUST_TEST_THREADS".split(
+      " ",
+    );
+  requireEvidence(
+    environment && isDeepStrictEqual(Object.keys(environment).sort(), keys.sort()),
+    "unexpected launch environment",
+  );
+  for (const key of keys) {
+    const value = environment[key];
+    requireEvidence(typeof value === "string" && value.length > 0, "missing launch value " + key);
+  }
+  requireEvidence(
+    flags?.RUSTFLAGS === '-Z threads=8 --cfg curve25519_dalek_backend="serial"' &&
+      flags.RUSTDOCFLAGS === "" &&
+      flags.CARGO_BUILD_BUILD_DIR === environment.CARGO_BUILD_BUILD_DIR &&
+      flags.CARGO_BUILD_JOBS === "4" &&
+      environment.CARGO_BUILD_JOBS === "4" &&
+      flags.RUST_TEST_THREADS === "4" &&
+      environment.RUST_TEST_THREADS === "4",
+    "unexpected dev shell flags or concurrency",
+  );
+}
+
 function requireIdentity(current: Record<string, unknown>) {
+  requireEnvironment(current);
   requireEvidence(current.umask === 0o022, "unexpected gate file creation mask");
   const { tools, inputs, flags } = current as Record<string, Record<string, unknown>>;
   requireEvidence(

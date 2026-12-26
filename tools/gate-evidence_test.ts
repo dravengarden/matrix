@@ -10,6 +10,21 @@ const at = Date.UTC(2026, 11, 1);
 const identity = JSON.stringify({
   command: ["just", "verify"],
   umask: 0o022,
+  environment: {
+    HOME: "/home/test",
+    USER: "test",
+    PATH: "/bin",
+    TMPDIR: "/tmp",
+    XDG_RUNTIME_DIR: "/run/test",
+    XDG_CACHE_HOME: "/home/test/.cache",
+    SCCACHE_DIR: "/cache",
+    SCCACHE_SERVER_PORT: "4226",
+    SCCACHE_IDLE_TIMEOUT: "0",
+    SCCACHE_CACHE_SIZE: "30G",
+    CARGO_BUILD_BUILD_DIR: "/build",
+    CARGO_BUILD_JOBS: "4",
+    RUST_TEST_THREADS: "4",
+  },
   commit,
   tree,
   tools: Object.fromEntries(
@@ -22,11 +37,15 @@ const identity = JSON.stringify({
       .split(" ")
       .map((name) => [name, digest(name)]),
   ),
-  flags: Object.fromEntries(
-    "RUSTFLAGS RUSTDOCFLAGS RUST_TEST_THREADS CARGO_BUILD_JOBS CARGO_BUILD_BUILD_DIR MATRIX_BUN_VERSION MATRIX_NODE_VERSION"
-      .split(" ")
-      .map((name) => [name, "sample"]),
-  ),
+  flags: {
+    RUSTFLAGS: '-Z threads=8 --cfg curve25519_dalek_backend="serial"',
+    RUSTDOCFLAGS: "",
+    RUST_TEST_THREADS: "4",
+    CARGO_BUILD_JOBS: "4",
+    CARGO_BUILD_BUILD_DIR: "/build",
+    MATRIX_BUN_VERSION: "sample",
+    MATRIX_NODE_VERSION: "sample",
+  },
   capture: digest("capture"),
   privateNames: digest("names"),
 });
@@ -197,10 +216,40 @@ test("missing parts, retries, duplicates and incomplete test output fail closed"
 });
 
 test("even matching records need complete toolchain and input evidence", () => {
-  for (const key of ["tools", "inputs", "flags", "privateNames", "capture", "umask"]) {
+  for (const key of [
+    "tools",
+    "inputs",
+    "flags",
+    "privateNames",
+    "capture",
+    "umask",
+    "environment",
+  ]) {
     const current = JSON.parse(identity);
     delete current[key];
     assertThrows(() => binding(files(log, native, 0, JSON.stringify(current))));
   }
   assertThrows(() => binding(files(log, native, 0, identity.replace(digest("bun"), ""))));
+});
+
+test("matching records cannot authorize caller overrides or weakened Rust lints", () => {
+  for (const key of [
+    "CARGO_ENCODED_RUSTFLAGS",
+    "CARGO_BUILD_RUSTFLAGS",
+    "MATRIX_PLUGIN_PACK_BIN",
+    "NODE_OPTIONS",
+    "BUN_OPTIONS",
+    "RUSTFLAGS",
+    "NEW_SETTING",
+  ]) {
+    const id = JSON.parse(identity);
+    id.environment[key] = "override";
+    assertThrows(() => binding(files(log, native, 0, JSON.stringify(id))));
+  }
+  const id = JSON.parse(identity);
+  id.flags.RUSTFLAGS += " --cap-lints=warn";
+  assertThrows(() => binding(files(log, native, 0, JSON.stringify(id))));
+  const missing = JSON.parse(identity);
+  delete missing.environment.PATH;
+  assertThrows(() => binding(files(log, native, 0, JSON.stringify(missing))));
 });
