@@ -2626,7 +2626,8 @@
     "sql:update:provider_accounts": 1
   },
   "components/store/src/store/supply/home.rs": {
-    "call:move_domain": 1
+    "call:move_domain": 1,
+    "call:write_main": 1
   },
   "components/store/src/store/task_notifications.rs": {
     "call:record_occurrence_inserted": 1
