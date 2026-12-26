@@ -254,12 +254,13 @@ async fn crash_each_step_in_either_direction() -> Result<()> {
                 assert_eq!(place(db)?.is_some_and(|m| m.starts_with("moved:")), active);
                 Ok(())
             })?;
-            let opened = ImageReader::open(&main, &home, root).await;
-            if point == "before the mark" {
-                assert!(!opened?.in_home());
-            } else {
-                assert!(opened.is_err());
-            }
+            let opened = ImageReader::open(&main, &home, root).await.context(point)?;
+            assert_eq!(opened.in_home(), active, "{point}");
+            change(&main, &home, root, forward).await.context(point)?;
+            let retried = ImageReader::open(&main, &home, root).await?;
+            assert_eq!(retried.in_home(), forward, "{point}");
+            let name = format!("{}.png", hex_sha256(b"old"));
+            assert_eq!(retried.read(&name)?.unwrap(), b"old");
             assert_eq!(fs::read_dir(root.join("artifacts"))?.count(), 1);
         }
     }
@@ -291,5 +292,33 @@ async fn incomplete_transcript_inventory_cannot_move() -> Result<()> {
     })?;
     assert!(change(&main, &home, root, true).await.is_err());
     assert!(home.read(place)?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn failed_return_keeps_its_generation_and_reuses_checked_files() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let main = setup(root).await?;
+    let home = ledger(root)?;
+    change(&main, &home, root, true).await?;
+    let mut reader = ImageReader::open(&main, &home, root).await?;
+    reader.writes = &[IMAGES];
+    reader.put(b"only copy", "image/png")?;
+    let name = format!("{}.png", hex_sha256(b"only copy"));
+    let id = reader.mark.as_deref().unwrap().strip_prefix("moved:").unwrap();
+    let partial = root.join(format!("images-{id}"));
+    fs::create_dir(&partial)?;
+    fs::write(partial.join(&name), b"wrong")?;
+    assert!(change(&main, &home, root, false).await.is_err());
+    let reopened = ImageReader::open(&main, &home, root).await?;
+    assert!(reopened.in_home());
+    assert_eq!(reopened.read(&name)?.unwrap(), b"only copy");
+    assert_eq!(fs::read(partial.join(&name))?, b"wrong");
+    fs::write(partial.join(&name), b"only copy")?;
+    change(&main, &home, root, false).await?;
+    let back = ImageReader::open(&main, &home, root).await?;
+    assert!(!back.in_home());
+    assert_eq!(back.read(&name)?.unwrap(), b"only copy");
     Ok(())
 }
