@@ -9,7 +9,7 @@ use rusqlite::{OptionalExtension as _, params};
 use serde_json::Value;
 
 use super::{
-    Binding, Release, Stored,
+    Binding, Login, Release, Stored,
     workers::{Epoch, Workers},
 };
 use crate::actor_ledger::Connection;
@@ -69,6 +69,9 @@ pub const STEP: &str = "
         provider_auth_generation INTEGER,
         state TEXT NOT NULL CHECK(state IN ('current','ended','cleared')),
         changed_at_ms INTEGER NOT NULL,
+        cwd TEXT NOT NULL,
+        -- 0 for the default account: its sign-in has no generation that counts.
+        login_counts INTEGER NOT NULL CHECK(login_counts IN (0,1)),
         PRIMARY KEY(session_id, epoch)
     ) STRICT;
     CREATE UNIQUE INDEX core_session_workers_current
@@ -358,10 +361,11 @@ pub fn workers(db: &Connection, session: &str) -> Result<Workers> {
     // nothing fits.
     let mut query = db.prepare_cached(
         "SELECT w.epoch, w.state, EXISTS(SELECT 1 FROM core_session_bindings b
-             WHERE b.session_id=w.session_id AND b.agent_no=w.agent_no
+             WHERE b.session_id=w.session_id AND b.agent_no=w.agent_no AND b.cwd=w.cwd
                AND b.provider_version IS w.provider_version
                AND b.provider_generation_digest IS w.provider_generation_digest
-               AND b.provider_auth_generation IS w.provider_auth_generation)
+               AND (NOT w.login_counts
+                 OR b.provider_auth_generation IS w.provider_auth_generation))
          FROM core_session_workers w WHERE w.session_id=?",
     )?;
     let rows = query.query_map([session], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
@@ -374,11 +378,12 @@ pub fn workers(db: &Connection, session: &str) -> Result<Workers> {
     all.collect()
 }
 
-/// Store what changed from `before` to `after`. A new epoch runs on `binding`.
+/// Store what changed from `before` to `after`. A new epoch runs on `binding`, and
+/// `login` is that of its launch.
 pub(crate) fn put_workers(
     tx: &Tx<'_>,
     session: &str,
-    binding: &Binding,
+    (binding, login): (&Binding, Login),
     (before, after): (&Workers, &Workers),
     now_ms: i64,
 ) -> Result<()> {
@@ -390,7 +395,7 @@ pub(crate) fn put_workers(
     changed.sort_by_key(|(_, state)| *state == Epoch::Current);
     for (epoch, state) in changed {
         tx.prepare_cached(
-            "INSERT INTO core_session_workers VALUES(?,?,?,?,?,?,?,?)
+            "INSERT INTO core_session_workers VALUES(?,?,?,?,?,?,?,?,?,?)
              ON CONFLICT(session_id,epoch) DO UPDATE SET state=excluded.state,
                  changed_at_ms=excluded.changed_at_ms",
         )?
@@ -402,7 +407,9 @@ pub(crate) fn put_workers(
             binding.release.digest,
             binding.auth_generation,
             state.code(),
-            now_ms
+            now_ms,
+            binding.cwd,
+            login != Login::Default
         ])?;
     }
     Ok(())

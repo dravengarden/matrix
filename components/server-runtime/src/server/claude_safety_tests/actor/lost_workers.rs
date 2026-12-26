@@ -1,7 +1,7 @@
 //! The same for a session with an actor: a prompt that a worker accepted and never
 //! showed, and a late echo.
 use super::{
-    evidence::{listen, look, settle, shown, text},
+    evidence::{listen, look, settle, shown, text, until},
     renamed::take,
     *,
 };
@@ -217,6 +217,34 @@ async fn a_prompt_whose_worker_is_missing_after_a_reconnect_becomes_one_draft() 
             actors.end(End::Release).await;
         }
     }
+}
+
+/// The connection ends between two events of the worker. When the worker comes back
+/// it repeats the one that was lost before it echoes the prompt.
+#[tokio::test]
+async fn a_late_echo_is_heard_after_an_event_that_the_connection_lost() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let mut actors = begun(directory.path(), &machine).await;
+    settle(&actors).await;
+    machine.lose_events_after(Some(1));
+    give(&actors.host, "s", "work", &submit("a")).await;
+    actors.stage("s", Some(Stage::Delivered)).await;
+    until("only the start of the turn is heard", || {
+        machine.last_seq("s") == 2 && machine.unread("s") == 1
+    })
+    .await;
+    actors.hub.disconnect();
+    machine.part_worker("s");
+    machine.lose_events_after(None);
+    actors.hub.reconnect(&machine).await;
+    settle(&actors).await;
+    assert_eq!(kept(&actors), [(Kind::Recovery, Some("a".to_owned()))]);
+    machine.rejoin_worker("s");
+    machine.echo("s", "a", "a");
+    until_kept(&actors, &[]).await;
+    assert_eq!(machine.settled().await.len(), 1, "sent again");
+    actors.end(End::Release).await;
 }
 
 /// So many prompts left since then that the Hub knows none of before.
