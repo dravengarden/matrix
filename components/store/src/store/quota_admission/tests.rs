@@ -322,3 +322,80 @@ async fn a_changed_time_is_never_exported_without_its_integrity_record() -> Resu
     );
     Ok(())
 }
+
+const CHILD_DIR: &str = "MATRIX_TEST_QUOTA_DIR";
+
+fn reopen_ledger(dir: &Path) -> Result<Ledger> {
+    Ok(Ledger::start(HomeWriter::open(&dir.join("home"),10,1024,Startup::Live,
+        RecoveryEvidence {deleted:&[],revoked:&[]})?))
+}
+
+#[tokio::test]
+#[ignore = "killed by the recovery test"]
+async fn child() -> Result<()> {
+    let Some(dir)=std::env::var_os(CHILD_DIR) else {return Ok(())};
+    let dir=Path::new(&dir);
+    let store=Start::open(dir,"main").await?;
+    let ledger=reopen_ledger(dir)?;
+    let group=if std::env::var_os("MATRIX_TEST_QUOTA_RESETS").is_some(){Group::Resets}else{Group::Admission};
+    if matches!(group.locate(&store,&ledger).await?,Location::Home(_)){
+        group.export(&store,&ledger).await
+    }else{
+        group.import(&store,&ledger,&dir.join("home"),&dir.join("floor"),WRITES).await
+    }
+}
+
+async fn kill_and_recover(group:Group, back:bool, point:&str)->Result<()>{
+    use std::os::unix::process::ExitStatusExt as _;
+    use crate::store::preferences::faults::KILL_AT;
+    let (dir,rows)={
+        let start=Start::new().await?;
+        let rows=start.rows(group).await?;
+        if back {start.import(group).await?;}
+        (start.dir,rows)
+    };
+    let (_,module)=module_path!().split_once("::").unwrap();
+    let mut command=std::process::Command::new(std::env::current_exe()?);
+    if matches!(group,Group::Resets){command.env("MATRIX_TEST_QUOTA_RESETS","1");}
+    let status=command.args([&format!("{module}::child"),"--exact","--ignored"])
+        .env(CHILD_DIR,dir.path()).env(KILL_AT,point).status()?;
+    assert_eq!(status.signal(),Some(9),"{group:?} {back} {point}");
+    let start=Start{store:Start::open(dir.path(),"main").await?,db:Connection::open(dir.path().join("main"))?,
+        ledger:reopen_ledger(dir.path())?,dir};
+    let committed=matches!(point,"after the ledger commit"|"before the end is noted"|"between the last marks"|"after the end is noted");
+    let home=back!=committed;
+    start.restart(group,home,&rows).await?;
+    if home {group.export(&start.store,&start.ledger).await?;}
+    start.import(group).await?;
+    group.export(&start.store,&start.ledger).await?;
+    start.restart(group,false,&rows).await
+}
+
+#[tokio::test(flavor="multi_thread")]
+async fn killed_transfers_can_move_again()->Result<()>{
+    for group in [Group::Resets,Group::Admission]{
+        for back in [false,true] {
+            let mut points=if back {vec!["before the main commit","after the main commit"]}else{
+                vec!["after the mark","before the mark","between the first marks"]
+            };
+            points.extend(["before the ledger commit","after the ledger commit","before the end is noted","between the last marks","after the end is noted"]);
+            for point in points {
+                kill_and_recover(group,back,point).await.with_context(||format!("{group:?} back={back} {point}"))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn recorded_restores_allow_only_the_reviewed_epochs()->Result<()> {
+    let start=Start::new().await?;
+    start.store.origins.suppose(DataFile::Main,Some(7));
+    let group=Group::Resets;
+    assert!(group.locate(&start.store,&start.ledger).await.is_err());
+    start.store.set_mark("quota_actions_restore",Some("[7,null]")).await?;
+    assert_eq!(group.locate(&start.store,&start.ledger).await?,Location::Main);
+    start.store.origins.suppose(DataFile::Main,Some(8));
+    assert!(group.locate(&start.store,&start.ledger).await.is_err());
+    Ok(())
+}
