@@ -24,6 +24,8 @@ fn only_these_files_name_the_policy_and_grant_tables() {
             "components/store/src/store/quota_admission/rows.rs",
             // Names of the tables only. The move of a session leaves them alone.
             "components/store/src/store/session_export.rs",
+            // Checks that returning Supply preserves every offering referenced by a Main tool grant.
+            "components/store/src/store/supply/home/rows.rs",
             "components/store/src/store/supply/tool_grants.rs",
             // Compiled for tests only.
             "src/migration_policy.rs",
