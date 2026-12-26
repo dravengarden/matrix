@@ -6,6 +6,8 @@ helper=$PWD/tools/build-queue/warm-focus
 scratch=$(bash tools/gate-tmpdir.sh)
 tmp=$(mktemp -d -p "$scratch")
 trap 'rm -rf -- "$tmp"' EXIT
+# Keep publisher and consumer intermediates inside the graph copied by save.
+unset CARGO_BUILD_BUILD_DIR
 export CARGO_NET_OFFLINE=true
 mkdir "$tmp/source"
 git archive HEAD Cargo.lock components/{evals-stats,signal-codes,store/build.rs} | tar -x -C "$tmp/source"
