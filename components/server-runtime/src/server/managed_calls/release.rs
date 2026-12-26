@@ -103,7 +103,8 @@ impl Claim {
         let mut out = tempfile::NamedTempFile::new_in(dir)?;
         serde_json::to_writer(&mut out, self)?;
         out.as_file().sync_all()?;
-        out.persist_noclobber(&tree)?;
+        out.persist_noclobber(&tree)
+            .map_err(|failure| failure.error)?;
         fs::File::open(dir)?.sync_all()?;
         fs::hard_link(tree, dir.join(&self.commit))?;
         fs::File::open(dir)?.sync_all()?;
@@ -251,10 +252,92 @@ impl Claim {
     }
 }
 
-pub(super) fn bind(record: &Record, result: &mut Value) {
-    if let Some(commit) = record.labels.get(LABEL)
-        && let Ok(binding) = Claim::load(commit).and_then(|c| c.binding(record))
+#[cfg(test)]
+thread_local! {
+    static EVENTS: std::cell::RefCell<Vec<Value>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn log(event: Value) {
+    tracing::warn!(%event, "release review refused");
+    #[cfg(test)]
+    EVENTS.with(|events| events.borrow_mut().push(event));
+}
+
+fn refusal(
+    reason: &'static str,
+    commit: Option<&String>,
+    session: &str,
+    call: &str,
+    cause: &anyhow::Error,
+) -> &'static str {
+    log(
+        json!({"reason":reason,"commit":commit.filter(|id|oid(id)),"session":session,"call":call,"cause":format!("{cause:#}")}),
+    );
+    reason
+}
+
+pub(super) fn admission(
+    request: &Request,
+    session: &str,
+    call: &str,
+    cause: &anyhow::Error,
+) -> &'static str {
+    refusal(
+        "release_review_unavailable",
+        request.labels.get(LABEL),
+        session,
+        call,
+        cause,
+    )
+}
+
+pub(super) fn reservation(
+    request: &Request,
+    session: &str,
+    call: &str,
+    cause: &anyhow::Error,
+) -> &'static str {
+    let reason = if cause
+        .downcast_ref::<std::io::Error>()
+        .is_some_and(|e| e.kind() == std::io::ErrorKind::AlreadyExists)
     {
-        result["release"] = binding;
+        "release_review_already_reserved"
+    } else {
+        "release_review_storage_error"
+    };
+    refusal(reason, request.labels.get(LABEL), session, call, cause)
+}
+
+pub(super) fn bind(
+    record: &Record,
+    result: &mut Value,
+) -> Option<crate::managed_calls::lifecycle::CallError> {
+    let commit = record.labels.get(LABEL);
+    match commit
+        .context("missing release commit")
+        .and_then(|id| Claim::load(id))
+        .and_then(|c| c.binding(record))
+    {
+        Ok(binding) => {
+            result["release"] = binding;
+            None
+        }
+        Err(cause) => {
+            let reason = refusal(
+                "release_review_binding_failed",
+                commit,
+                &record.placement.parent_session_id,
+                &record.call_id,
+                &cause,
+            );
+            let message = "Unable to verify the release review binding. This result cannot authorize signing.";
+            result["release_error"] = json!(reason);
+            result["structured"] = Value::Null;
+            result["text"] = json!(message);
+            Some(crate::managed_calls::lifecycle::CallError::new(
+                reason,
+                Some(message.into()),
+            ))
+        }
     }
 }

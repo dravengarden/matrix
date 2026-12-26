@@ -1,6 +1,6 @@
 use super::*;
 
-fn fixture() -> Claim {
+pub(super) fn fixture() -> Claim {
     let commit = "a".repeat(40);
     Claim {
         purpose: PURPOSE.into(),
@@ -46,9 +46,7 @@ fn review_record_closed_request_and_durable_tree_refusal() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn review_record_exact_completed_verdict() -> Result<()> {
-    let mut c = fixture();
+pub(super) fn record(c: &Claim) -> Result<Record> {
     let mut r: Record = serde_json::from_value(json!({
         "schema":1,"call_id":c.call,"request_id":"request","request_digest":c.digest,
         "provider":c.provider,"purpose":"review","access":"read-only","labels":{(LABEL):c.commit},
@@ -59,10 +57,27 @@ fn review_record_exact_completed_verdict() -> Result<()> {
         "preset":c.preset,"input_revision":c.revision(),"result":null
     }))?;
     r.provider_account_id = Some(Default::default());
+    Ok(r)
+}
+
+#[test]
+fn review_record_exact_completed_verdict() -> Result<()> {
+    let mut c = fixture();
+    let mut r = record(&c)?;
     let mut v =
         json!({"review_complete":true,"verdict":"approve","summary":"checked","findings":[]});
     r.result = Some(json!({"release":c.binding(&r)?,"text":v.to_string(),"truncated":false}));
     assert_eq!(c.evidence(&r)?["tree"], c.tree);
+    let mut missing = r.clone();
+    missing.labels.remove(LABEL);
+    let mut output = json!({"text":"approve","structured":{"verdict":"approve"}});
+    let failure = bind(&missing, &mut output).unwrap();
+    assert_eq!(failure.code, "release_review_binding_failed");
+    assert_eq!(output["release_error"], failure.code);
+    assert!(output["structured"].is_null());
+    let event = EVENTS.with(|e| e.borrow_mut().pop().unwrap());
+    assert_eq!(event["cause"], "missing release commit");
+    assert_eq!(event["call"], c.call);
     for severity in ["high", "critical", "unknown"] {
         v["findings"] = json!([{"severity":severity,"title":"wrong","body":"details"}]);
         assert!(approved(&v.to_string()).is_err());
@@ -133,6 +148,41 @@ async fn review_record_fetches_remote_only_and_detects_rewrites() -> Result<()> 
             capture::from_remote(tempfile::tempdir()?.path(), &p, &commit)
                 .await
                 .is_err()
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn review_record_logs_reservation_and_admission_causes() -> Result<()> {
+    let c = fixture();
+    let req = fixed(&c.commit, "request")?;
+    let dir = tempfile::tempdir()?;
+    c.reserve(dir.path())?;
+    for (reason, cause) in [
+        (
+            "release_review_already_reserved",
+            c.reserve(dir.path()).unwrap_err(),
+        ),
+        (
+            "release_review_storage_error",
+            c.reserve(&dir.path().join("missing")).unwrap_err(),
+        ),
+        (
+            "release_review_unavailable",
+            anyhow::anyhow!("main changed"),
+        ),
+    ] {
+        let code = if reason == "release_review_unavailable" {
+            admission(&req, &c.parent, &c.call, &cause)
+        } else {
+            reservation(&req, &c.parent, &c.call, &cause)
+        };
+        assert_eq!(code, reason);
+        let event = EVENTS.with(|e| e.borrow_mut().pop().unwrap());
+        assert_eq!(
+            event,
+            json!({"commit":c.commit,"session":c.parent,"call":c.call,"reason":reason,"cause":format!("{cause:#}")})
         );
     }
     Ok(())

@@ -121,8 +121,10 @@ pub(super) async fn reserve_and_admit(
     )
     .await
     .map_err(|cause| {
-        tracing::warn!(%cause, "release review admission refused");
-        error("release_review_unavailable", "not_submitted")
+        error(
+            super::super::release::admission(request, &meta.id, ids.0, &cause),
+            "not_submitted",
+        )
     })?;
     let target_runtime_machine = match continued {
         Some(child) => child.machine_id.clone(),
@@ -168,14 +170,15 @@ pub(super) async fn reserve_and_admit(
             return Err(refusal);
         }
     };
-    if super::super::release::reserve(claim).is_err() {
+    if let Err(cause) = super::super::release::reserve(claim) {
+        let reason = super::super::release::reservation(request, &meta.id, ids.0, &cause);
         drop(fence);
         drop(serial);
         super::super::p10_gate::cancel_prepared_on_preinsert_failure(
             state, meta, ledger, request, owner_turn, false,
         )
         .await;
-        return Err(error("release_review_already_reserved", "not_submitted"));
+        return Err(error(reason, "not_submitted"));
     }
     let admission =
         preflight::admit_in(state, meta, ledger, &target.agent, request, ids, &choice).await;

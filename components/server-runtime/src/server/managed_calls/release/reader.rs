@@ -11,29 +11,56 @@ use tokio::{
     net::{UnixListener, UnixStream},
 };
 
-async fn query(peer: &mut UnixStream, reader: u32) -> Result<String> {
-    let uid = peer.peer_cred()?.uid();
-    ensure!(uid == reader, "wrong peer");
-    let mut buf = Vec::new();
-    peer.take(41).read_to_end(&mut buf).await?;
-    let commit = String::from_utf8(buf)?;
-    ensure!(oid(&commit), "invalid query");
-    Ok(commit)
+type Lookup = Result<Vec<u8>, &'static str>;
+
+async fn lookup(
+    claim: Result<Claim>,
+    read: impl AsyncFnOnce(&Claim) -> Result<Option<Record>, &'static str>,
+) -> Lookup {
+    let Ok(claim) = claim else {
+        return Err("claim_unavailable");
+    };
+    let record = read(&claim).await?.ok_or("missing_record")?;
+    let Ok(evidence) = claim.evidence(&record) else {
+        return Err("verdict_refused");
+    };
+    Ok(evidence.to_string().into_bytes())
 }
 
-async fn reply(mut peer: UnixStream, state: &AppState) -> Result<()> {
-    let commit = query(&mut peer, policy()?.reader_uid).await?;
-    let claim = Claim::load(&commit)?;
-    let record = state
-        .store
-        .as_ref()
-        .context("no store")?
-        .managed_call(&claim.parent, &claim.call)
-        .await?
-        .context("no record")?;
-    let evidence = claim.evidence(&record)?;
-    peer.write_all(&serde_json::to_vec(&evidence)?).await?;
-    Ok(())
+async fn reply(
+    mut peer: UnixStream,
+    reader: Option<u32>,
+    find: impl AsyncFnOnce(String) -> Lookup,
+) {
+    let uid = peer.peer_cred().ok().map(|cred| cred.uid());
+    let mut commit = None;
+    let operation = async {
+        let mut buf = Vec::new();
+        if (&mut peer).take(41).read_to_end(&mut buf).await.is_err() {
+            return Err("query_read_failed");
+        }
+        commit = String::from_utf8(buf).ok().filter(|s| oid(s));
+        if uid.is_none() {
+            return Err("peer_unknown");
+        }
+        if reader.is_none() {
+            return Err("policy_unavailable");
+        }
+        if uid != reader {
+            return Err("wrong_peer");
+        }
+        let bytes = find(commit.clone().ok_or("invalid_query")?).await?;
+        if peer.write_all(&bytes).await.is_err() {
+            return Err("reply_failed");
+        }
+        Ok(())
+    };
+    let reason = match tokio::time::timeout(Duration::from_secs(3), operation).await {
+        Ok(Ok(())) => return,
+        Ok(Err(reason)) => reason,
+        Err(_) => "timeout",
+    };
+    log(json!({"reason":reason,"peer_uid":uid,"commit":commit}));
 }
 
 fn listen() -> Result<UnixListener> {
@@ -72,24 +99,77 @@ pub fn start(state: &Arc<AppState>) {
             let (Ok((peer, _)), Some(state)) = (connection, state.upgrade()) else {
                 break;
             };
-            let _ = tokio::time::timeout(Duration::from_secs(3), reply(peer, &state)).await;
+            reply(peer, policy().ok().map(|p| p.reader_uid), async |commit| {
+                lookup(Claim::load(&commit), async |claim| {
+                    let store = state.store.as_ref().ok_or("store_unavailable")?;
+                    match store.managed_call(&claim.parent, &claim.call).await {
+                        Ok(found) => Ok(found),
+                        Err(_) => Err("record_read_failed"),
+                    }
+                })
+                .await
+            })
+            .await;
         }
     });
 }
 
 #[cfg(test)]
-#[tokio::test]
-async fn review_record_reader_checks_kernel_identity_and_frame() -> Result<()> {
-    for (allow, length) in [(false, 40), (true, 40), (true, 41)] {
-        let (mut client, mut server) = UnixStream::pair()?;
+#[tokio::test(start_paused = true)]
+async fn review_record_reader_audits_each_refusal() -> Result<()> {
+    let id = "a".repeat(40);
+    for reason in [
+        "wrong_peer",
+        "invalid_query",
+        "claim_unavailable",
+        "missing_record",
+        "verdict_refused",
+        "timeout",
+        "store_unavailable",
+        "record_read_failed",
+        "policy_unavailable",
+    ] {
+        let (mut client, server) = UnixStream::pair()?;
         let uid = server.peer_cred()?.uid();
-        client.write_all(&vec![b'a'; length]).await?;
+        let invalid = reason == "invalid_query";
+        client
+            .write_all(if invalid {
+                b"raw secret query"
+            } else {
+                id.as_bytes()
+            })
+            .await?;
         client.shutdown().await?;
+        let reader = match reason {
+            "wrong_peer" => Some(uid ^ 1),
+            "policy_unavailable" => None,
+            _ => Some(uid),
+        };
+        reply(server, reader, async |commit| {
+            assert_eq!(commit, id);
+            assert!(!matches!(
+                reason,
+                "wrong_peer" | "invalid_query" | "policy_unavailable"
+            ));
+            let claim = if reason == "claim_unavailable" {
+                Err(anyhow::anyhow!("missing"))
+            } else {
+                Ok(super::tests::fixture())
+            };
+            lookup(claim, async |c| match reason {
+                "timeout" => std::future::pending().await,
+                "missing_record" => Ok(None),
+                "verdict_refused" => Ok(Some(super::tests::record(c).unwrap())),
+                "store_unavailable" | "record_read_failed" => Err(reason),
+                _ => panic!("lookup should have failed before accessing the store"),
+            })
+            .await
+        })
+        .await;
+        let event = EVENTS.with(|e| e.borrow_mut().pop().unwrap());
         assert_eq!(
-            query(&mut server, if allow { uid } else { uid ^ 1 })
-                .await
-                .is_ok(),
-            allow && length == 40
+            event,
+            json!({"peer_uid":uid,"reason":reason,"commit":(!invalid).then_some(&id)})
         );
     }
     Ok(())
