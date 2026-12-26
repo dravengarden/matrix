@@ -507,10 +507,17 @@ export async function runManagedCallsBrowserConformance(
       )
     );
   const text = () => document.body.textContent ?? "";
+  // With a mouse, a confirmation shows its key inside the button. Firefox reports
+  // one without a display, and Chromium does not.
+  const labelOf = (node: HTMLElement) => {
+    const copy = node.cloneNode(true) as HTMLElement;
+    for (const key of copy.querySelectorAll("kbd, [data-ui-keycap]")) key.remove();
+    return copy.textContent?.trim();
+  };
   const button = (label: string) =>
     [...document.querySelectorAll<HTMLButtonElement>("button")].find((node) =>
       node.getAttribute("aria-label") === label ||
-      node.textContent?.trim() === label
+      labelOf(node) === label
     );
   try {
     function ClearCallsProbe(): React.JSX.Element {
@@ -610,7 +617,7 @@ export async function runManagedCallsBrowserConformance(
     check(getActiveSessionId() === "child-call-security", "open as session selects child");
     tests.push("open-conversation-selects-child");
     button("Stop call")!.click();
-    const confirm = await until(() => [...document.querySelectorAll<HTMLButtonElement>("[role='dialog'] button")].find(node => node.textContent?.trim() === "Stop call"), "stop confirmation missing");
+    const confirm = await until(() => [...document.querySelectorAll<HTMLButtonElement>("[role='dialog'] button")].find(node => labelOf(node) === "Stop call"), "stop confirmation missing");
     check(cancelCount() === 0, "stop waits for confirmation");
     confirm.click();
     await until(() => cancels.length === 1, "stop not sent");
@@ -1210,3 +1217,5 @@ export function renderAgentToolsPreview(unfold: unknown = false): void {
     open();
   }
 }
+
+export { runChildResumeBrowserConformance } from "./childResumeBrowserConformance";

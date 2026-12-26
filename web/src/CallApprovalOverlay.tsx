@@ -52,7 +52,7 @@ export function CallApprovalOverlay({
   const decisionLabels: Record<CallApprovalDecision, string> = {
     once: allowLabel,
     session: "Allow for this session",
-    decline: "Decline",
+    decline: approval.reason === "launch_waiting" ? "Cancel" : "Decline",
   };
   const decisions = callApprovalDecisions(approval);
   const shown = approval.items.slice(0, 3);
@@ -213,7 +213,7 @@ export function CallApprovalOverlay({
               whiteSpace: "nowrap",
             }}
           >
-            Call approval needed
+            {approval.reason === "launch_waiting" ? title : "Call approval needed"}
           </Typography>
         </Stack>
       )}

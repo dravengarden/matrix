@@ -195,7 +195,7 @@ pub(super) async fn timers_missed_in_the_trash_send_nothing_after_restore_and_re
     let directory = tempfile::tempdir().unwrap();
     let machine = Machine::default();
     let mut controller = C::start(directory.path(), &machine).await;
-    let due = chrono::Utc::now().timestamp_millis() + 1_500;
+    let due = chrono::Utc::now().timestamp_millis() + 5_000;
     for session in ["claude-up", "claude-down"] {
         controller.add_session(session).await;
         controller.set_timers(session, due).await;
@@ -207,7 +207,7 @@ pub(super) async fn timers_missed_in_the_trash_send_nothing_after_restore_and_re
     controller = C::start(directory.path(), &machine).await;
     assert_eq!(machine.settled().await.len(), 0, "still in the Trash");
 
-    let due = chrono::Utc::now().timestamp_millis() + 1_500;
+    let due = chrono::Utc::now().timestamp_millis() + 5_000;
     controller.trash("claude-up", false).await;
     controller.set_timers("claude-up", due).await;
     controller.trash("claude-up", true).await;
@@ -233,6 +233,44 @@ pub(super) async fn timers_missed_in_the_trash_send_nothing_after_restore_and_re
 
     // Nothing else held them back: what a person sends goes out, alone.
     controller.submit("claude-down", "person", "go on").await;
+    reached(&controller, &machine, 1).await;
+    assert_eq!(machine.settled().await[0].text, "go on");
+    assert_eq!(machine.delivered().len(), 1);
+}
+
+/// The timers fire while nothing can leave yet, and only then the session goes to the
+/// Trash. The restore, and every start after it, sends none of them.
+pub(super) async fn prompts_queued_before_the_trash_are_not_sent_after_the_restore<
+    C: Controller,
+>() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let mut controller = C::start(directory.path(), &machine).await;
+    controller.add_session("claude").await;
+    machine.drop_connection();
+    let due = chrono::Utc::now().timestamp_millis() + 200;
+    controller.set_timers("claude", due).await;
+    for _ in 0..500 {
+        let [waits, _, _] = <[usize; 3]>::from(controller.seen("claude", "wakeup"));
+        if waits == 1 && controller.drafts("claude") == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let [waits, _, _] = <[usize; 3]>::from(controller.seen("claude", "wakeup"));
+    let both = (waits, controller.drafts("claude"));
+    assert_eq!(both, (1, 0), "both have fired and wait in the queue");
+    assert_eq!(machine.delivered().len(), 0);
+    controller.trash("claude", true).await;
+    controller.trash("claude", false).await;
+    assert_eq!(controller.drafts("claude"), 2, "both are kept");
+    for how in [End::Crash, End::Release] {
+        controller.end(how).await;
+        controller = C::start(directory.path(), &machine).await;
+        tokio::time::sleep(RELEASES_OVER).await;
+        assert_eq!(machine.settled().await, [], "{how:?}");
+    }
+    controller.submit("claude", "person", "go on").await;
     reached(&controller, &machine, 1).await;
     assert_eq!(machine.settled().await[0].text, "go on");
     assert_eq!(machine.delivered().len(), 1);

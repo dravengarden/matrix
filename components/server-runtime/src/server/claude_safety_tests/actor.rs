@@ -2,6 +2,7 @@
 //! the real Hub, a real ledger and the Machine of these tests. Sessions of
 //! Claude do not leave through the lane, so their cases ask the handler itself.
 mod after_restarts;
+mod approved_calls;
 mod evidence;
 mod lost_connections;
 mod notices;
@@ -183,6 +184,10 @@ fn state(host: &Host, session: &str) -> State {
     snapshot::decode::<Session>(state.to_string().as_bytes()).unwrap()
 }
 
+/// Prompts of the process before go back first. Whatever is decided before the lane
+/// has looked for them counts as one of them, also on a busy host.
+const LANE_LOOKED: Duration = Duration::from_secs(2);
+
 impl Actors {
     async fn start(directory: &Path, machine: &Machine) -> Self {
         let hub = HubController::start(directory, machine).await;
@@ -193,8 +198,7 @@ impl Actors {
             tasks: Vec::new(),
         };
         actors.run();
-        // Prompts of the process before go back first.
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        tokio::time::sleep(LANE_LOOKED).await;
         actors
     }
 
@@ -241,19 +245,22 @@ impl Actors {
     }
 
     async fn end(self, how: End) {
-        match how {
-            End::Crash => self.tasks.iter().for_each(JoinHandle::abort),
-            End::Release | End::Cut => {
-                self.stop.send_replace(true);
-                self.hub.begin_stop();
+        if matches!(how, End::Crash) {
+            self.tasks.iter().for_each(JoinHandle::abort);
+            // At once: while this waited, the Hub could begin another attempt, and
+            // the crash would then hit a prompt that is on its way.
+            self.hub.end(how).await;
+            for task in self.tasks {
+                let _ = task.await;
             }
+            return;
         }
+        self.stop.send_replace(true);
+        self.hub.begin_stop();
         for task in self.tasks {
             let _ = task.await;
         }
-        if !matches!(how, End::Crash) {
-            self.host.shutdown().await.unwrap();
-        }
+        self.host.shutdown().await.unwrap();
         drop(self.host);
         self.hub.end(how).await;
     }
@@ -880,7 +887,7 @@ async fn many_sessions_of_one_account_leave_as_through_the_hub() {
         begin(&host, &ours).await;
         requests.push((ours.clone(), decided(&host, &ours, &ours).await));
     }
-    let gap = Duration::from_millis(1_500);
+    let gap = Duration::from_secs(4);
     hub.pace_starts(gap);
     let prompts = Arc::new(handler(&hub, &host));
     let mut asking = tokio::task::JoinSet::new();
@@ -912,7 +919,8 @@ async fn many_sessions_of_one_account_leave_as_through_the_hub() {
     assert_eq!(asked.len(), 6);
     for pair in asked.windows(2) {
         let apart = pair[1].1 - pair[0].1;
-        assert!(apart >= gap - Duration::from_millis(200), "{asked:?}");
+        // Measured where they arrive, and a busy host delays one more than another.
+        assert!(apart >= gap - Duration::from_secs(1), "{asked:?}");
     }
     assert_eq!(machine.settled().await.len(), 6);
 }

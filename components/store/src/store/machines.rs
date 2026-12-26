@@ -336,7 +336,7 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-    const ALLOWED: [&str; 26] = [
+    const ALLOWED: [&str; 27] = [
         // A fixture of tests.
         "components/server-runtime/src/server/agents/policy/parity.rs",
         // The copy from PostgreSQL to SQLite.
@@ -368,6 +368,8 @@ mod tests {
         "components/store/src/store/provider_accounts/revocation/stops.rs",
         // Joins a session with its Machine.
         "components/store/src/store/session_dimensions.rs",
+        // Sets the clock of the local Machine in a prepared database of the tests.
+        "components/store/src/store/sqlite.rs",
         // Compare the epoch in the transaction that takes the usage.
         "components/store/src/store/usage/ingest.rs",
         "components/store/src/store/usage/sqlite.rs",

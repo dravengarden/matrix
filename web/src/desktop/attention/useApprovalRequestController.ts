@@ -81,7 +81,9 @@ export function useDesktopCallApprovalController(
           : "Allow these calls"
         : decision === "session"
           ? "Allow for this session"
-          : "Decline",
+          : approval.reason === "launch_waiting"
+            ? "Cancel"
+            : "Decline",
     run: () => answers.answerCall(request, decision),
   }));
   return {

@@ -15,7 +15,7 @@ use crate::{
     store::{
         DomainPlace, Store,
         ledger_place::{Domain as _, LedgerUnavailable},
-        preferences::faults::{KILL_AT, failing_at},
+        preferences::faults::{KILL_AT, failing_at, meanwhile_at},
     },
 };
 
@@ -331,4 +331,144 @@ async fn a_killed_move_leaves_all_machines_or_none() {
             assert_eq!(there, stored || !killed, "{point}");
         }
     }
+}
+
+const GUARDS: &str = "FROM sqlite_schema WHERE type='trigger' AND name GLOB '*_moved_*'
+    AND tbl_name IN ('machines','machine_enrollment_tokens')";
+
+/// A main Store from before the move has neither the mark nor the guard. A start that
+/// finds Machines in the ledger, or cannot tell after a move was possible, gives it both.
+/// It does not know whether those are of the last move, so no Machine is allowed.
+#[tokio::test]
+async fn a_restored_main_store_takes_no_change_of_the_old_machines() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, ledger) = (main_store(dir.path()).await, ledger(dir.path()));
+    let token = machines(&store).await;
+    move_out(&store, &ledger, dir.path()).await.unwrap();
+    drop(store);
+    let floor = dir.path().join("floor.json");
+    let damaged = tempfile::tempdir().unwrap();
+    let file = damaged.path().join("home.sqlite3");
+    std::fs::write(&file, b"damaged".repeat(1_000)).unwrap();
+    let home = dir.path().join("home");
+    for (found, place) in [
+        (home, DomainPlace::Lost),
+        (damaged.path().to_owned(), DomainPlace::Unreadable),
+    ] {
+        {
+            let db = rusqlite::Connection::open(dir.path().join("main.sqlite3")).unwrap();
+            let mut names = db.prepare(&format!("SELECT name {GUARDS}")).unwrap();
+            let names = names.query_map([], |row| row.get::<_, String>(0)).unwrap();
+            let names: Vec<_> = names.map(Result::unwrap).collect();
+            assert_eq!(names.len(), 6, "{place:?}");
+            for name in names {
+                db.execute_batch(&format!("DROP TRIGGER {name}")).unwrap();
+            }
+            let mark = "DELETE FROM agent_api_operations WHERE owner_user_id='matrix.moved'";
+            db.execute(mark, []).unwrap();
+        }
+        // A process that does not look for a ledger.
+        let other = main_store(dir.path()).await;
+        let next = main_store(dir.path()).await;
+        let located = next.locate_machines(Some(found), Some(&floor));
+        located.await.unwrap();
+        assert_eq!(next.machines_place().await, place);
+        assert!(next.machine_public_key("alpha").await.is_err());
+        for change in [
+            "UPDATE machines SET display_name='other'",
+            "DELETE FROM machines",
+            "DELETE FROM machine_enrollment_tokens",
+        ] {
+            let refused = other.execute_for_test(change).await.unwrap_err();
+            let refused = format!("{refused:#}");
+            assert!(refused.contains("have moved"), "{place:?}: {refused}");
+        }
+        let enrolled = other.consume_machine_enrollment(&token, NEXT_KEY, ENCRYPTION);
+        assert!(enrolled.await.is_err(), "{place:?}");
+        assert!(other.revoke_machine("alpha").await.is_err(), "{place:?}");
+        assert!(connect(&other, "alpha", "two").await.is_err(), "{place:?}");
+        let token = other.create_machine_enrollment("n", "N", 60).await;
+        assert!(token.is_err(), "{place:?}");
+    }
+}
+
+/// A revoked Machine stays revoked, whatever ledger is found after one could not be read,
+/// or after a kill between the commit of the move and its mark in the main Store.
+#[tokio::test]
+async fn no_other_ledger_brings_a_revoked_machine_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, ledger) = (main_store(dir.path()).await, ledger(dir.path()));
+    machines(&store).await;
+    let home = dir.path().join("home");
+    let floor = dir.path().join("floor.json");
+    let old = dir.path().join("just-before");
+    let copy = {
+        let (from, to) = (home.join("home.sqlite3"), old.clone());
+        move || {
+            let db = rusqlite::Connection::open(&from).unwrap();
+            db.execute("VACUUM INTO ?", [to.to_str().unwrap()]).unwrap();
+        }
+    };
+    let before = dir.path().join("before.sqlite3");
+    store
+        .execute_for_test(&format!("VACUUM INTO '{}'", before.display()))
+        .await
+        .unwrap();
+    store.revoke_machine("alpha").await.unwrap();
+    let main = rows(&store).await;
+    let moved = move_out(&store, &ledger, dir.path());
+    let moved = meanwhile_at("before the ledger commit", copy, moved);
+    failing_at("before the end is noted", moved)
+        .await
+        .unwrap_err();
+    assert_eq!(store.machines_place().await, DomainPlace::Lost);
+    assert!(store.machine_public_key("alpha").await.is_err());
+    drop((store, ledger));
+    let put = |file: &Path, to: &Path| {
+        for more in ["-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{more}", to.display()));
+        }
+        std::fs::copy(file, to).unwrap();
+    };
+    put(&old, &home.join("home.sqlite3"));
+    let next = main_store(dir.path()).await;
+    let located = next.locate_machines(Some(home.clone()), Some(&floor));
+    located.await.unwrap();
+    assert_eq!(next.machines_place().await, DomainPlace::Main);
+    assert!(rows(&next).await == main);
+    assert!(next.machine_public_key("alpha").await.unwrap().is_none());
+    drop(next);
+
+    // A main Store from before the move and the revocation, and a damaged ledger.
+    put(&before, &dir.path().join("main.sqlite3"));
+    let file = home.join("home.sqlite3");
+    let _ = std::fs::remove_file(&file);
+    std::fs::write(&file, b"damaged".repeat(1_000)).unwrap();
+    for place in [DomainPlace::Unreadable, DomainPlace::Lost] {
+        let next = main_store(dir.path()).await;
+        let located = next.locate_machines(Some(home.clone()), Some(&floor));
+        located.await.unwrap();
+        assert_eq!(next.machines_place().await, place);
+        assert!(next.machine_public_key("alpha").await.is_err());
+        // A readable ledger, which is not the one of the move.
+        put(&old, &file);
+    }
+}
+
+/// A refused move leaves no trace in the main Store, not even a guard.
+#[tokio::test]
+async fn a_refused_move_installs_no_guard() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, ledger) = (main_store(dir.path()).await, ledger(dir.path()));
+    let older = floor(dir.path(), MACHINES - 1);
+    let home = dir.path().join("home");
+    let refused = store.move_machines(&home, &ledger, &older);
+    assert_eq!(
+        refused.await.unwrap_err().to_string(),
+        "rollback_release_unverified"
+    );
+    let db = rusqlite::Connection::open(dir.path().join("main.sqlite3")).unwrap();
+    let guards = format!("SELECT count(*) {GUARDS}");
+    let guards: i64 = db.query_row(&guards, [], |row| row.get(0)).unwrap();
+    assert_eq!(guards, 0);
 }

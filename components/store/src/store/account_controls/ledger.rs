@@ -62,7 +62,9 @@ impl CoreTables for HoldTables {
         CREATE TABLE core_holds_moved(
             singleton INTEGER PRIMARY KEY CHECK(singleton=1),
             entries INTEGER NOT NULL,
-            at_ms INTEGER NOT NULL
+            at_ms INTEGER NOT NULL,
+            -- Of the move that brought them. The mark in the main Store has the same.
+            generation TEXT NOT NULL DEFAULT ''
         ) STRICT;
     "];
 }
@@ -208,6 +210,10 @@ fn raise_in(tx: &Tx<'_>, raise: &Raise<'_>) -> Result<bool> {
 
 impl Domain for HoldTables {
     const FORMAT: u32 = ledger_format::HOLDS;
+    /// They do not move back. But a person can say that no move took place, and then the
+    /// ledger of that move can turn up again.
+    const REPEATS: bool = true;
+    const GUARDED: &'static [&'static str] = &FENCED;
     type Rows = Rows;
 
     fn place(store: &Store) -> &Place<Self> {
@@ -265,7 +271,7 @@ impl Domain for HoldTables {
         }
         write_dealt(tx, &rows.dealt)?;
         tx.execute(
-            "INSERT INTO core_holds_moved VALUES(1,?,?)",
+            "INSERT INTO core_holds_moved(singleton,entries,at_ms) VALUES(1,?,?)",
             params![rows.controls.len(), at_ms],
         )?;
         Ok(())
@@ -483,6 +489,14 @@ pub(super) async fn add_missing_stops(
     .await
 }
 
+/// The tables of the main Store that nobody changes once the holds have left.
+const FENCED: [&str; 4] = [
+    "provider_account_controls",
+    "provider_account_fences",
+    "provider_account_restores",
+    "provider_account_unobserved_files",
+];
+
 /// Everything that a release needs to serve the holds from the ledger. No start calls
 /// it yet, and no release can move them.
 #[cfg(any(test, feature = "test-support"))]
@@ -493,23 +507,22 @@ impl Store {
     /// # Errors
     /// When the main Store cannot be read. Then nothing is known of any hold.
     pub async fn locate_holds(&self, home: Option<std::path::PathBuf>) -> Result<()> {
-        self.locate_domain::<HoldTables>(home).await?;
-        let place = self.place_of::<HoldTables>().await;
-        // The transactions of other domains see only the mark. The next look at a
-        // ledger that can be read again corrects it.
-        if place == crate::store::DomainPlace::Unreadable
-            && self.moved_mark::<HoldTables>().await?.is_none()
-        {
-            self.set_moved_mark::<HoldTables>(Some(crate::store::ledger_place::MOVING))
-                .await?;
-        }
-        Ok(())
+        self.locate_domain::<HoldTables>(home).await
     }
 
     /// # Errors
     /// When the ledger cannot be read or extended.
     pub async fn connect_holds(&self, ledger: &crate::actor_ledger::Ledger) -> Result<()> {
         self.connect_domain::<HoldTables>(ledger).await
+    }
+
+    /// The answer of the owner, see `no_move_took_place`. Nothing asks it yet.
+    ///
+    /// # Errors
+    /// When the ledger in `home` has the holds or cannot be read, and when nothing is in
+    /// doubt.
+    pub async fn holds_never_moved(&self, home: std::path::PathBuf) -> Result<()> {
+        self.no_move_took_place::<HoldTables>(home).await
     }
 
     pub async fn holds_place(&self) -> crate::store::DomainPlace {
@@ -529,15 +542,11 @@ impl Store {
         ledger: &crate::actor_ledger::Ledger,
         floor: &std::path::Path,
     ) -> Result<()> {
-        const FENCED: [&str; 4] = [
-            "provider_account_controls",
-            "provider_account_fences",
-            "provider_account_restores",
-            "provider_account_unobserved_files",
-        ];
+        const WRITES: &[u32] = &[ledger_format::HOLDS];
+        crate::store::ledger_place::may_move::<HoldTables>(floor, WRITES)?;
         self.fence_moved::<HoldTables>(&FENCED, &["INSERT", "UPDATE", "DELETE"])
             .await?;
-        self.move_domain::<HoldTables>(home, ledger, floor, &[ledger_format::HOLDS])
+        self.move_domain::<HoldTables>(home, ledger, floor, WRITES)
             .await
     }
 }

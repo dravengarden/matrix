@@ -3,6 +3,7 @@
 // latest plan, and unresolved permission requests. This is the multi-agent
 // transcript model — no code editor / file tree / git, just the conversation.
 
+import { CALL_ANCHOR_UPDATE } from "./streamFold";
 import { assistantMessage, deriveStreaming, rememberStreamEnd, type StreamCursor, visibleRow } from "./deriveStreaming";
 import { docCardOfNotice } from "./pinnedDocs/docCard";
 import { placeNotice, widgetOfNotice } from "./widgets/widgetRows";
@@ -310,7 +311,7 @@ export function derive(timeline: Envelope[]): RenderItem[] {
             }
             break;
           }
-          case "cowboy_call_anchor": {
+          case CALL_ANCHOR_UPDATE: {
             // Out of band, like a subagent row: one row per accepted Call.
             const callId = u["callId"];
             if (typeof callId !== "string" || !callId || callIndex.has(callId)) break;

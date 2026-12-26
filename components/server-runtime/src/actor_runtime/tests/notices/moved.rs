@@ -1,4 +1,4 @@
-//! Open commands and watches that a start took over from the main Store, compared
+//! Open commands and watches that a start finds in the ledger, compared
 //! with what the main Store goes on to do.
 use super::{
     tasks::{Pair, main_store, report, run_starts, say, tasks_home},
@@ -20,7 +20,7 @@ pub(super) async fn import(store: &Store, host: &Host, dir: &Path) -> Result<()>
     std::fs::write(&floor, text.to_string())?;
     let hold = store.hold_notices()?;
     store
-        .move_notices_for_test(&hold, dir, host.ledger(), &floor)
+        .move_with_open_for_test(&hold, dir, host.ledger(), &floor)
         .await?;
     for table in ["deliveries", "effects"] {
         let sql = format!("SELECT count(*) FROM {table}");

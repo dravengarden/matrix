@@ -169,7 +169,9 @@ impl Server {
                 let moved = parts.deliveries.move_there(store, &service, moving).await;
                 moved.unwrap();
             }
-            Domain::Library | Domain::SignIns => unreachable!("only a start moves them"),
+            Domain::Library | Domain::SignIns | Domain::Work => {
+                unreachable!("only a start moves them")
+            }
         }
     }
 
@@ -334,8 +336,9 @@ async fn answers(store: &Store, placement: &project_placement::Store) -> Value {
 /// Covers all that the ledger can have, also those that have only a provisional number.
 /// With the number of the sign-ins the host would say that calls can have moved.
 fn newest() -> u32 {
-    let in_ledger = |domain: &Domain| *domain != Domain::SignIns;
-    let domains = Domain::ALL.into_iter().filter(in_ledger);
+    // The work has no released format yet.
+    let taken = |domain: &Domain| !matches!(domain, Domain::SignIns | Domain::Work);
+    let domains = Domain::ALL.into_iter().filter(taken);
     domains.map(Domain::format).max().unwrap()
 }
 
@@ -472,6 +475,12 @@ async fn only_what_this_release_writes_can_move() {
     back.unwrap().unwrap();
     let status = server.domains.status().await.unwrap();
     assert_eq!(status["domains"]["library"], library, "it is taken back");
+    // Nor does this release take a request for the work.
+    let work = json!({"place": "main", "format": ledger_format::WORK, "may_move": false});
+    let asked = server.domains.move_to(Domain::Work, Target::Home).await;
+    assert_eq!(asked.unwrap().unwrap_err().to_string(), REFUSED);
+    let status = server.domains.status().await.unwrap();
+    assert_eq!(status["domains"]["work"], work, "nothing is asked");
     // Without the floor nothing moves, whatever this release writes.
     set_floor(dir.path(), ledger_format::PREFERENCES);
     for domain in DOMAINS {

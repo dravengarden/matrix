@@ -69,6 +69,7 @@ impl Started {
             Domain::Notifications => return None,
             Domain::Library => store.library_place().await,
             Domain::SignIns => store.sign_ins_place(),
+            Domain::Work => store.work_place().await,
         })
     }
 
@@ -273,4 +274,54 @@ fn a_controller_start_finds_the_waiting_pushes_where_they_are() {
     });
     let place = in_its_own_process(dir, start_with_a_push(dir, 3));
     assert_eq!((place, waiting(dir).len()), (DomainPlace::Home, 4));
+}
+
+/// The marks are read before the Home is opened. So the marks alone must be enough:
+/// what refuses the start afterwards comes too late to protect the old rows.
+#[test]
+fn a_start_without_the_ledger_of_a_used_home_keeps_the_marks_and_ends() {
+    // A new installation has neither a ledger nor a mark, and starts.
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    in_its_own_process(dir, async {
+        let started = Started::new(dir).await;
+        assert!(!state(dir).join("home.sqlite3").exists());
+        for domain in DOMAINS {
+            let place = started.place(domain).await;
+            assert!(place.is_none_or(|place| place == DomainPlace::Main));
+        }
+        let home = open(dir).await;
+        home.shutdown().await.unwrap();
+        started.stop().await;
+    });
+    in_its_own_process(dir, async {
+        let server = seeded(dir).await;
+        server.move_there(Domain::Receipts).await;
+        let open = "UPDATE agent_api_operations SET request_hash='moving'
+            WHERE owner_user_id='matrix.moved'";
+        server.store.execute_sql_for_test(open).await.unwrap();
+        server.stop().await;
+    });
+    admit(dir);
+    let aside = copy_of(dir);
+    move_ledger(&state(dir), &aside);
+    for _ in 0..2 {
+        in_its_own_process(dir, async {
+            let started = Started::new(dir).await;
+            let place = started.place(Domain::Receipts).await;
+            assert_eq!(place, Some(DomainPlace::Lost));
+            let used = dir.to_owned();
+            let opened = tokio::spawn(async move { drop(open(&used).await) });
+            assert!(opened.await.unwrap_err().is_panic(), "the Home opened");
+            assert!(!state(dir).join("home.sqlite3").exists());
+            started.stop().await;
+        });
+    }
+    move_ledger(&aside, &state(dir));
+    in_its_own_process(dir, async {
+        let started = Started::new(dir).await;
+        let place = started.place(Domain::Receipts).await;
+        assert_eq!(place, Some(DomainPlace::Home));
+        started.stop().await;
+    });
 }

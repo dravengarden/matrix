@@ -1,5 +1,6 @@
 //! Bounded advisory reminder state of one peer watch.
 use super::*;
+use crate::core::WorkOwner;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -15,7 +16,7 @@ pub(super) enum Reminder {
 /// than [`MAX_REMINDERS`]. A reminder still queued in the sender when its
 /// condition clears (or the watch ends) is withdrawn, so a stale reminder
 /// never starts a sender turn.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(super) struct Reminders {
     pub(super) sent: usize,
     pub(super) first_seen: std::collections::HashMap<String, Instant>,
@@ -24,6 +25,8 @@ pub(super) struct Reminders {
     pub(super) idle_sent: bool,
     /// Reminders that may still sit in the sender's queue.
     pub(super) outstanding: Vec<(Reminder, Vec<String>, String)>,
+    /// The way to a sender that has an actor.
+    pub(super) actors: Option<work_commands::Sessions>,
 }
 
 impl Reminders {
@@ -119,7 +122,7 @@ impl Reminders {
             if holds {
                 kept.push((reminder, ids, cmid));
             } else {
-                durable::withdraw_reminder(hub, store, sender, &cmid).await;
+                self.withdraw(hub, store, sender, &cmid).await;
             }
         }
         self.outstanding = kept;
@@ -146,7 +149,20 @@ impl Reminders {
         sender: &str,
     ) {
         for (_, _, cmid) in std::mem::take(&mut self.outstanding) {
-            durable::withdraw_reminder(hub, store, sender, &cmid).await;
+            self.withdraw(hub, store, sender, &cmid).await;
+        }
+    }
+
+    async fn withdraw(&self, hub: &Hub, store: Option<&Store>, sender: &str, cmid: &str) {
+        let (Some(store), Some(actors), WorkOwner::Actor) =
+            (store, &self.actors, hub.work_owner(sender))
+        else {
+            return durable::withdraw_reminder(hub, store, sender, cmid).await;
+        };
+        let because = (crate::store::NoticeDeliveryState::Unknown, "withdrawn");
+        if let Err(error) = leased::take_back(actors, store, sender, cmid, because).await {
+            let error = format!("{error:#}");
+            tracing::warn!(sender, cmid, error, "peer reminder was not taken back");
         }
     }
 }

@@ -59,7 +59,9 @@ impl CoreTables for MachineTables {
         CREATE TABLE core_machines_moved(
             singleton INTEGER PRIMARY KEY CHECK(singleton=1),
             entries INTEGER NOT NULL,
-            at_ms INTEGER NOT NULL
+            at_ms INTEGER NOT NULL,
+            -- Of the move that brought them. The mark in the main Store has the same.
+            generation TEXT NOT NULL DEFAULT ''
         ) STRICT;
     "];
 }
@@ -150,6 +152,10 @@ fn machine(row: &Found<'_>) -> rusqlite::Result<Machine> {
 
 impl Domain for MachineTables {
     const FORMAT: u32 = ledger_format::MACHINES;
+    /// They do not move back. But a person can say that no move took place, and then the
+    /// ledger of that move can turn up again.
+    const REPEATS: bool = true;
+    const GUARDED: &'static [&'static str] = &FENCED;
     type Rows = Rows;
 
     fn place(store: &Store) -> &Place<Self> {
@@ -233,7 +239,7 @@ impl Domain for MachineTables {
             ])?;
         }
         tx.execute(
-            "INSERT INTO core_machines_moved VALUES(1,?,?)",
+            "INSERT INTO core_machines_moved(singleton,entries,at_ms) VALUES(1,?,?)",
             params![rows.machines.len(), at_ms],
         )?;
         Ok(())
@@ -588,6 +594,9 @@ pub(super) async fn revoke(home: &Arc<Home>, id: &str) -> Result<()> {
     .await
 }
 
+/// The tables of the main Store that nobody changes once the Machines have left.
+const FENCED: [&str; 2] = ["machines", "machine_enrollment_tokens"];
+
 /// Everything that a release needs to serve Machines from the ledger. No start
 /// calls it yet, and no release can move them: other domains still lock and read
 /// the rows of the main Store in their own transactions.
@@ -621,10 +630,11 @@ impl Store {
         ledger: &crate::actor_ledger::Ledger,
         floor: &std::path::Path,
     ) -> Result<()> {
-        const FENCED: [&str; 2] = ["machines", "machine_enrollment_tokens"];
+        const WRITES: &[u32] = &[ledger_format::MACHINES];
+        crate::store::ledger_place::may_move::<MachineTables>(floor, WRITES)?;
         self.fence_moved::<MachineTables>(&FENCED, &["INSERT", "UPDATE", "DELETE"])
             .await?;
-        self.move_domain::<MachineTables>(home, ledger, floor, &[ledger_format::MACHINES])
+        self.move_domain::<MachineTables>(home, ledger, floor, WRITES)
             .await
     }
 }

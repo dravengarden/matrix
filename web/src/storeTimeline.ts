@@ -2,6 +2,10 @@ import { isContextBoundary, isContextClear } from "./contextBoundaries";
 import { linkTimeline } from "./derive";
 import { type Envelope, isPureTerminalOutputDelta } from "./protocol";
 import { mergeCanonicalTimeline } from "./canonicalTimeline";
+import {
+  foldSnapshot, interruptStream, isCovered, isOlderSnapshot, joinChunk, keepsOverPage, markUncertain, openStreamIndex,
+  skipChunk, startStream,
+} from "./streamFold";
 
 // A canonical live envelope may absorb many raw sequence numbers. Keep those
 // numbers out-of-band so reconnect snapshots can still deduplicate their raw
@@ -42,6 +46,11 @@ export function findLatestTool(events: Envelope[], toolId: string): number {
 export function applyEnvelope(timelines: Map<string, Envelope[]>, env: Envelope): Map<string, Envelope[]> {
   const existing = timelines.get(env.session_id) ?? [];
   if (containsSeq(existing, env.seq)) return timelines; // dedup
+  if (isCovered(existing, env.seq)) {
+    // The snapshot overtook this event on its own connection.
+    skipChunk(existing, env);
+    return timelines;
+  }
 
   // Clear is a destructive transcript boundary, not an ordinary divider.
   // Replace the local history immediately; the daemon deletes the same rows
@@ -69,13 +78,18 @@ export function applyEnvelope(timelines: Map<string, Envelope[]>, env: Envelope)
   }
 
   let merged: Envelope[] | undefined;
+  let uncertain = false;
   if (env.kind === "update") {
     const updateKind = env.update.sessionUpdate;
-    if (
-      updateKind === "agent_message_chunk" ||
-      updateKind === "agent_thought_chunk" ||
-      updateKind === "user_message_chunk"
-    ) {
+    const open = openStreamIndex(existing, env);
+    if (open >= 0) {
+      const row = existing[open]!;
+      const joined = joinChunk(row, env);
+      if (joined.row === row) return timelines;
+      uncertain = joined.uncertain;
+      merged = existing.slice();
+      merged[open] = absorbed(row, joined.row, env.seq);
+    } else if (updateKind === "user_message_chunk") {
       const last = existing[existing.length - 1];
       if (
         last?.kind === "update" &&
@@ -85,24 +99,14 @@ export function applyEnvelope(timelines: Map<string, Envelope[]>, env: Envelope)
         env.update.content?.type === "text" &&
         // A tagged chunk opens another delivery, and a prompt of another
         // origin is not the person's text: neither joins the previous one.
-        (updateKind !== "user_message_chunk" ||
-          (env.cmid === undefined &&
-            JSON.stringify(last.update.promptOrigin) === JSON.stringify(env.update.promptOrigin)))
+        env.cmid === undefined &&
+        JSON.stringify(last.update.promptOrigin) === JSON.stringify(env.update.promptOrigin)
       ) {
-        const replacement: Envelope = {
-          ...last,
-          update: {
-            ...last.update,
-            content: {
-              ...last.update.content,
-              text: `${last.update.content.text ?? ""}${env.update.content.text ?? ""}`,
-            },
-          },
-        };
         merged = existing.slice();
-        merged[merged.length - 1] = absorbed(last, replacement, env.seq);
+        merged[merged.length - 1] = absorbed(last, joinChunk(last, env).row, env.seq);
       }
     } else if (updateKind === "tool_call_update") {
+      interruptStream(existing);
       const toolId = env.update.toolCallId;
       const index = toolId ? findLatestTool(existing, toolId) : -1;
       const initial = index >= 0 ? existing[index] : undefined;
@@ -121,12 +125,14 @@ export function applyEnvelope(timelines: Map<string, Envelope[]>, env: Envelope)
     }
   }
 
+  if (merged === undefined) startStream(env);
   merged ??=
     existing.length === 0 || env.seq > (existing[existing.length - 1]?.seq ?? 0)
       ? [...existing, env]
       : [...existing, env].sort((a, b) => a.seq - b.seq);
   const next = new Map(timelines);
   next.set(env.session_id, linkTimeline(merged, existing, env));
+  if (uncertain) markUncertain(merged);
   return next;
 }
 
@@ -178,6 +184,31 @@ function liveEventAheadOfSnapshot(
   return false;
 }
 
+/** Merge the Controller's newest rows. `through` is a sequence that the read
+ * surely contains; without one, its last row is the only proof. */
+export function mergeSnapshot(
+  timelines: Map<string, Envelope[]>,
+  sessionId: string,
+  events: Envelope[],
+  through = 0,
+): Map<string, Envelope[]> {
+  const existing = timelines.get(sessionId) ?? [];
+  const last = events.at(-1);
+  if (last === undefined) return timelines;
+  const covered = Math.max(last.seq, through);
+  const merged = isOlderSnapshot(existing, covered)
+    ? mergeCanonicalTimeline(existing, events, () => true)
+    : foldSnapshot(
+      existing,
+      events,
+      covered,
+      (held, row) => liveEventAheadOfSnapshot(held, row, covered),
+    );
+  const next = new Map(timelines);
+  next.set(sessionId, linkTimeline(merged, existing));
+  return next;
+}
+
 // Merge two seq-ordered runs in linear time while preserving object identity
 // for existing events. Scrollback used to scan the whole window for every
 // incoming event and then sort the combined window on every page, making
@@ -192,7 +223,7 @@ export function mergeEvents(
   const preferExisting = incomingMax === undefined
     ? undefined
     : (oldEvent: Envelope, newEvent: Envelope): boolean =>
-        liveEventAheadOfSnapshot(oldEvent, newEvent, incomingMax);
+        keepsOverPage(oldEvent, newEvent) || liveEventAheadOfSnapshot(oldEvent, newEvent, incomingMax);
   const merged = mergeCanonicalTimeline(existing, events, preferExisting);
   if (
     merged.length === existing.length &&

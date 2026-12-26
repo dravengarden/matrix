@@ -18,6 +18,8 @@ pub struct NewCall<'a> {
     pub owner_turn: Option<i64>,
     /// Who gets a push about its end.
     pub owner: Option<String>,
+    /// The approval that allows it, if a person was asked. It has to stand still.
+    pub approval: Option<&'a str>,
 }
 
 /// An error means that nobody knows whether it was recorded. Nothing has started then.

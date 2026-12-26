@@ -406,6 +406,13 @@ async fn an_interrupt_that_nobody_confirms_holds_the_queue_until_a_person_releas
         }
         let other = ask(RequestCaller::Person, "other").await;
         assert_eq!(other.status(), StatusCode::CONFLICT);
+        if session == ACTOR {
+            // Nobody knows its end any more, and the actor itself asks for a person.
+            turn.desk.never_resolved();
+            assert!(!holds::release(turn.state(), session, "stop").await);
+            let hold = turn.desk.hub().delivery_hold(session);
+            assert_eq!(hold.as_deref(), Some("stop"));
+        }
         let released = ask(RequestCaller::Person, "stop").await;
         assert_eq!(released.status(), StatusCode::NO_CONTENT);
         assert_eq!(turn.desk.hub().delivery_hold(session), None);

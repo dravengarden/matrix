@@ -93,6 +93,8 @@ impl SqliteStorage {
             pool,
             reservations: None,
             artifacts: self.artifacts.clone(),
+            #[cfg(any(test, feature = "test-support"))]
+            seeded: false,
             database_path: None,
             _observe_lifeline: None,
             auth: std::sync::Arc::default(),
@@ -165,6 +167,12 @@ impl Store {
             StorageBackend::Sqlite(db) => db.auth.at.get(),
             StorageBackend::Postgres(_) => None,
         }
+    }
+
+    /// Only confirmations in the main Store start a read snapshot there.
+    /// A separate sign-in file has its own gate, which may take time to enter.
+    pub(in crate::store) fn confirmation_reads_main(&self) -> bool {
+        self.moved_sign_ins().is_none()
     }
 
     /// Whether every request with a sign-in is refused until the next start.

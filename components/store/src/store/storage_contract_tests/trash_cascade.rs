@@ -217,7 +217,7 @@ mod admission {
     async fn file_store() -> (Store, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let url = format!("sqlite://{}", dir.path().join("state.sqlite").display());
-        let store = Store::connect(&url, dir.path().join("artifacts"))
+        let store = Store::connect_without_template(&url, dir.path().join("artifacts"))
             .await
             .unwrap();
         store.migrate().await.unwrap();

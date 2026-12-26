@@ -9,7 +9,9 @@ use crate::{
     actor_ledger::{Ledger, WriteClass},
     ledger_format,
     store::{
-        StorageBackend, Store, observed_sql as sql,
+        StorageBackend, Store,
+        ledger_place::NO_WITNESS,
+        observed_sql as sql,
         portolan::{self, Admission, BlueprintCommit},
     },
 };
@@ -300,7 +302,7 @@ impl Store {
         let file = home.to_owned();
         let has_them = tokio::task::spawn_blocking(move || ledger_has_them(&file)).await?;
         match (has_them, failure) {
-            (Ok(true), failure) => {
+            (Ok(Some(true)), failure) => {
                 if let Some(error) = failure {
                     tracing::warn!(%error, "the preferences moved, but the answer was lost");
                 }
@@ -309,9 +311,13 @@ impl Store {
                 *place = Source::Home(Arc::new(moved));
                 self.set_preference_mark(Some(MOVED)).await
             }
-            (Ok(false), failure) => {
+            (Ok(Some(false)), failure) => {
                 self.set_preference_mark(None).await?;
                 Err(failure.context("the move left no trace")?)
+            }
+            (Ok(None), _) => {
+                *place = Source::Lost(NO_WITNESS.into());
+                bail!("preferences unavailable: {NO_WITNESS}")
             }
             (Err(error), _) => {
                 *place = Source::Lost(format!("{error:#}").into());

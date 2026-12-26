@@ -4,7 +4,7 @@ use crate::store::fixtures::session;
 
 const TTL: i64 = 30 * 60 * 1000;
 
-async fn open(url: &str) -> (Store, tempfile::TempDir) {
+pub(super) async fn open(url: &str) -> (Store, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::connect(url, dir.path().join("artifacts"))
         .await
@@ -13,7 +13,13 @@ async fn open(url: &str) -> (Store, tempfile::TempDir) {
     (store, dir)
 }
 
-fn new(id: &str, parent: &str, request: &str, fingerprint: &str, deferred: bool) -> NewApproval {
+pub(super) fn new(
+    id: &str,
+    parent: &str,
+    request: &str,
+    fingerprint: &str,
+    deferred: bool,
+) -> NewApproval {
     NewApproval {
         approval_id: format!("apr-{id}"),
         parent_session_id: parent.into(),
@@ -32,7 +38,7 @@ fn new(id: &str, parent: &str, request: &str, fingerprint: &str, deferred: bool)
     }
 }
 
-fn decide(id: &str, decision: ApprovalDecision) -> ApprovalDecisionInput {
+pub(super) fn decide(id: &str, decision: ApprovalDecision) -> ApprovalDecisionInput {
     ApprovalDecisionInput {
         approval_id: format!("apr-{id}"),
         decision,
@@ -43,11 +49,15 @@ fn decide(id: &str, decision: ApprovalDecision) -> ApprovalDecisionInput {
     }
 }
 
-async fn record(store: &Store, approval: &NewApproval) -> RecordApprovalOutcome {
+pub(super) async fn record(store: &Store, approval: &NewApproval) -> RecordApprovalOutcome {
     store.record_pending_approval(approval).await.unwrap()
 }
 
-async fn decided(store: &Store, parent: &str, inputs: &[ApprovalDecisionInput]) -> Vec<String> {
+pub(super) async fn decided(
+    store: &Store,
+    parent: &str,
+    inputs: &[ApprovalDecisionInput],
+) -> Vec<String> {
     match store
         .decide_approval_batch(parent, inputs, TTL, 2_000)
         .await
@@ -436,5 +446,7 @@ async fn sqlite_approval_store_contract() {
 #[tokio::test]
 #[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
 async fn postgres_approval_store_contract() {
-    contract(&std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap()).await;
+    let url = std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap();
+    contract(&url).await;
+    super::launch_tests::launches(&url).await;
 }
