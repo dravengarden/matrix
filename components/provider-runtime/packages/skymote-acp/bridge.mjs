@@ -212,6 +212,14 @@ export class Bridge {
         return;
       if (this.pending?.sent && this.reconnecting) this.reject(unknown);
       const wasRunning = this.output.running;
+      // A resumed session can report only its current idle state, with no
+      // entries for the run that started and finished during the cut.
+      if (
+        this.accepted &&
+        params.update.sessionUpdate === "state_update" &&
+        params.update.state === "idle"
+      )
+        this.output.start();
       this.output.accept(params);
       if (params.update.sessionUpdate === "state_update") this.accepted = false;
       if (

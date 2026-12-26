@@ -242,3 +242,19 @@ test("no connection for a v1 client or side effects from reverse requests", asyn
   });
   assert.equal(frames.length, count);
 });
+
+test("an idle resume snapshot settles an accepted prompt even without replayed output", async (t) => {
+  const { fake, prompt, tick, updates } = await setup(t);
+  prompt();
+  await tick(0);
+  fake.cut();
+  fake.history.push({
+    sessionId: "remote",
+    update: { sessionUpdate: "state_update", state: "idle" },
+  });
+  await tick(500);
+  assert.deepEqual(
+    updates().map((update) => update.state),
+    ["running", "idle"],
+  );
+});
