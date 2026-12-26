@@ -409,8 +409,14 @@ impl Hub {
         let trashed = session.meta.trashed_at_ms.is_some();
         let creation = is_creation_prompt(&session.meta.id, Some(cmid));
         // Peer progress asks this for every queued prompt it watches.
-        if !(session.startup_history_only && trashed && creation) {
+        if !(session.startup_history_only && creation) {
             return false;
+        }
+        // A kept first prompt must still report its failed launch to the
+        // original watch. Never mark the live session itself as trashed.
+        if !trashed {
+            return session.startup_failed()
+                && self.startup_cleanup_is_current(session, session.next_seq);
         }
         let state = state(session, &self.inner.settings.lock());
         startup::retired_prompt(&state, trashed, creation)

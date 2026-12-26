@@ -178,6 +178,108 @@ async fn until_cleaned(fixture: &Fixture, ids: &[&str]) {
     done.unwrap_or_else(|_| panic!("{ids:?} are not all in the Trash"));
 }
 
+#[tokio::test]
+async fn pause_auto_delete_survives_restart_and_keeps_unknown_trash_and_alerts() {
+    let (mut fixture, writer) = fixture_writer().await;
+    let owner = crate::server::ProductPrincipal {
+        user_id: OWNER_ID.into(),
+        username: "owner".into(),
+        role: crate::admin::AdminRole::Owner,
+    };
+    let state = &fixture.state;
+    let store = state.store.as_ref().unwrap().clone();
+    for id in ["human", "retired", "unknown", "alert", "agent"] {
+        fixture_add(&fixture, id, 1, None).await;
+    }
+    let change = crate::store::preferences::PreferenceChange {
+        scope: "trash".into(),
+        expected_revision: 0,
+        changes: json!({"retention_days": 2}),
+    };
+    store
+        .update_preferences(OWNER_ID, "two-days", &change)
+        .await
+        .unwrap();
+    state.hub.set_session_trigger(
+        "alert",
+        Some(
+            serde_json::from_value(json!({
+                "kind": "alert.triage.v1", "source": "monitor", "outcome": "resolved",
+                "settled_at_ms": 1, "auto_trash_at_ms": 2
+            }))
+            .unwrap(),
+        ),
+    );
+    session_trash::trash(state, &owner, &[], &["human".into()])
+        .await
+        .unwrap();
+    session_trash::retire(state, &owner, "retired")
+        .await
+        .unwrap();
+    session_trash::trash_as(
+        state,
+        &owner,
+        &RequestCaller::Automation,
+        &[],
+        &["agent".into()],
+    )
+    .await
+    .unwrap();
+    flush(&state.hub).await;
+    let at = state
+        .hub
+        .session_info("human")
+        .unwrap()
+        .meta
+        .trashed_at_ms
+        .unwrap();
+    writer.finish().await;
+    // As written by a release without origin information, including a queued retry.
+    store
+        .set_sessions_trashed(&["unknown".into()], Some(at))
+        .await
+        .unwrap();
+    store
+        .put_setting(
+            "session_waiting_deletion:unknown",
+            &json!({"trashed_at_ms": at, "reason": null}),
+        )
+        .await
+        .unwrap();
+    let (hub, writer) = Writer::start(&store);
+    crate::server::restore_hub_from_store(&store, &hub)
+        .await
+        .unwrap();
+    install_hub(&mut fixture, hub, &writer);
+    let state = &fixture.state;
+    let deadline = at + 2 * 86_400_000;
+    session_trash::retention_pass(state, deadline - 1).await;
+    assert!(state.hub.session_is_trashed("human"));
+    assert!(
+        state
+            .hub
+            .expired_trigger_sessions(deadline)
+            .iter()
+            .any(|id| id == "alert")
+    );
+    session_trash::retention_pass(state, deadline + 1).await;
+    assert!(state.hub.session_info("human").is_none());
+    session_trash::retention_pass(state, i64::MAX).await;
+    assert!(!state.hub.session_is_trashed("alert"));
+    assert!(state.hub.session_info("alert").is_some());
+    for id in ["retired", "unknown", "agent"] {
+        assert!(state.hub.session_is_trashed(id), "{id}");
+    }
+    flush(&state.hub).await;
+    let rows = store.load_all().await.unwrap();
+    for id in ["retired", "unknown", "agent", "alert"] {
+        assert!(rows.iter().any(|r| r.meta.id == id));
+    }
+    session_trash::delete_now(state, "retired").unwrap();
+    assert!(state.hub.session_info("retired").is_none());
+    writer.finish().await;
+}
+
 async fn deliver_failure(fixture: &Fixture, target: &str) -> String {
     let state = &fixture.state;
     let watch = Watch::new(
@@ -291,7 +393,8 @@ async fn startup_failure_superseding_creation_uses_reversible_trash_and_preserve
     )
     .await;
     assert_eq!(receipt["http_status"], 200);
-    until_cleaned(&fixture, &["unused", "empty"]).await;
+    until_cleaned(&fixture, &["empty"]).await;
+    assert!(!hub.session_is_trashed("unused"));
     for id in [
         "drafted",
         "queued",
@@ -332,6 +435,19 @@ async fn startup_failure_superseding_creation_uses_reversible_trash_and_preserve
             .iter()
             .any(|row| row.cmid.as_deref() == Some(&cmid))
     );
+    // A person can still put it in Trash and restore the original text.
+    session_trash::trash(
+        &fixture.state,
+        &crate::server::ProductPrincipal {
+            user_id: OWNER_ID.into(),
+            username: "owner".into(),
+            role: crate::admin::AdminRole::Owner,
+        },
+        &[],
+        &["unused".into()],
+    )
+    .await
+    .unwrap();
     hub.restore_items(&actor(), &[], &["unused".into()])
         .unwrap();
     echo_notice(hub, "parent", &cmid);
@@ -394,7 +510,7 @@ async fn a_cleanup_that_was_put_off(trouble: Trouble) {
     let (state, hub) = (&fixture.state, &fixture.state.hub);
     fixture_add(&fixture, "parent", 1, None).await;
     fixture_add(&fixture, "unused", 2, Some(("parent", "task"))).await;
-    fail(hub, "unused", Some(DeliveryOrigin::peer("parent")));
+    fail(hub, "unused", None);
     fixture_add(&fixture, "replacement", 20, Some(("parent", "task"))).await;
     flush(hub).await;
     let path = fixture._root.path().join("capabilities.sqlite");
@@ -516,8 +632,12 @@ async fn startup_failure_notice_waits_for_recipient_turn_and_survives_restart() 
             .unwrap()
     );
     session_trash::reap_startup_failures(&fixture.state, Some("parent")).await;
-    assert!(hub.session_is_trashed("child"));
+    assert!(!hub.session_is_trashed("child"));
     assert_eq!(hub.session_info("child").unwrap().queue_count, 1);
+    session_trash::retention_pass(&fixture.state, i64::MAX).await;
+    assert!(!hub.session_is_trashed("child"));
+    let (queue, _) = hub.queue_and_drafts("child", |_| true).unwrap();
+    assert_eq!(queue[0].text, "initial brief");
     writer.finish().await;
 }
 
@@ -579,7 +699,7 @@ async fn startup_failure_batched_notice_uses_actual_carrier_and_draft_guard() {
     echo_notice(hub, "parent", cmid);
     turn_end(hub, "parent", "end_turn");
     session_trash::reap_startup_failures(state, Some("parent")).await;
-    assert!(hub.session_is_trashed("child"));
+    assert!(!hub.session_is_trashed("child"));
     assert!(!hub.session_is_trashed("sibling"));
     writer.finish().await;
 }

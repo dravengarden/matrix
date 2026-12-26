@@ -222,6 +222,12 @@ pub async fn mutate(
                 if let Some(folder) = outcome.imported_folder {
                     state.hub.adopt_imported_draft_folder(folder);
                 }
+                if let Some(at) = document.trashed_at_ms
+                    && matches!(mutation.change, DraftChange::Trash | DraftChange::Create { trashed: true, .. })
+                {
+                    super::session_trash::origin::draft(&auth.principal.user_id, &document.id)
+                        .record(&state.hub, at, auth.is_person());
+                }
                 state.hub.announce_draft(&auth.principal.user_id, metadata(&document));
                 Json(document).into_response()
             }

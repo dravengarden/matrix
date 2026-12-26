@@ -23,6 +23,9 @@ pub struct Waiting {
     pub trashed_at_ms: i64,
     /// Why it has not happened yet.
     pub reason: Option<String>,
+    /// Older requests could have come from automatic retention. Never infer intent.
+    #[serde(default)]
+    pub authorized: bool,
 }
 
 fn key(session: &str) -> String {
@@ -65,6 +68,7 @@ pub fn waits(state: &Arc<AppState>, root: &str, members: &[String]) -> bool {
 
 fn note(state: &AppState, root: &str, trashed_at_ms: i64, reason: Option<String>) {
     let waiting = Waiting {
+        authorized: true,
         trashed_at_ms,
         reason,
     };
@@ -161,7 +165,7 @@ pub(in crate::server) async fn back(
 /// A round of the Trash.
 pub fn retry(state: &Arc<AppState>) {
     for (session, waiting) in waiting(state) {
-        if state.hub.is_left_out(&session) {
+        if !waiting.authorized || state.hub.is_left_out(&session) {
             continue; // Its reason is shown with it.
         }
         if trashed_at_ms(state, &session) == Some(waiting.trashed_at_ms) {

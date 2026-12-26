@@ -464,7 +464,8 @@ impl Hub {
                     return Err(format!("{label}\"{}\" {reason}", session.meta.title));
                 }
                 if let Some(next_seq) = startup_failure_seq {
-                    if session.next_seq != next_seq
+                    if !session.queue.is_empty()
+                        || session.next_seq != next_seq
                         || !self.can_auto_trash_startup_failure(session)
                         || !self.startup_cleanup_is_current(session, next_seq)
                         || self
