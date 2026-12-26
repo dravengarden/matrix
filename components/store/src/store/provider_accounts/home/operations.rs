@@ -14,6 +14,27 @@ mod tests;
 type Tx<'a> = CoreTx<'a, Tables>;
 type Row = Vec<Value>;
 
+// A union by primary key must also satisfy the two independent SQLite
+// constraints before settlement records an irrevocable decision.
+pub(super) fn check_unique(table: &str, rows: &[Row]) -> Result<()> {
+    let columns = match table {
+        "provider_login_operations" => 3..4,
+        "provider_grant_routes" => 1..3,
+        _ => return Ok(()),
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    for row in rows {
+        let key = row
+            .get(columns.clone())
+            .context("missing operation columns")?;
+        ensure!(
+            seen.insert(serde_json::to_string(key)?),
+            "conflicting operation keys in {table}"
+        );
+    }
+    Ok(())
+}
+
 pub(super) fn registry(db: &Connection, owner: &str) -> Result<Option<(i64, String)>> {
     Ok(db
         .query_row(
