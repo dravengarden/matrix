@@ -660,45 +660,27 @@ impl Home {
         &self,
         write: impl FnOnce(&CoreTx<'_, D>) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        self.written::<D>()?
-            .core::<D, T>(WriteClass::Control, self.checked(write))
+        self.write_with_admission::<D, T>(WriteClass::Control, write)
             .await
     }
 
     /// Streaming writers keep their byte admission class and the generation check.
-    /// `write` does not call this: one more future inside the first one makes
-    /// those of all its callers larger.
     pub(in crate::store) async fn write_with_admission<D: Domain, T: Send + 'static>(
         &self,
         class: WriteClass,
         write: impl FnOnce(&CoreTx<'_, D>) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        self.written::<D>()?
-            .core::<D, T>(class, self.checked(write))
-            .await
-    }
-
-    fn written<D: Domain>(&self) -> Result<&Ledger> {
-        Ok(self
+        let ledger = self
             .ledger
             .get()
-            .ok_or_else(|| LedgerUnavailable::new::<D>("the Home is not open"))?)
-    }
-
-    /// The write, refused if the ledger has another generation by then.
-    fn checked<D: Domain, T, W>(
-        &self,
-        write: W,
-    ) -> impl FnOnce(&CoreTx<'_, D>) -> Result<T> + Send + 'static + use<D, T, W>
-    where
-        T: Send + 'static,
-        W: FnOnce(&CoreTx<'_, D>) -> Result<T> + Send + 'static,
-    {
+            .ok_or_else(|| LedgerUnavailable::new::<D>("the Home is not open"))?;
         let expected = self.generation.clone();
-        move |tx| {
-            check::<D>(tx, expected.as_deref())?;
-            write(tx)
-        }
+        ledger
+            .core::<D, T>(class, move |tx| {
+                check::<D>(tx, expected.as_deref())?;
+                write(tx)
+            })
+            .await
     }
 }
 
