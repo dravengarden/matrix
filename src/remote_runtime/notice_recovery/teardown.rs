@@ -655,6 +655,7 @@ pub(super) fn finish_parked_notice(
     command_id: String,
     draft: Option<String>,
 ) {
+    hub.has_told(session, &command_id);
     let retired = crate::store::InFlightPromptMutation::RetireCommand { command_id };
     hub.mutate_in_flight_prompts(session, retired);
     if let Some(reason) = draft {

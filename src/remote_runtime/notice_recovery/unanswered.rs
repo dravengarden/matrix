@@ -6,6 +6,7 @@ use std::future::Future;
 use super::teardown::finish_parked_notice;
 use super::{NoticeDeliveryState, is_runtime_ledger_notice_cmid, strip_prompt_preamble_and_text};
 use crate::core::{HandoffOwner, Hub, SessionMeta, WorkOwner};
+use crate::remote_runtime::RemoteRuntime;
 use crate::store::{
     CallNoticeDelivery, PersistedInFlightRow, Store, parse_persisted_in_flight_state,
     persisted_in_flight_key,
@@ -28,7 +29,16 @@ struct Handoff {
     content: Vec<serde_json::Value>,
     #[serde(default)]
     dispatch_boot_id: Option<String>,
+    /// Set for one that an actor sent, also in a session that is not its own yet.
+    #[serde(default)]
+    actor_attempt: Option<String>,
 }
+
+/// The actor of a session has the text of its notice in its ledger, and
+/// `session_actor::evidence` ends the wait: the transcript shows the notice, or it becomes
+/// a draft in the list of the actor. That looks only at sessions that are the actor's by
+/// now. In any other the notice waits, and the log says so.
+const OF_ACTOR: &str = "an actor sent it, and the session is not the actor's yet";
 
 pub(super) fn records(hub: &Hub, session: &str) -> Vec<PersistedInFlightRow> {
     let stored = hub.setting(&persisted_in_flight_key(session));
@@ -59,8 +69,11 @@ where
             let Some(cmid) = handoff.cmid.filter(|id| is_runtime_ledger_notice_cmid(id)) else {
                 continue;
             };
-            // An actor hears of its own.
             if ours || hub.work_owner(&session.id) == WorkOwner::Actor {
+                continue;
+            }
+            if handoff.actor_attempt.is_some() {
+                tell_once(hub, &session.id, &row.command_id, OF_ACTOR);
                 continue;
             }
             let decided = || {
@@ -75,6 +88,107 @@ where
         }
     }
     done
+}
+
+fn tell_once(hub: &Hub, session: &str, command: &str, why: &str) {
+    if hub.tells_first(session, command) {
+        tracing::warn!(session, command, why, "a notice without an answer waits");
+    }
+}
+
+/// What is left of the notices of one connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Left {
+    Nothing,
+    /// The round was full. The next one can begin at once.
+    More,
+    /// Somebody may still answer, or the Store did not.
+    Waits,
+}
+
+/// One round decides about so many. The rest is for the next.
+const ROUND: usize = 16;
+
+/// The same after a Machine came back, for the notices that went out on an earlier
+/// connection, of this process or another. What this connection carries itself is not
+/// among them, unless the worker that accepted it has ended: [`Hub::notice_left`] says
+/// when to look again.
+///
+/// The transcript is searched without a lock. The last look and the write of the draft
+/// hold the commit lock of the session, as every other change of its queue does until its
+/// write is stored. Without it, a return that is being stored could put the same notice
+/// into the queue between the two.
+pub async fn recover_notices_of_connection<F>(
+    hub: &Hub,
+    store: &Store,
+    runtime: &RemoteRuntime,
+    machine: &str,
+    echoed: impl Fn(String, String) -> F,
+) -> Left
+where
+    F: Future<Output = anyhow::Result<bool>>,
+{
+    let mut sessions = hub.session_list();
+    sessions.retain(|session| session.machine_id == machine);
+    let (mut asked, mut more, mut waits) = (0_usize, 0_usize, false);
+    for SessionMeta { id: session, .. } in sessions {
+        for row in records(hub, &session) {
+            let Ok(handoff) = serde_json::from_value::<Handoff>(row.prompt.clone()) else {
+                continue;
+            };
+            let Some(cmid) = handoff.cmid.filter(|id| is_runtime_ledger_notice_cmid(id)) else {
+                continue;
+            };
+            let command = row.command_id.clone();
+            if hub.work_owner(&session) == WorkOwner::Actor || runtime.carries(&session, &command) {
+                continue;
+            }
+            let decided = || {
+                if hub.work_owner(&session) != WorkOwner::Hub || hub.is_left_out(&session) {
+                    return Err("the session takes no change now");
+                }
+                if handoff.actor_attempt.is_some() {
+                    return Err(OF_ACTOR);
+                }
+                if runtime.carries(&session, &command) || !records(hub, &session).contains(&row) {
+                    return Err("its record has changed");
+                }
+                let may_have = match runtime.owner_after_repeats(&session)? {
+                    // Another worker may be there by now, and never had it.
+                    HandoffOwner::Reported(worker) if hub.is_left(&session, &command) => {
+                        worker.crashed_drain_active
+                    }
+                    owner => owner.may_have_any(),
+                };
+                if may_have {
+                    return Err("its worker may still have it");
+                }
+                Ok(())
+            };
+            if let Err(why) = decided() {
+                waits = true;
+                tell_once(hub, &session, &command, why);
+                continue;
+            }
+            if asked == ROUND {
+                more += 1;
+                continue;
+            }
+            asked += 1;
+            let notice = (command.clone(), cmid, handoff.content.clone());
+            let decided = || decided().is_ok();
+            waits |= !settle(hub, store, &session, notice, &echoed, decided).await;
+        }
+    }
+    if more > 0 {
+        tracing::warn!(
+            machine,
+            more,
+            "notices without an answer are left for the next round"
+        );
+        return Left::More;
+    }
+    if waits { Left::Waits } else { Left::Nothing }
 }
 
 /// Whether the text of the notice is somewhere else than in the record of `command`. Any

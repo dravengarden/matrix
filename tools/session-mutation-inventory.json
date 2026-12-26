@@ -3893,6 +3893,7 @@
     "call:remove_pending_echo": 2,
     "call:settle_explicit_locked": 1,
     "call:settle_flight": 1,
+    "call:withdraw_echoed_draft": 1,
     "ordering:pending_commit_lock": 3,
     "ordering:sessions": 15
   },

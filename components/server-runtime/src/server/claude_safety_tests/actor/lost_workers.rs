@@ -301,3 +301,67 @@ async fn a_late_echo_under_the_id_of_the_attempt_takes_back_the_draft() {
     assert_eq!(machine.settled().await.len(), 1, "sent again");
     actors.end(End::Release).await;
 }
+
+/// The Hub makes no draft of a notice that an actor sent. The actor does, with the whole
+/// text, when the connection is there again or after a restart.
+#[tokio::test]
+async fn a_notice_that_was_lost_with_its_connection_is_a_draft_of_the_actor() {
+    use super::super::login::MACHINE;
+    use super::notices::tell;
+    use crate::remote_runtime::notice_recovery::recover_notices_of_connection;
+
+    const NOTICE: &str = "call-notice:lost";
+    for restart in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let machine = Machine::default();
+        let mut actors = begun(directory.path(), &machine).await;
+        settle(&actors).await;
+        machine.lose_prompts(true);
+        give(&actors.host, "s", "tell", &tell(NOTICE)).await;
+        give(&actors.host, "s", "drain", &drain()).await;
+        until("it is lost", || machine.lost_prompt().is_some()).await;
+        machine.lose_prompts(false);
+        if restart {
+            actors.end(End::Crash).await;
+            let (next, told) = shown(directory.path(), &machine).await;
+            actors = next;
+            (actors.hub.hub()).mark_session("s", crate::core::SessionMark::Moved);
+            maintain(&actors);
+            listen(&mut actors, told);
+        } else {
+            actors.hub.disconnect();
+            actors.hub.reconnect(&machine).await;
+        }
+        let (hub, store) = (actors.hub.hub(), actors.hub.store());
+        let runtime = actors.hub.state().runtime_router.runtime(MACHINE).unwrap();
+        let mut evidence = Evidence::default();
+        until_drafted(&actors, &mut evidence, async || {
+            let unseen = |_: String, _: String| async { Ok(false) };
+            recover_notices_of_connection(&hub, &store, &runtime, MACHINE, unseen).await;
+        })
+        .await;
+        let draft = (Kind::Recovery, Some(format!("text of {NOTICE}")));
+        assert_eq!(kept(&actors), [draft], "restart {restart}");
+        assert!(state(&actors.host, "s").queue.is_empty());
+        assert_not_in_the_hub(&actors, "s", &format!("text of {NOTICE}"));
+        assert!(machine.settled().await.is_empty(), "sent again");
+        actors.end(End::Release).await;
+    }
+}
+
+/// Until the actor keeps a draft. `round` runs between two looks.
+async fn until_drafted(actors: &Actors, evidence: &mut Evidence, round: impl AsyncFn()) {
+    for _ in 0..600 {
+        round().await;
+        look(actors, evidence).await;
+        if !kept(actors).is_empty() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!(
+        "no draft: {:?}\n{}",
+        state(&actors.host, "s"),
+        actors.hub.explain().await
+    );
+}
