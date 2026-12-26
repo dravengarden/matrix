@@ -120,7 +120,7 @@ interruption. A managed call whose child lost its worker fails once; what comes
 later does not reopen it.
 
 Source: `src/remote_runtime/turn_end.rs`, `src/core/runtime_reconciliation.rs`,
-`src/core/absent_turns.rs`, `src/remote_runtime/absent_worker.rs`,
+`src/core/runtime_reconciliation/absent_turns.rs`, `src/remote_runtime/absent_worker.rs`,
 `src/acp_prompt_finish.rs`.
 
 - Verified-by: `test:src/core/runtime_reconciliation_tests.rs::connected_worker_adopts_restored_busy_turn`

@@ -1,9 +1,13 @@
 import { useContext, useEffect, useState } from "react";
-import { useStoreSelector } from "./store";
 import type { Status } from "./protocol";
 import { ComposerRecovery, PutBackButton } from "./PutBackButton";
 import { SessionReloadDialog } from "./SessionReloadDialog";
-import { submitPrompt, useRecoverableLiveWorker, useSessionById } from "./useSessionMetaStore";
+import {
+  submitPrompt,
+  useHasQueuedPrompts,
+  useRecoverableLiveWorker,
+  useSessionById,
+} from "./useSessionMetaStore";
 import { TURN_CONTINUATION_PROMPT } from "./turnRecovery";
 
 export function SessionStatusBar({
@@ -23,9 +27,7 @@ export function SessionStatusBar({
   const recoveryEnabled = useContext(ComposerRecovery);
   const recoverableLiveWorker = useRecoverableLiveWorker(sessionId);
   const session = useSessionById(sessionId);
-  const queued = useStoreSelector(
-    (snapshot) => (snapshot.queues.get(sessionId)?.length ?? 0) > 0,
-  );
+  const queued = useHasQueuedPrompts(sessionId);
   const [continuing, setContinuing] = useState(false);
   const [reloadOpen, setReloadOpen] = useState(false);
   useEffect(() => {

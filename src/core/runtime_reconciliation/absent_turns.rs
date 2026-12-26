@@ -1,7 +1,7 @@
 //! A Busy session whose connected Machine has no worker for it. No end of that
 //! turn can come, so it is judged here. What waits in the queue stays there until
 //! a person sends something: nobody knows how far the turn came.
-use super::{Hub, Status, runtime_reconciliation};
+use super::{Hub, Status, verdict};
 use crate::matrix_session_rules::restart::Verdict;
 
 /// Not [`super::RESTART_DETAIL`]: after that one, work goes on by itself.
@@ -58,7 +58,7 @@ impl Hub {
             if s.meta.status != Status::Busy || !same || s.dispatch_pending.is_some() {
                 return false;
             }
-            let last = runtime_reconciliation::verdict(s, false);
+            let last = verdict(s, false);
             ((s.meta.status, s.lifecycle_epoch), last)
         };
         if !absent() {

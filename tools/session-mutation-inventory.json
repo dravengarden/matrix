@@ -3812,11 +3812,6 @@
     "store_write:UpdateTitle": 2,
     "store_write:UpsertWakeup": 1
   },
-  "src/core/absent_turns.rs": {
-    "call:record_restart_interruption_at": 1,
-    "call:set_status_if_revision": 1,
-    "ordering:sessions": 2
-  },
   "src/core/activity_preview.rs": {
     "ordering:sessions": 1
   },
@@ -4329,6 +4324,11 @@
     "ordering:sessions": 7,
     "setting:SESSION_STOP_ASKED_PREFIX": 1,
     "store_write:UpdateStatus": 1
+  },
+  "src/core/runtime_reconciliation/absent_turns.rs": {
+    "call:record_restart_interruption_at": 1,
+    "call:set_status_if_revision": 1,
+    "ordering:sessions": 2
   },
   "src/core/session_agent_advance.rs": {
     "call:apply_canonical_hot_log": 1,

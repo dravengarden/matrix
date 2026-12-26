@@ -119,11 +119,9 @@ pub use stored_queue::{NOT_STORED, SaveTicket};
 mod session_attention;
 mod session_residency;
 pub use {session_attention::SessionAttention, session_residency::ColdRestoreProjection};
-mod absent_turns;
 mod clear_conversation;
 mod lost_execution;
 mod lost_handoffs;
-pub use absent_turns::{ABSENT_WORKER_DETAIL, BusySession};
 pub use lost_handoffs::{HandoffOwner, LostHandoff};
 mod owner_turn_loss;
 mod runtime_epoch_fence;
@@ -4274,7 +4272,7 @@ mod compaction_usage_tests;
 mod session_meta_wire_tests;
 
 pub(crate) use runtime_reconciliation::normal_turn_completion;
-pub use runtime_reconciliation::{REPEAT_LIMIT, RESTART_DETAIL};
+pub use runtime_reconciliation::{ABSENT_WORKER_DETAIL, BusySession, REPEAT_LIMIT, RESTART_DETAIL};
 #[cfg(test)]
 pub(crate) use {dispatch_wait::*, runtime_reconciliation::BEFORE_THE_ROW};
 

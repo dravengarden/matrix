@@ -16,6 +16,9 @@ use crate::matrix_session_rules::{
 };
 use crate::runtime_wire::WorkerState;
 
+mod absent_turns;
+pub use absent_turns::{ABSENT_WORKER_DETAIL, BusySession};
+
 fn stop_asked_key(session_id: &str) -> String {
     format!(
         "{}{session_id}",
@@ -52,7 +55,7 @@ pub(super) struct Restored {
     pub(super) waiting: Mutex<Waiting>,
     /// Held while a turn is judged: from the look at it to the row about it, and
     /// while its wait begins or its end arrives.
-    pub(super) judging: Mutex<()>,
+    judging: Mutex<()>,
 }
 
 type Decided = Outcome<restart::State, restart::Event, restart::Effect>;
@@ -83,7 +86,7 @@ impl Hub {
 fn blames_a_restart(detail: Option<&str>) -> bool {
     matches!(
         detail,
-        Some(RESTART_DETAIL | STOPPED_DETAIL | super::ABSENT_WORKER_DETAIL)
+        Some(RESTART_DETAIL | STOPPED_DETAIL | ABSENT_WORKER_DETAIL)
     )
 }
 
@@ -197,7 +200,7 @@ impl Hub {
         self.is_interrupted_by(session_id, RESTART_DETAIL)
     }
 
-    pub(super) fn is_interrupted_by(&self, session_id: &str, why: &str) -> bool {
+    fn is_interrupted_by(&self, session_id: &str, why: &str) -> bool {
         let sessions = self.inner.sessions.lock();
         let log = sessions.get(session_id).map(|session| session.log.iter());
         let newest = log.and_then(|log| {
@@ -545,7 +548,7 @@ impl Hub {
     }
 }
 
-pub(super) fn verdict(session: &Session, repeats: bool) -> Verdict {
+fn verdict(session: &Session, repeats: bool) -> Verdict {
     restart::verdict(
         restart::last_turn(session.log.iter().map(rule_trace)),
         repeats,
