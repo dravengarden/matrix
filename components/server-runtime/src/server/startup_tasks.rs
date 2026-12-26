@@ -380,7 +380,15 @@ pub(super) fn reconcile_runtimes(
             let next = handoffs
                 .settle(&hub, store.as_ref(), &router, settled)
                 .await;
-            let checked = super::delivery_checks::after_replay(&hub, store.as_ref()).await;
+            // A notice waits for its Machine, however long that is away.
+            let owner = |session: &crate::core::SessionMeta| {
+                if router.connected(&session.machine_id) {
+                    lost_handoffs::owner(&router, &settled, session)
+                } else {
+                    crate::core::HandoffOwner::Unknown
+                }
+            };
+            let checked = super::delivery_checks::after_replay(&hub, store.as_ref(), owner).await;
             let waits = statuses.settle(&hub, store.as_ref(), settled).await || !checked;
             wait = if hub.runtime_reconciliation_pending() || waits {
                 MACHINE_RECONNECT_SWEEP_INTERVAL

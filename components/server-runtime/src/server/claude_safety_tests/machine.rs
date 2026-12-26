@@ -67,6 +67,8 @@ struct Worker {
     /// Its configuration, as an agent reports it.
     options: Vec<serde_json::Value>,
     turn: Option<String>,
+    /// The echo of that turn's prompt with its message ID, until it was said.
+    unseen: Option<(serde_json::Value, Option<String>)>,
     last_seq: u64,
     /// Events no Controller has acknowledged.
     unread: Vec<(u64, RuntimeEvent)>,
@@ -208,7 +210,17 @@ impl State {
         self.workers.insert(session.to_owned(), worker);
     }
 
+    /// A worker echoes every prompt before its agent gets it, so a turn that ends has
+    /// an echo.
     fn finish(&mut self, session: &str) {
+        let worker = self.workers.get_mut(session).unwrap();
+        if let Some((update, cmid)) = worker.unseen.take() {
+            self.event(session, RuntimeEvent::Update { update, cmid });
+        }
+        self.end_turn(session);
+    }
+
+    fn end_turn(&mut self, session: &str) {
         let worker = self.workers.get_mut(session).unwrap();
         let turn_id = worker.turn.take().unwrap();
         self.event(
@@ -441,8 +453,10 @@ impl Machine {
             "sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": text},
         });
         let cmid = Some(id.to_owned());
-        let event = RuntimeEvent::Update { update, cmid };
-        self.0.lock().event(session, event);
+        let mut state = self.0.lock();
+        let worker = state.workers.get_mut(session).unwrap();
+        worker.unseen.take_if(|(_, unseen)| *unseen == cmid);
+        state.event(session, RuntimeEvent::Update { update, cmid });
     }
 
     /// The agent of `session` ends as it should. Its worker stays for the
@@ -613,6 +627,13 @@ impl Machine {
 
     pub(super) fn finish(&self, session: &str) {
         self.0.lock().finish(session);
+    }
+
+    /// The same, but the echo of its prompt never comes.
+    pub(super) fn finish_unseen(&self, session: &str) {
+        let mut state = self.0.lock();
+        state.workers.get_mut(session).unwrap().unseen = None;
+        state.end_turn(session);
     }
 
     /// End the session's turn with an error, and its worker with it.
@@ -1138,6 +1159,8 @@ fn command_received(state: &mut State, command: CoreCommand) {
             );
             if state.holds_events {
                 state.event(&session_id, RuntimeEvent::Update { update: echo, cmid });
+            } else {
+                state.workers.get_mut(&session_id).unwrap().unseen = Some((echo, cmid));
             }
             state.event(
                 &session_id,
@@ -1149,4 +1172,31 @@ fn command_received(state: &mut State, command: CoreCommand) {
         }
         _ => {}
     }
+}
+
+#[test]
+fn delivery_a0_a_finished_turn_has_shown_its_prompt_once() {
+    let echoes = |end: fn(&Machine)| {
+        let machine = Machine::default();
+        let worker = Worker {
+            turn: Some("turn".into()),
+            unseen: Some((json!({"text": "hello"}), Some("message".into()))),
+            ..Worker::default()
+        };
+        machine.0.lock().workers.insert("session".into(), worker);
+        end(&machine);
+        let state = machine.0.lock();
+        let unread = &state.workers["session"].unread;
+        assert!(state.workers["session"].turn.is_none());
+        let is_echo = |event: &RuntimeEvent| matches!(event, RuntimeEvent::Update { .. });
+        unread.iter().filter(|(_, event)| is_echo(event)).count()
+    };
+    assert_eq!(echoes(|machine| machine.finish("session")), 1);
+    assert_eq!(echoes(Machine::finish_all), 1);
+    let said = |machine: &Machine| {
+        machine.echo("session", "message", "hello");
+        machine.finish("session");
+    };
+    assert_eq!(echoes(said), 1);
+    assert_eq!(echoes(|machine| machine.finish_unseen("session")), 0);
 }
