@@ -1895,7 +1895,11 @@
   },
   "components/store/src/store/by_session.rs": {
     "call:write_main": 1,
-    "ordering:sessions": 2
+    "ordering:sessions": 2,
+    "main:drop trigger if exists:{trigger}:fence:84e2c2eaaebabc73": 1,
+    "main:create trigger:{trigger}:fence:d174336e9785184f": 1,
+    "main:create trigger:{text}:fence:c55103ccf4120110": 1,
+    "main:drop trigger if exists:{named}:fence:e51bf9639fece36a": 1
   },
   "components/store/src/store/by_session/settle.rs": {
     "call:write_main": 1
@@ -3447,6 +3451,14 @@
     "main:update:standalone_browsers:Store::settle_standalone_browser_reset:d8643155bcfce281": 1,
     "main:update:standalone_browsers:Store::record_standalone_profile_revision:3a39c8a667c77378": 1,
     "main:update:standalone_browsers:Store::claim_standalone_start_navigation:b4264e3a6e6dd70b": 1
+  },
+  "components/store/src/store/subagent_events/home.rs": {
+    "call:move_one_session": 1,
+    "call:recover_sessions": 1,
+    "sql:insert_into:session_worker_task_observations": 1,
+    "main:delete from:{table}:Rows::restore:c8d74c14198e6fff": 1,
+    "main:insert into:subagent_events:Rows::restore:dd84708e64586064": 1,
+    "main:insert into:session_worker_task_observations:Rows::restore:950eb4226509e1b7": 1
   },
   "components/store/src/store/subagents/cancel.rs": {
     "call:record_subagent_cancel_outcome": 2,
