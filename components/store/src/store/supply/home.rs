@@ -1,6 +1,26 @@
 //! Offline Supply and Portolan moves. Their main rows remain a frozen copy:
 //! foreign keys still name them and no release writes either ledger domain.
 //! The operator must open the two databases exclusively for a move or repair.
+//!
+//! Before assigning a released format (1030 is provisional) or moving live rows:
+//!
+//! 1. Set COPY_IN_DOUBT on both domains and add nullable `restored INTEGER`
+//!    to both `_moved` tables. Keep REPEATS enabled. A Keep::Home join can
+//!    record spent approval proofs and set capture_gap without changing the
+//!    generation. An older ledger can then allow proof reuse or an automatic
+//!    push. Test that locate and connect detect the restore and that shared
+//!    Home::read and Home::write refuse even an already open ledger. Apply
+//!    the session check from 3dd0efbf7d in ledger_place.rs for all affected
+//!    domains, including holds and machines.
+//! 2. Repeat the Supply predecessor test with the real registry mover. It
+//!    must support REPEATS and pair Main's `account_registry = moved:<generation>`
+//!    with the same generation in `core_account_registry_moved` at singleton=1.
+//!    Missing or mismatched evidence must leave Supply in Main.
+//! 3. Test return after Keep::Home against a different Main. A shortlist may
+//!    need an agent_revisions row absent from Main, or Main's specialized_tool_grants
+//!    may need an offering absent from Home. Report conflicts before the choice
+//!    or preserve the referenced rows. Otherwise replace() can fail every
+//!    return on a foreign key after the choice has closed.
 use crate::{
     actor_ledger::{Connection, CoreTables, CoreTx, Ledger},
     digest::hex_sha256,
