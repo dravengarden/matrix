@@ -59,6 +59,12 @@ fn only_the_retained_keys_are_available_as_session_settings() {
             retained.push(key);
         }
     }
+    let global = crate::session_import::GLOBAL_RETAINED_SETTINGS;
+    assert_eq!(global.len(), 7);
+    for name in global {
+        assert!(RetainedKey::from_prefix(name).is_none());
+        assert!(include_str!("../../portolan/settings.txt").lines().any(|key| key == *name));
+    }
     assert_eq!(retained.len(), 40);
     for name in settings_keys::examples() {
         assert_eq!(RetainedKey::from_prefix(&name), None);
