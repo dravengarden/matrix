@@ -23,8 +23,8 @@ fn document(home: bool) -> Value {
     let label = if home { "Second" } else { "First" };
     json!({"revision":7,"accounts":[
         {"id":"a","provider_id":"test","label":label,"enabled":true,
-         "identity_fingerprint":if home {"private-home"} else {"private-main"},
-         "portable_credentials":home,"extension":"private-extra"},
+         "identity_fingerprint":"private-identity",
+         "portable_credentials":home,"browser_enabled":true},
         {"id":"b","label":"Paused","enabled":home},
         {"id":"c","label":"Closing","enabled":!home,"revoking":home},
         {"id":"d","label":"Other","enabled":home,"revoking":!home},
@@ -136,7 +136,6 @@ fn verify_preview(shown: &Value) {
             "Closing",
             "One side",
             "label",
-            "identity_fingerprint",
             "enabled",
             "revoking",
             "membership",
@@ -163,7 +162,7 @@ fn verify_result(rows: &Rows, keep: Keep) -> Result<()> {
         }
     );
     assert_eq!(accounts[0]["portable_credentials"], true);
-    assert_eq!(accounts[0]["extension"], "private-extra");
+    assert_eq!(accounts[0]["browser_enabled"], true);
     assert_eq!(accounts[0]["admission_revision"], 8);
     assert_eq!(accounts[0]["enabled"], true);
     assert!(
@@ -258,6 +257,8 @@ fn registry_same_revision_keeps_revoked_metadata_and_excludes_untrusted_fields()
             .collect();
         let state = if home { "revoked" } else { "ready" };
         let mut doc = document(home);
+        doc["accounts"][0]["identity_fingerprint"] =
+            json!(if home { "private-home" } else { "private-main" });
         doc["accounts"][0]["private-key"] =
             json!(if home { "private-value" } else { "private-old" });
         rows.insert(
@@ -289,6 +290,12 @@ fn registry_same_revision_keeps_revoked_metadata_and_excludes_untrusted_fields()
         assert_eq!(doc["accounts"][0]["enabled"], false);
         assert_eq!(doc["accounts"][0]["revoking"], true);
         assert_eq!(joined["account_metadata"][0][6], "revoked");
+        assert!(
+            Tables::loses(&joined, &[&main, &home])
+                .to_string()
+                .contains("identity_fingerprint")
+        );
+        assert!(Tables::copy(selected).is_err());
         assert!(
             !Tables::loses(&joined, &[&main, &home])
                 .to_string()

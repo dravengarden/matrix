@@ -8,6 +8,9 @@ use std::collections::BTreeSet;
 #[cfg(test)]
 mod denial_tests;
 mod preview;
+pub(super) mod private_copy;
+#[cfg(test)]
+mod private_copy_tests;
 #[cfg(test)]
 mod same_revision_tests;
 
@@ -46,7 +49,9 @@ fn owners(rows: &Rows) -> Result<BTreeMap<&str, (usize, i64)>> {
 
 fn parse(row: &[Value]) -> Result<Value> {
     let raw = row[2].as_str().context("invalid account registry")?;
-    let value: Value = serde_json::from_str(raw).context("invalid account registry")?;
+    let value: Value = serde_json::from_str(raw)
+        .ok()
+        .context("invalid account registry")?;
     ensure!(value["revision"] == row[1], "registry revisions disagree");
     Ok(value)
 }
@@ -378,6 +383,19 @@ impl Settle for Tables {
     type With = ();
     const AFTER: &'static str = "Both copies are retained privately. The choice sets the destination. For each owner with different revisions, the newer registry and its identity and browser groups continue on either choice. At the same revision, different registries use the chosen side under a new revision. Portable marks survive without a revision change on their own. Disabled, missing or revoking accounts remain unavailable. Unavailable defaults still block automatic selection. If an owner is missing on one side, review the disabled accounts and explicitly choose a default. Holds are unchanged. A retained identity link receipt can report committed even when the selected group no longer contains the link. Conflicting operations require investigation. No sign-in or revocation is restarted.";
 
+    fn copy(rows: &Rows) -> Result<Value> {
+        private_copy::copy(rows)
+    }
+
+    fn save_copy(
+        home: &std::path::Path,
+        header: Value,
+        main: &Rows,
+        there: &Rows,
+    ) -> Result<std::path::PathBuf> {
+        private_copy::save(home, header, main, there)
+    }
+
     fn join(mut kept: Rows, other: Option<&Rows>, (): &()) -> Result<Rows> {
         if other.is_none() {
             let empty = TABLES.iter().map(|t| (t.name.into(), Vec::new())).collect();
@@ -415,6 +433,13 @@ impl Settle for Tables {
                         lost.push(json!({"side":side, "table":name, "row":index}));
                     }
                 }
+            }
+        }
+        if let [main] = sides
+            && let Ok(only) = owners(main)
+        {
+            for owner in only.keys() {
+                lost.push(json!({"owner":owner,"reason":ONE_SIDE}));
             }
         }
         if let [main, home] = sides {

@@ -11,8 +11,8 @@ use crate::store::{
 use serde_json::json;
 use std::os::unix::fs::PermissionsExt as _;
 
-const OP: &str = r#"INSERT INTO provider_account_operations VALUES('owner','stop','hash','{ "future": true, "agent_no":2147483647 }')"#;
-const STOP: &str = "INSERT INTO provider_account_agent_stops VALUES('owner','stop','session-test',2147483647,'unknown')";
+const OP: &str = r#"INSERT INTO provider_account_operations VALUES('owner','stop','hash','{ "registry":{"revision":1,"accounts":[],"defaults":{}}, "account_id":"default", "revocation_completed":true }')"#;
+const STOP: &str = r#"INSERT INTO provider_account_agent_stops VALUES('owner','stop','session-test',2147483647,'{"kind":"current","evidence":{"account_id":"default","session_id":"session-test","machine_id":"test","recipient_fingerprint":"omitted"}}')"#;
 
 async fn seed(store: &Store) -> Result<()> {
     store.execute_for_test(OP).await?;
@@ -72,7 +72,7 @@ async fn registry_witness_orders_supply_and_return_and_preserves_unknown_agents(
     let before = Tables::read_main(&store).await.unwrap();
     assert_eq!(
         before["provider_account_operations"][0][3],
-        r#"{ "future": true, "agent_no":2147483647 }"#
+        r#"{ "registry":{"revision":1,"accounts":[],"defaults":{}}, "account_id":"default", "revocation_completed":true }"#
     );
     assert_eq!(before.len(), 23);
     assert!(Supply::condition(&store).await.is_err());
@@ -165,7 +165,14 @@ async fn registry_private_copy_forgets_session_details_only_in_the_copy() {
     copies::forget_in_copy(&path, &["session-test".to_owned()].into()).unwrap();
     let saved = std::fs::read_to_string(path).unwrap();
     assert!(!saved.contains("session-test"));
-    assert!(saved.contains("future"));
+    assert!(saved.contains("revocation_completed"));
+    assert!(!saved.contains("omitted"));
+    assert!(
+        rows["provider_account_agent_stops"][0][4]
+            .as_str()
+            .unwrap()
+            .contains("session-test")
+    );
     assert_eq!(Tables::read_main(&store).await.unwrap(), rows);
 }
 

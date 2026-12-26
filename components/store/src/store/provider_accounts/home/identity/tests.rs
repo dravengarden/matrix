@@ -156,6 +156,9 @@ async fn links_and_verified_pools_are_owner_scoped_and_round_trip() -> Result<()
         .read(async { bail!("unexpected Main") }, Tables::read)
         .await?;
     assert_eq!(snapshot["identity_link_operations"].len(), 3);
+    let projection = Tables::copy(&snapshot)?;
+    assert!(!projection.to_string().contains("test-hash"));
+    assert!(projection["identity_link_operations"] == json!(snapshot["identity_link_operations"]));
     assert_eq!(snapshot["identity_links"].len(), 1);
     drop(handle);
     store.return_domain::<Tables>(&ledger).await?;
@@ -293,7 +296,7 @@ fn snapshot(left: bool) -> Rows {
                     owner,
                     id,
                     owner,
-                    "{ \"extra\": 1 }",
+                    json!({"operation_id":id,"member":id,"primary":"root","member_revision":1,"primary_revision":1,"registry_revision":1,"unlink":false,"confirmed":true}).to_string(),
                     id,
                     "root",
                     "committed"
@@ -328,8 +331,9 @@ fn check_private_copy(main: &Rows, home: &Rows) -> Result<()> {
     )?;
     assert_eq!(path.metadata()?.permissions().mode() & 0o777, 0o600);
     let saved: Value = serde_json::from_slice(&std::fs::read(path)?)?;
-    assert_eq!(saved["main"], json!(main));
-    assert_eq!(saved["home"], json!(home));
+    for (side, rows) in [("main", main), ("home", home)] {
+        assert!(saved[side] == json!(rows));
+    }
     Ok(())
 }
 

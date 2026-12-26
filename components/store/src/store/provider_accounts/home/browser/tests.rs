@@ -419,6 +419,14 @@ async fn legacy_bindings_and_unreadable_reset_text_round_trip_verbatim() -> Resu
     move_out::<Tables>(dir.path(), &store, &ledger).await;
     store.return_domain::<Tables>(&ledger).await?;
     assert_eq!(Tables::read_main(&store).await?, before);
+    assert!(Tables::copy(&before).is_err());
+    // The second return changes rows and therefore needs a classified copy.
+    let raw = r#"{ "operation_id":"pending", "machine_id":"test-machine", "expected_profile_revision":0, "started_ms":20, "released":[] }"#;
+    store
+        .execute_for_test(&format!(
+            "UPDATE provider_browser_shares SET pending_reset='{raw}'"
+        ))
+        .await?;
     move_out::<Tables>(dir.path(), &store, &ledger).await;
     let handle = Handle::acquire(&store).await?;
     handle
@@ -501,7 +509,6 @@ fn check_displaced(main: &Rows, home: &Rows, joined: &Rows) -> Result<()> {
     use super::super::CoreTables as _;
     use crate::store::ledger_place::copies;
     use std::os::unix::fs::PermissionsExt as _;
-    let losses = Tables::loses(joined, &[main, home]);
     let dir = tempfile::tempdir()?;
     let path = copies::write_copy(
         dir.path(),
@@ -512,6 +519,12 @@ fn check_displaced(main: &Rows, home: &Rows, joined: &Rows) -> Result<()> {
     let saved: Value = serde_json::from_slice(&std::fs::read(path)?)?;
     assert_eq!(saved["main"], json!(main));
     assert_eq!(saved["home"], json!(home));
+    check_losses(main, home, joined);
+    Ok(())
+}
+
+fn check_losses(main: &Rows, home: &Rows, joined: &Rows) {
+    let losses = Tables::loses(joined, &[main, home]);
     for (side, rows) in [main, home].into_iter().enumerate() {
         for name in GROUP {
             for (row, old) in rows[name].iter().enumerate() {
@@ -526,7 +539,6 @@ fn check_displaced(main: &Rows, home: &Rows, joined: &Rows) -> Result<()> {
         }
     }
     assert!(!losses.to_string().contains("private-label"));
-    Ok(())
 }
 
 #[test]
@@ -555,9 +567,16 @@ fn newer_registry_selects_the_entire_browser_group_per_owner_before_fences() -> 
     };
     let mut main = combine(snapshot("alpha", 1), snapshot("beta", 2));
     let home = combine(snapshot("alpha", 2), snapshot("beta", 1));
-    main.get_mut("provider_browser_shares").unwrap()[0][7] = json!("pending");
+    let pending = json!(serde_json::to_string(&PendingReset {
+        operation_id: "pending".into(),
+        machine_id: MACHINE.into(),
+        expected_profile_revision: 0,
+        started_ms: 20,
+        released: Vec::new(),
+    })?);
+    main.get_mut("provider_browser_shares").unwrap()[0][7] = pending.clone();
     let mut expected = combine(snapshot("alpha", 2), snapshot("beta", 2));
-    expected.get_mut("provider_browser_shares").unwrap()[0][7] = json!("pending");
+    expected.get_mut("provider_browser_shares").unwrap()[0][7] = pending;
     for (selected, other, newer) in [(&main, &home, "alpha"), (&home, &main, "beta")] {
         let mut joined = selected.clone();
         reconcile_owners(&mut joined, other, &BTreeSet::from([newer.into()]))?;
@@ -848,7 +867,8 @@ fn reset_ties_follow_owner_selection_and_unreadable_text_wins() -> Result<()> {
         let mut joined = selected.clone();
         reconcile_owners(&mut joined, other, &BTreeSet::new())?;
         assert_eq!(joined, home);
-        check_displaced(&main, &home, &joined)?;
+        check_losses(&main, &home, &joined);
+        assert!(Tables::copy(&home).is_err());
     }
     Ok(())
 }

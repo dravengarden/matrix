@@ -8,7 +8,7 @@ use crate::store::{
 use std::{os::unix::process::ExitStatusExt as _, path::Path, process::Command};
 
 const DIR: &str = "MATRIX_TEST_REGISTRY_DIR";
-const CANCELLED: &str = r#"{ "cancel_requested":true, "future":7 }"#;
+const CANCELLED: &str = r#"{ "cancel_requested":true, "native_binding_revision":7,"request_id":"request","provider_id":"test","input":{"account_id":"default","machine_id":"machine","provider_version":"1","generation_digest":"generation","method":"test"} }"#;
 
 async fn populate(store: &Store) -> Result<Rows> {
     let mut rows = related_rows("id", 1);
@@ -20,7 +20,15 @@ async fn populate(store: &Store) -> Result<Rows> {
         ("identity_links", json!(["o", "id", "parent", "v"])),
         (
             "identity_link_operations",
-            json!(["o", "link", "actor", "{}", "id", "parent", "committed"]),
+            json!([
+                "o",
+                "link",
+                "actor",
+                r#"{"revocation_operation_id":"stop","account_id":"default","member":"id","primary":"parent","unlink":true}"#,
+                "id",
+                "parent",
+                "committed"
+            ]),
         ),
         ("quota_pools", json!(["o", "pool", "ent", "meter", 1])),
         (
@@ -34,19 +42,40 @@ async fn populate(store: &Store) -> Result<Rows> {
         ("provider_legacy_browsers", json!(["o", "card"])),
         (
             "provider_account_operations",
-            json!(["o", "stop", "hash", r#"{ "future":true }"#]),
+            json!([
+                "o",
+                "stop",
+                "hash",
+                r#"{ "registry":{"revision":1,"accounts":[],"defaults":{}}, "account_id":"default" }"#
+            ]),
         ),
         (
             "provider_account_stops",
-            json!(["o", "stop", "session", "{}"]),
+            json!([
+                "o",
+                "stop",
+                "session",
+                r#"{"account_id":"default","session_id":"session","machine_id":"test","recipient_fingerprint":"omitted"}"#
+            ]),
         ),
         (
             "provider_account_agent_stops",
-            json!(["o", "stop", "session", i32::MAX, "unknown"]),
+            json!([
+                "o",
+                "stop",
+                "session",
+                i32::MAX,
+                r#"{"kind":"current","evidence":{"account_id":"default","session_id":"session","machine_id":"test","recipient_fingerprint":"omitted"}}"#
+            ]),
         ),
         (
             "provider_account_grants",
-            json!(["o", "grant", "hash", r#"{"phase":{"state":"cancelled"}}"#]),
+            json!([
+                "o",
+                "grant",
+                "hash",
+                r#"{"operation_id":"grant","account_id":"default","provider_id":"test","machine_id":"machine","recipient_fingerprint":"omitted","candidate_fingerprint":"omitted","identity_fingerprint":"omitted","expected_generation":1,"registry_revision":1,"phase":{"state":"cancelled"}}"#
+            ]),
         ),
         ("provider_grant_routes", json!(["commitment", "o", "grant"])),
         (
@@ -56,7 +85,7 @@ async fn populate(store: &Store) -> Result<Rows> {
                 "login",
                 "hash",
                 "request",
-                r#"{"cancel_requested":false,"future":7}"#
+                r#"{"cancel_requested":false,"request_id":"request","provider_id":"test","input":{"account_id":"default","machine_id":"machine","provider_version":"1","generation_digest":"generation","method":"test"}}"#
             ]),
         ),
         (

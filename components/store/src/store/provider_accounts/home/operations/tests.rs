@@ -8,9 +8,9 @@ const ACCOUNT: &str = "11111111-2222-3333-4444-555555555555";
 const OWNER: &str = "fake-owner";
 const MACHINE: &str = "fake-machine";
 const SLOT: &str = "browser-retire:test:machine";
-const LOGIN: &str = r#"{ "request_id":"request","input":{"account_id":"11111111-2222-3333-4444-555555555555","machine_id":"fake-machine"},"native_generation":1,"cancel_requested":false,"future":17 }"#;
-const UNKNOWN: &str = r#"{ "revocation":{"sessions":[{"session_id":"s","machine_id":null,"agent_nos":[2147483647]}]},"revocation_completed":false }"#;
-const FOUND: &str = r#"{ "revocation":{"sessions":[{"session_id":"s","machine_id":"m","agent_nos":[2]}]},"revocation_completed":false,"local_wipes":{"g":{"state":"cancelled_discarded"}} }"#;
+const LOGIN: &str = r#"{ "request_id":"request","provider_id":"fake","input":{"account_id":"11111111-2222-3333-4444-555555555555","machine_id":"fake-machine","provider_version":"1","generation_digest":"generation","method":"test"},"native_generation":1,"cancel_requested":false,"native_binding_revision":17 }"#;
+const UNKNOWN: &str = r#"{ "account_id":"11111111-2222-3333-4444-555555555555","registry":{"revision":1,"accounts":[],"defaults":{}},"revocation":{"logins":[],"grants":[],"sessions":[{"session_id":"s","machine_id":null,"agent_nos":[2147483647]}]},"revocation_completed":false }"#;
+const FOUND: &str = r#"{ "account_id":"11111111-2222-3333-4444-555555555555","registry":{"revision":1,"accounts":[],"defaults":{}},"revocation":{"logins":[],"grants":[],"sessions":[{"session_id":"s","machine_id":"m","agent_nos":[2]}]},"revocation_completed":false,"local_wipes":{"g":{"state":"cancelled_discarded"}} }"#;
 const PREPARED: &str = r#"{"operation_id":"g","account_id":"11111111-2222-3333-4444-555555555555","provider_id":"fake","machine_id":"fake-machine","recipient_fingerprint":"recipient","candidate_fingerprint":"candidate","identity_fingerprint":"identity","expected_generation":0,"registry_revision":1,"phase":{"state":"prepared"}}"#;
 
 fn binding() -> Binding<'static> {
@@ -112,7 +112,7 @@ fn verify(rows: &Rows) -> Result<()> {
     let login = document(rows["provider_login_operations"][0][4].as_str().unwrap())?;
     assert_eq!(login["cancel_requested"], true);
     assert_eq!(login["dispatch_rejection"], "authentication_start_rejected");
-    assert_eq!(login["future"], 17);
+    assert_eq!(login["native_binding_revision"], 17);
     let grant = document(rows["provider_account_grants"][0][3].as_str().unwrap())?;
     assert_eq!(grant["phase"]["state"], "committed");
     assert_eq!(rows["provider_grant_routes"].len(), 1);
@@ -212,7 +212,9 @@ fn check(tx: &Tx<'_>) -> Result<()> {
         .reserve_native(tx, &binding(), MACHINE, "unused", LOGIN)
         .is_err()
     );
-    let raw = LOGIN.replace("request\"", "next\"");
+    let raw = LOGIN
+        .replace("request\"", "next\"")
+        .replace("native_binding_revision", "future");
     let (saved, fresh) = request("new").reserve_native(tx, &binding(), MACHINE, "next", &raw)?;
     assert!(fresh);
     assert_eq!(document(&saved)?["native_generation"], 2);

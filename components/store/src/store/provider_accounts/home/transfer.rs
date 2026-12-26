@@ -85,6 +85,14 @@ pub(super) fn clear(tx: &CoreTx<'_, Tables>) -> Result<()> {
 }
 
 pub(super) fn without_supply(db: &Connection) -> Result<()> {
+    if crate::file_origin::has_table(db, "core_dispatch_moved")? {
+        let moved: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM core_dispatch_moved)",
+            [],
+            |r| r.get(0),
+        )?;
+        ensure!(!moved, "return dispatch before the account registry");
+    }
     if crate::file_origin::has_table(db, "core_supply_moved")? {
         let moved: bool =
             db.query_row("SELECT EXISTS(SELECT 1 FROM core_supply_moved)", [], |r| {
@@ -144,17 +152,21 @@ pub(super) async fn return_rows(store: &Store, rows: &Rows) -> Result<()> {
     );
     let db = store.sqlite();
     let mut tx = sql::immediate(&db.pool, "account_registry::return_rows").await?;
+    let dispatch: bool = sql::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_api_operations WHERE owner_user_id=$1 AND parent_session_id='' AND operation_id='dispatch')")
+        .bind(MARKS).fetch_one(&mut *tx).await?;
+    ensure!(!dispatch, "return dispatch before the account registry");
     let old = collect(&mut tx).await?;
     if old != *rows {
-        // Preserve an older frozen Main and the exact Home snapshot before
+        // Preserve the approved evidence from Main and Home before
         // replacement. A failed copy aborts the return without lifting a fence.
         let path = Tables::place(store)
             .looked()
             .context("missing Home directory")?;
         let copy = serde_json::json!({"domain": Tables::NAME, "generation": mark,
-            "at_ms": chrono::Utc::now().timestamp_millis(), "main": old, "home": rows});
+            "at_ms": chrono::Utc::now().timestamp_millis()});
+        let there = rows.clone();
         tokio::task::spawn_blocking(move || {
-            crate::store::ledger_place::write_copy(&path, Tables::NAME, copy)
+            super::settle::private_copy::save(&path, copy, &old, &there)
         })
         .await??;
         let drop_mark = format!("{DROP_MARK} AND request_hash=$3");
