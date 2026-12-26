@@ -1143,6 +1143,7 @@ structure-check: source-scans
     just perf-antipattern-check
     just gate-scope-check
     just ledger-format-check
+    python3 tools/standalone_features_test.py
     bun test --timeout 60000 tools/check-perf-antipatterns_test.ts tools/frontend-performance-contracts.test.ts
 
 # What starts the official Claude client, what it is told and what can make it
