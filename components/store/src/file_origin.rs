@@ -294,7 +294,10 @@ impl Origins {
     /// Observe the main Store in the SQLite file at `path`, before anything
     /// else writes to it. Never stops the start.
     pub fn observe_main(&self, path: &Path) {
-        let observe = || -> Result<()> {
+        let observe = |dir: &Path| -> Result<()> {
+            if main_precedes_home(path, dir)? {
+                make_home(dir)?;
+            }
             // The pool of the Store already has this file open. That is safe
             // only because rusqlite and sqlx link the same SQLite library
             // (one `libsqlite3-sys` in `cargo tree -i libsqlite3-sys`), which
@@ -315,8 +318,8 @@ impl Origins {
             self.committed(DataFile::Main, observed);
             Ok(())
         };
-        if self.dir.get().is_some()
-            && let Err(error) = observe()
+        if let Some(dir) = self.dir.get()
+            && let Err(error) = observe(dir)
         {
             self.main_was_locked
                 .store(is_lock(&error), Ordering::Release);
@@ -609,9 +612,8 @@ pub(crate) fn ledger_restored_since(
 }
 
 /// Whether the main Store at `path` was never used with a Home: `dir` is not there, no
-/// start has counted in the file, and it is no copy of a backup. Nobody can observe it then,
-/// and there is nothing that a restore could have changed.
-pub(crate) fn main_precedes_home(path: &Path, dir: &Path) -> Result<bool> {
+/// start has counted in the file, and it is no copy of a backup.
+fn main_precedes_home(path: &Path, dir: &Path) -> Result<bool> {
     if dir.try_exists()? {
         return Ok(false);
     }
@@ -619,6 +621,16 @@ pub(crate) fn main_precedes_home(path: &Path, dir: &Path) -> Result<bool> {
     db.busy_timeout(std::time::Duration::from_secs(5))?;
     let used = has_table(&db, "file_start")? || has_table(&db, "file_restores")?;
     Ok(!used && !is_marked(&db)? && !has_table(&db, "snapshot_origin")?)
+}
+
+/// Make the directory as the Home does later in this start. Without it the first start
+/// could not be counted, and the second one would take the main Store for a restored one.
+fn make_home(dir: &Path) -> Result<()> {
+    std::fs::create_dir_all(dir)?;
+    if let Some(parent) = dir.parent() {
+        std::fs::File::open(parent)?.sync_all()?;
+    }
+    Ok(())
 }
 
 /// Whether an earlier start has observed a ledger in `dir`. Also when nobody can read

@@ -214,6 +214,8 @@ fn delivery_a5_after_a_restore_no_notice_leaves_by_itself() {
         let directory = tempfile::tempdir().unwrap();
         let (dir, machine) = (directory.path(), Machine::default());
         signed_in(dir, &machine, false);
+        // An actor takes this along.
+        asleep(dir);
         let ids = process(async {
             let controller = runs(dir, &machine).await;
             let state = controller.state();
@@ -228,10 +230,14 @@ fn delivery_a5_after_a_restore_no_notice_leaves_by_itself() {
             if home {
                 controller.disconnect();
             } else {
-                controller.hub().set_paused(MOVED, true);
+                let hub = controller.hub();
+                hub.set_paused(MOVED, true);
+                assert!(hub.ensure_resident(MOVED, "test").await.unwrap());
             }
             commands::ends(state, &head).await;
             let ids = [head, runs];
+            let moved = controller.store().notices_tell_themselves().await;
+            assert_eq!(moved.unwrap(), home, "{case}: who tells the session");
             until("the notice is at the head", async || {
                 items(&controller)[0] == [commands::notice_of(&ids[0])]
             })
@@ -255,9 +261,8 @@ fn delivery_a5_after_a_restore_no_notice_leaves_by_itself() {
         copy_goes_on(dir);
         let sent = process(async {
             let controller = runs(dir, &machine).await;
-            if !home {
-                resume(&controller).await;
-            }
+            // A person wakes the worker.
+            resume(&controller).await;
             assert!(machine.wait_for(1).await, "{}", controller.explain().await);
             let sent = machine.settled().await;
             assert_eq!(sent[0].id, notices[0], "{case}");
@@ -295,5 +300,71 @@ fn delivery_a5_after_a_restore_no_notice_leaves_by_itself() {
             controller.end(End::Release).await;
         });
         gone(dir);
+    });
+}
+
+/// A restore that has nothing to hold, or only what is in the Trash, does not keep the
+/// Controller down. What comes back from the Trash later is held.
+#[test]
+fn delivery_a5_after_a_restore_without_a_session_to_hold_the_start_works() {
+    in_pairs([false, true], |trashed| {
+        let case = format!("trashed={trashed}");
+        let directory = tempfile::tempdir().unwrap();
+        let (dir, machine) = (directory.path(), Machine::default());
+        if trashed {
+            signed_in(dir, &machine, true);
+            asleep(dir);
+        }
+        let moved = [MOVED.to_owned()];
+        process(async {
+            let controller = runs(dir, &machine).await;
+            if trashed {
+                let (state, who) = (controller.state(), owner());
+                let gone = session_trash::trash(state, &who, &[], &moved).await;
+                gone.unwrap();
+            }
+            assert!(
+                controller
+                    .hub()
+                    .store_barrier()
+                    .unwrap()
+                    .await
+                    .unwrap()
+                    .unwrap()
+            );
+            controller.end(End::Release).await;
+        });
+        gone(dir);
+        copies(dir);
+        copy_goes_on(dir);
+        process(async {
+            let controller = runs(dir, &machine).await;
+            assert_eq!(controller.store().delivery_hold().await.unwrap(), None);
+            controller.end(End::Release).await;
+        });
+        gone(dir);
+        put_back(dir);
+        for start in 0..3 {
+            process(async {
+                let controller = runs(dir, &machine).await;
+                let (hub, state) = (controller.hub(), controller.state());
+                assert_eq!(controller.store().every_session_held(), None, "{case}");
+                if trashed {
+                    assert_eq!(hub.session_is_trashed(MOVED), start < 2, "{case} {start}");
+                    if start == 1 {
+                        session_trash::restore(state, &owner(), &[], &moved).unwrap();
+                        assert!(hub.store_barrier().unwrap().await.unwrap().unwrap());
+                    }
+                    if start > 0 {
+                        let resume = json!({"type": "set_paused", "paused": false});
+                        asked(&controller, &RequestCaller::Person, resume).await;
+                        assert!(hub.delivery_hold(MOVED).is_some(), "{case} {start}");
+                    }
+                }
+                nothing_leaves(&machine, 0).await;
+                controller.end(End::Release).await;
+            });
+            gone(dir);
+        }
     });
 }

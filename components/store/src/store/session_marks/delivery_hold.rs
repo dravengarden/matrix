@@ -32,9 +32,7 @@ use super::{
     sql,
 };
 use crate::{
-    file_origin::{
-        DataFile, had_ledger, ledger_restored_since, main_precedes_home, recorded_restore,
-    },
+    file_origin::{DataFile, had_ledger, ledger_restored_since, recorded_restore},
     managed_calls::lifecycle::Record,
     model::settings_keys::{
         SESSION_DELIVERY_HOLD_PREFIX, SESSION_PAUSE_REASON_PREFIX, SESSION_QUEUE_PAUSED_PREFIX,
@@ -176,11 +174,6 @@ impl Store {
         let main = if let Some(path) = db.durable_database_path() {
             let main = self.origins.last_restore(DataFile::Main);
             if main.is_none() {
-                let of = (path.to_owned(), home.clone());
-                let first = spawn_blocking(move || main_precedes_home(&of.0, &of.1)).await?;
-                if earlier.is_none() && first.context("look for an earlier start")? {
-                    return Ok(Found::Nothing);
-                }
                 why.push(format!(
                     "nobody could tell whether the main Store {} was put back from a copy",
                     path.display()
@@ -1149,21 +1142,22 @@ mod tests {
         store.origins().report()["main"]["status"].clone()
     }
 
-    /// The first start with a Home makes its directory later. Then nothing can be observed,
-    /// and nothing is there that a restore could have changed.
+    /// The first start with a Home finds no directory. It is counted all the same, so the
+    /// ordinary starts after it are not taken for a restore.
     #[tokio::test(flavor = "multi_thread")]
     async fn delivery_a5_the_first_start_with_a_home_is_a_normal_one() {
         // Where a process ends before the one that opens the Home.
-        for ended in ["nowhere", "no directory", "directory", "witness", "count"] {
+        for ended in ["nowhere", "before", "directory", "witness", "count"] {
             let root = tempfile::tempdir().unwrap();
             let dir = root.path();
             if ended != "nowhere" {
-                let store = begins(dir).await;
-                assert_eq!(main_status(&store), "unobserved", "{ended}");
-                is_normal(&store).await;
+                // The main Store was in use without a Home.
+                let url = format!("sqlite://{}?mode=rwc", main(dir).display());
+                let store = Store::connect(&url, dir.join("artifacts")).await.unwrap();
+                store.migrate().await.unwrap();
                 ends(store).await;
             }
-            if !matches!(ended, "nowhere" | "no directory") {
+            if ended == "directory" {
                 std::fs::create_dir(home(dir)).unwrap();
             }
             if matches!(ended, "witness" | "count") {
@@ -1186,8 +1180,11 @@ mod tests {
                     std::fs::write(&file, witness.to_string()).unwrap();
                 }
             }
-            for _ in 0..2 {
-                let store = start(dir).await;
+            for _ in 0..4 {
+                // As `serve`: nothing makes the directory before the main Store is observed.
+                let store = begins(dir).await;
+                is_normal(&store).await;
+                drop(opens(&store, dir).await);
                 is_normal(&store).await;
                 assert!(store.was_never_restored(), "{ended}");
                 ends(store).await;
@@ -1207,7 +1204,10 @@ mod tests {
                 std::fs::rename(home(dir), dir.join("not mounted")).unwrap();
             } else {
                 ends(begins(dir).await).await;
+                std::fs::remove_dir_all(home(dir)).unwrap();
                 let db = rusqlite::Connection::open(main(dir)).unwrap();
+                db.execute_batch("DROP TABLE file_start; DROP TABLE file_restores")
+                    .unwrap();
                 db.pragma_update(None, "application_id", crate::file_origin::SNAPSHOT_ID)
                     .unwrap();
             }
