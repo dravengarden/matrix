@@ -15,6 +15,7 @@
   },
   "files": [],
   "include": [
-    "./*.ts"
+    "./*.ts",
+    "./pure.mjs"
   ]
 }

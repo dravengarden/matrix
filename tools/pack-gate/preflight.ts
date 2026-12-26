@@ -4,6 +4,10 @@ import { type Candidate, check, digest, record } from "./build.ts";
 
 export type Fits = (entry: string, value: unknown) => boolean;
 
+function decoder(value: unknown): value is (raw: unknown) => unknown {
+  return typeof value === "function";
+}
+
 // Read only the entry points from the verified T1 descriptor. Use its generated
 // decoders for all values, including historical rows. Never infer a reader from a row.
 export async function readers(dir: string, hash: string): Promise<Fits> {
@@ -24,7 +28,7 @@ export async function readers(dir: string, hash: string): Promise<Fits> {
       "invalid contract entry",
     );
     const decode = generated["decode" + field["type"]];
-    check(typeof decode === "function", "missing decoder");
+    check(decoder(decode), "missing decoder");
     decoders.set(field["name"], (value) => !(decode(value) instanceof refusal));
   }
   return (entry, value) => decoders.get(entry)?.(value) ?? false;
@@ -49,6 +53,7 @@ export function preflight(
   const brokenParked: number[] = [];
   for (const [index, row] of rows.entries()) {
     check(record(row) && Object.hasOwn(row, "body"), "invalid stored row " + index);
+    check(Buffer.byteLength(JSON.stringify(row["body"])) <= 1024 * 1024, "oversized row " + index);
     const kind = row["kind"];
     const entry =
       kind === "state"

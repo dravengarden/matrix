@@ -35,6 +35,16 @@ test("unchanged descriptor required even after multiple releases", async () => {
       pin,
     );
   }
+  assertThrows(
+    () =>
+      preflight(
+        candidate,
+        { ...stored, rows: [{ kind: "parked", body: "x".repeat(1024 * 1024) }] },
+        fits,
+      ),
+    Error,
+    "oversized row",
+  );
   for (const kind of ["state", "queued", "report", "openEffect", "wake", "other"]) {
     const error = assertThrows(() =>
       preflight(candidate, { ...stored, rows: [{ kind, body: "private-marker" }] }, fits),
