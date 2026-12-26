@@ -43,8 +43,23 @@ ran the original stop_code, completion_error, apply_turn_outcome,
 check_rounds and logged_rounds functions with synthetic records. The first
 22 turns of `tests/replay.json` contain those answers. Round inputs 0 and 1
 use the counts from the Store test for separate purposes and continuations.
-The final turn expects refusal. Bun tests cover the remaining projections
-with fixed examples derived from the Rust rules.
+The next turn expects refusal. The retained Rust tests named `calls_vector_*`
+exercise rank, preferences, routing, tasks, display, review lines, rounds
+and outcome with synthetic records. They emit 30 cases using the real
+rule functions. The recorder replaces only turns whose IDs start with
+`rust-`. The Bun test decodes each input and compares the complete view
+answer with the replay. This checks those examples offline and does not
+exercise live dispatch.
+
+To refresh the cases from the repository root, use a successful run of
+all eight focused tests. Keep both output streams in the log.
+
+```sh
+log=$(mktemp) &&
+  nix develop -c just test-rust-focus matrix-store,matrix-server-runtime calls_vector_ --no-capture --color=never >"$log" 2>&1 &&
+  python3 actors/calls/tests/record.py "$log" &&
+  nix develop -c just check-actors actors/calls
+```
 
 The following 300 production lines are candidates for later replacement.
 Counts include internal comments and blank lines. They exclude tests,
