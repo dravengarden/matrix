@@ -21,7 +21,7 @@ use crate::{
 mod real_rows;
 mod startup;
 
-/// Those that a person can move there and back while the Controller runs. The deliveries have tests of their own
+/// Those that a person can move there while the Controller runs. The deliveries have tests of their own
 /// (`notifications_delivery_tests.rs`).
 const DOMAINS: [Domain; 6] = [
     Domain::Placement,
@@ -31,6 +31,8 @@ const DOMAINS: [Domain; 6] = [
     Domain::PinnedDocuments,
     Domain::Incidents,
 ];
+/// Those of them that a person can also move back.
+const BACK: [Domain; 2] = [Domain::Placement, Domain::Catalog];
 const REFUSED: &str = "rollback_release_unverified";
 
 struct Server {
@@ -169,7 +171,7 @@ impl Server {
                 let moved = parts.deliveries.move_there(store, &service, moving).await;
                 moved.unwrap();
             }
-            Domain::Library => unreachable!("only a start moves it"),
+            Domain::Library | Domain::Work => unreachable!("only a start moves it"),
         }
     }
 
@@ -333,7 +335,11 @@ async fn answers(store: &Store, placement: &project_placement::Store) -> Value {
 
 /// Covers all of them, also those that have only a provisional number.
 fn newest() -> u32 {
-    Domain::ALL.into_iter().map(Domain::format).max().unwrap()
+    // The work has no released format yet.
+    let released = Domain::ALL
+        .into_iter()
+        .filter(|domain| *domain != Domain::Work);
+    released.map(Domain::format).max().unwrap()
 }
 
 async fn seeded(dir: &Path) -> Server {
@@ -380,10 +386,14 @@ async fn every_mix_of_places_is_served_over_restarts() {
         // The way back needs neither a format in `WRITES` nor a floor.
         set_floor(dir, 0);
         for _ in 0..2 {
-            let back = server.domains.move_to(domain, Target::Main).await;
-            back.unwrap().unwrap();
+            let back = server.domains.move_to(domain, Target::Main).await.unwrap();
+            if BACK.contains(&domain) {
+                back.unwrap();
+                places[at] = Main;
+            } else {
+                assert_eq!(back.unwrap_err().to_string(), NO_WAY_BACK);
+            }
         }
-        places[at] = Main;
         assert_eq!(server.answers().await, answers);
         server.stop().await;
         server = Server::start(dir).await;
@@ -404,9 +414,11 @@ async fn a_move_a_change_and_the_way_back_need_one_connection() {
         server.move_there(domain).await;
         server.change(at + 1).await;
         let answers = server.answers().await;
-        let back = server.domains.move_to(domain, Target::Main).await;
-        back.unwrap()
-            .unwrap_or_else(|error| panic!("{domain:?}: {error:#}"));
+        if BACK.contains(&domain) {
+            let back = server.domains.move_to(domain, Target::Main).await;
+            back.unwrap()
+                .unwrap_or_else(|error| panic!("{domain:?}: {error:#}"));
+        }
         assert_eq!(server.answers().await, answers, "{domain:?}");
         drop(taken);
     }
@@ -417,11 +429,83 @@ async fn a_move_a_change_and_the_way_back_need_one_connection() {
     server.stop().await;
 }
 
+/// How often another connection has changed each of the two files.
+fn changes(files: &[crate::actor_ledger::Connection; 2]) -> [i64; 2] {
+    let version = "PRAGMA data_version";
+    files
+        .each_ref()
+        .map(|file| file.query_row(version, [], |row| row.get(0)).unwrap())
+}
+
+/// A change waits for the ledger while a person asks for the way back. It is
+/// refused at once, writes to neither place, and the change is then served.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_way_back_changes_nothing_while_the_domain_is_in_use() {
+    use std::{sync::mpsc, time::Duration};
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let mut server = seeded(dir).await;
+    for domain in DOMAINS.into_iter().filter(|domain| !BACK.contains(domain)) {
+        // In the main Store there is nothing to do, and nothing to refuse.
+        let stays = server.domains.move_to(domain, Target::Main).await;
+        stays.unwrap().unwrap();
+        server.move_there(domain).await;
+    }
+    for (at, domain) in DOMAINS.into_iter().enumerate() {
+        if BACK.contains(&domain) {
+            continue;
+        }
+        let files = [dir.join("main.sqlite"), state(dir).join("home.sqlite3")]
+            .map(|file| crate::actor_ledger::Connection::open(file).unwrap());
+        let (go, held) = mpsc::channel::<()>();
+        let (entered, holding) = mpsc::channel();
+        let ledger = server.domains.parts.ledger.clone();
+        let holder = tokio::spawn(async move {
+            let hold = move |_: &mut crate::actor_ledger::HomeWriter| {
+                entered.send(())?;
+                Ok(held.recv()?)
+            };
+            let class = crate::actor_ledger::WriteClass::Control;
+            ledger.write_async(class, hold).await
+        });
+        let holding = spawn_blocking(move || holding.recv()).await;
+        holding.unwrap().unwrap();
+        let answers = server.answers().await;
+        let before = changes(&files);
+        let mut change = Box::pin(server.change(at + 1));
+        let waits = tokio::time::timeout(Duration::from_millis(200), &mut change).await;
+        assert!(waits.is_err(), "the change waits for the ledger");
+        let asked = server.domains.move_to(domain, Target::Main);
+        let asked = tokio::time::timeout(Duration::from_secs(5), asked).await;
+        let refused = asked.expect("it waits for nothing").unwrap().unwrap_err();
+        assert_eq!(refused.to_string(), NO_WAY_BACK, "{domain:?}");
+        assert_eq!(changes(&files), before, "{domain:?}");
+        go.send(()).unwrap();
+        holder.await.unwrap().unwrap();
+        change.await;
+        let changed = server.answers().await;
+        assert_ne!(changed, answers, "{domain:?}");
+        server.stop().await;
+        server = Server::start(dir).await;
+        let place = server.domains.parts.place(domain).await.unwrap();
+        assert_eq!(place, DomainPlace::Home, "{domain:?}");
+        assert_eq!(server.answers().await, changed, "{domain:?}");
+    }
+    server.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn only_what_this_release_writes_can_move() {
     let dir = tempfile::tempdir().unwrap();
     let server = seeded(dir.path()).await;
     let answers = server.answers().await;
+    // Without the floor nothing moves, whatever this release writes.
+    set_floor(dir.path(), ledger_format::PREFERENCES);
+    for domain in DOMAINS {
+        let moved = server.domains.move_to(domain, Target::Home).await.unwrap();
+        assert_eq!(moved.unwrap_err().to_string(), REFUSED);
+    }
+    set_floor(dir.path(), newest());
     let status = server.domains.status().await.unwrap();
     assert_eq!(status["floor"], newest());
     for (domain, name) in Domain::ALL.into_iter().zip([
@@ -462,9 +546,15 @@ async fn only_what_this_release_writes_can_move() {
     back.unwrap().unwrap();
     let status = server.domains.status().await.unwrap();
     assert_eq!(status["domains"]["library"], library, "it is taken back");
-    // Without the floor nothing moves, whatever this release writes.
+    // Nor does this release take a request for the work.
+    let work = json!({"place": "main", "format": ledger_format::WORK, "may_move": false});
+    let asked = server.domains.move_to(Domain::Work, Target::Home).await;
+    assert_eq!(asked.unwrap().unwrap_err().to_string(), REFUSED);
+    let status = server.domains.status().await.unwrap();
+    assert_eq!(status["domains"]["work"], work, "nothing is asked");
+    // The way back does not need the floor.
     set_floor(dir.path(), ledger_format::PREFERENCES);
-    for domain in DOMAINS {
+    for domain in BACK {
         let back = server.domains.move_to(domain, Target::Main).await;
         back.unwrap().unwrap();
         let moved = server.domains.move_to(domain, Target::Home).await.unwrap();
@@ -482,7 +572,7 @@ async fn only_what_this_release_writes_can_move() {
 async fn a_caller_who_goes_away_does_not_cut_a_move() {
     let dir = tempfile::tempdir().unwrap();
     let server = seeded(dir.path()).await;
-    for domain in DOMAINS {
+    for domain in BACK {
         server.move_there(domain).await;
         let answers = server.answers().await;
         {
@@ -637,6 +727,9 @@ fn stop_during_a_move(dir: &Path, domain: Domain, target: Target, cut: bool) -> 
 fn a_stop_during_a_move_is_settled_by_the_next_start() {
     for domain in DOMAINS {
         for target in [Target::Main, Target::Home] {
+            if target == Target::Main && !BACK.contains(&domain) {
+                continue;
+            }
             for cut in [false, true] {
                 let case = format!("{domain:?} to {target:?}, cut {cut}");
                 let dir = tempfile::tempdir().unwrap();

@@ -19,10 +19,13 @@ use crate::{
         startup_restore::locate_domains,
     },
     service_identity,
-    store::NoticeDeliveryState,
+    store::{
+        DomainPlace,
+        notices::{AskedStep, rules},
+    },
 };
 
-/// `bg1` has ended, and its session was not told yet.
+/// `bg1` has ended, and the queue of its session has the notice.
 const NOTICE: &str = "bg-command-notice:a-bg1";
 
 struct Controller {
@@ -81,12 +84,15 @@ impl Controller {
         let (hub, store) = (opened.hub, opened.store.unwrap());
         assert_eq!(answers(&store).await, before);
         locate_domains(&args, Some(&store)).await.unwrap();
+        store.may_write_work_for_test();
         let (placement, files) = home_domains::open_placement(&args).unwrap();
         let hold = home_domains::hold_work(Some(&store), &files).await;
-        // This release must not move them, so nothing waits for the Home.
-        let held = store.notices_tell_themselves().await.unwrap();
-        assert_eq!(hold.is_some(), held);
-        assert_eq!(store.notices_go_on(), !held);
+        // It may move them. If nobody has asked, nothing waits for the Home.
+        let in_ledger = store.notices_tell_themselves().await.unwrap();
+        let asked = store.work_asked().await.unwrap();
+        let moves = asked.is_some_and(|asked| asked.step == AskedStep::Waiting);
+        assert_eq!(hold.is_some(), in_ledger || moves);
+        assert_eq!(store.notices_go_on(), hold.is_none());
         let home = open(dir).await;
         home_domains::move_work(Some(&store), hold.as_ref(), &files, &home.service).await;
         let (told, sessions) = (Arc::<Deliveries>::default(), Arc::default());
@@ -96,7 +102,9 @@ impl Controller {
         let domains = connected.await;
         drop(hold);
         assert!(store.notices_go_on());
-        assert_eq!(store.notices_tell_themselves().await.unwrap(), held);
+        let after = store.notices_tell_themselves().await.unwrap();
+        let asked = store.work_asked().await.unwrap();
+        assert_eq!(after, in_ledger ^ moves, "{asked:?}");
         assert_eq!(answers(&store).await, before);
         Self {
             hub,
@@ -160,16 +168,32 @@ async fn change(store: &Store, home: &Arc<HomeAdmissionHttpService>, round: usiz
     let watch = notice_actor::Command::Watch(watch);
     let reply = actors.give::<NoticeActor>("a", watch).await.unwrap();
     assert_eq!(reply, notice_actor::Reply::Done);
-    let left = store.left_notices().await.unwrap();
-    let mut left = left.iter();
-    let open = left
-        .find(|open| open.session == SESSIONS[round] && open.entry.id.ends_with("-bg1"))
-        .expect("nobody has decided about it");
-    let mut notice = open.entry.notice.clone();
-    notice.end(NoticeDeliveryState::Consumed, "result_read");
-    let commands = store.notice_commands().unwrap();
-    let decided = commands.decide(open, Verdict::Is { notice }).await;
-    assert!(decided.unwrap());
+    // The turn that heard of the third command ends. Then the agent of `a` hears of the
+    // second one, and that turn ends too.
+    let mut steps = vec![rules::Step::TurnEnd {
+        seq: 8,
+        completed: true,
+    }];
+    if round == 0 {
+        steps.push(rules::Step::Prompt {
+            seq: 9,
+            cmid: Some(NOTICE.into()),
+            proven: true,
+        });
+        steps.push(rules::Step::TurnEnd {
+            seq: 10,
+            completed: true,
+        });
+    }
+    let follow = notice_actor::Command::Follow {
+        from: 0,
+        next: 11,
+        steps,
+        known: Vec::new(),
+        over: Vec::new(),
+    };
+    let reply = actors.give::<NoticeActor>(SESSIONS[round], follow).await;
+    assert_eq!(reply.unwrap(), notice_actor::Reply::Done);
 }
 
 /// A process of its own: at its end, nothing of it runs any more.
@@ -223,12 +247,21 @@ fn a_controller_start_finds_the_work_where_it_is() {
     let dir = dir.path();
     let unmoved = process(dir, last_release(dir));
 
-    // Before the move, a start changes nothing about it.
-    process(dir, async {
-        let first = Controller::start(dir, &unmoved).await;
-        assert!(first.hub.queued_row_id_by_cmid("a", NOTICE).is_some());
-        first.stop().await;
-    });
+    // Before the move, a start changes nothing about it. Neither does the first release
+    // that can write it, on a host that allows it: nobody has asked.
+    for allowed in [false, true] {
+        if allowed {
+            let floor = json!({"schema": 1, "readerSchema": ledger_format::WORK});
+            std::fs::write(dir.join("floor.json"), floor.to_string()).unwrap();
+        }
+        process(dir, async {
+            let first = Controller::start(dir, &unmoved).await;
+            let held = first.store.every_session_held();
+            assert_eq!(held, None, "allowed: {allowed}");
+            assert!(first.hub.queued_row_id_by_cmid("a", NOTICE).is_some());
+            first.stop().await;
+        });
+    }
 
     let mut before = process(dir, async {
         let moved = start(dir).await;
@@ -257,5 +290,79 @@ fn a_controller_start_finds_the_work_where_it_is() {
             controller.stop().await;
             after
         });
+    }
+}
+
+/// The same rows, but everything is over, and both sessions have an actor.
+async fn finished(dir: &Path) -> Vec<String> {
+    last_release(dir).await;
+    let store = open_store(dir).await;
+    let over = [
+        "UPDATE sessions SET queue='[]'",
+        "DELETE FROM peer_watches",
+        "DELETE FROM managed_agent_calls WHERE state NOT IN ('completed','failed','cancelled')",
+        "UPDATE background_commands SET state='completed', cleanup_state='confirmed',
+             finished_at_ms=20 WHERE finished_at_ms IS NULL",
+        "UPDATE workflows SET state='completed', cleanup_state='confirmed',
+             target_cleanup_confirmed=1, finished_at_ms=20",
+        "UPDATE managed_call_notices SET state='consumed'",
+        "UPDATE background_command_notices SET state='consumed'",
+        "INSERT INTO settings(key,value) SELECT 'session_ledger:session:'||id,
+             '{\"state\":\"moved\",\"generation\":1}' FROM sessions",
+    ];
+    for change in over {
+        store.execute_for_test(change).await.unwrap();
+    }
+    answers(&store).await
+}
+
+/// Both ways by request, each through the start of the Controller. The starts after
+/// each of them find the work there, and what a person changes meanwhile comes along.
+#[test]
+fn a_controller_start_takes_the_work_there_and_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let mut before = process(dir, finished(dir));
+    // Without a ledger, a floor of this format would hold every session.
+    process(dir, async {
+        Controller::start(dir, &before).await.stop().await;
+    });
+    let floor = dir.join("floor.json");
+    let text = json!({"schema": 1, "readerSchema": ledger_format::WORK});
+    std::fs::write(&floor, text.to_string()).unwrap();
+
+    for (round, to) in [DomainPlace::Home, DomainPlace::Main]
+        .into_iter()
+        .enumerate()
+    {
+        before = process(dir, async {
+            let controller = Controller::start(dir, &before).await;
+            controller.store.ask_work(to, Some(&floor)).await.unwrap();
+            // Asking moves nothing.
+            assert_ne!(controller.store.work_place().await, to);
+            let dismissed = controller
+                .store
+                .dismiss_managed_call("a", "a-c3", round == 0);
+            assert!(dismissed.await.unwrap());
+            let after = answers(&controller.store).await;
+            assert_ne!(after, before);
+            controller.stop().await;
+            after
+        });
+        // The one that moves it, and the two after it.
+        for n in 0..3 {
+            process(dir, async {
+                let controller = Controller::start(dir, &before).await;
+                let store = &controller.store;
+                assert_eq!(store.work_place().await, to, "start {n}");
+                let asked = store.work_asked().await.unwrap().unwrap();
+                assert_eq!((asked.step, asked.tries), (AskedStep::Done, 1));
+                assert_eq!(store.every_session_held(), None);
+                controller.stop().await;
+            });
+            if n == 0 && to == DomainPlace::Home {
+                as_a_later_release(dir);
+            }
+        }
     }
 }

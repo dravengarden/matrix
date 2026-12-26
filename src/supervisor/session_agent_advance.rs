@@ -66,6 +66,22 @@ impl Supervisor {
         self.recover_execution_admitted(session_id, handoff.intent)
     }
 
+    /// As [`Self::recover_execution_handoff`], for a session that waits for
+    /// nothing. Every prompt goes to its worker under the same lock, so none can
+    /// leave between the question and the replacement. `None`: it is not `idle`.
+    pub fn recover_idle_execution(
+        &self,
+        session_id: &str,
+        handoff: RecoveryHandoff,
+        idle: impl FnOnce() -> bool,
+    ) -> Option<Result<(), String>> {
+        let _lifecycle = self.lifecycle.lock();
+        idle().then(|| {
+            self.validate_recovery_agent(session_id, &handoff.key)?;
+            self.recover_execution_admitted(session_id, handoff.intent)
+        })
+    }
+
     pub fn recover_execution_session(
         &self,
         session_id: &str,
