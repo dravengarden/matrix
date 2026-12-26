@@ -46,7 +46,7 @@ fn accounts() -> Registry {
     registry
 }
 
-fn seed(tx: &Tx<'_>, owner: &str, registry: &Registry) -> Result<()> {
+fn seed_metadata(tx: &Tx<'_>, owner: &str, registry: &Registry) -> Result<()> {
     tx.execute(
         "INSERT INTO core_account_registry_rows VALUES(?,?,?)",
         (owner, registry.revision, serde_json::to_string(registry)?),
@@ -76,6 +76,14 @@ fn seed(tx: &Tx<'_>, owner: &str, registry: &Registry) -> Result<()> {
             metadata(tx, owner, id)?.unwrap().agent_use.as_deref(),
             Some("deny")
         );
+    }
+    Ok(())
+}
+
+fn seed(tx: &Tx<'_>, owner: &str, registry: &Registry) -> Result<()> {
+    seed_metadata(tx, owner, registry)?;
+    for account in &registry.accounts {
+        let signed = method("codex").unwrap();
         assert_eq!(
             link_account::<Fake>(tx, owner, registry.revision + 1, account, &signed)?,
             Outcome::Retry
@@ -306,6 +314,26 @@ fn snapshot(left: bool) -> Rows {
     rows
 }
 
+fn check_private_copy(main: &Rows, home: &Rows) -> Result<()> {
+    use super::super::CoreTables as _;
+    use crate::store::ledger_place::copies;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = tempfile::tempdir()?;
+    let path = copies::write_copy(
+        dir.path(),
+        Tables::NAME,
+        json!({
+            "at_ms": 1, "main": Tables::copy(main)?, "home": Tables::copy(home)?
+        }),
+    )?;
+    assert_eq!(path.metadata()?.permissions().mode() & 0o777, 0o600);
+    let saved: Value = serde_json::from_slice(&std::fs::read(path)?)?;
+    assert_eq!(saved["main"], json!(main));
+    assert_eq!(saved["home"], json!(home));
+    Ok(())
+}
+
 #[tokio::test]
 async fn either_choice_keeps_complete_owner_groups_and_identifies_the_other_rows() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -315,9 +343,10 @@ async fn either_choice_keeps_complete_owner_groups_and_identifies_the_other_rows
     };
     let left = snapshot(true);
     let right = snapshot(false);
-    for (selected, other) in [(&left, &right), (&right, &left)] {
+    for (selected, other, newer) in [(&left, &right, "b"), (&right, &left, "a")] {
         let mut groups = selected.clone();
-        reconcile(&mut groups, other)?;
+        let replace = BTreeSet::from([newer.to_owned()]);
+        reconcile_owners(&mut groups, other, &replace)?;
         for name in GROUP {
             for (owner, source) in [("a", &left), ("b", &right), ("tie", selected)] {
                 assert!(
@@ -340,6 +369,7 @@ async fn either_choice_keeps_complete_owner_groups_and_identifies_the_other_rows
         transfer::replace(&mut tx, &joined).await?;
         tx.commit().await?;
         assert_eq!(Tables::read_main(&store).await?, joined);
+        check_private_copy(selected, other)?;
         let loss = Tables::loses(&joined, &[selected, other]);
         for (side, source) in [selected, other].into_iter().enumerate() {
             for table in GROUP {
@@ -351,27 +381,161 @@ async fn either_choice_keeps_complete_owner_groups_and_identifies_the_other_rows
                     );
                 }
             }
-            let copy = Tables::copy(source)?;
-            assert_eq!(copy, serde_json::to_value(source)?);
         }
         assert!(!loss.to_string().contains("private"));
         let mut repeated = joined.clone();
-        reconcile(&mut repeated, other)?;
+        reconcile_owners(&mut repeated, other, &replace)?;
         assert_eq!(repeated, joined);
     }
     Ok(())
 }
 
 #[test]
-fn missing_tables_and_same_revision_disagreements_cannot_be_guessed() {
+fn a_missing_group_table_refuses_recovery() {
     let mut other = snapshot(true);
     other.remove("identity_links");
-    assert!(reconcile(&mut snapshot(false), &other).is_err());
-    let mut other = snapshot(true);
-    other.get_mut("provider_account_registries").unwrap()[0][2] = json!("private");
-    let error = reconcile(&mut snapshot(true), &other)
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("selected row 0 and other row 0"));
-    assert!(!error.contains("private"));
+    assert!(reconcile_owners(&mut snapshot(false), &other, &BTreeSet::new()).is_err());
+}
+
+#[test]
+fn a_portable_mark_without_a_revision_change_keeps_the_selected_graph() -> Result<()> {
+    let mut registry = accounts();
+    let mut before = snapshot(true);
+    let mut after = snapshot(false);
+    for (rows, marked) in [(&mut before, false), (&mut after, true)] {
+        registry.accounts[0].portable_credentials = marked;
+        rows.insert(
+            "provider_account_registries".into(),
+            vec![vec![
+                json!("tie"),
+                json!(registry.revision),
+                json!(serde_json::to_string(&registry)?),
+            ]],
+        );
+        for table in GROUP {
+            rows.get_mut(table).unwrap().retain(|row| row[0] == "tie");
+        }
+    }
+    // The shared settlement merges the mark. Neither owner group is newer.
+    for (selected, other) in [(&before, &after), (&after, &before)] {
+        let mut joined = selected.clone();
+        reconcile_owners(&mut joined, other, &BTreeSet::new())?;
+        assert_eq!(joined, *selected);
+    }
+    Ok(())
+}
+
+#[test]
+fn an_unselected_only_owner_stays_in_the_copy_and_each_lost_row_is_named() -> Result<()> {
+    let other = snapshot(true);
+    let mut kept = other.clone();
+    for rows in kept.values_mut() {
+        rows.retain(|row| row[0] != "a");
+    }
+    reconcile_owners(&mut kept, &other, &BTreeSet::new())?;
+    let losses = Tables::loses(&kept, &[&kept, &other]);
+    check_private_copy(&kept, &other)?;
+    for table in GROUP {
+        assert!(kept[table].iter().all(|row| row[0] != "a"));
+        for (index, _) in other[table]
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row[0] == "a")
+        {
+            assert!(
+                losses
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!({"table":table,"row":index,"side":1}))
+            );
+        }
+    }
+    assert!(!losses.to_string().contains("private"));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_inconsistent_middle_account_rolls_back_only_its_own_link() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (store, ledger) = start::<Tables>(dir.path()).await;
+    move_out::<Tables>(dir.path(), &store, &ledger).await;
+    let handle = Handle::acquire(&store).await?;
+    handle
+        .write(async { bail!("unexpected Main") }, |tx| {
+            let mut r = accounts();
+            r.apply(&Change::Create {
+                provider_id: "codex".into(),
+                label: "third".into(),
+            })
+            .unwrap();
+            let owner = "one";
+            seed_metadata(tx, owner, &r)?;
+            let bad = r.accounts[1].id.as_str();
+            tx.execute(
+                "INSERT INTO core_account_registry_identities VALUES(?,?,?,NULL,?,?,1)",
+                (owner, mint_m("idn"), "another", "label", bad),
+            )?;
+            let signed = method("codex").unwrap();
+            let mut outcomes = Vec::new();
+            for a in &r.accounts {
+                let before = Tables::read(tx)?;
+                outcomes.push(link_account::<Fake>(tx, owner, r.revision, a, &signed)?);
+                if a.id.as_str() == bad {
+                    assert_eq!(Tables::read(tx)?, before);
+                }
+            }
+            assert_eq!(
+                outcomes,
+                [Outcome::Linked, Outcome::Inconsistent, Outcome::Linked]
+            );
+            assert_eq!(account_groups::<Fake>(tx, owner, &r, method)?.len(), 2);
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn missing_or_mismatched_registries_hide_groups_and_retry_links() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (store, ledger) = start::<Tables>(dir.path()).await;
+    move_out::<Tables>(dir.path(), &store, &ledger).await;
+    let handle = Handle::acquire(&store).await?;
+    handle.write(async { bail!("unexpected Main") }, |tx| {
+        let r = accounts();
+        seed(tx, "one", &r)?;
+        let change = link(tx, "one", &r)?;
+        tx.execute("UPDATE core_account_registry_rows SET revision=revision+1 WHERE owner_user_id='one'", [])?;
+        let before = Tables::read(tx)?;
+        for owner in ["missing","one"] {
+            assert!(account_groups::<Fake>(tx, owner, &r, method)?.is_empty());
+            assert_eq!(link_account::<Fake>(tx, owner, r.revision, &r.accounts[0], &method("codex").unwrap())?, Outcome::Retry);
+            assert!(change_identity::<Fake>(tx, owner, &change, || true, method).is_err());
+        }
+        assert_eq!(Tables::read(tx)?, before);
+        Ok(())
+    }).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn existing_entitlement_is_returned_without_repairing_an_incomplete_group() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (store, ledger) = start::<Tables>(dir.path()).await;
+    move_out::<Tables>(dir.path(), &store, &ledger).await;
+    let handle = Handle::acquire(&store).await?;
+    handle.write(async { bail!("unexpected Main") }, |tx| {
+        let owner = "one";
+        let r = accounts();
+        seed(tx, owner, &r)?;
+        let account = &r.accounts[0];
+        let id = account.id.as_str();
+        let existing = entitlements(tx, owner)?[id].clone();
+        assert_eq!(tx.execute("DELETE FROM core_account_registry_quota_pools WHERE owner_user_id=? AND entitlement_id=?", (owner,&existing))?,1);
+        let before = Tables::read(tx)?;
+        for vendor in ["custom", "openai"] {
+            assert_eq!(ensure_entitlement(tx, owner, id, vendor, "subscription", "name")?, existing);
+        }
+        assert_eq!(link_account::<Fake>(tx, owner, r.revision, account, &method("codex").unwrap())?, Outcome::Inconsistent);
+        assert_eq!(Tables::read(tx)?, before);
+        Ok(())
+    }).await
 }
