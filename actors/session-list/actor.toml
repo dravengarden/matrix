@@ -1,0 +1,7 @@
+name = "session-list"
+language = "typescript"
+prefix = "session-list:"
+spec = "chg-swqe90"
+capabilities = ["read"]
+receives = []
+hot_update = false

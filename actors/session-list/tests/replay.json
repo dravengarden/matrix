@@ -1,0 +1,513 @@
+{
+  "actorId": "session-list:sample",
+  "initialState": null,
+  "turns": [
+    {
+      "nowMs": 123,
+      "opId": "rust-0",
+      "input": {
+        "facts": [
+          {
+            "order": [],
+            "sessions": [],
+            "left_out": []
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "sessions": []
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 123,
+      "opId": "rust-1",
+      "input": {
+        "facts": [
+          {
+            "order": [
+              "z",
+              "missing",
+              "a",
+              "a"
+            ],
+            "sessions": [
+              {
+                "id": "a",
+                "title": "🦀\nπ",
+                "status": "running",
+                "pinned": true,
+                "failed": false,
+                "paused": true,
+                "schedules": [
+                  432,
+                  0,
+                  -1,
+                  0
+                ],
+                "generation": "current",
+                "updating": false,
+                "history": "full",
+                "left_out_reason": "second"
+              },
+              {
+                "id": "z",
+                "title": "View z",
+                "status": "crashed",
+                "pinned": false,
+                "failed": true,
+                "paused": false,
+                "schedules": [],
+                "generation": "current",
+                "updating": false,
+                "left_out_reason": "absent"
+              },
+              {
+                "id": "unused",
+                "title": "View unused",
+                "status": "running",
+                "pinned": false,
+                "failed": false,
+                "paused": false,
+                "schedules": [],
+                "generation": "current",
+                "updating": false
+              }
+            ],
+            "left_out": [
+              {
+                "id": "left",
+                "title": "kept",
+                "status": "exited",
+                "history_unavailable": "unread",
+                "paused": false
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "sessions": [
+              {
+                "id": "z",
+                "startup_failed": true,
+                "history_unavailable": "absent",
+                "title": "View z",
+                "status": "crashed",
+                "paused": false
+              },
+              {
+                "id": "a",
+                "history_unavailable": "full",
+                "title": "🦀\nπ",
+                "status": "running",
+                "paused": true,
+                "worker_pinned": true,
+                "next_schedule_ms": -1
+              },
+              {
+                "id": "a",
+                "history_unavailable": "full",
+                "title": "🦀\nπ",
+                "status": "running",
+                "paused": true,
+                "worker_pinned": true,
+                "next_schedule_ms": -1
+              },
+              {
+                "id": "left",
+                "history_unavailable": "unread",
+                "title": "kept",
+                "status": "exited",
+                "paused": false
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 123,
+      "opId": "rust-2",
+      "input": {
+        "facts": [
+          {
+            "order": [
+              "a",
+              "b",
+              "c",
+              "d",
+              "e"
+            ],
+            "sessions": [
+              {
+                "id": "a",
+                "title": "View a",
+                "status": "running",
+                "pinned": false,
+                "failed": false,
+                "paused": false,
+                "schedules": [],
+                "generation": "current",
+                "updating": false,
+                "offer": {
+                  "version": "2",
+                  "digest": "next",
+                  "when_idle": true,
+                  "on_open": true,
+                  "remaining_ms": 0
+                }
+              },
+              {
+                "id": "b",
+                "title": "View b",
+                "status": "running",
+                "pinned": false,
+                "failed": false,
+                "paused": false,
+                "schedules": [],
+                "generation": "current",
+                "updating": false,
+                "offer": {
+                  "version": "2",
+                  "digest": "next",
+                  "when_idle": false,
+                  "on_open": false,
+                  "remaining_ms": 55
+                }
+              },
+              {
+                "id": "c",
+                "title": "View c",
+                "status": "running",
+                "pinned": false,
+                "failed": false,
+                "paused": false,
+                "schedules": [],
+                "generation": "current",
+                "updating": false,
+                "offer": {
+                  "version": "2",
+                  "digest": "current",
+                  "when_idle": false,
+                  "on_open": false
+                }
+              },
+              {
+                "id": "d",
+                "title": "View d",
+                "status": "running",
+                "pinned": false,
+                "failed": false,
+                "paused": false,
+                "schedules": [],
+                "generation": "current",
+                "updating": true,
+                "offer": {
+                  "version": "2",
+                  "digest": "next",
+                  "when_idle": false,
+                  "on_open": false
+                }
+              },
+              {
+                "id": "e",
+                "title": "View e",
+                "status": "running",
+                "pinned": false,
+                "failed": false,
+                "paused": false,
+                "schedules": [],
+                "generation": "current",
+                "updating": false,
+                "offer": {
+                  "version": "2",
+                  "digest": "next",
+                  "when_idle": false,
+                  "on_open": false
+                }
+              }
+            ],
+            "left_out": []
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "sessions": [
+              {
+                "id": "a",
+                "title": "View a",
+                "status": "running",
+                "paused": false,
+                "provider_update_available": {
+                  "version": "2",
+                  "digest": "next",
+                  "when_idle": true,
+                  "automatic_at_ms": 123,
+                  "on_open": true
+                }
+              },
+              {
+                "id": "b",
+                "title": "View b",
+                "status": "running",
+                "paused": false,
+                "provider_update_available": {
+                  "version": "2",
+                  "digest": "next",
+                  "automatic_at_ms": 178
+                }
+              },
+              {
+                "id": "c",
+                "title": "View c",
+                "status": "running",
+                "paused": false
+              },
+              {
+                "id": "d",
+                "title": "View d",
+                "status": "running",
+                "paused": false
+              },
+              {
+                "id": "e",
+                "title": "View e",
+                "status": "running",
+                "paused": false,
+                "provider_update_available": {
+                  "version": "2",
+                  "digest": "next"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 123,
+      "opId": "rust-3",
+      "input": {
+        "facts": [
+          {
+            "order": [
+              "a",
+              "b",
+              "c",
+              "d",
+              "e",
+              "f",
+              "g",
+              "h"
+            ],
+            "sessions": [
+              {
+                "id": "a",
+                "title": "View a",
+                "status": "exited",
+                "pinned": false,
+                "failed": false,
+                "paused": false,
+                "schedules": [],
+                "generation": "current",
+                "updating": false,
+                "last": {
+                  "status": "exited",
+                  "detail": "the Machine cannot match this session's Provider release or account with its earlier worker"
+                }
+              },
+              {
+                "id": "b",
+                "title": "View b",
+                "status": "starting",
+                "pinned": false,
+                "failed": false,
+                "paused": false,
+                "schedules": [],
+                "generation": "current",
+                "updating": false,
+                "last": {
+                  "status": "starting",
+                  "detail": "an earlier worker of this session still runs on another Provider release"
+                }
+              },
+              {
+                "id": "c",
+                "title": "View c",
+                "status": "exited",
+                "pinned": false,
+                "failed": false,
+                "paused": false,
+                "schedules": [],
+                "generation": "current",
+                "updating": false,
+                "last": {
+                  "status": "exited",
+                  "detail": "the connection ended during a reload, and what it left cannot be told"
+                }
+              },
+              {
+                "id": "d",
+                "title": "View d",
+                "status": "exited",
+                "pinned": false,
+                "failed": false,
+                "paused": false,
+                "schedules": [],
+                "generation": "current",
+                "updating": false,
+                "last": {
+                  "status": "exited",
+                  "detail": "the Machine cannot match this session's Provider release or account with its earlier worker"
+                },
+                "resource_wait": "already waiting",
+                "resource_wait_kind": "transient"
+              },
+              {
+                "id": "e",
+                "title": "View e",
+                "status": "exited",
+                "pinned": false,
+                "failed": false,
+                "paused": false,
+                "schedules": [],
+                "generation": "current",
+                "updating": false,
+                "last": {
+                  "status": "starting",
+                  "detail": "the Machine cannot match this session's Provider release or account with its earlier worker"
+                }
+              },
+              {
+                "id": "f",
+                "title": "View f",
+                "status": "busy",
+                "pinned": false,
+                "failed": false,
+                "paused": false,
+                "schedules": [],
+                "generation": "current",
+                "updating": false,
+                "last": {
+                  "status": "busy",
+                  "detail": "the Machine cannot match this session's Provider release or account with its earlier worker"
+                }
+              },
+              {
+                "id": "g",
+                "title": "View g",
+                "status": "exited",
+                "pinned": false,
+                "failed": false,
+                "paused": false,
+                "schedules": [],
+                "generation": "current",
+                "updating": false,
+                "last": {
+                  "status": "exited",
+                  "detail": "the connection ended during a reload, and what it left cannot be told!"
+                }
+              },
+              {
+                "id": "h",
+                "title": "View h",
+                "status": "interrupted",
+                "pinned": false,
+                "failed": false,
+                "paused": false,
+                "schedules": [],
+                "generation": "current",
+                "updating": false
+              }
+            ],
+            "left_out": []
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "sessions": [
+              {
+                "id": "a",
+                "title": "View a",
+                "status": "exited",
+                "paused": false,
+                "resource_wait": "the Machine cannot match this session's Provider release or account with its earlier worker",
+                "resource_wait_action": "reload"
+              },
+              {
+                "id": "b",
+                "title": "View b",
+                "status": "starting",
+                "paused": false,
+                "resource_wait": "an earlier worker of this session still runs on another Provider release",
+                "resource_wait_action": "reload"
+              },
+              {
+                "id": "c",
+                "title": "View c",
+                "status": "exited",
+                "paused": false,
+                "resource_wait": "the connection ended during a reload, and what it left cannot be told",
+                "resource_wait_action": "reload"
+              },
+              {
+                "id": "d",
+                "title": "View d",
+                "status": "exited",
+                "paused": false,
+                "resource_wait": "already waiting",
+                "resource_wait_kind": "transient"
+              },
+              {
+                "id": "e",
+                "title": "View e",
+                "status": "exited",
+                "paused": false
+              },
+              {
+                "id": "f",
+                "title": "View f",
+                "status": "busy",
+                "paused": false
+              },
+              {
+                "id": "g",
+                "title": "View g",
+                "status": "exited",
+                "paused": false
+              },
+              {
+                "id": "h",
+                "title": "View h",
+                "status": "interrupted",
+                "paused": false
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 123,
+      "opId": "bad",
+      "input": {
+        "unknown": true
+      },
+      "expect": "refuse"
+    }
+  ]
+}
