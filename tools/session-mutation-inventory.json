@@ -2549,6 +2549,14 @@
     "sql:update:session_widget_interactions": 1,
     "sql:update:session_widgets": 2
   },
+  "components/store/src/store/session_widgets/moving.rs": {
+    "call:move_domain": 1,
+    "call:move_widgets_as": 1,
+    "ordering:sessions": 1
+  },
+  "components/store/src/store/session_widgets/moving/settle.rs": {
+    "sql:update:session_widget_interactions": 1
+  },
   "components/store/src/store/session_widgets/order.rs": {
     "call:admit_widget_write": 1,
     "ordering:order_session_clear": 1,
