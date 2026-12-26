@@ -77,7 +77,8 @@ async fn steers(controller: &HubController, caller: RequestCaller, id: &str) -> 
 
 /// The queue, a timer that fell due, a call that ran and one that was approved are all
 /// from the copy. Whatever anybody does while the session is held, and at its release,
-/// nothing of it leaves. Only the resume of a person after that sends the first prompt.
+/// nothing of it leaves. After that only a person sends the first prompt, once the worker
+/// from before the restore is gone: the copy lacks events of it, so it gets nothing more.
 #[test]
 fn delivery_a5_after_a_restore_nothing_leaves_until_a_person_has_released_and_resumed() {
     in_pairs([false, true], |home| {
@@ -186,11 +187,12 @@ fn delivery_a5_after_a_restore_nothing_leaves_until_a_person_has_released_and_re
             controller.end(End::Crash).await;
         });
         gone(dir);
+        let machine = Machine::default();
         process(async {
             let controller = runs(dir, &machine).await;
             let (hub, store, state) = (controller.hub(), controller.store(), controller.state());
             assert_eq!(store.delivery_hold().await.unwrap(), None);
-            nothing_leaves(&machine, sent).await;
+            nothing_leaves(&machine, 0).await;
             assert!(hub.waits_for_person(MOVED), "{case}");
             assert!(
                 !gets_a_runner(state, MOVED, "ran").await,
@@ -203,12 +205,11 @@ fn delivery_a5_after_a_restore_nothing_leaves_until_a_person_has_released_and_re
                 gets_a_runner(state, MOVED, "ran").await,
                 "{case}: to stop it"
             );
-            resume(&controller).await;
-            assert!(
-                machine.wait_for(sent + 1).await,
-                "{}",
-                controller.explain().await
-            );
+            send_now(&controller).await;
+            assert!(machine.wait_for(1).await, "{}", controller.explain().await);
+            let sent = machine.settled().await;
+            let sent: Vec<_> = sent.iter().map(|prompt| prompt.id.as_str()).collect();
+            assert_eq!(sent, ["waits"], "{case}");
             controller.end(End::Release).await;
         });
         gone(dir);
