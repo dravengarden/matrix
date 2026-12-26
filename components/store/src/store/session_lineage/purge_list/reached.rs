@@ -16,6 +16,9 @@ const STATE: &str = "moved_purge::forget_state, in the same commit";
 /// It proves that the key was used. Without it a late retry would create the session again,
 /// and send its first prompt twice. It has an ID and digests, and nothing removes it.
 const BIRTH: &str = "stays for ever, so that a creation key works only once";
+// Stop receipts remain authoritative after a session purge. A later
+// revocation check still needs the recorded stop and agent evidence.
+const STOP: &str = "retained revocation evidence, as in the main Store";
 const KEPT: &str = "stays, as in the main Store";
 
 /// Tables of domains that are not in `DOMAINS`, and what removes their rows, or why they
@@ -25,6 +28,8 @@ const OTHERS: &[(&str, &str)] = &[
         "core_acknowledgements_seen",
         "forget_acknowledgements_of_purged_sessions",
     ),
+    ("core_account_registry_provider_account_agent_stops", STOP),
+    ("core_account_registry_provider_account_stops", STOP),
     ("core_birth_keys", BIRTH),
     ("core_by_session_places", "by_session::forget"),
     ("core_calls_approvals", WORK),
@@ -222,6 +227,19 @@ mod tests {
             .map(|(table, _)| (*table).to_owned())
             .collect();
         assert_eq!(found, others);
+    }
+
+    #[test]
+    fn registry_retains_only_its_two_stop_tables_with_session_columns() {
+        use crate::{actor_ledger::CoreTables, store::provider_accounts::home::Tables};
+        let db = Connection::open_in_memory().unwrap();
+        for step in Tables::STEPS {
+            db.execute_batch(step).unwrap();
+        }
+        reached(&db, Tables::NAME, false).unwrap();
+        db.execute_batch("CREATE TABLE core_account_registry_extra(session_id TEXT)")
+            .unwrap();
+        assert!(reached(&db, Tables::NAME, false).is_err());
     }
 
     #[test]
