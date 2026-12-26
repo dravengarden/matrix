@@ -27,6 +27,7 @@ struct Field {
 enum Shape {
     Int { min: i64, max: i64 },
     Bool,
+    Text { max: usize },
     Const { value: String },
     Nullable { item: String },
     List { item: String, max: usize },
@@ -80,6 +81,7 @@ impl Schema {
                 *min >= -9_007_199_254_740_991 && min <= max && *max <= 9_007_199_254_740_991,
                 "bad integer bounds"
             ),
+            Shape::Text { max } => ensure!(*max <= 1_048_576, "oversized text"),
             Shape::Bool | Shape::Const { .. } => (),
             Shape::List { item, max } => {
                 ensure!(*max <= 8192, "oversized list");
@@ -179,6 +181,7 @@ impl Descriptor {
     pub fn fits(&self, ty: &str, v: &Value) -> bool {
         match &self.types[ty] {
             Shape::Bool => v.is_boolean(),
+            Shape::Text { max } => v.as_str().is_some_and(|s| s.chars().count() <= *max),
             Shape::Int { min, max } => v.as_i64().is_some_and(|n| n >= *min && n <= *max),
             Shape::Const { value } => v.as_str() == Some(value.as_str()),
             Shape::Nullable { item } => v.is_null() || self.fits(item, v),

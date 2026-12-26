@@ -548,3 +548,59 @@ async fn selection_failure_does_not_hide_ledger_errors_or_conflicts() -> Result<
     assert_eq!(error.to_string(), "operation conflict");
     Ok(())
 }
+
+#[tokio::test(start_paused = true)]
+async fn bounded_text_query_checks_unicode_and_unavailable_pack() -> Result<()> {
+    let mut registry = Registry::default();
+    let descriptor = include_bytes!(
+        "../../../../actors/agent-api-views/9d8d9a9a36dd677ddabda9073924e636964471b0c71dbc89e05b7833138a95f9.json"
+    );
+    registry.register(
+        NAME,
+        "sample:",
+        descriptor,
+        &["plan", "events", "problem", "help"],
+    )?;
+    let root = tempfile::tempdir()?;
+    let ledger = open(&root)?;
+    let scope = caller("first");
+    let query = |n| Request {
+        operation: "problem",
+        arguments: json!({"code":"🦀".repeat(n)}),
+        current: None,
+        ..request(&[])
+    };
+    let error = registry
+        .route(&ledger, &scope, query(321), unexpected)
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_string(), "invalid command");
+    let error = registry
+        .route(&ledger, &scope, query(320), absent)
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_string(), "operation unavailable");
+    let start = tokio::time::Instant::now();
+    let error = registry
+        .route(&ledger, &scope, query(320), |_| std::future::pending())
+        .await
+        .unwrap_err();
+    assert!(error.is::<tokio::time::error::Elapsed>());
+    assert_eq!(start.elapsed().as_secs(), 10);
+    for len in [65537, 65536] {
+        let result = registry
+            .route(&ledger, &scope, query(320), |wire| async move {
+                Ok(Some(serde_json::to_vec(&reply(
+                    &wire,
+                    json!({"text":"🦀".repeat(len)}),
+                ))?))
+            })
+            .await;
+        if len == 65537 {
+            assert!(result.is_err());
+        } else {
+            assert_eq!(result?, Answer::Data(json!({"text":"🦀".repeat(len)})));
+        }
+    }
+    Ok(())
+}
