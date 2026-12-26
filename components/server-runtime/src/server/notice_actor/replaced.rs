@@ -116,7 +116,7 @@ impl Leaving for Entry {
 
     fn asked_for(&self) -> bool {
         let asked = self.withdraw.is_some() || self.moving == Some(Moving::Asked);
-        self.notice.state == State::Enqueued && !self.turn_over && self.left.is_none() && asked
+        self.notice.state == State::Enqueued && !self.turn_over && asked
     }
 }
 
@@ -132,10 +132,8 @@ impl Turn<'_> {
     /// entry.
     pub(super) fn leave(&mut self, entry: &mut Entry) -> Result<()> {
         let replaced = (self.state.handoff.as_ref()).is_some_and(|handoff| handoff.by.is_some());
-        let may_go = entry.notice.state == State::Enqueued
-            && !entry.turn_over
-            && entry.left.is_none()
-            && entry.withdraw.is_none();
+        let may_go =
+            entry.notice.state == State::Enqueued && !entry.turn_over && entry.withdraw.is_none();
         if !replaced || !may_go {
             return Ok(());
         }

@@ -17,6 +17,7 @@ import { DESKTOP_LEADER_FOCUS_ID, useDesktopFocusLayer } from "../desktop/deskto
 import { useDesktopLeaderOptional } from "../desktop/commands/leaderContext";
 import { UI_BORDER, UI_ICON, UI_RADIUS, UI_TYPE, uiSize } from "../ui/tokens/designTokens";
 import { type MovePickSubject, SessionsSpotlight } from "./SessionListChrome";
+import { SidebarUnavailableNotice } from "./SidebarUnavailableNotice";
 
 export const DesktopSessionShortcut = lazy(async () => {
   const module = await import("../desktop/DesktopSessionShortcut");
@@ -327,6 +328,8 @@ export function SessionListTopBar({
       {!unifiedHeader && (
         <SessionAttentionMenu sessions={sessions} onPick={onPick} hold={mobileDrawerOpen} />
       )}
+      {/* The drawer has it in the list, below the system bar. */}
+      {!mobileDrawer && <SidebarUnavailableNotice />}
     </>
   );
 }

@@ -7,7 +7,7 @@
 //! The message is repeated in one case only: the session has said that it did
 //! not take it.
 use crate::matrix_session_rules::work::{
-    Answer, Command as ToSession, NoticeSource, NoticeState, Refusal, Work,
+    Answer, Command as ToSession, NoticeSource, NoticeState, Refusal, Work, WorkKind,
 };
 use anyhow::{Context as _, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -23,9 +23,9 @@ use crate::agent_model::NoticeKind;
 use crate::store::NoticeDeliveryState as State;
 use crate::store::notices::{
     handoffs,
-    ledger::{self as rows, Entry, Kept, Left, Moving, NoticeTables},
+    ledger::{self as rows, Entry, Kept, Moving, NoticeTables},
     rules::{Answers, Notice, Question, Step, project},
-    start::{Followed, Page, Verdict},
+    start::{Followed, Page},
     watches::{self as watch_rows, Watch, WatchTables},
 };
 
@@ -95,13 +95,6 @@ pub enum Command {
         /// behind them.
         over: Vec<String>,
     },
-    /// What the recovery of a start has decided about a notice that the last
-    /// Controller left open. Only as long as it is as it was `seen`.
-    Decide {
-        notice: String,
-        seen: Notice,
-        verdict: Verdict,
-    },
     /// The conversation was cleared, and has this generation now.
     Clear {
         clear_generation: u64,
@@ -139,8 +132,6 @@ pub enum Reply {
     Full,
     /// Stored, but something is still on its way. The host asks again.
     Waiting,
-    /// Nothing was changed: the notice is not as it was seen, or was decided about.
-    Stale,
 }
 
 impl From<handoffs::Handoff> for Command {
@@ -305,11 +296,9 @@ impl RustActor for NoticeActor {
         }
         let one = |notice: &str| Ok(Facts::One(rows::one(db, session, notice)?.map(Box::new)));
         match input {
-            ActorInput::Command(
-                Command::Tell { notice, .. }
-                | Command::Untell { notice, .. }
-                | Command::Decide { notice, .. },
-            ) => one(notice),
+            ActorInput::Command(Command::Tell { notice, .. } | Command::Untell { notice, .. }) => {
+                one(notice)
+            }
             ActorInput::Command(
                 Command::Follow { .. }
                 | Command::Clear { .. }
@@ -368,9 +357,6 @@ impl RustActor for NoticeActor {
                 }),
                 Facts::One(entry),
             ) => turn.untell(notice, subject, because, entry.map(|entry| *entry))?,
-            (ActorInput::Command(Command::Decide { seen, verdict, .. }), Facts::One(entry)) => {
-                turn.decide(*entry.context("unknown notice")?, &seen, verdict)?
-            }
             (ActorInput::Command(follow @ Command::Follow { .. }), Facts::Following(entries)) => {
                 turn.follow(follow, entries)?;
             }
@@ -414,6 +400,11 @@ fn session(call: ActorCall<'_>) -> Result<&str> {
     let id = call.actor.strip_prefix(PREFIX);
     id.filter(|id| !id.is_empty())
         .context("not the notices of a session")
+}
+
+/// Whether a notice of this work ends no lease but its own.
+pub(super) fn ends_only(ends: Option<&Work>, kind: WorkKind, id: &str) -> bool {
+    ends.is_none_or(|work| work.kind == kind && work.id == id)
 }
 
 /// What the work itself says about its end is the same as a command of the host.
@@ -589,9 +580,6 @@ impl<'a> Turn<'a> {
                 after.notice.known(because.end().1);
             }
         }
-        if !matches!(after.notice.state, State::Enqueued | State::Accepted) {
-            after.left = None;
-        }
         if after.notice.state != State::Enqueued {
             after.kept = None;
         }
@@ -701,8 +689,8 @@ impl<'a> Turn<'a> {
         }
         let mut entry = before.clone();
         entry.withdraw = Some(serde_json::to_string(&because)?);
-        if open && (before.left == Some(Left::Unsent) || before.moving == Some(Moving::Held)) {
-            // No worker has it, and its session was never told or gave it back.
+        if open && before.moving == Some(Moving::Held) {
+            // No worker has it, and its session gave it back.
             let (end, reason) = because.end();
             entry.notice.end(end, reason);
             return self.update(&before, entry);
@@ -710,11 +698,9 @@ impl<'a> Turn<'a> {
         if before.notice.state != State::Consumed {
             self.update(&before, entry)?;
         }
-        // The session does not know one that the last Controller handed out, so it
-        // would say that it never left. The recovery ends that one.
         // One that was passed on has gone from there.
         let passed = matches!(before.moving, Some(Moving::To(_)));
-        if open && !passed && before.left != Some(Left::HandedOut) {
+        if open && !passed {
             self.say(ToSession::Untell { notice })?;
         }
         Ok(())
@@ -732,7 +718,7 @@ impl<'a> Turn<'a> {
         );
         if dropped && entry.notice.state == State::Enqueued {
             let (end, reason) = Because::Cleared.end();
-            if entry.left.is_some() || entry.moving == Some(Moving::Held) {
+            if entry.moving == Some(Moving::Held) {
                 // Its session does not know it, and nobody hands it out any more.
                 entry.notice.end(end, reason);
             } else if matches!(entry.moving, Some(Moving::To(_))) {
@@ -741,53 +727,6 @@ impl<'a> Turn<'a> {
                 entry.withdraw = Some(serde_json::to_string(&Because::Cleared)?);
                 let notice = entry.id.clone();
                 self.say(ToSession::Untell { notice })?;
-            }
-        }
-        self.update(&before, entry)
-    }
-
-    /// Sends the one message that is due, or nothing.
-    fn decide(&mut self, before: Entry, seen: &Notice, verdict: Verdict) -> Result<()> {
-        if before.left.is_none() || before.notice != *seen {
-            self.out.reply = Reply::Stale;
-            return Ok(());
-        }
-        let mut entry = before.clone();
-        match verdict {
-            Verdict::Is { notice } => {
-                ensure!(
-                    notice.delivery == seen.delivery && notice.state != State::Enqueued,
-                    "this does not say what became of it"
-                );
-                entry.notice = notice;
-                entry.left = Some(Left::Arrived);
-            }
-            Verdict::Tell {
-                text,
-                clear_generation,
-            } => {
-                ensure!(before.left == Some(Left::Unsent), "a worker may have it");
-                entry.left = None;
-                // Taken back already: the session is asked, and its answer ends it.
-                if entry.withdraw.is_none() {
-                    let source = source(&entry.id)?;
-                    let kept = Kept {
-                        text: text.clone(),
-                        source: serde_json::to_value(source)?,
-                        had: Vec::new(),
-                    };
-                    let tell = ToSession::Tell {
-                        notice: entry.id.clone(),
-                        text,
-                        source,
-                        clear_generation: Some(clear_generation),
-                        ends: None,
-                    };
-                    entry.tell = Some(serde_json::to_string(&tell)?);
-                    entry.kept = Some(kept);
-                    self.say(tell)?;
-                    self.leave(&mut entry)?;
-                }
             }
         }
         self.update(&before, entry)
@@ -999,18 +938,6 @@ fn after(mut entry: Entry, state: NoticeState) -> Result<(Entry, Option<String>)
     Ok((entry, tell.filter(|_| state == NoticeState::Withdrawn)))
 }
 
-/// Who the agent hears an imported notice from.
-fn source(notice: &str) -> Result<NoticeSource> {
-    Ok(match NoticeKind::from_cmid(notice) {
-        Some(NoticeKind::Call) => NoticeSource::ManagedCall,
-        Some(NoticeKind::BackgroundCommand) => NoticeSource::BackgroundCommand,
-        Some(NoticeKind::Workflow) => NoticeSource::Workflow,
-        Some(NoticeKind::Peer) => NoticeSource::SessionNotice,
-        Some(NoticeKind::Approval) => NoticeSource::ApprovalNotice,
-        Some(NoticeKind::Subagent | NoticeKind::Swarm) | None => bail!("{notice} does not move"),
-    })
-}
-
 fn new(notice: String, subject: String) -> Entry {
     Entry {
         notice: Notice {
@@ -1025,7 +952,6 @@ fn new(notice: String, subject: String) -> Entry {
         withdraw: None,
         turn_over: false,
         revision: 0,
-        left: None,
         kept: None,
         moving: None,
     }

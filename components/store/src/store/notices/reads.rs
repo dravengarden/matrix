@@ -212,7 +212,7 @@ pub fn of_workflow(
 }
 
 /// What the ID says about a notice that a watch wrote.
-fn kind_of(id: &str) -> PeerNoticeKind {
+pub(super) fn kind_of(id: &str) -> PeerNoticeKind {
     let rest = id.strip_prefix(PEER_NOTICE_PREFIX).unwrap_or_default();
     let last = rest.rsplit(':').next().unwrap_or_default();
     let number = last.strip_prefix('r').unwrap_or_default();

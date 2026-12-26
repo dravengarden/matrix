@@ -409,7 +409,12 @@ fn background_commands_containment_enters_the_sessions_file_view() {
     }
     fs::write(base.join("keys/token"), "secret").unwrap();
     fs::write(base.join("inputs/script"), "input").unwrap();
-    let runtime = PathBuf::from(format!("/run/user/{}", rustix::process::getuid().as_raw()));
+    let mut runtime = PathBuf::from(format!("/run/user/{}", rustix::process::getuid().as_raw()));
+    if !runtime.is_dir() {
+        // The user of a service has none.
+        runtime = base.join("runtime");
+        fs::create_dir(&runtime).unwrap();
+    }
     let name = |name: &str| Mount::Private { name: name.into() };
     let view = View {
         access: std::collections::BTreeSet::new(),
