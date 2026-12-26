@@ -127,6 +127,45 @@ fn opaque(text: &str) -> Value {
     json!({"verdict":"unreadable","findings":[{"title":"Unstructured reviewer output","body":text}]})
 }
 
+#[cfg(target_os = "linux")]
+pub fn reset_command(args: &[String]) -> Result<()> {
+    use crate::local_operator::{
+        review::{ROOT, host_policy},
+        uid,
+    };
+    ensure!(uid() == 0, "root operator required");
+    let [reason] = args else {
+        anyhow::bail!("view-review-reset REASON")
+    };
+    let policy = host_policy()?;
+    reset_at(Path::new(ROOT), policy.controller_uid, reason)
+}
+
+fn reset_at(dir: &Path, owner: u32, reason: &str) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    ensure!(
+        !reason.trim().is_empty() && reason.len() <= 1024,
+        "supply a short reset reason"
+    );
+    // Require the existing lock and journal. A reset cannot initialize an empty store.
+    for name in ["reviews.lock", "reviews.json"] {
+        let m = fs::symlink_metadata(dir.join(name))?;
+        ensure!(
+            m.is_file() && m.uid() == owner && m.mode() & 0o400 != 0,
+            "invalid review file"
+        );
+    }
+    let lock = fs::File::open(dir.join("reviews.lock"))?;
+    lock.lock()?;
+    let history = serde_json::from_slice(&fs::read(dir.join("reviews.json"))?)?;
+    Journal {
+        dir,
+        _lock: lock,
+        history,
+    }
+    .reset(reason)
+}
+
 impl<'a> Journal<'a> {
     pub fn open(dir: &'a Path) -> Result<Self> {
         let lock = fs::OpenOptions::new()
@@ -154,6 +193,9 @@ impl<'a> Journal<'a> {
             let owner = fs::metadata(self.dir)?;
             std::os::unix::fs::chown(file.path(), Some(owner.uid()), Some(owner.gid()))?;
         }
+        use std::os::unix::fs::PermissionsExt;
+        file.as_file()
+            .set_permissions(fs::Permissions::from_mode(0o600))?;
         file.as_file().sync_all()?;
         file.persist(self.dir.join("reviews.json"))?;
         fs::File::open(self.dir)?.sync_all()?;
@@ -481,15 +523,6 @@ impl<'a> Journal<'a> {
             number,
         });
         self.save()
-    }
-
-    /// No session or relay route. Only a trusted operator may mark a reset.
-    pub fn reset_by_operator(&mut self, reason: &str) -> Result<()> {
-        ensure!(
-            crate::local_operator::uid() == 0 && !reason.trim().is_empty(),
-            "operator required"
-        );
-        self.reset(reason)
     }
 
     fn reset(&mut self, reason: &str) -> Result<()> {

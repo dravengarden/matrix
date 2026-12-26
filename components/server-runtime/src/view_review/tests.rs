@@ -338,3 +338,35 @@ fn review_record_known_refusal_and_operator_reset_settle_lost_starts() -> Result
     let review = j.review(&id(4))?;
     j.signed(&review, 2)
 }
+
+#[test]
+fn review_record_operator_reset_preserves_findings_and_controller_access() -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path();
+    let owner = fs::metadata(path)?.uid();
+    {
+        let mut j = Journal::open(path)?;
+        refuse(&mut j, 1)?;
+        for n in 2..7 {
+            begin(&mut j, n, "codex")?;
+        }
+        assert!(begin(&mut j, 7, "codex").is_err());
+    }
+    assert!(reset_at(path, owner, " ").is_err());
+    reset_at(path, owner, "confirmed no running calls")?;
+    let meta = fs::metadata(path.join("reviews.json"))?;
+    assert_eq!(meta.uid(), owner);
+    assert_eq!(meta.mode() & 0o777, 0o600);
+    let mut j = Journal::open(path)?;
+    assert!(j.pending().is_empty());
+    assert_eq!(j.required()?.len(), 2);
+    assert!(j.document("{}")?.contains("untrusted finding 1"));
+    assert!(
+        matches!(j.history.boundaries.last(),Some(Boundary::Manual{reason}) if reason=="confirmed no running calls")
+    );
+    accept(&mut j, 7, "codex")?;
+    accept(&mut j, 7, "claude-code")?;
+    j.review(&id(7))?;
+    Ok(())
+}

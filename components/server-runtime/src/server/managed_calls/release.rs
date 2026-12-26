@@ -1,8 +1,6 @@
-//! Enable only on an isolated Controller whose UID and managed store are inaccessible to agent shells.
-//! The host pins the public HTTPS origin and approved full-gate base. Keep ROOT across
-//! restarts, restores and session removal. Losing claims requires disabling signing.
-//! RUN holds only the read-only relay socket. A dedicated forced-command account
-//! forwards exactly 40 bytes and EOF. It can neither edit claims nor submit a verdict.
+//! Same-host review records guard against operator mistakes. An agent with
+//! a privileged shell can alter this host, including its policies and records.
+//! Only the pinned local signer identity may request the review evidence.
 //! Each immutable tree needs two fresh calls across different provider families.
 //! No input from the session is a repository, a reviewer or a verdict.
 use super::super::agent_tools;
