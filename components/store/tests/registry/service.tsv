@@ -1,0 +1,41 @@
+3	display only	components/server-accounts/src/server/standalone_browsers/viewer.rs
+5	asks again at commit	components/server-agent-api/src/server/agent_api/control/account_routes.rs
+5	asks again at commit	components/server-agent-api/src/server/agent_api/control/browser_routes.rs
+5	asks again at commit	components/server-agent-api/src/server/agent_api/control/delegate.rs
+5	asks again at commit	components/server-runtime/src/server/automations/engine/launch.rs
+5	asks again at commit	components/server-runtime/src/server/background_jobs/dispatch.rs
+5	asks again at commit	components/server-runtime/src/server/client_commands.rs
+5	asks again at commit	components/server-runtime/src/server/client_commands/actor.rs
+5	asks again at commit	components/server-runtime/src/server/client_commands/wrap_up.rs
+5	asks again at commit	components/server-runtime/src/server/client_ws/btw.rs
+5	asks again at commit	components/server-runtime/src/server/execution/sessions.rs
+5	asks again at commit	components/server-runtime/src/server/external_intake.rs
+5	asks again at commit	components/server-runtime/src/server/machine_connection.rs
+5	asks again at commit	components/server-runtime/src/server/machine_connection/frames.rs
+5	asks again at commit	components/server-runtime/src/server/managed_calls/coordinator/readiness.rs
+5	asks again at commit	components/server-runtime/src/server/managed_calls/coordinator/review_routing.rs
+5	asks again at commit	components/server-runtime/src/server/managed_calls/runner.rs
+5	asks again at commit	components/server-runtime/src/server/managed_calls/runner/configuration.rs
+5	asks again at commit	components/server-runtime/src/server/memory_reclaim.rs
+5	asks again at commit	components/server-runtime/src/server/provider_api.rs
+5	asks again at commit	components/server-runtime/src/server/session_actor/dispatch.rs
+5	asks again at commit	components/server-runtime/src/server/session_api.rs
+5	asks again at commit	components/server-runtime/src/server/session_api/creation_generation.rs
+5	asks again at commit	components/server-runtime/src/server/session_api/local.rs
+5	asks again at commit	components/server-runtime/src/server/session_api/placement.rs
+5	asks again at commit	components/server-runtime/src/server/session_api/prompt_admission.rs
+5	asks again at commit	components/server-runtime/src/server/session_api/resolve_creation.rs
+5	asks again at commit	components/server-runtime/src/server/session_context.rs
+5	asks again at commit	components/server-runtime/src/server/session_context/fork.rs
+5	asks again at commit	components/server-runtime/src/server/session_context/inheritance.rs
+5	asks again at commit	components/server-runtime/src/server/session_provider_updates.rs
+5	asks again at commit	components/server-runtime/src/server/superagent/dispatch.rs
+5	asks again at commit	components/server-runtime/src/server/superagent/wake.rs
+5	asks again at commit	src/remote_runtime/account_gate.rs
+5	never decides	components/server-accounts/src/server.rs
+5	never decides	components/server-accounts/src/server/routes.rs
+5	never decides	components/server-agent-api/src/server/agent_api.rs
+5	never decides	components/server-agent-api/src/server/agent_api/control.rs
+5	never decides	components/server-runtime/src/server/startup_tasks.rs
+5	never decides	components/server-runtime/src/server/state.rs
+5	never decides	components/server/src/server.rs
