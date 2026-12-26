@@ -138,14 +138,24 @@ impl Domain for Images {
 
     async fn read_main(store:&Store)->Result<Rows> {
         let dir = directory(store).await?;
+        let old = store.artifacts().root;
         let ledger = Self::place(store).opened().context("missing image ledger")?;
         tokio::task::spawn_blocking(move || {
             let mut pins = Pins::new();
             let mut inventory = BTreeMap::new();
-            for name in names(&dir)? {
-                let bytes = directory_read(&dir,&name)?.context("image disappeared")?;
-                inventory.insert(name.clone(),digest(&name)?);
-                pins.insert(name,ledger.cas().stage(&bytes)?);
+            let mut dirs = vec![&dir];
+            if old != dir {
+                dirs.push(&old);
+            }
+            for source in dirs {
+                for name in names(source)? {
+                    if pins.contains_key(&name) {
+                        continue;
+                    }
+                    let bytes = directory_read(source,&name)?.context("image disappeared")?;
+                    inventory.insert(name.clone(),digest(&name)?);
+                    pins.insert(name,ledger.cas().stage(&bytes)?);
+                }
             }
             Ok(Rows {names:inventory,pins:Arc::new(parking_lot::Mutex::new(Some(pins)))})
         }).await?
@@ -238,7 +248,7 @@ impl ImageReader {
         store.connect_domain::<Images>(ledger).await?;
         let directory = if moved.is_some() {store.artifacts().root} else {directory(store).await?};
         ensure!(fs::symlink_metadata(&directory)?.is_dir(),"missing image directory");
-        Ok(Self{ledger:ledger.clone(),directory,mark,writes:ledger_format::WRITES})
+        Ok(Self{ledger:ledger.clone(),directory,legacy:store.artifacts().root,mark,writes:ledger_format::WRITES})
     }
 
     pub fn main_directory(&self)->Option<&Path> {

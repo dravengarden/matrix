@@ -60,11 +60,16 @@ fn directory_read(dir: &Path, name: &str) -> Result<Option<Vec<u8>>> {
 }
 
 fn place(db: &Connection) -> Result<Option<String>> {
-    if ledger_place::says(db,"core_images_moved")? == Some(true) {
+    let moved = ledger_place::says(db,"core_images_moved")?;
+    let returned = ledger_place::says(db,"core_images_returned")?;
+    ensure!(moved.is_some()==returned.is_some() && !(moved==Some(true) && returned==Some(true)),
+        "inconsistent image witnesses");
+    if moved == Some(true) {
         let generation: String = db.query_row("SELECT generation FROM core_images_moved", [], |r|r.get(0))?;
+        ensure!(!generation.is_empty(), "missing image generation");
         return Ok(Some(format!("moved:{generation}")));
     }
-    if ledger_place::says(db,"core_images_returned")? == Some(true) {
+    if returned == Some(true) {
         let generation: String = db.query_row("SELECT generation FROM core_images_returned", [], |r|r.get(0))?;
         return Ok(Some(format!("main:{generation}")));
     }
@@ -76,6 +81,7 @@ fn place(db: &Connection) -> Result<Option<String>> {
 pub struct ImageReader {
     ledger: Ledger,
     directory: PathBuf,
+    legacy: PathBuf,
     mark: Option<String>,
     writes: &'static [u32],
 }
@@ -113,7 +119,11 @@ impl ImageReader {
         if found.is_some() {
             return Ok(found);
         }
-        directory_read(&self.directory, name)
+        let file = directory_read(&self.directory, name)?;
+        if file.is_none() && self.legacy != self.directory {
+            return directory_read(&self.legacy, name);
+        }
+        Ok(file)
     }
 
     /// Publish explicit deliveries before a row can name them.
