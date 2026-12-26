@@ -22,7 +22,11 @@ fn observe(home: &Home<'_>, initial: bool) -> Result<Origins> {
     let origins = Origins::default();
     origins.locate(home.dir.into());
     if initial {
-        origins.observe_main(&home.dir.join("main.sqlite"));
+        origins.observe_main(home.main);
+        Connection::open(home.main)?.execute_batch(
+            "CREATE TABLE sessions(id TEXT PRIMARY KEY);
+        CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);",
+        )?;
     }
     let mut auth = Connection::open(home.auth)?;
     if initial {
@@ -56,6 +60,7 @@ fn setup(home: &Home<'_>) -> Result<HomeWriter> {
         },
         Some(&origins),
     )?;
+    writer.install_core::<crate::session_rows::SessionTables>()?;
     writer.install_core::<Sample>()?;
     Ok(writer)
 }
@@ -67,6 +72,7 @@ macro_rules! fixture {
             id: "test",
             floor: &$root.join("floor"),
             auth: &$root.join("auth.sqlite3"),
+            main: &$root.join("main.sqlite"),
             domains: &["sample"],
         }
     };
@@ -106,9 +112,12 @@ fn decision_cases() {
             generation: "one".into(),
             minimum: HOME_START,
             epoch: 4,
+            previous_pin: None,
+            sessions: BTreeMap::new(),
             moves: compared(),
             files: files.clone(),
         },
+        sessions_match: true,
         pinned: true,
         floor: HOME_START,
         reader: HOME_START,
@@ -178,10 +187,10 @@ fn closure_and_return_reject_stale_copies() -> Result<()> {
         home.seal_as(&mut writer, 1, "one", &BTreeMap::new(), &[HOME_START])
             .is_err()
     );
-    let main = home.dir.join("main.sqlite");
+    let main = home.main;
     let old = temp.path().join("old");
-    fs::rename(&main, &old)?;
     home.close(&mut writer)?;
+    fs::rename(main, &old)?;
     home.plan();
     assert!(!main.exists());
     assert!(matches!(home.inspect(Some(1), false), Decision::Stop(_)));
@@ -198,6 +207,7 @@ fn closure_and_return_reject_stale_copies() -> Result<()> {
         home.withdraw_as(&mut writer, "wrong", &[HOME_START])
             .is_err()
     );
+    fs::copy(&old, main)?;
     home.withdraw_as(&mut writer, "one", &[HOME_START])?;
     assert!(home.close(&mut writer).is_err());
     assert!(matches!(home.decision(), Decision::Stop(_)));
@@ -295,12 +305,26 @@ fn child() -> Result<()> {
     restore(&home)?;
     home.plan()
         .before_jobs(&home, &mut writer, &JOURNAL, |_| Ok(()))?;
+    if std::env::var(KILL_AT)?.contains("retirement") {
+        let review = home.retirement()?;
+        fs::write(home.dir.join("review"), serde_json::to_vec(&review)?)?;
+        return home.retire_as(&mut writer, &review, &[HOME_START]);
+    }
     home.withdraw_as(&mut writer, "one", &[HOME_START])
 }
 
 #[test]
 fn kill_boundaries() -> Result<()> {
     for (stage, points) in [
+        (
+            "retire",
+            &[
+                "before retirement pin",
+                "after retirement pin",
+                "before retirement commit",
+                "after retirement commit",
+            ][..],
+        ),
         (
             "seal",
             &[
@@ -341,7 +365,8 @@ fn kill_boundaries() -> Result<()> {
                 .env(KILL_AT, point)
                 .status()?;
             assert_eq!(status.signal(), Some(9), "{point}");
-            let open = stage == "recovery"
+            let open = point == "before retirement pin"
+                || stage == "recovery"
                 || matches!(point, "proof published" | "before withdrawing pin");
             assert_eq!(
                 matches!(home.decision(), Decision::Open(_)),
@@ -349,7 +374,16 @@ fn kill_boundaries() -> Result<()> {
                 "{point}"
             );
             let mut writer = HomeWriter::open_before_start(home.dir, 1024)?;
-            if stage == "return" {
+            if stage == "retire" {
+                let review = serde_json::from_slice(&fs::read(home.dir.join("review"))?)?;
+                if !open {
+                    assert!(home.close(&mut writer).is_err());
+                }
+                home.retire_as(&mut writer, &review, &[HOME_START])?;
+                assert!(matches!(home.decision(), Decision::Stop(_)));
+                home.seal_as(&mut writer, 1, "two", &compared(), &[HOME_START])?;
+                assert_eq!(home.plan().generation, "two");
+            } else if stage == "return" {
                 if !open {
                     assert!(home.close(&mut writer).is_err());
                 }
@@ -369,5 +403,117 @@ fn kill_boundaries() -> Result<()> {
             }
         }
     }
+    Ok(())
+}
+
+#[test]
+fn lost_witness_and_preclosure_restore_require_review_and_recomparison() -> Result<()> {
+    for lost in [false, true] {
+        let temp = tempfile::tempdir()?;
+        let home = fixture!(temp.path());
+        let ledger = home.dir.join("home.sqlite3");
+        let before = temp.path().join("before");
+        drop(setup(&home)?);
+        fs::copy(&ledger, &before)?;
+        let mut writer = HomeWriter::open_before_start(home.dir, 1024)?;
+        home.close(&mut writer)?;
+        let stale = home.retirement()?;
+        drop(writer);
+        if lost {
+            fs::remove_file(home.dir.join(WITNESS))?;
+        } else {
+            fs::copy(before, &ledger)?;
+        }
+        assert!(matches!(home.decision(), Decision::Stop(_)));
+        let mut writer = HomeWriter::open_before_start(home.dir, 1024)?;
+        assert!(home.retire_as(&mut writer, &stale, &[HOME_START]).is_err());
+        let review = home.retirement()?;
+        home.retire_as(&mut writer, &review, &[HOME_START])?;
+        assert!(matches!(home.decision(), Decision::Stop(_)));
+        if lost {
+            assert!(
+                home.seal_as(&mut writer, 1, "two", &compared(), &[HOME_START])
+                    .is_err()
+            );
+        }
+        drop(writer);
+        // Rehearse on the controlled recovery copy with the normal origin protocol.
+        let origins = observe(&home, false)?;
+        origins.observe_main(home.main);
+        Connection::open(&ledger)?.pragma_update(None, "application_id", SNAPSHOT_ID)?;
+        let mut writer = HomeWriter::open_observed(
+            home.dir,
+            10,
+            1024,
+            Startup::Restore { epoch_floor: 1 },
+            RecoveryEvidence {
+                deleted: &[],
+                revoked: &[],
+            },
+            Some(&origins),
+        )?;
+        assert!(matches!(
+            home.inspect_as(Some(2), false, HOME_START),
+            Decision::Stop(_)
+        ));
+        home.seal_as(&mut writer, 2, "two", &compared(), &[HOME_START])?;
+        let Decision::Open(plan) = home.inspect_as(Some(2), false, HOME_START) else {
+            panic!("refused new closure")
+        };
+        assert!(plan.epochs.ledger > 0);
+    }
+    Ok(())
+}
+
+struct Legacy;
+impl CoreTables for Legacy {
+    const NAME: &'static str = "receipts";
+    const STEPS: &'static [&'static str] = &["CREATE TABLE core_receipts_moved(
+    singleton INTEGER PRIMARY KEY, receipts INTEGER, left_receipts INTEGER, at_ms INTEGER);
+    INSERT INTO core_receipts_moved VALUES(1,1,0,123);"];
+}
+
+#[test]
+fn single_move_and_every_session_must_be_proven() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut home = fixture!(temp.path());
+    let mut writer = setup(&home)?;
+    writer.install_core::<Legacy>()?;
+    assert!(home.close(&mut writer).is_err());
+    home.domains = &["sample", "receipts"];
+    let moves = home.move_generations()?;
+    assert_eq!(moves["receipts"], "installed:123");
+    let main = Connection::open(home.main)?;
+    main.execute("INSERT INTO sessions VALUES('test')", [])?;
+    let seal = |writer: &mut HomeWriter| home.seal_as(writer, 1, "one", &moves, &[HOME_START]);
+    assert!(seal(&mut writer).is_err());
+    writer.core::<crate::session_rows::SessionTables, _>(|tx| {
+        crate::session_rows::take(tx, "test")
+    })?;
+    assert!(seal(&mut writer).is_err());
+    main.execute(
+        "INSERT INTO settings VALUES('session_ledger:session:test',?)",
+        [r#"{"state":"moved","generation":2}"#],
+    )?;
+    assert!(seal(&mut writer).is_err());
+    main.execute(
+        "UPDATE settings SET value=?",
+        [r#"{"state":"moved","generation":1}"#],
+    )?;
+    seal(&mut writer)?;
+    home.plan();
+    writer.core::<Legacy, _>(|tx| {
+        tx.execute("UPDATE core_receipts_moved SET at_ms=124", [])?;
+        Ok(())
+    })?;
+    assert!(matches!(home.decision(), Decision::Stop(_)));
+    writer.core::<Legacy, _>(|tx| {
+        tx.execute("UPDATE core_receipts_moved SET at_ms=123", [])?;
+        Ok(())
+    })?;
+    writer.core::<crate::session_rows::SessionTables, _>(|tx| {
+        crate::session_rows::give_back(tx, "test")
+    })?;
+    assert!(matches!(home.decision(), Decision::Stop(_)));
     Ok(())
 }

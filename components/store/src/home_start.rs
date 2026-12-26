@@ -12,6 +12,8 @@ use crate::{
 
 mod closure;
 mod recovery;
+mod retire;
+pub use retire::Retirement;
 mod rules;
 #[cfg(test)]
 mod tests;
@@ -57,6 +59,9 @@ impl CoreTables for Proof {
         record TEXT NOT NULL CHECK(json_valid(record)),
         handled TEXT NOT NULL CHECK(json_valid(handled)),
         withdrawn INTEGER NOT NULL CHECK(withdrawn IN (0,1))
+    ) STRICT;
+    CREATE TABLE core_start_retired(
+        digest TEXT PRIMARY KEY, evidence TEXT NOT NULL, previous TEXT
     ) STRICT;"];
 }
 
@@ -67,6 +72,8 @@ pub struct Home<'a> {
     pub id: &'a str,
     pub floor: &'a Path,
     pub auth: &'a Path,
+    /// Read only when sealing. Ordinary startup never opens this file.
+    pub main: &'a Path,
     pub domains: &'a [&'a str],
 }
 
@@ -105,14 +112,109 @@ fn generations(db: &Connection, domains: &[&str]) -> Result<BTreeMap<String, Str
                     .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_'),
             "invalid domain"
         );
-        let query = format!("SELECT generation FROM core_{name}_moved WHERE singleton=1");
-        let generation: String = db.query_row(&query, [], |r| r.get(0))?;
+        let table = format!("core_{name}_moved");
+        let versioned: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?) WHERE name='generation')",
+            [&table],
+            |r| r.get(0),
+        )?;
+        let generation: String = if versioned {
+            db.query_row(
+                &format!("SELECT generation FROM {table} WHERE singleton=1"),
+                [],
+                |r| r.get(0),
+            )?
+        } else {
+            // A one-way move predates generations. Its immutable installation
+            // time distinguishes its mark. Counts can change after closure.
+            ensure!(
+                matches!(
+                    name,
+                    "receipts"
+                        | "experiments"
+                        | "pins"
+                        | "preferences"
+                        | "signal"
+                        | "translations"
+                        | "library_orders"
+                        | "library_folders"
+                        | "library_drafts"
+                        | "notifications"
+                        | "acknowledgements"
+                ),
+                "missing domain generation"
+            );
+            let at: i64 = db.query_row(
+                &format!("SELECT at_ms FROM {table} WHERE singleton=1"),
+                [],
+                |r| r.get(0),
+            )?;
+            ensure!(at > 0, "invalid legacy move");
+            format!("installed:{at}")
+        };
         ensure!(
             moves.insert(name.to_owned(), generation).is_none(),
             "duplicate domain"
         );
     }
+    // Independently catch an incomplete closing inventory. An installed
+    // but empty marker can be the residue of a failed or returned move.
+    let mut markers = db.prepare(
+        "SELECT name FROM sqlite_schema WHERE type='table' AND name GLOB 'core_*_moved'",
+    )?;
+    for table in markers.query_map([], |r| r.get::<_, String>(0))? {
+        let table = table?;
+        let name = &table["core_".len()..table.len() - "_moved".len()];
+        if !moves.contains_key(name) {
+            ensure!(
+                table
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'_'),
+                "invalid marker table"
+            );
+            let present: bool =
+                db.query_row(&format!("SELECT EXISTS(SELECT 1 FROM {table})"), [], |r| {
+                    r.get(0)
+                })?;
+            ensure!(!present, "unlisted domain {name}");
+        }
+    }
     Ok(moves)
+}
+
+fn owners(db: &Connection) -> Result<BTreeMap<String, u64>> {
+    let mut query = db.prepare(
+        "SELECT session_id,owner,generation FROM core_session_owners
+        WHERE NOT EXISTS(SELECT 1 FROM deleted WHERE actor='session:' || session_id)",
+    )?;
+    let mut rows = query.query([])?;
+    let mut all = BTreeMap::new();
+    while let Some(row) = rows.next()? {
+        let id: String = row.get(0)?;
+        let owner: String = row.get(1)?;
+        let generation: u64 = row.get(2)?;
+        ensure!(
+            owner == "actor" && generation > 0 && !id.is_empty(),
+            "unsettled session"
+        );
+        all.insert(id, generation);
+    }
+    Ok(all)
+}
+
+/// A later birth can add another actor. Only a durable tombstone can
+/// retire a session named by the proof.
+fn sessions_match(db: &Connection, expected: &BTreeMap<String, u64>) -> Result<bool> {
+    let current = owners(db)?;
+    let mut deleted = db.prepare("SELECT EXISTS(SELECT 1 FROM deleted WHERE actor=?)")?;
+    for (id, generation) in expected {
+        if current.get(id) != Some(generation)
+            && !deleted.query_row([format!("session:{id}")], |r| r.get::<_, bool>(0))?
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn record(db: &Connection) -> Result<Option<(Record, bool)>> {
@@ -132,6 +234,13 @@ fn epoch(db: &Connection) -> Result<i64> {
 }
 
 impl Home<'_> {
+    /// Current marks for comparison with the migration inventory.
+    pub fn move_generations(&self) -> Result<BTreeMap<String, String>> {
+        let db = database(&self.dir.join("home.sqlite3"))?;
+        let tx = db.unchecked_transaction()?;
+        generations(&tx, self.domains)
+    }
+
     fn pin(&self) -> Result<Option<Pin>> {
         let path = self.dir.join(PIN);
         match path.symlink_metadata() {
@@ -156,6 +265,7 @@ impl Home<'_> {
                 empty
                     && recorded.is_none()
                     && !ledger_format::floor_recorded(self.floor)
+                    && matches!(self.main.symlink_metadata(), Err(e) if e.kind()==std::io::ErrorKind::NotFound)
                     && matches!(self.auth.symlink_metadata(), Err(e) if e.kind()==std::io::ErrorKind::NotFound)
                     && reader >= HOME_START,
                 None,
@@ -166,6 +276,7 @@ impl Home<'_> {
             let tx = db.unchecked_transaction()?;
             let (record, withdrawn) = record(&tx)?.context("missing proof")?;
             Ok(Evidence {
+                sessions_match: sessions_match(&tx, &record.sessions)?,
                 pinned: !withdrawn && self.pin()? == Some(Pin::of(&record)?),
                 floor: ledger_format::reader_floor(self.floor),
                 reader,

@@ -52,7 +52,20 @@ impl Home<'_> {
             let moves = generations(tx, self.domains)?;
             ensure!(&moves == compared, "moves changed after comparison");
             let files = files(self.dir, self.auth, tx)?;
+            let main = database(self.main)?;
+            let main = main.unchecked_transaction()?;
+            crate::file_origin::start_witness::verify_main(self.dir, &main, &files.main)?;
+            let sessions = crate::store::session_marks::closure_sessions(&main)?;
+            ensure!(
+                owners(tx)? == sessions,
+                "Main and Home disagree on sessions"
+            );
             let new = Record {
+                previous_pin: prior
+                    .as_ref()
+                    .filter(|p| p.withdrawn)
+                    .map(|p| p.digest.clone()),
+                sessions,
                 home: self.id.into(),
                 generation: generation.into(),
                 minimum: floor,
@@ -76,15 +89,20 @@ impl Home<'_> {
                     &new
                 }
                 None => {
-                    ensure!(prior.is_none(), "missing previous closure");
+                    if let Some(prior) = &prior {
+                        ensure!(
+                            prior.withdrawn && retire::permits(tx, &prior.digest, generation)?,
+                            "missing previous closure"
+                        );
+                    }
                     &new
                 }
             };
             let pin = Pin::of(saved)?;
             ensure!(
-                !prior
-                    .as_ref()
-                    .is_some_and(|old| old.withdrawn && old.digest == pin.digest),
+                !prior.as_ref().is_some_and(
+                    |old| old.withdrawn && saved.previous_pin.as_ref() != Some(&old.digest)
+                ),
                 "withdrawal in progress"
             );
             if let Some(old) = &prior
@@ -95,6 +113,7 @@ impl Home<'_> {
             ledger_format::mark_as(tx, self.floor, HOME_START, writes)?;
             let evidence = Evidence {
                 record: saved.clone(),
+                sessions_match: saved.sessions == new.sessions,
                 pinned: true,
                 floor,
                 reader: floor,

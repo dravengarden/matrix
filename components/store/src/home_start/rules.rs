@@ -60,6 +60,8 @@ pub(super) struct Record {
     pub generation: String,
     pub minimum: u32,
     pub epoch: i64,
+    pub previous_pin: Option<String>,
+    pub sessions: BTreeMap<String, u64>,
     pub moves: BTreeMap<String, String>,
     pub files: Files,
 }
@@ -67,6 +69,7 @@ pub(super) struct Record {
 #[derive(Clone)]
 pub(super) struct Evidence {
     pub record: Record,
+    pub sessions_match: bool,
     pub pinned: bool,
     pub floor: u32,
     pub reader: u32,
@@ -135,6 +138,9 @@ pub(super) fn decide(
             .any(|(name, generation)| name.trim().is_empty() || generation.trim().is_empty())
     {
         return Decision::Stop("incomplete or different domain generations");
+    }
+    if !now.sessions_match {
+        return Decision::Stop("session ownership changed");
     }
     if !now.files.follows(&record.files) {
         return Decision::Stop("file witnesses disagree with the completed moves");

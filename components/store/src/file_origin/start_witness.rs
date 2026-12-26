@@ -61,3 +61,12 @@ pub(crate) fn settled(
         stamp(&witness, DataFile::Auth, Some(auth))?,
     ))
 }
+
+pub(crate) fn verify_main(dir: &Path, main: &Connection, expected: &Stamp) -> Result<()> {
+    let (witness, _) = read(dir, DataFile::Main)?;
+    ensure!(
+        stamp(&witness, DataFile::Main, Some(main))? == *expected,
+        "wrong Main at closure"
+    );
+    Ok(())
+}
