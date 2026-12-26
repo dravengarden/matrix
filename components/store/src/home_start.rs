@@ -62,6 +62,8 @@ impl CoreTables for Proof {
     ) STRICT;
     CREATE TABLE core_start_retired(
         digest TEXT PRIMARY KEY, evidence TEXT NOT NULL, previous TEXT
+    ) STRICT;", "CREATE TABLE core_start_legacy(
+        domain TEXT PRIMARY KEY, at_ms INTEGER NOT NULL, generation TEXT NOT NULL UNIQUE
     ) STRICT;"];
 }
 
@@ -102,7 +104,36 @@ fn files(dir: &Path, auth_path: &Path, ledger: &Connection) -> Result<Files> {
     })
 }
 
-fn generations(db: &Connection, domains: &[&str]) -> Result<BTreeMap<String, String>> {
+enum Marks {
+    Compare,
+    Seal,
+    Inspect,
+}
+
+// The one-way movers still use their original positional INSERTs. Add the
+// generation beside those marks, never rewrite a released schema or its rows.
+fn legacy(db: &Connection, name: &str, at: i64, mode: &Marks) -> Result<String> {
+    ensure!(at > 0, "invalid legacy move");
+    match mode {
+        Marks::Compare => return Ok(format!("installed:{at}")),
+        Marks::Seal => {
+            db.execute(
+                "INSERT INTO core_start_legacy VALUES(?,?,?) ON CONFLICT(domain) DO NOTHING",
+                (name, at, uuid::Uuid::new_v4().simple().to_string()),
+            )?;
+        }
+        Marks::Inspect => {}
+    }
+    let generation: String = db.query_row(
+        "SELECT generation FROM core_start_legacy WHERE domain=? AND at_ms=?",
+        (name, at),
+        |r| r.get(0),
+    )?;
+    ensure!(!generation.is_empty(), "missing legacy generation");
+    Ok(format!("{at}:{generation}"))
+}
+
+fn generations(db: &Connection, domains: &[&str], mode: &Marks) -> Result<BTreeMap<String, String>> {
     let mut moves = BTreeMap::new();
     for &name in domains {
         ensure!(
@@ -125,8 +156,6 @@ fn generations(db: &Connection, domains: &[&str]) -> Result<BTreeMap<String, Str
                 |r| r.get(0),
             )?
         } else {
-            // A one-way move predates generations. Its immutable installation
-            // time distinguishes its mark. Counts can change after closure.
             ensure!(
                 matches!(
                     name,
@@ -149,8 +178,7 @@ fn generations(db: &Connection, domains: &[&str]) -> Result<BTreeMap<String, Str
                 [],
                 |r| r.get(0),
             )?;
-            ensure!(at > 0, "invalid legacy move");
-            format!("installed:{at}")
+            legacy(db, name, at, mode)?
         };
         ensure!(
             moves.insert(name.to_owned(), generation).is_none(),
@@ -237,7 +265,7 @@ impl Home<'_> {
     pub fn move_generations(&self) -> Result<BTreeMap<String, String>> {
         let db = database(&self.dir.join("home.sqlite3"))?;
         let tx = db.unchecked_transaction()?;
-        generations(&tx, self.domains)
+        generations(&tx, self.domains, &Marks::Compare)
     }
 
     fn pin(&self) -> Result<Option<Pin>> {
@@ -284,7 +312,7 @@ impl Home<'_> {
                 epoch: epoch(&tx)?,
                 recorded_epoch: recorded.context("missing epoch")?,
                 files: files(self.dir, self.auth, &tx)?,
-                moved: generations(&tx, self.domains)?,
+                moved: generations(&tx, self.domains, &Marks::Inspect)?,
                 record,
             })
         };

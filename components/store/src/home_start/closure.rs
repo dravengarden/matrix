@@ -49,8 +49,8 @@ impl Home<'_> {
         let pin = writer.core::<Proof, _>(|tx| {
             self.check_writer(tx)?;
             let epoch = epoch(tx)?;
-            let moves = generations(tx, self.domains)?;
-            ensure!(&moves == compared, "moves changed after comparison");
+            ensure!(&generations(tx, self.domains, &Marks::Compare)? == compared, "moves changed after comparison");
+            let moves = generations(tx, self.domains, &Marks::Seal)?;
             let files = files(self.dir, self.auth, tx)?;
             let main = database(self.main)?;
             let main = main.unchecked_transaction()?;

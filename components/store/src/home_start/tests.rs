@@ -505,6 +505,23 @@ fn single_move_and_every_session_must_be_proven() -> Result<()> {
         [r#"{"state":"moved","generation":1}"#],
     )?;
     seal(&mut writer)?;
+    seal(&mut writer)?;
+    home.plan();
+    let ledger = database(&home.dir.join("home.sqlite3"))?;
+    let generation: String = ledger.query_row(
+        "SELECT generation FROM core_start_legacy WHERE domain='receipts' AND at_ms=123",
+        [], |r| r.get(0))?;
+    assert_eq!(generation.len(), 32);
+    assert_eq!(record(&ledger)?.unwrap().0.moves["receipts"], format!("123:{generation}"));
+    writer.core::<Proof, _>(|tx| {
+        tx.execute("UPDATE core_start_legacy SET generation='different'", [])?;
+        Ok(())
+    })?;
+    assert!(matches!(home.decision(), Decision::Stop(_)));
+    writer.core::<Proof, _>(|tx| {
+        tx.execute("UPDATE core_start_legacy SET generation=?", [generation])?;
+        Ok(())
+    })?;
     home.plan();
     writer.core::<Legacy, _>(|tx| {
         tx.execute("UPDATE core_receipts_moved SET at_ms=124", [])?;
