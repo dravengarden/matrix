@@ -1,0 +1,173 @@
+//! Unwired client reader. One view belongs to one authorized subscription.
+//! Subscribe before reading. Wakeups may be repeated, lost to lag or merged:
+//! each read captures current state and only publishes complete batches.
+use std::collections::VecDeque;
+use std::sync::Arc;
+
+use anyhow::{Result, ensure};
+use tokio::sync::{broadcast, watch};
+
+use super::{Message, send_json};
+use crate::{
+    actor_ledger::Ledger,
+    core::{FanoutFrame, Hub, Outbound},
+    product_auth::ProductPrincipal,
+};
+
+mod projection;
+use projection::Snapshot;
+#[cfg(test)]
+mod tests;
+
+/// The receipt versions committed data. The other fields distinguish
+/// concurrent Hub-only changes and positions from a lost in-memory view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::server) struct Position {
+    pub ledger: u64,
+    hub: u64,
+    token: uuid::Uuid,
+}
+
+pub(in crate::server) struct Batch {
+    through: Position,
+    messages: Vec<Arc<Outbound>>,
+}
+
+impl Batch {
+    /// Return a resumable position only after sending the complete batch.
+    /// The wire format remains unchanged. A partial send must reconnect
+    /// with the last position the client actually applied.
+    pub async fn send<S>(&self, sink: &mut S) -> Result<Position>
+    where
+        S: futures::SinkExt<Message> + Unpin,
+    {
+        for message in &self.messages {
+            send_json(sink, message.as_ref())
+                .await
+                .map_err(|()| anyhow::anyhow!("client disconnected"))?;
+        }
+        Ok(self.through)
+    }
+}
+
+const RETAIN: usize = 32;
+
+pub(in crate::server) struct View {
+    ledger: Ledger,
+    hub: Hub,
+    scope: String,
+    principal: ProductPrincipal,
+    open: Option<String>,
+    deltas: bool,
+    commits: watch::Receiver<()>,
+    events: broadcast::Receiver<Arc<FanoutFrame>>,
+    current: Option<(Position, Snapshot)>,
+    history: VecDeque<(Position, Vec<Arc<Outbound>>)>,
+}
+
+impl View {
+    pub fn new(
+        ledger: Ledger,
+        hub: Hub,
+        scope: String,
+        principal: ProductPrincipal,
+        open: Option<String>,
+        deltas: bool,
+    ) -> Self {
+        Self {
+            commits: ledger.committed(),
+            events: hub.subscribe(),
+            ledger,
+            hub,
+            scope,
+            principal,
+            open,
+            deltas,
+            current: None,
+            history: VecDeque::new(),
+        }
+    }
+
+    pub async fn changed(&mut self) -> Result<()> {
+        loop {
+            tokio::select! {
+                result = self.commits.changed() => return Ok(result?),
+                event = self.events.recv() => match event {
+                    Ok(frame) => {
+                        if frame.sessions_seq().is_some()
+                            || matches!(frame.outbound(), Outbound::SyncPatch { state, .. }
+                                if state == "title" || state == "order" || state.starts_with("queue:"))
+                        {
+                            return Ok(());
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => return Ok(()),
+                    Err(error) => return Err(error.into()),
+                }
+            }
+        }
+    }
+
+    /// A failed read or projection leaves the prior position untouched.
+    /// Re-authentication, a different open session or another Home needs
+    /// a new view. Never reuse a retained suffix under another principal.
+    pub async fn read(
+        &mut self,
+        principal: &ProductPrincipal,
+        after: Option<Position>,
+    ) -> Result<Batch> {
+        ensure!(principal == &self.principal, "client identity changed");
+        let (ledger, hub) = (self.ledger.clone(), self.hub.clone());
+        let (scope, person, open) = (self.scope.clone(), principal.clone(), self.open.clone());
+        let next = tokio::task::spawn_blocking(move || {
+            Snapshot::read(&ledger, &hub, &scope, &person, open.as_deref())
+        })
+        .await??;
+        self.install(next)?;
+        let (through, snapshot) = self.current.as_ref().expect("installed snapshot");
+        let messages = if after == Some(*through) {
+            Vec::new()
+        } else if let Some(index) = self.history.iter().position(|(p, _)| Some(*p) == after) {
+            self.history
+                .iter()
+                .skip(index)
+                .flat_map(|(_, messages)| messages.iter().cloned())
+                .collect()
+        } else {
+            snapshot.bootstrap().into_iter().map(Arc::new).collect()
+        };
+        Ok(Batch {
+            through: *through,
+            messages,
+        })
+    }
+
+    fn install(&mut self, next: Snapshot) -> Result<()> {
+        if let Some((position, old)) = &self.current {
+            ensure!(
+                next.receipt >= position.ledger && next.watermark >= position.hub,
+                "read position regressed"
+            );
+            let messages = next.changes(old, self.deltas)?;
+            let compatible = next.compatible(old);
+            if compatible && messages.is_empty() && next.receipt == position.ledger {
+                return Ok(());
+            }
+            if !compatible {
+                self.history.clear();
+            }
+            if self.history.len() == RETAIN {
+                self.history.pop_front();
+            }
+            self.history
+                .push_back((*position, messages.into_iter().map(Arc::new).collect()));
+        }
+        let position = Position {
+            ledger: next.receipt,
+            hub: next.watermark,
+            token: uuid::Uuid::new_v4(),
+        };
+        self.current = Some((position, next));
+        Ok(())
+    }
+}
