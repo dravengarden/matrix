@@ -36,7 +36,8 @@ pub fn is_attempt_cmid(cmid: &str) -> bool {
 }
 
 /// Session, generation and epoch of an [`attempt_cmid`].
-pub(super) fn attempt_parts(attempt: &str) -> Option<(&str, u64, u64)> {
+#[must_use]
+pub fn attempt_parts(attempt: &str) -> Option<(&str, u64, u64)> {
     let rest = attempt.strip_prefix(hub_dispatch_origin::DISPATCH_CMID_PREFIX)?;
     let (rest, epoch) = rest.strip_prefix(ATTEMPT)?.rsplit_once('/')?;
     let (session, generation) = rest.rsplit_once('/')?;
@@ -90,7 +91,7 @@ pub(super) struct Travelling {
     pub(super) cmid: String,
     pub(super) attempt: String,
     /// The command that carries it, once the Machine's connection has it.
-    command: Option<String>,
+    pub(super) command: Option<String>,
     end: oneshot::Sender<ActorPromptEnd>,
 }
 

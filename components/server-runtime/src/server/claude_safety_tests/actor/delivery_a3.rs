@@ -1,0 +1,444 @@
+//! What a session's actor finds out about a prompt that the Machine accepted and no
+//! agent showed: a person's prompt and a notice alike.
+use super::{
+    evidence::{Told, listen, look, nothing_in_the_hub, settle, shown, text, until},
+    lost_workers::kept,
+    notices::{NOTICE, tell},
+    *,
+};
+use crate::{
+    matrix_session_rules::work::{Command as ToSession, NoticeSource, Role, Work, WorkKind},
+    server::{
+        delivery_trial::{NotInTrial, Route},
+        session_actor::evidence::Evidence,
+    },
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sent {
+    Prompt,
+    Notice,
+}
+
+impl Sent {
+    const BOTH: [Self; 2] = [Self::Prompt, Self::Notice];
+
+    const fn id(self) -> &'static str {
+        match self {
+            Self::Prompt => "a",
+            Self::Notice => NOTICE,
+        }
+    }
+
+    fn text(self) -> String {
+        match self {
+            Self::Prompt => "a".to_owned(),
+            Self::Notice => format!("text of {NOTICE}"),
+        }
+    }
+
+    fn command(self) -> Command {
+        match self {
+            Self::Prompt => submit("a"),
+            Self::Notice => tell(NOTICE),
+        }
+    }
+
+    fn draft(self) -> Vec<(Kind, Option<String>)> {
+        vec![(Kind::Recovery, Some(self.text()))]
+    }
+}
+
+/// The Machine accepted the prompt, and "b" waits behind it.
+async fn accepted(directory: &Path, machine: &Machine, sent: Sent) -> (Actors, Told) {
+    let (actors, told) = shown(directory, machine).await;
+    actors.add_session("s").await;
+    actors
+        .hub
+        .hub()
+        .mark_session("s", crate::core::SessionMark::Moved);
+    maintain(&actors);
+    give(&actors.host, "s", "first", &sent.command()).await;
+    give(&actors.host, "s", "drain", &drain()).await;
+    assert!(machine.wait_for(1).await, "{}", actors.hub.explain().await);
+    actors.stage("s", Some(Stage::Delivered)).await;
+    give(&actors.host, "s", "second", &submit("b")).await;
+    machine.settled().await;
+    (actors, told)
+}
+
+async fn again(directory: &Path, machine: &Machine) -> Actors {
+    let (mut actors, told) = shown(directory, machine).await;
+    maintain(&actors);
+    listen(&mut actors, told);
+    actors
+}
+
+fn count(sent: &[super::super::machine::Delivered], id: &str) -> usize {
+    sent.iter().filter(|one| one.id == id).count()
+}
+
+#[tokio::test]
+async fn delivery_a3_both_searches_keep_a_prompt_that_no_agent_showed() {
+    for sent in Sent::BOTH {
+        for echoed in [false, true] {
+            for restarted in [false, true] {
+                let case = format!("{sent:?}, echoed {echoed}, restarted {restarted}");
+                let directory = tempfile::tempdir().unwrap();
+                let machine = Machine::default();
+                let (mut actors, told) = accepted(directory.path(), &machine, sent).await;
+                if echoed {
+                    machine.echo("s", sent.id(), &sent.text());
+                    machine.settled().await;
+                }
+                if restarted {
+                    drop(told);
+                    actors.end(End::Crash).await;
+                    machine.lose_worker("s");
+                    actors = again(directory.path(), &machine).await;
+                } else {
+                    listen(&mut actors, told);
+                    machine.lose_worker("s");
+                    until("the end is heard", || {
+                        actors.hub.hub().status("s") != Some(crate::core::Status::Busy)
+                    })
+                    .await;
+                }
+                settle(&actors).await;
+                let expected = if echoed { Vec::new() } else { sent.draft() };
+                assert_eq!(kept(&actors), expected, "{case}");
+                nothing_in_the_hub(&actors).await;
+                let all = machine.settled().await;
+                assert_eq!(count(&all, sent.id()), 1, "{case}: sent again");
+                assert!(count(&all, "b") <= 1, "{case}");
+                actors.end(End::Crash).await;
+
+                let actors = again(directory.path(), &machine).await;
+                settle(&actors).await;
+                let mut now = kept(&actors);
+                now.retain(|(_, text)| text.as_ref() == Some(&sent.text()));
+                assert_eq!(now, expected, "{case}, in the next process");
+                let all = machine.settled().await;
+                assert_eq!(count(&all, sent.id()), 1, "{case}: sent again");
+                actors.end(End::Release).await;
+            }
+        }
+    }
+}
+
+/// Until somebody has looked, the text is there to be read, once, also after a restart.
+#[tokio::test]
+async fn delivery_a3_warning_shows_the_text_while_it_is_in_doubt() {
+    for sent in Sent::BOTH {
+        for echoed in [false, true] {
+            let case = format!("{sent:?}, echoed {echoed}");
+            let directory = tempfile::tempdir().unwrap();
+            let machine = Machine::default();
+            let (mut actors, told) = accepted(directory.path(), &machine, sent).await;
+            listen(&mut actors, told);
+            let doubt = |actors: &Actors| actors.hub.hub().prompt_in_doubt("s");
+            assert!(doubt(&actors).is_none(), "{case}: its turn runs");
+            machine.crash_worker("s");
+            until("the prompt is in doubt", || doubt(&actors).is_some()).await;
+            assert_eq!(doubt(&actors).unwrap().text, sent.text(), "{case}");
+            let (queue, drafts) = actors.hub.hub().queue_and_drafts("s", |_| true).unwrap();
+            let rows: Vec<_> = queue.iter().chain(&drafts).map(|row| &row.text).collect();
+            assert_eq!(rows, ["b"], "{case}: nobody can send it from here");
+            actors.end(End::Crash).await;
+
+            let actors = again(directory.path(), &machine).await;
+            assert_eq!(doubt(&actors).unwrap().text, sent.text(), "{case}");
+            if echoed {
+                let way = actors.hub.hub().actor_view("s").unwrap().way.unwrap();
+                let ids = way.sought.clone();
+                let found = actors.hub.hub().settle_actor_prompt("s", &way, &ids, true);
+                found.await.unwrap();
+            } else {
+                settle(&actors).await;
+            }
+            assert!(doubt(&actors).is_none(), "{case}");
+            let expected = if echoed { Vec::new() } else { sent.draft() };
+            assert_eq!(kept(&actors), expected, "{case}");
+            assert_eq!(count(&machine.settled().await, sent.id()), 1, "{case}");
+            actors.end(End::Release).await;
+        }
+    }
+}
+
+/// An echo that comes in the middle of the turn lets the text go, and the turn goes on.
+#[tokio::test]
+async fn delivery_a3_echo_takes_the_text_and_the_next_prompt_leaves_once() {
+    for sent in Sent::BOTH {
+        let directory = tempfile::tempdir().unwrap();
+        let machine = Machine::default();
+        let (mut actors, told) = accepted(directory.path(), &machine, sent).await;
+        listen(&mut actors, told);
+        let item = state(&actors.host, "s").sent.unwrap().item.id;
+        machine.echo("s", sent.id(), &sent.text());
+        until("the text is gone", || text(&actors, &item).is_none()).await;
+        assert_eq!(machine.settled().await.len(), 1, "{sent:?}: its turn runs");
+        machine.finish("s");
+        assert!(machine.wait_for(2).await, "{}", actors.hub.explain().await);
+        let all = machine.settled().await;
+        assert_eq!((all.len(), count(&all, "b")), (2, 1), "{sent:?}");
+        assert_eq!(kept(&actors), [], "{sent:?}");
+        actors.end(End::Release).await;
+    }
+}
+
+async fn look_for(actors: &Actors, evidence: &mut Evidence, time: Duration) {
+    let until = tokio::time::Instant::now() + time;
+    while tokio::time::Instant::now() < until {
+        look(actors, evidence).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// A Machine that is back without the worker says so for a while before that counts.
+#[tokio::test]
+async fn delivery_a3_idle_or_gone_waits_for_a_worker_that_may_come_back() {
+    const LIMIT: Duration = Duration::from_secs(4);
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let (mut actors, told) = accepted(directory.path(), &machine, Sent::Prompt).await;
+    listen(&mut actors, told);
+    machine.lose_acks(false);
+    actors.hub.disconnect();
+    machine.part_worker("s");
+    actors.hub.reconnect(&machine).await;
+    let mut evidence = Evidence::after(LIMIT);
+    look_for(&actors, &mut evidence, LIMIT / 2).await;
+    assert_eq!(kept(&actors), [], "too early");
+    // It was there in between, so the time begins again.
+    machine.rejoin_worker("s");
+    machine.settled().await;
+    look_for(&actors, &mut evidence, Duration::from_millis(500)).await;
+    machine.part_worker("s");
+    actors.hub.reconnect(&machine).await;
+    look_for(&actors, &mut evidence, LIMIT / 2).await;
+    assert_eq!(kept(&actors), [], "too early");
+    look_for(&actors, &mut evidence, LIMIT * 2).await;
+    assert_eq!(kept(&actors), Sent::Prompt.draft());
+    assert_eq!(count(&machine.settled().await, "a"), 1, "sent again");
+    actors.end(End::Release).await;
+}
+
+/// The Trash sends nothing, and still finds out what became of a prompt.
+#[tokio::test]
+async fn delivery_a3_trash_settles_a_prompt_that_no_agent_showed() {
+    for sent in Sent::BOTH {
+        let directory = tempfile::tempdir().unwrap();
+        let machine = Machine::default();
+        let (mut actors, told) = accepted(directory.path(), &machine, sent).await;
+        listen(&mut actors, told);
+        actors.hub.trash("s", true).await;
+        machine.lose_worker("s");
+        until("the end is heard", || {
+            actors.hub.hub().status("s") != Some(crate::core::Status::Busy)
+        })
+        .await;
+        settle(&actors).await;
+        assert!(state(&actors.host, "s").sent.is_none(), "{sent:?}");
+        let mut found = kept(&actors);
+        found.retain(|(_, text)| text.as_ref() == Some(&sent.text()));
+        assert_eq!(found, sent.draft());
+        actors.hub.trash("s", false).await;
+        settle(&actors).await;
+        let all = machine.settled().await;
+        assert_eq!(count(&all, sent.id()), 1, "{sent:?}: sent again");
+        actors.end(End::Release).await;
+    }
+}
+
+/// The message ID was given up before, so nothing is sent under it. The text stays, once,
+/// for a person, and the queue goes on.
+#[tokio::test]
+async fn delivery_a3_retired_prompt_stays_as_one_draft() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let (mut actors, told) = shown(directory.path(), &machine).await;
+    listen(&mut actors, told);
+    actors.add_session("s").await;
+    let hub = actors.hub.hub();
+    hub.mark_session("s", crate::core::SessionMark::Moved);
+    maintain(&actors);
+    let store = actors.hub.state().store.clone().unwrap();
+    let record = crate::prompt_origin::PromptDispatchRecord {
+        session_id: "s".into(),
+        cmid: "a".into(),
+        origin: crate::prompt_origin::DeliveryOrigin::Owner,
+        trigger: crate::prompt_origin::DeliveryOrigin::Owner,
+        dispatched_at_ms: 1,
+        undelivered_retired: false,
+        dispatch_seq: 0,
+    };
+    let noted = store.record_prompt_dispatch_if_compatible(&record).await;
+    assert!(noted.unwrap());
+    let retired = ["a".to_owned()];
+    let retire = store.update_pending_with_notice_ops("s", &[], &[], &[], &[], &retired);
+    retire.await.unwrap();
+    give(&actors.host, "s", "first", &submit("a")).await;
+    give(&actors.host, "s", "second", &submit("b")).await;
+    until("the text is a draft", || {
+        kept(&actors) == Sent::Prompt.draft()
+    })
+    .await;
+    assert!(machine.wait_for(1).await, "{}", actors.hub.explain().await);
+    let all = machine.settled().await;
+    assert_eq!((count(&all, "a"), count(&all, "b")), (0, 1));
+    machine.finish("s");
+    actors.end(End::Crash).await;
+    let actors = again(directory.path(), &machine).await;
+    settle(&actors).await;
+    assert_eq!(kept(&actors), Sent::Prompt.draft());
+    assert_eq!(machine.settled().await.len(), 1);
+    actors.end(End::Release).await;
+}
+
+/// A finding about another attempt changes nothing, and its record stays.
+#[tokio::test]
+async fn delivery_a3_race_with_another_attempt_changes_nothing() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let (mut actors, told) = accepted(directory.path(), &machine, Sent::Prompt).await;
+    listen(&mut actors, told);
+    let hub = actors.hub.hub();
+    let way = hub.actor_view("s").unwrap().way.unwrap();
+    let before = state(&actors.host, "s");
+    for (generation, epoch) in [(1, 0), (0, 1), (1, 1)] {
+        let mut other = way.clone();
+        other.generation += generation;
+        other.epoch += epoch;
+        let ids = way.sought.clone();
+        let heard = hub.settle_actor_prompt("s", &other, &ids, false);
+        heard.await.unwrap();
+        let after = state(&actors.host, "s");
+        assert_eq!(
+            (after.sent, after.drafts),
+            (before.sent.clone(), Vec::new())
+        );
+        assert_eq!(text(&actors, &way.item).as_deref(), Some("a"));
+    }
+    assert_eq!(machine.settled().await.len(), 1);
+    actors.end(End::Release).await;
+}
+
+/// The host of a session that only an owner's plain prompt may enter.
+async fn guarded(directory: &Path, asked: &Arc<Mutex<Vec<String>>>) -> Arc<Host> {
+    let directory = directory.join("actors");
+    std::fs::create_dir_all(&directory).unwrap();
+    let host = open(&directory).await.unwrap();
+    let asked = Arc::clone(asked);
+    let entry = move |_: &str, route: Route<'_>| {
+        asked.lock().push(format!("{route:?}"));
+        match route {
+            Route::Other(_) => Err(NotInTrial("not here")),
+            _ => Ok(()),
+        }
+    };
+    let actor = SessionActor::new(host.cas().clone()).guarded_by(Arc::new(entry));
+    let host = host.with_rust_actor(actor);
+    host.ledger().install_core::<SessionTables>().unwrap();
+    Arc::new(host)
+}
+
+#[tokio::test]
+async fn delivery_a3_bypass_is_refused_before_anything_is_taken() {
+    let directory = tempfile::tempdir().unwrap();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let host = guarded(directory.path(), &asked).await;
+    begin(&host, "s").await;
+    let new = |id: &str, kind| New {
+        id: id.into(),
+        cmid: Some(id.into()),
+        kind,
+        text: Given::Given,
+    };
+    let of = |origin: Origin, front, managed| Rule::Submit {
+        new: new("x", Kind::Prompt),
+        origin: Some(origin.clone()),
+        by: origin,
+        front,
+        managed,
+    };
+    let owner = Origin::Owner;
+    let peer = Origin::Peer {
+        from_session: "other".into(),
+    };
+    let first = Rule::SubmitFirst {
+        new: new("x", Kind::Prompt),
+        origin: Some(Origin::Owner),
+        by: Origin::Owner,
+        now: true,
+    };
+    let draft = Rule::AddDraft {
+        new: new("x", Kind::Prompt),
+        by: Origin::Owner,
+    };
+    let steer = Rule::Steer {
+        id: None,
+        operation: "x".into(),
+    };
+    let texts = [
+        of(owner.clone(), true, false),
+        of(owner, false, true),
+        of(peer, false, false),
+        of(Origin::Automation, false, false),
+        first,
+        draft,
+        steer,
+    ];
+    let mut commands: Vec<_> = texts.map(|rule| decide(rule, Some("x"))).into();
+    let work = |command| Command::Work {
+        command,
+        open: true,
+        unread: false,
+        context: Context::Open,
+    };
+    commands.push(tell(NOTICE));
+    commands.push(work(ToSession::Round {
+        call: "x".into(),
+        text: "x".into(),
+    }));
+    commands.push(work(ToSession::Lease {
+        work: Work {
+            kind: WorkKind::Call,
+            id: "x".into(),
+        },
+        role: Role::Owner,
+        deadline_ms: i64::MAX,
+    }));
+    // Its source is not what its name says.
+    commands.push(work(ToSession::Tell {
+        notice: "background-command:x".into(),
+        text: "x".into(),
+        source: NoticeSource::ManagedCall,
+        clear_generation: None,
+        ends: None,
+    }));
+    let before = state(&host, "s");
+    for (n, command) in commands.iter().enumerate() {
+        let error = try_give(&host, "s", &format!("no/{n}"), command).await;
+        let error = error.expect_err(&format!("{command:?}"));
+        assert!(error.is::<NotInTrial>(), "{command:?}: {error:#}");
+        assert_eq!(state(&host, "s"), before, "{command:?}");
+    }
+    assert_eq!(asked.lock().len(), commands.len());
+    give(&host, "s", "client/a", &submit("a")).await;
+    let last = asked.lock().last().cloned().unwrap();
+    assert!(
+        last.starts_with("OwnerPrompt") && last.contains("text: \"a\""),
+        "{last}"
+    );
+    assert_ne!(state(&host, "s"), before);
+    // Whatever takes work away, and evidence, asks nobody.
+    let count = asked.lock().len();
+    let pause = decide(Rule::Pause { on: true }, None);
+    give(&host, "s", "pause", &pause).await;
+    let stop = Rule::AskStop { by: Origin::Owner };
+    give(&host, "s", "stop", &decide(stop, None)).await;
+    // The same ID again is a repeat.
+    give(&host, "s", "client/again", &submit("a")).await;
+    assert_eq!(asked.lock().len(), count);
+    host.shutdown().await.unwrap();
+}

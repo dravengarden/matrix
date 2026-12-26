@@ -16,10 +16,13 @@ use tokio::{
 };
 
 use crate::{
-    core::{ActorWay, Hub, SessionMeta, is_attempt_cmid},
+    core::{ActorWay, HandoffOwner, Hub, SessionMeta, is_attempt_cmid},
     matrix_session_rules::session::Stage,
     runtime_router::RuntimeRouter,
-    server::startup_tasks::lost_handoffs::{echoed, owner},
+    server::startup_tasks::{
+        absent_workers::ABSENCE_LIMIT,
+        lost_handoffs::{echoed, owner},
+    },
     store::Store,
 };
 
@@ -38,6 +41,33 @@ pub struct Evidence {
     /// The message IDs of drafts that the transcript did not have, by session.
     absent: HashMap<String, HashSet<String>>,
     unreadable: HashMap<String, Instant>,
+    missing: Missing,
+}
+
+/// Since when the connected Machine has had no worker for a prompt, by session.
+#[derive(Default)]
+struct Missing {
+    /// A worker can come back later than its Machine.
+    limit: Duration,
+    /// With the number of the prompt.
+    since: HashMap<String, (u64, Instant)>,
+}
+
+impl Missing {
+    /// Whether it has been missing for long enough at `now`. Any other look at the
+    /// session has to [`Self::end`] it.
+    fn long(&mut self, session: &str, epoch: u64, now: Instant) -> bool {
+        let since = self.since.entry(session.to_owned());
+        let since = since.or_insert((epoch, now));
+        if since.0 != epoch {
+            *since = (epoch, now);
+        }
+        now.duration_since(since.1) >= self.limit
+    }
+
+    fn end(&mut self, session: &str) {
+        self.since.remove(session);
+    }
 }
 
 /// What to look at.
@@ -52,6 +82,15 @@ async fn stored(heard: oneshot::Receiver<()>) -> bool {
 }
 
 impl Evidence {
+    /// A worker that its Machine does not have counts as gone after `limit`. Without
+    /// one it does at once.
+    #[must_use]
+    pub fn after(limit: Duration) -> Self {
+        let mut evidence = Self::default();
+        evidence.missing.limit = limit;
+        evidence
+    }
+
     /// Settle what can be decided. True when everything is. `settled`: what the
     /// Machine reports now is all it has.
     pub async fn settle(&mut self, from: &Sources<'_>, settled: impl Fn(&str) -> bool) -> bool {
@@ -59,6 +98,7 @@ impl Evidence {
         self.compared.retain(|id| sessions.contains(id));
         self.unreadable.retain(|id, _| sessions.contains(id));
         self.absent.retain(|id, _| sessions.contains(id));
+        self.missing.since.retain(|id, _| sessions.contains(id));
         let mut done = true;
         for id in sessions {
             let Some(info) = from.hub.session_info(&id) else {
@@ -76,6 +116,7 @@ impl Evidence {
         settled: impl Fn(&str) -> bool,
         mut shutdown: tokio::sync::watch::Receiver<bool>,
     ) {
+        self.missing.limit = ABSENCE_LIMIT;
         while tokio::time::timeout(AGAIN, shutdown.wait_for(|stop| *stop))
             .await
             .is_err()
@@ -95,6 +136,7 @@ impl Evidence {
             || hub.session_runtime_reconciliation_pending(id)
             || hub.misses_output(id)
         {
+            self.missing.end(id);
             return false;
         }
         let Some(view) = hub.actor_view(id) else {
@@ -105,15 +147,22 @@ impl Evidence {
         let open = view.way.filter(|way| match way.stage {
             // The lane still decides about it.
             Stage::Leaving => false,
+            // Its turn is over, and no agent has shown it.
+            Stage::Delivered if !view.taken => true,
             Stage::Delivered => {
                 Self::left(from, session, settled, way).unwrap_or(!compared && !hub.holds_slot(id))
             }
             Stage::Unconfirmed => true,
         });
         let mut done = true;
+        if open.is_none() {
+            self.missing.end(id);
+        }
         if let Some(way) = open {
-            done = self.look_for(from, session, settled, &way).await;
-            if !done && way.stage == Stage::Delivered {
+            done = self
+                .look_for(from, session, settled, &way, view.taken)
+                .await;
+            if !done && view.taken && way.stage == Stage::Delivered {
                 return false;
             }
         }
@@ -133,6 +182,25 @@ impl Evidence {
             || from.hub.misses_output(&session.id)
             || runtime.is_some_and(|runtime| runtime.has_pending_prompt(&session.id))
             || owner(from.router, settled, session).may_have_any()
+    }
+
+    /// Whether the Machine has no worker for the session, as opposed to one without a
+    /// turn. None: nobody can tell, because the Machine is away or about to start one.
+    fn misses(
+        from: &Sources<'_>,
+        session: &SessionMeta,
+        settled: &impl Fn(&str) -> bool,
+    ) -> Option<bool> {
+        match owner(from.router, settled, session) {
+            HandoffOwner::Unknown => None,
+            HandoffOwner::Reported(_) => Some(false),
+            // One of this process has no Machine that could tell.
+            HandoffOwner::Gone if session.machine_id == "local" => Some(false),
+            HandoffOwner::Gone => {
+                let runtime = from.router.runtime(&session.machine_id)?;
+                (runtime.connected() && runtime.worker_absent(&session.id)).then_some(true)
+            }
+        }
     }
 
     /// Whether the worker that had this very prompt is gone, with nothing more to
@@ -157,6 +225,9 @@ impl Evidence {
         session: &str,
         way: &ActorWay,
     ) -> anyhow::Result<Vec<String>> {
+        if let Some(cmid) = from.hub.left_exactly_as(session, way) {
+            return Ok(vec![cmid]);
+        }
         let mut ids = Vec::new();
         for cmid in &way.sought {
             let known = from.hub.prompt_dispatch_record(session, cmid);
@@ -229,12 +300,25 @@ impl Evidence {
         session: &SessionMeta,
         settled: &impl Fn(&str) -> bool,
         way: &ActorWay,
+        runs: bool,
     ) -> bool {
-        let waits = || {
-            let left = Self::left(from, session, settled, way);
-            left.map_or_else(|| Self::waits(from, session, settled), |left| !left)
+        let left = || Self::left(from, session, settled, way);
+        let waits = || left().map_or_else(|| Self::waits(from, session, settled), |left| !left);
+        // An end that was heard needs no proof that the worker is gone.
+        let ended = !runs && way.stage == Stage::Delivered;
+        let missing = || {
+            ended || left() == Some(true) || { Self::misses(from, session, settled) == Some(false) }
         };
         if waits() {
+            self.missing.end(&session.id);
+            return false;
+        }
+        if missing() {
+            self.missing.end(&session.id);
+        } else if Self::misses(from, session, settled).is_none() {
+            self.missing.end(&session.id);
+            return false;
+        } else if !(self.missing).long(&session.id, way.epoch, Instant::now()) {
             return false;
         }
         let Ok(ids) = Self::its_ids(from, &session.id, way).await else {
@@ -243,12 +327,24 @@ impl Evidence {
         let Some(found) = self.found(from, &session.id, &ids).await else {
             return false;
         };
-        // The worker may have spoken while the transcript was read.
-        if waits() {
+        // The worker may have spoken while the transcript was read, or another process of
+        // the actor decided.
+        let still = || {
+            let now = from.hub.actor_view(&session.id).and_then(|view| view.way);
+            now.as_ref() == Some(way)
+        };
+        let misses = missing() || Self::misses(from, session, settled) == Some(true);
+        if waits() || !still() || !misses {
             return false;
         }
         let heard = from.hub.settle_actor_prompt(&session.id, way, &ids, found);
         if !stored(heard).await {
+            return false;
+        }
+        // The actor may have refused it. Only what it has stored counts.
+        let after = from.hub.actor_view(&session.id);
+        let gone = |now: Option<ActorWay>| now.is_none_or(|now| now.epoch != way.epoch);
+        if !after.is_some_and(|view| gone(view.way)) {
             return false;
         }
         // An echo that came meanwhile did not find the draft.
@@ -306,5 +402,25 @@ impl Evidence {
             done &= over;
         }
         done
+    }
+}
+
+#[cfg(test)]
+mod delivery_a3_missing {
+    use super::*;
+
+    #[test]
+    fn a_worker_is_missing_only_after_the_whole_time_for_the_same_prompt() {
+        let mut missing = Evidence::after(ABSENCE_LIMIT).missing;
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        assert!(!missing.long("s", 1, at(0)));
+        assert!(!missing.long("s", 1, at(59)));
+        assert!(missing.long("s", 1, at(60)));
+        assert!(!missing.long("s", 2, at(61)), "another prompt");
+        assert!(!missing.long("other", 2, at(61)), "another session");
+        missing.end("s");
+        assert!(!missing.long("s", 2, at(200)), "it was there in between");
+        assert!(missing.long("s", 2, at(260)));
     }
 }

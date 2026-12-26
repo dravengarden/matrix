@@ -8,7 +8,7 @@ use super::{State, Text, dispatch::origin};
 use crate::{
     actor_ledger::{Connection, LocalCas},
     core::{ActorRow, ActorRows},
-    matrix_session_rules::session::{Delivery, Item, Kind},
+    matrix_session_rules::session::{Delivery, Item, Kind, Stage},
     model::{Delivery as StoredDelivery, DraftSchedule, ExplicitSend, QueuedMessage},
     session_rows,
 };
@@ -67,6 +67,13 @@ pub(super) fn rows(state: &State, mut texts: Texts) -> ActorRows {
         if let Some(text) = texts.remove(&row.item) {
             row.give(text.text, text.content);
         }
+    }
+    let in_doubt = state.sent.as_ref().is_some_and(|sent| {
+        // Nobody knows whether the agent has it, and somebody is looking for it.
+        sent.stage == Stage::Unconfirmed || state.unshown()
+    });
+    if let Some(sent) = rows.sent.as_mut() {
+        sent.in_doubt = in_doubt;
     }
     rows
 }

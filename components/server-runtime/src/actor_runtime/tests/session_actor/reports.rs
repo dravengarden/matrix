@@ -408,6 +408,7 @@ async fn reports_lost_with_the_process_are_made_up_for_after_the_start() -> Resu
                 sought: Vec::new(),
                 origin: crate::prompt_origin::DeliveryOrigin::Owner,
                 stage: Stage::Unconfirmed,
+                item: String::new(),
             };
             let heard = second.settle_actor_prompt(S, &nobodys, &nobodys.sought, false);
             let patience = std::time::Duration::from_secs(60);

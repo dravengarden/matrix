@@ -4,13 +4,27 @@
 //! nothing is admitted.
 use std::fmt;
 
+use serde_json::Value;
+
 /// How something reaches a session.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Route {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Route<'a> {
     /// The owner sends a prompt through the ordinary submit of a client.
-    OwnerPrompt,
-    /// A background command of the session ended, and its stored notice is told.
-    CommandNotice,
+    OwnerPrompt {
+        cmid: &'a str,
+        text: &'a str,
+        content: &'a [Value],
+    },
+    /// A background command of the session asks for its lease.
+    CommandLease { command: &'a str },
+    /// It ended, and its stored notice is told.
+    CommandNotice {
+        notice: &'a str,
+        text: &'a str,
+        clear_generation: Option<u64>,
+        /// The command whose lease ends with it.
+        ends: Option<&'a str>,
+    },
     /// Anything else, by name.
     Other(&'static str),
 }
@@ -39,6 +53,6 @@ pub fn may_move(_session: &str) -> Result<(), NotInTrial> {
 ///
 /// # Errors
 /// Always: no producer is approved.
-pub fn may_enter(_session: &str, _route: Route) -> Result<(), NotInTrial> {
+pub fn may_enter(_session: &str, _route: Route<'_>) -> Result<(), NotInTrial> {
     Err(NotInTrial("no producer is approved"))
 }

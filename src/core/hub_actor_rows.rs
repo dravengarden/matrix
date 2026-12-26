@@ -18,6 +18,8 @@ pub struct ActorRow {
     pub text: bool,
     /// Something else decides about it now: a steer or a move.
     pub in_use: bool,
+    /// It left, and nobody knows yet whether the agent has it.
+    pub in_doubt: bool,
 }
 
 /// What the actor committed, with the texts as far as they came along.
@@ -43,12 +45,13 @@ impl ActorRow {
         if recovery {
             row.id = format!("{RECOVERY}{item}");
         }
-        let (text, in_use) = (false, false);
+        let (text, in_use, in_doubt) = (false, false, false);
         Self {
             item,
             row,
             text,
             in_use,
+            in_doubt,
         }
     }
 
@@ -290,6 +293,16 @@ impl Hub {
         let rows = actors.rows.get(session_id).filter(|rows| rows.complete())?;
         let copy = |rows: &[ActorRow]| rows.iter().map(|row| row.row.clone()).collect();
         Some((copy(&rows.queue), copy(&rows.drafts)))
+    }
+
+    /// The prompt that left and of which nobody knows yet whether the agent has it, to
+    /// be read only. None without its text: nobody may show an empty one.
+    #[must_use]
+    pub fn prompt_in_doubt(&self, session_id: &str) -> Option<QueuedMessage> {
+        let actors = self.inner.actor_sessions.lock();
+        let sent = actors.rows.get(session_id)?.sent.as_ref();
+        let sent = sent.filter(|sent| sent.in_doubt && sent.text)?;
+        Some(sent.row.clone())
     }
 
     /// The drafts of an actor's session that a fork may copy.

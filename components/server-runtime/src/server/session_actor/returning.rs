@@ -19,12 +19,16 @@ use tokio::{
     time::Instant,
 };
 
-use super::service::{SessionActors, Shifted};
+use super::{
+    entry::Entry,
+    service::{SessionActors, Shifted},
+};
 use crate::{
+    core::ACTOR_REFUSAL,
     model::settings_keys::SESSION_WAITING_MOVES_PREFIX as KEY,
     prompt_origin::RequestCaller,
     server::{
-        AppState, actor_commands::NOT_STORED, home_domains::Target,
+        AppState, actor_commands::NOT_STORED, delivery_trial::Route, home_domains::Target,
         startup_tasks::controller_machine_settled,
     },
     session_rows::Gate,
@@ -55,6 +59,8 @@ pub struct Returns {
     /// Those where something failed. They wait for the next start, or for the
     /// next command.
     failed: Mutex<BTreeSet<String>>,
+    /// Asked before a session comes back by itself, for a command that runs in the Hub.
+    entry: OnceLock<Entry>,
     /// One at a time.
     turn: tokio::sync::Mutex<()>,
     wake: Notify,
@@ -118,6 +124,7 @@ impl Returns {
             gate,
             waiting: Mutex::new(waiting),
             failed: Mutex::default(),
+            entry: OnceLock::new(),
             turn: tokio::sync::Mutex::default(),
             wake: Notify::new(),
         });
@@ -186,6 +193,28 @@ impl Returns {
         Ok(self.shift(state, session).await?.is_empty())
     }
 
+    /// Such a return needs this from now on. Bringing a session back by name does not.
+    pub fn guarded_by(&self, entry: Entry) {
+        let _ = self.entry.set(entry);
+    }
+
+    /// # Errors
+    /// For a person. The session stays with its actor, and nothing was changed.
+    fn may_come_back(&self, state: &AppState, session: &str) -> Result<(), String> {
+        let asked = self
+            .entry
+            .get()
+            .filter(|_| state.hub.is_actor_session(session));
+        let Some(entry) = asked else {
+            return Ok(());
+        };
+        let route = Route::Other("a command that runs in the Hub");
+        entry(session, route).map_err(|refused| {
+            tracing::warn!(session, %refused, "a session does not come back by itself");
+            ACTOR_REFUSAL.to_owned()
+        })
+    }
+
     async fn shift(&self, state: &AppState, session: &str) -> Result<Vec<String>> {
         let shifted = self.actors.shift(state, &self.gate, session, Target::Main);
         match shifted.await? {
@@ -208,6 +237,7 @@ impl Returns {
     /// # Errors
     /// For a person. The session stays with its actor.
     pub async fn bring_back(&self, state: &AppState, session: &str) -> Result<(), String> {
+        self.may_come_back(state, session)?;
         let _turn = self.turn.lock().await;
         match self.back(state, session).await {
             Ok(true) => Ok(()),
@@ -238,6 +268,9 @@ impl Returns {
             .is_none_or(there);
         if gone || hub.is_managed_child(&draft.to) {
             return Ok(true); // As in the Hub.
+        }
+        for side in [&draft.from, &draft.to] {
+            self.may_come_back(state, side)?;
         }
         let session = [&draft.from, &draft.to]
             .into_iter()
@@ -287,6 +320,10 @@ impl Returns {
         };
         let hub = &state.hub;
         for side in drafts.iter().flat_map(|draft| [&draft.from, &draft.to]) {
+            // It waits until that is allowed.
+            if self.may_come_back(state, side).is_err() {
+                return Ok(false);
+            }
             if !self.back(state, side).await? {
                 return Ok(false);
             }

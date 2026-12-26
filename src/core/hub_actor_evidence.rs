@@ -199,11 +199,30 @@ impl Hub {
     /// The transcript shows the prompt that left under this message ID. If the
     /// actor made a draft of it, that goes, unless somebody changed it.
     pub(super) fn withdraw_shown_draft(&self, session_id: &str, cmid: &str) {
-        let view = self.actor_view(session_id);
-        if !view.is_some_and(|view| view.untouched.iter().any(|id| id == cmid)) {
+        let Some(view) = self.actor_view(session_id) else {
             return;
+        };
+        let way = view.way.as_ref();
+        let sought = |way: &&ActorWay| way.sought.iter().any(|id| id == cmid);
+        let unsent = way.is_some_and(|way| self.follows_another(session_id, way));
+        if let Some(way) = way.filter(|way| way.stage != Stage::Leaving)
+            && !unsent
+            && self.left_as(session_id, way).iter().any(|id| id == cmid)
+        {
+            self.tell_shown(session_id, way, !view.taken);
         }
         let sent = self.prompt_dispatch_record(session_id, cmid);
+        // One that came back waits to leave again, or is about to.
+        let own = || sent.is_some() && view.queue.iter().flatten().any(|id| id == cmid);
+        let again = || {
+            let again = way.filter(|way| way.stage == Stage::Leaving && unsent);
+            sent.is_some() && again.as_ref().is_some_and(sought)
+        };
+        let earlier = || is_attempt_cmid(cmid) && !way.as_ref().is_some_and(sought);
+        let drafted = view.untouched.iter().any(|id| id == cmid);
+        if !(drafted || own() || again() || earlier()) {
+            return;
+        }
         self.report_to_actor(ActorReport {
             session: session_id.to_owned(),
             rule: Command::Shown {
@@ -215,6 +234,101 @@ impl Hub {
             late: None,
             stored: None,
         });
+    }
+
+    /// Whether this attempt is not with the Machine's connection, although this process
+    /// has sent another one. An echo is that of an earlier one then.
+    fn follows_another(&self, session_id: &str, way: &ActorWay) -> bool {
+        let prepared = {
+            let travelling = self.inner.actor_prompts.lock();
+            let prompt = travelling.get(session_id);
+            let prompt = prompt.filter(|prompt| way.sought.contains(&prompt.attempt));
+            prompt.map(|prompt| prompt.command.is_none())
+        };
+        prepared.unwrap_or_else(|| {
+            let actors = self.inner.actor_sessions.lock();
+            let last = actors.last.get(session_id);
+            last.is_some_and(|last| !way.sought.contains(&last.name))
+        })
+    }
+
+    /// The message ID under which this very attempt left, if this process or its
+    /// in-flight record knows.
+    #[must_use]
+    pub fn left_exactly_as(&self, session_id: &str, way: &ActorWay) -> Option<String> {
+        let last = {
+            let actors = self.inner.actor_sessions.lock();
+            let last = actors.last.get(session_id);
+            let this = |last: &&Attempt| way.sought.contains(&last.name);
+            last.filter(this).map(|last| last.cmid.clone())
+        };
+        last.or_else(|| {
+            let lost = self.lost_actor_handoffs(session_id);
+            let lost = lost.iter().find(|lost| lost.is_attempt(&way.sought))?;
+            Some(lost.cmid().to_owned())
+        })
+    }
+
+    /// Those under which it can have left. Its own may belong to another prompt.
+    fn left_as(&self, session_id: &str, way: &ActorWay) -> Vec<String> {
+        if let Some(cmid) = self.left_exactly_as(session_id, way) {
+            return vec![cmid];
+        }
+        let its = |cmid: &&String| {
+            is_attempt_cmid(cmid)
+                || (self.prompt_dispatch_record(session_id, cmid))
+                    .is_some_and(|sent| sent.origin == way.origin)
+        };
+        way.sought.iter().filter(its).cloned().collect()
+    }
+
+    /// The agent shows the prompt on its way, so the actor needs its text no more.
+    fn tell_shown(&self, session_id: &str, way: &ActorWay, goes_on: bool) {
+        self.report_to_actor(ActorReport {
+            session: session_id.to_owned(),
+            rule: Command::Shown {
+                cmid: way.item.clone(),
+                origin: None,
+            },
+            generation: Some(way.generation),
+            quiet: true,
+            late: None,
+            stored: None,
+        });
+        if goes_on {
+            self.go_on(session_id);
+        }
+    }
+
+    /// As in the Hub, the queue may go on once nothing is in doubt.
+    fn go_on(&self, session_id: &str) {
+        self.tell_actor(
+            session_id,
+            Command::Drain {
+                by: crate::matrix_session_rules::queue::Drain::Automatic,
+                row: None,
+                revive: false,
+            },
+        );
+    }
+
+    /// After a commit: an echo that came before the actor knew that the prompt had
+    /// arrived is said once more.
+    pub fn repeat_echo(&self, session_id: &str) {
+        let Some(view) = self.actor_view(session_id) else {
+            return;
+        };
+        let Some(way) = view.way.filter(|way| way.stage == Stage::Delivered) else {
+            return;
+        };
+        // It arrived before, and this attempt ends without a turn.
+        if self.follows_another(session_id, &way) {
+            return;
+        }
+        let shows = |cmid: &String| self.is_cmid_already_echoed(session_id, cmid);
+        if self.left_as(session_id, &way).iter().any(shows) {
+            self.tell_shown(session_id, &way, !view.taken);
+        }
     }
 
     /// What the worker had is this prompt of the actor, so that the end of its
@@ -274,14 +388,7 @@ impl Hub {
             stored: Some(stored),
         });
         // As in the Hub, the queue may go on with it at once.
-        self.tell_actor(
-            session_id,
-            Command::Drain {
-                by: crate::matrix_session_rules::queue::Drain::Automatic,
-                row: None,
-                revive: false,
-            },
-        );
+        self.go_on(session_id);
         heard
     }
 
@@ -463,7 +570,7 @@ impl Hub {
         let arrived = view
             .way
             .as_ref()
-            .filter(|way| way.stage == Stage::Delivered);
+            .filter(|way| way.stage == Stage::Delivered && view.taken);
         if s.in_flight {
             self.inner
                 .actor_sessions
@@ -515,8 +622,12 @@ impl Hub {
                 },
                 None,
             );
-            let over = Command::Over { epoch: Some(epoch) };
-            report(over, Some(stored));
+            report(Command::Over { epoch: Some(epoch) }, None);
+            let shown = Command::Shown {
+                cmid: way.item.clone(),
+                origin: None,
+            };
+            report(shown, Some(stored));
         } else {
             let absent = way.sought.clone();
             report(
@@ -528,6 +639,7 @@ impl Hub {
                 Some(stored),
             );
         }
+        self.go_on(session_id);
         heard
     }
 }

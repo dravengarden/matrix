@@ -71,6 +71,8 @@ pub struct ActorWay {
     pub epoch: u64,
     /// The message IDs under which it may have left.
     pub sought: Vec<String>,
+    /// The actor's own name for it, which no other prompt has.
+    pub item: String,
     /// Under its own message ID it leaves only as this. When the ID belongs to
     /// a prompt of another origin, it leaves under that of the attempt.
     pub origin: DeliveryOrigin,
