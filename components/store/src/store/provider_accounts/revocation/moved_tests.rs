@@ -628,7 +628,10 @@ async fn a_child_that_took_its_stop_still_needs_the_proof_of_its_exit() {
         store.execute_for_test(without_proof).await.unwrap();
     }
     assert_eq!(busy().await, waits);
-    assert!(is_missing(&store, "session_process_tree_exit").await);
+    let readiness = store.provider_revocation_readiness(OWNER, "revoke").await;
+    let missing = readiness.unwrap().missing;
+    let mut kinds = missing.iter().filter(|one| one.target == NAMED);
+    assert!(kinds.any(|one| one.kind == "session_process_tree_exit"));
     let complete = store.complete_provider_revocation(OWNER, "revoke");
     assert!(!complete.await.unwrap());
 }
