@@ -26,6 +26,25 @@ fn every_registry_access_has_an_owner() {
         owners.insert(file, owner);
         assert!(expected.insert(file.to_owned(), edges.to_owned()).is_none());
     }
+    // Group 6 predates the retained logout owner. Its six
+    // additional files are reviewed separately so the same test checks
+    // the original branch and the integrated tree, without allowing either
+    // spelling of a site on a given tree.
+    if root
+        .join("components/store/src/store/retained_settings.rs")
+        .is_file()
+    {
+        for line in include_str!("registry/retained.tsv").lines() {
+            let (file, extra) = line.split_once('\t').unwrap();
+            let current = expected.entry(file.to_owned()).or_default();
+            let mut edges: Vec<_> = current
+                .split_whitespace()
+                .chain(extra.split_whitespace())
+                .collect();
+            edges.sort_unstable();
+            *current = edges.join(" ");
+        }
+    }
     let mut differences = 0;
     for file in expected
         .keys()
@@ -70,6 +89,7 @@ fn registry_inventory_tracks_indirect_and_repeated_access() {
     for source in [
         "SELECT * FROM x JOIN provider_account_registries r",
         "select * FrOm main.identity_links",
+        "DELETE FROM core_retained_settings",
         "DELETE FROM core_account_registry_provider_account_stops",
         "format!(\"UPDATE {table} SET field=?\")",
         "rows::insert_custom_metadata!(tx, owner, id, key)",

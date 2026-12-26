@@ -41,6 +41,7 @@ impl Scan {
         let mut before = "";
         let mut symbol = "";
         let registry = path.contains("/store/provider_accounts");
+        let retained = path.contains("/store/retained_settings");
         for line in source.lines() {
             let line = line.trim();
             if line.starts_with("//") || line.starts_with("--") {
@@ -73,7 +74,8 @@ impl Scan {
                     }
                     _ => "",
                 };
-                if word.starts_with("core_account_registry_")
+                if word.starts_with("core_retained_")
+                    || word.starts_with("core_account_registry_")
                     || self.tables.contains(word)
                     || (!access.is_empty()
                         && self.tables.contains(word.to_ascii_lowercase().as_str()))
@@ -82,6 +84,7 @@ impl Scan {
                         add(format!("{symbol}:{access}:{word}"));
                     } else if line.contains(&format!("\"{word}\""))
                         || word.starts_with("core_account_registry_")
+                        || word.starts_with("core_retained_")
                     {
                         add(format!("name:{word}"));
                     }
@@ -99,6 +102,9 @@ impl Scan {
                             if access.is_empty() && !line.contains("\"provider_accounts\"") =>
                         {
                             add(format!("{symbol}:service:{word}"))
+                        }
+                        "LOGOUT" | "read_logout" | "merge_logout" | "logout" if retained => {
+                            add(format!("{symbol}:logout:{word}"))
                         }
                         "account_controls"
                         | "account_gate"
