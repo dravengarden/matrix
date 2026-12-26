@@ -46,12 +46,12 @@ model Fields {
 enum Activation { pending, override }
 model AgentInfo { definition_rev: Label; archived: Flag; activation?: Activation; }
 model Facet { rev: Label; tokens: Time; }
-model CardInput { kind: Kind; id: Label; name: Label; state: Label; facts: Fields; links: Labels; agent?: AgentInfo; observation?: Label; supply?: Body; }
+model CardInput { kind: Kind; id: Label; name: Label; state: Label; facts: Fields; links: Labels; agent?: AgentInfo; definition_rev?: Label; observation?: Label; supply?: Body; }
 alias Inputs = List<CardInput, 4096>;
 model Cards { tag: CardsTag; rows: Inputs; runtimes?: Flag; }
 alias Version = "matrix.card.v1";
 alias Actions = List<Label, 0>;
-model Facets { supply?: Facet; }
+model Facets { supply?: Facet; bindings?: Facet; }
 model Card {
  ref: Label; kind: Kind; name: Label; state: Label; summary: Label; rev: Label;
  api_rev: Version; facts: Fields; links: Labels; view_rev: Label; live_rev: Label;

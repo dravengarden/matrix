@@ -15,8 +15,12 @@ Send one complete, scoped snapshot to `POST /view`, for example
   also returns field changes, affected resources and effective revisions.
   Before and after values are JSON text, with `null` for a missing value.
 - `cards` takes visible rows and links. Supply detail is optional scoped JSON
-  text for the facet digest and token count. Rust supplies definition revisions
-  and any pinned observation digest. Include all visible members for aggregates.
+  text for the facet digest and token count. Rust supplies the 16-digit hex
+  `definition_rev` for machines and services, and a pinned `observation`
+  with the full binding count when bindings are visible. Send all route
+  members in order, including those whose links will be hidden. The last
+  card for each safe ref wins. Results include any generated runtimes in
+  ascending UTF-8 ref order, matching the Rust snapshot map.
 - `profiles` groups agent bindings by profile using opaque resource references.
 
 Rust must filter and redact inputs before projection, validate nested definitions

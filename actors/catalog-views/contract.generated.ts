@@ -127,11 +127,11 @@ export function decodeCard(raw: unknown): T_Card | Refusal {
   return { ref: v_ref, kind: v_kind, name: v_name, state: v_state, summary: v_summary, rev: v_rev, api_rev: v_api_rev, facts: v_facts, links: v_links, view_rev: v_view_rev, live_rev: v_live_rev, actions: v_actions, facets: v_facets };
 }
 
-export type T_CardInput = { readonly kind: T_Kind; readonly id: T_Label; readonly name: T_Label; readonly state: T_Label; readonly facts: T_Fields; readonly links: T_Labels; readonly agent?: T_AgentInfo; readonly observation?: T_Label; readonly supply?: T_Body };
+export type T_CardInput = { readonly kind: T_Kind; readonly id: T_Label; readonly name: T_Label; readonly state: T_Label; readonly facts: T_Fields; readonly links: T_Labels; readonly agent?: T_AgentInfo; readonly definition_rev?: T_Label; readonly observation?: T_Label; readonly supply?: T_Body };
 
 export function decodeCardInput(raw: unknown): T_CardInput | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["kind", "id", "name", "state", "facts", "links", "agent", "observation", "supply"];
+  const keys: readonly string[] = ["kind", "id", "name", "state", "facts", "links", "agent", "definition_rev", "observation", "supply"];
   if (Object.keys(raw).some(k => !keys.includes(k))) return refusal;
   if (!Object.hasOwn(raw, "kind")) return refusal;
   const v_kind = decodeKind(raw["kind"]);
@@ -153,11 +153,13 @@ export function decodeCardInput(raw: unknown): T_CardInput | Refusal {
   if (v_links instanceof Refusal) return refusal;
   const v_agent = Object.hasOwn(raw, "agent") ? decodeAgentInfo(raw["agent"]) : undefined;
   if (v_agent instanceof Refusal) return refusal;
+  const v_definition_rev = Object.hasOwn(raw, "definition_rev") ? decodeLabel(raw["definition_rev"]) : undefined;
+  if (v_definition_rev instanceof Refusal) return refusal;
   const v_observation = Object.hasOwn(raw, "observation") ? decodeLabel(raw["observation"]) : undefined;
   if (v_observation instanceof Refusal) return refusal;
   const v_supply = Object.hasOwn(raw, "supply") ? decodeBody(raw["supply"]) : undefined;
   if (v_supply instanceof Refusal) return refusal;
-  return { kind: v_kind, id: v_id, name: v_name, state: v_state, facts: v_facts, links: v_links, ...(v_agent === undefined ? {} : { agent: v_agent }), ...(v_observation === undefined ? {} : { observation: v_observation }), ...(v_supply === undefined ? {} : { supply: v_supply }) };
+  return { kind: v_kind, id: v_id, name: v_name, state: v_state, facts: v_facts, links: v_links, ...(v_agent === undefined ? {} : { agent: v_agent }), ...(v_definition_rev === undefined ? {} : { definition_rev: v_definition_rev }), ...(v_observation === undefined ? {} : { observation: v_observation }), ...(v_supply === undefined ? {} : { supply: v_supply }) };
 }
 
 export type T_Cards = { readonly tag: T_CardsTag; readonly rows: T_Inputs; readonly runtimes?: T_Flag };
@@ -319,15 +321,17 @@ export function decodeFacet(raw: unknown): T_Facet | Refusal {
   return { rev: v_rev, tokens: v_tokens };
 }
 
-export type T_Facets = { readonly supply?: T_Facet };
+export type T_Facets = { readonly supply?: T_Facet; readonly bindings?: T_Facet };
 
 export function decodeFacets(raw: unknown): T_Facets | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["supply"];
+  const keys: readonly string[] = ["supply", "bindings"];
   if (Object.keys(raw).some(k => !keys.includes(k))) return refusal;
   const v_supply = Object.hasOwn(raw, "supply") ? decodeFacet(raw["supply"]) : undefined;
   if (v_supply instanceof Refusal) return refusal;
-  return { ...(v_supply === undefined ? {} : { supply: v_supply }) };
+  const v_bindings = Object.hasOwn(raw, "bindings") ? decodeFacet(raw["bindings"]) : undefined;
+  if (v_bindings instanceof Refusal) return refusal;
+  return { ...(v_supply === undefined ? {} : { supply: v_supply }), ...(v_bindings === undefined ? {} : { bindings: v_bindings }) };
 }
 
 export type T_Fact = T_Compile | T_Cards | T_Profiles;
