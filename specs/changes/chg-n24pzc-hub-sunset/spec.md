@@ -5841,8 +5841,10 @@ loses, and `accept`. The choice is
 `matrix operator home-domains --domain holds --to main --accept <accept>`, or
 `--to home`, and `--domain machines` for the other one.
 
-- `accept` stands for exactly the rows that were shown. If they have changed, the choice
-  is refused.
+- `accept` stands for all rows of both sides and the restore of the ledger, also for what
+  is not shown. If any of it has changed, the choice is refused.
+- What a choice loses comes from the rows that would go on, for both sides: also the
+  commands to a Machine that are dropped or become a Stop.
 - If the ledger is there and cannot be read, nobody can choose. The command says that the
   file has to be repaired, restored or put aside first.
 - If the ledger is not there, only the main Store can go on. The command says that
@@ -5855,31 +5857,46 @@ loses, and `accept`. The choice is
   taken after a start and put back before the next one. The backups all have the mark.
 - Each read and write compares the generation of the move in its own transaction. A
   ledger that takes the place of the right one later is refused, and once the Home opens
-  with it, the domain is in doubt.
+  with it, the domain is in doubt. So is one whose rows cannot be read later. An older copy
+  is looked for until the Home is open. Not noticed: a file that is replaced under the
+  running Controller.
 - After 30 seconds in doubt the owner gets an alarm: kind `domain_unavailable`, priority
   P1, reason `holds_unavailable` or `machines_unavailable`. It goes through the list that
   the host program reads, and needs neither a ledger nor an open Home. What was told is in
-  the settings of the main Store, so a restart goes on with the same alarm, and its end is
-  told once, after the choice. The receiver has the sentence that names the command.
+  the settings of the main Store before it is told, so a restart goes on with the same
+  alarm, and its end is told once, after the choice. The receiver has the sentence that names the command.
 - After either choice every named Claude account is held as after a restore. Only its
   owner releases it, and nothing is asked of the Provider. If both sides have a state of
   an account, of any Provider, the stricter one goes on.
-- A Machine that either side has revoked stays revoked, and a token that either side has
-  used stays used. A key is only replaced after its revocation, so a side with an older
-  key than the other one has a revoked Machine.
+- An account whose units may not run gets a new Stop on each Machine that either side
+  knows, with a revision above both sides. The Machine refuses an older one.
+- A Machine that either side has revoked stays revoked. If the sides have different keys,
+  one of them is revoked, and no clock says for certain which: the Machine enrols again.
+- A used token stays used. A revocation removes it, so an open token goes on only if it is
+  open on both sides, and without a ledger none does.
 - For the main Store: its rows and what the ledger protects come in one commit, with the
   mark `unreadable`. Then the ledger loses its rows, then the mark goes. For the ledger:
-  one commit there, then the mark `moved` with its guards. A crash in between leaves the
+  the mark `unreadable`, one commit there, then the mark `moved` with its guards. A crash in between leaves the
   domain in doubt, and nothing that protects is lost.
 - Verified-by: `test:components/store/src/store/account_controls/ledger_tests/settle_tests.rs::either_choice_keeps_the_stricter_state_and_holds_every_claude_account`
 - Verified-by: `test:components/store/src/store/account_controls/ledger_tests/settle_tests.rs::without_its_ledger_only_the_main_store_can_go_on`
 - Verified-by: `test:components/store/src/store/account_controls/ledger_tests/settle_tests.rs::a_kill_during_a_choice_opens_no_account`
 - Verified-by: `test:components/store/src/store/account_controls/ledger_tests/settle_tests.rs::an_older_ledger_of_the_same_move_opens_no_account`
 - Verified-by: `test:components/store/src/store/account_controls/ledger_tests/settle_tests.rs::another_ledger_in_its_place_opens_no_account`
+- Verified-by: `test:components/store/src/store/account_controls/ledger_tests/settle_tests.rs::a_backup_put_in_place_during_a_start_opens_no_account`
+- Verified-by: `test:components/store/src/store/account_controls/ledger_tests/settle_tests.rs::a_choice_of_the_same_move_that_breaks_off_opens_no_account`
+- Verified-by: `test:components/store/src/store/account_controls/ledger_tests/settle_tests.rs::a_blocked_account_is_stopped_after_everything_that_a_machine_got`
+- Verified-by: `test:components/store/src/store/account_controls/ledger_tests/settle_tests.rs::a_choice_names_the_commands_that_it_drops`
+- Verified-by: `test:components/store/src/store/account_controls/ledger_tests/settle_tests.rs::a_choice_is_refused_if_anything_has_changed`
+- Verified-by: `test:components/store/src/store/account_controls/ledger_tests/settle_tests.rs::a_late_choice_blocks_nobody`
 - Verified-by: `test:components/store/src/store/machines/ledger_tests/settle_tests.rs::an_older_ledger_of_the_same_move_brings_no_machine_back`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/guard/tests.rs::the_owner_is_told_of_unavailable_holds_without_a_home_and_once`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/guard/tests.rs::the_owner_is_told_of_holds_only_what_the_next_process_knows`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/guard/tests.rs::the_owner_is_told_of_holds_that_fail_after_the_start`
 - Verified-by: `test:components/store/src/store/machines/ledger_tests/settle_tests.rs::either_choice_keeps_every_revocation_and_used_token`
-- Verified-by: `test:components/store/src/store/machines/ledger_tests/settle_tests.rs::an_older_key_is_a_revoked_one`
+- Verified-by: `test:components/store/src/store/machines/ledger_tests/settle_tests.rs::no_key_goes_on_if_both_sides_have_another_one`
+- Verified-by: `test:components/store/src/store/machines/ledger_tests/settle_tests.rs::a_token_that_was_used_before_a_revocation_does_not_come_back`
+- Verified-by: `test:components/store/src/store/machines/ledger_tests/settle_tests.rs::a_choice_is_refused_if_a_key_has_changed`
 - Verified-by: `test:components/store/src/store/machines/ledger_tests/settle_tests.rs::a_choice_that_breaks_off_brings_no_machine_back`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_holds.rs::a_choice_between_two_stores_releases_no_account`
 - Verified-by: `test:components/server-runtime/src/server/local_operator/tests.rs::lost_holds_are_shown_and_settled_without_a_home`
