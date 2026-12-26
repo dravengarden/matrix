@@ -1,7 +1,10 @@
 //! Preserve the stored bytes of an advisory receipt, including its JSON.
 //! A receipt with no caller stays in main. A missing execution for a living
 //! caller is different: silently omitting it would change escalation.
-use super::*;
+use super::{
+    Back, Connection, CoreTx, Domain, Outbox, Place, Result, Store, Table, delivery_present,
+    delivery_ready, ensure, ensure_empty, last_return, ledger_format, main_return, return_id, sql,
+};
 use crate::store::managed_calls::ledger::CallTables;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;

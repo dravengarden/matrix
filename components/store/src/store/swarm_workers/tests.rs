@@ -106,6 +106,7 @@ async fn step(store: &Store, command: &str, change: Delivery) -> bool {
 }
 
 #[tokio::test]
+#[expect(clippy::too_many_lines, reason = "one round trip, read in order")]
 async fn guarded_round_trip_preserves_delivery_and_cancellation() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
@@ -922,7 +923,8 @@ async fn conflicting_turns_and_parentless_text_survive_repeated_choices() {
                     .recovered_text("owner", "parent")
                     .any(|r| r.field == "report" && r.text == report)
             );
-            let detached = Workers::join(joined, Some(other), &Default::default()).unwrap();
+            let detached =
+                Workers::join(joined, Some(other), &std::collections::BTreeSet::default()).unwrap();
             assert!(detached.turns.is_empty() && detached.notices.is_empty());
             let history = detached
                 .recovered_text("owner", "parent")
@@ -931,7 +933,12 @@ async fn conflicting_turns_and_parentless_text_survive_repeated_choices() {
             for text in ["done", "different summary", "different result", "finished"] {
                 assert!(history.contains(&text), "{text}");
             }
-            let again = Workers::join(detached.clone(), Some(other), &Default::default()).unwrap();
+            let again = Workers::join(
+                detached.clone(),
+                Some(other),
+                &std::collections::BTreeSet::default(),
+            )
+            .unwrap();
             assert_eq!(again.history, detached.history);
         }
     }

@@ -112,10 +112,10 @@ impl Domain for WidgetTables {
     }
 
     async fn read_main(store: &Store) -> Result<Rows> {
+        use futures::TryStreamExt as _;
         let StorageBackend::Sqlite(db) = &store.backend else {
             bail!("only SQLite widgets move")
         };
-        use futures::TryStreamExt as _;
         let mut builder = Builder::new()?;
         let mut clears =
             sql::query_as::<_, Clear>("SELECT * FROM session_widget_clears ORDER BY session_id")
