@@ -70,6 +70,16 @@ impl RuntimeRouter {
         self.runtime(machine_id).is_some()
     }
 
+    /// Every Machine that has a connection, with the runtime of that connection.
+    #[must_use]
+    pub fn connections(&self) -> Vec<(String, Arc<RemoteRuntime>)> {
+        let runtimes = self.runtimes.read();
+        let entries = runtimes.iter();
+        entries
+            .map(|(machine, runtime)| (machine.clone(), Arc::clone(runtime)))
+            .collect()
+    }
+
     #[must_use]
     pub fn has_connected_runtime(&self) -> bool {
         !self.runtimes.read().is_empty()
