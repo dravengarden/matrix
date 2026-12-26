@@ -1,3 +1,4 @@
+import { Refusal } from "../refusal.ts";
 import { transition } from "../transition.ts";
 import type { ActorSnapshot, EffectIntent, Json, TransitionEnvelope } from "../types.ts";
 
@@ -166,8 +167,6 @@ const MAX_STATE_BYTES = 600_000;
 
 type Draft = { state: SwarmState; readonly effects: EffectIntent[] };
 
-class Refusal extends Error {}
-
 const live = (member: SwarmMember) => member.status === "starting" || member.status === "running";
 
 function openSwarm(
@@ -197,12 +196,10 @@ function openSwarm(
 
 function updateMember(
   draft: Draft,
-  id: string,
+  found: SwarmMember,
   now: number,
   change: (member: SwarmMember) => Partial<SwarmMember>,
 ): SwarmMember {
-  const found = draft.state.members.find((member) => member.member_id === id);
-  if (!found) throw new Refusal("member_not_found");
   const updated = { ...found, ...change(found), updated_at_ms: now };
   draft.state = {
     ...draft.state,
@@ -234,7 +231,7 @@ function stopWorker(draft: Draft, member: SwarmMember, opId: string, kill: boole
  */
 function wakeMembers(draft: Draft, now: number): void {
   for (const member of draft.state.members) {
-    if (member.status !== "running" || member.held || member.pending) continue;
+    if (member.status !== "running" || member.held || member.pending !== null) continue;
     if (draft.state.prompts + PROMPTS_PER_TURN > MAX_PROMPTS) return;
     const unread = draft.state.messages.filter(
       (message) =>
@@ -264,7 +261,7 @@ function wakeMembers(draft: Draft, now: number): void {
       },
     });
     draft.state = { ...draft.state, prompts: draft.state.prompts + PROMPTS_PER_TURN };
-    updateMember(draft, member.member_id, now, () => ({
+    updateMember(draft, member, now, () => ({
       pending: { effect_id: effectId, through },
     }));
   }
@@ -307,7 +304,7 @@ function post(
   return seq;
 }
 
-function addTasks(draft: Draft, tasks: readonly NewTask[], now: number): void {
+function addTasks(draft: Draft, tasks: readonly NewTask[], now: number): void | Refusal {
   const known = new Set(draft.state.tasks.map((task) => task.task_id));
   const added = tasks
     .filter((task) => !known.has(task.task_id))
@@ -322,7 +319,7 @@ function addTasks(draft: Draft, tasks: readonly NewTask[], now: number): void {
         updated_at_ms: now,
       }),
     );
-  if (draft.state.tasks.length + added.length > MAX_TASKS) throw new Refusal("swarm_task_limit");
+  if (draft.state.tasks.length + added.length > MAX_TASKS) return new Refusal("swarm_task_limit");
   draft.state = { ...draft.state, tasks: [...draft.state.tasks, ...added] };
 }
 
@@ -331,15 +328,16 @@ function addMembers(
   input: Extract<SwarmInput, { type: "add" }>,
   opId: string,
   now: number,
-): SwarmResult {
+): SwarmResult | Refusal {
   const taken = draft.state.members.filter(live);
-  if (taken.length + input.members.length > MAX_MEMBERS) throw new Refusal("swarm_total_limit");
+  if (taken.length + input.members.length > MAX_MEMBERS) return new Refusal("swarm_total_limit");
   if (input.members.some(({ name }) => taken.some((member) => member.name === name)))
-    throw new Refusal("name_conflict");
+    return new Refusal("name_conflict");
   const prompts = draft.state.prompts + input.members.length * PROMPTS_PER_TURN;
-  if (prompts > MAX_PROMPTS) throw new Refusal("swarm_prompt_limit");
+  if (prompts > MAX_PROMPTS) return new Refusal("swarm_prompt_limit");
   draft.state = { ...draft.state, prompts };
-  addTasks(draft, input.tasks, now);
+  const refusal = addTasks(draft, input.tasks, now);
+  if (refusal !== undefined) return refusal;
   const members = input.members.map(({ prompt, ...member }): SwarmMember => {
     const effectId = `${opId}:start:${member.member_id}`;
     draft.effects.push({
@@ -370,7 +368,7 @@ function claim(draft: Draft, by: Participant, channel: string | null, now: numbe
   const next = draft.state.tasks.find(
     (task) => task.status === "pending" && (channel === null || task.channel === channel),
   );
-  if (!next) return null;
+  if (next === undefined) return null;
   draft.state = {
     ...draft.state,
     tasks: draft.state.tasks.map((task) =>
@@ -392,11 +390,11 @@ function complete(
   draft: Draft,
   { by, task_id, summary }: Extract<SwarmInput, { type: "complete" }>,
   now: number,
-): number {
+): number | Refusal {
   const found = draft.state.tasks.find((task) => task.task_id === task_id);
-  if (!found) throw new Refusal("task_not_found");
-  if (found.status !== "in_progress") throw new Refusal("task_not_in_progress");
-  if (found.claimed_by_id !== by.id) throw new Refusal("task_not_claimed_by_caller");
+  if (found === undefined) return new Refusal("task_not_found");
+  if (found.status !== "in_progress") return new Refusal("task_not_in_progress");
+  if (found.claimed_by_id !== by.id) return new Refusal("task_not_claimed_by_caller");
   draft.state = {
     ...draft.state,
     tasks: draft.state.tasks.map((task) =>
@@ -417,17 +415,17 @@ function settle(
 ): void {
   // The members of an earlier swarm of this session are gone, and so are their workers.
   const found = draft.state.members.find((member) => member.pending?.effect_id === effectId);
-  if (!found?.pending) return;
+  if (found?.pending == null) return;
   const { through } = found.pending;
   const applied = outcome === "applied";
   const text = (value: Json | undefined) => (typeof value === "string" ? value : null);
   const error = applied
     ? null
-    : (text(result?.error) ?? `the host reported the outcome ${outcome}`);
-  const member = updateMember(draft, found.member_id, now, (was) => ({
+    : (text(result?.["error"]) ?? `the host reported the outcome ${outcome}`);
+  const member = updateMember(draft, found, now, (was) => ({
     pending: null,
-    worker_id: was.worker_id ?? text(result?.worker_id),
-    session_id: was.session_id ?? text(result?.session_id),
+    worker_id: was.worker_id ?? text(result?.["worker_id"]),
+    session_id: was.session_id ?? text(result?.["session_id"]),
     // Messages a refused wake named stay on the board for the member to read.
     delivered_seq: Math.max(was.delivered_seq, through),
     error,
@@ -439,31 +437,38 @@ function settle(
   if (found.worker_id === null && !live(member)) stopWorker(draft, member, opId, true);
 }
 
-function apply(draft: Draft, input: SwarmInput, opId: string, now: number): SwarmResult {
+function apply(
+  draft: Draft,
+  input: Exclude<SwarmInput, { type: "matrix.effect" }>,
+  opId: string,
+  now: number,
+): SwarmResult | Refusal | Error {
   const done = (more: Partial<SwarmResult> = {}): SwarmResult => ({
     op: opId,
     action: input.type,
     ...more,
   });
   if (draft.state.state !== "active" && input.type !== "read" && input.type !== "kill")
-    throw new Refusal("swarm_not_active");
+    return new Refusal("swarm_not_active");
   switch (input.type) {
     case "add":
       return addMembers(draft, input, opId, now);
     case "title":
       draft.state = { ...draft.state, title: input.title };
       return done();
-    case "plan":
-      addTasks(draft, input.tasks, now);
+    case "plan": {
+      const refusal = addTasks(draft, input.tasks, now);
+      if (refusal !== undefined) return refusal;
       draft.state = { ...draft.state, plan: input.plan };
       return done();
+    }
     case "post": {
       const seq = post(draft, input.by, input.channel, input.body, input.mentions, now);
       if (input.by.kind !== "worker") {
         const named = draft.state.messages.at(-1)?.mentions ?? [];
         for (const member of draft.state.members)
           if (member.held && named.includes(member.name))
-            updateMember(draft, member.member_id, now, () => ({ held: false }));
+            updateMember(draft, member, now, () => ({ held: false }));
       }
       return done({ seq });
     }
@@ -479,30 +484,42 @@ function apply(draft: Draft, input: SwarmInput, opId: string, now: number): Swar
     }
     case "claim":
       return done({ task_id: claim(draft, input.by, input.channel, now) });
-    case "complete":
-      return done({ task_id: input.task_id, seq: complete(draft, input, now) });
+    case "complete": {
+      const seq = complete(draft, input, now);
+      return seq instanceof Refusal ? seq : done({ task_id: input.task_id, seq });
+    }
     case "hold": {
-      const member = updateMember(draft, input.member_id, now, () => ({ held: true }));
+      const found = draft.state.members.find((other) => other.member_id === input.member_id);
+      if (found === undefined) return new Refusal("member_not_found");
+      const member = updateMember(draft, found, now, () => ({ held: true }));
       stopWorker(draft, member, opId, false);
       return done({ members: [input.member_id] });
     }
-    case "resume":
-      updateMember(draft, input.member_id, now, () => ({ held: false }));
-      return done({ members: [input.member_id] });
-    case "model":
-      updateMember(draft, input.member_id, now, (was) => ({
+    case "resume": {
+      const found = draft.state.members.find((other) => other.member_id === input.member_id);
+      if (found === undefined) return new Refusal("member_not_found");
+      const member = updateMember(draft, found, now, () => ({ held: false }));
+      return done({ members: [member.member_id] });
+    }
+    case "model": {
+      const found = draft.state.members.find((other) => other.member_id === input.member_id);
+      if (found === undefined) return new Refusal("member_not_found");
+      const member = updateMember(draft, found, now, (was) => ({
         agent: { ...was.agent, model: input.model },
       }));
-      return done({ members: [input.member_id] });
+      return done({ members: [member.member_id] });
+    }
     case "kill": {
-      const member = updateMember(draft, input.member_id, now, () => ({ status: "stopped" }));
+      const found = draft.state.members.find((other) => other.member_id === input.member_id);
+      if (found === undefined) return new Refusal("member_not_found");
+      const member = updateMember(draft, found, now, () => ({ status: "stopped" }));
       stopWorker(draft, member, opId, true);
       return done({ members: [input.member_id] });
     }
     case "close":
       for (const member of draft.state.members) {
         stopWorker(draft, member, opId, true);
-        if (live(member)) updateMember(draft, member.member_id, now, () => ({ status: "stopped" }));
+        if (live(member)) updateMember(draft, member, now, () => ({ status: "stopped" }));
       }
       draft.state = {
         ...draft.state,
@@ -514,7 +531,7 @@ function apply(draft: Draft, input: SwarmInput, opId: string, now: number): Swar
       };
       return done();
     default:
-      throw new Error("Unknown swarm input");
+      return new Error("Unknown swarm input");
   }
 }
 
@@ -534,15 +551,15 @@ export function proposeSwarm(
   if (input.type === "matrix.effect") {
     settle(draft, input.payload, opId, now);
   } else {
-    let result: SwarmResult;
-    try {
-      result = apply(draft, input, opId, now);
+    let result = apply(draft, input, opId, now);
+    if (result instanceof Error) throw result;
+    if (!(result instanceof Refusal)) {
       while (draft.state.messages.length > 1 && size(draft.state) > MAX_STATE_BYTES)
         draft.state = { ...draft.state, messages: draft.state.messages.slice(1) };
-      if (size(draft.state) > MAX_STATE_BYTES) throw new Refusal("swarm_too_large");
-    } catch (refusal) {
-      if (!(refusal instanceof Refusal)) throw refusal;
-      error = refusal.message;
+      if (size(draft.state) > MAX_STATE_BYTES) result = new Refusal("swarm_too_large");
+    }
+    if (result instanceof Refusal) {
+      error = result.code;
       draft = { state, effects: [] };
       result = { op: opId, action: input.type, error };
     }

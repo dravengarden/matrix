@@ -53,6 +53,7 @@ use crate::{
 mod account;
 mod delegation;
 mod editing;
+mod held_prompts;
 mod holds;
 mod trash;
 mod wakeups;

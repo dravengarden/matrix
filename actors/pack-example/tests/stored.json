@@ -1,0 +1,46 @@
+{
+  "component": "pack-example",
+  "prefix": "example:",
+  "active": "efb8556657b38c86cb63f406b027ede8068f862fad5100d52d4d70961bedceae",
+  "previous": "efb8556657b38c86cb63f406b027ede8068f862fad5100d52d4d70961bedceae",
+  "baseline": "efb8556657b38c86cb63f406b027ede8068f862fad5100d52d4d70961bedceae",
+  "previousHost": "efb8556657b38c86cb63f406b027ede8068f862fad5100d52d4d70961bedceae",
+  "rows": [
+    {
+      "kind": "state",
+      "body": {
+        "count": 1
+      }
+    },
+    {
+      "kind": "queued",
+      "body": {
+        "nowMs": 12
+      }
+    },
+    {
+      "kind": "parked",
+      "body": {
+        "nowMs": 20
+      }
+    },
+    {
+      "kind": "openEffect",
+      "body": {
+        "count": 2
+      }
+    },
+    {
+      "kind": "report",
+      "body": {
+        "nowMs": 42
+      }
+    },
+    {
+      "kind": "wake",
+      "body": {
+        "nowMs": 43
+      }
+    }
+  ]
+}

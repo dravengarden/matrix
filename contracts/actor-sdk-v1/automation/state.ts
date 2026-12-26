@@ -12,27 +12,27 @@ export type Automation = {
   readonly id: string;
   readonly owner_user_id: string;
   readonly slug: string;
-  title: string;
-  description: string;
-  state: AutomationPhase;
-  circuit_open_latched: boolean;
-  active_revision_id: string | null;
-  pending_revision_id: string | null;
+  readonly title: string;
+  readonly description: string;
+  readonly state: AutomationPhase;
+  readonly circuit_open_latched: boolean;
+  readonly active_revision_id: string | null;
+  readonly pending_revision_id: string | null;
   /** Why the pending revision can never be approved and must be staged again. */
-  restage_reason: string | null;
-  last_run_id: string | null;
-  pause_epoch: number;
-  schedule_anchor_ms: number | null;
-  last_scheduled_slot_ms: number | null;
-  next_slot_at_ms: number | null;
-  next_due_at_ms: number | null;
-  consecutive_failures: number;
-  last_manual_run_at_ms: number | null;
-  state_version: number;
-  state_digest: string;
+  readonly restage_reason: string | null;
+  readonly last_run_id: string | null;
+  readonly pause_epoch: number;
+  readonly schedule_anchor_ms: number | null;
+  readonly last_scheduled_slot_ms: number | null;
+  readonly next_slot_at_ms: number | null;
+  readonly next_due_at_ms: number | null;
+  readonly consecutive_failures: number;
+  readonly last_manual_run_at_ms: number | null;
+  readonly state_version: number;
+  readonly state_digest: string;
   readonly created_at_ms: number;
-  updated_at_ms: number;
-  archived_at_ms: number | null;
+  readonly updated_at_ms: number;
+  readonly archived_at_ms: number | null;
 };
 
 /** The facts rules need. The text of a revision lives in its own actor. */
@@ -40,17 +40,17 @@ export type Revision = {
   readonly id: string;
   readonly automation_id: string;
   readonly owner_user_id: string;
-  revision_seq: number;
-  approval_status: "pending" | "approved" | "rejected" | "superseded";
+  readonly revision_seq: number;
+  readonly approval_status: "pending" | "approved" | "rejected" | "superseded";
   readonly definition_digest: string;
   readonly context_tree_digest: string;
   readonly execution_machine_id: string;
   readonly runtime_machine_id: string;
   readonly provider_account_id: string | null;
-  approved_by_user_id: string | null;
-  approved_at_ms: number | null;
-  rejected_by_user_id: string | null;
-  rejected_at_ms: number | null;
+  readonly approved_by_user_id: string | null;
+  readonly approved_at_ms: number | null;
+  readonly rejected_by_user_id: string | null;
+  readonly rejected_at_ms: number | null;
   readonly created_at_ms: number;
   /** Fields only the host reads. */
   readonly [key: string]: Json;
@@ -88,33 +88,33 @@ export type Run = {
   readonly provider_account_id: string;
   readonly execution_machine_id: string;
   readonly runtime_machine_id: string;
-  session_id: string | null;
-  active_turn_id: string | null;
-  worker_epoch: string | null;
-  command_id: string | null;
-  provider_generation_digest: string | null;
-  target_executor_digest: string | null;
-  workspace_incarnation_id: string | null;
-  state: RunPhase;
-  deferred_until_ms: number | null;
-  defer_expires_at_ms: number | null;
-  defer_attempts: number;
-  defer_reason: string | null;
-  base_state_version: number;
-  committed_state_version: number | null;
-  state_disposition: string | null;
-  malformed_outcome_attempted: boolean;
-  headline: string | null;
-  unstructured: boolean;
-  error_code: string | null;
-  error_detail: string | null;
-  stop_requested_at_ms: number | null;
-  stop_reason: string | null;
-  seen_at_ms: number | null;
+  readonly session_id: string | null;
+  readonly active_turn_id: string | null;
+  readonly worker_epoch: string | null;
+  readonly command_id: string | null;
+  readonly provider_generation_digest: string | null;
+  readonly target_executor_digest: string | null;
+  readonly workspace_incarnation_id: string | null;
+  readonly state: RunPhase;
+  readonly deferred_until_ms: number | null;
+  readonly defer_expires_at_ms: number | null;
+  readonly defer_attempts: number;
+  readonly defer_reason: string | null;
+  readonly base_state_version: number;
+  readonly committed_state_version: number | null;
+  readonly state_disposition: string | null;
+  readonly malformed_outcome_attempted: boolean;
+  readonly headline: string | null;
+  readonly unstructured: boolean;
+  readonly error_code: string | null;
+  readonly error_detail: string | null;
+  readonly stop_requested_at_ms: number | null;
+  readonly stop_reason: string | null;
+  readonly seen_at_ms: number | null;
   readonly created_at_ms: number;
-  started_at_ms: number | null;
-  finished_at_ms: number | null;
-  updated_at_ms: number;
+  readonly started_at_ms: number | null;
+  readonly finished_at_ms: number | null;
+  readonly updated_at_ms: number;
 };
 
 export type Challenge = {
@@ -131,9 +131,9 @@ export type Challenge = {
   readonly operation_id: string;
   readonly browser_session_id: string | null;
   readonly token_sha256: string;
-  state: "pending" | "consumed";
+  readonly state: "pending" | "consumed";
   readonly expires_at_ms: number;
-  consumed_at_ms: number | null;
+  readonly consumed_at_ms: number | null;
   readonly created_at_ms: number;
 };
 
@@ -161,20 +161,20 @@ export type Result = {
 };
 
 export type AutomationState = {
-  automation: Automation;
-  revisions: Revision[];
+  readonly automation: Automation;
+  readonly revisions: readonly Revision[];
   /** Oldest first. */
-  runs: Run[];
-  challenges: Challenge[];
-  fences: Fence[];
-  receipts: Receipt[];
-  results: Result[];
+  readonly runs: readonly Run[];
+  readonly challenges: readonly Challenge[];
+  readonly fences: readonly Fence[];
+  readonly receipts: readonly Receipt[];
+  readonly results: readonly Result[];
   /** The latest wake asked for, so that an older one does nothing. */
-  wake_at_ms: number | null;
+  readonly wake_at_ms: number | null;
 };
 
 /** `automation:index` names every automation; states are never deleted. */
-export type IndexState = { ids: string[] };
+export type IndexState = { readonly ids: readonly string[] };
 
 /** The text of a revision or of a run's report. Null once dropped. */
-export type BodyState = { body: Json };
+export type BodyState = { readonly body: Json };

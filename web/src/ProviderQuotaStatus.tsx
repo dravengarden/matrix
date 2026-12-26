@@ -6,6 +6,7 @@ import { lowPriorityInterval } from "./network/bandwidth";
 import type { Status } from "./protocol";
 import { useProviderCatalog } from "./providerCatalog";
 import { providerName } from "./providerPresentation";
+import { HeldPromptsStatus } from "./HeldPromptsStatus";
 import { AccountParkedStatus } from "./SessionAccountControl";
 import { loadUsageSnapshot, requestUsageRefresh, useProviderQuotaSlice } from "./useSessionMetaStore";
 import { useSubscriptionAccounts } from "./subscriptionAccounts";
@@ -107,6 +108,7 @@ export function ProviderQuotaStatus({
   const parked = (
     <>
       <AccountParkedStatus sessionId={sessionId} desktop={desktop} />
+      <HeldPromptsStatus sessionId={sessionId} desktop={desktop} />
       <MissingResultStatus sessionId={sessionId} status={status} desktop={desktop} />
     </>
   );
