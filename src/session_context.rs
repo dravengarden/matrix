@@ -571,7 +571,7 @@ pub fn renewal_preamble(hub: &crate::core::Hub, id: &str) -> Option<String> {
 }
 
 /// The preamble text of a renewal record, pending or not.
-fn renewal_text(id: &str, rollover: &crate::context_rollover::Rollover) -> String {
+pub(crate) fn renewal_text(id: &str, rollover: &crate::context_rollover::Rollover) -> String {
     let source = serde_json::to_string(&[Source {
         session_id: id.to_owned(),
         before: rollover.before,

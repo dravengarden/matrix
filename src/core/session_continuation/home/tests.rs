@@ -81,6 +81,7 @@ fn every_commit_of_a_move_and_return_survives_a_restart() -> Result<()> {
                 w.core::<SessionTables, _>(|tx| {
                     let rows = AT.read(tx)?;
                     assert_eq!(rows.fork()?.unwrap().state, ForkState::Forked);
+                    assert_eq!(by_operation(tx, "a", "fork")?.unwrap().0, "s");
                     let mut context = rows.context()?;
                     context.revision = 2;
                     context.applied_revision = 2;
@@ -204,4 +205,92 @@ fn fence_covers_renames_and_unsettled_receipts_never_move() -> Result<()> {
         assert_eq!(recover(&mut w, &mut main)?, Place::Main);
     }
     Ok(())
+}
+
+#[test]
+fn renewal_joins_the_binding_commit_and_cannot_repeat_a_prompt() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut w = writer(dir.path());
+    let mut main = main_db(&dir.path().join("main"))?;
+    main.execute("DELETE FROM settings WHERE key='session_fork:s'", [])?;
+    initialize(&mut w)?;
+    commit(&mut main, |tx| begin(tx, AT, "first"))?;
+    w.core::<SessionTables, _>(|tx| import(tx, &main, AT))?;
+    assert_eq!(recover(&mut w, &mut main)?, Place::Actor);
+    let before = w.core::<SessionTables, _>(|tx| AT.read(tx))?;
+    let mut renewal = Renewal {
+        session: "s",
+        cmid: "message",
+        native: "thread",
+        revision: 7,
+        at_ms: 100,
+        rollover: crate::context_rollover::Rollover {
+            before: 10,
+            idle_ms: 900,
+            context_used: 80000,
+            digest: Default::default(),
+        },
+    };
+    let refused = w.core::<SessionTables, _>(|tx| {
+        AT.renew(tx, &before, &renewal, |_, _, _| {
+            anyhow::bail!("binding changed")
+        })
+    });
+    assert!(refused.is_err());
+    let mut marker = None;
+    w.core::<SessionTables, _>(|tx| {
+        assert_eq!(AT.read(tx)?, before);
+        AT.renew(tx, &before, &renewal, |_, expected, row| {
+            assert_eq!(expected.revision, 7);
+            marker = Some(row);
+            Ok(())
+        })
+    })?;
+    drop(w);
+    let mut w = writer(dir.path());
+    w.core::<SessionTables, _>(|tx| {
+        let mut log = vec![marker.unwrap()];
+        assert!(AT.preamble(tx, &log, true)?.is_some());
+        log.push(Envelope {
+            session_id: "s".into(),
+            seq: 11,
+            cmid: None,
+            event: crate::core::Event::Update {
+                update: json!({"sessionUpdate":"agent_message_chunk"}),
+            },
+        });
+        assert!(AT.preamble(tx, &log, true)?.is_none());
+        let current = AT.read(tx)?;
+        assert!(
+            AT.renew(tx, &current, &renewal, |_, _, _| panic!(
+                "repeated boundary"
+            ))
+            .is_err()
+        );
+        session_rows::prompt_leaves(
+            tx,
+            session_rows::PromptKey {
+                session: "s",
+                generation: 1,
+                epoch: 1,
+            },
+            &session_rows::NewPrompt {
+                item: "item",
+                cmid: Some("message"),
+                origin: "{}",
+                sender: "{}",
+                effect_id: "effect",
+            },
+            100,
+        )?;
+        renewal.rollover.before = 12;
+        assert!(
+            AT.renew(tx, &current, &renewal, |_, _, _| panic!(
+                "repeated dispatch"
+            ))
+            .is_err()
+        );
+        assert_eq!(AT.read(tx)?, current);
+        Ok(())
+    })
 }

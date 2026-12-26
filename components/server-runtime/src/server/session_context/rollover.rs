@@ -11,6 +11,7 @@
 //! ([`crate::session_context::renewal_preamble`]), so no prompt identity has
 //! to be bound in advance.
 use super::*;
+pub mod home;
 use crate::context_rollover::{Policy, Rollover};
 use crate::logs::wait_cache::{self, Fields};
 use crate::store::eval_facts::capture::{

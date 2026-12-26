@@ -8,6 +8,7 @@ use crate::session_context::{Context, Delivery, Injection, Link, NextAgent, Sour
 pub(in crate::server) mod cancel;
 pub mod changing;
 pub(super) mod fork;
+pub use fork::home as fork_home;
 pub(super) mod inheritance;
 pub mod lineage;
 pub mod passing;

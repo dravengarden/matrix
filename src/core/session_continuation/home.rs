@@ -144,3 +144,145 @@ impl At<'_> {
         Ok(())
     }
 }
+
+use crate::core::rule_inputs::{rule_row, rule_rows};
+use crate::matrix_session_rules::transcript;
+use crate::model::Envelope;
+
+/// The queue and binding participants have already closed admission. A
+/// rollover never submits the prompt. Its existing dispatch keeps ownership.
+pub struct Renewal<'a> {
+    pub session: &'a str,
+    pub cmid: &'a str,
+    pub native: &'a str,
+    pub revision: u64,
+    pub at_ms: i64,
+    pub rollover: crate::context_rollover::Rollover,
+}
+
+impl At<'_> {
+    /// The binding participant checks revision, native ID, dormancy and
+    /// next_seq, appends the marker, fences the native ID and clears usage and
+    /// legacy delegation in this same transaction. An error aborts the turn.
+    pub fn renew(
+        self,
+        tx: &Tx<'_>,
+        before: &Rows,
+        renewal: &Renewal<'_>,
+        reset: impl FnOnce(&Tx<'_>, &Renewal<'_>, Envelope) -> Result<()>,
+    ) -> Result<()> {
+        let mut context = before.context()?;
+        ensure!(
+            !context.pending() && before.fork()?.is_none(),
+            "context held"
+        );
+        let cut = renewal.rollover.before;
+        ensure!(
+            self.session == renewal.session
+                && !renewal.native.is_empty()
+                && !renewal.cmid.is_empty()
+                && cut > 0
+                && context.rollover.as_ref().is_none_or(|old| old.before < cut),
+            "stale renewal"
+        );
+        ensure!(
+            !session_rows::used(tx, self.session, renewal.cmid, session_rows::Use::Ever)?,
+            "the prompt may have left"
+        );
+        context.rollover = Some(renewal.rollover.clone());
+        self.change(tx, before, &context)?;
+        let marker = Envelope {
+            session_id: self.session.to_owned(),
+            seq: cut,
+            event: crate::core::context_rollover::renewal_marker(
+                renewal.at_ms,
+                cut,
+                renewal.rollover.idle_ms,
+                renewal.rollover.context_used,
+            ),
+            cmid: None,
+        };
+        reset(tx, renewal, marker)
+    }
+
+    /// Use the same history rules for restored and newly committed receipts.
+    pub fn preamble(
+        self,
+        db: &Connection,
+        log: &[Envelope],
+        complete: bool,
+    ) -> Result<Option<String>> {
+        let Some(rollover) = self.read(db)?.context()?.rollover else {
+            return Ok(None);
+        };
+        ensure!(
+            log.iter().all(|row| row.session_id == self.session),
+            "wrong transcript"
+        );
+        Ok(
+            transcript::renewal_pending(log.iter().map(rule_row), complete, rollover.before)
+                .then(|| crate::session_context::renewal_text(self.session, &rollover)),
+        )
+    }
+}
+
+/// A retry consults moved destinations too, before reserving a new one.
+/// A destination on its way back is not absent.
+pub fn by_operation(
+    db: &Connection,
+    source: &str,
+    operation: &str,
+) -> Result<Option<(String, ForkRecord)>> {
+    let found: Option<(String, u64, String)> = db
+        .query_row(
+            "SELECT session,owner,generation FROM core_session_context_rows
+         WHERE fork IS NOT NULL AND json_extract(fork,'$.source_session_id')=?
+         AND json_extract(fork,'$.operation')=?",
+            [source, operation],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    let Some((id, owner, generation)) = found else {
+        return Ok(None);
+    };
+    let at = At {
+        session: &id,
+        owner,
+        generation: &generation,
+    };
+    let record = at.read(db)?.fork()?.context("missing fork")?;
+    Ok(Some((id, record)))
+}
+
+/// Source capture under the lineage pin. The caller supplies the complete
+/// current history. No fallback to a newer boundary if the answer is missing.
+pub fn fork_cut(
+    id: &str,
+    log: &[Envelope],
+    message: Option<&str>,
+    running: bool,
+) -> Result<(u64, Option<String>)> {
+    ensure!(
+        log.iter().all(|row| row.session_id == id)
+            && log.windows(2).all(|pair| pair[0].seq < pair[1].seq),
+        "wrong transcript"
+    );
+    let rows = rule_rows(log);
+    let after = |row: &Envelope| row.seq.checked_add(1).context("history exhausted");
+    let Some(mid) = message else {
+        ensure!(!running, "a turn is running");
+        return Ok((
+            after(log.last().context("no history")?)?,
+            transcript::last_answer(rows.into_iter(), false).map(str::to_owned),
+        ));
+    };
+    ensure!(
+        transcript::fork_point(&rows, mid, true, running) == crate::core::ForkPoint::Completed,
+        "not a completed answer"
+    );
+    let cut = match transcript::turn_cut(&rows, mid).context("missing end of turn")? {
+        transcript::Cut::After(i) => after(&log[i])?,
+        transcript::Cut::Before(i) => log[i].seq,
+    };
+    Ok((cut, None))
+}
