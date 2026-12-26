@@ -27,7 +27,7 @@ pub(super) trait Operations {
     fn operation(tx: &Tx<'_>, owner: &str, id: &str) -> Result<Option<(String, String)>>;
     fn insert(tx: &Tx<'_>, owner: &str, id: &str, hash: &str, result: &str) -> Result<()>;
     fn replace(tx: &Tx<'_>, owner: &str, id: &str, before: &str, result: &str) -> Result<()>;
-    fn remove_retirement(tx: &Tx<'_>, owner: &str, slot: &str, hash: &str) -> Result<()>;
+    fn confirm_retirement(tx: &Tx<'_>, owner: &str, slot: &str, hash: &str) -> Result<()>;
 }
 
 pub(super) const GROUP: [&str; 6] = [
@@ -53,10 +53,21 @@ pub(super) fn reconcile(kept: &mut Rows, other: &Rows) -> Result<()> {
     Ok(())
 }
 
+// Serde's message can quote a stored field or value. Keep the category
+// and position for diagnosis without including any account data.
+fn invalid_json(reason: &str, error: &serde_json::Error) -> anyhow::Error {
+    anyhow::anyhow!(
+        "{reason}: {:?} at {}:{}",
+        error.classify(),
+        error.line(),
+        error.column()
+    )
+}
+
 fn registry<O: Operations>(tx: &Tx<'_>, owner: &str) -> Result<Registry> {
     let (revision, raw) = O::registry(tx, owner)?.context("account_unavailable")?;
     let registry: Registry =
-        serde_json::from_str(&raw).map_err(|_| anyhow::anyhow!("unreadable registry"))?;
+        serde_json::from_str(&raw).map_err(|error| invalid_json("unreadable registry", &error))?;
     ensure!(
         registry.revision == revision && revision >= 0,
         "registry changed"
@@ -97,7 +108,7 @@ pub(super) fn shares(db: &Connection, owner: &str) -> Result<Shares> {
                 .as_deref()
                 .map(serde_json::from_str)
                 .transpose()
-                .map_err(|_| anyhow::anyhow!("browser_share_reset_pending"))?,
+                .map_err(|error| invalid_json("browser_share_reset_pending", &error))?,
         });
     }
     let mut query = db.prepare(
@@ -493,7 +504,7 @@ pub(super) fn pending(
     Ok(false)
 }
 
-pub(super) fn begin_reset(
+pub(super) fn begin_profile_reset(
     tx: &Tx<'_>,
     owner: &str,
     (id, revision): (&str, i64),
@@ -618,7 +629,7 @@ fn remove_profile<O: Operations>(
     }
     let slot = retirement_slot(key, machine);
     if let Some((hash, _)) = O::operation(tx, owner, &slot)? {
-        O::remove_retirement(tx, owner, &slot, &hash)?;
+        O::confirm_retirement(tx, owner, &slot, &hash)?;
     }
     tx.execute(
         "DELETE FROM core_account_registry_browser_pending_navigations
@@ -638,8 +649,8 @@ pub(super) fn revoked<O: Operations>(
     current: impl Fn() -> bool,
 ) -> Result<()> {
     let (_, raw) = O::operation(tx, owner, operation)?.context("missing revocation")?;
-    let receipt: Value =
-        serde_json::from_str(&raw).map_err(|_| anyhow::anyhow!("unreadable revocation"))?;
+    let receipt: Value = serde_json::from_str(&raw)
+        .map_err(|error| invalid_json("unreadable revocation", &error))?;
     let machine = &evidence.machine_id;
     let report = serde_json::to_value(evidence)?;
     if let Some(old) = receipt["browser_revocations"].get(machine.as_str()) {

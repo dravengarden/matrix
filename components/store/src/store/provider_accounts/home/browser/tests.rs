@@ -53,7 +53,7 @@ impl Operations for Fake {
         );
         Ok(())
     }
-    fn remove_retirement(tx: &Tx<'_>, owner: &str, slot: &str, hash: &str) -> Result<()> {
+    fn confirm_retirement(tx: &Tx<'_>, owner: &str, slot: &str, hash: &str) -> Result<()> {
         ensure!(tx.execute("DELETE FROM core_account_registry_provider_account_operations WHERE owner_user_id=? AND operation_id=? AND request_hash=?",
             [owner,slot,hash])?==1,"changed retirement");
         Ok(())
@@ -170,7 +170,7 @@ async fn shared_profile_reset_keeps_the_fence_until_confirmation() -> Result<()>
             );
             assert!(admitted.record_navigation::<Fake>(tx, &request(&key))?);
             let reset = |revision| {
-                begin_reset(
+                begin_profile_reset(
                     tx,
                     OWNER,
                     (&id, revision),
