@@ -417,3 +417,41 @@ async fn restored_parent_requires_an_explicit_recorded_generation_choice() {
         1
     );
 }
+
+#[tokio::test]
+async fn recorded_main_choice_only_resumes_with_the_exact_store_mark() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::new(dir.path()).await;
+    host.transfer(Home).await;
+    let older = dir.path().join("older.sqlite");
+    host.db
+        .execute("VACUUM INTO ?", [older.to_str().unwrap()])
+        .unwrap();
+    host.transfer(Main).await;
+    host.transfer(Home).await;
+    let previous = host.store.mark(&key("a")).await.unwrap().unwrap();
+    let chosen = format!("main:{}", uuid::Uuid::new_v4().simple());
+    let decision =
+        serde_json::json!({"previous":previous,"ledger":null,"chosen":chosen,"at_ms":123});
+    // The ledger committed a choice. A different restored Store must not
+    // inherit it, even when it has identical observations for this parent.
+    host.ledger
+        .core::<Observations, _>(WriteClass::Control, move |tx| {
+            clear_rows(tx, "a")?;
+            tx.execute(
+                "UPDATE core_observations_moved SET mark=? WHERE session_id='a'",
+                [&chosen],
+            )?;
+            tx.execute(
+                "INSERT INTO core_observations_pending VALUES('a',?)",
+                [format!("keep:{decision}")],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let other = open_store(&older).await;
+    assert!(other.observation_snapshot(&host.ledger, "a").await.is_err());
+    assert_eq!(other.mark(&decision_key("a")).await.unwrap(), None);
+    assert_eq!(host.read().await.unwrap(), None);
+}
