@@ -514,6 +514,19 @@ mod tests {
         store.execute_for_test(&subagent("never")).await.unwrap();
         assert!(stop().await);
 
+        let runtime = RemoteRuntime::for_test(state.hub.clone(), Vec::new());
+        runtime.connect_for_test();
+        runtime.await_inventory_for_test(false);
+        let machine = here.machine_id.clone();
+        state.runtime_router.install(machine, Arc::clone(&runtime));
+        // This Machine answers the stop of a worker at once.
+        let there = Arc::clone(&runtime);
+        let answers = tokio::spawn(async move {
+            loop {
+                there.answer_stops_for_test(true).await;
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        });
         store.execute_for_test(&subagent("here")).await.unwrap();
         assert!(!stop().await, "nothing says where its tools are");
         assert!(state.hub.session_info("here").is_some());
@@ -557,18 +570,8 @@ mod tests {
         let (ended, ()) = tokio::join!(stop(), closed());
         assert!(!ended, "the Machine of its worker is not connected");
         assert!(state.hub.session_info("here").is_some());
-        let runtime = RemoteRuntime::for_test(state.hub.clone(), Vec::new());
-        runtime.connect_for_test();
-        runtime.await_inventory_for_test(false);
         let near = "near".to_owned();
         state.runtime_router.install(near, Arc::clone(&runtime));
-        // The Machine answers the stop of the worker as soon as it is there.
-        let answers = tokio::spawn(async move {
-            loop {
-                runtime.answer_stops_for_test(true).await;
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        });
         let (ended, ()) = tokio::join!(stop(), closed());
         assert!(ended);
         answers.abort();
