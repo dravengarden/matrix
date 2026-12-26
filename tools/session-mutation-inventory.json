@@ -707,6 +707,7 @@
     "call:move_notifications": 1,
     "call:move_pins": 1,
     "call:move_receipts": 1,
+    "call:move_to_home": 1,
     "call:settle_catalog": 1,
     "call:settle_pins": 1
   },
@@ -3461,6 +3462,10 @@
     "main:insert into:quota_pools:Store::provision_or_reuse_custom_account:593b168fad41ad1d": 2,
     "main:update:provider_accounts:Store::provision_or_reuse_custom_account:8f154d302cfbf30b": 2
   },
+  "components/store/src/store/supply/home.rs": {
+    "call:move_domain": 1,
+    "call:write_main": 1
+  },
   "components/store/src/store/task_notifications.rs": {
     "call:record_occurrence_inserted": 1,
     "main:insert into:notification_intents:INSERT_INTENT:246010a97fd2515e": 1,
@@ -4986,6 +4991,10 @@
     "main:insert into:offerings:Store::ingest_catalog_offerings:2c9dba07082247a5": 1,
     "main:insert into:custom_endpoints:Store::bind_custom_endpoint:41902ed1ea5faa50": 1,
     "main:insert into:providers:Store::bind_custom_endpoint:32a761cb5cb7ddf4": 1
+  },
+  "components/store/src/store/supply/home/rows.rs": {
+    "main:delete from:{table}:replace:d682d1eaf2d7e902": 1,
+    "main:insert into:{table}:replace:c1f56d9fb1de52cf": 1
   },
   "components/store/src/store/supply/tool_grants.rs": {
     "main:insert into:specialized_tool_grants:Store::issue_tool_grant:2a5328e7d6c1e3d7": 1,
