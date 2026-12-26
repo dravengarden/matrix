@@ -34,6 +34,7 @@
     "ordering:sessions": 1
   },
   "components/server-accounts/src/server/provider_accounts/controls/claude_restore.rs": {
+    "call:settle_holds": 2,
     "ordering:sessions": 1
   },
   "components/server-accounts/src/server/provider_accounts/controls/logout.rs": {
@@ -701,6 +702,10 @@
     "call:move_receipts": 1,
     "call:settle_catalog": 1,
     "call:settle_pins": 1
+  },
+  "components/server-runtime/src/server/home_domains/doubts.rs": {
+    "call:settle_holds": 1,
+    "call:settle_machines": 1
   },
   "components/server-runtime/src/server/library.rs": {
     "call:begin_archive": 1,
@@ -1624,6 +1629,10 @@
   "components/store/src/store/account_controls/ledger.rs": {
     "call:move_domain": 1
   },
+  "components/store/src/store/account_controls/ledger/settle.rs": {
+    "sql:insert_into:provider_account_controls": 1,
+    "sql:insert_into:provider_account_fences": 1
+  },
   "components/store/src/store/account_reset_schedules.rs": {
     "sql:delete_from:provider_account_reset_schedules": 2,
     "sql:insert_into:provider_account_reset_schedules": 1,
@@ -1897,11 +1906,17 @@
     "call:note_found": 2,
     "call:set_mark": 4,
     "call:set_marks": 2,
-    "call:set_moved_mark": 8,
+    "call:set_moved_mark": 7,
     "call:write_main": 1
   },
   "components/store/src/store/ledger_place/fits.rs": {
     "call:set_marks": 1
+  },
+  "components/store/src/store/ledger_place/settle.rs": {
+    "call:note_found": 1,
+    "call:set_moved_mark": 1,
+    "call:settle_on_home": 1,
+    "call:settle_on_main": 1
   },
   "components/store/src/store/ledger_place/together_back.rs": {
     "call:note_end": 1,

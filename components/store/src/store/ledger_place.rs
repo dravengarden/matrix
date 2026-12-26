@@ -28,7 +28,10 @@ use crate::{
 };
 
 mod fits;
+mod settle;
 mod together_back;
+pub use settle::Keep;
+pub(in crate::store) use settle::Settle;
 pub(in crate::store) use together_back::{Back, Table, with};
 
 /// The reserved owner of the marks in `agent_api_operations`, one row for each
@@ -45,7 +48,7 @@ const DROP_MARK: &str = "DELETE FROM agent_api_operations \
 pub(in crate::store) const MOVING: &str = "moving";
 /// The main Store knows of no move, but a start could not tell. Only a domain with
 /// `GUARDED` tables leaves this mark. No ledger takes it back: another one, or an
-/// older copy, can also be read. A person does, see `no_move_took_place`.
+/// older copy, can also be read. A person does, see `settle`.
 pub(in crate::store) const UNREADABLE: &str = "unreadable";
 const MOVED: &str = "moved";
 
@@ -64,6 +67,8 @@ pub(in crate::store) trait Domain: CoreTables + Sized {
     /// not in a transaction of another domain. A start that finds the domain anywhere
     /// but there guards them in the commit that writes the mark.
     const GUARDED: &'static [&'static str] = &[];
+    /// What shows a person how to settle it once its place is in doubt.
+    const COMMAND: &'static str = "";
     /// Those that only move together with it, and itself. See `fit_together`.
     const TOGETHER: &'static [&'static str] = &[];
     /// All rows that move.
@@ -273,6 +278,8 @@ impl Order {
 pub(in crate::store) struct Place<D> {
     source: RwLock<Source>,
     ledger: Opened,
+    /// Where a start has looked for the ledger.
+    looked: std::sync::Mutex<Option<PathBuf>>,
     /// Held while one request looks again, with the time of the next look.
     next_look: Mutex<Option<Instant>>,
     #[cfg(any(test, feature = "test-support"))]
@@ -285,6 +292,7 @@ impl<D> Default for Place<D> {
         Self {
             source: RwLock::new(Source::Main),
             ledger: Opened::default(),
+            looked: std::sync::Mutex::new(None),
             next_look: Mutex::new(None),
             #[cfg(any(test, feature = "test-support"))]
             order: Order::default(),
@@ -297,6 +305,15 @@ impl<D: Domain> Place<D> {
     /// Where it is, unless it moves just now.
     pub(in crate::store) fn source(&self) -> Option<tokio::sync::RwLockReadGuard<'_, Source>> {
         self.source.try_read().ok()
+    }
+
+    fn look_there(&self, home: Option<PathBuf>) {
+        *self.looked.lock().unwrap_or_else(PoisonError::into_inner) = home;
+    }
+
+    fn looked(&self) -> Option<PathBuf> {
+        let looked = self.looked.lock();
+        looked.unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     /// The open Home, once there is one.
@@ -743,35 +760,6 @@ impl Store {
         Ok(())
     }
 
-    /// A person says that no move of this domain took place, so the rows of the main
-    /// Store are the current ones. Nothing else ends the doubt that a ledger left which
-    /// could not be read. `home` is where the ledger should be.
-    ///
-    /// # Errors
-    /// When that ledger has the domain or cannot be read, when the main Store knows of
-    /// a move, and when nothing is in doubt.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(in crate::store) async fn no_move_took_place<D: Domain>(
-        &self,
-        home: PathBuf,
-    ) -> Result<()> {
-        let mut place = D::place(self).source.write().await;
-        ensure!(
-            self.moved_mark::<D>().await?.as_deref() == Some(UNREADABLE),
-            "nobody doubts where the {} are",
-            D::NAME
-        );
-        let found = spawn_blocking(move || look::<D>(&home, None)).await??;
-        ensure!(
-            !matches!(found, Some(Found::Here(_))),
-            "the Home ledger has the {}",
-            D::NAME
-        );
-        self.set_moved_mark::<D>(None).await?;
-        *place = Source::Main;
-        Ok(())
-    }
-
     /// Find out where the domain is, before anything reads it. `home` is the
     /// state directory of the configured Home. What the ledger has can be
     /// read, and written once `connect_domain` has been called.
@@ -788,13 +776,19 @@ impl Store {
     /// `never` says that the host has not run a release that could move the domain.
     async fn locate<D: Domain>(&self, home: Option<PathBuf>, never: bool) -> Result<()> {
         let mut place = D::place(self).source.write().await;
+        D::place(self).look_there(home.clone());
         *place = self.find_domain::<D>(home, never).await?;
         #[cfg(any(test, feature = "test-support"))]
         let located = &D::place(self).order.located;
         #[cfg(any(test, feature = "test-support"))]
         located.store(true, std::sync::atomic::Ordering::SeqCst);
         if let Source::Lost(reason) | Source::Unreadable { reason, .. } = &*place {
-            tracing::error!(%reason, domain = D::NAME, "a moved domain is unavailable");
+            tracing::error!(
+                %reason,
+                domain = D::NAME,
+                command = D::COMMAND,
+                "a moved domain is unavailable"
+            );
         }
         Ok(())
     }

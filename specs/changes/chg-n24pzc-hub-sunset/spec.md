@@ -5768,8 +5768,7 @@ accounts is not a part of this.
   older ledger without the holds comes back, the old rows are still complete.
 - A start that cannot read the ledger and finds no mark leaves the mark `unreadable`. No
   ledger that is found later takes it back, also not one that can be read and has no
-  holds. Only the owner does, with the answer that no move took place. Nothing asks for
-  that answer yet, and a release that can move the holds needs a way to give it.
+  holds. Only a person does, see "A person settles holds and Machines".
 - A mark that a start finds out comes in one commit with the triggers that refuse every
   change of the old rows.
 - Verified-by: `test:components/store/src/store/account_controls/ledger_tests.rs::after_a_ledger_that_could_not_be_read_only_a_person_opens_the_accounts`
@@ -5788,8 +5787,50 @@ Before a release can move them:
 3. `accounts.hold_after_restore` is on, which the owner decides, see "What the owner
    sees after a restore". If the main Store is put back to before the move and the
    ledger is gone as well, no mark is left, and only this holds the accounts.
-4. The lease of a running workflow (`workflows/reconcile.rs`) is renewed when the hold
+4. Holds or Machines that are in doubt raise an alarm for the owner, which must not
+   depend on the ledger. Today only the error in the log says so.
+5. The lease of a running workflow (`workflows/reconcile.rs`) is renewed when the hold
    cannot be read. That is so today, sends nothing by itself, and is not changed here.
+
+##### A person settles holds and Machines
+
+A restore can leave a main Store and a ledger from different times, or no ledger at all.
+Then every account is held and no Machine may connect, until a person has chosen. This
+is the same for both domains. No start asks for either of them yet, so today nothing can
+be in doubt.
+
+`matrix operator home-domains` shows `holds` or `machines` only while they are in doubt,
+also without an open Home, and the error in the log names this command. Under
+`difference` it shows both sides without keys, tokens or their hashes, what each choice
+loses, and `accept`. The choice is
+`matrix operator home-domains --domain holds --to main --accept <accept>`, or
+`--to home`, and `--domain machines` for the other one.
+
+- `accept` stands for exactly the rows that were shown. If they have changed, the choice
+  is refused.
+- If the ledger is there and cannot be read, nobody can choose. The command says that the
+  file has to be repaired, restored or put aside first.
+- If the ledger is not there, only the main Store can go on. The command says that
+  whatever was written since a move is lost, and that nobody knows of a hold or a
+  revocation of that time.
+- After either choice every named Claude account is held as after a restore. Only its
+  owner releases it, and nothing is asked of the Provider. If both sides have a state of
+  an account, of any Provider, the stricter one goes on.
+- A Machine that either side has revoked stays revoked, and a token that either side has
+  used stays used. A key is only replaced after its revocation, so a side with an older
+  key than the other one has a revoked Machine.
+- For the main Store: its rows and what the ledger protects come in one commit, with the
+  mark `unreadable`. Then the ledger loses its rows, then the mark goes. For the ledger:
+  one commit there, then the mark `moved` with its guards. A crash in between leaves the
+  domain in doubt, and nothing that protects is lost.
+- Verified-by: `test:components/store/src/store/account_controls/ledger_tests/settle_tests.rs::either_choice_keeps_the_stricter_state_and_holds_every_claude_account`
+- Verified-by: `test:components/store/src/store/account_controls/ledger_tests/settle_tests.rs::without_its_ledger_only_the_main_store_can_go_on`
+- Verified-by: `test:components/store/src/store/account_controls/ledger_tests/settle_tests.rs::a_kill_during_a_choice_opens_no_account`
+- Verified-by: `test:components/store/src/store/machines/ledger_tests/settle_tests.rs::either_choice_keeps_every_revocation_and_used_token`
+- Verified-by: `test:components/store/src/store/machines/ledger_tests/settle_tests.rs::an_older_key_is_a_revoked_one`
+- Verified-by: `test:components/store/src/store/machines/ledger_tests/settle_tests.rs::a_choice_that_breaks_off_brings_no_machine_back`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_holds.rs::a_choice_between_two_stores_releases_no_account`
+- Verified-by: `test:components/server-runtime/src/server/local_operator/tests.rs::lost_holds_are_shown_and_settled_without_a_home`
 
 ##### Who decides by a hold and commits in the main Store
 

@@ -17,6 +17,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::{sync::Mutex, task::spawn_blocking};
 
+pub mod doubts;
+
 use super::{
     actor_commands::Source, catalog, home_admission_http::HomeAdmissionHttpService,
     notifications::Deliveries, principal, work_commands,
@@ -441,6 +443,7 @@ impl HomeDomains {
             let name = serde_json::to_value(domain)?;
             domains.insert(name.as_str().unwrap_or_default().to_owned(), shown);
         }
+        domains.extend(doubts::shown(&self.parts.store).await?);
         // The parts of `work`, which move together.
         let at_start: serde_json::Map<_, _> = (self.parts.store.notice_places().await)
             .into_iter()

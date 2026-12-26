@@ -316,12 +316,15 @@ impl Store {
     /// When nobody can say where the holds are. Then every account is held.
     pub(super) async fn decide_by_holds(&self) -> Result<Deciding<'_>> {
         let stay = self.stay::<HoldTables>().await?;
-        let _unchanged = match stay.home() {
+        let unchanged = match stay.home() {
             Some(_) => Some(self.moved.hold_changes.read().await),
             // The lock of the main Store covers both.
             None => None,
         };
-        Ok(Deciding { _unchanged, stay })
+        Ok(Deciding {
+            _unchanged: unchanged,
+            stay,
+        })
     }
 
     pub async fn account_controls(&self) -> Result<Vec<Control>> {
@@ -382,11 +385,15 @@ impl Store {
         let files = file_origins(self.origins());
         let stay = self.stay::<HoldTables>().await?;
         if let Some(home) = stay.home() {
-            let registries = dispatch!(self, account_registries())?;
+            let registries = self.registries_of_owners().await?;
             let _alone = self.moved.hold_changes.write().await;
             return ledger::hold_restored(home, files, used, registries, now_ms).await;
         }
         dispatch!(self, hold_claude_after_restore(files, used, now_ms))
+    }
+
+    async fn registries_of_owners(&self) -> Result<Vec<(String, String)>> {
+        dispatch!(self, account_registries())
     }
 
     pub async fn account_fences(&self) -> Result<Vec<Fence>> {
@@ -903,6 +910,7 @@ mod tests {
             [
                 "components/store/src/store/account_controls.rs",
                 "components/store/src/store/account_controls/ledger.rs",
+                "components/store/src/store/account_controls/ledger/settle.rs",
                 "components/store/src/store/copy.rs",
             ]
         );

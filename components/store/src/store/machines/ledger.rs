@@ -21,6 +21,8 @@ use crate::{
     },
 };
 
+mod settle;
+
 pub(in crate::store) struct MachineTables;
 
 impl CoreTables for MachineTables {
@@ -156,6 +158,7 @@ impl Domain for MachineTables {
     /// ledger of that move can turn up again.
     const REPEATS: bool = true;
     const GUARDED: &'static [&'static str] = &FENCED;
+    const COMMAND: &'static str = "matrix operator home-domains";
     type Rows = Rows;
 
     fn place(store: &Store) -> &Place<Self> {
