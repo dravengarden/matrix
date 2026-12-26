@@ -666,43 +666,8 @@ impl Store {
         }
             let previous: Option<(String, String)> = sql::query_as("SELECT request_hash, document_id FROM draft_document_operations WHERE owner_user_id = $1 AND operation_id = $2")
             .bind(owner).bind(&mutation.operation_id).fetch_optional(&mut *tx).await?;
-            let rows: Vec<(String, Option<i64>, Option<i64>, Option<String>)> = sql::query_as(
-            "SELECT d.metadata, m.revision, m.trashed_at_ms, m.source_session_id FROM draft_documents d LEFT JOIN draft_document_trash_meta m ON m.owner_user_id = d.owner_user_id AND m.document_id = d.id WHERE d.owner_user_id = $1",
-        ).bind(owner).fetch_all(&mut *tx).await?;
-            let mut entries: Vec<DraftDocument> = rows
-                .into_iter()
-                .map(|(v, mrev, ts, src)| {
-                    let mut doc: DraftDocument = serde_json::from_str(&v)?;
-                    if doc.deleted && mrev == Some(doc.revision) {
-                        doc.trashed_at_ms = ts;
-                        doc.source_session_id = src;
-                    }
-                    Ok::<_, anyhow::Error>(doc)
-                })
-                .collect::<Result<_>>()?;
-            let target: Option<(String, Option<i64>, Option<i64>, Option<String>, Option<String>)> = sql::query_as(
-            "SELECT d.value, m.revision, m.trashed_at_ms, m.source_session_id, m.raw_content_json FROM draft_documents d LEFT JOIN draft_document_trash_meta m ON m.owner_user_id = d.owner_user_id AND m.document_id = d.id WHERE d.owner_user_id = $1 AND d.id = $2",
-        ).bind(owner).bind(&mutation.document_id).fetch_optional(&mut *tx).await?;
-            let mut target_raw_content: Option<String> = None;
-            if let Some((raw, mrev, ts, src, raw_blocks)) = target {
-                let mut doc: DraftDocument = serde_json::from_str(&raw)?;
-                let pre_rev = doc.revision;
-                if let Some(healed) =
-                    trash::reconcile_doc_tombstone_tx!(tx, owner, &mutation.document_id)
-                {
-                    doc.revision = doc.revision.max(healed.revision);
-                    doc.body_revision = doc.body_revision.max(healed.body_revision);
-                    doc.metadata_revision = doc.metadata_revision.max(healed.metadata_revision);
-                }
-                if doc.deleted && mrev == Some(pre_rev) {
-                    doc.trashed_at_ms = ts;
-                    doc.source_session_id = src;
-                    target_raw_content = raw_blocks;
-                }
-                if let Some(entry) = entries.iter_mut().find(|d| d.id == doc.id) {
-                    *entry = doc;
-                }
-            }
+            let (entries, target_raw_content) =
+                entries_for_change(&mut tx, owner, &mutation.document_id).await?;
             if let Some((hash, id)) = previous {
                 if hash != request_hash {
                     return Ok(DraftMutationOutcome {
@@ -775,32 +740,8 @@ impl Store {
             }
             let mut imported_folder = None;
             if let DraftResult::Applied(ref next) = result {
-                if let Some(prev) = entries.iter().find(|d| {
-                    d.id == next.id
-                        && (d.body != next.body || d.attachments != next.attachments)
-                        && d.kind == DraftKind::Document
-                }) {
-                    let newest: Option<i64> = sql::query_scalar("SELECT json_extract(value, '$.updated_at_ms') FROM draft_document_history WHERE owner_user_id = $1 AND document_id = $2 ORDER BY revision DESC LIMIT 1").bind(owner).bind(&next.id).fetch_optional(&mut *tx).await?;
-                    if keeps_snapshot(now, prev.updated_at_ms, newest) {
-                        let stored_prev = legacy_stored(prev);
-                        sql::query("INSERT INTO draft_document_history (owner_user_id, document_id, revision, value) VALUES ($1, $2, $3, $4)")
-                        .bind(owner).bind(&next.id).bind(prev.revision).bind(serde_json::to_string(&stored_prev)?).execute(&mut *tx).await?;
-                        sql::query("DELETE FROM draft_document_history WHERE owner_user_id = $1 AND document_id = $2 AND revision NOT IN (SELECT revision FROM draft_document_history WHERE owner_user_id = $1 AND document_id = $2 ORDER BY revision DESC LIMIT $3)")
-                        .bind(owner).bind(&next.id).bind(HISTORY_LIMIT).execute(&mut *tx).await?;
-                    }
-                }
-                let stored_next = legacy_stored(next);
-                let mut metadata = serde_json::to_value(&stored_next)?;
-                metadata
-                    .as_object_mut()
-                    .expect("document object")
-                    .remove("body");
-                metadata
-                    .as_object_mut()
-                    .expect("document object")
-                    .remove("attachments");
-                sql::query("INSERT INTO draft_documents (owner_user_id, id, value, metadata) VALUES ($1, $2, $3, $4) ON CONFLICT (owner_user_id, id) DO UPDATE SET value = excluded.value, metadata = excluded.metadata")
-                .bind(owner).bind(&next.id).bind(serde_json::to_string(&stored_next)?).bind(serde_json::to_string(&metadata)?).execute(&mut *tx).await?;
+                keep_history(&mut tx, owner, &entries, next, now).await?;
+                store_document(&mut tx, owner, next).await?;
                 imported_folder = trash::sync_trash_meta_tx!(
                     tx,
                     owner,
@@ -820,6 +761,95 @@ impl Store {
             }
         })
     }
+}
+
+/// The documents of the owner as a change sees them, and the raw content of the target in the trash.
+async fn entries_for_change(
+    tx: &mut sqlx::SqliteConnection,
+    owner: &str,
+    document_id: &str,
+) -> Result<(Vec<DraftDocument>, Option<String>)> {
+    let rows: Vec<(String, Option<i64>, Option<i64>, Option<String>)> = sql::query_as(
+            "SELECT d.metadata, m.revision, m.trashed_at_ms, m.source_session_id FROM draft_documents d LEFT JOIN draft_document_trash_meta m ON m.owner_user_id = d.owner_user_id AND m.document_id = d.id WHERE d.owner_user_id = $1",
+        ).bind(owner).fetch_all(&mut *tx).await?;
+    let mut entries: Vec<DraftDocument> = rows
+        .into_iter()
+        .map(|(v, mrev, ts, src)| {
+            let mut doc: DraftDocument = serde_json::from_str(&v)?;
+            if doc.deleted && mrev == Some(doc.revision) {
+                doc.trashed_at_ms = ts;
+                doc.source_session_id = src;
+            }
+            Ok::<_, anyhow::Error>(doc)
+        })
+        .collect::<Result<_>>()?;
+    let target: Option<(String, Option<i64>, Option<i64>, Option<String>, Option<String>)> = sql::query_as(
+            "SELECT d.value, m.revision, m.trashed_at_ms, m.source_session_id, m.raw_content_json FROM draft_documents d LEFT JOIN draft_document_trash_meta m ON m.owner_user_id = d.owner_user_id AND m.document_id = d.id WHERE d.owner_user_id = $1 AND d.id = $2",
+        ).bind(owner).bind(document_id).fetch_optional(&mut *tx).await?;
+    let mut target_raw_content: Option<String> = None;
+    if let Some((raw, mrev, ts, src, raw_blocks)) = target {
+        let mut doc: DraftDocument = serde_json::from_str(&raw)?;
+        let pre_rev = doc.revision;
+        if let Some(healed) = trash::reconcile_doc_tombstone_tx!(tx, owner, document_id) {
+            doc.revision = doc.revision.max(healed.revision);
+            doc.body_revision = doc.body_revision.max(healed.body_revision);
+            doc.metadata_revision = doc.metadata_revision.max(healed.metadata_revision);
+        }
+        if doc.deleted && mrev == Some(pre_rev) {
+            doc.trashed_at_ms = ts;
+            doc.source_session_id = src;
+            target_raw_content = raw_blocks;
+        }
+        if let Some(entry) = entries.iter_mut().find(|d| d.id == doc.id) {
+            *entry = doc;
+        }
+    }
+    Ok((entries, target_raw_content))
+}
+
+/// Keep the content a change replaces, spaced and bounded.
+async fn keep_history(
+    tx: &mut sqlx::SqliteConnection,
+    owner: &str,
+    entries: &[DraftDocument],
+    next: &DraftDocument,
+    now: i64,
+) -> Result<()> {
+    if let Some(prev) = entries.iter().find(|d| {
+        d.id == next.id
+            && (d.body != next.body || d.attachments != next.attachments)
+            && d.kind == DraftKind::Document
+    }) {
+        let newest: Option<i64> = sql::query_scalar("SELECT json_extract(value, '$.updated_at_ms') FROM draft_document_history WHERE owner_user_id = $1 AND document_id = $2 ORDER BY revision DESC LIMIT 1").bind(owner).bind(&next.id).fetch_optional(&mut *tx).await?;
+        if keeps_snapshot(now, prev.updated_at_ms, newest) {
+            let stored_prev = legacy_stored(prev);
+            sql::query("INSERT INTO draft_document_history (owner_user_id, document_id, revision, value) VALUES ($1, $2, $3, $4)")
+                        .bind(owner).bind(&next.id).bind(prev.revision).bind(serde_json::to_string(&stored_prev)?).execute(&mut *tx).await?;
+            sql::query("DELETE FROM draft_document_history WHERE owner_user_id = $1 AND document_id = $2 AND revision NOT IN (SELECT revision FROM draft_document_history WHERE owner_user_id = $1 AND document_id = $2 ORDER BY revision DESC LIMIT $3)")
+                        .bind(owner).bind(&next.id).bind(HISTORY_LIMIT).execute(&mut *tx).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn store_document(
+    tx: &mut sqlx::SqliteConnection,
+    owner: &str,
+    next: &DraftDocument,
+) -> Result<()> {
+    let stored_next = legacy_stored(next);
+    let mut metadata = serde_json::to_value(&stored_next)?;
+    metadata
+        .as_object_mut()
+        .expect("document object")
+        .remove("body");
+    metadata
+        .as_object_mut()
+        .expect("document object")
+        .remove("attachments");
+    sql::query("INSERT INTO draft_documents (owner_user_id, id, value, metadata) VALUES ($1, $2, $3, $4) ON CONFLICT (owner_user_id, id) DO UPDATE SET value = excluded.value, metadata = excluded.metadata")
+                .bind(owner).bind(&next.id).bind(serde_json::to_string(&stored_next)?).bind(serde_json::to_string(&metadata)?).execute(&mut *tx).await?;
+    Ok(())
 }
 
 #[cfg(test)]

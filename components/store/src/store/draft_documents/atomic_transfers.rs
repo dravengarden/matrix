@@ -411,25 +411,7 @@ impl Store {
                 .collect::<Result<_>>()?;
             let result = apply(&entries, args.mutation, now, args.shared_folders);
             if let DraftResult::Applied(ref next) = result {
-                let stored_next = legacy_stored(next);
-                let mut metadata = serde_json::to_value(&stored_next)?;
-                metadata.as_object_mut().expect("object").remove("body");
-                metadata
-                    .as_object_mut()
-                    .expect("object")
-                    .remove("attachments");
-                sql::query(
-                    "INSERT INTO draft_documents (owner_user_id, id, value, metadata) \
-                 VALUES ($1, $2, $3, $4) \
-                 ON CONFLICT (owner_user_id, id) DO UPDATE SET \
-                   value = excluded.value, metadata = excluded.metadata",
-                )
-                .bind(args.owner)
-                .bind(&next.id)
-                .bind(serde_json::to_string(&stored_next)?)
-                .bind(serde_json::to_string(&metadata)?)
-                .execute(&mut *tx)
-                .await?;
+                super::store_document(&mut tx, args.owner, next).await?;
                 let _ = sync_trash_meta_tx!(
                     tx,
                     args.owner,

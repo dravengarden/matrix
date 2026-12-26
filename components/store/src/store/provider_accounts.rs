@@ -600,6 +600,34 @@ impl Store {
     }
 }
 
+/// Hold the Machine for this transaction and require the enrolment the caller saw.
+async fn lock_enrolled_machine(
+    tx: &mut sqlx::SqliteConnection,
+    machine: &str,
+    recipient_fingerprint: &str,
+) -> Result<()> {
+    let locked = sql::query(
+        "UPDATE machines SET encryption_public_key=encryption_public_key WHERE id=$1 AND \
+            revoked_at_ms IS NULL",
+    )
+    .bind(machine)
+    .execute(&mut *tx)
+    .await?;
+    anyhow::ensure!(locked.rows_affected() == 1, "machine_unavailable");
+    let recipient: Option<String> =
+        sql::query_scalar("SELECT encryption_public_key FROM machines WHERE id=$1")
+            .bind(machine)
+            .fetch_one(&mut *tx)
+            .await?;
+    anyhow::ensure!(
+        recipient
+            .as_ref()
+            .is_some_and(|key| crate::digest::hex_sha256(key.as_bytes()) == recipient_fingerprint),
+        "machine_enrollment_changed"
+    );
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

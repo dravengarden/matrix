@@ -799,32 +799,10 @@ impl Store {
             let locked = sqlite_observe::query_origin("provider_accounts::native_admission", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
             .bind(owner).execute(&mut *tx)).await?;
             anyhow::ensure!(locked.rows_affected() == 1, "account_unavailable");
-            if let BindingUse::TransitionCommit(operation, _, commit) = usage {
-                let old: Option<String> = sql::query_scalar("SELECT value FROM provider_session_transition_commits WHERE owner_user_id=$1 AND operation_id=$2")
-                .bind(owner).bind(operation).fetch_optional(&mut *tx).await?;
-                if let Some(old) = old {
-                    anyhow::ensure!(
-                        serde_json::from_str::<super::super::transitions::BindingCommit>(&old)?
-                            == *commit,
-                        "transition_commit_conflict"
-                    );
-                    let result = action(None).await?;
-                    sql::commit(tx).await?;
-                    return Ok(result);
-                }
-            }
-            if let BindingUse::Transition(operation, intent) = usage {
-                let old: Option<String> = sql::query_scalar("SELECT value FROM provider_session_transitions WHERE owner_user_id=$1 AND operation_id=$2")
-                .bind(owner).bind(operation).fetch_optional(&mut *tx).await?;
-                if let Some(old) = old {
-                    anyhow::ensure!(
-                        serde_json::from_str::<super::super::transitions::Intent>(&old)? == *intent,
-                        "operation_reused"
-                    );
-                    let result = action(None).await?;
-                    sql::commit(tx).await?;
-                    return Ok(result);
-                }
+            if transition_is_saved(&mut tx, owner, &usage).await? {
+                let result = action(None).await?;
+                sql::commit(tx).await?;
+                return Ok(result);
             }
             let value: String = sql::query_scalar("SELECT value FROM provider_login_operations WHERE owner_user_id=$1 AND operation_id=$2")
             .bind(owner).bind(operation).fetch_one(&mut *tx).await?;
@@ -842,26 +820,12 @@ impl Store {
                 "CAST(json_extract(value, '$.native_generation') AS TEXT)"
             );
             check_generation(&usage, &receipts, completion, latest)?;
-            let machine = sql::query(
-                "UPDATE machines SET encryption_public_key=encryption_public_key WHERE id=$1 AND \
-            revoked_at_ms IS NULL",
+            super::super::lock_enrolled_machine(
+                &mut tx,
+                &completion.machine_id,
+                &completion.recipient_fingerprint,
             )
-            .bind(&completion.machine_id)
-            .execute(&mut *tx)
             .await?;
-            anyhow::ensure!(machine.rows_affected() == 1, "machine_unavailable");
-            let recipient: Option<String> =
-                sql::query_scalar("SELECT encryption_public_key FROM machines WHERE id=$1")
-                    .bind(&completion.machine_id)
-                    .fetch_one(&mut *tx)
-                    .await?;
-            anyhow::ensure!(
-                recipient
-                    .as_ref()
-                    .is_some_and(|key| crate::digest::hex_sha256(key.as_bytes())
-                        == completion.recipient_fingerprint),
-                "machine_enrollment_changed"
-            );
             let value: String = sql::query_scalar(
                 "SELECT value FROM provider_account_registries WHERE owner_user_id=$1",
             )
@@ -933,17 +897,7 @@ impl Store {
                         crate::store::session_agents::mirror_sqlite
                     );
                     if let BindingUse::TransitionStop(_, _, evidence) = usage {
-                        let old: Option<String> = sql::query_scalar("SELECT value FROM provider_session_transition_stops WHERE owner_user_id=$1 AND operation_id=$2").bind(owner).bind(operation).fetch_optional(&mut *tx).await?;
-                        if let Some(old) = old {
-                            anyhow::ensure!(
-                                serde_json::from_str::<super::super::revocation::stops::Evidence>(
-                                    &old
-                                )? == *evidence,
-                                "transition_stop_conflict"
-                            );
-                        } else {
-                            sql::query("INSERT INTO provider_session_transition_stops(owner_user_id,operation_id,value) VALUES ($1,$2,$3)").bind(owner).bind(operation).bind(serde_json::to_string(evidence)?).execute(&mut *tx).await?;
-                        }
+                        save_transition_stop(&mut tx, owner, operation, evidence).await?;
                     }
                 } else {
                     sql::query("INSERT INTO provider_session_transitions(owner_user_id,operation_id,session_id,value) VALUES ($1,$2,$3,$4)")
@@ -1039,4 +993,53 @@ async fn sqlite_existing(
         sql::commit(tx).await?;
         return Ok(());
     }
+}
+
+/// Whether this very transition or commit is saved already; a different one under its id is refused.
+async fn transition_is_saved(
+    tx: &mut sqlx::SqliteConnection,
+    owner: &str,
+    usage: &BindingUse<'_>,
+) -> Result<bool> {
+    if let BindingUse::TransitionCommit(operation, _, commit) = *usage {
+        let old: Option<String> = sql::query_scalar("SELECT value FROM provider_session_transition_commits WHERE owner_user_id=$1 AND operation_id=$2")
+                .bind(owner).bind(operation).fetch_optional(&mut *tx).await?;
+        if let Some(old) = old {
+            anyhow::ensure!(
+                serde_json::from_str::<super::super::transitions::BindingCommit>(&old)? == *commit,
+                "transition_commit_conflict"
+            );
+            return Ok(true);
+        }
+    }
+    if let BindingUse::Transition(operation, intent) = *usage {
+        let old: Option<String> = sql::query_scalar("SELECT value FROM provider_session_transitions WHERE owner_user_id=$1 AND operation_id=$2")
+                .bind(owner).bind(operation).fetch_optional(&mut *tx).await?;
+        if let Some(old) = old {
+            anyhow::ensure!(
+                serde_json::from_str::<super::super::transitions::Intent>(&old)? == *intent,
+                "operation_reused"
+            );
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+async fn save_transition_stop(
+    tx: &mut sqlx::SqliteConnection,
+    owner: &str,
+    operation: &str,
+    evidence: &super::super::revocation::stops::Evidence,
+) -> Result<()> {
+    let old: Option<String> = sql::query_scalar("SELECT value FROM provider_session_transition_stops WHERE owner_user_id=$1 AND operation_id=$2").bind(owner).bind(operation).fetch_optional(&mut *tx).await?;
+    if let Some(old) = old {
+        anyhow::ensure!(
+            serde_json::from_str::<super::super::revocation::stops::Evidence>(&old)? == *evidence,
+            "transition_stop_conflict"
+        );
+    } else {
+        sql::query("INSERT INTO provider_session_transition_stops(owner_user_id,operation_id,value) VALUES ($1,$2,$3)").bind(owner).bind(operation).bind(serde_json::to_string(evidence)?).execute(&mut *tx).await?;
+    }
+    Ok(())
 }

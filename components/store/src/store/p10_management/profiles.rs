@@ -483,34 +483,7 @@ impl Store {
                         .await
                         .context("INSERT p10_management_profiles")?;
                         if capture || commit.is_some() {
-                            let projection = portolan_profile_projection(
-                                req.kind,
-                                &req.slug,
-                                &req.payload_json,
-                                &deps,
-                                req.archived,
-                            )?;
-                            let digest = req
-                                .portolan_digest
-                                .clone()
-                                .or_else(|| commit.map(|c| c.digest.to_owned()))
-                                .unwrap_or_else(|| hex_sha256(projection.as_bytes()));
-                            let base = req
-                                .portolan_base
-                                .or_else(|| commit.map(|c| c.base).filter(|b| *b > 0));
-                            db.append_portolan(
-                                &mut tx,
-                                Edit {
-                                    owner: &req.owner_user_id,
-                                    operation: &req.operation_id,
-                                    digest: &digest,
-                                    agent_session: req.agent_session.as_deref(),
-                                    base,
-                                    projection,
-                                    privileged: req.privileged,
-                                },
-                            )
-                            .await?;
+                            append_profile_edit(db, &mut tx, req, &deps, commit).await?;
                         }
                         let row: ProfileRow = sql::query_as(&format!(
                             "SELECT {PROFILE_COLS} FROM p10_management_profiles \
@@ -816,36 +789,7 @@ impl Store {
                 .await
                 .context("INSERT p10_profile_bindings")?;
                 if capture || commit.is_some() {
-                    let deps: Vec<P10ProfileDependency> =
-                        serde_json::from_str(&profile.dependencies_json)?;
-                    let projection = portolan_profile_projection(
-                        req.profile_kind,
-                        &req.profile_slug,
-                        &profile.payload_json,
-                        &deps,
-                        false,
-                    )?;
-                    let digest = req
-                        .portolan_digest
-                        .clone()
-                        .or_else(|| commit.map(|c| c.digest.to_owned()))
-                        .unwrap_or_else(|| hex_sha256(projection.as_bytes()));
-                    let base = req
-                        .portolan_base
-                        .or_else(|| commit.map(|c| c.base).filter(|b| *b > 0));
-                    db.append_portolan(
-                        &mut tx,
-                        Edit {
-                            owner: &req.owner_user_id,
-                            operation: &req.operation_id,
-                            digest: &digest,
-                            agent_session: req.agent_session.as_deref(),
-                            base,
-                            projection,
-                            privileged: req.privileged,
-                        },
-                    )
-                    .await?;
+                    append_binding_edit(db, &mut tx, req, &profile, commit).await?;
                 }
                 let out: BindingRow = sql::query_as(&format!(
                     "SELECT {BINDING_COLS} FROM p10_profile_bindings \
@@ -1011,4 +955,76 @@ impl Store {
         );
         Ok(accepted.unwrap_or(0))
     }
+}
+
+async fn append_profile_edit(
+    db: &SqliteStorage,
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    req: &PutP10ManagementProfile,
+    deps: &[P10ProfileDependency],
+    commit: Option<BlueprintCommit<'_>>,
+) -> Result<()> {
+    let projection =
+        portolan_profile_projection(req.kind, &req.slug, &req.payload_json, deps, req.archived)?;
+    let digest = req
+        .portolan_digest
+        .clone()
+        .or_else(|| commit.map(|c| c.digest.to_owned()))
+        .unwrap_or_else(|| hex_sha256(projection.as_bytes()));
+    let base = req
+        .portolan_base
+        .or_else(|| commit.map(|c| c.base).filter(|b| *b > 0));
+    db.append_portolan(
+        tx,
+        Edit {
+            owner: &req.owner_user_id,
+            operation: &req.operation_id,
+            digest: &digest,
+            agent_session: req.agent_session.as_deref(),
+            base,
+            projection,
+            privileged: req.privileged,
+        },
+    )
+    .await?;
+    Ok(())
+}
+
+async fn append_binding_edit(
+    db: &SqliteStorage,
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    req: &NewP10ProfileBinding,
+    profile: &ProfileRow,
+    commit: Option<BlueprintCommit<'_>>,
+) -> Result<()> {
+    let deps: Vec<P10ProfileDependency> = serde_json::from_str(&profile.dependencies_json)?;
+    let projection = portolan_profile_projection(
+        req.profile_kind,
+        &req.profile_slug,
+        &profile.payload_json,
+        &deps,
+        false,
+    )?;
+    let digest = req
+        .portolan_digest
+        .clone()
+        .or_else(|| commit.map(|c| c.digest.to_owned()))
+        .unwrap_or_else(|| hex_sha256(projection.as_bytes()));
+    let base = req
+        .portolan_base
+        .or_else(|| commit.map(|c| c.base).filter(|b| *b > 0));
+    db.append_portolan(
+        tx,
+        Edit {
+            owner: &req.owner_user_id,
+            operation: &req.operation_id,
+            digest: &digest,
+            agent_session: req.agent_session.as_deref(),
+            base,
+            projection,
+            privileged: req.privileged,
+        },
+    )
+    .await?;
+    Ok(())
 }

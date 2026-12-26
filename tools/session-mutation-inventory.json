@@ -895,9 +895,6 @@
     "call:remove_web_push_subscription": 2,
     "call:upsert_web_push_subscription": 1
   },
-  "components/server-runtime/src/server/notifications/place.rs": {
-    "call:note_notifications_moved": 1
-  },
   "components/server-runtime/src/server/peer_notices.rs": {
     "call:note_superseded_startup_failures": 1,
     "call:submit_peer_notice": 1
@@ -1759,8 +1756,8 @@
   },
   "components/store/src/store/creation_receipts.rs": {
     "call:cancel_session_policy": 1,
-    "sql:insert_into:settings": 2,
-    "sql:update:settings": 2
+    "sql:insert_into:settings": 1,
+    "sql:update:settings": 1
   },
   "components/store/src/store/doc_translation_cache/ledger.rs": {
     "call:move_doc_translations": 1
@@ -1773,18 +1770,17 @@
     "sql:insert_into:draft_document_operations": 1,
     "sql:insert_into:draft_document_owners": 1,
     "sql:insert_into:draft_documents": 1,
-    "sql:insert_into:session_folders": 2
+    "sql:insert_into:session_folders": 1
   },
   "components/store/src/store/draft_documents/atomic_transfers.rs": {
-    "sql:delete_from:session_folders": 2,
+    "sql:delete_from:session_folders": 1,
     "sql:insert_into:draft_document_operations": 1,
     "sql:insert_into:draft_document_owners": 4,
-    "sql:insert_into:draft_documents": 1,
     "sql:insert_into:folder_trash_only_receipts": 1,
-    "sql:insert_into:session_folders": 4,
+    "sql:insert_into:session_folders": 2,
     "sql:update:draft_documents": 2,
     "sql:update:folder_trash_only_receipts": 1,
-    "sql:update:sessions": 4
+    "sql:update:sessions": 2
   },
   "components/store/src/store/draft_documents/atomic_transfers/answers.rs": {
     "sql:insert_into:session_draft_transfers": 1
@@ -1873,11 +1869,11 @@
     "sql:update:session_experiment_assignments": 1
   },
   "components/store/src/store/in_flight_prompts.rs": {
-    "call:mutate_in_flight_prompts": 2,
-    "call:update_pending_with_in_flight_op": 2,
+    "call:mutate_in_flight_prompts": 1,
+    "call:update_pending_with_in_flight_op": 1,
     "setting:SESSION_IN_FLIGHT_PROMPTS_PREFIX": 1,
     "sql:insert_into:settings": 2,
-    "sql:update:sessions": 2
+    "sql:update:sessions": 1
   },
   "components/store/src/store/ledger_images.rs": {
     "sql:insert_into:settings": 1
@@ -2005,14 +2001,14 @@
     "call:take_all_back": 1
   },
   "components/store/src/store/managed_calls/notice_delivery.rs": {
-    "call:update_pending": 2,
+    "call:update_pending": 1,
     "call:update_pending_consuming_wakeup": 1,
     "sql:delete_from:managed_call_notices": 1,
     "sql:insert_into:managed_call_notices": 3,
     "sql:update:managed_call_notices": 1,
     "sql:update:prompt_dispatches": 1,
     "sql:update:session_widget_interactions": 1,
-    "sql:update:sessions": 2
+    "sql:update:sessions": 1
   },
   "components/store/src/store/managed_calls/notice_delivery/projection.rs": {
     "sql:update:managed_call_notices": 2
@@ -2033,7 +2029,7 @@
   "components/store/src/store/memory_settings_migration.rs": {
     "setting:SESSION_TOOLS_PREFIX": 2,
     "setting:SESSION_TURN_BUDGET_PREFIX": 2,
-    "sql:update:settings": 2
+    "sql:update:settings": 1
   },
   "components/store/src/store/native_conversation_purges/mod.rs": {
     "call:claim_pg": 1,
@@ -2076,10 +2072,9 @@
   },
   "components/store/src/store/plugin_operations.rs": {
     "call:begin_plugin_uninstall_inner": 2,
-    "call:remove_session_opt_in_pg": 1,
     "call:remove_session_opt_in_sqlite": 1,
     "sql:update:session_agents": 1,
-    "sql:update:sessions": 2
+    "sql:update:sessions": 1
   },
   "components/store/src/store/policy_profiles/catalog.rs": {
     "call:commit_catalog": 1,
@@ -2092,7 +2087,7 @@
     "setting:SESSION_CONTEXT_PREFIX": 1,
     "sql:delete_from:session_policy_intents": 2,
     "sql:insert_into:session_policy_intents": 1,
-    "sql:insert_into:settings": 2
+    "sql:insert_into:settings": 1
   },
   "components/store/src/store/policy_profiles/mod.rs": {
     "call:rollback_parity": 1
@@ -2147,7 +2142,7 @@
   },
   "components/store/src/store/prompt_dispatches.rs": {
     "call:record_prompt_dispatch_inserted": 2,
-    "sql:delete_from:prompt_dispatches": 3,
+    "sql:delete_from:prompt_dispatches": 2,
     "sql:insert_into:prompt_dispatches": 1,
     "sql:update:prompt_dispatches": 2
   },
@@ -2158,7 +2153,7 @@
     "call:set_enabled": 1,
     "sql:insert_into:provider_account_operations": 1,
     "sql:insert_into:provider_account_registries": 1,
-    "sql:update:provider_account_grants": 2,
+    "sql:update:provider_account_grants": 1,
     "sql:update:provider_account_registries": 1
   },
   "components/store/src/store/provider_accounts/browser_placements.rs": {
@@ -2317,10 +2312,10 @@
     "call:upsert_in": 1
   },
   "components/store/src/store/serialized_requirements.rs": {
-    "call:remove_serialized_account_requirement": 2
+    "call:remove_serialized_account_requirement": 1
   },
   "components/store/src/store/session_active_spec.rs": {
-    "call:set_session_active_spec": 2,
+    "call:set_session_active_spec": 1,
     "sql:delete_from:session_active_spec": 1,
     "sql:insert_into:session_active_spec": 1
   },
@@ -2357,10 +2352,9 @@
     "call:enqueue_purged_session_scope_pg": 1,
     "call:purge_session_pins_pg": 1,
     "sql:delete_from:prompt_dispatches": 1,
-    "sql:delete_from:session_lineage_edges": 5,
+    "sql:delete_from:session_lineage_edges": 3,
     "sql:delete_from:session_turn_completions": 1,
     "sql:delete_from:sessions": 1,
-    "sql:insert_into:session_lineage_edges": 2,
     "sql:update:session_duplicate_receipts": 3,
     "sql:update:session_lineage_edges": 3
   },
@@ -2383,15 +2377,15 @@
   },
   "components/store/src/store/session_lineage/turns_and_receipts.rs": {
     "call:release_fork_rows": 2,
-    "setting:SESSION_CONTINUED_FROM_PREFIX": 4,
-    "sql:delete_from:session_duplicate_receipts": 2,
-    "sql:delete_from:session_lineage_edges": 4,
-    "sql:delete_from:settings": 4,
-    "sql:insert_into:session_duplicate_receipts": 2,
-    "sql:insert_into:session_turn_completions": 2,
-    "sql:insert_into:settings": 4,
-    "sql:update:session_duplicate_receipts": 4,
-    "sql:update:sessions": 10
+    "setting:SESSION_CONTINUED_FROM_PREFIX": 2,
+    "sql:delete_from:session_duplicate_receipts": 1,
+    "sql:delete_from:session_lineage_edges": 2,
+    "sql:delete_from:settings": 2,
+    "sql:insert_into:session_duplicate_receipts": 1,
+    "sql:insert_into:session_turn_completions": 1,
+    "sql:insert_into:settings": 2,
+    "sql:update:session_duplicate_receipts": 2,
+    "sql:update:sessions": 5
   },
   "components/store/src/store/session_marks.rs": {
     "call:begin_with": 1,
@@ -2472,9 +2466,9 @@
     "call:upsert_event_batch": 1
   },
   "components/store/src/store/session_trash.rs": {
-    "call:set_sessions_trashed": 2,
+    "call:set_sessions_trashed": 1,
     "call:trash_beside_library": 1,
-    "call:trash_idle_sessions": 2,
+    "call:trash_idle_sessions": 1,
     "call:trash_idle_sessions_checked": 1,
     "call:trash_idle_sessions_with_cascade": 1,
     "call:write_trash_state": 2,
@@ -2493,8 +2487,8 @@
     "sql:insert_into:settings": 1
   },
   "components/store/src/store/session_trash/reservations.rs": {
-    "call:release_sessions": 2,
-    "call:reserve_sessions": 2,
+    "call:release_sessions": 1,
+    "call:reserve_sessions": 1,
     "call:write_trash_state": 2,
     "sql:delete_from:session_reservations": 1,
     "sql:insert_into:session_reservations": 1
@@ -2572,9 +2566,12 @@
     "call:reset_moved_browser": 1,
     "call:update_moved_browser": 1
   },
+  "components/store/src/store/subagent_events.rs": {
+    "call:rearm_on_delete_subagent_events_sqlite": 1
+  },
   "components/store/src/store/subagents/cancel.rs": {
-    "call:record_subagent_cancel_outcome": 2,
-    "call:record_subagent_turn_delivery": 2
+    "call:record_subagent_cancel_outcome": 1,
+    "call:record_subagent_turn_delivery": 1
   },
   "components/store/src/store/subagents/queries.rs": {
     "call:insert_subagent_start_tx": 1,
@@ -2604,7 +2601,6 @@
     "sql:update:events": 1
   },
   "components/store/src/store/transcripts.rs": {
-    "call:begin_with": 1,
     "call:clear_key": 1,
     "call:finish_return": 1,
     "call:mark_transcript": 2,
@@ -2640,17 +2636,17 @@
     "sql:update:settings": 1
   },
   "components/store/src/store/turn_cache_facts/queries.rs": {
-    "call:repair_unmetered_cache_writes": 2,
+    "call:repair_unmetered_cache_writes": 1,
     "sql:insert_into:events": 4
   },
   "components/store/src/store/turn_cache_facts/transactions.rs": {
     "call:begin_with": 2
   },
   "components/store/src/store/turn_cache_facts/turns.rs": {
-    "call:write_turn_cache_fact": 4
+    "call:write_turn_cache_fact": 2
   },
   "components/store/src/store/usage/execution.rs": {
-    "call:set_usage_execution_machine": 2
+    "call:set_usage_execution_machine": 1
   },
   "components/store/src/store/usage/postgres.rs": {
     "call:add_row": 3
@@ -2660,10 +2656,10 @@
   },
   "components/store/src/store/worker_tasks.rs": {
     "call:observe_current_worker_tasks": 1,
-    "call:observe_worker_tasks": 2,
-    "call:observe_worker_tasks_exit": 2,
-    "call:retire_superseded_worker_tasks": 2,
-    "call:retire_worker_task_incarnation": 2,
+    "call:observe_worker_tasks": 1,
+    "call:observe_worker_tasks_exit": 1,
+    "call:retire_superseded_worker_tasks": 1,
+    "call:retire_worker_task_incarnation": 1,
     "sql:insert_into:session_worker_task_observations": 1,
     "sql:update:session_worker_task_observations": 3
   },

@@ -125,14 +125,8 @@ impl Store {
             if active_subagents > 0 {
                 return Ok(false);
             }
-            let active_swarm_members: i64 = sql::query_scalar(
-                "SELECT COUNT(*) FROM swarm_members \
-                 WHERE provider_account_id = $1 \
-                   AND NOT (state IN ('killed', 'failed') AND cleanup_state = 'confirmed')",
-            )
-            .bind(receipt.account_id.as_str())
-            .fetch_one(&mut *tx)
-            .await?;
+            let active_swarm_members =
+                active_swarm_members(&mut tx, receipt.account_id.as_str()).await?;
             if active_swarm_members > 0 {
                 return Ok(false);
             }
@@ -190,4 +184,15 @@ impl Store {
         home.read::<WorkflowTables, _>(move |db| rows::holds_account(db, &account))
             .await
     }
+}
+
+async fn active_swarm_members(tx: &mut sqlx::SqliteConnection, account: &str) -> Result<i64> {
+    Ok(sql::query_scalar(
+        "SELECT COUNT(*) FROM swarm_members \
+                 WHERE provider_account_id = $1 \
+                   AND NOT (state IN ('killed', 'failed') AND cleanup_state = 'confirmed')",
+    )
+    .bind(account)
+    .fetch_one(&mut *tx)
+    .await?)
 }

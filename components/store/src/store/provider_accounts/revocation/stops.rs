@@ -364,20 +364,12 @@ impl Store {
                             && !account.enabled),
                     "account_not_revoking"
                 );
-                let machine = sql::query("UPDATE machines SET encryption_public_key=encryption_public_key WHERE id=$1 AND \
-            revoked_at_ms IS NULL")
-            .bind(&evidence.machine_id).execute(&mut *tx).await?;
-                anyhow::ensure!(machine.rows_affected() == 1, "machine_unavailable");
-                let key: Option<String> =
-                    sql::query_scalar("SELECT encryption_public_key FROM machines WHERE id=$1")
-                        .bind(&evidence.machine_id)
-                        .fetch_one(&mut *tx)
-                        .await?;
-                anyhow::ensure!(
-                    key.is_some_and(|key| crate::digest::hex_sha256(key.as_bytes())
-                        == evidence.recipient_fingerprint),
-                    "machine_enrollment_changed"
-                );
+                super::super::lock_enrolled_machine(
+                    &mut tx,
+                    &evidence.machine_id,
+                    &evidence.recipient_fingerprint,
+                )
+                .await?;
                 anyhow::ensure!(connection_is_current(), "machine_connection_changed");
                 let active: Option<i32> = sql::query_scalar("SELECT agent_no FROM session_agents WHERE session_id=$1 AND state='active' AND provider_account_id=$2").bind(&evidence.session_id).bind(evidence.account_id.as_str()).fetch_optional(&mut *tx).await?;
                 let any_agent: bool = sql::query_scalar(
