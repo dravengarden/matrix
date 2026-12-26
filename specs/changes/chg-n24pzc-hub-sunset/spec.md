@@ -4743,8 +4743,17 @@ back. Its row in `sessions` still has the owner and the Machine.
 - The profile stays only on a Machine where an agent, a subagent or a background command of
   the account can still run. On all others it goes at once. The report says what it waits
   for, and the next pass after the confirmed end of that removes it. No time limit does.
-- A damaged operation of another account does not stop the change of an agent. If it can be
-  the revocation of an account of that change, the change is refused.
+  If the subagents or the commands cannot be read, all of its Machines wait.
+- The end of one agent proves nothing for another one of the same session.
+- A subagent has ended when the Machine of its environment and the Machine of its worker
+  have both said so, or when its session was never registered, so that no Machine got it.
+  If one of them is away, or the Hub does not have the session, it stays open and the report
+  names it. `matrix operator end-subagent --subagent ID --it-has-ended` is for a person who
+  knows that it has ended. Nothing does this by itself.
+- A registry or a plan that cannot be read stops the recovery of its own revocations only.
+- Not live: agents change in `session_agents/advance.rs`, which is compiled only for tests.
+  There a damaged operation of another account does not stop the change of an agent. If it
+  can be the revocation of an account of that change, the change is refused.
 - **Order of the move:** a release with this rule has to be live for one full release
   before a session with a named account moves to an actor. The release before
   it does not look for agents in the ledger, so it would leave them out of a new plan. The
@@ -4767,6 +4776,10 @@ back. Its row in `sessions` still has the owner and the Machine.
 - Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::a_mark_counts_also_when_the_ledger_has_no_parts`
 - Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::no_agent_changes_to_an_account_whose_revocation_is_damaged`
 - Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::a_plan_that_cannot_be_read_does_not_hold_up_the_others`
+- Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::the_end_of_one_agent_does_not_free_the_machine_of_another`
+- Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::subagents_that_cannot_be_read_hold_every_machine_and_are_named`
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/revocation.rs::a_subagent_is_not_over_before_its_machine_says_so`
+- Verified-by: `test:components/server-runtime/src/server/subagents/reconcile.rs::a_child_is_not_over_while_the_machine_of_its_worker_is_away`
 - Verified-by: `test:components/server-accounts/src/server/provider_accounts/revocation/sandbox/tests.rs::no_sandbox_is_removed_while_the_agents_of_a_session_are_unknown`
 - Verified-by: `test:components/server-accounts/src/server/provider_accounts/revocation.rs::no_cleanup_begins_while_the_agents_of_a_session_are_unknown`
 - Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::a_session_whose_agents_are_here_gives_the_same_plan`

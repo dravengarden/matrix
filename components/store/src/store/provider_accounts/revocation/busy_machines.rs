@@ -19,6 +19,11 @@ impl BusyMachines {
         self.any.or_else(|| self.machines.get(machine).copied())
     }
 
+    /// The subagents of the account cannot be read, so they can run anywhere.
+    pub fn subagents_unknown(&mut self) {
+        self.add(None, "browser_waits_for_unknown_subagents");
+    }
+
     fn add(&mut self, machine: Option<&str>, reason: &'static str) {
         match machine {
             Some(machine) if !machine.is_empty() => {
@@ -65,10 +70,18 @@ impl Store {
             }
         }
         let subagents = self.active_or_unconfirmed_subagents_for_account(account);
-        for subagent in subagents.await? {
-            // Its worker and its tools can be on two Machines.
-            for machine in [&subagent.runtime_machine_id, &subagent.target_machine_id] {
-                busy.add(Some(machine), "browser_waits_for_subagent");
+        match subagents.await {
+            Ok(subagents) => {
+                for subagent in &subagents {
+                    // Its worker and its tools can be on two Machines.
+                    for machine in [&subagent.runtime_machine_id, &subagent.target_machine_id] {
+                        busy.add(Some(machine), "browser_waits_for_subagent");
+                    }
+                }
+            }
+            Err(error) => {
+                tracing::warn!(%error, "the subagents of an account are unknown");
+                busy.subagents_unknown();
             }
         }
         Ok(busy)

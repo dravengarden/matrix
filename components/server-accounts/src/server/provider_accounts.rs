@@ -4,6 +4,7 @@ use crate::store::provider_accounts::{Mutation, MutationResult};
 use serde_json::{Value, json};
 
 pub mod browser;
+pub mod child_cleanup;
 pub mod controls;
 pub mod identity;
 pub mod lifecycle;

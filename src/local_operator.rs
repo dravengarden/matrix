@@ -313,6 +313,17 @@ enum OperatorCommand {
         #[arg(long, required = true)]
         lose_unstored_output: bool,
     },
+    /// Say that a subagent has ended of which no Machine can tell any more, so
+    /// that the revocation of its account can go on. Its id is in the readiness
+    /// report of the revocation. One that is not stopping is refused.
+    EndSubagent {
+        #[arg(long)]
+        subagent: String,
+        /// Confirm that neither its worker nor its tools run on any Machine:
+        /// the browser profile of its account can be deleted after this.
+        #[arg(long, required = true)]
+        it_has_ended: bool,
+    },
     /// Show what the main Store and the ledger have of a session that a start
     /// left out because they contradict each other. With --keep, settle it:
     /// nothing is deleted or sent, and it comes back at the next start.
@@ -682,6 +693,15 @@ pub async fn run(args: OperatorArgs) -> Result<()> {
             reqwest::Method::POST,
             vec!["sessions".into(), session, "delete-broken".into()],
             Some(json!({"lose_unstored_output": lose_unstored_output})),
+            None,
+        ),
+        OperatorCommand::EndSubagent {
+            subagent,
+            it_has_ended,
+        } => (
+            reqwest::Method::POST,
+            vec!["subagents".into(), subagent, "end".into()],
+            Some(json!({"it_has_ended": it_has_ended})),
             None,
         ),
         OperatorCommand::HeldSession { session, keep } => held_session(session, keep),

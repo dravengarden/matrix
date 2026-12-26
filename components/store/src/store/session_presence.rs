@@ -42,6 +42,15 @@ impl Missing {
 }
 
 impl Store {
+    /// Whether the main Store has, or had, a row of this session.
+    ///
+    /// # Errors
+    /// When it cannot be read.
+    pub async fn session_was_registered(&self, session: &str) -> Result<bool> {
+        let missing = self.missing_sessions(vec![session.to_owned()]).await?;
+        Ok(missing.unknown.is_empty())
+    }
+
     pub(in crate::store) async fn session_presence(
         &self,
         owner: &str,

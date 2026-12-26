@@ -21,18 +21,16 @@ pub use recovery::run as run_recovery;
 
 /// Stop and confirm cleanup for every active, idle, or unconfirmed durable
 /// subagent row belonging to `account_id` so account revocation can complete.
-async fn stop_account_subagents(state: &Arc<super::super::AppState>, account_id: &str) -> bool {
-    let Some(store) = state.store.as_ref() else {
-        return false;
-    };
-    let Ok(rows) = store
+async fn stop_account_subagents(
+    state: &Arc<super::super::AppState>,
+    account_id: &str,
+) -> Result<bool> {
+    let store = state.store.as_ref().context("store unavailable")?;
+    let rows = store
         .active_or_unconfirmed_subagents_for_account(account_id)
-        .await
-    else {
-        return false;
-    };
+        .await?;
     if rows.is_empty() {
-        return true;
+        return Ok(true);
     }
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -63,7 +61,7 @@ async fn stop_account_subagents(state: &Arc<super::super::AppState>, account_id:
         let _ = state
             .supervisor
             .send(&rec.child_session_id, cowboy::acp::AgentCommand::Cancel);
-        if !close_and_delete_child_confirmed(state, &rec.child_session_id).await {
+        if !super::child_cleanup::close_and_delete(state, &rec.child_session_id).await {
             all_confirmed = false;
             continue;
         }
@@ -87,87 +85,12 @@ async fn stop_account_subagents(state: &Arc<super::super::AppState>, account_id:
         }
     }
     if !all_confirmed {
-        return false;
+        return Ok(false);
     }
-    store
+    let remaining = store
         .active_or_unconfirmed_subagents_for_account(account_id)
-        .await
-        .is_ok_and(|remaining| remaining.is_empty())
-}
-
-async fn close_and_delete_child_confirmed(
-    state: &Arc<super::super::AppState>,
-    session_id: &str,
-) -> bool {
-    if let Some(info) = state.hub.session_info(session_id) {
-        let maybe_action = match info.meta.execution_binding.as_ref() {
-            None => None,
-            Some(record) => {
-                if let Some(preparation) = record.preparation() {
-                    Some((
-                        preparation.machine_id.clone(),
-                        crate::machine_protocol::execution::Action::AbandonPreparation {
-                            session_id: session_id.to_owned(),
-                            preparation: Box::new(preparation),
-                        },
-                    ))
-                } else if let Ok(binding) = record.decode() {
-                    Some((
-                        binding.environment.machine_id.clone(),
-                        crate::machine_protocol::execution::Action::Close {
-                            session_id: session_id.to_owned(),
-                            binding: Box::new(binding),
-                        },
-                    ))
-                } else {
-                    return false;
-                }
-            }
-        };
-        state.hub.set_closing(session_id, true);
-        if let Some((machine, action)) = maybe_action {
-            let request = crate::machine_protocol::execution::Request {
-                service_id: state.service_id.clone(),
-                machine_id: machine.clone(),
-                action,
-            };
-            let closed = matches!(
-                state
-                    .machine_control
-                    .execution_request(&machine, request)
-                    .await,
-                Ok(crate::machine_protocol::execution::Response::Closed)
-            );
-            if !closed {
-                state.hub.set_closing(session_id, false);
-                return false;
-            }
-        }
-        state.supervisor.delete_session(session_id);
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
-        while state.supervisor.has_live_worker(session_id) {
-            if tokio::time::Instant::now() >= deadline {
-                return false;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        }
-        state.hub.delete_session(session_id);
-    } else if state.supervisor.has_live_worker(session_id) {
-        state.supervisor.delete_session(session_id);
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
-        while state.supervisor.has_live_worker(session_id) {
-            if tokio::time::Instant::now() >= deadline {
-                return false;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        }
-    }
-    if let Some(store) = state.store.as_ref()
-        && store.delete_session(session_id).await.is_err()
-    {
-        return false;
-    }
-    true
+        .await?;
+    Ok(remaining.is_empty())
 }
 
 /// Explicit bounded retry of an existing owner-scoped revocation intent.
@@ -205,12 +128,13 @@ pub async fn reconcile(
     );
     let report = run.await.map_err(|_| "revocation_reconciliation_failed")?;
     let ready = report.ready_for_erasure();
+    let subagents_known = report.subagents_stopped.is_some();
     let mut result = serde_json::to_value(report).map_err(|_| "unavailable")?;
     result["worker_trees"] = worker_trees::run(state, owner, operation)
         .await
         .map_err(|_| "revocation_reconciliation_failed")?;
     result["browsers"] = serde_json::to_value(
-        super::browser::revocation::run(state, owner, operation)
+        super::browser::revocation::run(state, owner, operation, subagents_known)
             .await
             .map_err(|_| "revocation_reconciliation_failed")?,
     )
@@ -537,6 +461,70 @@ mod tests {
         }
     }
 
+    /// Only a child that no Machine ever got ends without an answer of its Machine.
+    #[tokio::test]
+    async fn a_subagent_is_not_over_before_its_machine_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let fixture = crate::server::standalone_browsers::lifecycle_tests::fixture_state;
+        let (state, store) = fixture(dir.path()).await;
+        let row = |id| store.insert_session(id);
+        let new = |id: &str| {
+            let (id, provider) = (id.to_owned(), "codex".to_owned());
+            let origin = crate::core::SessionOrigin::Api;
+            let hub = Hub::new();
+            for hub in [&hub, &state.hub] {
+                let (id, provider) = (id.clone(), provider.clone());
+                hub.create_local_session(id, provider, "/".into(), "".into(), origin, false);
+            }
+            hub.session_info(&id).unwrap().meta
+        };
+        let (parent, here, lost) = (new("parent"), new("here"), new("lost"));
+        for meta in [&parent, &here, &lost] {
+            row(meta).await.unwrap();
+        }
+        // The start left it out.
+        state.hub.delete_session("lost");
+        let subagent = |child: &str| {
+            format!(
+                "INSERT INTO subagent_sessions(subagent_id,parent_session_id,child_session_id,\
+                 operation_id,args_hash,owner_user_id,provider_account_id,runtime_machine_id,\
+                 target_machine_id,type_name,role,workspace_mode,state,cleanup_state,\
+                 created_at_ms,updated_at_ms) VALUES('sub-{child}','parent','{child}',\
+                 'op-{child}','h','o','account','near','far','t','r','share','running',\
+                 'unconfirmed',1,1)"
+            )
+        };
+        let deleted = async |id: &str| store.session_details(id).await.unwrap().is_none();
+        let stop = async || stop_account_subagents(&state, "account").await.unwrap();
+        store.execute_for_test(&subagent("never")).await.unwrap();
+        assert!(stop().await);
+
+        store.execute_for_test(&subagent("here")).await.unwrap();
+        assert!(!stop().await, "its Machine is not connected");
+        assert!(state.hub.session_info("here").is_some());
+        let runtime = RemoteRuntime::for_test(state.hub.clone(), Vec::new());
+        runtime.connect_for_test();
+        runtime.await_inventory_for_test(false);
+        let machine = here.machine_id.clone();
+        state.runtime_router.install(machine, runtime);
+        assert!(stop().await);
+        assert!(state.hub.session_info("here").is_none());
+
+        store.execute_for_test(&subagent("lost")).await.unwrap();
+        assert!(!stop().await, "the Hub does not have it");
+        assert!(!deleted("lost").await);
+        // A person can say that it has ended, but not of one that is not stopping.
+        assert!(!store.end_subagent_by_hand("sub-other", 2).await.unwrap());
+        assert!(store.end_subagent_by_hand("sub-lost", 2).await.unwrap());
+        assert!(stop().await);
+        store.execute_for_test(&subagent("runs")).await.unwrap();
+        assert!(!store.end_subagent_by_hand("sub-runs", 2).await.unwrap());
+
+        let unreadable = "ALTER TABLE subagent_sessions RENAME TO gone";
+        store.execute_for_test(unreadable).await.unwrap();
+        assert!(stop_account_subagents(&state, "account").await.is_err());
+    }
+
     /// Every known agent has stopped, or there is none. Each step that erases something
     /// on a Machine or here waits for `ready_for_erasure`.
     #[tokio::test]
@@ -550,7 +538,11 @@ mod tests {
         let vault = vault.unwrap();
         let router = RuntimeRouter::new();
         let control = crate::machine_control::MachineControl::default();
-        for (unknown, stopped) in [(UNKNOWN_SESSION, false), ("[]", true)] {
+        for (unknown, subagents, stopped) in [
+            (UNKNOWN_SESSION, true, false),
+            ("[]", false, false),
+            ("[]", true, true),
+        ] {
             let change = format!(
                 "UPDATE provider_account_operations SET \
                  result=json_set(result,'$.revocation.sessions',json('{unknown}')) \
@@ -565,7 +557,10 @@ mod tests {
                 OWNER,
                 "revoke",
                 |_| async { Ok(()) },
-                |_| async { true },
+                |_| async move {
+                    anyhow::ensure!(subagents, "unreadable");
+                    Ok(true)
+                },
             );
             assert_eq!(
                 report.await.unwrap().ready_for_erasure(),
@@ -638,7 +633,7 @@ mod tests {
                     assert_eq!(operation, "login");
                     anyhow::bail!("fixture error must not leak into public report")
                 },
-                |_| async { true },
+                |_| async { Ok(true) },
             ),
             ack_next(&runtime, true)
         );
@@ -657,7 +652,7 @@ mod tests {
             OWNER,
             "revoke",
             |_| std::future::pending::<Result<()>>(),
-            |_| async { true },
+            |_| async { Ok(true) },
         )
         .await
         .unwrap();
@@ -682,7 +677,7 @@ mod tests {
                 "other-owner",
                 "revoke",
                 |_| async { panic!("wrong owner cannot cancel") },
-                |_| async { true },
+                |_| async { Ok(true) },
             )
             .await
             .is_err()

@@ -561,6 +561,59 @@ async fn a_machine_is_busy_with_whatever_runs_there() {
     }
 }
 
+/// The stop of the whole session is of one agent, and proves the end of no other one.
+#[tokio::test]
+async fn the_end_of_one_agent_does_not_free_the_machine_of_another() {
+    let (_dir, store, account) = main_store().await;
+    revoke(&store, &account).await.unwrap();
+    stop_named(&store, &account).await;
+    let busy = async |numbers: &str| {
+        let change = format!(
+            "UPDATE provider_account_operations SET result=json_set(result,
+             '$.revocation.sessions',json('[{{\"session_id\":\"{NAMED}\",
+             \"agent_nos\":{numbers},\"machine_id\":\"{MACHINE}\"}}]'))
+             WHERE operation_id='revoke'"
+        );
+        store.execute_for_test(&change).await.unwrap();
+        let receipt = store.provider_account_receipt(OWNER, "revoke").await;
+        let receipt = receipt.unwrap().unwrap();
+        let busy = store.busy_machines(OWNER, "revoke", &receipt).await;
+        busy.unwrap().reason(MACHINE).is_some()
+    };
+    // An older release has noted the end of agent 1 only for the session.
+    let weaker = "UPDATE provider_account_agent_stops SET
+        value=json_set(value,'$.evidence.tree_exit',NULL)";
+    store.execute_for_test(weaker).await.unwrap();
+    assert!(!busy("[1]").await);
+    let second = "INSERT INTO provider_account_agent_stops SELECT owner_user_id,operation_id,
+        session_id,2,value FROM provider_account_agent_stops";
+    store.execute_for_test(second).await.unwrap();
+    assert!(busy("[1,2]").await);
+    // The session was noted for agent 2 after that.
+    let later = "UPDATE provider_account_stops SET
+        value=json_set(value,'$.tree_exit.request.agent_no',2)";
+    store.execute_for_test(later).await.unwrap();
+    assert!(busy("[1]").await);
+    let complete = store.complete_provider_revocation(OWNER, "revoke");
+    assert!(!complete.await.unwrap());
+}
+
+#[tokio::test]
+async fn subagents_that_cannot_be_read_hold_every_machine_and_are_named() {
+    let (_dir, store, account) = main_store().await;
+    revoke(&store, &account).await.unwrap();
+    let gone = "ALTER TABLE subagent_sessions RENAME TO gone";
+    store.execute_for_test(gone).await.unwrap();
+    let receipt = store.provider_account_receipt(OWNER, "revoke").await;
+    let receipt = receipt.unwrap().unwrap();
+    let busy = store.busy_machines(OWNER, "revoke", &receipt).await;
+    let reason = Some("browser_waits_for_unknown_subagents");
+    assert_eq!(busy.unwrap().reason("free"), reason);
+    let readiness = store.provider_revocation_readiness(OWNER, "revoke").await;
+    let missing = readiness.unwrap().missing;
+    assert!(missing.iter().any(|one| one.kind == "subagents_unreadable"));
+}
+
 /// The account stays off, and the report says why it does not end.
 #[tokio::test]
 async fn a_deleted_session_with_unknown_agents_is_named() {
@@ -592,6 +645,16 @@ async fn a_plan_that_cannot_be_read_does_not_hold_up_the_others() {
         SELECT owner_user_id,'a-broken-one',request_hash,'{' FROM provider_account_operations
         WHERE operation_id='revoke'";
     store.execute_for_test(broken).await.unwrap();
+    // It is of another owner, whose registry is damaged too.
+    for damaged in [
+        "INSERT INTO provider_account_registries(owner_user_id,revision,value)
+         VALUES('a-damaged-owner',1,'{')",
+        "INSERT INTO provider_account_operations(owner_user_id,operation_id,request_hash,result)
+         SELECT 'a-damaged-owner',operation_id,request_hash,result
+         FROM provider_account_operations WHERE operation_id='revoke'",
+    ] {
+        store.execute_for_test(damaged).await.unwrap();
+    }
     let page = store.provider_account_revocations(None).await.unwrap();
     let operations: Vec<_> = page.operations.iter().map(|one| &one.operation).collect();
     assert_eq!(operations, ["revoke"]);

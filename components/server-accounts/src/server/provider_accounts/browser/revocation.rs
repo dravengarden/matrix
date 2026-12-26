@@ -21,7 +21,13 @@ pub fn machine_operation_id(operation: &str) -> String {
     )
 }
 
-pub async fn run(state: &Arc<AppState>, owner: &str, operation: &str) -> Result<Vec<Value>> {
+/// `subagents_known` is false when this pass could not read the subagents of the account.
+pub async fn run(
+    state: &Arc<AppState>,
+    owner: &str,
+    operation: &str,
+    subagents_known: bool,
+) -> Result<Vec<Value>> {
     let store = state.store.as_ref().context("store unavailable")?;
     let receipt = store
         .provider_account_receipt(owner, operation)
@@ -34,7 +40,10 @@ pub async fn run(state: &Arc<AppState>, owner: &str, operation: &str) -> Result<
     if plan.browsers.is_empty() {
         return Ok(Vec::new());
     }
-    let busy = store.busy_machines(owner, operation, &receipt).await?;
+    let mut busy = store.busy_machines(owner, operation, &receipt).await?;
+    if !subagents_known {
+        busy.subagents_unknown();
+    }
     let mut results = Vec::new();
     for target in &plan.browsers {
         if let Some(saved) = receipt.browser_revocations.get(&target.machine_id) {

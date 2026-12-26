@@ -444,6 +444,42 @@ async fn delete_broken_session(
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EndedSubagent {
+    it_has_ended: bool,
+}
+
+/// A person says that a subagent has ended of which no Machine can tell. From then on
+/// nothing waits for it, also not the removal of the browser profile of its account.
+async fn end_subagent(
+    State(state): State<Arc<AppState>>,
+    Extension(grant): Extension<Arc<Grant>>,
+    Path(subagent): Path<String>,
+    Json(request): Json<EndedSubagent>,
+) -> Response {
+    if !grant.current() {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Some(store) = &state.store else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if !request.it_has_ended {
+        return (StatusCode::CONFLICT, "confirm it with it_has_ended").into_response();
+    }
+    tracing::info!(actor = ?grant.actor(), %subagent, "local Operator says that a subagent has ended");
+    let now = chrono::Utc::now().timestamp_millis();
+    match store.end_subagent_by_hand(&subagent, now).await {
+        Ok(true) => no_store_json(StatusCode::OK, serde_json::json!({"ended": subagent})),
+        Ok(false) => (
+            StatusCode::CONFLICT,
+            "no subagent with this id waits for its end",
+        )
+            .into_response(),
+        Err(error) => (StatusCode::CONFLICT, format!("{error:#}")).into_response(),
+    }
+}
+
 /// What a person keeps. Nothing is settled without it.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -827,6 +863,7 @@ fn router(
             "/v1/sessions/{id}/held",
             get(held_session).post(settle_held_session),
         )
+        .route("/v1/subagents/{id}/end", post(end_subagent))
         .route("/v1/session-hold", get(session_hold).post(release_sessions))
         .route("/v1/execution-sessions", get(execution::recovery::list))
         .route(

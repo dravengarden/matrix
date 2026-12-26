@@ -294,6 +294,29 @@ impl Store {
         dispatch!(self, non_terminal_or_unconfirmed_subagents())
     }
 
+    /// A person says that this one has ended, because no Machine can tell. Only one that is
+    /// to stop anyway; `false` when there is no such one.
+    ///
+    /// # Errors
+    /// When it cannot be read or written.
+    pub async fn end_subagent_by_hand(&self, subagent_id: &str, now_ms: i64) -> Result<bool> {
+        let waits = "SELECT EXISTS(SELECT 1 FROM subagent_sessions WHERE subagent_id=$1 \
+             AND cleanup_state<>'confirmed' AND state IN ('stopping','failed','killed'))";
+        let waits: bool = main!(
+            self,
+            db,
+            sql::query_scalar(waits)
+                .bind(subagent_id)
+                .fetch_one(&db.pool)
+                .await?
+        );
+        Ok(waits
+            && self
+                .confirm_subagent_killed(subagent_id, now_ms)
+                .await?
+                .is_some())
+    }
+
     pub async fn active_or_unconfirmed_subagents_for_account(
         &self,
         account_id: &str,

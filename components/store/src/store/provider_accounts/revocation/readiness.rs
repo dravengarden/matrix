@@ -104,6 +104,23 @@ impl Store {
             );
             missing.extend(grant_missing(&receipt, &grant));
         }
+        let account = receipt.account_id.as_str();
+        match self
+            .active_or_unconfirmed_subagents_for_account(account)
+            .await
+        {
+            Ok(subagents) => missing.extend(subagents.into_iter().map(|one| Missing {
+                kind: "subagent_end",
+                target: one.subagent_id,
+            })),
+            Err(error) => {
+                tracing::warn!(%error, "the subagents of an account are unknown");
+                missing.push(Missing {
+                    kind: "subagents_unreadable",
+                    target: account.to_owned(),
+                });
+            }
+        }
         if !plan.browsers.is_empty() {
             let busy = self.busy_machines(owner, operation, &receipt).await?;
             append_browser_missing(&receipt, plan, &busy, &mut missing);
@@ -152,27 +169,36 @@ pub(super) async fn agent_session_missing(
                 &crate::session_agent_key::SessionAgentKey::new(&target.session_id, *agent),
             )
             .await?;
-        match evidence {
-            Some(e) if e.retired() => {}
-            Some(super::agent_stops::AgentStop::Current { evidence }) => {
-                missing.extend(session_missing(
-                    receipt,
-                    target,
-                    Some(super::agent_stops::current_evidence(
-                        &evidence,
-                        stopped.as_ref(),
-                    )),
-                ));
-            }
-            _ => missing.extend(session_missing(
-                receipt,
-                target,
-                if *agent == 1 { stopped.as_ref() } else { None },
-            )),
-        }
+        missing.extend(agent_missing(
+            receipt,
+            target,
+            *agent,
+            evidence.as_ref(),
+            stopped.as_ref(),
+        ));
     }
 
     Ok(missing)
+}
+
+/// What is missing until this agent has ended. The stop of the whole session is of the agent
+/// that was noted last, and counts only for agent 1: an older release noted only that.
+pub(super) fn agent_missing(
+    receipt: &Receipt,
+    target: &super::SessionTarget,
+    agent: u32,
+    evidence: Option<&super::agent_stops::AgentStop>,
+    session: Option<&super::stops::Evidence>,
+) -> Vec<Missing> {
+    use super::agent_stops::{AgentStop, current_evidence};
+    let session = session.filter(|_| agent == 1);
+    let stopped = match evidence {
+        Some(evidence) if evidence.retired() => return Vec::new(),
+        Some(AgentStop::Retired { .. }) => None,
+        Some(AgentStop::Current { evidence }) => Some(current_evidence(evidence, session)),
+        None => session,
+    };
+    session_missing(receipt, target, agent, stopped)
 }
 
 #[cfg(test)]
@@ -224,9 +250,10 @@ pub(super) fn grant_missing(receipt: &Receipt, grant: &grants::Receipt) -> Vec<M
     missing
 }
 
-pub(super) fn session_missing(
+fn session_missing(
     receipt: &Receipt,
     target: &super::SessionTarget,
+    agent: u32,
     stopped: Option<&super::stops::Evidence>,
 ) -> Vec<Missing> {
     let mut missing = Vec::new();
@@ -251,6 +278,7 @@ pub(super) fn session_missing(
             .is_some_and(|tree| {
                 tree.request.account_id == receipt.account_id
                     && tree.request.session_id == target.session_id
+                    && tree.request.agent_no.unwrap_or(1) == agent
                     && !tree.launch_id.is_nil()
             })
     {

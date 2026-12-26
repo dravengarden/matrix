@@ -418,6 +418,13 @@ async fn a_profile_of_an_account_stays_where_an_agent_can_still_run() {
         serde_json::json!({"machine": machine, "state": "pending", "evidence": null,
             "reason": reason})
     };
+    // This pass could not read the subagents: the next one asks again.
+    let none = store.execute_for_test(&sessions("[]")).await;
+    none.unwrap();
+    let results = account_browser::revocation::run(&state, OWNER, "revoke", false).await;
+    let unread = "browser_waits_for_unknown_subagents";
+    let all = [waits("far", unread), waits("near", unread)];
+    assert_eq!(results.unwrap(), all);
     let unnamed = "browser_waits_for_unknown_agents";
     let agent = "browser_waits_for_session_agent";
     for (change, asked, waiting) in [
@@ -431,7 +438,7 @@ async fn a_profile_of_an_account_stays_where_an_agent_can_still_run() {
         (ended, [1, 2], vec![]),
     ] {
         store.execute_for_test(&change).await.unwrap();
-        let results = account_browser::revocation::run(&state, OWNER, "revoke")
+        let results = account_browser::revocation::run(&state, OWNER, "revoke", true)
             .await
             .unwrap();
         let count = [&far, &near].map(|script| script.commands.lock().len());

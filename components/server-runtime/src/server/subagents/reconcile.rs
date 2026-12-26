@@ -16,6 +16,7 @@ use crate::store::subagents::{
 };
 use cowboy::model::Envelope;
 
+use super::super::provider_accounts::child_cleanup;
 use super::super::startup_tasks::cut_off_may_be_withdrawn;
 use super::super::{AppState, RUNTIME_SNAPSHOT_SETTLEMENT_SECONDS};
 use super::{
@@ -569,9 +570,7 @@ pub async fn cleanup_stopping_subagent(state: &Arc<AppState>, rec: &SubagentSess
     let _ = state
         .supervisor
         .send(&rec.child_session_id, AgentCommand::Cancel);
-    let confirmed =
-        super::super::execution::sessions::close_and_delete_confirmed(state, &rec.child_session_id)
-            .await;
+    let confirmed = child_cleanup::close_and_delete(&state.accounts, &rec.child_session_id).await;
     if !confirmed {
         return;
     }
@@ -597,9 +596,7 @@ pub async fn cleanup_aborted_start(
     let _ = state
         .supervisor
         .send(child_session_id, AgentCommand::Cancel);
-    let confirmed =
-        super::super::execution::sessions::close_and_delete_confirmed(state, child_session_id)
-            .await;
+    let confirmed = child_cleanup::close_and_delete(&state.accounts, child_session_id).await;
     let Some(store) = state.store.as_ref() else {
         return;
     };
@@ -634,9 +631,7 @@ pub async fn cleanup_failed_start(
     if state.hub.has_subagent_start_in_flight(child_session_id) {
         return;
     }
-    let confirmed =
-        super::super::execution::sessions::close_and_delete_confirmed(state, child_session_id)
-            .await;
+    let confirmed = child_cleanup::close_and_delete(&state.accounts, child_session_id).await;
     let Some(store) = state.store.as_ref() else {
         return;
     };
@@ -862,6 +857,21 @@ mod tests {
                 assert_eq!(notices, 1, "{provider}");
             }
         }
+    }
+
+    /// Its tools can be on another Machine, which says nothing about its worker.
+    #[tokio::test]
+    async fn a_child_is_not_over_while_the_machine_of_its_worker_is_away() {
+        let fixture = cut_off_child("codex").await;
+        let store = fixture.state.store.as_ref().unwrap();
+        let stopping = store.mark_subagent_stopping("parent", "sub-00000001", 7);
+        stopping.await.unwrap();
+        let row = async || store.subagent_session_by_child("child").await;
+        let waiting = row().await.unwrap().unwrap();
+        cleanup_stopping_subagent(&fixture.state, &waiting).await;
+        let state = row().await.unwrap().unwrap().state;
+        assert_eq!(state, SubagentState::Stopping);
+        assert!(fixture.state.hub.session_info("child").is_some());
     }
 
     #[tokio::test]

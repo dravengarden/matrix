@@ -32,7 +32,8 @@ pub struct Report {
     #[serde(skip)]
     background_commands_stopped: bool,
     #[serde(skip)]
-    subagents_stopped: bool,
+    /// `None` when the subagents cannot be read.
+    pub(super) subagents_stopped: Option<bool>,
     #[serde(skip)]
     legacy_workflows_stopped: bool,
     local_grants: Vec<Target>,
@@ -45,7 +46,7 @@ impl Report {
             .iter()
             .all(|target| target.state == State::Stopped)
             && self.background_commands_stopped
-            && self.subagents_stopped
+            && self.subagents_stopped == Some(true)
             && self.legacy_workflows_stopped
     }
 }
@@ -67,7 +68,7 @@ where
     F: Fn(String) -> Fut,
     Fut: Future<Output = Result<()>>,
     S: FnOnce(String) -> SubFut,
-    SubFut: Future<Output = bool>,
+    SubFut: Future<Output = Result<bool>>,
 {
     store.find_revoked_agents(owner, operation).await?;
     let receipt = store
@@ -154,7 +155,9 @@ where
         logins,
         sessions,
         background_commands_stopped: bg_stopped,
-        subagents_stopped,
+        subagents_stopped: subagents_stopped
+            .inspect_err(|error| tracing::warn!(%error, "the subagents of an account are unknown"))
+            .ok(),
         legacy_workflows_stopped,
         local_grants: Vec::new(),
         native_logout: State::Pending,
@@ -249,7 +252,7 @@ mod tests {
             logins: vec![],
             sessions: vec![],
             background_commands_stopped: true,
-            subagents_stopped: true,
+            subagents_stopped: Some(true),
             legacy_workflows_stopped: false,
             local_grants: vec![],
             native_logout: State::Pending,

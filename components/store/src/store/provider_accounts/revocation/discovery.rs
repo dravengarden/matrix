@@ -40,9 +40,13 @@ pub struct Page {
     pub next: Option<Cursor>,
 }
 
-/// A newer release can have written a plan that this one cannot read. Only that revocation
-/// stops; its account stays off.
-fn readable(owner: &str, operation: Option<&str>, value: &str) -> Option<Receipt> {
+/// A newer release can have written a plan or a registry that this one cannot read. Only its
+/// revocations stop; the account stays off.
+fn readable<T: serde::de::DeserializeOwned>(
+    owner: &str,
+    operation: Option<&str>,
+    value: &str,
+) -> Option<T> {
     serde_json::from_str(value)
         .inspect_err(|error| {
             tracing::error!(owner, operation, %error, "an account revocation cannot be read");
@@ -99,7 +103,7 @@ impl Store {
         .await?;
         let mut accounts = Vec::new();
         for row in rows {
-            let Some(receipt) = readable(owner, None, &row) else {
+            let Some(receipt) = readable::<Receipt>(owner, None, &row) else {
                 continue;
             };
             if receipt.revocation.is_some()
@@ -127,10 +131,10 @@ impl Store {
         let mut operations = Vec::new();
         let mut last = None;
         for (owner, operation, receipt, registry) in rows.into_iter().take(32) {
-            let receipt = readable(&owner, Some(&operation), &receipt);
-            let registry: Registry = serde_json::from_str(&registry)?;
+            let receipt = readable::<Receipt>(&owner, Some(&operation), &receipt);
+            let registry = readable::<Registry>(&owner, Some(&operation), &registry);
             let cursor = Cursor { owner, operation };
-            let Some(receipt) = receipt else {
+            let (Some(receipt), Some(registry)) = (receipt, registry) else {
                 last = Some(cursor);
                 continue;
             };
