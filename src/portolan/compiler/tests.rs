@@ -214,7 +214,7 @@ fn p10_portolan_b_profiles_round_trip_and_reject_mixed_buckets_and_indirect_wide
     assert_eq!(lookup("trusted_machine_tags").unwrap().bucket, Bucket::H);
     assert_eq!(lookup("credential_material").unwrap().bucket, Bucket::S);
     assert_eq!(
-        lookup("table.postgres.p10_account_grants").unwrap().bucket,
+        lookup("table.sqlite.p10_account_grants").unwrap().bucket,
         Bucket::X
     );
 

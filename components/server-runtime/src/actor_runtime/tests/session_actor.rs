@@ -294,7 +294,11 @@ async fn a_very_old_repeat_is_seen_and_a_returned_prompt_is_not_a_repeat() -> Re
     .await?;
     let absent = absent(&state(&host));
     assert_eq!(absent.len(), 2, "its own, and that of the attempt");
-    let no_trace = Rule::NoTrace { epoch, absent };
+    let no_trace = Rule::NoTrace {
+        epoch,
+        own: absent.clone(),
+        absent,
+    };
     give(&host, "worker/3", &command(no_trace, None)).await?;
     for cmid in [None, Some("a".to_owned())] {
         let error = give(&host, "client/s2", &send(cmid)).await.unwrap_err();
@@ -634,6 +638,7 @@ fn random(state: &State, n: usize, dice: &mut StdRng) -> (Rule, bool) {
         14 => (
             Rule::NoTrace {
                 epoch,
+                own: absent(state),
                 absent: absent(state),
             },
             false,

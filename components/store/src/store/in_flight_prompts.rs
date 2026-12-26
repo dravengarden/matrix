@@ -524,11 +524,4 @@ mod tests {
     async fn sqlite_in_flight_prompts_atomic_contract() {
         conformance("sqlite::memory:").await;
     }
-
-    #[tokio::test]
-    #[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-    async fn postgres_in_flight_prompts_atomic_contract() {
-        let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated database URL");
-        conformance(&url).await;
-    }
 }

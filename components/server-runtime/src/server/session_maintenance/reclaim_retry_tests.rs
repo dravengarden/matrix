@@ -166,3 +166,120 @@ async fn reclaim_retry_explicit_agent_wake_relaunches_without_a_prompt_but_open_
             .any(|cmd| matches!(cmd, CoreCommand::Prompt { .. }))
     );
 }
+
+const MEMORY: &str = "waiting for memory";
+
+/// How the turn ended after maintenance had read the sessions.
+struct Ended {
+    stopped: bool,
+    detail: Option<&'static str>,
+    waits_for: &'static str,
+    goes: bool,
+}
+
+/// Maintenance reads the sessions first and comes to each of them later. What
+/// interrupted a session in between holds its returned prompt all the same.
+#[tokio::test]
+async fn a_round_that_began_before_the_interruption_sends_no_returned_prompt() {
+    const RESTART: Option<&str> = Some(crate::core::RESTART_DETAIL);
+    let ended = |stopped, detail, waits_for, goes| Ended {
+        stopped,
+        detail,
+        waits_for,
+        goes,
+    };
+    for provider in ["claude-code", "codex"] {
+        for case in [
+            ended(true, RESTART, TARGET_WAIT_REASON, false),
+            ended(true, None, TARGET_WAIT_REASON, false),
+            ended(true, RESTART, MEMORY, false),
+            ended(false, None, MEMORY, false),
+            // Nothing but the restart ended the turn.
+            ended(false, RESTART, TARGET_WAIT_REASON, true),
+            ended(false, RESTART, MEMORY, true),
+        ] {
+            let of = format!(
+                "{provider}, stopped {}, {:?}, {}",
+                case.stopped, case.detail, case.waits_for
+            );
+            an_older_round_meets(provider, &case, &of).await;
+        }
+    }
+}
+
+async fn an_older_round_meets(provider: &str, case: &Ended, of: &str) {
+    const WAKE: &str = "__wake__1";
+    let fixture = fixture().await;
+    let state = &fixture.state;
+    let hub = &state.hub;
+    let mut meta = crate::store::fixtures::session(ID);
+    meta.provider = provider.into();
+    meta.provider_account_id = uuid::Uuid::new_v4().to_string().try_into().unwrap();
+    let machine = meta.machine_id.clone();
+    assert!(hub.project_persisted_session(meta.clone()));
+    let accounts = &state.accounts;
+    provider_accounts::controls::start(accounts);
+    provider_accounts::controls::set_start_gap(accounts, std::time::Duration::ZERO);
+    provider_accounts::controls::machine_connects(accounts, &machine);
+    let account = async {
+        while account_parked(state, &meta) {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    };
+    let open = tokio::time::timeout(std::time::Duration::from_secs(10), account).await;
+    assert!(open.is_ok(), "{of}: {:?}", waiting(hub, ID));
+    clear_wait(hub, ID);
+    let snapshot = crate::server::peer_notices::tests::worker(ID, "running");
+    let runtime = RemoteRuntime::for_test(hub.clone(), vec![snapshot]);
+    runtime.connect_for_test();
+    state.runtime_router.install(machine.clone(), runtime);
+    let capacity = MachineCapacity::default();
+    (state.session_maintenance).observe_capacity(&machine, capacity);
+    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+    hub.set_dispatch_tx(tx);
+
+    // The turn runs while an automatic prompt that came back waits.
+    hub.set_status(ID, Status::Busy, None);
+    let _ = hub.submit_automatic(ID, "go on".into(), WAKE.into(), "schedule");
+    wait_for_dispatch(hub, ID, case.waits_for, Some(WAKE));
+    let earlier = hub.session_list();
+    assert_eq!(earlier[0].status, Status::Busy);
+    if case.stopped {
+        hub.note_stop_asked(ID);
+    }
+    hub.set_status(ID, Status::Interrupted, case.detail.map(str::to_owned));
+    if !case.goes {
+        // The cancelled end arrives. A turn that was only cut off has none.
+        hub.restored_turn_ended(ID, false);
+        hub.end_turn(ID, None, false);
+    }
+    assert!(rx.try_recv().is_err(), "{of}: before the round");
+
+    let _ = retry_waiting_sessions(state, &earlier, &Default::default());
+    if !case.goes {
+        assert!(rx.try_recv().is_err(), "{of}: the older round");
+        // Others that let a waiting queue go on know no more than that round.
+        let row = hub.returned_row_at_head(ID);
+        assert!(row.is_some(), "{of}");
+        hub.retry_connected_head(ID, row.as_deref());
+        hub.retry_connected_wait(ID);
+        hub.retry_resource_wait(ID);
+        let _ = retry_waiting_sessions(state, &hub.session_list(), &Default::default());
+        assert!(rx.try_recv().is_err(), "{of}: it left");
+        let shown = waiting(hub, ID).map(|(_, reason)| reason);
+        assert_eq!(shown.as_deref(), Some(wait_reason::STOPPED), "{of}");
+        let (queue, _) = hub.queue_and_drafts(ID, |_| true).unwrap();
+        hub.request_send_queued(ID, &queue[0].id, &RequestCaller::Person);
+    } else if case.waits_for == MEMORY {
+        // Only the return of the Machine lets a session go on that was busy.
+        assert!(rx.try_recv().is_err(), "{of}: the older round");
+        let _ = retry_waiting_sessions(state, &hub.session_list(), &Default::default());
+    }
+    let left = rx
+        .try_recv()
+        .unwrap_or_else(|_| panic!("{of}: it stays, {:?}", waiting(hub, ID)));
+    assert_eq!(left.cmid.as_deref(), Some(WAKE), "{of}");
+    assert_eq!(left.explicit, !case.goes, "{of}");
+    let _ = retry_waiting_sessions(state, &hub.session_list(), &Default::default());
+    assert!(rx.try_recv().is_err(), "{of}: only once");
+}

@@ -284,17 +284,6 @@ async fn sqlite_plugin_uninstall_transaction_contract() {
 }
 
 #[tokio::test]
-#[ignore = "requires isolated PostgreSQL fixture: just test-postgres"]
-async fn postgres_plugin_uninstall_transaction_contract() {
-    let root = tempfile::tempdir().unwrap();
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated PostgreSQL fixture");
-    let store = Store::connect(&url, root.path().join("artifacts"))
-        .await
-        .unwrap();
-    contract(&store).await;
-}
-
-#[tokio::test]
 async fn sqlite_reopen_preserves_every_interrupted_phase_without_replaying_it() {
     let root = tempfile::tempdir().unwrap();
     let url = format!("sqlite://{}", root.path().join("journal.sqlite").display());

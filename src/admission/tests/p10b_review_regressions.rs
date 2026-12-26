@@ -926,7 +926,7 @@ async fn r1_legacy_resume_refuses_enrollment_and_supply_generation_mismatches() 
 }
 
 /// Finding 8: Direct SQL insert of `('p7_schema_v1', NULL)` is rejected by the
-/// database CHECK constraint on SQLite (PostgreSQL covered in `p10b_enforcement`).
+/// database CHECK constraint.
 #[tokio::test]
 async fn r1_sql_check_rejects_null_required_policy_schema_for_p7_cohort() {
     let dir = tempfile::tempdir().unwrap();

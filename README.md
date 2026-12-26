@@ -115,12 +115,12 @@ signed [Authentication Provider Plugins](examples/authentication/README.md) for
 optional local Password, WebAuthn Passkeys, or standard OIDC (including
 self-hosted [Better Auth](examples/authentication/better-auth/README.md),
 Google, or Apple). See [transport security](docs/device-transport-security.md)
-for proxy setup and device enrollment. SQLite is the zero-operations store;
-PostgreSQL implements the same Store API for larger deployments.
+for proxy setup and device enrollment. Matrix keeps its state in
+SQLite; there is no database server to run.
 
-The Controller requires a database for durable device bindings. Use
-`matrix store-copy --source postgresql://… --destination sqlite:///…` for a
-fail-closed production migration into a new SQLite file.
+The Controller requires a database for durable device bindings. An old
+PostgreSQL store can no longer be moved by this version; see
+[operations](docs/architecture/11-operations.md#postgresql-to-sqlite-cutover).
 
 ### 3. Enroll a Machine
 
@@ -283,7 +283,7 @@ Start with [Installable Plugin packages](docs/plugin-packages.md), then read
 
 | Invariant                       | Matrix's contract                                                                  |
 | ------------------------------- | ---------------------------------------------------------------------------------- |
-| **Self-hosted state**           | The Hub and SQLite/PostgreSQL data stay on infrastructure you control.              |
+| **Self-hosted state**           | The Hub and its SQLite data stay on infrastructure you control.                     |
 | **Outbound Machine transport**  | Remote Machines dial the Hub; development hosts do not expose a public listener.    |
 | **Machine-bound identity**      | The Ed25519 private key remains mode 0600 on its Machine.                            |
 | **Bounded enrollment**          | Codes are single-use, expire after 15 minutes, and are stored only by digest.        |
@@ -309,14 +309,6 @@ just check
 tests, Web typechecking/lint/tests, Plugin conformance, site tests, and release
 builds. For local HMR, run <code>just dev</code> and
 <code>just dev-web</code> in separate terminals.
-
-`just test-postgres` runs the ignored PostgreSQL contracts and is included in
-`just check`. It uses the pinned Nix PostgreSQL executable, not an existing
-database service, and gives each test a fresh database in a private temporary
-cluster with only a Unix socket. Inherited PostgreSQL connection settings and
-test URLs are ignored. The fixture is removed on success or failure after the
-server stops; failed shutdown retains it and fails the gate. Run it as a
-non-root user. Plain `cargo test` still skips this separate group.
 
 <details>
 <summary><strong>Repository layout</strong></summary>
