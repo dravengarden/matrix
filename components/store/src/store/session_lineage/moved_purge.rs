@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::task::spawn_blocking;
 
-use super::{StorageBackend, Store, worktree_deletions::Worktree};
+use super::{StorageBackend, Store, purge_list, worktree_deletions::Worktree};
 #[cfg(any(test, feature = "test-support"))]
 use crate::store::preferences::faults;
 use crate::{
@@ -185,7 +185,8 @@ fn decide(tx: &Tx<'_>, purge: &Decided, revision: i64, at_ms: i64) -> Result<()>
             at_ms
         ],
     )?;
-    session_rows::forget(&tx.of::<SessionTables>(), id)
+    session_rows::forget(&tx.of::<SessionTables>(), id)?;
+    purge_list::forget(tx, id)
 }
 
 /// What the main Store has of a session whose purge is decided.

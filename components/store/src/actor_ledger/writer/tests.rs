@@ -40,3 +40,13 @@ fn only_gathering_background_work_makes_room() -> Result<()> {
     assert_eq!(closed.to_string(), "ledger closed");
     Ok(())
 }
+
+/// A hanging write is seen also if nothing but this one waits.
+#[test]
+fn a_write_that_must_not_wait_counts_as_owed() -> Result<()> {
+    let queue = Queue::default();
+    assert!(queue.waiting.lock().progress.owed_since.is_none());
+    queue.push_now(work(|_| Ok(()), |_| ()))?;
+    assert!(queue.waiting.lock().progress.owed_since.is_some());
+    Ok(())
+}

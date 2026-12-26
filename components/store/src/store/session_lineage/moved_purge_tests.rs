@@ -11,8 +11,8 @@ use super::*;
 use crate::{
     actor_ledger::{HomeWriter, LedgerBusy, RecoveryEvidence, Startup},
     store::{
-        preferences::faults::KILL_AT, session_lineage::worktree_deletions::Evidence,
-        session_marks::Side,
+        ledger_place::model_tests::ModelTables, preferences::faults::KILL_AT,
+        session_lineage::worktree_deletions::Evidence, session_marks::Side,
     },
 };
 
@@ -39,6 +39,7 @@ const MAIN: &str = "SELECT 'session', id FROM sessions \
 const LEDGER: &str = "SELECT 'item', session_id FROM core_session_items \
      UNION ALL SELECT 'owner', session_id FROM core_session_owners \
      UNION ALL SELECT 'command', session_id FROM core_session_commands \
+     UNION ALL SELECT 'ticket', session_id FROM core_model_tickets \
      UNION ALL SELECT 'actor', actor FROM actors \
         WHERE actor NOT IN (SELECT actor FROM deleted) \
      UNION ALL SELECT 'purge', session_id || ' ' || (rest IS NOT NULL) \
@@ -103,6 +104,7 @@ async fn ledger(dir: &Path) -> Ledger {
             let ledger = Ledger::start(writer);
             ledger.install_core::<SessionTables>().unwrap();
             ledger.install_core::<PurgeTables>().unwrap();
+            ledger.install_core::<ModelTables>().unwrap();
             return ledger;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -148,6 +150,12 @@ fn copy_main(dir: &Path, from: &str, to: &str) {
 async fn seed(dir: &Path) {
     let store = start(dir).await;
     let ledger = ledger(dir).await;
+    // A domain that has moved before.
+    let moved = |tx: &CoreTx<'_, ModelTables>| {
+        let moved = "INSERT INTO core_model_moved(singleton,at_ms) VALUES(1,1)";
+        Ok(tx.execute(moved, [])?)
+    };
+    ledger.core(WriteClass::Control, moved).await.unwrap();
     for id in [S, OTHER] {
         let mut session = crate::store::fixtures::session(id);
         session.provider = "antigravity".into();
@@ -176,6 +184,8 @@ async fn seed(dir: &Path) {
                         "INSERT INTO core_session_commands VALUES(?,'message','m','done',1)",
                         [id],
                     )?;
+                    let ticket = "INSERT INTO core_model_tickets VALUES(?,0,0)";
+                    tx.execute(ticket, [id])?;
                     Ok(())
                 })
                 .await
@@ -230,6 +240,7 @@ fn is_purged(dir: &Path, ledger: &Ledger, case: &str) {
             format!("item {OTHER}"),
             format!("owner {OTHER}"),
             format!("purge {S} 0"),
+            format!("ticket {OTHER}"),
         ],
         "{case}"
     );

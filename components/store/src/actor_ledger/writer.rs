@@ -176,8 +176,7 @@ impl Queue {
             || !waiting.outside.is_empty();
         ensure!(!busy, LedgerBusy);
         waiting.now = Some(Job { work, bytes: 0 });
-        let now = Instant::now();
-        waiting.progress.owed_since.get_or_insert(now);
+        waiting.progress.owed_since.get_or_insert_with(Instant::now);
         drop(waiting);
         self.changed.notify_one();
         Ok(())

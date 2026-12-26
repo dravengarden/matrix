@@ -44,6 +44,13 @@ pub(super) struct Transcripts {
     pub(super) record: Arc<dyn moved_lane::Record>,
 }
 
+/// The Home that should have the holds of the accounts. Without a ledger it did not
+/// open.
+pub(super) struct Holds {
+    pub(super) home: std::path::PathBuf,
+    pub(super) ledger: Option<crate::actor_ledger::Ledger>,
+}
+
 /// Stops prompts that left the queue, before their dispatch begins.
 pub(super) struct Gate {
     /// For Controllers with moved sessions.
@@ -51,6 +58,7 @@ pub(super) struct Gate {
     /// Records its starts, as every real Controller does. Most cases crash more
     /// often than one, and must not be held back for it.
     starts: Option<Arc<Starts>>,
+    pub(super) holds: Option<Holds>,
     open: watch::Sender<bool>,
     left: Arc<parking_lot::Mutex<Vec<Option<String>>>>,
 }
@@ -60,6 +68,7 @@ impl Default for Gate {
         Self {
             transcripts: None,
             starts: None,
+            holds: None,
             open: watch::channel(true).0,
             left: Arc::default(),
         }
@@ -239,6 +248,15 @@ impl HubController {
         .await;
         let state = &fixture.state;
         let store = state.store.clone().unwrap();
+        if let Some(Holds { home, ledger }) = &gate.holds {
+            store.locate_holds(Some(home.clone())).await.unwrap();
+            if let Some(ledger) = ledger {
+                let connected = store.connect_holds(ledger).await;
+                // Like a start, which goes on while the holds are in doubt.
+                let lost = store.holds_place().await == crate::store::DomainPlace::Lost;
+                assert!(connected.is_ok() || lost, "{connected:?}");
+            }
+        }
         let mut lane = None;
         if let Some(Transcripts {
             home,

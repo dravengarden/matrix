@@ -43,6 +43,11 @@ pub use settle::Side;
 pub(super) const NO_MARK: &str = " AND NOT EXISTS (SELECT 1 FROM settings AS mark \
      WHERE mark.key = 'session_ledger:session:' || sessions.id)";
 
+/// Before the ID of a session whose details and worker binding move or have moved,
+/// whatever the value says. Its native conversations in the main Store may be old then.
+/// Nothing writes this mark yet.
+pub(in crate::store) const STATE_MARK: &str = "session_ledger:state:";
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
 enum Mark {
