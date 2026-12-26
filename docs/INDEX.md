@@ -154,7 +154,7 @@ elsewhere, **attic** is a second development Machine and **laptop** a Mac.
 - [`architecture/03-supervisor.md`](architecture/03-supervisor.md) — Machine routing, detached-worker lifetime, and restart recovery
 - [`architecture/04-providers.md`](architecture/04-providers.md) — Provider packages, launch generations, behavior, and compatibility fallback
 - [`side-questions.md`](side-questions.md) — Side questions (BTW): surfaces, failure reasons and log, where they are not offered, and DeepSeek source release notes
-- [`architecture/05-storage.md`](architecture/05-storage.md) — PostgreSQL/SQLite store, write-behind, pagination, and retention
+- [`architecture/05-storage.md`](architecture/05-storage.md) — SQLite store, write-behind, pagination, and retention
 - [`architecture/session-residency.md`](architecture/session-residency.md) — Canonical session residency requirements and historical phase/acceptance record
 - [`persistence-admission.md`](persistence-admission.md) — Bounded FIFO admission, oversized/control reservations, shutdown drain and explicit loss limits
 - [`architecture/06-server-api.md`](architecture/06-server-api.md) — REST, WebSocket, runtime SPA files, and session reload

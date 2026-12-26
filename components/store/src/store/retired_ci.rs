@@ -1,7 +1,7 @@
 //! Tables of the retired CI queue and change registry. Fleet replaced both.
 //! Nothing reads or writes them; they stay, with their rows, until the legacy
 //! tables are dropped together.
-use super::{StorageBackend, Store};
+use super::Store;
 
 const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS registry_changes (
@@ -28,11 +28,8 @@ const SCHEMA: &str = "
 ";
 
 impl Store {
-    /// SQLite only, as before: `PostgreSQL` never had these tables.
     pub(super) async fn keep_retired_ci_tables(&self) -> anyhow::Result<()> {
-        if let StorageBackend::Sqlite(db) = &self.backend {
-            sqlx::raw_sql(SCHEMA).execute(&db.pool).await?;
-        }
+        sqlx::raw_sql(SCHEMA).execute(&self.sqlite().pool).await?;
         Ok(())
     }
 }

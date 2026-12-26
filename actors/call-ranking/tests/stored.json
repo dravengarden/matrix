@@ -1,0 +1,59 @@
+{
+  "component": "call-ranking",
+  "prefix": "ranking:",
+  "active": "619e95ad17f0a088943fee78d3a55c322a267142be9f238d955218bf5ff40e36",
+  "previous": "619e95ad17f0a088943fee78d3a55c322a267142be9f238d955218bf5ff40e36",
+  "baseline": "619e95ad17f0a088943fee78d3a55c322a267142be9f238d955218bf5ff40e36",
+  "previousHost": "619e95ad17f0a088943fee78d3a55c322a267142be9f238d955218bf5ff40e36",
+  "rows": [
+    {
+      "kind": "state",
+      "body": {
+        "choice": 1
+      }
+    },
+    {
+      "kind": "queued",
+      "body": {
+        "tag": "reviewers",
+        "items": [
+          {
+            "family": 1,
+            "variant": 1,
+            "effort": 1,
+            "sameFamily": true
+          },
+          {
+            "family": 2,
+            "variant": 2,
+            "effort": 1,
+            "sameFamily": false
+          },
+          {
+            "family": 2,
+            "variant": 2,
+            "effort": 2,
+            "sameFamily": false
+          }
+        ],
+        "preferred": [
+          {
+            "family": 3,
+            "efforts": []
+          },
+          {
+            "family": 2,
+            "efforts": []
+          }
+        ],
+        "fallback": [
+          {
+            "family": 1,
+            "efforts": []
+          }
+        ],
+        "nowMs": 1
+      }
+    }
+  ]
+}

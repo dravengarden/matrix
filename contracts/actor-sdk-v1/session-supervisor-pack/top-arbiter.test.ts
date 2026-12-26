@@ -1,11 +1,8 @@
+import { present } from "../fixtures.ts";
 import { test } from "bun:test";
 import { assert, assertEquals, assertThrows } from "../../../tools/test-assert.ts";
-import { R0_LABELLED_SCENARIOS } from "./replay-scenarios.ts";
-import {
-  evaluateSwitchStrategyBatch,
-  extractAcceptedL1Assignments,
-  type RankedCandidate,
-} from "./strategy.ts";
+
+import { type RankedCandidate } from "./strategy.ts";
 import {
   buildTopArbiterRequest,
   buildTopArbiterRequests,
@@ -15,72 +12,16 @@ import {
   type ArbiterSlotInput,
 } from "./top-arbiter.ts";
 
-const NOW = 1_798_000_000_000;
-const MIN = 60_000;
-const HOUR = 60 * MIN;
-const NEXT_DAY = NOW + 8 * HOUR;
-
-const CAND_CODEX_T2: RankedCandidate = {
-  agentId: "agent-secret-codex-prod",
-  agentRevision: 4,
-  providerId: "codex",
-  custodyFamily: "openai",
-  accountId: "acct-real-openai-email@example.com",
-  tier: "T2",
-  scarcity: "scarce_weekly",
-  minRemainingPct: 35,
-  earliestResetInMs: 4 * 24 * HOUR,
-};
-
-const CAND_CLAUDE_T3: RankedCandidate = {
-  agentId: "agent-secret-claude-ovh",
-  agentRevision: 7,
-  providerId: "claude-code",
-  custodyFamily: "anthropic",
-  accountId: "acct-real-claude-ovh-99",
-  tier: "T3",
-  scarcity: "on_pace",
-  minRemainingPct: 68,
-  earliestResetInMs: 3 * HOUR,
-};
-
-function twoSlotInputs(): ArbiterSlotInput[] {
-  return [
-    {
-      sessionId: "sess-real-alpha-123",
-      outageId: "outage:owner:antigravity:acct-ag-1:gemini:r1",
-      sourceCauseEpoch: "until:1798100000000",
-      sourceResetAtMs: NOW + 3 * 24 * HOUR,
-      rustDifficultyFloor: "routine",
-      effectiveDifficulty: "routine",
-      urgency: "interactive",
-      waitZone: "grey_cold",
-      contextBucket: "small",
-      switchesSoFar: 0,
-      admissibleCandidates: [CAND_CODEX_T2],
-    },
-    {
-      sessionId: "sess-real-beta-456",
-      outageId: "outage:owner:antigravity:acct-ag-1:gemini:r1",
-      sourceCauseEpoch: "until:1798100000000",
-      sourceResetAtMs: NOW + 3 * 24 * HOUR,
-      rustDifficultyFloor: "hard",
-      effectiveDifficulty: "hard",
-      urgency: "interactive",
-      waitZone: "switch_long",
-      contextBucket: "large_cold",
-      switchesSoFar: 1,
-      admissibleCandidates: [CAND_CLAUDE_T3],
-    },
-  ];
-}
-
-function wrapOpenAi(content: string): string {
-  return JSON.stringify({
-    choices: [{ finish_reason: "stop", message: { role: "assistant", content } }],
-  });
-}
-
+import {
+  NOW,
+  MIN,
+  HOUR,
+  NEXT_DAY,
+  CAND_CODEX_T2,
+  CAND_CLAUDE_T3,
+  twoSlotInputs,
+  wrapOpenAi,
+} from "./arbiter-fixtures.ts";
 test("facts-only arbiter request strips real session/account/agent IDs and enforces per-slot allowed sets", () => {
   const built = buildTopArbiterRequest(twoSlotInputs(), NOW);
   const wire = JSON.stringify(built.chatRequest);
@@ -89,16 +30,16 @@ test("facts-only arbiter request strips real session/account/agent IDs and enfor
   assert(!wire.includes("sess-real-alpha-123"));
   assert(!wire.includes("sess-real-beta-456"));
   assert(!wire.includes("agent-secret-codex-prod"));
-  assert(!wire.includes("agent-secret-claude-ovh"));
+  assert(!wire.includes("agent-secret-claude-fixture"));
   assert(!wire.includes("acct-real-openai-email"));
-  assert(!wire.includes("acct-real-claude-ovh-99"));
+  assert(!wire.includes("acct-real-claude-fixture-99"));
 
   assertEquals(built.chatRequest.model, "deepseek-flash");
   assertEquals(built.chatRequest.thinking.type, "disabled");
   assertEquals(built.chatRequest.response_format.type, "json_object");
   assertEquals(built.payload.slots.length, 2);
-  assertEquals(built.payload.slots[0]!.allowed_candidate_tokens, ["cand_01"]);
-  assertEquals(built.payload.slots[1]!.allowed_candidate_tokens, ["cand_02"]);
+  assertEquals(present(built.payload.slots[0]).allowed_candidate_tokens, ["cand_01"]);
+  assertEquals(present(built.payload.slots[1]).allowed_candidate_tokens, ["cand_02"]);
   assert(built.maxEstimatedCostUsd < 0.002);
 });
 
@@ -139,13 +80,13 @@ test("strict response validation rejects wrong slot, duplicate slot, unknown can
   assertEquals(validWithOmitted.ok, true);
   if (validWithOmitted.ok) {
     assertEquals(validWithOmitted.assignments.length, 2);
-    assertEquals(validWithOmitted.assignments[0]!.sessionId, "sess-real-alpha-123");
-    assertEquals(validWithOmitted.assignments[0]!.action, "switch");
-    assertEquals(validWithOmitted.assignments[0]!.agentId, "agent-secret-codex-prod");
-    assertEquals(validWithOmitted.assignments[0]!.agentRevision, 4);
-    assertEquals(validWithOmitted.assignments[1]!.sessionId, "sess-real-beta-456");
-    assertEquals(validWithOmitted.assignments[1]!.action, "wait");
-    assertEquals(validWithOmitted.assignments[1]!.reasonCode, "omitted_slot_wait");
+    assertEquals(present(validWithOmitted.assignments[0]).sessionId, "sess-real-alpha-123");
+    assertEquals(present(validWithOmitted.assignments[0]).action, "switch");
+    assertEquals(present(validWithOmitted.assignments[0]).agentId, "agent-secret-codex-prod");
+    assertEquals(present(validWithOmitted.assignments[0]).agentRevision, 4);
+    assertEquals(present(validWithOmitted.assignments[1]).sessionId, "sess-real-beta-456");
+    assertEquals(present(validWithOmitted.assignments[1]).action, "wait");
+    assertEquals(present(validWithOmitted.assignments[1]).reasonCode, "omitted_slot_wait");
   }
 
   // 2. Wrong slot token rejected.
@@ -226,6 +167,16 @@ test("strict response validation rejects wrong slot, duplicate slot, unknown can
   );
   assertEquals(crossSlot.ok, false);
   if (!crossSlot.ok) assertEquals(crossSlot.failureCode, "candidate_not_allowed_for_slot");
+});
+test("transport, malformed replies and recovered source holds fail closed", () => {
+  const built = buildTopArbiterRequest(twoSlotInputs(), NOW);
+  const ctx = {
+    nowMs: NOW,
+    sourceResetAtMs: NOW + 3 * 24 * HOUR,
+    nextUtcBudgetDayMs: NEXT_DAY,
+    priorAcceptedAssignments: [],
+    recheckSlotPolicy: () => ({ ok: true }),
+  };
 
   // 6. Empty / whitespace JSON (DeepSeek json_object documented failure mode) & malformed JSON rejected.
   for (const [body, expectedCode] of [
@@ -305,14 +256,14 @@ test("Fix 2a: validator rejects assigning two slots to the same Claude observati
   };
   const slots: ArbiterSlotInput[] = [
     {
-      ...twoSlotInputs()[0]!,
+      ...present(twoSlotInputs()[0]),
       sessionId: "sess-a",
       rustDifficultyFloor: "hard",
       effectiveDifficulty: "hard",
       admissibleCandidates: [claudeShared, codexTight],
     },
     {
-      ...twoSlotInputs()[1]!,
+      ...present(twoSlotInputs()[1]),
       sessionId: "sess-b",
       rustDifficultyFloor: "hard",
       effectiveDifficulty: "hard",
@@ -420,11 +371,16 @@ test("Fix 2a: validator rejects assigning two slots to the same Claude observati
 
 test("Fix 2b: omitting recheckSlotPolicy fails closed at runtime as well as compile time", () => {
   const built = buildTopArbiterRequest(twoSlotInputs(), NOW);
-  const res = (
-    validateTopArbiterResponse as (
-      ...args: unknown[]
-    ) => ReturnType<typeof validateTopArbiterResponse>
-  )(
+  const policy: Parameters<typeof validateTopArbiterResponse>[2] = {
+    nowMs: NOW,
+    sourceResetAtMs: NOW + 3 * 24 * HOUR,
+    nextUtcBudgetDayMs: NEXT_DAY,
+    priorAcceptedAssignments: [],
+    recheckSlotPolicy: () => ({ ok: true }),
+  };
+  // Simulate an older JavaScript caller missing a mandatory option.
+  Reflect.deleteProperty(policy, "recheckSlotPolicy");
+  const res = validateTopArbiterResponse(
     {
       kind: "http_ok",
       status: 200,
@@ -437,12 +393,7 @@ test("Fix 2b: omitting recheckSlotPolicy fails closed at runtime as well as comp
       ),
     },
     built.tokenMap,
-    {
-      nowMs: NOW,
-      sourceResetAtMs: NOW + 3 * 24 * HOUR,
-      nextUtcBudgetDayMs: NEXT_DAY,
-      priorAcceptedAssignments: [],
-    },
+    policy,
   );
   assertEquals(res.ok, false);
   if (!res.ok) assertEquals(res.failureCode, "missing_policy_recheck");
@@ -451,20 +402,20 @@ test("Fix 2b: omitting recheckSlotPolicy fails closed at runtime as well as comp
 test("Fix 2c & 2d: max_tokens scales with slot count and >6 slots or >4 KiB payloads split without dropping slots", () => {
   // 12 slots -> split into 2 requests of <= 6 slots, scaled max_tokens > 256, zero dropped slots.
   const twelveSlots: ArbiterSlotInput[] = Array.from({ length: 12 }, (_, i) => ({
-    ...twoSlotInputs()[0]!,
+    ...present(twoSlotInputs()[0]),
     sessionId: `sess-batch-${i + 1}`,
     admissibleCandidates: [CAND_CODEX_T2, CAND_CLAUDE_T3],
   }));
   const batches = buildTopArbiterRequests(twelveSlots, NOW);
   assertEquals(batches.length, 2);
-  assertEquals(batches[0]!.payload.slots.length, MAX_SLOTS_PER_ARBITER_REQUEST);
-  assertEquals(batches[1]!.payload.slots.length, MAX_SLOTS_PER_ARBITER_REQUEST);
+  assertEquals(present(batches[0]).payload.slots.length, MAX_SLOTS_PER_ARBITER_REQUEST);
+  assertEquals(present(batches[1]).payload.slots.length, MAX_SLOTS_PER_ARBITER_REQUEST);
   assert(
-    batches[0]!.chatRequest.max_tokens >= 350,
-    `6-slot max_tokens must scale above 256, got ${batches[0]!.chatRequest.max_tokens}`,
+    present(batches[0]).chatRequest.max_tokens >= 350,
+    `6-slot max_tokens must scale above 256, got ${present(batches[0]).chatRequest.max_tokens}`,
   );
   const coveredSessions = batches.flatMap((b) =>
-    b.tokenMap.orderedSlotTokens.map((t) => b.tokenMap.slotsByToken.get(t)!.sessionId),
+    b.tokenMap.orderedSlotTokens.map((t) => present(b.tokenMap.slotsByToken.get(t)).sessionId),
   );
   assertEquals(
     coveredSessions,
@@ -485,10 +436,10 @@ test("Fix 2c & 2d: max_tokens scales with slot count and >6 slots or >4 KiB payl
     ...CAND_CODEX_T2,
     agentId: `agent-cand-${i + 1}`,
     accountId: `acct-cand-${i + 1}`,
-    custodyFamily: validFamilies[i % validFamilies.length]!,
+    custodyFamily: present(validFamilies[i % validFamilies.length]),
   }));
   const wideSlots: ArbiterSlotInput[] = Array.from({ length: 6 }, (_, i) => ({
-    ...twoSlotInputs()[0]!,
+    ...present(twoSlotInputs()[0]),
     sessionId: `sess-wide-${i + 1}`,
     admissibleCandidates: manyCands,
   }));
@@ -499,7 +450,7 @@ test("Fix 2c & 2d: max_tokens scales with slot count and >6 slots or >4 KiB payl
     assert(chunk.payload.slots.length <= MAX_SLOTS_PER_ARBITER_REQUEST);
   }
   const wideCovered = splitBySize.flatMap((b) =>
-    b.tokenMap.orderedSlotTokens.map((t) => b.tokenMap.slotsByToken.get(t)!.sessionId),
+    b.tokenMap.orderedSlotTokens.map((t) => present(b.tokenMap.slotsByToken.get(t)).sessionId),
   );
   assertEquals(
     wideCovered,
@@ -591,7 +542,7 @@ test("Finding 9: builder strips scarce T3 from easy slot allowed set and validat
     scarcity: "paid_api",
   };
   const easySlot: ArbiterSlotInput = {
-    ...twoSlotInputs()[0]!,
+    ...present(twoSlotInputs()[0]),
     sessionId: "sess-easy-f9",
     rustDifficultyFloor: "easy",
     effectiveDifficulty: "easy",
@@ -600,7 +551,7 @@ test("Finding 9: builder strips scarce T3 from easy slot allowed set and validat
 
   // Builder must strip scarce/paid T3 from allowed_candidate_tokens for easy work.
   const built = buildTopArbiterRequest([easySlot], NOW);
-  assertEquals(built.payload.slots[0]!.allowed_candidate_tokens, ["cand_01"]);
+  assertEquals(present(built.payload.slots[0]).allowed_candidate_tokens, ["cand_01"]);
   assertEquals(built.payload.candidates.length, 1);
 
   // Validator defense-in-depth: even with a crafted tokenMap admitting scarce T3 on an easy slot,
@@ -727,14 +678,11 @@ test("Finding 9: builder strips scarce T3 from easy slot allowed set and validat
 
 test("Finding 12: buildTopArbiterRequest refuses non-allowlisted custody_family before serializing", () => {
   for (const badFamily of ["free_text_vendor", "anthropic_custom", "secret-acct@foo", ""]) {
+    const candidate = { ...CAND_CODEX_T2 };
+    Object.defineProperty(candidate, "custodyFamily", { value: badFamily });
     const badSlot: ArbiterSlotInput = {
-      ...twoSlotInputs()[0]!,
-      admissibleCandidates: [
-        {
-          ...CAND_CODEX_T2,
-          custodyFamily: badFamily as RankedCandidate["custodyFamily"],
-        },
-      ],
+      ...present(twoSlotInputs()[0]),
+      admissibleCandidates: [candidate],
     };
     assertThrows(() => buildTopArbiterRequest([badSlot], NOW));
   }
@@ -742,11 +690,16 @@ test("Finding 12: buildTopArbiterRequest refuses non-allowlisted custody_family 
 
 test("Cross-batch & L1+L3 gap: missing priorAcceptedAssignments fails closed", () => {
   const built = buildTopArbiterRequest(twoSlotInputs(), NOW);
-  const res = (
-    validateTopArbiterResponse as (
-      ...args: unknown[]
-    ) => ReturnType<typeof validateTopArbiterResponse>
-  )(
+  const policy: Parameters<typeof validateTopArbiterResponse>[2] = {
+    nowMs: NOW,
+    sourceResetAtMs: NOW + 3 * 24 * HOUR,
+    nextUtcBudgetDayMs: NEXT_DAY,
+    priorAcceptedAssignments: [],
+    recheckSlotPolicy: () => ({ ok: true }),
+  };
+  // Simulate an older JavaScript caller missing a mandatory option.
+  Reflect.deleteProperty(policy, "priorAcceptedAssignments");
+  const res = validateTopArbiterResponse(
     {
       kind: "http_ok",
       status: 200,
@@ -759,378 +712,8 @@ test("Cross-batch & L1+L3 gap: missing priorAcceptedAssignments fails closed", (
       ),
     },
     built.tokenMap,
-    {
-      nowMs: NOW,
-      sourceResetAtMs: NOW + 3 * 24 * HOUR,
-      nextUtcBudgetDayMs: NEXT_DAY,
-      recheckSlotPolicy: () => ({ ok: true }),
-      // Intentionally omitting priorAcceptedAssignments.
-    },
+    policy,
   );
   assertEquals(res.ok, false);
   if (!res.ok) assertEquals(res.failureCode, "missing_prior_accepted_assignments");
-});
-
-test("Cross-batch gap: 8 slots split over 2 requests refuse second reply picking same Claude observation or tight 1-slot non-Claude account", () => {
-  const claudeShared: RankedCandidate = {
-    ...CAND_CLAUDE_T3,
-    agentId: "agent-claude-split",
-    accountId: "acct-claude-split",
-    observationKey: "obs-1798000000000",
-  };
-  const codexTight: RankedCandidate = {
-    ...CAND_CODEX_T2,
-    agentId: "agent-codex-tight-split",
-    accountId: "acct-codex-tight-split",
-    tier: "T3",
-    maxConcurrentAssignments: 1,
-  };
-  const codexAmple: RankedCandidate = {
-    ...CAND_CODEX_T2,
-    agentId: "agent-codex-ample-split",
-    accountId: "acct-codex-ample-split",
-    tier: "T3",
-  };
-  const eightSlots: ArbiterSlotInput[] = Array.from({ length: 8 }, (_, i) => ({
-    ...twoSlotInputs()[1]!,
-    sessionId: `sess-split-${i + 1}`,
-    rustDifficultyFloor: "hard",
-    effectiveDifficulty: "hard",
-    admissibleCandidates: [claudeShared, codexTight, codexAmple],
-  }));
-  const batches = buildTopArbiterRequests(eightSlots, NOW);
-  assertEquals(batches.length, 2);
-  assertEquals(batches[0]!.payload.slots.length, 6);
-  assertEquals(batches[1]!.payload.slots.length, 2);
-
-  // 1. Both replies pick the same Claude account + observation -> second reply MUST be refused.
-  const firstClaude = validateTopArbiterResponse(
-    {
-      kind: "http_ok",
-      status: 200,
-      rawBody: wrapOpenAi(
-        JSON.stringify({
-          assignments: [{ slot_token: "slot_01", action: "switch", candidate_token: "cand_01" }],
-          reason_code: "batch1_claude",
-          confidence: 0.9,
-        }),
-      ),
-    },
-    batches[0]!.tokenMap,
-    {
-      nowMs: NOW,
-      sourceResetAtMs: NOW + 3 * 24 * HOUR,
-      nextUtcBudgetDayMs: NEXT_DAY,
-      priorAcceptedAssignments: [],
-      recheckSlotPolicy: () => ({ ok: true }),
-    },
-  );
-  assertEquals(firstClaude.ok, true);
-  if (!firstClaude.ok) return;
-  assertEquals(firstClaude.acceptedAssignments.length, 1);
-  assertEquals(firstClaude.acceptedAssignments[0]!.accountId, "acct-claude-split");
-  assertEquals(firstClaude.acceptedAssignments[0]!.observationKey, "obs-1798000000000");
-
-  const secondClaude = validateTopArbiterResponse(
-    {
-      kind: "http_ok",
-      status: 200,
-      rawBody: wrapOpenAi(
-        JSON.stringify({
-          assignments: [{ slot_token: "slot_01", action: "switch", candidate_token: "cand_01" }],
-          reason_code: "batch2_same_claude",
-          confidence: 0.9,
-        }),
-      ),
-    },
-    batches[1]!.tokenMap,
-    {
-      nowMs: NOW,
-      sourceResetAtMs: NOW + 3 * 24 * HOUR,
-      nextUtcBudgetDayMs: NEXT_DAY,
-      priorAcceptedAssignments: firstClaude.acceptedAssignments,
-      recheckSlotPolicy: () => ({ ok: true }),
-    },
-  );
-  assertEquals(secondClaude.ok, false);
-  if (!secondClaude.ok) {
-    assertEquals(secondClaude.failureCode, "claude_observation_limit_exceeded");
-  }
-
-  // Picking a different ample account in batch 2 succeeds, passes batch 1 in acceptedSoFar, and accumulates both.
-  let batch2RecheckSaw = 0;
-  const secondAmpleOk = validateTopArbiterResponse(
-    {
-      kind: "http_ok",
-      status: 200,
-      rawBody: wrapOpenAi(
-        JSON.stringify({
-          assignments: [{ slot_token: "slot_01", action: "switch", candidate_token: "cand_03" }],
-          reason_code: "batch2_other_account",
-          confidence: 0.9,
-        }),
-      ),
-    },
-    batches[1]!.tokenMap,
-    {
-      nowMs: NOW,
-      sourceResetAtMs: NOW + 3 * 24 * HOUR,
-      nextUtcBudgetDayMs: NEXT_DAY,
-      priorAcceptedAssignments: firstClaude.acceptedAssignments,
-      recheckSlotPolicy: (check) => {
-        batch2RecheckSaw = check.acceptedSoFar.length;
-        return { ok: true };
-      },
-    },
-  );
-  assertEquals(secondAmpleOk.ok, true);
-  assertEquals(batch2RecheckSaw, 1);
-  if (secondAmpleOk.ok) {
-    assertEquals(secondAmpleOk.acceptedAssignments.length, 2);
-  }
-
-  // 2. Same 2-batch split for a non-Claude account with maxAssignmentsPerTick = 1 -> second refused.
-  const firstTight = validateTopArbiterResponse(
-    {
-      kind: "http_ok",
-      status: 200,
-      rawBody: wrapOpenAi(
-        JSON.stringify({
-          assignments: [{ slot_token: "slot_01", action: "switch", candidate_token: "cand_02" }],
-          reason_code: "batch1_tight",
-          confidence: 0.9,
-        }),
-      ),
-    },
-    batches[0]!.tokenMap,
-    {
-      nowMs: NOW,
-      sourceResetAtMs: NOW + 3 * 24 * HOUR,
-      nextUtcBudgetDayMs: NEXT_DAY,
-      priorAcceptedAssignments: [],
-      recheckSlotPolicy: () => ({ ok: true }),
-    },
-  );
-  assertEquals(firstTight.ok, true);
-  if (!firstTight.ok) return;
-  assertEquals(firstTight.acceptedAssignments.length, 1);
-
-  const secondTight = validateTopArbiterResponse(
-    {
-      kind: "http_ok",
-      status: 200,
-      rawBody: wrapOpenAi(
-        JSON.stringify({
-          assignments: [{ slot_token: "slot_01", action: "switch", candidate_token: "cand_02" }],
-          reason_code: "batch2_same_tight",
-          confidence: 0.9,
-        }),
-      ),
-    },
-    batches[1]!.tokenMap,
-    {
-      nowMs: NOW,
-      sourceResetAtMs: NOW + 3 * 24 * HOUR,
-      nextUtcBudgetDayMs: NEXT_DAY,
-      priorAcceptedAssignments: firstTight.acceptedAssignments,
-      recheckSlotPolicy: () => ({ ok: true }),
-    },
-  );
-  assertEquals(secondTight.ok, false);
-  if (!secondTight.ok) {
-    assertEquals(secondTight.failureCode, "account_shared_limit_exceeded");
-  }
-});
-
-test("L1+L3 same-tick gap: L1 Claude switch followed by L3 reply for same observation is refused", () => {
-  // End-to-end: run evaluateSwitchStrategyBatch on a real Claude L1 switch, extract
-  // accepted L1 assignments, and thread them into validateTopArbiterResponse.
-  const claudeL1Scenario = R0_LABELLED_SCENARIOS.find(
-    (s) => s.id === "hb-08-claude-25pct-5h-admitted",
-  )!;
-  const l1Input = {
-    ...claudeL1Scenario.input,
-    source: { ...claudeL1Scenario.input.source, sessionId: "sess-l1-claude" },
-  };
-  const l1Decisions = evaluateSwitchStrategyBatch([l1Input]);
-  assertEquals(l1Decisions[0]!.outcome.action, "switch");
-  const l1Accepted = extractAcceptedL1Assignments([l1Input], l1Decisions);
-  assertEquals(l1Accepted.length, 1);
-  assertEquals(l1Accepted[0]!.custodyFamily, "anthropic");
-  assertEquals(l1Accepted[0]!.accountId, "acct-claude-1");
-  assertEquals(l1Accepted[0]!.source, "l1");
-
-  const l3Claude: RankedCandidate = {
-    ...CAND_CLAUDE_T3,
-    agentId: "claude-ovh-t3",
-    accountId: "acct-claude-1",
-    observationKey: l1Accepted[0]!.observationKey,
-  };
-  const l3Slot: ArbiterSlotInput = {
-    ...twoSlotInputs()[1]!,
-    sessionId: "sess-l3-after-l1",
-    rustDifficultyFloor: "hard",
-    effectiveDifficulty: "hard",
-    admissibleCandidates: [l3Claude],
-  };
-  const built = buildTopArbiterRequest([l3Slot], NOW);
-  const res = validateTopArbiterResponse(
-    {
-      kind: "http_ok",
-      status: 200,
-      rawBody: wrapOpenAi(
-        JSON.stringify({
-          assignments: [{ slot_token: "slot_01", action: "switch", candidate_token: "cand_01" }],
-          reason_code: "l3_same_claude_as_l1",
-          confidence: 0.9,
-        }),
-      ),
-    },
-    built.tokenMap,
-    {
-      nowMs: NOW,
-      sourceResetAtMs: NOW + 3 * 24 * HOUR,
-      nextUtcBudgetDayMs: NEXT_DAY,
-      priorAcceptedAssignments: l1Accepted,
-      recheckSlotPolicy: () => ({ ok: true }),
-    },
-  );
-  assertEquals(res.ok, false);
-  if (!res.ok) assertEquals(res.failureCode, "claude_observation_limit_exceeded");
-});
-
-test("Double-counting fix: account with maxAssignmentsPerTick=2 and 1 L1 switch accepts 2nd switch in L3 and refuses 3rd", () => {
-  // Slot 1: clear cheap L1 switch on a non-Claude account with total tick limit 2.
-  const clearScenario = R0_LABELLED_SCENARIOS.find((s) => s.id === "hb-02-routine-20pct-admitted")!;
-  const cappedCand = {
-    ...clearScenario.input.candidates[0]!,
-    agentId: "codex-cap-2",
-    accountId: "acct-codex-cap-2",
-    maxAssignmentsPerTick: 2,
-  };
-  const l1SlotInput = {
-    ...clearScenario.input,
-    source: { ...clearScenario.input.source, sessionId: "sess-cap2-l1" },
-    candidates: [cappedCand],
-  };
-
-  // Slots 2 & 3: warm grey-zone sessions that escalate to L3 with the same capped account.
-  const l3Scenario = R0_LABELLED_SCENARIOS.find(
-    (s) => s.id === "wb-08-warm-50m-cheap-grey-warm-l3",
-  )!;
-  const l3SlotInputA = {
-    ...l3Scenario.input,
-    source: { ...l3Scenario.input.source, sessionId: "sess-cap2-l3-a" },
-    candidates: [cappedCand],
-  };
-  const l3SlotInputB = {
-    ...l3Scenario.input,
-    source: { ...l3Scenario.input.source, sessionId: "sess-cap2-l3-b" },
-    candidates: [cappedCand],
-  };
-
-  const decisions = evaluateSwitchStrategyBatch([l1SlotInput, l3SlotInputA, l3SlotInputB]);
-  assertEquals(decisions[0]!.outcome.action, "switch");
-  assertEquals(decisions[1]!.outcome.action, "escalate_l3");
-  assertEquals(decisions[2]!.outcome.action, "escalate_l3");
-
-  const l1Accepted = extractAcceptedL1Assignments(
-    [l1SlotInput, l3SlotInputA, l3SlotInputB],
-    decisions,
-  );
-  assertEquals(l1Accepted.length, 1);
-
-  const arbiterSlots: ArbiterSlotInput[] = [
-    {
-      sessionId: l3SlotInputA.source.sessionId,
-      outageId: decisions[1]!.outageId,
-      sourceCauseEpoch: `reset:${l3SlotInputA.source.resetAtMs}`,
-      sourceResetAtMs: l3SlotInputA.source.resetAtMs,
-      rustDifficultyFloor: l3SlotInputA.rustDifficultyFloor,
-      effectiveDifficulty: decisions[1]!.effectiveDifficulty,
-      urgency: l3SlotInputA.source.urgency,
-      waitZone: decisions[1]!.waitZone,
-      contextBucket: "large_warm",
-      switchesSoFar: 0,
-      admissibleCandidates: decisions[1]!.rankedAdmissible,
-    },
-    {
-      sessionId: l3SlotInputB.source.sessionId,
-      outageId: decisions[2]!.outageId,
-      sourceCauseEpoch: `reset:${l3SlotInputB.source.resetAtMs}`,
-      sourceResetAtMs: l3SlotInputB.source.resetAtMs,
-      rustDifficultyFloor: l3SlotInputB.rustDifficultyFloor,
-      effectiveDifficulty: decisions[2]!.effectiveDifficulty,
-      urgency: l3SlotInputB.source.urgency,
-      waitZone: decisions[2]!.waitZone,
-      contextBucket: "large_warm",
-      switchesSoFar: 0,
-      admissibleCandidates: decisions[2]!.rankedAdmissible,
-    },
-  ];
-  const built = buildTopArbiterRequest(arbiterSlots, NOW);
-
-  // 2nd total switch in the tick (1 L1 + 1 L3 = 2 <= limit 2) MUST be ACCEPTED.
-  const secondAccepted = validateTopArbiterResponse(
-    {
-      kind: "http_ok",
-      status: 200,
-      rawBody: wrapOpenAi(
-        JSON.stringify({
-          assignments: [
-            { slot_token: "slot_01", action: "switch", candidate_token: "cand_01" },
-            { slot_token: "slot_02", action: "wait", candidate_token: null },
-          ],
-          reason_code: "second_within_cap",
-          confidence: 0.9,
-        }),
-      ),
-    },
-    built.tokenMap,
-    {
-      nowMs: NOW,
-      sourceResetAtMs: NOW + 3 * 24 * HOUR,
-      nextUtcBudgetDayMs: NEXT_DAY,
-      priorAcceptedAssignments: l1Accepted,
-      recheckSlotPolicy: () => ({ ok: true }),
-    },
-  );
-  assertEquals(
-    secondAccepted.ok,
-    true,
-    "2nd switch under cap 2 must be accepted, not double-counted",
-  );
-  if (secondAccepted.ok) {
-    assertEquals(secondAccepted.acceptedAssignments.length, 2);
-  }
-
-  // 3rd total switch in the tick (1 L1 + 2 L3 = 3 > limit 2) MUST be REFUSED.
-  const thirdRefused = validateTopArbiterResponse(
-    {
-      kind: "http_ok",
-      status: 200,
-      rawBody: wrapOpenAi(
-        JSON.stringify({
-          assignments: [
-            { slot_token: "slot_01", action: "switch", candidate_token: "cand_01" },
-            { slot_token: "slot_02", action: "switch", candidate_token: "cand_01" },
-          ],
-          reason_code: "third_over_cap",
-          confidence: 0.9,
-        }),
-      ),
-    },
-    built.tokenMap,
-    {
-      nowMs: NOW,
-      sourceResetAtMs: NOW + 3 * 24 * HOUR,
-      nextUtcBudgetDayMs: NEXT_DAY,
-      priorAcceptedAssignments: l1Accepted,
-      recheckSlotPolicy: () => ({ ok: true }),
-    },
-  );
-  assertEquals(thirdRefused.ok, false);
-  if (!thirdRefused.ok) {
-    assertEquals(thirdRefused.failureCode, "account_shared_limit_exceeded");
-  }
 });

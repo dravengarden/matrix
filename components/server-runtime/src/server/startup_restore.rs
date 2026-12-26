@@ -74,11 +74,13 @@ pub async fn restore_hub_from_store(store: &Store, hub: &Hub) -> anyhow::Result<
     }
     let mut advances = store.pending_agent_advances().await?;
     advances.retain(|(id, _)| !left_out.contains_key(id) && !hub.is_left_out(id));
-    hub.restore_agent_advance_reservations(advances)?;
     residency::await_actors(store, hub, &mut left_out);
     lap!("settings");
     let (mut restored, cold_projections) =
         residency::load_restored_sessions(store, hub, left_out).await?;
+    // The load may have left out more of them.
+    advances.retain(|(id, _)| !hub.is_absent(id));
+    hub.restore_agent_advance_reservations(advances)?;
     lap!("index_and_live_tails");
     let cold_count = cold_projections.len();
     managed_calls::prune_settled_restored_notices(store, &mut restored).await;
@@ -504,7 +506,10 @@ pub async fn open_persistence(
         super::startup_phases::done("migrations");
         // Before anything asks for a user. If the sign-ins are lost, the start goes
         // on: health and logs can be read, and every request with one is refused.
-        store.locate_auth().await.context("locating the sign-ins")?;
+        store
+            .start_sign_ins(args.ledger_reader_floor.as_deref())
+            .await
+            .context("locating the sign-ins")?;
         ledger::locate_transcripts(args, &store).await?;
         ledger::settle_session_marks(args, &store).await?;
         ledger::locate_moved(args, &store).await?;

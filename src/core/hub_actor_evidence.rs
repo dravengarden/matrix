@@ -194,6 +194,27 @@ impl Hub {
         }
     }
 
+    /// The transcript shows the prompt that left under this message ID. If the
+    /// actor made a draft of it, that goes, unless somebody changed it.
+    pub(super) fn withdraw_shown_draft(&self, session_id: &str, cmid: &str) {
+        let view = self.actor_view(session_id);
+        if !view.is_some_and(|view| view.untouched.iter().any(|id| id == cmid)) {
+            return;
+        }
+        let sent = self.prompt_dispatch_record(session_id, cmid);
+        self.report_to_actor(ActorReport {
+            session: session_id.to_owned(),
+            rule: Command::Shown {
+                cmid: cmid.to_owned(),
+                origin: sent.map(|sent| origin(&sent.origin)),
+            },
+            generation: None,
+            quiet: true,
+            late: None,
+            stored: None,
+        });
+    }
+
     /// What the worker had is this prompt of the actor, so that the end of its
     /// turn frees the actor as well.
     fn own_slot(&self, session_id: &str, own: u64) {
@@ -462,6 +483,7 @@ impl Hub {
         &self,
         session_id: &str,
         way: &ActorWay,
+        ids: &[String],
         found: bool,
     ) -> oneshot::Receiver<()> {
         let (stored, heard) = oneshot::channel();
@@ -489,7 +511,14 @@ impl Hub {
             report(over, Some(stored));
         } else {
             let absent = way.sought.clone();
-            report(Command::NoTrace { epoch, absent }, Some(stored));
+            report(
+                Command::NoTrace {
+                    epoch,
+                    absent,
+                    own: ids.to_vec(),
+                },
+                Some(stored),
+            );
         }
         heard
     }

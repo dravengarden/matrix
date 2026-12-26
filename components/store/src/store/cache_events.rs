@@ -11,8 +11,8 @@ pub use collector::{Capture, enqueue, run};
 pub use model::{Attempt, Binding, Delegation, UPDATE};
 
 use super::{
-    StorageBackend, Store,
-    eval_facts::{EvalLedger, read_ledger},
+    Store,
+    eval_facts::read_ledger,
     ledger_place::from_place,
     managed_calls::ledger::{CallTables, reads},
     notices::watches::{self, WatchTables},
@@ -75,34 +75,25 @@ impl Store {
             "INSERT INTO session_cache_events ({COLUMNS},agent_no) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) \
              ON CONFLICT (session_id,event_id,kind) DO NOTHING"
         );
-        macro_rules! write {
-            ($tx:expr) => {{
-                let mut tx = $tx;
-                for event in events {
-                    sql::query(&sql)
-                        .bind(&event.session_id)
-                        .bind(&event.event_id)
-                        .bind(&event.owner_user_id)
-                        .bind(&event.provider)
-                        .bind(&event.account_id)
-                        .bind(&event.native_session_id)
-                        .bind(&event.turn_id)
-                        .bind(event.at_ms)
-                        .bind(&event.kind)
-                        .bind(&event.payload)
-                        .bind(event.agent_no)
-                        .execute(&mut *tx)
-                        .await?;
-                }
-                sql::commit(tx).await?;
-            }};
+        let ledger = self.cache_events().await?;
+        let mut tx = sql::immediate(ledger.writer(), "cache_events").await?;
+        for event in events {
+            sql::query(&sql)
+                .bind(&event.session_id)
+                .bind(&event.event_id)
+                .bind(&event.owner_user_id)
+                .bind(&event.provider)
+                .bind(&event.account_id)
+                .bind(&event.native_session_id)
+                .bind(&event.turn_id)
+                .bind(event.at_ms)
+                .bind(&event.kind)
+                .bind(&event.payload)
+                .bind(event.agent_no)
+                .execute(&mut *tx)
+                .await?;
         }
-        match self.cache_events().await? {
-            EvalLedger::Postgres(pool) => write!(sql::begin(pool).await?),
-            EvalLedger::Sqlite(ledger) => {
-                write!(sql::immediate(ledger.writer(), "cache_events").await?);
-            }
-        }
+        sql::commit(tx).await?;
         for event in events {
             tracing::info!(event_name = signal_codes::SignalCode::CowboyCacheHeartbeatShadow.as_str(), kind = %event.kind,
                 session = %event.session_id, event_id = %event.event_id, provider = %event.provider,
@@ -127,18 +118,15 @@ impl Store {
             "SELECT {COLUMNS},COALESCE(agent_no,1) AS agent_no FROM session_cache_events WHERE owner_user_id=$1 AND at_ms BETWEEN $2 AND $3 \
              {scope} ORDER BY at_ms DESC,session_id,event_id,kind LIMIT {limit}"
         );
-        macro_rules! read {
-            ($pool:expr) => {{
-                let query = sql::query_as(&sql).bind(owner).bind(from).bind(to);
-                let query = if let Some(session) = session {
-                    query.bind(session)
-                } else {
-                    query
-                };
-                query.bind(REPORT_LIMIT + 1).fetch_all($pool).await?
-            }};
-        }
-        Ok(read_ledger!(self.cache_events().await?, |pool| read!(pool)))
+        Ok(read_ledger!(self.cache_events().await?, |pool| {
+            let query = sql::query_as(&sql).bind(owner).bind(from).bind(to);
+            let query = if let Some(session) = session {
+                query.bind(session)
+            } else {
+                query
+            };
+            query.bind(REPORT_LIMIT + 1).fetch_all(pool).await?
+        }))
     }
 
     async fn cache_requests(
@@ -155,22 +143,20 @@ impl Store {
                    AND provider=$3 AND account_id=$4 AND kind='request_observed' AND at_ms BETWEEN $5 AND $6 \
                    AND COALESCE(agent_no,1)=$8 AND event_id LIKE 'attempt:%' ORDER BY at_ms {direction},event_id LIMIT $7"
         );
-        macro_rules! read {
-            ($pool:expr) => {
-                sql::query_scalar::<_, String>(&sql)
-                    .bind(&binding.session)
-                    .bind(&binding.owner)
-                    .bind(&binding.provider)
-                    .bind(&binding.account)
-                    .bind(from)
-                    .bind(to)
-                    .bind(limit)
-                    .bind(binding.agent_no)
-                    .fetch_all($pool)
-                    .await?
-            };
-        }
-        let payloads = read_ledger!(self.cache_events().await?, |pool| read!(pool));
+        let payloads = read_ledger!(self.cache_events().await?, |pool| sql::query_scalar::<
+            _,
+            String,
+        >(&sql)
+        .bind(&binding.session)
+        .bind(&binding.owner)
+        .bind(&binding.provider)
+        .bind(&binding.account)
+        .bind(from)
+        .bind(to)
+        .bind(limit)
+        .bind(binding.agent_no)
+        .fetch_all(pool)
+        .await?);
         Ok(payloads
             .iter()
             .map(|raw| serde_json::from_str(raw))
@@ -199,20 +185,18 @@ impl Store {
         let sql = "SELECT payload FROM session_cache_events WHERE session_id=$1 AND turn_id=$2
                    AND owner_user_id=$3 AND provider=$4 AND account_id=$5 AND COALESCE(agent_no,1)=$6 AND event_id LIKE 'attempt:%'
                    ORDER BY at_ms,event_id LIMIT 2";
-        macro_rules! read {
-            ($pool:expr) => {
-                sql::query_scalar::<_, String>(sql)
-                    .bind(&binding.session)
-                    .bind(turn)
-                    .bind(&binding.owner)
-                    .bind(&binding.provider)
-                    .bind(&binding.account)
-                    .bind(binding.agent_no)
-                    .fetch_all($pool)
-                    .await?
-            };
-        }
-        let rows = read_ledger!(self.cache_events().await?, |pool| read!(pool));
+        let rows = read_ledger!(self.cache_events().await?, |pool| sql::query_scalar::<
+            _,
+            String,
+        >(sql)
+        .bind(&binding.session)
+        .bind(turn)
+        .bind(&binding.owner)
+        .bind(&binding.provider)
+        .bind(&binding.account)
+        .bind(binding.agent_no)
+        .fetch_all(pool)
+        .await?);
         let mut attempts = rows.iter().map(|row| serde_json::from_str::<Attempt>(row));
         let first = attempts.next().transpose()?;
         let next = attempts.next().transpose()?;
@@ -232,23 +216,20 @@ impl Store {
         let sql = "SELECT 1 FROM session_cache_events WHERE session_id=$1 AND owner_user_id=$2
              AND provider=$3 AND account_id=$4 AND kind='request_observed'
              AND native_session_id=$5 AND at_ms>$6 AND at_ms<$7 AND COALESCE(agent_no,1)=$8 AND event_id LIKE 'aux:%' LIMIT 1";
-        macro_rules! read {
-            ($pool:expr) => {
-                sql::query_scalar::<_, i32>(sql)
-                    .bind(&binding.session)
-                    .bind(&binding.owner)
-                    .bind(&binding.provider)
-                    .bind(&binding.account)
-                    .bind(&prior.native)
-                    .bind(prior.start_ms)
-                    .bind(next.start_ms)
-                    .bind(binding.agent_no)
-                    .fetch_optional($pool)
-                    .await?
-                    .is_some()
-            };
-        }
-        Ok(read_ledger!(self.cache_events().await?, |pool| read!(pool)))
+        Ok(read_ledger!(self.cache_events().await?, |pool| {
+            sql::query_scalar::<_, i32>(sql)
+                .bind(&binding.session)
+                .bind(&binding.owner)
+                .bind(&binding.provider)
+                .bind(&binding.account)
+                .bind(&prior.native)
+                .bind(prior.start_ms)
+                .bind(next.start_ms)
+                .bind(binding.agent_no)
+                .fetch_optional(pool)
+                .await?
+                .is_some()
+        }))
     }
 
     async fn cache_retention_for_request(
@@ -317,20 +298,12 @@ impl Store {
     async fn cache_open_peer_watch_in_main(&self, session: &str, owner: &str) -> Result<bool> {
         let sql =
             "SELECT 1 FROM peer_watches WHERE sender=$1 AND owner=$2 AND terminal IS NULL LIMIT 1";
-        macro_rules! read {
-            ($pool:expr) => {
-                sql::query_scalar::<_, i32>(sql)
-                    .bind(session)
-                    .bind(owner)
-                    .fetch_optional(&$pool)
-                    .await?
-                    .is_some()
-            };
-        }
-        Ok(match &self.backend {
-            StorageBackend::Postgres(db) => read!(db.pool),
-            StorageBackend::Sqlite(db) => read!(db.pool),
-        })
+        Ok(sql::query_scalar::<_, i32>(sql)
+            .bind(session)
+            .bind(owner)
+            .fetch_optional(&self.sqlite().pool)
+            .await?
+            .is_some())
     }
 
     pub(in crate::store) async fn cache_open_notified_call(&self, session: &str) -> Result<bool> {
@@ -347,19 +320,11 @@ impl Store {
         let sql = "SELECT 1 FROM managed_agent_calls WHERE parent_session_id=$1
                    AND request_notify_parent=TRUE AND dismissed=FALSE
                    AND state IN ('queued','starting','running','waiting_input','stopping') LIMIT 1";
-        macro_rules! read {
-            ($pool:expr) => {
-                sql::query_scalar::<_, i32>(sql)
-                    .bind(session)
-                    .fetch_optional(&$pool)
-                    .await?
-                    .is_some()
-            };
-        }
-        Ok(match &self.backend {
-            StorageBackend::Postgres(db) => read!(db.pool),
-            StorageBackend::Sqlite(db) => read!(db.pool),
-        })
+        Ok(sql::query_scalar::<_, i32>(sql)
+            .bind(session)
+            .fetch_optional(&self.sqlite().pool)
+            .await?
+            .is_some())
     }
 
     /// Also the rows of the main database that were copied.
@@ -375,12 +340,7 @@ impl Store {
                     .rows_affected()
             };
         }
-        if let StorageBackend::Sqlite(db) = &self.backend {
-            delete!(&db.pool);
-        }
-        Ok(match self.cache_events().await? {
-            EvalLedger::Postgres(pool) => delete!(pool),
-            EvalLedger::Sqlite(ledger) => delete!(ledger.writer()),
-        })
+        delete!(&self.sqlite().pool);
+        Ok(delete!(self.cache_events().await?.writer()))
     }
 }
