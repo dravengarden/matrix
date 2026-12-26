@@ -18,6 +18,8 @@ use crate::store::NoticeDeliveryState;
 mod epoch;
 #[cfg(test)]
 mod of_actors_tests;
+#[cfg(test)]
+mod superseded_tests;
 mod teardown;
 use teardown::{aborted_for_actor, strip_prompt_preamble_and_text};
 pub(super) use teardown::{
@@ -80,6 +82,33 @@ pub(super) fn clear_acked_command(shared: &Shared, command_id: &str) {
     shared.fenced_commands.lock().remove(command_id);
 }
 
+/// The worker of this notice was replaced while the Machine still had to answer: why the
+/// refusal does not give the notice back. Only one that says so proves that the notice
+/// reached no worker, and for some accounts a person decides even then.
+fn keeps_refused_notice(shared: &Shared, key: &str, reason: Option<&str>) -> Option<String> {
+    let command = shared.pending.lock().get(key).cloned()?;
+    let CoreCommand::Prompt {
+        session_id,
+        cmid: Some(cmid),
+        ..
+    } = &command
+    else {
+        return None;
+    };
+    if !is_runtime_ledger_notice_cmid(cmid)
+        || !teardown::bound_to_former_worker(shared, session_id, &command)
+    {
+        return None;
+    }
+    let why = reason.unwrap_or("the Machine refused the notice without a reason");
+    if !why.starts_with("unhanded:") {
+        return Some(why.to_owned());
+    }
+    teardown::refused_for_a_person(shared, session_id).then(|| {
+        format!("{why}; the worker of this notice was replaced, so it is retained as draft")
+    })
+}
+
 /// Validate session ownership, park-if-ambiguous, remove from `pending`, clear
 /// steering waiters + tracking sets, and reconcile idle guard ONLY if a live
 /// replacement worker epoch superseded the prompt's bound epoch.
@@ -92,6 +121,9 @@ pub(super) fn take_acked_command(
     reason: Option<&str>,
 ) -> Option<(Option<CoreCommand>, bool)> {
     let was_retransmitted = shared.retransmitted_sends.lock().contains(command_id);
+    let kept = (!accepted)
+        .then(|| keeps_refused_notice(shared, command_id, reason))
+        .flatten();
     let ambiguous_entry = {
         let pending = shared.pending.lock();
         if pending.get(command_id).is_some_and(|command| {
@@ -104,14 +136,18 @@ pub(super) fn take_acked_command(
         }
         let cmd = pending.get(command_id);
         let version = pending.version(command_id);
-        if !accepted && is_ambiguous_prompt_rejection(cmd, was_retransmitted, reason) {
+        if !accepted
+            && (kept.is_some() || is_ambiguous_prompt_rejection(cmd, was_retransmitted, reason))
+        {
             version.and_then(|v| cmd.cloned().map(|c| (v, c)))
         } else {
             None
         }
     };
     if let Some((version, cmd)) = ambiguous_entry {
-        let message = reason
+        let message = kept
+            .as_deref()
+            .or(reason)
             .unwrap_or("prompt delivery across worker change is unresolved; retained as draft");
         let replacement = replacement_worker_superseded_epoch(shared, session_id, &cmd);
         park_and_retire_ambiguous_pending(
@@ -900,6 +936,8 @@ pub(super) async fn settle_undelivered_notice(
                 false,
             )
         };
+    let (session, cmid) = (pending.session_id.clone(), pending.cmid.clone());
+    let command = expected_command_id.clone();
     apply_validated_undelivered_requeue(
         &shared.hub,
         pending,
@@ -910,6 +948,9 @@ pub(super) async fn settle_undelivered_notice(
         receipt_key,
     )
     .await?;
+    if let Some(command) = command {
+        teardown::retire_settled_notice(shared, &session, &cmid, &command);
+    }
     Ok(())
 }
 
@@ -1287,7 +1328,7 @@ fn snapshot_pre_recovery_pending(
     session_id: &str,
 ) -> (
     HashMap<String, u64>,
-    Vec<(String, Vec<serde_json::Value>, String)>,
+    Vec<(String, String, Vec<serde_json::Value>, String)>,
     Vec<(String, Vec<serde_json::Value>, Option<String>)>,
 ) {
     let pending = shared.pending.lock();
@@ -1310,7 +1351,7 @@ fn snapshot_pre_recovery_pending(
                 .as_deref()
                 .filter(|id| is_runtime_ledger_notice_cmid(id))
             {
-                notices.push((text, cleaned, cid.to_owned()));
+                notices.push((key.clone(), text, cleaned, cid.to_owned()));
             } else {
                 others.push((text, cleaned, cmid.clone()));
             }
