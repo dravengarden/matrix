@@ -25,7 +25,7 @@ pub use effects::{
 };
 pub use guard::{
     GuardRefused, Hold, HoldReason, Lane, Limit, OwnerReleases, PromptPayer, Source, Untold, holds,
-    prompt_holds, prompts_held, recovered_holds, untold, waiting,
+    only_held_before, prompt_holds, prompts_held, recovered_holds, untold, waiting,
 };
 pub use history::Pruned;
 pub use ledger::{

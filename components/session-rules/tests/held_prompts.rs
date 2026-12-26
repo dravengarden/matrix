@@ -5,7 +5,7 @@ use matrix_session_rules::session::{
     Command, Context, Effect, Event, Facts, Identity, Input, Kind, New, Origin, Refusal, Session,
     State, Steered, Text,
 };
-use matrix_session_rules::{Now, Outcome, Rules, Status};
+use matrix_session_rules::{Now, Outcome, Rules, Status, stop};
 
 fn decide(state: &State, held: bool, command: Command) -> Outcome<State, Event, Effect> {
     tried(state, held, command).unwrap()
@@ -61,8 +61,12 @@ fn idle() -> State {
 }
 
 fn drain(row: &str) -> Command {
+    drain_by(Drain::Automatic, row)
+}
+
+fn drain_by(by: Drain, row: &str) -> Command {
     Command::Drain {
-        by: Drain::Automatic,
+        by,
         row: Some(row.to_owned()),
         revive: false,
     }
@@ -288,7 +292,80 @@ fn a_refused_notice_stays_refused_until_it_leaves() {
 
     let removed = Command::RemoveQueued { id: "n".to_owned() };
     assert!(decide(&state, true, removed).state.still_refused.is_empty());
-    let left = decide(&state, false, drain("n"));
+    let left = decide(&state, false, drain_by(Drain::SlowRetry, "n"));
     assert_eq!(sent(&left), Some("n"));
     assert!(left.state.still_refused.is_empty() && left.state.came_back.is_none());
+}
+
+/// A person's prompt passed the refused notice, and the hold ends before that turn does.
+/// Neither the end of the turn nor another change is a try of the notice.
+#[test]
+fn the_end_of_a_turn_is_no_try_of_a_refused_notice() {
+    for claude in [false, true] {
+        let mut state = idle();
+        state.identity.counts_restarts = claude;
+        let by = Origin::controller("notices");
+        state = decide(
+            &state,
+            false,
+            Command::Submit {
+                new: new("n", Kind::Notice),
+                origin: Some(by.clone()),
+                by,
+                front: false,
+                managed: false,
+            },
+        )
+        .state;
+        let epoch = state.sent.as_ref().unwrap().epoch;
+        let back = Command::Returned {
+            epoch,
+            keeps_request: false,
+            passes: false,
+            reason: None,
+        };
+        state = decide(&state, false, back).state;
+        state = decide(&state, true, submit("p", Origin::Owner)).state;
+        let epoch = state.sent.as_ref().unwrap().epoch;
+        let from_seq = None;
+        state = decide(&state, false, Command::Delivered { epoch, from_seq }).state;
+        let out = decide(&state, false, Command::Over { epoch: Some(epoch) });
+        if claude {
+            // Nothing else tries it there.
+            assert_eq!(sent(&out), Some("n"));
+            continue;
+        }
+        assert_eq!((sent(&out), queue(&out.state)), (None, vec!["n"]));
+        let mut state = out.state;
+        for on in [true, false] {
+            let out = decide(&state, false, Command::Pause { on });
+            assert_eq!(sent(&out), None);
+            state = out.state;
+        }
+        let status = |to| Command::StatusChanged {
+            to,
+            reason: stop::Reason::Other,
+            by_restart: false,
+        };
+        for to in [Status::Busy, Status::Running] {
+            let out = decide(&state, false, status(to));
+            assert_eq!(sent(&out), None);
+            state = out.state;
+        }
+        // Another worker may take it.
+        let gone = decide(&state, false, status(Status::Crashed)).state;
+        assert_eq!(
+            sent(&decide(&gone, false, status(Status::Running))),
+            Some("n")
+        );
+        // What maintenance does after its hour, and what a person may do at any time.
+        let slow = drain_by(Drain::SlowRetry, "n");
+        assert_eq!(sent(&decide(&state, false, slow)), Some("n"));
+        let now = Command::SendNow {
+            id: "n".to_owned(),
+            by: Origin::Owner,
+            command: None,
+        };
+        assert_eq!(sent(&decide(&state, false, now)), Some("n"));
+    }
 }

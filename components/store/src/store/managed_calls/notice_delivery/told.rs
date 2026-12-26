@@ -4,7 +4,7 @@
 
 use anyhow::ensure;
 
-use super::super::{Record, Request, State, matches_request};
+use super::super::{Leased, Record, Request, State, matches_request};
 use super::projection::{Kinds, notice_tables};
 use super::{NoticeDeliveryState, Result, notice_kind_or_call, notice_table};
 use crate::store::notices::{
@@ -26,6 +26,7 @@ macro_rules! on_pool {
 /// used it is over and its transcript, read to the end, shows no echo.
 pub const ECHO_UNREADABLE: &str = "echo_unreadable";
 
+pub mod handing_over;
 #[cfg(test)]
 mod tests;
 
@@ -44,15 +45,22 @@ impl Store {
         Ok(())
     }
 
-    /// [`Self::admit_managed_call_in_turn`] for a parent that has granted a lease.
+    /// [`Self::admit_managed_call_in_turn`] for sessions that have granted a lease.
     pub async fn admit_leased_managed_call(
         &self,
         record: &Record,
         request: &Request,
         owner_turn: Option<i64>,
+        leased: Leased<'_>,
     ) -> Result<Record> {
         Self::check_call_admission(record, request)?;
-        on_pool!(self, db => db.admit_managed_call(record, request, owner_turn, true).await)
+        on_pool!(self, db => db.admit_managed_call(record, request, owner_turn, leased).await)
+    }
+
+    /// A call that this session is an end of. For its lease, so the call is still in
+    /// the main Store.
+    pub async fn managed_call_of(&self, session: &str, call: &str) -> Result<Option<Record>> {
+        on_pool!(self, db => db.managed_call_of(session, call).await)
     }
 
     /// The notices of a moved session that neither its answer nor its transcript
@@ -127,7 +135,9 @@ impl Store {
     }
 
     /// End a notice as its session said. Only one without an echo: what the
-    /// transcript shows counts more. Repeating it changes nothing.
+    /// transcript shows counts more. One that another session gets ([`handing_over`])
+    /// ends only as `consumed`, because nobody needs it then. Repeating it changes
+    /// nothing.
     pub async fn settle_told_notice(
         &self,
         session: &str,
@@ -148,11 +158,16 @@ impl Store {
         let _here = self
             .change_notice_in_main(notice_kind_or_call(completion_id))
             .await?;
+        let stays = if state == "consumed" {
+            ""
+        } else {
+            " AND reason IS NULL"
+        };
         let update = format!(
             "UPDATE {} SET state = $3, reason = $4, \
                  updated_at_ms = CASE WHEN updated_at_ms >= $5 THEN updated_at_ms + 1 ELSE $5 END \
              WHERE parent_session_id = $1 AND completion_id = $2 \
-               AND state = 'enqueued' AND echo_seq IS NULL",
+               AND state = 'enqueued' AND echo_seq IS NULL{stays}",
             notice_table(completion_id)
         );
         let changed = on_pool!(self, db => sql::query(&update)

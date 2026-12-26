@@ -18,8 +18,10 @@ use serde_json::{Value, json};
 use super::super::super::background_tasks::CallOrigin;
 use super::durable::now_ms;
 use super::{Decision, DeferredCall, Target};
+use crate::core::WorkOwner;
 use crate::managed_calls::Request;
 use crate::server::AppState;
+use crate::server::managed_calls::leased;
 use crate::store::{
     ApprovalNoticeInput, ApprovalNoticeOutcome, DeferredSettlement, ManagedCallApproval, Store,
     approval_notice_completion_id,
@@ -108,11 +110,14 @@ fn failed_text(row: &ManagedCallApproval, detail: &str) -> String {
 /// `approval_notices` row already exists; if the queue write fails, notice
 /// recovery retries from that ledger.
 pub(super) async fn enqueue_notice(
-    state: &AppState,
+    state: &Arc<AppState>,
     row: &ManagedCallApproval,
     outcome: ApprovalNoticeOutcome,
     text: &str,
 ) {
+    if state.hub.work_owner(&row.parent_session_id) != WorkOwner::Hub {
+        return leased::outcomes_soon(state, &row.parent_session_id);
+    }
     if let Some(store) = &state.store {
         match store.notices_tell_themselves().await {
             Ok(false) => {}
@@ -310,8 +315,13 @@ where
     }
     let outcome = launch_once(state, store, row, dispatch).await;
     approvals.launching.lock().remove(&row.approval_id);
-    if outcome != Launch::Retry {
+    if outcome == Launch::Retry {
+        super::waiting_launch::waits(state, row);
+    } else {
         approvals.forget(&row.parent_session_id, &row.approval_id);
+        if (approvals.launches).forget(&row.parent_session_id, &row.approval_id) {
+            super::waiting_launch::show(state, &row.parent_session_id);
+        }
     }
     outcome
 }
@@ -327,6 +337,10 @@ where
     Fut: Future<Output = Value>,
 {
     let parent = &row.parent_session_id;
+    // It is on its way, or somebody has to look at it first.
+    if state.hub.work_owner(parent) == WorkOwner::Nobody {
+        return Launch::Retry;
+    }
     let meta = state
         .hub
         .session_info(parent)
@@ -349,7 +363,9 @@ where
         crate::managed_calls::Conversation::Fresh {} => call.preset.clone(),
     };
     let check_request = call.request.clone();
-    let outcome = dispatch(Arc::clone(state), meta.clone(), call).await;
+    let dispatched = dispatch(Arc::clone(state), meta.clone(), call);
+    let outcome = leased::LAUNCH.scope(row.approval_id.clone(), dispatched);
+    let outcome = outcome.await;
     if let Some(call_id) = outcome.get("call_id").and_then(Value::as_str) {
         return settle_dispatched(store, row, call_id).await;
     }
@@ -430,7 +446,12 @@ async fn discard(store: &Store, row: &ManagedCallApproval) -> Launch {
     }
 }
 
-async fn fail(state: &AppState, store: &Store, row: &ManagedCallApproval, detail: &str) -> Launch {
+async fn fail(
+    state: &Arc<AppState>,
+    store: &Store,
+    row: &ManagedCallApproval,
+    detail: &str,
+) -> Launch {
     let parent = &row.parent_session_id;
     let notice = ApprovalNoticeInput {
         notice_text: failed_text(row, detail),

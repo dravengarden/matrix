@@ -38,6 +38,8 @@ pub fn refusals(state: &State) -> Vec<Refusal> {
         (state.clear.is_some(), "clear_pending"),
         (state.moving, "handoff"),
         (state.fork_staging, "fork_staging"),
+        // The release that writes it back comes after the one that keeps it.
+        (state.unresolved.is_some(), "delivery_hold"),
         (!state.steered.is_empty(), "steer"),
         (!state.held_drafts.is_empty(), "draft_transfer"),
         (state.has_leases(), "work"),

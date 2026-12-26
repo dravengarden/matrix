@@ -318,6 +318,7 @@ async fn sessions_of_the_hub_go_on_as_before_there_were_actors() {
 fn head(row: &str) -> ActorHead {
     ActorHead {
         row: row.into(),
+        notices: Vec::new(),
         cmid: Some(row.into()),
         requested: false,
         came_back: false,
@@ -331,7 +332,7 @@ fn head(row: &str) -> ActorHead {
         cut_off: false,
         stop_asked: false,
         failed_again: false,
-        prompts_held_since_ms: None,
+        prompts_held_mark: None,
     }
 }
 

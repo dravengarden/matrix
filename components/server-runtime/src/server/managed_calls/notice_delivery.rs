@@ -8,13 +8,14 @@
 
 use super::super::AppState;
 use crate::agent_model::{CALL_NOTICE_PREFIX, NoticeKind, Status, is_runtime_ledger_notice_cmid};
-use crate::core::Hub;
+use crate::core::{Hub, WorkOwner};
 use crate::store::{
     CallNoticeDelivery, DispatchClaim, LegacyAdoptionOutcome, NoticeDeliveryState, Store,
 };
 
 mod decision;
 mod handoff;
+pub(in crate::server::managed_calls) mod missing_results;
 mod moved;
 mod s3;
 mod unanswered;
@@ -691,6 +692,13 @@ pub async fn recover_in(hub: &Hub, store: &Store) -> bool {
 /// Reconciles one notice. Returns `true` when a transient store read failed
 /// and another recovery pass should retry this notice.
 async fn reconcile_one_notice(hub: &Hub, store: &Store, mut notice: CallNoticeDelivery) -> bool {
+    // An actor queues its notices itself and says what became of them.
+    let open = notice.state != NoticeDeliveryState::Unknown;
+    match hub.work_owner(&notice.parent_session_id) {
+        WorkOwner::Actor if open => return false,
+        WorkOwner::Nobody if open => return true,
+        _ => {}
+    }
     for _ in 0..MAX_CONFLICT_RETRIES {
         if hub.is_notice_withdrawing(&notice.parent_session_id, &notice.completion_id)
             || hub.is_notice_claiming(&notice.parent_session_id, &notice.completion_id)
@@ -974,11 +982,14 @@ pub async fn wake_notices_for_machine(hub: &Hub, store: Option<&Store>, machine_
             continue;
         }
         hub.machine_returned_for_notices(&meta.id);
-        if meta.status != Status::Exited {
+        if hub.is_actor_session(&meta.id) {
+            // A session of Claude that runs gets no other way to send.
+            if meta.status == Status::Exited || meta.provider != "claude-code" {
+                hub.wake_notice_of_actor(&meta.id);
+            }
             continue;
         }
-        if hub.is_actor_session(&meta.id) {
-            hub.wake_notice_of_actor(&meta.id);
+        if meta.status != Status::Exited {
             continue;
         }
         let Some(completion_id) = hub.queue_head_call_notice(&meta.id) else {
@@ -1105,7 +1116,7 @@ where
     if super::super::superagent::restricted(state, meta).await? {
         return Err("superagent_scope_denied".to_owned());
     }
-    read_windowed_result_in(
+    let value = read_windowed_result_in(
         &state.hub,
         state.store.as_ref(),
         ledger,
@@ -1113,7 +1124,11 @@ where
         budget,
         window,
     )
-    .await
+    .await?;
+    if value.get("state").and_then(serde_json::Value::as_str) != Some("error") {
+        super::leased::result_read(state, &ledger.placement().parent_session_id, call_id).await;
+    }
+    Ok(value)
 }
 
 pub async fn read_windowed_result_in<F>(
@@ -1272,6 +1287,7 @@ pub fn spawn_commit_windowed_result(
 ) -> tokio::sync::oneshot::Receiver<Result<(), ()>> {
     let hub = state.hub.clone();
     let store = state.store.clone();
+    let reader = std::sync::Arc::clone(state);
     let parent_owned = parent_session_id.to_owned();
     let call_id_owned = call_id.to_owned();
     let completion_owned = completion_id.to_owned();
@@ -1295,6 +1311,7 @@ pub fn spawn_commit_windowed_result(
             };
             match settled {
                 Ok(()) => {
+                    super::leased::result_read(&reader, &parent_owned, &call_id_owned).await;
                     hub.clear_pending_result_consumption(&parent_owned, &completion_owned);
                     let _ = tx.send(Ok(()));
                     return;

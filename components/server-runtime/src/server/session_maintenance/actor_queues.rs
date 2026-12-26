@@ -16,6 +16,8 @@ use crate::{
 pub struct ActorHead {
     pub row: String,
     pub cmid: Option<String>,
+    /// The rows of all notices that are queued or on their way.
+    pub notices: Vec<String>,
     /// A person asked for it, and it had to wait.
     pub requested: bool,
     /// It left once and came back unsent, for a reason that goes away by itself
@@ -26,8 +28,7 @@ pub struct ActorHead {
     pub refused: bool,
     /// Its hour is over, so it takes part in this round.
     pub slow: bool,
-    /// The rules let a refused one leave if it may also wake its session, as when the
-    /// Machine of a notice returns.
+    /// The rules let a refused one leave when its slow retry is due.
     pub by_wake: bool,
     /// The rules of the session let it leave when what it waits for is there.
     pub after_wait: bool,
@@ -44,8 +45,8 @@ pub struct ActorHead {
     /// It waits for a person, because the session failed again after an
     /// automatic restart.
     pub failed_again: bool,
-    /// Since when its automatic prompts wait for the owner.
-    pub prompts_held_since_ms: Option<i64>,
+    /// See [`SessionMeta::prompts_held_mark`].
+    pub prompts_held_mark: Option<i64>,
 }
 
 /// The session's actor may send its head now, if it is still this row.
@@ -85,14 +86,15 @@ impl ActorHead {
         crate::core::Asked::of(self.cmid.as_deref(), None)
     }
 
-    pub(super) fn drain(&self, session: &str, waits: bool) -> ActorDrain {
+    pub(in crate::server) fn drain(&self, session: &str, waits: bool) -> ActorDrain {
         ActorDrain {
             session: session.to_owned(),
             row: self.row.clone(),
-            by: match (self.requested, waits) {
-                (true, _) => Drain::RepeatedRequest,
-                (false, true) if !self.refused => Drain::Retry,
-                (false, _) => Drain::Automatic,
+            by: match (self.requested, self.refused, waits) {
+                (true, _, _) => Drain::RepeatedRequest,
+                (false, true, _) => Drain::SlowRetry,
+                (false, false, true) => Drain::Retry,
+                (false, false, false) => Drain::Automatic,
             },
             revive: self.requested || waits || self.refused,
         }
@@ -173,8 +175,8 @@ pub(super) fn show_failed_again(hub: &Hub, sessions: &[SessionMeta], heads: &Hea
 /// the account comes to a session in which nothing else changes.
 pub(super) fn show_prompts_held(hub: &Hub, heads: &Heads) {
     for (session, head) in heads {
-        let since_ms = head.as_ref().and_then(|head| head.prompts_held_since_ms);
-        hub.show_prompts_held(session, since_ms);
+        let mark = head.as_ref().and_then(|head| head.prompts_held_mark);
+        hub.show_prompts_held(session, mark);
     }
 }
 

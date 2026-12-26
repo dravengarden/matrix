@@ -15,7 +15,7 @@ use crate::{
     matrix_session_rules::{
         Now, Rules as _,
         queue::Drain,
-        session::{Command as Rule, Context, Effect, Facts, Input, Session, State},
+        session::{Command as Rule, Context, Effect, Facts, Input, Kind, Session, State},
     },
     server::session_maintenance::actor_queues::{ActorDrain, ActorHead, ActorQueues, Heads},
     session_rows as rows,
@@ -62,6 +62,13 @@ pub(super) fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
+/// A number for these holds that stays exact in the browser. At most two hold a session.
+fn held_mark(holds: impl Iterator<Item = i64>) -> Option<i64> {
+    holds.fold(None, |mark, id| {
+        Some(mark.unwrap_or(0) % 1_000_000_000 * 1_000_003 + id)
+    })
+}
+
 fn head(state: &State, facts: (&Context, bool)) -> Option<ActorHead> {
     // As it leaves, which is not always the order that the owner sees.
     let view = state.leaving(facts.1);
@@ -73,24 +80,27 @@ fn head(state: &State, facts: (&Context, bool)) -> Option<ActorHead> {
         Drain::Retry
     };
     let refused = view.returned_head().is_some_and(|back| !back.passes);
-    let by_itself = |revive| leaves(state, facts, Drain::Automatic, revive, &first.id);
+    let sent = state.sent.iter().map(|sent| &sent.item);
+    let notices = (state.queue.iter().chain(sent)).filter(|item| item.kind == Kind::Notice);
+    let leaves = |by, revive| leaves(state, facts, by, revive, &first.id);
     Some(ActorHead {
         row: first.id.clone(),
         cmid: first.cmid.clone(),
+        notices: notices.map(|item| item.id.clone()).collect(),
         requested,
         came_back: view.returned_head().is_some_and(|back| back.passes),
         refused,
         slow: false,
-        by_wake: refused && by_itself(true),
+        by_wake: refused && leaves(Drain::SlowRetry, true),
         // As maintenance does it in the Hub.
-        after_wait: leaves(state, facts, after, true, &first.id),
-        by_itself: by_itself(false),
+        after_wait: leaves(after, true),
+        by_itself: leaves(Drain::Automatic, false),
         awaits_target: state.requests.awaits_target,
         reason: view.returned_head().and_then(|back| back.reason.clone()),
         cut_off: state.cut_off(),
         stop_asked: state.stop_asked,
         failed_again: view.holds_unasked_head(),
-        prompts_held_since_ms: None,
+        prompts_held_mark: None,
     })
 }
 
@@ -123,10 +133,10 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Queues<B, E> {
                     let held = host.ledger().read(|db| prompts_held(db, &payer))?;
                     let holds = |db: &_| prompt_holds(db, &payer);
                     let holds = held.then(|| host.ledger().read(holds)).transpose()?;
-                    let since = holds.iter().flatten().map(|hold| hold.held_at_ms).min();
+                    let mark = held_mark(holds.iter().flatten().map(|hold| hold.id));
                     let head = head(&state, (&hub.actor_facts(&session).context, held));
                     head.map(|head| ActorHead {
-                        prompts_held_since_ms: since,
+                        prompts_held_mark: mark,
                         ..head
                     })
                 }

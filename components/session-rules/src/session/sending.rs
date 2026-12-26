@@ -1,5 +1,7 @@
 //! How prompts leave and what becomes of them.
 
+use std::borrow::Cow;
+
 use super::super::{Rules, Status, flight, queue, request, restart, settled, stop};
 use super::items::{CameBack, has_cmid, position};
 use super::{
@@ -14,7 +16,8 @@ enum Passed {
     Nothing,
     /// What nobody asked for, while the session is restarted for it.
     Unasked,
-    /// What is no person's, while the automatic prompts are held.
+    /// What is no person's, while the automatic prompts are held or wait behind a
+    /// refused notice.
     Automatic,
 }
 
@@ -54,9 +57,13 @@ impl State {
     /// The head, if it left before and came back.
     #[must_use]
     pub fn returned_head(&self) -> Option<&CameBack> {
-        let head = self.queue.first()?;
+        self.returned(self.queue.first()?)
+    }
+
+    /// How this item came back, if it left before.
+    pub(super) fn returned(&self, item: &Item) -> Option<&CameBack> {
         let mut known = self.came_back.iter().chain(&self.still_refused);
-        known.find(|back| back.id == head.id)
+        known.find(|back| back.id == item.id)
     }
 
     /// Whether only a restart ended the turn ([`restart::cut_off`]).
@@ -396,7 +403,8 @@ impl Turn<'_> {
         passes: bool,
         requested: bool,
     ) {
-        let passed = match (passes, self.facts.prompts_held && item.is_persons()) {
+        let waits = self.facts.prompts_held || self.s.refused_notice();
+        let passed = match (passes, waits && item.is_persons()) {
             (_, true) => Passed::Automatic,
             (true, false) => Passed::Unasked,
             (false, false) => Passed::Nothing,
@@ -461,6 +469,7 @@ impl Turn<'_> {
         Some(decided.events.contains(&flight::Event::Freed))
     }
 
+    /// A turn ended, or something changed.
     pub(super) fn drain_automatic(&mut self) {
         self.drain(queue::Drain::Automatic, false, None, None, None);
     }
@@ -474,7 +483,13 @@ impl Turn<'_> {
         asked: Option<&Origin>,
         command: Option<String>,
     ) {
-        let view = self.s.leaving(self.facts.prompts_held);
+        let person = asked.is_some_and(Origin::is_owner);
+        let view = if person && by.requested() && !self.facts.prompts_held {
+            // Whoever asks for the first one gets that one.
+            Cow::Borrowed(&self.s)
+        } else {
+            self.s.leaving(self.facts.prompts_held)
+        };
         let Some(head) = view.queue.first() else {
             return;
         };
@@ -484,16 +499,13 @@ impl Turn<'_> {
         if view.head_is_unwanted() {
             return;
         }
-        // Trying a lasting refusal again changes nothing.
-        let lasting = || view.returned_head().is_some_and(|back| !back.passes);
-        if by == queue::Drain::Retry && lasting() {
+        if view.stays(by, person) {
             return;
         }
         let revive = revive || (self.s.stop.may_revive() && self.s.status == Status::Exited);
         let context = || self.facts.context.lets_go(head);
         // An owner's withdrawal is one turn here, so only a steer holds a row.
         let steered = || view.is_steered(&head.id);
-        let person = asked.is_some_and(Origin::is_owner);
         // A repeated request is still the one of whoever asked.
         let by_owner = match asked {
             Some(asked) => asked.is_owner(),
@@ -543,7 +555,9 @@ impl Turn<'_> {
         self.passes_pause(&by)?;
         self.refuse(queue::Edit::Promote, Some(id))?;
         let at = position(&self.s.queue, id).ok_or(Refusal::Missing)?;
-        if self.facts.prompts_held && !by.is_owner() {
+        let refused = self.s.is_refused_notice(&self.s.queue[at]);
+        // Only a person may ask for a refused notice.
+        if (self.facts.prompts_held || refused) && !by.is_owner() {
             return Err(Refusal::PromptsHeld);
         }
         let mut item = self.s.queue.remove(at);
@@ -987,6 +1001,12 @@ impl Turn<'_> {
             restart::Interruption::Other
         });
         self.s.status = to;
-        self.drain(queue::Drain::Automatic, false, None, None, None);
+        let live = |status| matches!(status, Status::Running | Status::Busy);
+        let by = if !live(from) && live(to) {
+            queue::Drain::WorkerBack
+        } else {
+            queue::Drain::Automatic
+        };
+        self.drain(by, false, None, None, None);
     }
 }

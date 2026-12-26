@@ -545,9 +545,10 @@ pub struct SessionMeta {
         deserialize_with = "known_or_none"
     )]
     pub resource_wait_action: Option<ResourceWaitAction>,
-    /// Since when the automatic prompts in its queue wait for the owner. Transient.
+    /// Which holds keep the automatic prompts in its queue for the owner, as one number.
+    /// Another number says that they changed. Transient.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prompts_held_since_ms: Option<i64>,
+    pub prompts_held_mark: Option<i64>,
     /// Soonest fire time (epoch ms) across this session's SCHEDULED DRAFTS, or
     /// `None` if none are scheduled. Derived from the drafts in `session_list`
     /// (not stored on the struct proper) so the session-row clock badge can show

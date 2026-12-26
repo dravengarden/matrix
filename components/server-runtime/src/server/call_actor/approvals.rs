@@ -32,6 +32,12 @@ fn parent(call: ActorCall<'_>) -> Result<&str> {
     id.filter(|id| !id.is_empty()).context("no parent")
 }
 
+fn request_of<'a>(asked: &'a Asked, approval: &str) -> Option<&'a str> {
+    let mut all = asked.approvals.iter();
+    let found = all.find(|one| one.approval_id == approval);
+    found.map(|one| one.request_id.as_str())
+}
+
 impl RustActor for ApprovalActor {
     const COMPONENT: &'static str = "approvals";
     const PREFIX: &'static str = PREFIX;
@@ -58,6 +64,14 @@ impl RustActor for ApprovalActor {
                 let call = reads::one(db, call)?.map(|entry| entry.record);
                 let call = call.filter(|call| call.placement.parent_session_id == parent);
                 around.request = call.map(|call| call.request_id);
+            }
+            ActorInput::Command(Command {
+                step: Step::Withdraw { approval, .. },
+                ..
+            }) => {
+                if let Some(request) = request_of(&asked, approval) {
+                    around.called = reads::by_request(db, parent, request)?.is_some();
+                }
             }
             ActorInput::Command(Command {
                 step: Step::Prune { before_ms },
@@ -97,6 +111,10 @@ impl RustActor for ApprovalActor {
         if let Step::Ask { new } = &step {
             ensure!(new.parent_session_id == parent, "asked of another session");
         }
+        let withdrawn = match &step {
+            Step::Withdraw { approval, .. } => request_of(&before, approval).map(str::to_owned),
+            _ => None,
+        };
         let mut after = before.clone();
         let (reply, tell) = after.step(at_ms, step, &around);
         let mut out = Decision::keep(reply);
@@ -115,6 +133,9 @@ impl RustActor for ApprovalActor {
         if after != before {
             out.rows = Some(Box::new(move |home, _| {
                 home.core::<CallTables, _>(|tx| {
+                    if let Some(request) = &withdrawn {
+                        rows::check_no_call(tx, &parent, request)?;
+                    }
                     rows::change_approvals(tx, &parent, &before, &after)
                 })
             }));

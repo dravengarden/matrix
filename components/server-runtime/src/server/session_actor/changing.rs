@@ -19,7 +19,7 @@ use super::{
     load, rows, shown,
 };
 use crate::{
-    actor_ledger::{Connection, PromptPayer, prompt_holds},
+    actor_ledger::{Connection, PromptPayer, only_held_before},
     actor_runtime::{ActorPackExecutor, Decision},
     core::ActorFacts,
     matrix_session_rules::{
@@ -80,7 +80,7 @@ impl Brought {
             && known.transfer.record.is_none()
             && self.load.has_automatic()
         {
-            known.brings_hold = !prompt_holds(db, &payer(from))?.is_empty();
+            known.brings_hold = only_held_before(db, &payer(from), &payer(session))?;
             known.prompts_held |= known.brings_hold;
         }
         if let Some(cmid) = self.message()

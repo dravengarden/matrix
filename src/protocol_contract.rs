@@ -349,7 +349,7 @@ fn sample_session_meta() -> crate::model::SessionMeta {
         resource_wait: None,
         resource_wait_kind: None,
         resource_wait_action: None,
-        prompts_held_since_ms: None,
+        prompts_held_mark: None,
         next_schedule_ms: None,
         owner_user_id: None,
         owner_username: None,

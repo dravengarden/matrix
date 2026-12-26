@@ -12,7 +12,6 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, ensure};
-use rusqlite::{Connection, OpenFlags};
 use tokio::sync::watch;
 
 use super::{
@@ -24,7 +23,10 @@ use super::{
 use crate::{
     actor_ledger::{Ledger, WriteClass},
     ledger_format,
-    store::restore::RestoreIndexRow,
+    store::{
+        ledger_place::{NO_WITNESS, open_read_only, says},
+        restore::RestoreIndexRow,
+    },
 };
 
 /// The reserved owner whose row in `workspace_item_order` is the mark. No user
@@ -188,18 +190,24 @@ impl Home {
     }
 }
 
-/// The orders under `home`, `None` if that ledger does not have them. Creates
-/// nothing.
-fn read(home: &Path) -> Result<Option<Lists>> {
-    let path = home.join("home.sqlite3");
-    if !path.try_exists()? {
-        return Ok(None);
-    }
-    let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    db.busy_timeout(Duration::from_secs(5))?;
+/// What the ledger under `home` says of the orders.
+enum Found {
+    Here(Lists),
+    NotHere,
+    /// There is no file, or it is not the ledger of any move: see `says`.
+    NoWitness,
+}
+
+/// Creates nothing.
+fn read(home: &Path) -> Result<Found> {
+    let Some(mut db) = open_read_only(home)? else {
+        return Ok(Found::NoWitness);
+    };
     let tx = db.transaction()?;
-    if !rows::moved(&tx)? {
-        return Ok(None);
+    match says(&tx, rows::ORDERS_MOVED)? {
+        Some(true) => {}
+        Some(false) => return Ok(Found::NotHere),
+        None => return Ok(Found::NoWitness),
     }
     let orders = Orders::read(&tx)?.0;
     let decode = |(key, value): (Key, String)| Ok((key, serde_json::from_str(&value)?));
@@ -207,10 +215,10 @@ fn read(home: &Path) -> Result<Option<Lists>> {
         .into_iter()
         .map(decode)
         .collect::<Result<_>>()
-        .map(Some)
+        .map(Found::Here)
 }
 
-async fn read_from(home: &Path) -> Result<Option<Lists>> {
+async fn read_from(home: &Path) -> Result<Found> {
     let home = home.to_owned();
     tokio::task::spawn_blocking(move || read(&home)).await?
 }
@@ -441,22 +449,23 @@ impl Store {
         let home = self.library.files.get().map(|(home, _)| home);
         let found = match home {
             Some(home) => read_from(home).await,
-            None => Ok(None),
+            None => Ok(Found::NoWitness),
         };
         *place = match (found, mark.as_deref()) {
-            (Ok(Some(lists)), mark) => {
+            (Ok(Found::Here(lists)), mark) => {
                 if mark != Some(MOVED) {
                     self.set_main_workspace_order(MARK, MOVED).await?;
                 }
                 Source::Home(Arc::new(Home::new(lists)))
             }
-            (Ok(None), Some(MOVING)) if home.is_some() => {
-                // The move ended before its commit.
+            (Ok(Found::NotHere), Some(MOVING)) => {
+                // The move ended before its commit. Only its ledger can say so.
                 self.clear_orders_mark().await?;
                 Source::Main
             }
-            (Ok(None), None) => Source::Main,
-            (Ok(None), Some(_)) => Source::Lost("no configured Home ledger has them".into()),
+            (Ok(_), None) => Source::Main,
+            (Ok(Found::NoWitness), Some(_)) if home.is_some() => Source::Lost(NO_WITNESS.into()),
+            (Ok(_), Some(_)) => Source::Lost("no configured Home ledger has them".into()),
             (Err(error), _) => Source::Lost(format!("{error:#}").into()),
         };
         if let Source::Lost(reason) = &*place {
@@ -556,7 +565,7 @@ impl Store {
         self.set_main_workspace_order(MARK, MOVING).await?;
         let failure = self.import_orders(ledger, floor, writes).await.err();
         match (read_from(home).await, failure) {
-            (Ok(Some(lists)), failure) => {
+            (Ok(Found::Here(lists)), failure) => {
                 if let Some(error) = failure {
                     tracing::warn!(%error, "the sidebar orders moved, but the answer was lost");
                 }
@@ -565,9 +574,13 @@ impl Store {
                 *place = Source::Home(moved);
                 self.set_main_workspace_order(MARK, MOVED).await
             }
-            (Ok(None), failure) => {
+            (Ok(Found::NotHere), failure) => {
                 self.clear_orders_mark().await?;
                 Err(failure.context("the move left no trace")?)
+            }
+            (Ok(Found::NoWitness), _) => {
+                *place = Source::Lost(NO_WITNESS.into());
+                anyhow::bail!("sidebar orders unavailable: {NO_WITNESS}")
             }
             (Err(error), _) => {
                 *place = Source::Lost(format!("{error:#}").into());

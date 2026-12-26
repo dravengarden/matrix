@@ -71,6 +71,10 @@ pub enum Editing {
 pub enum Drain {
     /// A turn ended or the queue changed.
     Automatic,
+    /// The worker or the Machine of the session came back.
+    WorkerBack,
+    /// Maintenance tries a refused notice again, once its wait is over, and counts it.
+    SlowRetry,
     /// Maintenance found what the head waited for.
     Retry,
     /// Somebody asks for it now.
@@ -84,6 +88,12 @@ impl Drain {
     #[must_use]
     pub const fn requested(self) -> bool {
         matches!(self, Self::Requested | Self::RepeatedRequest)
+    }
+
+    /// Whether nobody asked for it and nobody checked what the head waits for.
+    #[must_use]
+    pub const fn automatic(self) -> bool {
+        matches!(self, Self::Automatic | Self::WorkerBack | Self::SlowRetry)
     }
 }
 
@@ -157,7 +167,7 @@ pub fn drain(
     // Any other automatic drain would take the head out only for the
     // dispatcher to refuse it and queue it again under a new row id, which a
     // terminal editing that row reads as a sent message.
-    if by == Drain::Automatic && (queue.awaits_target || queue.head_requested) {
+    if by.automatic() && (queue.awaits_target || queue.head_requested) {
         return Decision::AwaitsRetry;
     }
     if by == Drain::RepeatedRequest {
