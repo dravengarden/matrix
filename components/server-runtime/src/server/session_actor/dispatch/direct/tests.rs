@@ -492,7 +492,7 @@ impl Transport for Fake {
                 restore(&ledger).await;
             }
             let outcome = match mode {
-                Mode::Repeated => Outcome::NotWritten(NotWritten::Repeated),
+                Mode::Repeated => Outcome::Repeated,
                 Mode::Disconnected => Outcome::NotWritten(NotWritten::NotConnected),
                 Mode::Expired => Outcome::NotWritten(NotWritten::TooLate),
                 _ => match gate() {

@@ -163,10 +163,7 @@ async fn a_lost_connection_after_the_write_is_unknown_and_nothing_goes_out_again
     let late = answer("s", "lost", true, None);
     write_frame(&mut machine, &late).await.unwrap();
     let repeated = runtime.hand_off(prompt("s", "lost"), open_gate());
-    assert_eq!(
-        repeated.outcome().await.outcome,
-        Outcome::NotWritten(NotWritten::Repeated)
-    );
+    assert_eq!(repeated.outcome().await.outcome, Outcome::Repeated);
     let _fence = runtime.hand_off(prompt("other", "fence"), open_gate());
     assert_eq!(next_prompt(&mut machine).await.unwrap(), "fence");
     task.abort();
@@ -501,9 +498,33 @@ async fn an_answer_to_the_hub_reaches_the_hub() {
 async fn only_the_matching_turn_start_gets_the_post_gate_cancel_once() {
     let runtime = runtime();
     let mut line = Attached::new(&runtime.shared);
-    let awaiting =
-        runtime.hand_off_with_stop(prompt("s", "stopped"), open_gate(), Box::new(|| Ok(true)));
+    let unsupported = runtime.hand_off_with_stop(
+        prompt("s", "no-cancel"),
+        open_gate(),
+        Some(Box::new(|| Ok(false))),
+    );
     let mut wire = Vec::new();
+    write(&runtime.shared, &mut wire, line.next().await.unwrap())
+        .await
+        .unwrap();
+    assert!(wire.is_empty());
+    assert!(matches!(
+        unsupported.outcome().await.outcome,
+        Outcome::NotWritten(NotWritten::Unsupported(_))
+    ));
+    runtime
+        .shared
+        .workers
+        .lock()
+        .get_mut("s")
+        .unwrap()
+        .delivery_controls
+        .version = 1;
+    let awaiting = runtime.hand_off_with_stop(
+        prompt("s", "stopped"),
+        open_gate(),
+        Some(Box::new(|| Ok(true))),
+    );
     write(&runtime.shared, &mut wire, line.next().await.unwrap())
         .await
         .unwrap();
@@ -536,6 +557,7 @@ async fn only_the_matching_turn_start_gets_the_post_gate_cancel_once() {
         Some(Frame::CoreCommand { command: CoreCommand::CancelTurn {session_id, target, ..} })
         if session_id == "s" && target.worker_epoch == "epoch-1" && target.turn_id == turn));
     assert!(channel.take_stop("s", "epoch-1", turn, id).is_none());
+    assert!(channel.ack("s", "cancel-handoff:stopped", true, None));
     drop(line);
     assert_eq!(awaiting.outcome().await.outcome, Outcome::Unknown);
 }

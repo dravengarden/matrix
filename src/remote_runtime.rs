@@ -2630,6 +2630,9 @@ async fn handle_frame<W: tokio::io::AsyncWrite + Unpin + Send>(
     frame: Frame,
     writer: &mut W,
 ) -> Result<()> {
+    if let Some(stop) = shared.handoff.stop_for(&frame) {
+        write_broker_frame(writer, &stop).await?;
+    }
     let Some(frame) = inventory::defer_worker_event(shared, frame)? else {
         return Ok(());
     };
@@ -2675,13 +2678,10 @@ async fn handle_frame<W: tokio::io::AsyncWrite + Unpin + Send>(
             reason,
             busy,
         } => {
-            if shared
+            let btw = shared
                 .btw
-                .ack(&shared.hub, &session_id, &command_id, accepted)
-            {
-                return Ok(());
-            }
-            if (shared.handoff).ack(&session_id, &command_id, accepted, reason.as_deref()) {
+                .ack(&shared.hub, &session_id, &command_id, accepted);
+            if btw || (shared.handoff).ack(&session_id, &command_id, accepted, reason.as_deref()) {
                 return Ok(());
             }
             let reason = if !accepted

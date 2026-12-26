@@ -54,7 +54,7 @@ impl Transport for RemoteRuntime {
     ) -> impl Future<Output = Settled> + Send {
         // The connection checks the worker itself. In particular the gate
         // can consult worker state during admission without re-entering a lock.
-        RemoteRuntime::hand_off_with_stop(self, prompt, gate, stopped).outcome()
+        RemoteRuntime::hand_off_with_stop(self, prompt, gate, Some(stopped)).outcome()
     }
 }
 

@@ -292,7 +292,7 @@ impl<T: Ports> Direct<T> {
             "unmatched handoff receipt"
         );
         match settled.outcome {
-            Outcome::Unknown | Outcome::NotWritten(NotWritten::Repeated) => {
+            Outcome::Unknown | Outcome::Repeated => {
                 bail!("prompt may have left")
             }
             Outcome::Delivered | Outcome::Refused(_) => {
@@ -318,7 +318,7 @@ impl<T: Ports> Direct<T> {
                 NotWritten::NotConnected => "worker not connected",
                 NotWritten::TooLate => "handoff expired",
                 NotWritten::Worker(r) | NotWritten::Unsupported(r) => r,
-                NotWritten::Repeated | NotWritten::Gate(_) => unreachable!(),
+                NotWritten::Gate(_) => unreachable!(),
             })),
         }
     }

@@ -56,6 +56,9 @@ pub enum Outcome {
     Delivered,
     /// The Machine says that no worker got it.
     Refused(String),
+    /// This command ID was handed over before in this process. Nothing was written for
+    /// this call, but maybe for the first one: without its outcome this is `Unknown`.
+    Repeated,
     /// Written in part or in full, and nobody said what became of it. It is never sent
     /// again, and only a person settles it.
     Unknown,
@@ -70,8 +73,6 @@ pub enum NotWritten {
     Worker(&'static str),
     /// Nothing of this kind is handed over here.
     Unsupported(&'static str),
-    /// This command ID was handed over before in this process.
-    Repeated,
     /// The answer of the gate.
     Gate(String),
 }
@@ -132,7 +133,7 @@ impl Drop for Reply {
 pub type StopCheck = Box<dyn FnOnce() -> anyhow::Result<bool> + Send>;
 
 struct Waiting {
-    stopped: StopCheck,
+    stopped: Option<StopCheck>,
     prompt: Handoff,
     echo_artifacts: bool,
     gate: FinalGate,
@@ -176,21 +177,37 @@ impl Live {
 }
 
 impl Channel {
+    /// Consume the exact turn start before inventory can defer its projection.
+    pub(super) fn stop_for(&self, frame: &Frame) -> Option<Frame> {
+        let Frame::WorkerEvent {
+            session_id,
+            worker_epoch,
+            event:
+                super::RuntimeEvent::TurnStarted {
+                    turn_id,
+                    command_id,
+                },
+            ..
+        } = frame
+        else {
+            return None;
+        };
+        self.take_stop(session_id, worker_epoch, turn_id, command_id)
+    }
+
     /// Never queue a cancel across connections or address a session alone.
-    pub(super) fn take_stop(
-        &self,
-        session: &str,
-        epoch: &str,
-        turn: &str,
-        id: &str,
-    ) -> Option<Frame> {
+    fn take_stop(&self, session: &str, epoch: &str, turn: &str, id: &str) -> Option<Frame> {
         let mut live = self.live.lock();
         let (expected, target) = live.stops.get(session)?;
         if expected != id || target.worker_epoch != epoch || target.turn_id != turn {
             return None;
         }
         let (_, target) = live.stops.remove(session)?;
+        drop(live);
         let command_id = format!("cancel-{id}");
+        self.written
+            .lock()
+            .insert((session.to_owned(), command_id.clone()));
         Some(Frame::CoreCommand {
             command: CoreCommand::CancelTurn {
                 session_id: session.to_owned(),
@@ -204,7 +221,7 @@ impl Channel {
     /// Whether the answer belongs to a handoff of this runtime. One that comes too late
     /// settles nothing. Any other is for the Hub.
     pub(super) fn ack(&self, session: &str, id: &str, accepted: bool, why: Option<&str>) -> bool {
-        if !id.starts_with(ID_PREFIX)
+        if !(id.starts_with(ID_PREFIX) || id.starts_with("cancel-handoff:"))
             || !(self.written.lock()).contains(&(session.to_owned(), id.to_owned()))
         {
             return false;
@@ -286,7 +303,9 @@ pub(super) async fn write<W: tokio::io::AsyncWrite + Unpin + Send>(
         worker_epoch: prompt.worker_epoch.clone(),
         turn_id: prompt.turn_id.clone(),
     };
-    let frame = match ready(shared, &prompt).and_then(|()| encoded(prompt, echo_artifacts)) {
+    let frame = match ready(shared, &prompt, stopped.is_some())
+        .and_then(|()| encoded(prompt, echo_artifacts))
+    {
         Ok(frame) => frame,
         Err(why) => {
             reply.tell(Outcome::NotWritten(why));
@@ -314,7 +333,7 @@ pub(super) async fn write<W: tokio::io::AsyncWrite + Unpin + Send>(
     })
     .await
     .context("Machine broker prompt write timed out")??;
-    match stopped() {
+    match stopped.map_or(Ok(false), |check| check()) {
         Ok(true) => {
             shared
                 .handoff
@@ -335,7 +354,7 @@ pub(super) async fn write<W: tokio::io::AsyncWrite + Unpin + Send>(
 }
 
 /// What the transport itself knows about the worker. It does not ask the Hub.
-fn ready(shared: &Shared, prompt: &Handoff) -> Result<(), NotWritten> {
+fn ready(shared: &Shared, prompt: &Handoff, needs_cancel: bool) -> Result<(), NotWritten> {
     let session = &prompt.session_id;
     if shared.shutdown.load(Ordering::Acquire) || !shared.connected.load(Ordering::Acquire) {
         return Err(NotWritten::NotConnected);
@@ -351,6 +370,11 @@ fn ready(shared: &Shared, prompt: &Handoff) -> Result<(), NotWritten> {
     let worker = worker
         .filter(|it| it.worker_epoch == prompt.worker_epoch && it.has_connected_owner())
         .ok_or(NotWritten::Worker("the worker is not there"))?;
+    if needs_cancel && worker.delivery_controls.version == 0 {
+        return Err(NotWritten::Unsupported(
+            "worker cannot cancel a specific turn",
+        ));
+    }
     let busy = |why| Err(NotWritten::Worker(why));
     if !matches!(worker.state, WorkerState::Running | WorkerState::Busy) {
         return busy("the worker does not run");
@@ -457,14 +481,14 @@ impl RemoteRuntime {
     ///
     /// The owner of the session must not change before the outcome is known.
     pub fn hand_off(&self, prompt: Handoff, gate: FinalGate) -> Awaiting {
-        self.hand_off_with_stop(prompt, gate, Box::new(|| Ok(false)))
+        self.hand_off_with_stop(prompt, gate, None)
     }
 
     pub fn hand_off_with_stop(
         &self,
         prompt: Handoff,
         gate: FinalGate,
-        stopped: StopCheck,
+        stopped: Option<StopCheck>,
     ) -> Awaiting {
         let deadline = Instant::now() + LIMIT;
         let stage = Arc::new(Stage(AtomicU8::new(WAITING)));
@@ -491,7 +515,7 @@ impl RemoteRuntime {
             return awaiting;
         }
         if !HANDED_OVER.lock().insert(prompt.command_id.clone()) {
-            reply.tell(Outcome::NotWritten(NotWritten::Repeated));
+            reply.tell(Outcome::Repeated);
             return awaiting;
         }
         if let Err(why) = supported(&prompt.provider, &prompt.account) {

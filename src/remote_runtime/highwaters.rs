@@ -837,17 +837,6 @@ pub(super) async fn handle_worker_event<W: AsyncWrite + Unpin + Send>(
     diagnostics: Vec<SpanRecord>,
     writer: &mut W,
 ) -> Result<()> {
-    if let RuntimeEvent::TurnStarted {
-        turn_id,
-        command_id,
-    } = &event
-        && let Some(stop) =
-            shared
-                .handoff
-                .take_stop(&session_id, &worker_epoch, turn_id, command_id)
-    {
-        super::write_broker_frame(writer, &stop).await?;
-    }
     if !admits_worker_agent(shared, &session_id, agent_no) {
         return Ok(());
     }
