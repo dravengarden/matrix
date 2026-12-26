@@ -108,7 +108,12 @@ pub fn view_release(args: &[String]) -> Result<()> {
             let config = host()?.ok_or_else(|| anyhow::anyhow!("no view host configured"))?;
             println!(
                 "{}",
-                profile(Some(config)).operate(action, generation, reason)?
+                profile(Some(config)).operate(
+                    action,
+                    generation,
+                    reason,
+                    crate::server::managed_calls::release::main_tip
+                )?
             );
             Ok(())
         }

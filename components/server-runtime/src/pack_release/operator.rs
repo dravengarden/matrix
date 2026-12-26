@@ -116,17 +116,11 @@ impl Profile {
         action: &str,
         expected: Option<u64>,
         reason: &str,
+        tip: fn() -> Result<String>,
     ) -> Result<Value> {
         ensure!(crate::local_operator::uid() == 0, "root operator required");
         require_root_path(&self.root)?;
-        self.logged(
-            action,
-            expected,
-            reason,
-            std::io::stdin(),
-            crate::server::managed_calls::release::main_tip,
-            |_| {},
-        )
+        self.logged(action, expected, reason, std::io::stdin(), tip, |_| {})
     }
 
     #[cfg(not(test))]
