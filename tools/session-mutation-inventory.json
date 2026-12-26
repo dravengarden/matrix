@@ -3546,17 +3546,18 @@
     "main:delete from:settings:Store::forget_notes:62cbfb23bd57ce0d": 1
   },
   "components/store/src/store/transcripts/returns.rs": {
-    "sql:delete_from:events": 1,
-    "sql:delete_from:settings": 1,
-    "sql:insert_into:events": 1,
-    "sql:insert_into:settings": 1,
-    "sql:update:settings": 1,
     "main:delete from:events:Store::renew_old_rows:d56bfd1c6b696d1a": 1,
+    "main:delete from:settings:Store::forget_outdated_returns:2216fa457be875ae": 1,
+    "main:delete from:settings:Store::unmark_returned:62cbfb23bd57ce0d": 1,
     "main:insert into:events:Store::renew_old_rows:55621a7acf3832f6": 1,
+    "main:insert into:settings:Store::unmark_returned:b00af33f4c6d317f": 1,
     "main:insert into:transcript_anchors:Store::begin_return:012ae144911d772a": 1,
     "main:update:settings:Store::begin_return:08ef805e745a17ba": 1,
-    "main:insert into:settings:Store::unmark_returned:b00af33f4c6d317f": 1,
-    "main:delete from:settings:Store::unmark_returned:62cbfb23bd57ce0d": 1
+    "sql:delete_from:events": 1,
+    "sql:delete_from:settings": 2,
+    "sql:insert_into:events": 1,
+    "sql:insert_into:settings": 1,
+    "sql:update:settings": 1
   },
   "components/store/src/store/turn_cache_facts/queries.rs": {
     "call:repair_unmetered_cache_writes": 1,
