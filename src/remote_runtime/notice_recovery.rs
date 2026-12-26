@@ -82,25 +82,31 @@ pub(super) fn clear_acked_command(shared: &Shared, command_id: &str) {
     shared.fenced_commands.lock().remove(command_id);
 }
 
-/// The worker of this notice was replaced while the Machine still had to answer. Only
-/// a refusal that says so proves that the notice reached no worker.
-fn refusal_proves_nothing(shared: &Shared, command_id: &str, reason: Option<&str>) -> bool {
-    if reason.is_some_and(|reason| reason.starts_with("unhanded:")) {
-        return false;
-    }
-    let Some(command) = shared.pending.lock().get(command_id).cloned() else {
-        return false;
-    };
+/// The worker of this notice was replaced while the Machine still had to answer: why the
+/// refusal does not give the notice back. Only one that says so proves that the notice
+/// reached no worker, and for some accounts a person decides even then.
+fn keeps_refused_notice(shared: &Shared, key: &str, reason: Option<&str>) -> Option<String> {
+    let command = shared.pending.lock().get(key).cloned()?;
     let CoreCommand::Prompt {
         session_id,
         cmid: Some(cmid),
         ..
     } = &command
     else {
-        return false;
+        return None;
     };
-    is_runtime_ledger_notice_cmid(cmid)
-        && replacement_worker_superseded_epoch(shared, session_id, &command).is_some()
+    if !is_runtime_ledger_notice_cmid(cmid)
+        || !teardown::bound_to_former_worker(shared, session_id, &command)
+    {
+        return None;
+    }
+    let why = reason.unwrap_or("the Machine refused the notice without a reason");
+    if !why.starts_with("unhanded:") {
+        return Some(why.to_owned());
+    }
+    teardown::refused_for_a_person(shared, session_id, key).then(|| {
+        format!("{why}; the worker of this notice was replaced, so it is retained as draft")
+    })
 }
 
 /// Validate session ownership, park-if-ambiguous, remove from `pending`, clear
@@ -115,7 +121,9 @@ pub(super) fn take_acked_command(
     reason: Option<&str>,
 ) -> Option<(Option<CoreCommand>, bool)> {
     let was_retransmitted = shared.retransmitted_sends.lock().contains(command_id);
-    let unproven = !accepted && refusal_proves_nothing(shared, command_id, reason);
+    let kept = (!accepted)
+        .then(|| keeps_refused_notice(shared, command_id, reason))
+        .flatten();
     let ambiguous_entry = {
         let pending = shared.pending.lock();
         if pending.get(command_id).is_some_and(|command| {
@@ -128,7 +136,8 @@ pub(super) fn take_acked_command(
         }
         let cmd = pending.get(command_id);
         let version = pending.version(command_id);
-        if !accepted && (unproven || is_ambiguous_prompt_rejection(cmd, was_retransmitted, reason))
+        if !accepted
+            && (kept.is_some() || is_ambiguous_prompt_rejection(cmd, was_retransmitted, reason))
         {
             version.and_then(|v| cmd.cloned().map(|c| (v, c)))
         } else {
@@ -136,7 +145,9 @@ pub(super) fn take_acked_command(
         }
     };
     if let Some((version, cmd)) = ambiguous_entry {
-        let message = reason
+        let message = kept
+            .as_deref()
+            .or(reason)
             .unwrap_or("prompt delivery across worker change is unresolved; retained as draft");
         let replacement = replacement_worker_superseded_epoch(shared, session_id, &cmd);
         park_and_retire_ambiguous_pending(
@@ -925,6 +936,8 @@ pub(super) async fn settle_undelivered_notice(
                 false,
             )
         };
+    let (session, cmid) = (pending.session_id.clone(), pending.cmid.clone());
+    let command = expected_command_id.clone();
     apply_validated_undelivered_requeue(
         &shared.hub,
         pending,
@@ -935,6 +948,9 @@ pub(super) async fn settle_undelivered_notice(
         receipt_key,
     )
     .await?;
+    if let Some(command) = command {
+        teardown::retire_settled_notice(shared, &session, &cmid, &command);
+    }
     Ok(())
 }
 

@@ -7,6 +7,7 @@ use super::{
     is_runtime_ledger_notice_cmid,
 };
 use crate::core::{ActorPromptEnd, Of};
+use crate::supervisor::p10::EgressVendor;
 
 struct UnsentDisconnectNotice {
     session_id: String,
@@ -625,9 +626,10 @@ pub(in crate::remote_runtime) fn park_ambiguous_prompt_command(
         if !(notice && ends_for_actor(shared, session_id, &command_id, end())) {
             let (text, cleaned) =
                 strip_prompt_preamble_and_text(&shared.hub, session_id, cmid.as_deref(), content);
-            shared
-                .hub
-                .park_recovery_draft(session_id, text, cleaned, cmid);
+            let hub = &shared.hub;
+            if !hub.park_dispatched_draft(session_id, text, cleaned, cmid, Some(&command_id)) {
+                return;
+            }
         }
         shared
             .hub
@@ -721,18 +723,81 @@ fn is_notice(command: &CoreCommand) -> bool {
 
 /// Whether another worker was reported after the one this prompt was written for,
 /// also when that one has ended since.
-fn bound_to_former_worker(shared: &Shared, session: &str, command: &CoreCommand) -> bool {
+pub(super) fn bound_to_former_worker(
+    shared: &Shared,
+    session: &str,
+    command: &CoreCommand,
+) -> bool {
     let CoreCommand::Prompt {
+        command_id,
         expected_worker_epoch: Some(bound),
         ..
     } = command
     else {
         return false;
     };
+    if shared.superseded_notices.lock().contains_key(command_id) {
+        return true;
+    }
     let workers = shared.workers.lock();
-    workers.get(session).is_some_and(|worker| {
-        worker.worker_epoch != *bound && !worker.worker_epoch.starts_with("broker-")
-    })
+    (workers.get(session)).is_some_and(|worker| is_another_worker(worker, bound))
+}
+
+fn runs(worker: &WorkerSnapshot) -> bool {
+    worker.has_connected_owner()
+        && !matches!(worker.state, WorkerState::Exited | WorkerState::Crashed)
+}
+
+/// Whether a person decides about this notice although no worker had it: a report of
+/// another worker that ran came before the refusal, and the account is one that nothing
+/// is sent to again by itself. An unknown session may have such an account.
+pub(super) fn refused_for_a_person(shared: &Shared, session: &str, key: &str) -> bool {
+    let replaced = shared.superseded_notices.lock().get(key) == Some(&true);
+    replaced
+        && (shared.hub.session_info(session)).is_none_or(|info| {
+            EgressVendor::from_provider(&info.meta.provider) != EgressVendor::Ordinary
+        })
+}
+
+/// The Machine names what is not a worker by an epoch of its own.
+fn is_another_worker(worker: &WorkerSnapshot, bound: &str) -> bool {
+    worker.worker_epoch != bound && (runs(worker) || !worker.worker_epoch.starts_with("broker-"))
+}
+
+/// Remember the notices that were written for a worker before this one: it may be gone
+/// again when the Machine answers.
+fn note_superseded_notices(shared: &Shared, worker: &WorkerSnapshot) {
+    let pending = shared.pending.lock();
+    let attempted = shared.attempted_sends.lock();
+    let mut superseded = shared.superseded_notices.lock();
+    superseded.retain(|key, _| pending.contains_key(key));
+    let runs = runs(worker);
+    for (key, command) in pending.iter() {
+        if let CoreCommand::Prompt {
+            session_id,
+            expected_worker_epoch: Some(bound),
+            ..
+        } = command
+            && *session_id == worker.session_id
+            && attempted.contains(key)
+            && is_notice(command)
+            && is_another_worker(worker, bound)
+        {
+            *superseded.entry(key.clone()).or_default() |= runs;
+        }
+    }
+}
+
+/// What became of the notice of this command is stored: nothing waits for it any more.
+pub(super) fn retire_settled_notice(shared: &Shared, session: &str, cmid: &str, key: &str) {
+    let mut pending = shared.pending.lock();
+    let same = matches!(pending.get(key), Some(CoreCommand::Prompt { session_id, cmid: Some(id), .. })
+        if session_id == session && id == cmid);
+    if same {
+        pending.remove(key);
+        drop(pending);
+        super::clear_acked_command(shared, key);
+    }
 }
 
 /// Whether the Machine still has to answer this notice. It reports a new worker
@@ -783,9 +848,8 @@ pub(in crate::remote_runtime) fn retire_superseded_prompts_for_snapshot(
     shared: &Arc<Shared>,
     worker: &WorkerSnapshot,
 ) {
-    if !worker.has_connected_owner()
-        || matches!(worker.state, WorkerState::Exited | WorkerState::Crashed)
-    {
+    note_superseded_notices(shared, worker);
+    if !runs(worker) {
         return;
     }
     let superseded: Vec<(String, u64, CoreCommand)> = {

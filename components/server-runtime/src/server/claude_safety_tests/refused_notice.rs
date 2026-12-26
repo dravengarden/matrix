@@ -9,12 +9,14 @@ use serde_json::json;
 use super::hub::HubController;
 use super::login::MACHINE;
 use super::machine::Machine;
+use super::moved_session::PROVIDER as UNPROTECTED;
 use super::{Controller as _, End};
 use crate::core::Outbound;
 use crate::prompt_origin::RequestCaller;
 use crate::server::managed_calls::wake_notices_for_machine;
 
 const S: &str = "claude";
+const CLAUDE: &str = "claude-code";
 const NOTICE: &str = "call-notice:refused";
 const REASON: &str = "unhanded: machine floor refused";
 const FIRST_WAIT: Duration = Duration::from_secs(2);
@@ -47,10 +49,14 @@ async fn until(what: &str, controller: &HubController, done: impl Fn() -> bool) 
 }
 
 /// An idle session with a setting its agent does not have yet.
-async fn idle(directory: &Path, machine: &Machine) -> HubController {
+async fn idle_of(provider: &str, directory: &Path, machine: &Machine) -> HubController {
     let controller = HubController::start(directory, machine).await;
     controller.start_without_gap();
-    controller.add_session(S).await;
+    if provider == CLAUDE {
+        controller.add_session(S).await;
+    } else {
+        controller.add_session_of(provider, S).await;
+    }
     controller.submit(S, "first", "first").await;
     assert!(machine.wait_for(1).await, "{}", controller.explain().await);
     machine.finish(S);
@@ -66,7 +72,12 @@ async fn idle(directory: &Path, machine: &Machine) -> HubController {
 
 /// Its notice has just been refused for the first time.
 async fn refused(directory: &Path, machine: &Machine, worker: Worker) -> HubController {
-    let controller = idle(directory, machine).await;
+    // After a replacement only an unprotected account is tried again.
+    let provider = match worker {
+        Worker::Replaced => UNPROTECTED,
+        _ => CLAUDE,
+    };
+    let controller = idle_of(provider, directory, machine).await;
     machine.refuse_prompts(Some(REASON));
     match worker {
         Worker::Healthy => {}
@@ -163,7 +174,7 @@ async fn a_notice_is_kept_when_its_new_worker_is_reported_before_the_refusal() {
 async fn new_workers_do_not_begin_the_tries_again() {
     let machine = Machine::default();
     let refuse = |machine: &Machine| machine.refuse_prompts(Some(REASON));
-    let (_directory, controller) = reported_first(&machine, refuse).await;
+    let (_directory, controller) = reported_first_of(UNPROTECTED, &machine, refuse).await;
     let end = Instant::now() + Duration::from_secs(13);
     let mut seen = 0;
     while Instant::now() < end {
@@ -187,8 +198,16 @@ async fn reported_first(
     machine: &Machine,
     prepare: impl Fn(&Machine),
 ) -> (tempfile::TempDir, HubController) {
+    reported_first_of(CLAUDE, machine, prepare).await
+}
+
+async fn reported_first_of(
+    provider: &str,
+    machine: &Machine,
+    prepare: impl Fn(&Machine),
+) -> (tempfile::TempDir, HubController) {
     let directory = tempfile::tempdir().unwrap();
-    let controller = idle(directory.path(), machine).await;
+    let controller = idle_of(provider, directory.path(), machine).await;
     machine.report_with_prompt();
     machine.crash_unheard(S);
     prepare(machine);
@@ -237,6 +256,25 @@ async fn an_accepted_notice_of_a_replaced_worker_leaves_once() {
     nothing_leaves_again(&controller, &machine, 0).await;
 }
 
+/// No worker had it, but the account is protected: a person decides, and no frame leaves.
+#[tokio::test]
+async fn a_clear_refusal_of_a_replaced_worker_waits_for_a_person() {
+    let machine = Machine::default();
+    let refuse = |machine: &Machine| machine.refuse_prompts(Some(REASON));
+    let (directory, mut controller) = reported_first(&machine, refuse).await;
+    until("the refusal", &controller, || machine.refusals() == 1).await;
+    machine.refuse_prompts(None);
+    // Longer than the first two waits.
+    tokio::time::sleep(3 * FIRST_WAIT).await;
+    nothing_leaves_again(&controller, &machine, 1).await;
+    controller.reconnect(&machine).await;
+    let (hub, store) = (controller.hub(), controller.store());
+    wake_notices_for_machine(&hub, Some(&store), MACHINE).await;
+    tokio::time::sleep(3 * FIRST_WAIT).await;
+    nothing_leaves_again(&controller, &machine, 1).await;
+    nor_after_a_restart(controller, directory.path(), &machine).await;
+}
+
 #[tokio::test]
 async fn an_unclear_refusal_of_a_replaced_worker_is_not_tried_again() {
     for why in ["delivery_ambiguous: the worker changed", "it did not work"] {
@@ -264,6 +302,28 @@ async fn a_lost_connection_leaves_a_notice_of_a_replaced_worker_unsent() {
     wake_notices_for_machine(&hub, Some(&store), MACHINE).await;
     nothing_leaves_again(&controller, &machine, 1).await;
     nor_after_a_restart(controller, directory.path(), &machine).await;
+}
+
+/// The former worker says that it never ran the notice, while the Machine still owes its
+/// answer. The notice leaves once more, and the end of that wait makes no draft of it.
+#[tokio::test]
+async fn a_notice_that_its_former_worker_returns_leaves_once_and_has_no_draft() {
+    let machine = Machine::default();
+    let lose = |machine: &Machine| machine.lose_prompts(true);
+    let (_directory, controller) = reported_first(&machine, lose).await;
+    until("it is lost", &controller, || {
+        machine.lost_prompt().is_some()
+    })
+    .await;
+    let lost = Instant::now();
+    machine.lose_prompts(false);
+    machine.return_lost_prompt(S, NOTICE);
+    leaves_once(&controller, &machine).await;
+    assert!(lost.elapsed() >= FIRST_WAIT);
+    tokio::time::sleep(Duration::from_secs(32).saturating_sub(lost.elapsed())).await;
+    let (queue, kept) = controller.hub().queue_and_drafts(S, |_| true).unwrap();
+    assert_eq!((queue.len(), kept.len()), (0, 0));
+    assert_eq!(prompts(&machine), 3);
 }
 
 /// A Machine that never answers does not occupy the session for good, and the notice

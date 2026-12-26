@@ -68,6 +68,8 @@ struct Worker {
     options: Vec<serde_json::Value>,
     turn: Option<String>,
     last_seq: u64,
+    /// The last event of the worker before it.
+    former_seq: u64,
     /// Events no Controller has acknowledged.
     unread: Vec<(u64, RuntimeEvent)>,
 }
@@ -197,6 +199,7 @@ impl State {
             .workers
             .get(session)
             .map_or(0, |last| last.replaced + 1);
+        let former_seq = self.workers.get(session).map_or(0, |last| last.last_seq);
         let native = launch
             .agent_session_id
             .clone()
@@ -208,6 +211,7 @@ impl State {
             launch: Some(launch),
             native,
             replaced,
+            former_seq,
             ..Worker::default()
         };
         self.workers.insert(session.to_owned(), worker);
@@ -538,6 +542,26 @@ impl Machine {
                 error: "the worker stopped first".into(),
             },
         );
+    }
+
+    /// The worker before the present one returns the last lost prompt, which it never ran.
+    pub(super) fn return_lost_prompt(&self, session: &str, id: &str) {
+        let state = self.0.lock();
+        let worker = &state.workers[session];
+        let event = RuntimeEvent::UndeliveredPrompt {
+            command_id: state.lost_prompt.clone().expect("a prompt was lost"),
+            cmid: Some(id.into()),
+            content: Vec::new(),
+            error: "the worker stopped first".into(),
+        };
+        state.send(Frame::WorkerEvent {
+            agent_no: None,
+            session_id: session.into(),
+            worker_epoch: format!("worker-{}", worker.replaced - 1),
+            runtime_seq: worker.former_seq + 1,
+            event,
+            diagnostics: Vec::new(),
+        });
     }
 
     /// Lose (or stop losing) every launch: no worker, and no answer.

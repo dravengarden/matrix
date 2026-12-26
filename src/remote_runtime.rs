@@ -197,6 +197,9 @@ pub struct Shared {
     attempted_sends: Mutex<HashSet<String>>,
     /// Commands written to the transport more than once (retries after lost ACK).
     retransmitted_sends: Mutex<HashSet<String>>,
+    /// Commands of notices whose worker was replaced before the Machine answered, and
+    /// whether a worker that ran was reported in its place.
+    superseded_notices: Mutex<HashMap<String, bool>>,
     /// Uncertain pre-recovery commands fenced from replay after a failed
     /// execution recovery (skipped by `send_pending` even across reconnects).
     fenced_commands: Mutex<HashSet<String>>,
@@ -406,6 +409,7 @@ impl RemoteRuntime {
                 sent: Mutex::new(HashSet::new()),
                 attempted_sends: Mutex::new(HashSet::new()),
                 retransmitted_sends: Mutex::new(HashSet::new()),
+                superseded_notices: Mutex::default(),
                 fenced_commands: Mutex::new(HashSet::new()),
                 in_flight_prompts: Mutex::new(prompt_tracking::InFlightPrompts::default()),
                 declarations: Mutex::new(HashMap::new()),
@@ -504,6 +508,7 @@ impl RemoteRuntime {
                 sent: Mutex::new(HashSet::new()),
                 attempted_sends: Mutex::new(HashSet::new()),
                 retransmitted_sends: Mutex::new(HashSet::new()),
+                superseded_notices: Mutex::default(),
                 fenced_commands: Mutex::new(HashSet::new()),
                 in_flight_prompts: Mutex::new(prompt_tracking::InFlightPrompts::default()),
                 declarations: Mutex::new(declarations),

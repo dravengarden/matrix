@@ -7,6 +7,8 @@ use std::time::Duration;
 
 const NOTICE: &str = "call-notice:n";
 const PROVIDERS: [&str; 4] = ["claude-code", "codex", "antigravity", "grok"];
+/// Nothing is sent to their accounts again by itself.
+const PROTECTED: [&str; 2] = ["claude-code", "antigravity"];
 
 struct World {
     hub: Hub,
@@ -14,8 +16,22 @@ struct World {
     command: String,
 }
 
+fn worker(provider: &str, epoch: &str) -> WorkerSnapshot {
+    let mut worker = snapshot("s");
+    worker.worker_epoch = epoch.to_owned();
+    worker.state = WorkerState::Running;
+    worker.launch.as_mut().unwrap().provider = provider.to_owned();
+    worker
+}
+
 /// The notice was written for the first worker, and then the second is reported.
 async fn replaced(provider: &str) -> World {
+    let world = written(provider);
+    world.report(worker(provider, "epoch-2")).await;
+    world
+}
+
+fn written(provider: &str) -> World {
     let hub = Hub::new();
     let text = str::to_owned;
     let origin = crate::model::SessionOrigin::Web;
@@ -23,14 +39,7 @@ async fn replaced(provider: &str) -> World {
     // Some providers run only where the host allows them.
     hub.pin_test_runtime(&format!("{provider}=local"));
     hub.create_local_session(text("s"), text(provider), tmp, title, origin, false);
-    let worker = |epoch: &str| {
-        let mut worker = snapshot("s");
-        worker.worker_epoch = text(epoch);
-        worker.state = WorkerState::Running;
-        worker.launch.as_mut().unwrap().provider = text(provider);
-        worker
-    };
-    let runtime = RemoteRuntime::for_test(hub.clone(), vec![worker("epoch-1")]);
+    let runtime = RemoteRuntime::for_test(hub.clone(), vec![worker(provider, "epoch-1")]);
     hub.set_status("s", Status::Running, None);
     let content = vec![serde_json::json!({"type": "text", "text": "done"})];
     let command = runtime.prompt("s", content, Some(text(NOTICE)));
@@ -45,13 +54,11 @@ async fn replaced(provider: &str) -> World {
     assert!(ready, "{provider}");
     shared.attempted_sends.lock().insert(command.clone());
     shared.sent.lock().insert(command.clone());
-    let world = World {
+    World {
         hub,
         runtime,
         command,
-    };
-    world.report(worker("epoch-2")).await;
-    world
+    }
 }
 
 impl World {
@@ -81,6 +88,25 @@ impl World {
             .contains_key(&self.command)
     }
 
+    async fn second_ends(&self, provider: &str, state: WorkerState) {
+        let mut second = worker(provider, "epoch-2");
+        second.state = state;
+        self.report(second).await;
+    }
+
+    /// It is back in the queue once, or a person decides.
+    async fn is_refused_twice(&self, provider: &str, why: &str) {
+        for _ in 0..2 {
+            self.answer(false, Some(why)).await;
+            assert!(!self.waits_for_an_answer(), "{provider}");
+            let kept = PROTECTED.contains(&provider);
+            if kept {
+                self.ends_unsent(provider, 1).await;
+            }
+            assert_eq!(self.queued(), usize::from(!kept), "{provider}");
+        }
+    }
+
     fn queued(&self) -> usize {
         self.hub.session_info("s").unwrap().queue_count
     }
@@ -100,16 +126,12 @@ impl World {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_clear_refusal_after_the_report_gives_the_notice_back_once() {
+async fn a_clear_refusal_after_the_report_leaves_the_notice_once() {
     for provider in PROVIDERS {
         let world = replaced(provider).await;
         assert!(world.waits_for_an_answer(), "{provider}");
-        for _ in 0..2 {
-            let why = "unhanded: worker epoch changed before prompt admission";
-            world.answer(false, Some(why)).await;
-            assert!(!world.waits_for_an_answer(), "{provider}");
-            assert_eq!(world.queued(), 1, "{provider}");
-        }
+        let why = "unhanded: worker epoch changed before prompt admission";
+        world.is_refused_twice(provider, why).await;
     }
 }
 
@@ -146,10 +168,7 @@ async fn a_lost_connection_does_not_give_the_notice_back() {
         for ended in [false, true] {
             let world = replaced(provider).await;
             if ended {
-                let current = world.runtime.shared.workers.lock().get("s").cloned();
-                let mut worker = current.unwrap();
-                worker.state = WorkerState::Crashed;
-                world.report(worker).await;
+                world.second_ends(provider, WorkerState::Crashed).await;
             }
             assert!(world.waits_for_an_answer(), "{provider}");
             world.runtime.disconnect();
@@ -166,5 +185,105 @@ async fn a_machine_that_does_not_answer_ends_the_wait() {
         assert!(world.waits_for_an_answer(), "{provider}");
         tokio::time::sleep(Duration::from_secs(2)).await;
         world.ends_unsent(provider, 1).await;
+    }
+}
+
+/// That the second worker ended says nothing of what became of the notice.
+#[tokio::test(start_paused = true)]
+async fn an_unclear_refusal_after_both_workers_ended_does_not_give_the_notice_back() {
+    for provider in PROVIDERS {
+        for state in [WorkerState::Crashed, WorkerState::Exited] {
+            for forgotten in [false, true] {
+                let case = format!("{provider} {state:?} {forgotten}");
+                let world = replaced(provider).await;
+                world.second_ends(provider, state).await;
+                if forgotten {
+                    world.runtime.shared.workers.lock().remove("s");
+                }
+                assert!(world.waits_for_an_answer(), "{case}");
+                world.answer(false, Some("it did not work")).await;
+                world.ends_unsent(&case, 1).await;
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_clear_refusal_after_both_workers_ended_leaves_the_notice_once() {
+    for provider in PROVIDERS {
+        let world = replaced(provider).await;
+        world.second_ends(provider, WorkerState::Crashed).await;
+        world.is_refused_twice(provider, "unhanded: gone").await;
+    }
+}
+
+/// The first worker showed the notice in the transcript. Its answer was lost.
+#[tokio::test(start_paused = true)]
+async fn a_notice_in_the_transcript_gets_no_draft() {
+    for provider in PROVIDERS {
+        for disconnected in [false, true] {
+            let world = written(provider);
+            let origin = crate::prompt_origin::DeliveryOrigin::cowboy("managed_call");
+            // As a dispatch does it: only then the echo belongs to the notice.
+            (world.hub).record_prompt_dispatch("s", NOTICE.into(), origin.clone(), origin, 1);
+            let content = serde_json::json!({"type": "text", "text": "done"});
+            let event = RuntimeEvent::Update {
+                update: serde_json::json!({
+                    "sessionUpdate": "user_message_chunk", "content": content,
+                }),
+                cmid: Some(NOTICE.to_owned()),
+            };
+            let key = ("s".to_owned(), "epoch-1".to_owned());
+            let shared = &world.runtime.shared;
+            project_worker_outcome(shared, &key, "s", 1, event, None, None);
+            world.report(worker(provider, "epoch-2")).await;
+            if disconnected {
+                world.runtime.disconnect();
+            } else {
+                tokio::time::sleep(Duration::from_secs(31)).await;
+            }
+            world.ends_unsent(provider, 0).await;
+        }
+    }
+}
+
+/// The notice went back into the queue, and its first command was not retired yet.
+#[tokio::test(start_paused = true)]
+async fn a_notice_that_is_queued_again_gets_no_draft() {
+    for provider in PROVIDERS {
+        let world = replaced(provider).await;
+        let request = NoticeRequeueRequest {
+            session_id: "s".to_owned(),
+            text: "done".to_owned(),
+            content: vec![serde_json::json!({"type": "text", "text": "done"})],
+            cmid: NOTICE.to_owned(),
+            expected_command_id: Some(world.command.clone()),
+            expected_worker_epoch: None,
+            require_worker_epoch_match: false,
+            receipt_key: "proof".to_owned(),
+            require_claim_release: true,
+        };
+        let hub = &world.hub;
+        assert!(matches!(
+            hub.preview_and_send_undelivered_notice_requeue(request),
+            UndeliveredRequeue::NoStore
+        ));
+        tokio::time::sleep(Duration::from_secs(31)).await;
+        assert!(!world.waits_for_an_answer(), "{provider}");
+        let (queue, drafts) = hub.queue_and_drafts("s", |_| true).unwrap();
+        assert_eq!((queue.len(), drafts.len()), (1, 0), "{provider}");
+    }
+}
+
+/// No other worker ran in between: the notice goes back as without the report.
+#[tokio::test(start_paused = true)]
+async fn a_worker_that_never_ran_does_not_change_a_clear_refusal() {
+    for provider in PROVIDERS {
+        let world = written(provider);
+        world.second_ends(provider, WorkerState::Crashed).await;
+        for _ in 0..2 {
+            world.answer(false, Some("unhanded: gone")).await;
+            assert_eq!(world.queued(), 1, "{provider}");
+        }
     }
 }
