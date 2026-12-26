@@ -88,7 +88,7 @@ async fn a_late_echo_takes_back_the_draft_that_nobody_changed() {
         let gone = decide(
             Rule::NoTrace {
                 epoch,
-                left_as: absent.clone(),
+                own: absent.clone(),
                 absent,
             },
             None,
@@ -271,7 +271,7 @@ async fn a_late_echo_under_the_id_of_the_attempt_takes_back_the_draft() {
     let gone = decide(
         Rule::NoTrace {
             epoch,
-            left_as: absent.clone(),
+            own: absent.clone(),
             absent,
         },
         None,
