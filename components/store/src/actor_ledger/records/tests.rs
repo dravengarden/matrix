@@ -50,17 +50,27 @@ fn seed(path: &Path) -> Result<HomeWriter> {
 }
 
 fn update(home: &mut HomeWriter, generation: &str) -> Result<String> {
+    change_order(home, generation, "update", 3, "new")
+}
+
+fn change_order(
+    home: &mut HomeWriter,
+    generation: &str,
+    operation: &str,
+    revision: i64,
+    order: &str,
+) -> Result<String> {
     let change = PreferenceChange {
         scope: "about".into(),
-        expected_revision: 3,
-        changes: json!({"machine_order":["new"]}),
+        expected_revision: revision,
+        changes: json!({"machine_order":[order]}),
     };
-    let proposal = json!({"scope":"about","revision":4,"values":change.changes});
+    let proposal = json!({"scope":"about","revision":revision+1,"values":change.changes});
     home.core(|tx| {
         screen::commit(
             tx,
             "one",
-            "update",
+            operation,
             generation,
             &change,
             Authority::default(),
@@ -161,6 +171,80 @@ fn other_document() -> Collection<'static> {
         shape: "v1",
         validate: |_, _, _| Ok(()),
     }
+}
+
+/// A restore matters even if the caller last saw exactly the restored head.
+#[test]
+fn restore_to_last_seen_generation_after_a_killed_commit_requires_review() -> Result<()> {
+    let root = tempdir()?;
+    let copy = tempdir()?;
+    let mut home = seed(root.path())?;
+    let first = home.core(|tx| screen::forward(tx, "one", "forward", None))?;
+    let path = copy.path().join("home.sqlite3");
+    home.checkpoints().backup()?.vacuum_into(&path)?;
+    drop(home);
+    kill(root.path(), "commit", Some(&first), "after-commit")?;
+    let home = open(root.path())?;
+    let second = screen::inspect(&home.db, "one")?;
+    assert_ne!(second.generation, first);
+    assert!(!second.in_doubt);
+
+    // Before any startup has recorded the restore the copy is already held.
+    let db = Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let unopened = screen::inspect(&db, "one")?;
+    assert_eq!(unopened.generation, first);
+    assert!(unopened.in_doubt);
+    drop(db);
+    let mut copy_home = restored(copy.path(), home.epoch()?)?;
+    let shown = screen::inspect(&copy_home.db, "one")?;
+    assert_eq!(shown.generation, first);
+    assert!(shown.in_doubt);
+    assert!(update(&mut copy_home, &first).is_err());
+    assert!(
+        copy_home
+            .core(|tx| screen::accept(tx, "one", &unopened))
+            .is_err()
+    );
+    copy_home.core(|tx| screen::accept(tx, "one", &shown))?;
+    drop(copy_home);
+    let mut resumed = open(copy.path())?;
+    assert!(!screen::inspect(&resumed.db, "one")?.in_doubt);
+    let next = update(&mut resumed, &first)?;
+    assert_eq!(screen::inspect(&resumed.db, "one")?.generation, next);
+    Ok(())
+}
+
+/// Main no longer supplies a witness. A caller still at G1 may recover its
+/// G2 receipt, but that cannot authorize writes to a copy missing G3.
+#[test]
+fn replay_one_generation_ahead_does_not_accept_a_restored_copy() -> Result<()> {
+    let root = tempdir()?;
+    let copy = tempdir()?;
+    let mut home = seed(root.path())?;
+    let first = home.core(|tx| screen::forward(tx, "one", "forward", None))?;
+    let second = update(&mut home, &first)?;
+    home.checkpoints()
+        .backup()?
+        .vacuum_into(&copy.path().join("home.sqlite3"))?;
+    let third = change_order(&mut home, &second, "later", 4, "later")?;
+    assert_eq!(screen::inspect(&home.db, "one")?.generation, third);
+
+    let mut stale = restored(copy.path(), home.epoch()?)?;
+    let shown = screen::inspect(&stale.db, "one")?;
+    assert_eq!(shown.generation, second);
+    assert!(shown.in_doubt);
+    let before = stale.db.total_changes();
+    assert_eq!(update(&mut stale, &first)?, second);
+    assert_eq!(stale.db.total_changes(), before);
+    assert_eq!(screen::inspect(&stale.db, "one")?, shown);
+    assert!(change_order(&mut stale, &second, "later", 4, "later").is_err());
+    stale.core(|tx| screen::accept(tx, "one", &shown))?;
+    let next = change_order(&mut stale, &second, "later", 4, "later")?;
+    assert!(stale.core(|tx| screen::accept(tx, "one", &shown)).is_err());
+    let current = screen::inspect(&stale.db, "one")?;
+    assert_eq!(current.generation, next);
+    assert!(!current.in_doubt);
+    Ok(())
 }
 
 #[test]
