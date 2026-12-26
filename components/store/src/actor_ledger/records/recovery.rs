@@ -136,7 +136,7 @@ impl Collection<'_> {
 
     pub(super) fn writable(&self, db: &Connection) -> Result<()> {
         ensure!(
-            !in_doubt(db, self.accepted(db)?),
+            !in_doubt(db, self.accepted(db)?)?,
             "restored records require review"
         );
         Ok(())
