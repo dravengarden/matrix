@@ -4,7 +4,7 @@
 #![cfg(target_os = "linux")]
 
 use crate::{deploy_activator::ActorPackArtifact, digest::hex_sha256};
-use anyhow::{Result, ensure};
+use anyhow::{Context as _, Result, ensure};
 use cardea_core::kernel_v4::hybrid::{PublicKey, verify_jws};
 use matrix_server_auth::netmap::PackOrigin;
 use parking_lot::RwLock;
@@ -41,7 +41,7 @@ struct Release {
 
 #[derive(Clone)]
 struct Policy {
-    key: PublicKey,
+    key: Arc<PublicKey>,
     component: String,
     host: String,
     contract: String,
@@ -58,8 +58,12 @@ struct Verified {
 impl Policy {
     fn verify(&self, release: &Release) -> Result<Verified> {
         ensure!(release.artifact.len() <= MAX_ARTIFACT, "artifact too large");
-        let signed = verify_jws(&release.signature, TYPE, std::slice::from_ref(&self.key))
-            .map_err(|error| anyhow::anyhow!("invalid release signature: {error:?}"))?;
+        let signed = verify_jws(
+            &release.signature,
+            TYPE,
+            std::slice::from_ref(self.key.as_ref()),
+        )
+        .map_err(|error| anyhow::anyhow!("invalid release signature: {error:?}"))?;
         let claims: Claims = serde_json::from_slice(&signed)?;
         ensure!(
             (1..=MAX_NUMBER).contains(&claims.number),
@@ -124,12 +128,39 @@ enum Selection {
 #[serde(deny_unknown_fields)]
 struct Record {
     generation: u64,
+    // The current key or contract may no longer verify latest on restart.
+    highest: u64,
     latest: Release,
     previous: Option<Release>,
     selected: Selection,
 }
 
 impl Record {
+    // Structural corruption is fatal. A policy change leaves the writer
+    // available for a newer release but cannot authorize serving old bytes.
+    fn restore(&self, policy: &Policy, baseline: &Release) -> Result<Option<Verified>> {
+        ensure!(
+            (1..=MAX_NUMBER).contains(&self.generation) && (1..=MAX_NUMBER).contains(&self.highest),
+            "invalid record"
+        );
+        let selected = self.selected(baseline)?;
+        let Ok(latest) = policy.verify(&self.latest) else {
+            return Ok(None);
+        };
+        ensure!(latest.number == self.highest, "inconsistent release number");
+        let candidate = match self.selected {
+            Selection::Latest => latest,
+            _ => {
+                let Ok(prior) = policy.verify(selected) else {
+                    return Ok(None);
+                };
+                ensure!(prior.number < self.highest, "invalid selection");
+                prior
+            }
+        };
+        Ok(policy.admit(&candidate).is_ok().then_some(candidate))
+    }
+
     fn selected<'a>(&'a self, baseline: &'a Release) -> Result<&'a Release> {
         match self.selected {
             Selection::Latest => Ok(&self.latest),
@@ -162,13 +193,21 @@ trait Prepare {
     fn prepare(&self, pack: &ActorPackArtifact) -> Result<Self::View>;
 }
 
+struct Route<V>(RwLock<Option<Arc<Active<V>>>>);
+
+impl<V> Route<V> {
+    fn read(&self) -> Result<Arc<Active<V>>> {
+        self.0.read().clone().context("no admitted view")
+    }
+}
+
 struct Home<P: Prepare> {
     journal: journal::Journal,
     policy: Policy,
     prepare: P,
     baseline: Release,
     record: Record,
-    active: Arc<RwLock<Arc<Active<P::View>>>>,
+    active: Arc<Route<P::View>>,
 }
 
 impl<P: Prepare> Home<P> {
@@ -178,24 +217,25 @@ impl<P: Prepare> Home<P> {
         let view = prepare.prepare(&first.pack)?;
         let record = Record {
             generation: 1,
+            highest: first.number,
             latest: baseline.clone(),
             previous: None,
             selected: Selection::Latest,
         };
         let journal = journal::Journal::create(path, &baseline, &record)?;
-        let active = Arc::new(RwLock::new(Arc::new(Active {
+        let active = Arc::new(Active {
             generation: 1,
             number: first.number,
             memory_mb: first.pack.memory_mb,
             view,
-        })));
+        });
         Ok(Self {
             journal,
             policy,
             prepare,
             baseline,
             record,
-            active,
+            active: Arc::new(Route(RwLock::new(Some(active)))),
         })
     }
 
@@ -203,66 +243,72 @@ impl<P: Prepare> Home<P> {
         let journal = journal::Journal::open(path)?;
         let baseline = journal.baseline()?;
         let record = journal.record()?;
-        let high = policy.verify(&record.latest)?;
-        let selected = policy.verify(record.selected(&baseline)?)?;
-        ensure!(
-            selected.number <= high.number && (1..=MAX_NUMBER).contains(&record.generation),
-            "invalid record"
-        );
-        policy.admit(&selected)?;
-        let active = Arc::new(RwLock::new(Arc::new(Active {
-            generation: record.generation,
-            number: selected.number,
-            memory_mb: selected.pack.memory_mb,
-            view: prepare.prepare(&selected.pack)?,
-        })));
+        let active = match record.restore(&policy, &baseline)? {
+            Some(candidate) => Some(Arc::new(Active {
+                generation: record.generation,
+                number: candidate.number,
+                memory_mb: candidate.pack.memory_mb,
+                view: prepare.prepare(&candidate.pack)?,
+            })),
+            None => None,
+        };
         Ok(Self {
             journal,
             policy,
             prepare,
             baseline,
             record,
-            active,
+            active: Arc::new(Route(RwLock::new(active))),
         })
     }
 
     fn switch(&mut self, change: Change, step: impl Fn(journal::Step)) -> Result<()> {
         use journal::Step;
-        let current = self.active.read().clone();
-        let generation = current.generation + 1;
+        let current = self.active.0.read().clone();
+        let generation = self.record.generation + 1;
         ensure!(generation <= MAX_NUMBER, "generation exhausted");
-        let next = match change {
-            Change::Forward(candidate) => Record {
-                latest: candidate,
-                generation,
-                selected: Selection::Latest,
-                previous: Some(self.record.selected(&self.baseline)?.clone()),
-            },
-            Change::Previous | Change::Baseline => Record {
-                latest: self.record.latest.clone(),
-                generation,
-                selected: if matches!(change, Change::Previous) {
-                    Selection::Previous
+        let (next, candidate) = match change {
+            Change::Forward(release) => {
+                let candidate = self.policy.verify(&release)?;
+                self.policy.admit(&candidate)?;
+                ensure!(candidate.number > self.record.highest, "release not newer");
+                let previous = if let Some(active) = current {
+                    ensure!(
+                        candidate.pack.memory_mb <= active.memory_mb,
+                        "view rights increased"
+                    );
+                    Some(self.record.selected(&self.baseline)?.clone())
                 } else {
-                    Selection::Baseline
-                },
-                previous: self.record.previous.clone(),
-            },
+                    None
+                };
+                let next = Record {
+                    generation,
+                    highest: candidate.number,
+                    latest: release,
+                    previous,
+                    selected: Selection::Latest,
+                };
+                (next, candidate)
+            }
+            Change::Previous | Change::Baseline => {
+                let active = current.context("only a forward release can restore service")?;
+                let next = Record {
+                    generation,
+                    highest: self.record.highest,
+                    latest: self.record.latest.clone(),
+                    selected: if matches!(change, Change::Previous) {
+                        Selection::Previous
+                    } else {
+                        Selection::Baseline
+                    },
+                    previous: self.record.previous.clone(),
+                };
+                let candidate = self.policy.verify(next.selected(&self.baseline)?)?;
+                self.policy.admit(&candidate)?;
+                ensure!(candidate.number < active.number, "not a rollback");
+                (next, candidate)
+            }
         };
-        let candidate = self.policy.verify(next.selected(&self.baseline)?)?;
-        self.policy.admit(&candidate)?;
-        ensure!(
-            candidate.pack.memory_mb <= current.memory_mb,
-            "view rights increased"
-        );
-        if matches!(next.selected, Selection::Latest) {
-            ensure!(
-                candidate.number > self.policy.verify(&self.record.latest)?.number,
-                "release not newer"
-            );
-        } else {
-            ensure!(candidate.number < current.number, "not a rollback");
-        }
         step(Step::Verified);
         let view = self.prepare.prepare(&candidate.pack)?;
         step(Step::Prepared);
@@ -274,7 +320,7 @@ impl<P: Prepare> Home<P> {
         });
         self.journal.commit(&next, &step)?;
         self.record = next;
-        *self.active.write() = ready;
+        *self.active.0.write() = Some(ready);
         step(Step::Published);
         Ok(())
     }

@@ -15,8 +15,9 @@ the exact `actor-pack/v1` file. Changing whitespace changes that digest.
 The worker generation is the digest of the module source.
 
 The only grant is `read` for a stateless view. There are no skill or MCP
-bindings. The host checks the current ceiling and refuses an increase over
-the active worker's memory grant. The view host owns user scoping and answer
+bindings. Every change must fit the current memory ceiling. A forward
+release also cannot increase the active worker's memory grant. A rollback
+may restore a larger grant within the ceiling. The view host owns user scoping and answer
 validation. View answers may contain finite fractions. Release counters,
 state, messages, effects and permits cannot. The sample view returns labels
 and uses a single synthetic visibility scope.
@@ -30,11 +31,16 @@ syncs the directory and publishes the prepared handle. Readers keep their
 old handles through completion. The generation changes even on rollback.
 An uncertain rename or sync requires reopening before another write.
 
-The selection holds the highest signed release, the previously active
-release and the selected slot. Rollback can select only the previous
+The selection stores the highest accepted number alongside the latest
+signed release, the previously active release and the selected slot. Rollback can select only the previous
 release or the separately retained baseline, subject to current policy.
 It never lowers the highest accepted number. An older host can open its
-baseline read-only. A missing or damaged selection fails normal restart.
+baseline read-only.
+
+If a new key, contract or policy prevents restoration, the Home keeps its
+lock and selection but serves nothing. Only a forward release admitted by
+the new policy above the recorded high number can resume service. A missing
+or damaged selection fails normal restart.
 The checksum detects damage. As with the rest of the Home, the storage
 directory must be trusted against replacement with an older backup.
 

@@ -25,7 +25,7 @@ pub(crate) struct Profile {
 impl Profile {
     fn policy(&self, key: PublicKey) -> Policy {
         Policy {
-            key,
+            key: Arc::new(key),
             component: self.component.into(),
             host: "local".into(),
             contract: hex_sha256(self.descriptor),

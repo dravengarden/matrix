@@ -11,15 +11,15 @@ mod load;
 // is pinned. Each build below has different artifact and module bytes.
 const CONTRACT: &str = "a3e7377210565deaa8eb2c84152aaf8db020eacfdcd53505630f5f5195cb80b7";
 
-fn key() -> SigningKey {
+fn key() -> Box<SigningKey> {
     let mut seed = [0; SEED_LEN];
     OsRng.fill_bytes(&mut seed);
-    SigningKey::from_seed(&seed)
+    Box::new(SigningKey::from_seed(&seed))
 }
 
 fn policy(key: &SigningKey) -> Policy {
     Policy {
-        key: PublicKey::from_bytes(key.alg(), key.public_key()).unwrap(),
+        key: Arc::new(PublicKey::from_bytes(key.alg(), key.public_key()).unwrap()),
         component: "sample".into(),
         host: "local".into(),
         contract: CONTRACT.into(),
@@ -125,7 +125,7 @@ fn refuses_wrong_key_old_number_changed_bytes_and_wider_rights_before_preflight(
         assert_eq!(error.to_string(), reason);
     }
     assert_eq!(fs::read(path.join("selection"))?, before);
-    assert_eq!(home.active.read().number, 2);
+    assert_eq!(home.active.read()?.number, 2);
     assert!(Home::open(&path, policy(&signer), InMemory).is_err());
     Ok(())
 }
@@ -144,7 +144,7 @@ fn rollback_floor_replay_restart_and_corrupt_record() -> Result<()> {
     let mut current = policy(&signer);
     current.floor = 3;
     let mut home = Home::open(&path, current.clone(), InMemory)?;
-    assert_eq!(home.active.read().number, 3);
+    assert_eq!(home.active.read()?.number, 3);
     assert!(
         home.switch(Change::Forward(release(&signer, 4)), |_| {})
             .is_err()
@@ -152,13 +152,18 @@ fn rollback_floor_replay_restart_and_corrupt_record() -> Result<()> {
     assert!(home.switch(Change::Baseline, |_| {}).is_err());
     drop(home);
     current.allow_read = false;
-    assert!(Home::open(&path, current, InMemory).is_err());
-    assert!(Home::open(&path, policy(&key()), InMemory).is_err());
+    assert!(Home::open(&path, current, InMemory)?.active.read().is_err());
+    assert!(
+        Home::open(&path, policy(&key()), InMemory)?
+            .active
+            .read()
+            .is_err()
+    );
     let mut home = Home::open(&path, policy(&signer), InMemory)?;
     home.switch(Change::Baseline, |_| {})?;
     drop(home);
     let mut home = Home::open(&path, policy(&signer), InMemory)?;
-    assert_eq!(home.active.read().number, 1);
+    assert_eq!(home.active.read()?.number, 1);
     assert!(
         home.switch(Change::Forward(release(&signer, 4)), |_| {})
             .is_err()
@@ -167,5 +172,77 @@ fn rollback_floor_replay_restart_and_corrupt_record() -> Result<()> {
     fs::write(path.join("selection"), b"truncated")?;
     assert!(Home::open(&path, policy(&signer), InMemory).is_err());
     assert!(Home::create(&path, policy(&signer), InMemory, release(&signer, 1)).is_err());
+    Ok(())
+}
+
+#[test]
+fn recovery_rollback_restores_a_larger_accepted_view_within_policy() -> Result<()> {
+    let signer = key();
+    let mut large = artifact(1);
+    large["memory_mb"] = json!(128);
+    for rollback in [Change::Previous, Change::Baseline] {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("view");
+        let baseline = signed(&signer, 1, large.clone(), CONTRACT);
+        let mut home = Home::create(&path, policy(&signer), InMemory, baseline)?;
+        home.switch(Change::Forward(release(&signer, 2)), |_| {})?;
+        drop(home);
+        let mut limited = policy(&signer);
+        limited.memory_mb = 64;
+        let mut home = Home::open(&path, limited, InMemory)?;
+        assert!(home.switch(Change::Previous, |_| {}).is_err());
+        assert!(home.switch(Change::Baseline, |_| {}).is_err());
+        drop(home);
+        let mut home = Home::open(&path, policy(&signer), InMemory)?;
+        home.switch(rollback, |_| {})?;
+        assert_eq!(home.active.read()?.memory_mb, 128);
+        assert_eq!(home.active.read()?.number, 1);
+    }
+    Ok(())
+}
+
+#[test]
+fn recovery_after_contract_floor_or_key_change_keeps_the_highest_number() -> Result<()> {
+    let signer = key();
+    let replacement = key();
+    let mut contract = policy(&signer);
+    contract.contract = "b".repeat(64);
+    let mut floor = policy(&signer);
+    floor.floor = 4;
+    for (current, signing) in [
+        (contract, &signer),
+        (floor, &signer),
+        (policy(&replacement), &replacement),
+    ] {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("view");
+        let mut home = Home::create(&path, policy(&signer), InMemory, release(&signer, 1))?;
+        for number in 2..=4 {
+            home.switch(Change::Forward(release(&signer, number)), |_| {})?;
+        }
+        home.switch(Change::Previous, |_| {})?;
+        drop(home);
+        let before = fs::read(path.join("selection"))?;
+        let mut home = Home::open(&path, current.clone(), InMemory)?;
+        assert!(home.active.read().is_err());
+        assert_eq!(home.journal.record()?.highest, 4);
+        assert!(Home::open(&path, current.clone(), InMemory).is_err());
+        let forward = |n| Change::Forward(signed(signing, n, artifact(n), &current.contract));
+        for change in [Change::Previous, Change::Baseline, forward(4)] {
+            assert!(
+                home.switch(change, |_| panic!("unexpected preflight"))
+                    .is_err()
+            );
+        }
+        assert_eq!(fs::read(path.join("selection"))?, before);
+        assert!(home.active.read().is_err());
+        home.switch(forward(5), |_| {})?;
+        assert_eq!(home.active.read()?.number, 5);
+        assert_eq!(home.journal.record()?.highest, 5);
+        drop(home);
+        let restored = Home::open(&path, current, InMemory)?;
+        assert_eq!(restored.active.read()?.number, 5);
+        assert_eq!(restored.active.read()?.generation, 6);
+    }
     Ok(())
 }

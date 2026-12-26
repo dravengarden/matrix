@@ -16,7 +16,7 @@ fn child() -> Result<()> {
     let (public, next, stop): (Vec<u8>, Option<Release>, String) =
         serde_json::from_slice(&fs::read("switch-fixture.json")?)?;
     let mut p = policy(&key());
-    p.key = PublicKey::from_bytes(p.key.alg(), &public).unwrap();
+    p.key = Arc::new(PublicKey::from_bytes(p.key.alg(), &public).unwrap());
     let mut home = Home::open(Path::new("view"), p, InMemory)?;
     let change = next.map_or(Change::Previous, Change::Forward);
     home.switch(change, |step| {
@@ -71,9 +71,12 @@ fn kill_at_each_switch_and_rollback_step() -> Result<()> {
                 (true, false) => 3,
                 (true, true) => 1,
             };
-            assert_eq!(home.active.read().number, number);
-            assert_eq!(home.active.read().generation, if committed { 3 } else { 2 });
-            assert_eq!(home.active.read().view, artifact(number)["module_source"]);
+            assert_eq!(home.active.read()?.number, number);
+            assert_eq!(
+                home.active.read()?.generation,
+                if committed { 3 } else { 2 }
+            );
+            assert_eq!(home.active.read()?.view, artifact(number)["module_source"]);
             let high = if committed && !rollback { 3 } else { 2 };
             assert!(
                 home.switch(Change::Forward(release(&signer, high)), |_| {})
