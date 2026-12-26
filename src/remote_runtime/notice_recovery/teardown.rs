@@ -630,10 +630,15 @@ pub(in crate::remote_runtime) fn park_ambiguous_prompt_command(
     } = command
     {
         let notice = cmid.as_deref().is_some_and(is_runtime_ledger_notice_cmid);
+        let end = || ActorPromptEnd::Unconfirmed {
+            reason: reason.to_owned(),
+        };
+        // An actor can send in a session that is not its own yet, so it is asked first.
+        let of_actor = notice && ends_for_actor(shared, session_id, &command_id, end());
         if notice
+            && !of_actor
             && let Some(cmid) = cmid.as_ref()
             && shared.hub.has_store_writer()
-            && !shared.hub.is_actor_session(session_id)
             && tokio::runtime::Handle::try_current().is_ok()
         {
             let (text, cleaned) =
@@ -643,10 +648,7 @@ pub(in crate::remote_runtime) fn park_ambiguous_prompt_command(
             return;
         }
         super::super::prompt_tracking::retire_command(shared, session_id, &command_id);
-        let end = || ActorPromptEnd::Unconfirmed {
-            reason: reason.to_owned(),
-        };
-        if !(notice && ends_for_actor(shared, session_id, &command_id, end())) {
+        if !of_actor {
             let (text, cleaned) =
                 strip_prompt_preamble_and_text(&shared.hub, session_id, cmid.as_deref(), content);
             let hub = &shared.hub;
