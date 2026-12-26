@@ -171,22 +171,53 @@ async fn unfinished_legacy_advance_holds_only_its_session() -> anyhow::Result<()
     let dir = tempfile::tempdir()?;
     let store = Store::connect("sqlite::memory:", dir.path().join("artifacts")).await?;
     store.migrate().await?;
-    for id in ["pending", "ready"] {
+    for id in ["pending", "ready", "held"] {
         store
             .insert_session(&crate::store::fixtures::session(id))
             .await?;
     }
     store
         .execute_for_test(
+            r#"INSERT INTO settings(key,value) VALUES
+               ('session_ledger:session:held','{"state":"held","reason":"needs settlement"}')"#,
+        )
+        .await?;
+    let Some(crate::store::session_marks::LeftOut::Unavailable(original)) =
+        store.left_out_sessions().await?.remove("held")
+    else {
+        panic!("expected an existing hold before inserting the advance");
+    };
+    store
+        .execute_for_test(
             "INSERT INTO session_agent_advances VALUES
+             ('held','h','{}','{}','stop_requested',NULL,1,1),
              ('pending','o','{}','{}','planned',NULL,1,1),
              ('ready','p','{}','{}','aborted',NULL,1,1)",
         )
         .await?;
     let hub = Hub::new();
+    let (tx, mut dispatches) = tokio::sync::mpsc::channel(4);
+    hub.set_dispatch_tx(tx);
     restore_hub_from_store(&store, &hub).await?;
-    assert!(hub.is_left_out("pending"));
-    assert!(hub.session_info("pending").is_none());
+    assert_eq!(hub.left_out_reason("held"), Some(original));
+    for id in ["pending", "held"] {
+        assert!(hub.is_left_out(id));
+        assert!(hub.session_info(id).is_none());
+        assert_eq!(
+            hub.submit(
+                id,
+                "test".into(),
+                vec![],
+                None,
+                &crate::prompt_origin::RequestCaller::Person
+            ),
+            crate::core::PromptAdmission::Rejected
+        );
+    }
+    assert!(matches!(
+        dispatches.try_recv(),
+        Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+    ));
     let visible = hub.session_list_for_client(|_| true);
     let held = visible.iter().find(|row| row.id == "pending").unwrap();
     assert_eq!(
@@ -195,7 +226,15 @@ async fn unfinished_legacy_advance_holds_only_its_session() -> anyhow::Result<()
     );
     assert!(!hub.is_left_out("ready"));
     assert!(hub.session_info("ready").is_some());
-    assert_eq!(store.pending_agent_advances().await?.len(), 1);
+    let mut pending = store.pending_agent_advances().await?;
+    pending.sort();
+    assert_eq!(
+        pending,
+        vec![
+            ("held".to_owned(), "h".to_owned()),
+            ("pending".to_owned(), "o".to_owned())
+        ]
+    );
     Ok(())
 }
 
