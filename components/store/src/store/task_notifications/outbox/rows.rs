@@ -161,7 +161,7 @@ impl Back for Outbox {
     fn for_main(db: &Connection) -> Result<Rows> {
         ready(db)?;
         let mut rows = Self::read(db)?;
-        rows.returned = Some(generation(db)?);
+        rows.returned = Some(return_id(db)?);
         Ok(rows)
     }
 

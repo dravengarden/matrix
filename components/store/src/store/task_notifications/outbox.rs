@@ -40,7 +40,10 @@ impl CoreTables for Outbox {
         ) STRICT;
         CREATE TABLE core_outbox_moved(
             singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-            at_ms INTEGER NOT NULL, generation TEXT NOT NULL DEFAULT ''
+            at_ms INTEGER NOT NULL, generation TEXT NOT NULL DEFAULT '', return_id TEXT
+        ) STRICT;
+        CREATE TABLE core_outbox_prepared(
+            singleton INTEGER PRIMARY KEY CHECK(singleton=1), generation TEXT NOT NULL
         ) STRICT;
         CREATE TABLE core_outbox_returned(
             singleton INTEGER PRIMARY KEY CHECK(singleton=1), generation TEXT NOT NULL
@@ -61,6 +64,14 @@ fn generation(db: &Connection) -> Result<String> {
     })?;
     ensure!(!value.is_empty(), "missing outbox generation");
     Ok(value)
+}
+
+fn return_id(db: &Connection) -> Result<String> {
+    Ok(
+        db.query_row("SELECT return_id FROM core_outbox_moved", [], |row| {
+            row.get(0)
+        })?,
+    )
 }
 
 fn last_return(db: &Connection) -> Result<Option<String>> {
@@ -166,6 +177,18 @@ impl Store {
                             last_return(db)? == returned,
                             "outbox return generation mismatch"
                         );
+                        if let Some(mark) = mark {
+                            let prepared: String = db.query_row(
+                                "SELECT generation FROM core_outbox_prepared",
+                                [],
+                                |row| row.get(0),
+                            )?;
+                            ensure!(
+                                !prepared.is_empty()
+                                    && mark.strip_prefix("moving:") == Some(prepared.as_str()),
+                                "empty ledger for a different outbox move"
+                            );
+                        }
                         if returned.is_some() {
                             ready(db)?;
                         }
@@ -218,7 +241,22 @@ impl Store {
             &["INSERT", "UPDATE", "DELETE"],
         )
         .await?;
-        self.move_domain::<Outbox>(home, ledger, floor, writes)
+        let Some(mut leaving) = self.leave::<Outbox>(ledger).await? else {
+            return Ok(());
+        };
+        // An empty schema from an unrelated attempt cannot settle a moving mark.
+        let prepared = ledger
+            .core::<Outbox, _>(crate::actor_ledger::WriteClass::Control, |tx| {
+                let id = uuid::Uuid::new_v4().simple().to_string();
+                tx.execute(
+                    "INSERT OR REPLACE INTO core_outbox_prepared VALUES(1,?)",
+                    [&id],
+                )?;
+                Ok(id)
+            })
+            .await?;
+        leaving.prepared = Some(prepared);
+        self.move_together(vec![leaving], home, ledger, floor, writes, None)
             .await
     }
 
@@ -238,13 +276,24 @@ impl Store {
             return Ok(());
         }
         let back = self.go_back::<Outbox>().await?;
+        // A backup made after an abandoned main commit must not match a retry.
+        ledger
+            .core::<Outbox, _>(crate::actor_ledger::WriteClass::Control, |tx| {
+                let id = uuid::Uuid::new_v4().simple().to_string();
+                ensure!(
+                    tx.execute("UPDATE core_outbox_moved SET return_id=?", [id])? == 1,
+                    "missing outbox generation"
+                );
+                Ok(())
+            })
+            .await?;
         self.return_together(
             vec![back],
             ledger,
             Box::new(|db| {
                 db.execute(
                     "INSERT OR REPLACE INTO core_outbox_returned VALUES(1,?)",
-                    [generation(db)?],
+                    [return_id(db)?],
                 )?;
                 Ok(())
             }),

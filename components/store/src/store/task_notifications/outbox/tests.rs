@@ -3,7 +3,7 @@ use crate::{
     actor_ledger::{HomeWriter, RecoveryEvidence, Startup, WriteClass},
     store::{
         fixtures::session,
-        preferences::faults::{KILL_AT, meanwhile_at},
+        preferences::faults::{KILL_AT, failing_at, meanwhile_at},
         task_notifications::ledger::{self as deliveries, Command, NotificationTables, Outcome},
     },
     task_notifications::Occurrence,
@@ -381,14 +381,92 @@ async fn older_main_never_reoffers_an_occurrence_even_after_return() -> Result<(
             h.move_to(DomainPlace::Main).await?;
         }
         drop(h);
-        for suffix in ["-wal", "-shm"] {
-            let _ = std::fs::remove_file(dir.path().join(format!("main.sqlite{suffix}")));
-        }
-        std::fs::copy(dir.path().join("old"), dir.path().join("main.sqlite"))?;
-        let h = Host::open(dir.path()).await?;
+        let h = restore(dir.path()).await?;
         assert!(h.locate().await.is_err());
         assert!(h.store.route_receipt("child", "parent").await.is_err());
         assert!(h.store.due_intents(i64::MAX, 1).await.is_err());
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn empty_ledger_cannot_cancel_another_moves_mark() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let h = Host::new(dir.path()).await?;
+    h.ledger.install_core::<Outbox>()?;
+    h.store
+        .set_moved_mark::<Outbox>(Some("moving:another"))
+        .await?;
+    assert!(h.locate().await.is_err());
+    assert_eq!(
+        h.store.moved_mark::<Outbox>().await?.as_deref(),
+        Some("moving:another")
+    );
+    assert!(h.store.due_intents(i64::MAX, 1).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn backup_from_failed_return_is_not_the_later_return() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let h = Host::new(dir.path()).await?;
+    h.move_to(DomainPlace::Home).await?;
+    let file = dir.path().join("main.sqlite");
+    let backup = dir.path().join("old");
+    let save = move || {
+        Connection::open(&file)
+            .unwrap()
+            .execute("VACUUM INTO ?", [backup.to_str().unwrap()])
+            .unwrap();
+    };
+    let interrupted = failing_at("before the ledger commit", h.move_to(DomainPlace::Main));
+    assert!(
+        meanwhile_at("after the main commit", save, interrupted)
+            .await
+            .is_err()
+    );
+    h.store
+        .finish_intent(&occurrence(1).dedupe_key, "resolved")
+        .await?;
+    h.move_to(DomainPlace::Main).await?;
+    drop(h);
+    let h = restore(dir.path()).await?;
+    assert!(h.locate().await.is_err());
+    assert!(h.store.due_intents(i64::MAX, 1).await.is_err());
+    Ok(())
+}
+
+async fn restore(dir: &Path) -> Result<Host> {
+    for suffix in ["-wal", "-shm"] {
+        let _ = std::fs::remove_file(dir.join(format!("main.sqlite{suffix}")));
+    }
+    std::fs::copy(dir.join("old"), dir.join("main.sqlite"))?;
+    Host::open(dir).await
+}
+
+#[tokio::test]
+async fn interrupted_audience_is_visible_and_never_reoffered() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let h = Host::new(dir.path()).await?;
+    h.move_to(DomainPlace::Home).await?;
+    let intent = h.store.due_intents(i64::MAX, 1).await?.remove(0);
+    h.ledger
+        .core::<NotificationTables, _>(WriteClass::Control, move |tx| {
+            deliveries::take(
+                tx,
+                "owner",
+                &Command::take(intent, vec!["device".into()], 12),
+            )
+        })
+        .await?;
+    drop(h);
+    let h = Host::open(dir.path()).await?;
+    let why = h.locate().await.unwrap_err();
+    assert!(format!("{why:#}").contains("uncertain notification handoff"));
+    assert!(h.store.due_intents(i64::MAX, 1).await.is_err());
+    assert_eq!(
+        h.ledger.read(|db| deliveries::due(db, i64::MAX, 10))?.len(),
+        1
+    );
     Ok(())
 }

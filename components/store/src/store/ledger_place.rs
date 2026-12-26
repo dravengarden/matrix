@@ -195,6 +195,8 @@ pub(in crate::store) struct Leaving<'a> {
     place: RwLockWriteGuard<'a, Source>,
     opened: Opened,
     repeats: bool,
+    /// For a single domain that durably prepared its generation before the mark.
+    pub(in crate::store) prepared: Option<String>,
     has: fn(&Connection) -> Result<bool>,
     rows: fn(&Store) -> Read<'_>,
 }
@@ -984,6 +986,7 @@ impl Store {
             place,
             opened,
             repeats: D::REPEATS,
+            prepared: None,
             has: has::<D>,
             rows: rows_of::<D>,
         }))
@@ -1001,8 +1004,14 @@ impl Store {
         last: Option<LastLook<'_>>,
     ) -> Result<()> {
         let repeats = all.iter().all(|one| one.repeats);
+        let generation = repeats.then(|| {
+            let prepared = match all.as_mut_slice() {
+                [one] => one.prepared.take(),
+                _ => None,
+            };
+            prepared.unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string())
+        });
         let names: Vec<_> = all.iter().map(|one| one.name).collect();
-        let generation = repeats.then(|| uuid::Uuid::new_v4().simple().to_string());
         let import = self.import(&all, ledger, (floor, writes), last, generation.clone());
         let failure = import.await.err();
         let looks: Vec<_> = all.iter().map(|one| one.has).collect();

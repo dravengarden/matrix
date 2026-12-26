@@ -15,7 +15,7 @@ pub(in crate::store) async fn record(
     now: i64,
 ) -> Result<bool> {
     let session = occurrence.session_id.clone();
-    let owner:Option<String>=sql::query_scalar(
+    let owner: Option<String> = sql::query_scalar(
         "SELECT owner_user_id FROM sessions WHERE id=$1 AND owner_user_id IS NOT NULL AND system=FALSE")
         .bind(&session).fetch_optional(pool(store)?).await?;
     let Some(owner) = owner else { return Ok(false) };
@@ -47,12 +47,12 @@ pub(in crate::store) async fn record(
 }
 
 pub(in crate::store) async fn due(home: &Arc<Home>, now: i64, limit: i64) -> Result<Vec<Intent>> {
-    home.read::<Outbox,_>(move |db|{
-        let mut query=db.prepare("SELECT dedupe_key,owner_user_id,session_id,category,destination,marker,expires_at_ms
+    home.read::<Outbox, _>(move |db| {
+        let mut query = db.prepare("SELECT dedupe_key,owner_user_id,session_id,category,destination,marker,expires_at_ms
             FROM core_outbox_intents i WHERE state='pending' AND expanded_at_ms IS NULL AND due_at_ms<=?
             AND NOT EXISTS(SELECT 1 FROM core_notifications_intents n WHERE n.dedupe_key=i.dedupe_key)
             ORDER BY due_at_ms,dedupe_key LIMIT ?")?;
-        let rows=query.query_map([now,limit],|row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?,row.get(6)?)))?;
+        let rows = query.query_map([now, limit], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?)))?;
         rows.map(|row| super::super::intent(row?).context("unknown notification category")).collect()
     }).await
 }
@@ -76,18 +76,18 @@ pub(in crate::store) async fn finish(home: &Home, key: &str, state: &str) -> Res
 
 pub(in crate::store) async fn taken(home: &Home, key: &str, now: i64) -> Result<()> {
     let key = key.to_owned();
-    home.write::<Outbox,_>(move |tx|{
-        let changed=tx.execute("UPDATE core_outbox_intents AS i SET expanded_at_ms=coalesce(expanded_at_ms,?1)
+    home.write::<Outbox, _>(move |tx| {
+        let changed = tx.execute("UPDATE core_outbox_intents AS i SET expanded_at_ms=coalesce(expanded_at_ms,?1)
             WHERE dedupe_key=?2 AND EXISTS(SELECT 1 FROM core_notifications_intents n
             WHERE n.dedupe_key=i.dedupe_key AND n.owner=i.owner_user_id AND n.session=i.session_id)",
-            params![now,key])?;
-        ensure!(changed==1,"notification audience not committed by the delivery actor");
+            params![now, key])?;
+        ensure!(changed == 1, "notification audience not committed by the delivery actor");
         Ok(())
     }).await
 }
 
 pub(in crate::store) async fn oldest(home: &Arc<Home>) -> Result<Option<i64>> {
-    home.read::<Outbox,_>(|db|Ok(db.query_row(
+    home.read::<Outbox, _>(|db| Ok(db.query_row(
         "SELECT min(due_at_ms) FROM core_outbox_intents WHERE state='pending' AND expanded_at_ms IS NULL",
         [],|row|row.get(0))?)).await
 }
