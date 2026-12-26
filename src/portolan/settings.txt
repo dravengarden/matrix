@@ -7,6 +7,8 @@ cowboy.registration
 cowboy.session_limits
 delegation_task:
 machine_maintenance:
+person_trash:
+person_trash:session:
 provider_account_logout:
 provider_update_failure:
 session_cancelled_prompts:

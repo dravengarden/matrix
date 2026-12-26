@@ -17,6 +17,7 @@ mod storms;
 mod supervised;
 mod unseen;
 mod wakeups;
+mod without_worker;
 
 use std::{
     collections::VecDeque,

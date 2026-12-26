@@ -20,6 +20,7 @@ async fn run_trash_folder_only(
     store: crate::store::Store,
     actor: crate::session_folders::FolderActor,
     folder_id: String,
+    person: bool,
 ) -> Result<serde_json::Value, (StatusCode, String)> {
     let lock = state.hub.folder_tx_lock();
     let _lock_guard = lock.lock().await;
@@ -82,6 +83,7 @@ async fn run_trash_folder_only(
         tracing::warn!(%error, folder = %folder_id, "clear pinned doc folder after Trash");
     }
     state.hub.commit_folder_tx(candidate);
+    super::super::session_trash::origin::folder(&folder_id).record(&state.hub, now, person);
     for (doc_owner, doc) in &outcome.moved_draft_docs {
         state.hub.announce_draft(doc_owner, super::metadata(doc));
     }
@@ -117,7 +119,7 @@ pub async fn trash_folder_only(
     let actor = folder_actor(&state, &auth.principal);
     let (tx, rx) = tokio::sync::oneshot::channel();
     tokio::spawn(async move {
-        let res = run_trash_folder_only(state, store, actor, folder_id).await;
+        let res = run_trash_folder_only(state, store, actor, folder_id, auth.is_person()).await;
         let _ = tx.send(res);
     });
     match rx.await {

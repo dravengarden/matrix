@@ -169,6 +169,12 @@ fn state(session: &Session, settings: &HashMap<String, Value>) -> startup::State
 impl Hub {
     /// Its actor alone could say so of a session that has one, and no actor
     /// retires a session yet.
+    pub(super) fn has_startup_prompt(&self, session: &Session) -> bool {
+        self.waiting(session).queued != 0
+            || !session.dispatched_cmids.is_empty()
+            || !session.dispatched_origins.is_empty()
+    }
+
     pub(super) fn can_auto_trash_startup_failure(&self, session: &Session) -> bool {
         !self.is_actor_session(&session.meta.id) && session.can_auto_trash_startup_failure()
     }
@@ -238,6 +244,7 @@ impl Hub {
 
 /// A candidate for the existing reversible Trash transaction.
 pub struct StartupFailureCleanup {
+    pub has_prompt: bool,
     pub session_id: String,
     pub parent_id: String,
     pub owner_user_id: Option<String>,
@@ -391,6 +398,7 @@ impl Hub {
                     return None;
                 }
                 Some(StartupFailureCleanup {
+                    has_prompt: self.has_startup_prompt(session),
                     session_id: session.meta.id.clone(),
                     parent_id: intent.parent,
                     owner_user_id: session.meta.owner_user_id.clone(),
@@ -409,8 +417,14 @@ impl Hub {
         let trashed = session.meta.trashed_at_ms.is_some();
         let creation = is_creation_prompt(&session.meta.id, Some(cmid));
         // Peer progress asks this for every queued prompt it watches.
-        if !(session.startup_history_only && trashed && creation) {
+        if !(session.startup_history_only && creation) {
             return false;
+        }
+        // A kept first prompt must still report its failed launch to the
+        // original watch. Never mark the live session itself as trashed.
+        if !trashed {
+            return session.startup_failed()
+                && self.startup_cleanup_is_current(session, session.next_seq);
         }
         let state = state(session, &self.inner.settings.lock());
         startup::retired_prompt(&state, trashed, creation)
@@ -582,6 +596,34 @@ mod tests {
             usage: None,
         };
         assert!(!hub.restored_startup_history(&meta, &worked, 10, false, 10));
+    }
+
+    #[test]
+    fn a_failed_start_keeps_the_first_prompt_after_its_queue_moves() {
+        let hub = Hub::new();
+        add(&hub, "parent", None, 0);
+        add(&hub, "child", Some("parent"), 1);
+        fail(&hub, "child");
+        add(&hub, "replacement", Some("parent"), 2);
+        assert!(hub.note_superseded_startup_failures("parent", "replacement"));
+        let candidate = hub.startup_failure_cleanup_candidates(None).remove(0);
+        assert!(!candidate.has_prompt);
+        let view = crate::core::ActorView {
+            queue: vec![Some("first".into())],
+            ..Default::default()
+        };
+        // The idle shell was eligible just before its actor took the queue.
+        for shown in [Some(view), None] {
+            hub.show_actor("child", shown);
+            assert!(hub.has_startup_prompt(&hub.inner.sessions.lock()["child"]));
+            assert!(hub.startup_failure_cleanup_candidates(None).is_empty());
+            let actor = crate::session_folders::FolderActor::local();
+            assert!(
+                hub.reserve_startup_failure_trash(&actor, "child", candidate.next_seq, 100)
+                    .is_err()
+            );
+            assert!(!hub.session_is_trashed("child"));
+        }
     }
 
     #[test]

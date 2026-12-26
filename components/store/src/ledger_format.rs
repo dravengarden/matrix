@@ -76,6 +76,10 @@ pub const RECORDS: u32 = 1040;
 pub const WORK: u32 = 1002;
 /// Stable creation keys for the remaining kinds of session births.
 pub const SESSION_BIRTHS: u32 = 1028;
+/// Swarm worker sessions, turns and delivery evidence. Provisional only.
+pub const SWARM_WORKERS: u32 = 1032;
+/// Notification occurrences and immutable route advice. Reader only.
+pub const OUTBOX: u32 = 1037;
 /// Widgets are in the ledger. All of them move at once, after the last session.
 pub const WIDGETS: u32 = 1022;
 /// Plugin operation evidence and the telemetry binding journal.
@@ -109,6 +113,8 @@ pub const IMAGES: u32 = 1024;
 pub const SESSION_CONTEXT: u32 = 1027;
 /// Frozen Supply and Portolan rows, each with its own move generation.
 pub const SUPPLY_PORTOLAN: u32 = 1030;
+/// Provisional account registry snapshot. No release writes this format.
+pub const ACCOUNT_REGISTRY: u32 = 1041;
 /// Everything that writes notices.
 pub const NOTICE_WRITERS: &[u32] = &[WORK];
 
@@ -136,6 +142,8 @@ const KINDS: &[u32] = &[
     WORK,
     SESSION_BIRTHS,
     DISPATCH_HOLDS,
+    SWARM_WORKERS,
+    OUTBOX,
     WIDGETS,
     PLUGIN_JOURNALS,
     CATALOG_MOVE,
@@ -147,6 +155,7 @@ const KINDS: &[u32] = &[
     IMAGES,
     SESSION_CONTEXT,
     SUPPLY_PORTOLAN,
+    ACCOUNT_REGISTRY,
 ];
 
 /// The newest format this release reads.

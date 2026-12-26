@@ -779,6 +779,16 @@ async fn after_delete_sqlite(
     natives: impl Fn(&str) -> Vec<PurgedSessionNativeScope>,
 ) -> Result<()> {
     let purged_json = serde_json::to_string(&purged.iter().map(|(id, _)| id).collect::<Vec<_>>())?;
+    // Unlike intents, old route receipts have no cascading session key.
+    // Only a moved outbox has retained copies to purge here.
+    sql::query("DELETE FROM route_receipts WHERE EXISTS (
+            SELECT 1 FROM agent_api_operations WHERE owner_user_id='matrix.moved'
+            AND parent_session_id='' AND operation_id='outbox' AND request_hash LIKE 'moved:%')
+            AND (parent_session_id IN (SELECT value FROM json_each(?1))
+            OR (execution_kind='delegation' AND execution_id IN (SELECT value FROM json_each(?1))))")
+        .bind(&purged_json)
+        .execute(&mut **tx)
+        .await?;
     sql::query(
         "DELETE FROM prompt_dispatches WHERE session_id IN (SELECT value FROM json_each(?1))",
     )
@@ -811,7 +821,8 @@ async fn after_delete_sqlite(
 
 /// Delete one session whose purge the ledger has decided. Its rows here can be old, so
 /// nothing about its worktree and its conversations is read from them. `deleted_at_ms` if
-/// it has to be this very deletion.
+/// it has to be this very deletion. The facts of its turns are in another file and are
+/// kept before `tx` begins, see `begin_purge_of`.
 pub(super) async fn delete_decided_sqlite(
     tx: &mut Transaction<'_, Sqlite>,
     id: &str,
@@ -821,7 +832,6 @@ pub(super) async fn delete_decided_sqlite(
 ) -> Result<()> {
     let purging = [id.to_owned()];
     seal_purged_sqlite(tx, &purging, now_ms).await?;
-    crate::store::turn_cache_facts::project_missing_for_session_sqlite(tx, id).await?;
     let purged: Vec<(String, Option<String>)> = sql::query_as(
         "DELETE FROM sessions WHERE id=$1 AND ($2 IS NULL OR deleted_at_ms=$2) \
          RETURNING id, owner_user_id",
@@ -854,8 +864,6 @@ pub(in crate::store) async fn purge_deleted_sqlite(
     seal_purged_sqlite(&mut tx, &purging, now_ms).await?;
     let mut native_scopes = std::collections::HashMap::new();
     for session_id in &purging {
-        crate::store::turn_cache_facts::project_missing_for_session_sqlite(&mut tx, session_id)
-            .await?;
         let scopes =
             crate::store::native_conversation_purges::writers::collect_purging_session_scope_sqlite(
                 &mut tx, session_id, prepared.get(session_id).and_then(Prepared::children),

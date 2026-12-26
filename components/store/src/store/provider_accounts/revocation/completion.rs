@@ -1,10 +1,11 @@
 //! Commit local cleanup completion without clearing the account admission fence.
 use super::{grant_admission, grants, logins, readiness};
 use crate::store::observed_sql as sql;
+use crate::store::provider_accounts::registry_rows::{RegistryRow, RegistryRows as _};
 use crate::store::{
     Store,
     ledger_place::Stay,
-    provider_accounts::{Receipt, Registry},
+    provider_accounts::Receipt,
     tasks::{TaskTables, commands},
     workflows::ledger::{self as rows, WorkflowTables},
 };
@@ -22,9 +23,12 @@ impl Store {
         let (tasks_here, workflows_here) = (tasks.home().is_none(), workflows.home().is_none());
         Ok({
             let mut tx = sql::begin(&self.sqlite().pool).await?;
-            let locked = sqlite_observe::query_origin("provider_accounts::completion", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
-            .bind(owner).execute(&mut *tx)).await?;
-            ensure!(locked.rows_affected() == 1, "account_unavailable");
+            let locked = sqlite_observe::query_origin(
+                "provider_accounts::completion",
+                tx.lock_registry(owner),
+            )
+            .await?;
+            ensure!(locked, "account_unavailable");
             let value: String = sql::query_scalar("SELECT result FROM provider_account_operations WHERE owner_user_id=$1 AND operation_id=$2")
             .bind(owner).bind(operation).fetch_one(&mut *tx).await?;
             let mut receipt: Receipt = serde_json::from_str(&value)?;
@@ -37,13 +41,7 @@ impl Store {
             if receipt.revocation_completed {
                 return Ok(true);
             }
-            let value: String = sql::query_scalar(
-                "SELECT value FROM provider_account_registries WHERE owner_user_id=$1",
-            )
-            .bind(owner)
-            .fetch_one(&mut *tx)
-            .await?;
-            let registry: Registry = serde_json::from_str(&value)?;
+            let registry = RegistryRow::found(tx.registry_row(owner).await?)?.registry()?;
             ensure!(
                 registry
                     .accounts

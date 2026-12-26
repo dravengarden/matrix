@@ -243,19 +243,26 @@ pub fn widgets(
 /// If any current widget document cannot be read.
 pub fn check_documents(db: &Connection, cas: &LocalCas, session: &str) -> Result<()> {
     let rest = "WHERE d.session_id=?1 AND d.generation >= coalesce(s.generation,0)";
-    for mut doc in query(db, rest, [session])? {
-        serde_json::from_str::<serde::de::IgnoredAny>(&doc.text(cas)?)?;
+    let mut statement = db.prepare_cached(&format!("{KEPT} {rest}"))?;
+    for doc in statement.query_map([session], kept)? {
+        serde_json::from_str::<serde::de::IgnoredAny>(&doc?.text(cas)?)?;
     }
     Ok(())
 }
 
-/// The documents that are not cleared, for the collector of images.
+/// Collect image names one live document at a time.
 ///
 /// # Errors
 /// When the ledger or an Object cannot be read.
-pub fn live_documents(db: &Connection, cas: &LocalCas) -> Result<Vec<String>> {
-    let rows = query(db, "WHERE d.generation >= coalesce(s.generation,0)", [])?;
-    rows.into_iter().map(|mut kept| kept.text(cas)).collect()
+pub fn live_images(db: &Connection, cas: &LocalCas) -> Result<std::collections::HashSet<String>> {
+    let mut images = std::collections::HashSet::new();
+    let mut statement = db.prepare_cached(&format!(
+        "{KEPT} WHERE d.generation >= coalesce(s.generation,0)"
+    ))?;
+    for doc in statement.query_map([], kept)? {
+        super::collect_document_references(&doc?.text(cas)?, &mut images);
+    }
+    Ok(images)
 }
 
 fn session_now(db: &Connection, session: &str) -> Result<Session> {

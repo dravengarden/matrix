@@ -403,6 +403,7 @@ pub(in crate::store) struct Places {
     pub(super) creations: Place<super::session_marks::births::keyed::Keys>,
     pub(super) dispatch_holds: Place<super::supply::dispatch::Holds>,
     pub(super) usage: Place<super::usage::home::Usage>,
+    pub(super) swarm_workers: Place<super::swarm_workers::Workers>,
     pub(super) receipts: Place<ReceiptTables>,
     pub(super) experiments: Place<ExperimentTables>,
     pub(super) holds: Place<super::account_controls::ledger::HoldTables>,
@@ -410,12 +411,14 @@ pub(in crate::store) struct Places {
     /// one, see `account_controls::Deciding`.
     pub(super) hold_changes: tokio::sync::RwLock<()>,
     pub(super) catalog: super::agents::home::place::Catalog,
+    pub(super) account_registry: Place<super::provider_accounts::home::Tables>,
     pub(super) supply: Place<super::supply::home::Supply>,
     pub(super) portolan: Place<super::supply::home::Portolan>,
     pub(super) pins: super::session_pinned_docs::home::PinPlace,
     pub(super) notices: super::notices::start::Notices,
     pub(super) watches: Place<super::notices::watches::WatchTables>,
     pub(super) tasks: Place<super::tasks::TaskTables>,
+    pub(super) outbox: Place<super::task_notifications::outbox::Outbox>,
     pub(super) new_work: Commands<dyn super::notices::new_work::NewWork>,
     pub(super) task_commands: Commands<dyn super::tasks::TaskCommands>,
     pub(super) workflows: Place<super::workflows::ledger::WorkflowTables>,
@@ -427,6 +430,9 @@ pub(in crate::store) struct Places {
     pub(super) sessions: super::session_marks::AtStart,
     pub(super) machines: Place<super::machines::ledger::MachineTables>,
     pub(super) by_session: super::by_session::BySession,
+    pub(super) widgets: Place<super::session_widgets::home::WidgetTables>,
+    pub(super) quota_admission: super::quota_admission::Places,
+    pub(super) plugin_journals: super::plugin_journals::Location,
     #[cfg_attr(not(test), allow(dead_code, reason = "pending the final purge writer"))]
     pub(super) worktree_proofs: Place<super::small_homes::Proofs>,
     #[cfg_attr(not(test), allow(dead_code, reason = "pending fork registration"))]
@@ -660,45 +666,27 @@ impl Home {
         &self,
         write: impl FnOnce(&CoreTx<'_, D>) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        self.written::<D>()?
-            .core::<D, T>(WriteClass::Control, self.checked(write))
+        self.write_with_admission::<D, T>(WriteClass::Control, write)
             .await
     }
 
     /// Streaming writers keep their byte admission class and the generation check.
-    /// `write` does not call this: one more future inside the first one makes
-    /// those of all its callers larger.
     pub(in crate::store) async fn write_with_admission<D: Domain, T: Send + 'static>(
         &self,
         class: WriteClass,
         write: impl FnOnce(&CoreTx<'_, D>) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        self.written::<D>()?
-            .core::<D, T>(class, self.checked(write))
-            .await
-    }
-
-    fn written<D: Domain>(&self) -> Result<&Ledger> {
-        Ok(self
+        let ledger = self
             .ledger
             .get()
-            .ok_or_else(|| LedgerUnavailable::new::<D>("the Home is not open"))?)
-    }
-
-    /// The write, refused if the ledger has another generation by then.
-    fn checked<D: Domain, T, W>(
-        &self,
-        write: W,
-    ) -> impl FnOnce(&CoreTx<'_, D>) -> Result<T> + Send + 'static + use<D, T, W>
-    where
-        T: Send + 'static,
-        W: FnOnce(&CoreTx<'_, D>) -> Result<T> + Send + 'static,
-    {
+            .ok_or_else(|| LedgerUnavailable::new::<D>("the Home is not open"))?;
         let expected = self.generation.clone();
-        move |tx| {
-            check::<D>(tx, expected.as_deref())?;
-            write(tx)
-        }
+        ledger
+            .core::<D, T>(class, move |tx| {
+                check::<D>(tx, expected.as_deref())?;
+                write(tx)
+            })
+            .await
     }
 }
 

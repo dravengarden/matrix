@@ -61,6 +61,8 @@ pub struct Agent {
     pub active: bool,
     pub provider: String,
     pub account: Option<String>,
+    /// How the worker of a retired one ended.
+    pub exit: Option<Value>,
 }
 
 /// Details that are ready for a commit.
@@ -374,6 +376,14 @@ pub fn agents(db: &Connection, cas: &LocalCas, session: &str) -> Result<Vec<Agen
             active,
             provider: of("provider")?.context("an agent without its Provider")?,
             account: of("provider_account_id")?,
+            exit: match row
+                .get("exit_evidence")
+                .context("an agent without its end")?
+            {
+                Value::Null => None,
+                Value::String(json) => Some(serde_json::from_str(json)?),
+                _ => anyhow::bail!("the end of an agent is not a text"),
+            },
         })
     };
     details.rows_of(AGENTS).iter().map(agent).collect()

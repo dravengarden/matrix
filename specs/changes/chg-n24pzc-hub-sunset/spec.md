@@ -4794,6 +4794,50 @@ nothing is open, and only for a request (`components/store/src/store/notices/ask
 - Verified-by: `test:components/store/src/store/notices/orders_tests.rs::one_mark_that_does_not_fit_closes_all_of_the_work`
 - Verified-by: `test:components/server-runtime/src/server/work_commands/tests/startup.rs::a_controller_start_takes_the_work_there_and_back`
 
+##### Revoking an account of a session with an actor
+
+The agents of a session are in the ledger while an actor has its state, and on the way
+back. Its row in `sessions` still has the owner and the Machine.
+
+- A revocation, and each stop of it, reads those agents from the ledger. It does so in
+  its transaction, after the lock of the owner's account registry. Whoever adds an agent
+  there or changes its account holds the same lock, and never waits for the main Store
+  while it writes the ledger.
+- An agent counts by its own account. A session without agents in the ledger has agent 1
+  with the account of its row.
+- If the ledger is not open, contradicts the mark of a session, or has rows that cannot
+  be read, the account is off all the same, for new prompts, starts and leases, and stays
+  off after a restart. The plan names each such session with an agent number that no agent has,
+  so a release without this rule can read the plan and does not end it. The agents that are known
+  are stopped. Until those sessions are settled the revocation is unfinished, and
+  no credential is erased. The recovery of revocations asks again by itself.
+- The report of the revocation names each such session with the reason: the ledger cannot
+  say its agents, one of them is about to change, or the session was deleted. A deleted one
+  stays open, because nobody can prove any more that its worker has ended.
+- No step that erases something on a Machine begins while one of them is open. This is also
+  true for the browser profile of the account.
+- **Order of the move:** a release with this rule has to be live for one full release
+  before a session with a named account moves to an actor. The release before
+  it does not look for agents in the ledger, so it would leave them out of a new plan. The
+  recovery skips a plan that it cannot read and says so; the account of that plan stays off, and the other revocations go on.
+- A session with a pending advance to the account counts as one with unknown agents: the
+  account is off at once, and the revocation goes on after the advance has ended. An advance
+  that has not reached the Machine cannot go forward any more, only end as aborted. One that
+  has goes on to its commit, and its new agent is stopped. An actor must not begin an
+  advance until that is seen here as well.
+- Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::an_agent_that_only_the_ledger_knows_is_in_the_plan_and_is_stopped`
+- Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::a_moved_session_without_agents_has_the_one_of_its_row`
+- Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::a_closed_ledger_stops_the_account_at_once_and_ends_the_revocation_later`
+- Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::a_session_with_unknown_agents_keeps_the_revocation_open`
+- Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::a_pending_change_to_the_account_stops_it_at_once_and_ends_the_revocation_later`
+- Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::a_deleted_session_with_unknown_agents_is_named`
+- Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::agents_in_a_ledger_that_does_not_fit_the_mark_are_unknown`
+- Verified-by: `test:components/server-accounts/src/server/standalone_browsers/lifecycle_tests.rs::a_profile_of_an_account_stays_while_the_agents_of_a_session_are_unknown`
+- Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::a_plan_that_cannot_be_read_does_not_hold_up_the_others`
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/revocation/sandbox/tests.rs::no_sandbox_is_removed_while_the_agents_of_a_session_are_unknown`
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/revocation.rs::no_cleanup_begins_while_the_agents_of_a_session_are_unknown`
+- Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::a_session_whose_agents_are_here_gives_the_same_plan`
+
 ##### The actor `notices:<session>`
 
 Built, and not in use: no Home has it, and no release reads or writes `WORK` yet. The code is `components/server-runtime/src/server/notice_actor.rs`

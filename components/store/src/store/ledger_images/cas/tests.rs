@@ -544,10 +544,27 @@ async fn older_main_needs_an_exact_choice_and_keeps_a_copy_of_the_bytes() -> Res
             let receipt = older.last_choice::<Images>().await?.unwrap();
             let copy: serde_json::Value =
                 serde_json::from_slice(&fs::read(receipt["both_sides"].as_str().unwrap())?)?;
+            let folder = Path::new(receipt["both_sides"].as_str().unwrap())
+                .parent()
+                .unwrap();
+            assert_eq!(fs::read(folder.join("home").join(&only))?, b"home");
             assert_eq!(
-                copy["home"]["base64"][hex_sha256(b"home")],
-                base64::engine::general_purpose::STANDARD.encode(b"home")
+                fs::read(
+                    folder
+                        .join("main")
+                        .join(format!("{}.png", hex_sha256(b"main")))
+                )?,
+                b"main"
             );
+            let expiry = copy["until_ms"].as_i64().unwrap();
+            assert!(
+                ledger_place::copies::end_copies(root, expiry - 1)?
+                    .1
+                    .is_none()
+            );
+            assert!(folder.exists());
+            assert!(ledger_place::copies::end_copies(root, expiry)?.1.is_none());
+            assert!(!folder.exists());
         }
         let older = connect(root, "older").await?;
         let home = ledger(root)?;
@@ -689,5 +706,62 @@ async fn contradictory_return_witness_stops_an_open_image_handle() -> Result<()>
             .is_err()
     );
     assert!(reader.put(b"new", "image/png").await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn streaming_image_child() -> Result<()> {
+    let Some(path) = std::env::var_os("STREAMING_IMAGE_ROOT") else {
+        return Ok(());
+    };
+    let root = PathBuf::from(path);
+    let home = ledger(&root)?;
+    let main = connect(&root, "main").await?;
+    assert!(ImageReader::open(&main, &home, &root).await?.in_home());
+    let older = connect(&root, "older").await?;
+    assert!(ImageReader::open(&older, &home, &root).await.is_err());
+    let shown = ImageReader::doubt(&older).await?.unwrap();
+    ImageReader::settle(
+        &older,
+        ledger_place::Keep::Main,
+        shown["accept"].as_str().unwrap(),
+    )
+    .await?;
+    let receipt = older.last_choice::<Images>().await?.unwrap();
+    let path = Path::new(receipt["both_sides"].as_str().unwrap());
+    assert!(path.metadata()?.len() < 4096);
+    for side in ["main", "home"] {
+        let bytes = vec![17; 131_073];
+        let name = format!("{}.png", hex_sha256(&bytes));
+        assert_eq!(
+            fs::read(path.parent().unwrap().join(side).join(name))?,
+            bytes
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn startup_and_choice_never_load_a_whole_image() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    {
+        let main = setup(root).await?;
+        main.artifacts()
+            .put_bytes(&vec![17; 131_073], "image/png")?;
+        Connection::open(root.join("main"))?
+            .execute("VACUUM INTO ?", [root.join("older").to_str().unwrap()])?;
+        change(&main, &ledger(root)?, root, true).await?;
+    }
+    let output = Command::new(std::env::current_exe()?)
+        .args([
+            "--exact",
+            "store::ledger_images::cas::tests::streaming_image_child",
+        ])
+        .env("STREAMING_IMAGE_ROOT", root)
+        .env("MATRIX_TEST_KILL_AT", "whole image read")
+        .output()?;
+    assert!(output.status.success(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
     Ok(())
 }

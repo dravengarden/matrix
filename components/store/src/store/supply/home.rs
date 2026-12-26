@@ -8,7 +8,7 @@
 //!   transaction, including open ledgers. A `Keep::Home` join can add spent
 //!   proofs and `capture_gap` without changing the generation. An earlier
 //!   copy could allow proof reuse or push pending deliveries automatically.
-//! - Repeat the Supply predecessor test with the real registry mover. It
+//! - Preserve the registry witness checked by Supply. The registry mover
 //!   must support REPEATS and pair Main's `account_registry = moved:<generation>`
 //!   with the same generation in `core_account_registry_moved` at singleton=1.
 //!   Missing or mismatched evidence must leave Supply in Main.
@@ -49,7 +49,6 @@ pub(in crate::store) struct Supply;
 pub(in crate::store) struct Portolan;
 
 impl Set for Supply {
-    // The registry mover is developed separately. Absent evidence refuses the move.
     const PREDECESSOR: &'static str = "account_registry";
     const TABLES: &'static [Table] = rows::SUPPLY;
 
@@ -157,7 +156,7 @@ macro_rules! collection {
 
             fn copy(rows: &Rows) -> Result<serde_json::Value> {
                 if rows.contains_key("portolan_approvals") {
-                    Ok(Self::facts(rows))
+                    rows::portolan_copy(rows)
                 } else {
                     Ok(serde_json::to_value(rows)?)
                 }

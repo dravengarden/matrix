@@ -28,11 +28,18 @@ pub async fn run(state: &Arc<AppState>, owner: &str, operation: &str) -> Result<
         .await?
         .context("revocation operation missing")?;
     let plan = receipt.revocation.context("revocation plan missing")?;
+    // An agent that nobody knows can still use the profile.
+    let wait = plan.has_unknown_agents();
     let mut results = Vec::new();
     for target in &plan.browsers {
         if let Some(saved) = receipt.browser_revocations.get(&target.machine_id) {
             results
                 .push(json!({"machine": target.machine_id, "state": "revoked", "evidence": saved}));
+            continue;
+        }
+        if wait {
+            results
+                .push(json!({"machine": target.machine_id, "state": "pending", "evidence": null}));
             continue;
         }
         let outcome = revoke_one(

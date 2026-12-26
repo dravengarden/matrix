@@ -22,29 +22,17 @@ const DATA: &str = "
     INSERT INTO portolan_watermark VALUES(1,1,0,0,1);
     INSERT INTO portolan_approvals VALUES('proof','u','op','digest');";
 
-// The registry is a separate migration. Supply needs its two witnesses, not
-// a test copy of any account or of that migration's writers.
-struct Registry;
-
-impl CoreTables for Registry {
-    const NAME: &'static str = Supply::PREDECESSOR;
-    const STEPS: &'static [&'static str] = &[
-        "CREATE TABLE core_account_registry_moved(singleton INTEGER PRIMARY KEY, generation TEXT NOT NULL) STRICT;",
-    ];
-}
-
-async fn registry(store: &Store, ledger: &Ledger) -> Result<()> {
-    ledger.install_core::<Registry>()?;
-    ledger
-        .core::<Registry, _>(WriteClass::Control, |tx| {
-            tx.execute(
-                "INSERT INTO core_account_registry_moved VALUES(1,'reg')",
-                [],
-            )?;
-            Ok(())
-        })
-        .await?;
-    store.set_mark(Supply::PREDECESSOR, Some("moved:reg")).await
+async fn registry(store: &Store, ledger: &Ledger, home: &Path) -> Result<()> {
+    use crate::store::{ledger_place::choice_tests::move_out, provider_accounts::home::Tables};
+    store.locate_domain::<Tables>(Some(home.to_owned())).await?;
+    store.connect_domain::<Tables>(ledger).await?;
+    Box::pin(move_out::<Tables>(
+        home.parent().context("test root")?,
+        store,
+        ledger,
+    ))
+    .await;
+    Ok(())
 }
 
 struct Host {
@@ -89,7 +77,9 @@ impl Host {
 
     async fn prepare(&self, part: Collection) {
         match part {
-            Collection::Supply => registry(&self.store, &self.ledger).await.unwrap(),
+            Collection::Supply => registry(&self.store, &self.ledger, &self.home)
+                .await
+                .unwrap(),
             Collection::Portolan => {
                 Box::pin(
                     self.store
@@ -315,6 +305,48 @@ async fn supply_refuses_to_orphan_a_tool_grant_before_choice() {
         "tool grant",
     )
     .await;
+}
+
+#[tokio::test]
+async fn supply_preserves_the_exact_pair_on_choice_and_return() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let part = Collection::Supply;
+    for keep in [Keep::Main, Keep::Home] {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, old, new) = older_main(dir.path(), part).await;
+        let host = Host::open(&root).await;
+        assert!(host.locate(part).await.is_err());
+        assert!(part.connect(&host.store, &host.ledger).await.is_err());
+        let shown = part.doubt(&host.store).await.unwrap().unwrap();
+        part.settle(&host.store, keep, shown["accept"].as_str().unwrap())
+            .await
+            .unwrap();
+        let choice = host.store.last_choice::<Supply>().await.unwrap().unwrap();
+        let path = Path::new(choice["both_sides"].as_str().unwrap());
+        let check = |file: &Path| {
+            assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+            let saved: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+            assert_eq!(saved["main"], serde_json::json!(old));
+            assert_eq!(saved["home"], serde_json::json!(new));
+            assert_eq!(saved["until_ms"], i64::MAX);
+        };
+        check(path);
+        if keep == Keep::Home {
+            std::fs::remove_file(path).unwrap();
+            drop(host);
+            let host = Host::open(&root).await;
+            host.locate(part).await.unwrap();
+            host.back(part).await;
+            let files: Vec<_> = std::fs::read_dir(path.parent().unwrap())
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .collect();
+            assert_eq!(files.len(), 1);
+            check(&files[0]);
+            assert_eq!(host.read(part).await, new);
+        }
+    }
 }
 
 #[tokio::test]
@@ -619,7 +651,8 @@ async fn seed<D: Set + Domain>(store: &Store) -> Result<()> {
         }).await?;
         store.set_mark(D::PREDECESSOR, Some("moved:cat")).await?;
     } else {
-        registry(store, &ledger).await?;
+        let home = D::place(store).looked().context("missing test Home")?;
+        registry(store, &ledger, &home).await?;
     }
     for statement in DATA.split(';').map(str::trim).filter(|s| !s.is_empty()) {
         store.execute_for_test(statement).await?;
@@ -697,4 +730,72 @@ fn choice_keeps_spent_proofs_and_blocks_automatic_repush() {
     );
     assert!(!copy.to_string().contains("proof"));
     assert!(!copy.to_string().contains("digest"));
+}
+
+#[test]
+fn portolan_preserves_both_histories_without_exposing_approvals() -> Result<()> {
+    let history = |projection: &str, gap: i64| {
+        Rows::from([
+            (
+                "portolan_audit".into(),
+                vec![
+                    serde_json::json!([
+                        1, "u", "op", "digest", "actor", 1, 123, projection, "proof"
+                    ])
+                    .to_string(),
+                ],
+            ),
+            (
+                "portolan_approvals".into(),
+                vec![r#"["proof","u","op","digest"]"#.into()],
+            ),
+            (
+                "portolan_watermark".into(),
+                vec![format!("[1,1,1,1,{gap}]")],
+            ),
+            ("portolan_outbox".into(), vec![r#"[1,"oid",1]"#.into()]),
+        ])
+    };
+    let text = r#"{ "future": "keep this text" }"#;
+    let a = history(text, 1);
+    let b = history("earlier", 0);
+    let refs = rows::References::default();
+    for (own, other, expected) in [(&a, &b, text), (&b, &a, "earlier")] {
+        let copy = Portolan::copy(own)?;
+        assert_eq!(copy["portolan_audit"][0][7], expected);
+        assert_eq!(
+            copy["portolan_outbox"],
+            serde_json::json!(own["portolan_outbox"])
+        );
+        assert_eq!(
+            copy["portolan_watermark"],
+            serde_json::json!(own["portolan_watermark"])
+        );
+        assert!(!copy.to_string().contains("proof"));
+        assert!(!copy.to_string().contains("digest"));
+        assert!(!Portolan::facts(own).to_string().contains(expected));
+        let joined = Portolan::join(own.clone(), Some(other), &refs)?;
+        assert_eq!(joined["portolan_watermark"], ["[1,1,1,1,1]"]);
+        assert_eq!(joined["portolan_approvals"], own["portolan_approvals"]);
+    }
+    let mut empty = b.clone();
+    for rows in empty.values_mut() {
+        rows.clear();
+    }
+    let mut pending = b.clone();
+    pending.insert("portolan_outbox".into(), vec!["[1,null,0]".into()]);
+    assert_eq!(
+        Portolan::join(empty, Some(&pending), &refs)?["portolan_watermark"],
+        ["[1,0,0,0,1]"]
+    );
+    for row in [
+        r#"["different","u","op","digest"]"#,
+        r#"["proof","u","other","digest"]"#,
+    ] {
+        let mut conflict = b.clone();
+        conflict.insert("portolan_approvals".into(), vec![row.into()]);
+        assert!(Portolan::join(a.clone(), Some(&conflict), &refs).is_err());
+        assert!(Portolan::join(conflict, Some(&a), &refs).is_err());
+    }
+    Ok(())
 }

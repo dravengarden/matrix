@@ -1,0 +1,18 @@
+{
+  "actions": {
+    "verify": {
+      "needs": {
+        "os": "linux"
+      },
+      "resources": {
+        "cores": {
+          "min": 6
+        },
+        "memory": {
+          "min": "20GiB",
+          "max": "32GiB"
+        }
+      }
+    }
+  }
+}

@@ -8,7 +8,10 @@ use crate::store::{StorageBackend, observed_sql as sql};
 use ledger_place::{Back, Domain, DomainPlace, Place, Table};
 use std::sync::Arc;
 
+mod inventory;
 mod settlement;
+
+use inventory::{Inventory, stream};
 
 // A restored moving mark is evidence during settlement, never an instruction
 // to stage files or ignore the original directory.
@@ -68,25 +71,32 @@ fn fences() -> impl Iterator<Item = (String, String)> {
         })
 }
 
-fn holders(db: &Connection) -> Result<BTreeMap<String, String>> {
+fn visit_holders(db: &Connection, mut visit: impl FnMut(&str, &str) -> Result<()>) -> Result<()> {
     let mut stmt = db.prepare("SELECT holder,digest FROM core_objects WHERE domain='images'")?;
     let mut rows = stmt.query([])?;
-    let mut names = BTreeMap::new();
     while let Some(row) = rows.next()? {
-        let name: String = row.get(0)?;
-        let hash: String = row.get(1)?;
-        ensure!(digest(&name)? == hash, "invalid image holder");
-        names.insert(name, hash);
+        let name = row.get_ref(0)?.as_str()?;
+        let hash = row.get_ref(1)?.as_str()?;
+        ensure!(digest(name)? == hash, "invalid image holder");
+        visit(name, hash)?;
     }
-    Ok(names)
+    Ok(())
 }
 
-fn names(dir: &Path) -> Result<Vec<String>> {
+fn holders(db: &Connection) -> Result<Inventory> {
+    Inventory::build(|index| {
+        visit_holders(db, |name, _| {
+            index.add(name)?;
+            Ok(())
+        })
+    })
+}
+
+fn visit_names(dir: &Path, mut visit: impl FnMut(String) -> Result<()>) -> Result<()> {
     ensure!(
         fs::symlink_metadata(dir)?.is_dir(),
         "invalid image directory"
     );
-    let mut names = Vec::new();
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let name = entry
@@ -95,11 +105,29 @@ fn names(dir: &Path) -> Result<Vec<String>> {
             .map_err(|name| anyhow::anyhow!("non-UTF-8 filename ({} bytes)", name.len()))?;
         if valid_artifact_name(&name) {
             ensure!(entry.file_type()?.is_file(), "invalid image file");
-            names.push(name);
+            visit(name)?;
         }
     }
+    Ok(())
+}
+
+fn names(dir: &Path) -> Result<Vec<String>> {
+    let mut names = Vec::new();
+    visit_names(dir, |name| {
+        names.push(name);
+        Ok(())
+    })?;
     names.sort();
     Ok(names)
+}
+
+fn holders_in_directory(dir: &Path) -> Result<Inventory> {
+    Inventory::build(|index| {
+        visit_names(dir, |name| {
+            index.add(&name)?;
+            Ok(())
+        })
+    })
 }
 
 fn returned(old: &Path, generation: &str) -> Result<PathBuf> {
@@ -126,7 +154,9 @@ struct Pointer {
 
 #[derive(Clone, serde::Serialize)]
 pub(in crate::store::ledger_images) struct Rows {
-    names: BTreeMap<String, String>,
+    names: Inventory,
+    #[serde(skip)]
+    losses: serde_json::Value,
     pointer: Option<Pointer>,
     #[serde(skip)]
     source: Source,
@@ -176,14 +206,15 @@ fn directory(old: &Path, pointer: &Pointer) -> Result<PathBuf> {
     }
 }
 
-fn check_transcripts(tx: &Connection, rows: &Rows) -> Result<()> {
+fn check_transcripts(
+    tx: &Connection,
+    mut contains: impl FnMut(&str) -> Result<bool>,
+) -> Result<()> {
     if ledger_format::has_table(tx, "core_transcript_sessions")? {
-        for name in crate::store::transcripts::images(tx)? {
-            ensure!(
-                rows.names.contains_key(&name),
-                "missing transcript image {name}"
-            );
-        }
+        crate::store::transcripts::visit_images(tx, |name| {
+            ensure!(contains(&name)?, "missing transcript image {name}");
+            Ok(())
+        })?;
     }
     Ok(())
 }
@@ -222,28 +253,38 @@ impl Domain for Images {
                     .and_then(|s| s.strip_prefix("main:").map(str::to_owned));
             }
             let mut pins = Pins::new();
-            let mut inventory = BTreeMap::new();
-            let mut dirs = vec![&dir];
-            if !returning && old != dir {
-                dirs.push(&old);
-            }
-            for source in dirs {
-                for name in names(source)? {
-                    if inventory.contains_key(&name) {
-                        continue;
-                    }
-                    let bytes = directory_read(source, &name)?.context("image disappeared")?;
-                    inventory.insert(name.clone(), digest(&name)?);
-                    if importing {
-                        let ledger = ledger.as_ref().context("missing image ledger")?;
-                        pins.insert(name, ledger.cas().stage(&bytes)?);
-                        #[cfg(test)]
-                        hit("staged image")?;
-                    }
+            let inventory = Inventory::build(|index| {
+                let mut dirs = vec![&dir];
+                if !returning && old != dir {
+                    dirs.push(&old);
                 }
-            }
+                for source in dirs {
+                    visit_names(source, |name| {
+                        if !index.add(&name)? {
+                            return Ok(());
+                        }
+                        if importing {
+                            let bytes =
+                                directory_read(source, &name)?.context("image disappeared")?;
+                            let ledger = ledger.as_ref().context("missing image ledger")?;
+                            pins.insert(name, ledger.cas().stage(&bytes)?);
+                            #[cfg(test)]
+                            hit("staged image")?;
+                        } else {
+                            stream(
+                                directory_file(source, &name)?.context("image disappeared")?,
+                                &digest(&name)?,
+                                std::io::sink(),
+                            )?;
+                        }
+                        Ok(())
+                    })?;
+                }
+                Ok(())
+            })?;
             Ok(Rows {
                 names: inventory,
+                losses: serde_json::Value::Null,
                 pointer: (!importing).then_some(pointer),
                 source: Source::Main(dir, old),
                 pins: Arc::new(parking_lot::Mutex::new(Some(pins))),
@@ -255,6 +296,7 @@ impl Domain for Images {
     fn read(db: &Connection) -> Result<Rows> {
         let rows = Rows {
             names: holders(db)?,
+            losses: serde_json::Value::Null,
             pointer: None,
             source: Source::Home(
                 Path::new(db.path().context("ledger path")?)
@@ -264,12 +306,12 @@ impl Domain for Images {
             ),
             pins: Arc::default(),
         };
-        check_transcripts(db, &rows)?;
+        check_transcripts(db, |name| rows.names.contains(name))?;
         Ok(rows)
     }
 
     fn write(tx: &CoreTx<'_, Self>, rows: &Rows, _: i64) -> Result<()> {
-        check_transcripts(tx, rows)?;
+        check_transcripts(tx, |name| rows.names.contains(name))?;
         publish(
             tx,
             rows.pins
@@ -308,7 +350,7 @@ impl Images {
                     // Verify the whole partial copy before reusing any file.
                     let partial = names(&path)?;
                     for name in &partial {
-                        ensure!(rows.names.contains_key(name), "unexpected returned image");
+                        ensure!(rows.names.contains(name)?, "unexpected returned image");
                         directory_read(&path, name)?.context("missing returned image")?;
                         File::open(path.join(name))?.sync_all()?;
                     }
@@ -319,16 +361,21 @@ impl Images {
             #[cfg(test)]
             hit("return directory")?;
             let output = ArtifactStore::new(path.clone())?;
-            for (name, hash) in &rows.names {
-                if existing.binary_search(name).is_err() {
-                    output.write_object(name, &ledger.cas().read(hash)?, ArtifactCaller::Other)?;
+            rows.names.visit(|name| {
+                if existing.binary_search_by(|s| s.as_str().cmp(name)).is_err() {
+                    output.write_object(
+                        name,
+                        &ledger.cas().read(&digest(name)?)?,
+                        ArtifactCaller::Other,
+                    )?;
                     directory_read(&path, name)?.context("missing returned image")?;
                 }
                 #[cfg(test)]
                 hit("returned file")?;
-            }
+                Ok(())
+            })?;
             ensure!(
-                names(&path)?.into_iter().eq(rows.names.into_keys()),
+                holders_in_directory(&path)? == rows.names,
                 "returned inventory differs"
             );
             File::open(&path)?.sync_all()?;
@@ -373,9 +420,7 @@ impl Back for Images {
     }
 
     fn before_clear(tx: &CoreTx<'_, Self>) -> Result<()> {
-        for name in holders(tx)?.keys() {
-            tx.release(name)?;
-        }
+        holders(tx)?.visit(|name| tx.release(name))?;
         tx.execute(
             "INSERT INTO core_images_returned SELECT singleton,generation FROM core_images_moved",
             [],
@@ -446,11 +491,15 @@ impl ImageReader {
                 );
             }
             if in_home {
-                for hash in Images::read(db)?.names.values() {
-                    reader.cas().read(hash)?;
-                }
+                visit_holders(db, |_, hash| {
+                    stream(reader.cas().object(hash)?, hash, std::io::sink())
+                })?;
+                let mut lookup = db.prepare(
+                    "SELECT EXISTS(SELECT 1 FROM core_objects WHERE domain='images' AND holder=?)",
+                )?;
+                check_transcripts(db, |name| Ok(lookup.query_row([name], |row| row.get(0))?))?;
             } else {
-                ensure!(holders(db)?.is_empty(), "unowned image holders");
+                visit_holders(db, |_, _| anyhow::bail!("unowned image holders"))?;
             }
             Ok(found)
         };

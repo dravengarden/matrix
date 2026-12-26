@@ -82,7 +82,7 @@ impl Domain for Tables {
     type Rows = Rows;
 
     fn place(store: &Store) -> &Place<Self> {
-        &store.plugin_journals.place
+        &store.moved.plugin_journals.place
     }
 
     async fn read_main(store: &Store) -> Result<Rows> {
@@ -185,13 +185,13 @@ impl Settle for Tables {
 impl Store {
     /// The common restore form, after a start has found a mismatch.
     pub async fn plugin_journals_doubt(&self) -> Result<Option<Value>> {
-        let _guard = self.plugin_journals.transfer.lock().await;
+        let _guard = self.moved.plugin_journals.transfer.lock().await;
         self.doubt::<Tables>(&()).await
     }
 
     /// Choose only the exact evidence reviewed at an exclusive start.
     pub async fn settle_plugin_journals(&self, keep: Keep, accept: &str) -> Result<()> {
-        let _guard = self.plugin_journals.transfer.lock().await;
+        let _guard = self.moved.plugin_journals.transfer.lock().await;
         self.settle::<Tables>(keep, accept, &()).await
     }
 }
@@ -214,7 +214,7 @@ async fn start(store: &Store, ledger: &Ledger) -> Result<std::path::PathBuf> {
 /// # Errors
 /// Any disagreement between the stores or invalid evidence refuses the start.
 pub async fn read(store: &Store, ledger: &Ledger) -> Result<Journals> {
-    let _guard = store.plugin_journals.transfer.lock().await;
+    let _guard = store.moved.plugin_journals.transfer.lock().await;
     start(store, ledger).await?;
     let place = store.stay::<Tables>().await?;
     if let Some(home) = place.home() {
@@ -249,7 +249,7 @@ async fn import(
         writes.contains(&PLUGIN_JOURNALS) && ledger_format::reader_floor(floor) >= PLUGIN_JOURNALS,
         "rollback_release_unverified"
     );
-    let _guard = store.plugin_journals.transfer.lock().await;
+    let _guard = store.moved.plugin_journals.transfer.lock().await;
     let home = start(store, ledger).await?;
     if store.stay::<Tables>().await?.home().is_some() {
         return Ok(());
@@ -272,7 +272,7 @@ async fn export(store: &Store, ledger: &Ledger, writes: &[u32]) -> Result<()> {
         writes.contains(&PLUGIN_JOURNALS),
         "rollback_release_unverified"
     );
-    let _guard = store.plugin_journals.transfer.lock().await;
+    let _guard = store.moved.plugin_journals.transfer.lock().await;
     start(store, ledger).await?;
     if store.stay::<Tables>().await?.home().is_none() {
         return Ok(());

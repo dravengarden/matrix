@@ -119,6 +119,7 @@ pub mod serialized_requirements;
 mod session_trash;
 pub use session_trash::{StartupFailureTrashCheck, TrashIdleResult, reservations};
 pub mod subagents;
+pub mod swarm_workers;
 pub mod worker_tasks;
 pub mod workflows;
 pub use managed_calls::{
@@ -502,10 +503,7 @@ pub struct Store {
     translations: std::sync::Arc<doc_translation_cache::Place>,
     acknowledgements: std::sync::Arc<task_notifications::acknowledgements::Acknowledgements>,
     incidents: std::sync::Arc<runtime_incidents::Incidents>,
-    widgets: std::sync::Arc<ledger_place::Place<session_widgets::home::WidgetTables>>,
     moved: std::sync::Arc<ledger_place::Places>,
-    quota_admission: std::sync::Arc<quota_admission::Places>,
-    plugin_journals: std::sync::Arc<plugin_journals::Location>,
 }
 
 /// How long a storage gauge observation is reused. Counting every event row
@@ -1349,10 +1347,11 @@ impl Store {
         occurrences: &[crate::task_notifications::Occurrence],
     ) -> Result<()> {
         let _changing = self.changing(events);
-        dispatch_storage!(
+        let ready = dispatch_storage!(
             self,
             upsert_event_batch(events, highwaters, anchors, occurrences)
         )?;
+        self.write_ready_facts(&ready).await;
         eval_sources::mark_session_dirty(self, events);
         self.note_rows_for_notices(events);
         Ok(())
@@ -1849,7 +1848,7 @@ impl PostgresStorage {
         highwaters: &HashMap<String, u64>,
         anchors: &[crate::transcript_anchors::AnchorWrite],
         occurrences: &[crate::task_notifications::Occurrence],
-    ) -> Result<()> {
+    ) -> Result<Vec<turn_cache_facts::ReadyFact>> {
         let mut prepared = Vec::with_capacity(events.len());
         for env in events {
             let mut payload =
@@ -1925,7 +1924,7 @@ impl PostgresStorage {
         managed_calls::project_events_pg(&mut tx, events, created_at_ms, None).await?;
         turn_cache_facts::project_events_pg(&mut tx, events, &newly_inserted_turn_ends).await?;
         sql::commit(tx).await.context("commit event batch")?;
-        Ok(())
+        Ok(Vec::new())
     }
 
     pub fn artifact_path(&self, name: &str) -> Option<std::path::PathBuf> {

@@ -252,6 +252,8 @@ pub(super) struct StoreObservation {
     eval_ledger: Option<EvalLedger>,
     evals_mode: AtomicU8,
     cache_events_copied: tokio::sync::OnceCell<()>,
+    turn_facts_copied: tokio::sync::OnceCell<()>,
+    facts_beside: tokio::sync::OnceCell<sqlx::SqlitePool>,
     turn_cache_backfill: parking_lot::Mutex<BackfillState>,
 }
 
@@ -285,10 +287,7 @@ impl Store {
             translations: std::sync::Arc::default(),
             acknowledgements: std::sync::Arc::default(),
             incidents: std::sync::Arc::default(),
-            widgets: std::sync::Arc::default(),
             moved: std::sync::Arc::default(),
-            plugin_journals: std::sync::Arc::default(),
-            quota_admission: std::sync::Arc::default(),
             #[cfg(any(test, feature = "test-support"))]
             advance_policy: std::sync::Arc::default(),
             portolan: std::sync::Arc::default(),
@@ -324,8 +323,27 @@ impl Store {
         &self.observed_storage_metrics.cache_events_copied
     }
 
+    /// The same for the facts of turns.
+    pub(super) fn turn_facts_copied(&self) -> &tokio::sync::OnceCell<()> {
+        &self.observed_storage_metrics.turn_facts_copied
+    }
+
     pub(super) fn turn_cache_backfill(&self) -> &parking_lot::Mutex<BackfillState> {
         &self.observed_storage_metrics.turn_cache_backfill
+    }
+
+    /// Where to read the facts of turns, for `main`. A Store that only reads has no
+    /// ledger, and opens the file when this is asked.
+    pub(super) async fn facts_beside(&self, main: &sqlx::SqlitePool) -> Result<&sqlx::SqlitePool> {
+        if let Ok(ledger) = self.eval_ledger() {
+            return Ok(ledger.readers());
+        }
+        self.observed_storage_metrics
+            .facts_beside
+            .get_or_try_init(|| async {
+                sqlite::read_beside(main.connect_options().get_filename()).await
+            })
+            .await
     }
 
     pub(super) fn eval_ledger(&self) -> Result<&EvalLedger> {
