@@ -595,3 +595,47 @@ async fn a_lost_widget_object_does_not_block_either_choice_or_return() -> Result
     }
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "killed after a click is retired in Home"]
+async fn retire_child() -> Result<()> {
+    let Some(dir) = std::env::var_os(DIR) else {
+        return Ok(());
+    };
+    let h = Host::open(Path::new(&dir)).await?;
+    assert_eq!(h.start().await?, DomainPlace::Home);
+    h.ledger.core::<WidgetTables, _>(WriteClass::Control, |tx| {
+        home::retire(tx, "a", "one", &["c".to_owned()])
+    }).await?;
+    crate::store::preferences::faults::hit("after widget retirement")
+}
+
+#[tokio::test]
+async fn restart_never_offers_a_click_retired_only_in_home() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let h = Host::open(dir.path()).await?;
+    h.seed().await?;
+    h.take().await?;
+    let mut before = h.store.undelivered_widget_decisions(0).await?;
+    let (admission, cmid, _) = before.pop().context("missing pending click")?;
+    assert!(admission.movement().is_some());
+    drop(h);
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let status = std::process::Command::new(std::env::current_exe()?)
+        .args([&format!("{module}::retire_child"), "--exact", "--ignored"])
+        .env(DIR, dir.path())
+        .env(KILL_AT, "after widget retirement")
+        .status()?;
+    assert_eq!(status.signal(), Some(9));
+    let h = Host::open(dir.path()).await?;
+    assert_eq!(h.start().await?, DomainPlace::Home);
+    let stale: bool = h.db.query_row(
+        "SELECT NOT retired AND NOT delivery_settled FROM session_widget_interactions WHERE cmid='c'",
+        [], |row| row.get(0),
+    )?;
+    assert!(stale);
+    assert!(h.store.undelivered_widget_decisions(0).await?.is_empty());
+    let write = h.store.order_widget_write(&admission).await;
+    assert!(!h.store.widget_prompt_deliverable(&write, &cmid).await?);
+    Ok(())
+}

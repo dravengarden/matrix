@@ -29,6 +29,7 @@ use anyhow::Result;
 pub struct WidgetAdmission {
     session_id: String,
     generation: i64,
+    pub(super) movement: Option<String>,
 }
 
 impl WidgetAdmission {
@@ -36,7 +37,14 @@ impl WidgetAdmission {
         Self {
             session_id,
             generation,
+            movement: None,
         }
+    }
+
+    /// The Home generation of a recovered click. Main has none.
+    #[must_use]
+    pub fn movement(&self) -> Option<&str> {
+        self.movement.as_deref()
     }
 
     #[must_use]
@@ -53,7 +61,7 @@ impl WidgetAdmission {
 /// An admitted write holding its session's widget write order. Dropping it
 /// releases the order; push the write's transcript notice before that.
 pub struct OrderedWidgetWrite {
-    admission: WidgetAdmission,
+    pub(super) admission: WidgetAdmission,
     _order: SessionOrderGuard,
 }
 
@@ -89,6 +97,7 @@ impl Store {
         Ok(WidgetAdmission {
             session_id: session_id.to_owned(),
             generation: self.session_widget_generation(session_id).await?,
+            movement: None,
         })
     }
 

@@ -2,7 +2,7 @@
 //! ordinary user prompt; this table only remembers which input, revision and
 //! option labels it answered, keyed by that prompt's client message id.
 use super::super::{StorageBackend, Store};
-use super::StoredWidget;
+use super::{StoredWidget, home::{self, WidgetTables}, moving, order::WidgetAdmission};
 use crate::store::observed_sql as sql;
 use crate::store::transcripts::Find;
 use anyhow::Result;
@@ -118,6 +118,24 @@ impl Store {
         write: &super::order::OrderedWidgetWrite,
         cmid: &str,
     ) -> Result<bool> {
+        let stay = self.stay::<WidgetTables>().await?;
+        let movement = write.admission.movement.clone();
+        if let Some(owner) = stay.home() {
+            let session = write.session_id().to_owned();
+            let admitted = write.generation();
+            let id = cmid.to_owned();
+            return owner.read::<WidgetTables, _>(move |db| {
+                let current: String = db.query_row("SELECT generation FROM core_widgets_moved", [], |row| row.get(0))?;
+                if movement.as_ref() != Some(&current) {
+                    return Ok(false);
+                }
+                home::check_documents(db, &moving::cas(db)?, &session)?;
+                home::deliverable(db, &session, admitted, &id)
+            }).await;
+        }
+        if movement.is_some() {
+            return Ok(false);
+        }
         let sql = "SELECT COUNT(*) FROM session_widget_interactions i \
              JOIN session_widgets w ON w.session_id = i.session_id AND w.widget_id = i.widget_id \
              WHERE i.session_id = $1 AND i.cmid = $2 AND i.retired = FALSE AND i.delivery_settled = FALSE AND w.cleared = FALSE \
@@ -191,6 +209,23 @@ impl Store {
         &self,
         since_ms: i64,
     ) -> Result<Vec<(super::order::WidgetAdmission, String, String)>> {
+        let stay = self.stay::<WidgetTables>().await?;
+        if let Some(owner) = stay.home() {
+            let (movement, clicks) = owner.read::<WidgetTables, _>(move |db| {
+                let movement: String = db.query_row("SELECT generation FROM core_widgets_moved", [], |row| row.get(0))?;
+                Ok((movement, home::undelivered(db, since_ms)?))
+            }).await?;
+            let mut pending = Vec::new();
+            for click in clicks {
+                if self.prompt_echoed(&click.session, &click.cmid).await? {
+                    continue;
+                }
+                let mut admission = WidgetAdmission::recorded(click.session, click.generation);
+                admission.movement = Some(movement.clone());
+                pending.push((admission, click.cmid, click.message));
+            }
+            return Ok(pending);
+        }
         let select = "SELECT i.session_id, i.cmid, i.message, i.generation FROM session_widget_interactions i \
              JOIN session_widgets w ON w.session_id = i.session_id AND w.widget_id = i.widget_id \
              WHERE i.retired = FALSE AND i.delivery_settled = FALSE AND w.cleared = FALSE AND i.created_at_ms >= $1 \

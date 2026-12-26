@@ -159,6 +159,10 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Commands<B, E> {
             request,
             again,
         };
+        self.answer(session, op, command).await
+    }
+
+    async fn answer(&self, session: String, op: String, command: Command) -> Answer {
         // The same operation has one effect, so a second try is safe.
         for _ in 0..2 {
             match self.once(&session, &op, &command).await {
@@ -206,6 +210,27 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> ActorCommands for
 
     fn give(&self, command: ActorCommand) -> BoxFuture<'_, Answer> {
         Box::pin(self.ask(command))
+    }
+
+    fn deliver_widget(&self, click: crate::server::actor_commands::RecoveredClick) -> BoxFuture<'_, Answer> {
+        Box::pin(async move {
+            use super::widgets::{Action, Write};
+            let ActorFacts { open, unread, context } = self.hub.actor_facts(&click.session);
+            let op = format!("widget/{}/{}", click.movement, click.cmid);
+            let write = Write {
+                movement: click.movement,
+                admitted: click.admitted,
+                action: Action::Deliver {
+                    cmid: click.cmid,
+                    message: click.message,
+                    item: click.item,
+                    open,
+                    unread,
+                    context,
+                },
+            };
+            self.answer(click.session, op, Command::Widget(Box::new(write))).await
+        })
     }
 
     fn transfer(&self, transfer: Transfer) -> BoxFuture<'_, Result<Option<Record>>> {

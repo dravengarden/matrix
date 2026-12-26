@@ -7,11 +7,6 @@
 //! rejects Main's generation writes and locks, and Main reads can be stale.
 //! Readers include background commands, managed calls, conversation notices,
 //! session export, worker tasks and workflows.
-//!
-//! Before 1022 also route recover_pending_decisions through Home and Action::Deliver
-//! so cleared or retired clicks cannot replay. Managed notice delivery must settle
-//! clicks with the owner instead of writing fenced Main rows. Image collection
-//! must include Home's live_documents so it retains new widget images.
 use anyhow::{Context as _, Result, ensure};
 use rusqlite::{OptionalExtension as _, Params, Row, params};
 use serde_json::Value;
@@ -239,6 +234,19 @@ pub fn widgets(
         ORDER BY d.widget_id LIMIT ?4";
     let rows = query(db, rest, params![session, after, include_closed, limit])?;
     rows.into_iter().map(|kept| kept.read(cas)).collect()
+}
+
+/// Check only this session before accepting a widget command. A bad document
+/// holds the session until repair, without reading any other session's Objects.
+///
+/// # Errors
+/// If any current widget document cannot be read.
+pub fn check_documents(db: &Connection, cas: &LocalCas, session: &str) -> Result<()> {
+    let rest = "WHERE d.session_id=?1 AND d.generation >= coalesce(s.generation,0)";
+    for mut doc in query(db, rest, [session])? {
+        serde_json::from_str::<serde::de::IgnoredAny>(&doc.text(cas)?)?;
+    }
+    Ok(())
 }
 
 /// The documents that are not cleared, for the collector of images.

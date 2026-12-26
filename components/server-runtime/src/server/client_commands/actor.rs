@@ -223,6 +223,35 @@ pub(in crate::server) fn fence_refusal(state: &AppState, session: &str) -> Optio
         .and_then(|fence| provider_fence_refusal(*fence))
 }
 
+/// Recover only through the actor that can settle the click with its prompt.
+pub async fn recover_widget(
+    state: &Arc<AppState>,
+    admission: &crate::store::session_widgets::order::WidgetAdmission,
+    message: String,
+    cmid: String,
+) -> bool {
+    let session = admission.session_id();
+    let Some(movement) = admission.movement() else { return false };
+    if !state.hub.is_actor_session(session)
+        || crate::agent_model::is_reserved_call_notice_cmid(&cmid)
+        || fence_refusal(state, session).is_some()
+    {
+        return false;
+    }
+    let Some(actors) = state.session_maintenance.commands.actors() else { return false };
+    let client = Client { state, caller: &RequestCaller::Person, session, cmid: Some(&cmid) };
+    let item = client.item(&client.op("submit"));
+    let answer = actors.deliver_widget(actor_commands::RecoveredClick {
+        session: session.to_owned(),
+        movement: movement.to_owned(),
+        admitted: admission.generation(),
+        cmid,
+        message,
+        item,
+    }).await;
+    matches!(answer, Answer::Done { .. } | Answer::Repeated { .. })
+}
+
 /// Give a new prompt to the actor of `session`.
 pub async fn submit(
     state: &Arc<AppState>,

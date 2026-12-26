@@ -133,7 +133,7 @@ impl PartialEq for Rows {
     }
 }
 
-fn cas(db: &Connection) -> Result<LocalCas> {
+pub(super) fn cas(db: &Connection) -> Result<LocalCas> {
     let directory = db
         .path()
         .and_then(|path| Path::new(path).parent())

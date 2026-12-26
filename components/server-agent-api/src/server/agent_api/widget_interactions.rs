@@ -209,7 +209,14 @@ async fn recover_pending_decisions(
         match store.widget_prompt_deliverable(&write, &cmid).await {
             Ok(true) => {
                 tracing::info!(session = %session_id, %cmid, "re-queued an undelivered widget decision");
-                if hub.is_actor_session(&session_id) {
+                if admission.movement().is_some() {
+                    settled &= match actors {
+                        Some(state) => crate::server::client_commands::actor::recover_widget(
+                            state, &admission, message, cmid,
+                        ).await,
+                        None => false,
+                    };
+                } else if hub.is_actor_session(&session_id) {
                     let given = match actors {
                         Some(state) => give_to_actor(state, &session_id, message, cmid).await,
                         None => false,
