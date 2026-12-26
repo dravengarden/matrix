@@ -75,7 +75,10 @@ impl Hub {
 }
 
 impl Session {
-    pub(in crate::core) fn waits_after_restore(&self) -> bool {
-        self.delivery_hold.as_deref().is_some_and(is_restore_hold)
+    /// Whether the queue stays as it is. The release of a restored session leaves it
+    /// paused, so nobody resumes it before.
+    pub(in crate::core) fn keeps_pause(&self, paused: bool, by_person: bool) -> bool {
+        let restored = self.delivery_hold.as_deref().is_some_and(is_restore_hold);
+        (self.pause_needs_person && !by_person) || (!paused && restored)
     }
 }

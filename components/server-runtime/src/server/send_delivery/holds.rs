@@ -201,6 +201,30 @@ fn hold_key(session: &str) -> String {
 /// To whoever sends into a running turn while the session is held after a restore.
 pub const RESTORED: &str = "This session is held after a restore. Nothing is sent to it until a person has looked at it and released it. A message waits in its queue.";
 
+/// The receipt of a message for a session that is held after a restore. The page of a
+/// person queues the same message then, and it waits there.
+pub(super) fn refused_after_restore(
+    state: &AppState,
+    session: &str,
+    request: &SessionPromptRequest,
+    caller: &RequestCaller,
+) -> Option<serde_json::Value> {
+    if !state.hub.held_after_restore(session) {
+        return None;
+    }
+    let receipt = serde_json::json!({
+        "status": "not_delivered",
+        "delivery": request.delivery,
+        "operation": request.operation,
+        "error": RESTORED,
+    });
+    Some(if caller.is_person() {
+        turn_unavailable(receipt)
+    } else {
+        receipt
+    })
+}
+
 /// `by`, a person, has looked at a session that is held after a restore, and ends the
 /// `hold` that they saw. Nothing leaves: the queue stays paused until a person resumes it.
 ///

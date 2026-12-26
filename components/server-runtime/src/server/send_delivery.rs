@@ -842,19 +842,7 @@ pub async fn submit(
     let pending = serde_json::json!({"status":"pending","delivery":request.delivery,"operation":request.operation});
     let task = tokio::spawn(async move {
         let _permit = permit;
-        // The page of a person queues the same message then, and it waits there.
-        let refused = state.hub.held_after_restore(&session).then(|| {
-            let mut receipt = serde_json::json!({
-                "status": "not_delivered",
-                "delivery": request.delivery,
-                "operation": request.operation,
-                "error": holds::RESTORED,
-            });
-            if caller.is_person() {
-                receipt = turn_unavailable(receipt);
-            }
-            receipt
-        });
+        let refused = holds::refused_after_restore(&state, &session, &request, &caller);
         if let Some(receipt) = refused {
             let _ = store
                 .finish_agent_operation(&owner, &session, &operation, &receipt)
