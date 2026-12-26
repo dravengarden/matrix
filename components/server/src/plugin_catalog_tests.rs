@@ -1194,7 +1194,7 @@ async fn assert_storage_publication_requires_explicit_activation() {
         store.migrate().await.unwrap();
         let dir = crate::plugin_dir::PluginDir::open(&root).unwrap();
         let storage = store.plugin_storage(dir);
-        assert_storage_activation_sequence(&root, id, source, &store, &storage).await;
+        assert_storage_activation_sequence(&root, id, source, &storage).await;
         drop(store);
         unlock_tree(&root);
         fs::remove_dir_all(root).unwrap();
@@ -1205,7 +1205,6 @@ async fn assert_storage_activation_sequence(
     root: &Path,
     id: &str,
     source: HostSourcePolicy,
-    store: &crate::store::Store,
     storage: &crate::plugin_storage::PluginStorage,
 ) {
     let catalog_root = root.join("external");
