@@ -32,7 +32,7 @@ mod fits;
 mod settle;
 mod together_back;
 pub use settle::Keep;
-pub(in crate::store) use settle::Settle;
+pub(in crate::store) use settle::{Both, Settle};
 pub(in crate::store) use together_back::{Back, Table, with};
 
 /// The reserved owner of the marks in `agent_api_operations`, one row for each

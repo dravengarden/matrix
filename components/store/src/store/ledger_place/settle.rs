@@ -103,34 +103,68 @@ pub(super) struct There<Rows> {
 }
 
 /// Both sides, as they are now.
-struct Both<D: Domain> {
+pub(in crate::store) struct Both<R> {
+    name: &'static str,
     mark: Option<String>,
-    main: D::Rows,
-    home: Option<There<D::Rows>>,
+    main: R,
+    home: Option<There<R>>,
 }
 
-impl<D: Settle> Both<D> {
+// A ledger-only collection has a generation in Main, not a second set
+// of rows. Bind the review to its owner, both generations and the restore.
+// No document is removed or copied when selecting a witness.
+impl Both<(String, Option<String>)> {
+    pub(in crate::store) fn generations(
+        name: &'static str,
+        owner: &str,
+        retained: Option<&str>,
+        generation: &str,
+        restored: Option<i64>,
+    ) -> Self {
+        Self {
+            name,
+            mark: retained.map(str::to_owned),
+            main: (owner.to_owned(), retained.map(str::to_owned)),
+            home: Some(There {
+                generation: generation.to_owned(),
+                restored: Some((restored, true)),
+                rows: (owner.to_owned(), Some(generation.to_owned())),
+            }),
+        }
+    }
+}
+
+impl<R: serde::Serialize + Clone> Both<R> {
     /// One digest of everything, also of what `facts` leaves out. It shows no secret, and
     /// not the digest of one.
-    fn accept(&self) -> Result<String> {
-        let seen = serde_json::to_vec(&(D::NAME, &self.mark, &self.main, &self.home))?;
+    pub(in crate::store) fn accept(&self) -> Result<String> {
+        let seen = serde_json::to_vec(&(self.name, &self.mark, &self.main, &self.home))?;
         Ok(crate::digest::hex_sha256(&seen))
     }
 
-    /// The rows that go on.
-    fn joined(&self, keep: Keep, with: &D::With) -> Result<D::Rows> {
+    /// A decision always checks both sides again before selecting either one.
+    pub(in crate::store) fn selected(&self, keep: Keep, accept: &str) -> Result<(&R, Option<&R>)> {
+        ensure!(
+            self.accept()? == accept,
+            "the {} have changed; look at them again",
+            self.name
+        );
+        self.sides(keep)
+    }
+
+    fn sides(&self, keep: Keep) -> Result<(&R, Option<&R>)> {
         let home = self.home.as_ref().map(|home| &home.rows);
         match keep {
-            Keep::Main => D::join(self.main.clone(), home, with),
-            Keep::Home => {
-                let home = home.context("the ledger has no such rows")?;
-                D::join(home.clone(), Some(&self.main), with)
-            }
+            Keep::Main => Ok((&self.main, home)),
+            Keep::Home => Ok((
+                home.context("the ledger has no such rows")?,
+                Some(&self.main),
+            )),
         }
     }
 
     /// What a person sees of one side.
-    fn shown(&self, keep: Keep, text: &str, with: &D::With) -> Value {
+    fn shown<D: Settle<Rows = R>>(&self, keep: Keep, text: &str, with: &D::With) -> Value {
         let home = self.home.as_ref().map(|home| &home.rows);
         let own = match keep {
             Keep::Main => Some(&self.main),
@@ -138,7 +172,10 @@ impl<D: Settle> Both<D> {
         };
         let sides: Vec<_> = [Some(&self.main), home].into_iter().flatten().collect();
         let mut shown = json!({"rows": own.map(D::facts), "text": text});
-        match self.joined(keep, with) {
+        match self
+            .sides(keep)
+            .and_then(|(own, other)| D::join(own.clone(), other, with))
+        {
             Ok(joined) => shown["loses"] = D::loses(&joined, &sides),
             Err(error) => shown["refused"] = format!("{error:#}").into(),
         }
@@ -199,7 +236,7 @@ fn still<D: Domain>(tx: &CoreTx<'_, D>, home: &Path, last: &There<D::Rows>) -> R
 
 impl Store {
     /// `Err` inside if the ledger cannot be read.
-    async fn both_sides<D: Settle>(&self) -> Result<Result<Both<D>>> {
+    async fn both_sides<D: Settle>(&self) -> Result<Result<Both<D::Rows>>> {
         let (home, ledger) = (D::place(self).looked(), D::place(self).opened());
         let there = spawn_blocking(move || {
             let Some(home) = home else {
@@ -216,6 +253,7 @@ impl Store {
             Err(error) => return Ok(Err(error)),
         };
         Ok(Ok(Both {
+            name: D::NAME,
             mark: self.moved_mark::<D>().await?,
             main: D::read_main(self).await?,
             home,
@@ -254,10 +292,10 @@ impl Store {
         shown["accept"] = both.accept()?.into();
         shown["after"] = D::AFTER.into();
         if both.home.is_some() {
-            shown["main"] = both.shown(Keep::Main, TO_MAIN, with);
-            shown["home"] = both.shown(Keep::Home, TO_HOME, with);
+            shown["main"] = both.shown::<D>(Keep::Main, TO_MAIN, with);
+            shown["home"] = both.shown::<D>(Keep::Home, TO_HOME, with);
         } else {
-            shown["main"] = both.shown(Keep::Main, NO_LEDGER, with);
+            shown["main"] = both.shown::<D>(Keep::Main, NO_LEDGER, with);
             shown["home"] = Value::Null;
         }
         Ok(Some(shown))
@@ -311,12 +349,8 @@ impl Store {
             D::NAME
         );
         let both = self.both_sides::<D>().await?.context(REPAIR)?;
-        ensure!(
-            both.accept()? == accept,
-            "the {} have changed; look at them again",
-            D::NAME
-        );
-        let rows = both.joined(keep, with)?;
+        let (own, other) = both.selected(keep, accept)?;
+        let rows = D::join(own.clone(), other, with)?;
         let ledger = D::place(self).opened();
         ensure!(
             both.home.is_none() || ledger.is_some(),
@@ -343,10 +377,10 @@ impl Store {
         self.note_choice::<D>(choice).await?;
         let settled = match keep {
             Keep::Main => {
-                self.settle_on_main(both, rows).await?;
+                self.settle_on_main::<D>(both, rows).await?;
                 Source::Main
             }
-            Keep::Home => Source::Home(self.settle_on_home(both, rows).await?),
+            Keep::Home => Source::Home(self.settle_on_home::<D>(both, rows).await?),
         };
         D::settled(self, keep);
         *place = settled;
@@ -356,7 +390,7 @@ impl Store {
 
     /// First the main Store gets what the ledger protects, then the ledger loses its
     /// rows, and only then the main Store answers again.
-    async fn settle_on_main<D: Settle>(&self, both: Both<D>, rows: D::Rows) -> Result<()> {
+    async fn settle_on_main<D: Settle>(&self, both: Both<D::Rows>, rows: D::Rows) -> Result<()> {
         let StorageBackend::Sqlite(db) = &self.backend else {
             bail!("only a SQLite Store has a ledger")
         };
@@ -395,7 +429,11 @@ impl Store {
 
     /// The ledger gets what the main Store protects. Then the main Store knows this
     /// ledger, and refuses changes of its own rows.
-    async fn settle_on_home<D: Settle>(&self, both: Both<D>, rows: D::Rows) -> Result<Arc<Home>> {
+    async fn settle_on_home<D: Settle>(
+        &self,
+        both: Both<D::Rows>,
+        rows: D::Rows,
+    ) -> Result<Arc<Home>> {
         let last = both.home.context("the ledger has no such rows")?;
         let (path, ledger) = (D::place(self).looked(), D::place(self).opened());
         let path: PathBuf = path.context("no Home is configured")?;
