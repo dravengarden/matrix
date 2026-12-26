@@ -115,6 +115,8 @@ impl CoreTables for SessionTables {
             PRIMARY KEY(session_id, notice_id)
         ) STRICT;
     ",
+        "CREATE INDEX core_session_requests_by_id
+         ON core_session_commands(id, session_id) WHERE kind='request';",
     ];
 }
 
