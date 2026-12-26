@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex};
 
 use super::*;
-use crate::store::preferences::faults::meanwhile_at;
+use crate::store::preferences::faults::{failing_at, meanwhile_at};
 
 const WAYS: [DomainPlace; 2] = [DomainPlace::Home, DomainPlace::Main];
 const TABLES: [&str; 10] = [
@@ -54,6 +54,34 @@ fn delete_all(dir: &Path) -> Vec<Option<usize>> {
     db.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
     let delete = |table| db.execute(&format!("DELETE FROM {table}"), []).ok();
     TABLES.map(delete).into()
+}
+
+/// The tables that refuse a new row, and a change, because of a move.
+fn refused_changes(dir: &Path) -> [Vec<&'static str>; 2] {
+    let db = main(dir);
+    let refuses = |change: String| {
+        let error = db.execute(&change, []).err();
+        error.is_some_and(|error| error.to_string().contains("catalog are moving"))
+    };
+    // Without generated columns, which no statement may name.
+    let columns = |table: &str| -> String {
+        let query = "SELECT group_concat(name) FROM pragma_table_info(?)";
+        db.query_row(query, [table], |row| row.get(0)).unwrap()
+    };
+    // A copy of a row is refused later anyway, but with other words.
+    let insert = |table: &str| {
+        let columns = columns(table);
+        format!("INSERT INTO {table}({columns}) SELECT {columns} FROM {table}")
+    };
+    let update = |table: &str| {
+        let columns = columns(table);
+        format!("UPDATE {table} SET ({columns})=({columns})")
+    };
+    let all = TABLES.into_iter();
+    [
+        all.clone().filter(|table| refuses(insert(table))).collect(),
+        all.filter(|table| refuses(update(table))).collect(),
+    ]
 }
 
 /// The ledger of an earlier move, or a main Store from before the last one, never goes
@@ -141,6 +169,65 @@ async fn no_row_of_the_catalog_is_deleted_during_a_move() {
     }
 }
 
+/// The rows were read, or compared, already. A change of another process would be in
+/// one of the two stores only.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_row_of_the_catalog_is_added_or_changed_during_a_move() {
+    for to in WAYS {
+        for point in ["before the ledger commit", "after the ledger commit"] {
+            let dir = tempfile::tempdir().unwrap();
+            let dir = dir.path();
+            let (store, home) = before(dir, to).await;
+            assert!(refused_changes(dir).concat().is_empty());
+            let seen = Arc::new(Mutex::new(None));
+            let (at, own) = (Arc::clone(&seen), dir.to_owned());
+            let change = move || *at.lock().unwrap() = Some(refused_changes(&own));
+            meanwhile_at(point, change, go(dir, &store, &home, to))
+                .await
+                .unwrap();
+            let seen = seen.lock().unwrap().take().expect("the point was reached");
+            assert_eq!(seen, [TABLES.to_vec(), TABLES.to_vec()], "{to:?} {point}");
+            assert!(refused_changes(dir).concat().is_empty());
+            create(&store, "later").await;
+        }
+    }
+}
+
+/// A move that was cut off leaves only its mark. A ledger without rows ends it if it is
+/// the one of that move, and not if it is an older copy.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_older_empty_ledger_does_not_end_a_move() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let (store, home) = before(dir, DomainPlace::Main).await;
+    go(dir, &store, &home, DomainPlace::Main).await.unwrap();
+    backup(dir, "older");
+    let own = dir.to_owned();
+    let cut = move || backup(&own, "cut");
+    let again = go(dir, &store, &home, DomainPlace::Home);
+    meanwhile_at("before the ledger commit", cut, again)
+        .await
+        .unwrap();
+    drop((store, home));
+
+    restore(dir, Some("cut"), Some("older"));
+    for _ in 0..2 {
+        let (store, _home) = start(dir).await;
+        assert_eq!(store.catalog_domain_place().await, DomainPlace::Lost);
+        store.agents(OWNER).await.unwrap_err();
+    }
+    let (store, home) = start(dir).await;
+    let accept = store.catalog_difference().await.unwrap().unwrap()["accept"].clone();
+    settle(&store, &home, Keep::Main, &accept).await.unwrap();
+    store.agents(OWNER).await.unwrap();
+    drop((store, home));
+
+    restore(dir, Some("cut"), Some("cut"));
+    let (store, _home) = start(dir).await;
+    assert_eq!(store.catalog_domain_place().await, DomainPlace::Main);
+    store.agents(OWNER).await.unwrap();
+}
+
 /// Just before the fence closes, a row is still deleted. The way back is refused, and
 /// the ledger gives the row back.
 #[tokio::test(flavor = "multi_thread")]
@@ -189,6 +276,119 @@ async fn a_choice_does_not_cover_a_row_that_is_deleted_afterwards() {
     let accept = is_refused(&store).await["accept"].clone();
     settle(&store, &home, Keep::Main, &accept).await.unwrap();
     assert_eq!(store.catalog_domain_place().await, DomainPlace::Main);
+}
+
+fn marks(dir: &Path) -> Vec<String> {
+    let query = "SELECT request_hash FROM agent_api_operations
+         WHERE owner_user_id='matrix.moved' AND operation_id='catalog'";
+    let db = main(dir);
+    let mut found = db.prepare(query).unwrap();
+    let marks = found.query_map([], |row| row.get(0)).unwrap();
+    marks.map(Result::unwrap).collect()
+}
+
+fn owed(dir: &Path) -> i64 {
+    let db = Connection::open(&files(dir)[1]).unwrap();
+    let count = "SELECT COUNT(*) FROM core_catalog_owed";
+    db.query_row(count, [], |row| row.get(0)).unwrap()
+}
+
+/// The main Store is from before the move. The ledger has one owner more, and a write
+/// that it still owes the main Store. With the mark of that move, a start would take the
+/// main Store for older and follow the ledger by itself.
+async fn main_is_chosen_against_a_ledger_that_owes(dir: &Path) {
+    let agent = two_backups(dir, false).await;
+    assert!(!agent.is_empty());
+    restore(dir, None, Some("early"));
+    let (store, home) = start(dir).await;
+    let accept = is_refused(&store).await["accept"].clone();
+    settle(&store, &home, Keep::Home, &accept).await.unwrap();
+    let like = definition();
+    let created = store.create_agent("another", "first", &like, None);
+    created.await.unwrap();
+    drop((store, home));
+    restore(dir, Some("before"), None);
+    let db = Connection::open(&files(dir)[1]).unwrap();
+    db.execute(
+        "INSERT INTO core_catalog_owed(owner,write,rows) VALUES('another','w','[]')",
+        [],
+    )
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "the child process of the test below"]
+async fn choice_child() {
+    let dir = PathBuf::from(std::env::var_os(DIR).expect(DIR));
+    let (store, home) = start(&dir).await;
+    if let Some(difference) = store.catalog_difference().await.unwrap() {
+        settle(&store, &home, Keep::Main, &difference["accept"])
+            .await
+            .unwrap();
+    }
+}
+
+/// A person chose the main Store. Until the ledger agrees, nothing is chosen: the
+/// next start asks again, and the ledger has all of its own. Then it is over.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_killed_choice_is_made_again_or_is_over() {
+    let (_, module) = module_path!().split_once("::").unwrap();
+    for (point, over) in [
+        ("after the main commit", false),
+        ("before the ledger commit", false),
+        ("after the ledger commit", true),
+        ("before the end is noted", true),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        main_is_chosen_against_a_ledger_that_owes(dir).await;
+        let main = store(dir).await.main_catalog().await.unwrap();
+        let ledger = ledger_rows(dir);
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([&format!("{module}::choice_child"), "--exact", "--ignored"])
+            .env(DIR, dir)
+            .env(KILL_AT, point)
+            .stdout(Stdio::null())
+            .status()
+            .unwrap();
+        assert_eq!(status.signal(), Some(9), "{point}: {status}");
+        if !over {
+            for _ in 0..2 {
+                asks(dir).await;
+                assert!(ledger_rows(dir) == ledger, "{point}");
+                assert_eq!(owed(dir), 1, "{point}");
+            }
+            let (store, home) = start(dir).await;
+            let accept = is_refused(&store).await["accept"].clone();
+            settle(&store, &home, Keep::Main, &accept).await.unwrap();
+        }
+        let (store, _home) = start(dir).await;
+        assert_eq!(store.catalog_domain_place().await, DomainPlace::Main);
+        assert!(store.catalog_difference().await.unwrap().is_none());
+        assert!(store.main_catalog().await.unwrap() == main, "{point}");
+        assert_eq!((owed(dir), marks(dir)), (0, vec![]), "{point}");
+    }
+}
+
+/// The same without a crash: the mark is the one from before.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_choice_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    main_is_chosen_against_a_ledger_that_owes(dir).await;
+    let ledger = ledger_rows(dir);
+    let (store, home) = start(dir).await;
+    let before = marks(dir);
+    let accept = is_refused(&store).await["accept"].clone();
+    let choose = settle(&store, &home, Keep::Main, &accept);
+    failing_at("before the ledger commit", choose)
+        .await
+        .unwrap_err();
+    assert_eq!((owed(dir), marks(dir)), (1, before));
+    assert!(ledger_rows(dir) == ledger);
+    assert_eq!(is_refused(&store).await["accept"], accept);
+    drop((store, home));
+    asks(dir).await;
 }
 
 /// The ledger has decided, and the main Store cannot note it. Then nobody gets an

@@ -120,6 +120,11 @@ impl Return for CatalogTables {
         );
         Domain::clear(tx)
     }
+
+    fn clear_refused(tx: &CoreTx<'_, Self>) -> Result<()> {
+        super::rows::forget_owed(tx)?;
+        Domain::clear(tx)
+    }
 }
 
 /// The right to change the catalog, or to read its copy. The catalog does not
@@ -333,7 +338,7 @@ impl Store {
         Ok(())
     }
 
-    /// See `fence_deletions`. PostgreSQL has none: no installation has its catalog
+    /// See `fence_moving`. PostgreSQL has none: no installation has its catalog
     /// moved, and Stage 11 ends it.
     pub(super) async fn fence_catalog(&self) -> Result<()> {
         if matches!(self.backend, StorageBackend::Postgres(_)) {
@@ -341,8 +346,11 @@ impl Store {
         }
         for table in &TABLES {
             for &kind in table.kinds() {
-                self.fence_deletions::<CatalogTables>(&[&table.main(kind)])
-                    .await?;
+                self.fence_moving::<CatalogTables>(
+                    &[&table.main(kind)],
+                    &["INSERT", "UPDATE", "DELETE"],
+                )
+                .await?;
             }
         }
         Ok(())

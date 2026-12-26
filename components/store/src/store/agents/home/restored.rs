@@ -309,15 +309,9 @@ impl Store {
             catalog.checked.store(true, SeqCst);
             catalog.differs.store(false, SeqCst);
         } else {
-            {
-                let stay = self.stay::<CatalogTables>().await?;
-                let home = stay.home().context("the catalog is not in the ledger")?;
-                home.write::<CatalogTables, _>(super::rows::forget_owed)
-                    .await?;
-            }
             self.fence_catalog().await?;
             *catalog.keep_main.lock() = Some(accept.to_owned());
-            let left = Box::pin(self.return_domain::<CatalogTables>(ledger)).await;
+            let left = Box::pin(self.refuse_ledger::<CatalogTables>(ledger)).await;
             *catalog.keep_main.lock() = None;
             left?;
             catalog.unfinished.lock().clear();
