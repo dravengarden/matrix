@@ -1486,6 +1486,8 @@ impl Store {
 }
 
 #[cfg(test)]
+pub(in crate::store) mod choice_tests;
+#[cfg(test)]
 mod missing_tests;
 #[cfg(test)]
 pub(in crate::store) mod model_tests;

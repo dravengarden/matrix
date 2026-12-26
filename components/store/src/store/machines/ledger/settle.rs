@@ -41,7 +41,6 @@ fn joined(mut kept: Rows, other: Option<&Rows>) -> Rows {
             kept.machines.push(row.clone());
         }
     }
-    kept.machines.sort_by(|a, b| a.id.cmp(&b.id));
     // A revocation removes a token, also a used one. So an open token that the other side
     // does not have may be used, and only one that is open on both sides is open.
     kept.tokens.retain_mut(|token| {
@@ -116,6 +115,11 @@ impl Settle for MachineTables {
             "enrol_again": once(ended),
             "open_enrollments": tokens.len(),
         })
+    }
+
+    /// The keys and tokens stay out of the file. A Machine without its key enrols again.
+    fn copy(rows: &Rows) -> Result<Value> {
+        Ok(Self::facts(rows))
     }
 
     /// Other tables refer to a Machine, so none is removed.

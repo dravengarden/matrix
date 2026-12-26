@@ -7,7 +7,12 @@
 //! notes each choice before anything changes, with the generation of the ledger's rows,
 //! and has the mark of a doubt before the ledger changes.
 //! `model_tests.rs` has a small domain with all of it.
-use std::path::{Path, PathBuf};
+use std::{
+    fs,
+    io::{ErrorKind, Write as _},
+    os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _},
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Context as _, Result, bail, ensure};
 use rusqlite::Connection;
@@ -40,12 +45,12 @@ const NO_LEDGER: &str = "The ledger that this Controller finds has no such rows.
      moved into a ledger, everything that was written there since is lost. Look for that \
      ledger first.";
 const TO_MAIN: &str = "Goes on with the rows of the main Store. What only the ledger has is \
-     lost; `loses` names it.";
+     lost; `loses` names it. A file keeps both sides as they were.";
 const TO_HOME: &str = "Goes on with the rows of the ledger. What only the main Store has is \
-     lost; `loses` names it.";
+     lost; `loses` names it. A file keeps both sides as they were.";
 
 /// A domain with a choice between both stores. A choice is refused if anything in the rows
-/// has changed since a person has seen them. They are serialized only for that.
+/// has changed since a person has seen them.
 pub(in crate::store) trait Settle: Domain<Rows: serde::Serialize> {
     /// What `join` has to know besides the rows.
     type With: Send + Sync;
@@ -54,14 +59,25 @@ pub(in crate::store) trait Settle: Domain<Rows: serde::Serialize> {
     const AFTER: &'static str;
 
     /// The `kept` rows, with all that protects from the `other` ones, if there are any.
-    /// An error refuses the choice, and nothing has changed: that is the answer as long
-    /// as something in these rows is still running, or its end is not certain.
+    /// Both sides can have different rows of the same ID: the kept one goes on.
+    ///
+    /// An error refuses the choice, and nothing has changed. That is right while work goes
+    /// on that `With` shows and that ends by itself. It is never the answer to what the
+    /// rows say, for example that something in them has begun: nothing can end it while
+    /// the domain is in doubt, and so nobody could ever choose. It goes on as uncertain.
+    /// Call `model_tests::a_choice_always_works` for each domain.
     fn join(kept: Self::Rows, other: Option<&Self::Rows>, with: &Self::With) -> Result<Self::Rows>;
     /// What a person has to know about the rows of one side, without a secret.
     fn facts(rows: &Self::Rows) -> Value;
     /// What was in one of the `sides` and is not in the rows that `join` made of them,
     /// also if it is replaced there.
     fn loses(joined: &Self::Rows, sides: &[&Self::Rows]) -> Value;
+    /// What a person can still read of both sides after the choice, in a file beside the
+    /// ledger. It has to be complete, also what the rows only refer to, but it has no
+    /// secret: then it is `facts`.
+    fn copy(rows: &Self::Rows) -> Result<Value> {
+        Ok(serde_json::to_value(rows)?)
+    }
     /// Give the main Store these rows. They are its own ones, changed and added to. Not
     /// called if `join` has left them as they were.
     fn change_main(
@@ -75,13 +91,13 @@ pub(in crate::store) trait Settle: Domain<Rows: serde::Serialize> {
 
 /// What the ledger has.
 #[derive(PartialEq, serde::Serialize)]
-struct There<Rows> {
+pub(super) struct There<Rows> {
     /// Of the move that brought them.
     generation: String,
     /// The last restore of the file, and whether it is one that nobody has dealt with.
     /// Only for a domain that is in doubt after one.
     restored: Option<(Option<i64>, bool)>,
-    rows: Rows,
+    pub(super) rows: Rows,
 }
 
 /// Both sides, as they are now.
@@ -128,11 +144,35 @@ impl<D: Settle> Both<D> {
     }
 }
 
+/// The directory beside the ledger with what both sides had before each choice. A file
+/// stays until a person removes it.
+const BEFORE: &str = "before-choices";
+
+fn write_copy(home: &Path, name: &str, copy: &Value) -> Result<PathBuf> {
+    let directory = home.join(BEFORE);
+    match fs::DirBuilder::new().mode(0o700).create(&directory) {
+        Err(error) if error.kind() != ErrorKind::AlreadyExists => return Err(error.into()),
+        _ => {}
+    }
+    let path = directory.join(name);
+    let mut options = fs::File::options();
+    let mut file = options
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)?;
+    file.write_all(&serde_json::to_vec(copy)?)?;
+    file.sync_all()?;
+    fs::File::open(&directory)?.sync_all()?;
+    fs::File::open(home)?.sync_all()?;
+    Ok(path)
+}
+
 /// The key in `settings` of the last choice. The name of the domain follows.
 const CHOICE: &str = "home_domain_choice:";
 
 /// Call it in a transaction. `home` is the directory of the file.
-fn in_ledger<D: Domain>(tx: &Connection, home: &Path) -> Result<Option<There<D::Rows>>> {
+pub(super) fn in_ledger<D: Domain>(tx: &Connection, home: &Path) -> Result<Option<There<D::Rows>>> {
     if !has::<D>(tx)? {
         return Ok(None);
     }
@@ -214,7 +254,7 @@ impl Store {
     }
 
     /// What a person has chosen last: the side, the generation of the ledger's rows,
-    /// `accept` and the time. It says nothing about whether the choice was completed.
+    /// `accept`, the time, and in `both_sides` the file with the rows from before. It says nothing about whether the choice was completed.
     pub(in crate::store) async fn last_choice<D: Settle>(&self) -> Result<Option<Value>> {
         let StorageBackend::Sqlite(db) = &self.backend else {
             return Ok(None);
@@ -272,12 +312,23 @@ impl Store {
             "the ledger has these {} and is not open, so they cannot be removed there",
             D::NAME
         );
-        let choice = json!({
+        let mut choice = json!({
             "keep": keep,
             "generation": both.home.as_ref().map(|home| &home.generation),
             "accept": accept,
             "at_ms": chrono::Utc::now().timestamp_millis(),
         });
+        // Without rows in a ledger nothing is dropped.
+        if let Some((there, home)) = both.home.as_ref().zip(D::place(self).looked()) {
+            let mut copy = choice.clone();
+            copy["domain"] = D::NAME.into();
+            copy["main"] = D::copy(&both.main)?;
+            copy["home"] = D::copy(&there.rows)?;
+            let name = format!("{}-{}.json", D::NAME, uuid::Uuid::new_v4());
+            let write = spawn_blocking(move || write_copy(&home, &name, &copy));
+            let path = write.await?.context("keep a copy of both sides")?;
+            choice["both_sides"] = path.display().to_string().into();
+        }
         self.note_choice::<D>(choice).await?;
         *place = match keep {
             Keep::Main => {
