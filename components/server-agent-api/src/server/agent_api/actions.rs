@@ -932,15 +932,14 @@ async fn start_call(
         operation: operation.to_owned(),
     };
     if action == "review.start" && args["purpose"] == "view_release" {
-        let Some(call) = super::super::managed_calls::release::action(&args, operation) else {
+        let Some(reply) = super::super::managed_calls::release::dispatch(
+            state, meta, ledger, &args, operation, &origin,
+        )
+        .await
+        else {
             return refuse("view release requires only a full commit").value();
         };
-        return call_result(
-            super::super::managed_calls::dispatch_calls_with_options(
-                state, meta, ledger, call, &origin, false,
-            )
-            .await,
-        );
+        return call_result(reply);
     }
     let mut args = args;
     let selected = match select_agent(state, meta, action, &mut args).await {

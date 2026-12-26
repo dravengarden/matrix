@@ -21,12 +21,17 @@ pub(super) struct CallAdmissionCtx<'a> {
 }
 
 impl<'a> CallAdmissionCtx<'a> {
-    pub(super) fn new(origin: &'a CallOrigin, requested: &'a str, ask: bool) -> Self {
+    pub(super) fn new(
+        origin: &'a CallOrigin,
+        requested: &'a str,
+        ask: bool,
+        request: &Request,
+    ) -> Self {
         Self {
             origin,
             requested,
             ask,
-            call_id: cowboy::model::short_id::mint_m("call"),
+            call_id: super::super::release::mint_call_id(request),
         }
     }
 }
@@ -1082,12 +1087,12 @@ mod skills_routing_tests {
             ("antigravity", "gemini-neon-xhigh", "gemini-4-neon", "xhigh"),
         ] {
             let runnable = json!([{"id":id,"values":{"model":model,"reasoning_effort":effort,"effort":effort}}]);
-            let ctx = CallAdmissionCtx::new(&origin, provider, false);
             for purpose in ["review", "design_review", "analysis"] {
                 let request = serde_json::from_value(json!({
                     "schema":1,"request_id":"policy","purpose":purpose,"instruction":"Check the change",
                     "context":{"scope":"current-worktree"},"access":"read-only","conversation":{"mode":"fresh"}
                 })).unwrap();
+                let ctx = CallAdmissionCtx::new(&origin, provider, false, &request);
                 let mut target = agent_tools::CallTarget {
                     agent: provider.into(),
                     preset: None,

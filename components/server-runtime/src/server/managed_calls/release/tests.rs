@@ -9,7 +9,7 @@ pub(super) fn fixture() -> Claim {
         tree: "b".repeat(40),
         base: "c".repeat(40),
         parent: "session".into(),
-        call: "call".into(),
+        call: "viewcall-fixture".into(),
         requester: "claude-code".into(),
         provider: "codex".into(),
         preset: "astra-6-3-medium".into(),
@@ -202,19 +202,18 @@ fn signer_review_7_generic_label_is_not_a_release() {
         "labels":{"release_commit":"a".repeat(40)}
     })).unwrap()).unwrap();
     let dedicated = fixed(&"a".repeat(40), "review").unwrap();
-    let persisted = Request::parse(&serde_json::to_vec(&dedicated).unwrap()).unwrap();
-    assert!(requested(&persisted));
-    let mut generic = persisted.clone();
-    generic.view_release = None;
-    assert!(!requested(&generic));
-    assert_ne!(generic.digest(), dedicated.digest());
-    let gateway = Action::Start {
-        provider: "auto".into(),
-        request: Box::new(persisted),
-        wait_ms: 0,
-        preset: None,
-    };
-    assert!(gateway.validate().is_err());
+    assert!(!requested(&dedicated));
+    let mut r = record(&fixture()).unwrap();
+    r.call_id = mint_call_id(&dedicated);
+    assert!(!recorded(&r));
+    ADMISSION.sync_scope(dedicated.digest(), || {
+        assert!(requested(&dedicated));
+        assert!(!requested(&ordinary));
+        r.call_id = mint_call_id(&dedicated);
+    });
+    let restored: Record = serde_json::from_slice(&serde_json::to_vec(&r).unwrap()).unwrap();
+    assert!(recorded(&restored));
+    assert!(!requested(&dedicated));
     assert!(!requested(&ordinary));
     assert!(independent_presets(&ordinary, "codex", &mut json!([])).is_ok());
 }

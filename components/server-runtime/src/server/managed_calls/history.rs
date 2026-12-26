@@ -606,7 +606,7 @@ pub async fn round_documents(
     record: &Record,
     request: &Request,
 ) -> Result<Vec<ContextDocument>, &'static str> {
-    let release = super::release::requested(request);
+    let release = super::release::recorded(record);
     if request.context.sessions.is_empty() && !release {
         return Ok(Vec::new());
     }

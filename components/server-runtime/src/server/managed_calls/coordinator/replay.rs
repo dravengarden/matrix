@@ -39,6 +39,9 @@ fn same_request(
 /// format between `Text` and the fixed review schema; accept that exact flip
 /// while still requiring every caller-supplied field to match.
 fn digest_matches(original: &Record, requested: &str, request: &Request) -> bool {
+    if super::super::release::recorded(original) != super::super::release::requested(request) {
+        return false;
+    }
     if original.request_digest == request.digest() {
         return true;
     }
