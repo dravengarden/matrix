@@ -1066,7 +1066,7 @@ async fn one_refused_session_does_not_stop_the_others() {
     let failed = faults::failing_at("after the purge commit", purge(&store, &ledger));
     assert!(failed.await.is_err());
     let unreadable = |tx: &Tx<'_>| {
-        let row = "INSERT INTO core_purge_sessions VALUES('a-kept',1,'d',1,'{\"new\":1}',1)";
+        let row = "INSERT INTO core_purge_sessions VALUES('a-kept',1,'d',1,'{\"new\":1}',1,NULL)";
         Ok(tx.execute(row, [])?)
     };
     ledger.core(WriteClass::Control, unreadable).await.unwrap();

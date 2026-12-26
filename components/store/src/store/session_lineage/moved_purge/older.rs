@@ -17,10 +17,8 @@ pub(super) fn close(tx: &Tx<'_>, session: &str, now_ms: i64) -> Result<Value> {
     let actor = format!("{ACTOR}{session}");
     let there = "SELECT 1 FROM actors WHERE actor=? AND actor NOT IN (SELECT actor FROM deleted)";
     let there: Option<i64> = tx.query_row(there, [&actor], |row| row.get(0)).optional()?;
-    let unfinished = match there {
-        Some(_) => tx.end_stale_actor(&actor)?,
-        None => Default::default(),
-    };
+    let unfinished = there.map(|_| tx.end_stale_actor(&actor)).transpose()?;
+    let unfinished = unfinished.unwrap_or_default();
     let mut items = Vec::new();
     for id in session_rows::item_ids(tx, session)? {
         // The Object of a large text can be younger than what was restored.
