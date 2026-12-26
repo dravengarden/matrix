@@ -146,7 +146,7 @@ impl ReadQuery for Metric {
         #[cfg(target_os = "linux")]
         if let Some(obs) = &mut ctx.observation {
             obs.start("metric", metric);
-            obs.input["total"] = obs.cell(
+            obs.input["total"] = obs.total(
                 total.as_ref(),
                 data.excluded(&families, bounds),
                 Some(&seed),

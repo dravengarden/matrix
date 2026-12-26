@@ -92,16 +92,23 @@ impl Observation {
         self.input = json!({"tag":tag,"metric":metric(m),"remaining":POINT_LIMIT});
     }
 
-    pub(in crate::server::evals) fn cell(
+    // Session exclusions come from the scan, independently of fold completion.
+    pub(in crate::server::evals) fn total(
         &mut self,
         cell: Option<&Aggregate>,
         excluded: u64,
         random: Option<&str>,
     ) -> Value {
-        let Some(cell) = cell else {
-            self.left = 0;
-            return Value::Null;
-        };
+        let mut total = json!({"excluded":excluded});
+        total["cell"] = cell.map_or(Value::Null, |cell| self.cell(cell, random));
+        total
+    }
+
+    pub(in crate::server::evals) fn cell(
+        &mut self,
+        cell: &Aggregate,
+        random: Option<&str>,
+    ) -> Value {
         if cell.clusters.len() > 4096 || !self.reserve(64 + 48 * cell.clusters.len()) {
             self.left = 0;
             return Value::Null;
@@ -139,8 +146,7 @@ impl Observation {
             }
             units.push(unit);
         }
-        let mut value =
-            json!({"events":cell.n_events,"missing":cell.measure_absent,"excluded":excluded});
+        let mut value = json!({"events":cell.n_events,"missing":cell.measure_absent});
         value["units"] = Value::Array(units);
         if let Some(text) = random {
             value["seed"] = seed(text);
@@ -159,7 +165,7 @@ impl Observation {
                 break;
             }
             let random = series.map(|(seed, hash)| format!("{seed}|{hash}|{at}"));
-            buckets.push(json!({"at":at,"cell":self.cell(Some(cell),0,random.as_deref())}));
+            buckets.push(json!({"at":at,"cell":self.cell(cell,random.as_deref())}));
         }
         Value::Array(buckets)
     }

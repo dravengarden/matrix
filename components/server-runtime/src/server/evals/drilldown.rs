@@ -279,7 +279,7 @@ fn breakdown(
             if let Some(obs) = &mut ctx.observation
                 && obs.reserve(32 + value.as_ref().map_or(0, String::len))
             {
-                let item = json!({"value":value,"cell":obs.cell(Some(cell),0,Some(&seed))});
+                let item = json!({"value":value,"cell":obs.cell(cell,Some(&seed))});
                 obs.input["strata"].as_array_mut().unwrap().push(item);
             }
             estimate(metric, Some(cell), 0, &mut ctx.budget, &seed)

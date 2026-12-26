@@ -169,8 +169,8 @@ impl Overview {
                 .collect();
             let score = json!({"metric":observation::metric(metric),"domain":d.domain,"version":d.version,"role":d.role,
                 "unit":d.unit,"direction":d.direction,"lifecycle":d.lifecycle,"updated":updated,
-                "current":obs.cell(total.as_ref(),excluded,Some(&seed)),
-                "previous":obs.cell(baseline.as_ref(),data.excluded(&families,previous),Some(&format!("{seed}|previous"))),
+                "current":obs.total(total.as_ref(),excluded,Some(&seed)),
+                "previous":obs.total(baseline.as_ref(),data.excluded(&families,previous),Some(&format!("{seed}|previous"))),
                 "seed":observation::seed(&format!("{seed}|delta"))});
             obs.input["scores"].as_array_mut().unwrap().push(score);
         }

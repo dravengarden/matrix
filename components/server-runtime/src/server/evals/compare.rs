@@ -236,12 +236,12 @@ impl ReadQuery for Compare {
         #[cfg(target_os = "linux")]
         if let Some(mut obs) = ctx.observation.take() {
             obs.start("compare", metric);
-            obs.input["a"] = obs.cell(
+            obs.input["a"] = obs.total(
                 a_cell.as_ref(),
                 data.excluded(&families, self.a.bounds()),
                 Some(&format!("{seed}|a")),
             );
-            obs.input["b"] = obs.cell(
+            obs.input["b"] = obs.total(
                 b_cell.as_ref(),
                 data.excluded(&families, self.b.bounds()),
                 Some(&format!("{seed}|b")),
