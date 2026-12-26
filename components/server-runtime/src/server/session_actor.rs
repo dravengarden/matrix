@@ -400,7 +400,10 @@ impl RustActor for SessionActor {
         };
         if let ActorInput::Command(Command::Widget(write)) = input {
             write.check(db)?;
-            crate::store::session_widgets::home::check_documents(db, &self.cas, id)?;
+            // Clear advances the generation without reading any of the old documents.
+            if !matches!(write.action, widgets::Action::Clear) {
+                crate::store::session_widgets::home::check_documents(db, &self.cas, id)?;
+            }
             if let Some(submit) = write.submit() {
                 return self.facts(db, call, &ActorInput::Command(submit));
             }
