@@ -4606,12 +4606,16 @@ back. Its row in `sessions` still has the owner and the Machine.
   no credential is erased. The recovery of revocations asks again by itself.
 - A controller without this rule cannot read such a plan. It refuses to go on with that
   revocation, and the account stays off.
-- A revocation is refused while an advance to the account is pending. An actor must not
-  begin one until that advance is seen here as well.
+- A session with a pending advance to the account counts as one with unknown agents: the
+  account is off at once, and the revocation goes on after the advance has ended. An advance
+  that has not reached the Machine cannot go forward any more, only end as aborted. One that
+  has goes on to its commit, and its new agent is stopped. An actor must not begin an
+  advance until that is seen here as well.
 - Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::an_agent_that_only_the_ledger_knows_is_in_the_plan_and_is_stopped`
 - Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::a_moved_session_without_agents_has_the_one_of_its_row`
 - Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::a_closed_ledger_stops_the_account_at_once_and_ends_the_revocation_later`
 - Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::a_session_with_unknown_agents_keeps_the_revocation_open`
+- Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::a_pending_change_to_the_account_stops_it_at_once_and_ends_the_revocation_later`
 - Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::a_session_whose_agents_are_here_gives_the_same_plan`
 
 ##### The actor `notices:<session>`

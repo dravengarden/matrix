@@ -17,7 +17,10 @@ use crate::{
     session_binding,
     session_details::{Details, rows},
     session_rows::{SessionTables, Tx},
-    store::{Store, fixtures},
+    store::{
+        Store, fixtures,
+        session_agents::advance::{AgentRef, ExitProof, Target},
+    },
 };
 
 const OWNER: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -236,12 +239,13 @@ async fn plan_of(store: &Store) -> Plan {
     receipt.unwrap().unwrap().revocation.unwrap()
 }
 
-async fn has_unknown_agents(store: &Store) -> bool {
+/// Whether the report says this about `OTHER`.
+async fn is_missing(store: &Store, kind: &str) -> bool {
     let readiness = store.provider_revocation_readiness(OWNER, "revoke").await;
     let missing = readiness.unwrap().missing;
     missing
         .iter()
-        .any(|one| one.kind == "session_agents" && one.target == OTHER)
+        .any(|one| one.kind == kind && one.target == OTHER)
 }
 
 /// The only agent of `NAMED` has ended, with all that it started.
@@ -308,14 +312,14 @@ async fn a_closed_ledger_stops_the_account_at_once_and_ends_the_revocation_later
     // What is known stops, but it is not the end.
     stop_named(&store, &account).await;
     store.find_revoked_agents(OWNER, "revoke").await.unwrap();
-    assert!(has_unknown_agents(&store).await);
+    assert!(is_missing(&store, "session_agents_unreadable").await);
     let complete = || store.complete_provider_revocation(OWNER, "revoke");
     assert!(!complete().await.unwrap());
 
     let open = ledger(dir, false);
     store.connect_moved_agents(&open);
     store.find_revoked_agents(OWNER, "revoke").await.unwrap();
-    assert!(!has_unknown_agents(&store).await);
+    assert!(!is_missing(&store, "session_agents_unreadable").await);
     let whole = plan_of(&store).await;
     assert_eq!(plan(&whole), [(NAMED, vec![1]), (OTHER, vec![2])]);
     assert!(complete().await.unwrap());
@@ -356,12 +360,96 @@ async fn a_session_with_unknown_agents_keeps_the_revocation_open() {
         assert_eq!(plan(&begun), [(NAMED, vec![1])]);
         assert_eq!(begun.agents_unknown, [OTHER]);
         store.find_revoked_agents(OWNER, "revoke").await.unwrap();
-        assert!(has_unknown_agents(&store).await, "{damage}");
+        assert!(
+            is_missing(&store, "session_agents_unreadable").await,
+            "{damage}"
+        );
         change(repair).await.unwrap();
         store.find_revoked_agents(OWNER, "revoke").await.unwrap();
         let whole = plan_of(&store).await;
         assert_eq!(plan(&whole), [(NAMED, vec![1]), (OTHER, vec![2])]);
         assert!(whole.agents_unknown.is_empty());
+    }
+}
+
+/// `OTHER` is about to get an agent of the account. It stops first, and the revocation
+/// ends after the change has ended.
+#[tokio::test]
+async fn a_pending_change_to_the_account_stops_it_at_once_and_ends_the_revocation_later() {
+    for asked in [false, true] {
+        let (_dir, store, account) = main_store().await;
+        let key = SessionAgentKey::new(OTHER, 1);
+        let from = fixtures::session(OTHER);
+        let from = AgentRef {
+            agent_no: 1,
+            provider: from.provider,
+            provider_account_id: from.provider_account_id.as_str().into(),
+        };
+        let to = AgentRef {
+            agent_no: 2,
+            provider: "claude-code".into(),
+            provider_account_id: account.as_str().into(),
+        };
+        store
+            .plan_agent_advance(&key, "change", &from, &to)
+            .await
+            .unwrap();
+        let phase = |from, to, proof| {
+            let (store, key) = (&store, &key);
+            async move {
+                store
+                    .phase_agent_advance(key, "change", from, to, proof)
+                    .await
+            }
+        };
+        if asked {
+            phase("planned", "stop_requested", None).await.unwrap();
+        }
+
+        let begun = revoke(&store, &account).await.unwrap();
+        assert_eq!(plan(&begun), [(NAMED, vec![1])]);
+        assert_eq!(begun.agents_unknown, [OTHER]);
+        let accounts = store.provider_accounts(OWNER).await.unwrap().accounts;
+        assert!(accounts.iter().all(|one| !one.enabled && one.revoking));
+        stop_named(&store, &account).await;
+        store.find_revoked_agents(OWNER, "revoke").await.unwrap();
+        assert!(is_missing(&store, "session_agent_change_pending").await);
+        let complete = || store.complete_provider_revocation(OWNER, "revoke");
+        assert!(!complete().await.unwrap());
+
+        let expected = if asked {
+            // The Machine may have its new agent already. That one has to stop.
+            let proof = ExitProof {
+                tree_exited: true,
+                stops_settled: true,
+                admission_released: true,
+            };
+            let advanced = phase("stop_requested", "machine_advanced", Some(&proof));
+            advanced.await.unwrap();
+            let target = Target {
+                identity: to,
+                version: "1".into(),
+                digest: "d".into(),
+                auth_generation: Some(1),
+                behavior: None,
+                preferences: serde_json::json!({}),
+                binding: None,
+                native: None,
+            };
+            let committed = store.commit_agent_advance(&key, "change", &target);
+            committed.await.unwrap();
+            vec![(NAMED, vec![1]), (OTHER, vec![2])]
+        } else {
+            // Nothing was asked of the Machine, so nothing is.
+            phase("planned", "stop_requested", None).await.unwrap_err();
+            phase("planned", "aborted", None).await.unwrap();
+            vec![(NAMED, vec![1])]
+        };
+        store.find_revoked_agents(OWNER, "revoke").await.unwrap();
+        let whole = plan_of(&store).await;
+        assert_eq!(plan(&whole), expected);
+        assert!(whole.agents_unknown.is_empty());
+        assert_eq!(complete().await.unwrap(), !asked);
     }
 }
 

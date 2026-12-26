@@ -34,11 +34,15 @@ impl Store {
             .revocation
             .as_ref()
             .context("revocation_plan_missing")?;
-        let unknown = plan.agents_unknown.iter().map(|session| Missing {
-            kind: "session_agents",
-            target: session.clone(),
-        });
-        let mut missing: Vec<_> = unknown.collect();
+        let mut missing = Vec::new();
+        for session in &plan.agents_unknown {
+            missing.push(Missing {
+                kind: self
+                    .why_agents_are_unknown(session, &receipt.account_id)
+                    .await?,
+                target: session.clone(),
+            });
+        }
         for target in &plan.sessions {
             missing.extend(agent_session_missing(self, owner, operation, &receipt, target).await?);
         }

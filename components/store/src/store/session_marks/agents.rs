@@ -34,6 +34,12 @@ impl Moved {
         self.there.get(session).map(|(_, agents)| agents.as_slice())
     }
 
+    /// Something changes the agents of this session, so nobody can say them yet.
+    pub(in crate::store) fn leave_open(&mut self, session: String) {
+        self.there.remove(&session);
+        self.unknown.insert(session);
+    }
+
     /// Whether the main Store has them.
     pub(in crate::store) fn is_here(&self, session: &str) -> bool {
         !self.there.contains_key(session) && !self.unknown.contains(session)

@@ -545,18 +545,15 @@ impl Store {
                 && registry.accounts.iter().any(|account| &account.id == id && account.revoking) {
                 return Ok(MutationResult::Invalid("account_revoking"));
             }
-            if let Change::BeginRevocation { id } = &input.change {
-                // The advance plan owns forward-only activation. Refuse a new
-                // capture of its target until that durable operation settles.
-                let targets: Vec<serde_json::Value> = sql::query_scalar("SELECT a.to_agent FROM session_agent_advances a JOIN sessions s ON s.id=a.session_id WHERE COALESCE(s.owner_user_id,CASE WHEN s.required_policy_schema=1 THEN 'local' END)=$1 AND a.phase NOT IN ('committed','aborted')").bind(owner).fetch_all(&mut *tx).await?;
-                if targets.iter().any(|target| target["provider_account_id"] == id.as_str()) {
-                    return Ok(MutationResult::Invalid("session_agent_advance_pending"));
-                }
-            }
             // After the lock of the registry, so that no agent changes there any more.
-            let moved = if matches!(input.change, Change::BeginRevocation { .. }) {
+            let moved = if let Change::BeginRevocation { id } = &input.change {
                 let known = format!("{KNOWN} WHERE COALESCE(s.owner_user_id,CASE WHEN s.required_policy_schema=1 THEN 'local' END)=$1");
-                self.moved_agents(sql::query_as(&known).bind(owner).fetch_all(&mut *tx).await?).await
+                let mut moved = self.moved_agents(sql::query_as(&known).bind(owner).fetch_all(&mut *tx).await?).await;
+                // An advance only goes forward once its Machine was asked. The account is off
+                // now, and the agents of the session are known when the advance has ended.
+                let pending = sql::query_as(revocation::unknown_agents::ADVANCES).bind(owner).fetch_all(&mut *tx).await?;
+                revocation::unknown_agents::to_account(pending, id).for_each(|session| moved.leave_open(session));
+                moved
             } else { Moved::default() };
             let account_id = match registry.apply(&input.change) {
                 Ok(id) => id, Err(code) => return Ok(MutationResult::Invalid(code)),

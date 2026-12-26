@@ -19,7 +19,7 @@ pub mod login_stops;
 mod moved_tests;
 mod readiness;
 pub mod remote_wipes;
-mod unknown_agents;
+pub(super) mod unknown_agents;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
@@ -112,7 +112,7 @@ pub struct Plan {
     /// must be wiped (targets are fixed when the vault is wiped).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub portable_credentials: bool,
-    /// Sessions whose agents could not be read yet. The account is off, but nothing of
+    /// Sessions whose agents could not be read yet, or are about to change. The account is off, but nothing of
     /// it is erased or completed until
     /// [`Store::find_revoked_agents`](crate::store::Store::find_revoked_agents) has them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -355,7 +355,7 @@ async fn switch_back_refuses_retired_target_captured_by_pending_revocation() {
     );
     assert!(store.pending_agent_advances().await.unwrap().is_empty());
     // Reverse the interleaving: once the target activation is durably planned,
-    // a new revocation cannot capture stale retirement evidence.
+    // a new revocation cannot capture stale retirement evidence: it waits.
     let (_dir, store, account) = retired_revocation_fixture("sqlite::memory:", true, false).await;
     let to = AgentRef {
         provider_account_id: account.as_str().into(),
@@ -376,10 +376,12 @@ async fn switch_back_refuses_retired_target_captured_by_pending_revocation() {
         )
         .await
         .unwrap();
-    assert_eq!(
-        outcome,
-        super::MutationResult::Invalid("session_agent_advance_pending")
-    );
+    let super::MutationResult::Applied(receipt) = outcome else {
+        panic!("{outcome:?}")
+    };
+    let plan = receipt.revocation.unwrap();
+    assert!(plan.sessions.is_empty());
+    assert_eq!(plan.agents_unknown, ["retired"]);
 }
 
 #[cfg(test)]

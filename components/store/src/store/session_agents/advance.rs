@@ -105,6 +105,15 @@ macro_rules! journal {
         async fn $phase(tx: &mut sqlx::Transaction<'_, $db>, key: &SessionAgentKey, op:&str, from:&str, to:&str, receipt:Option<&ExitProof>, machine_receipt:Option<&Value>) -> Result<()> {
             let allowed = matches!((from,to), ("planned","stop_requested"|"aborted")|("stop_requested","machine_advanced"|"abort_requested")|("abort_requested","machine_advanced"|"aborted"));
             ensure!(allowed, "invalid advance transition");
+            if to=="stop_requested" {
+                // Nothing was asked of the Machine yet. It would start an agent of an
+                // account that is off, so this advance can only be aborted.
+                let row: (Option<String>,Value)=sql::query_as("SELECT COALESCE(s.owner_user_id,CASE WHEN s.required_policy_schema=1 THEN 'local' END),a.to_agent FROM session_agent_advances a JOIN sessions s ON s.id=a.session_id WHERE a.session_id=$1 AND a.operation_id=$2").bind(key.session_id()).bind(op).fetch_one(&mut **tx).await?;
+                let (owner,target)=row;
+                let registry:Option<String>=sql::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1").bind(owner).fetch_optional(&mut **tx).await?;
+                let registry:crate::store::provider_accounts::Registry=registry.map_or(Ok(Default::default()),|value| serde_json::from_str(&value))?;
+                ensure!(!registry.accounts.iter().any(|account| account.revoking && target["provider_account_id"]==account.id.as_str()),"target account revocation pending");
+            }
             ensure!(to!="machine_advanced" || receipt.is_some_and(ExitProof::complete), "incomplete exit proof");
             let mut receipt=receipt.map(serde_json::to_value).transpose()?;
             if let (Some(value),Some(machine))=(&mut receipt,machine_receipt) { value["machine_receipt"]=machine.clone(); }
@@ -164,7 +173,9 @@ macro_rules! journal {
                 let operations: Vec<(String,String)>=sql::query_as("SELECT operation_id,result FROM provider_account_operations WHERE owner_user_id=$1").bind(&owner).fetch_all(&mut **tx).await?;
                 for (operation,receipt) in operations {
                     let mut receipt: crate::store::provider_accounts::Receipt=serde_json::from_str(&receipt)?;
-                    ensure!(receipt.revocation_completed || receipt.account_id.as_str()!=to.provider_account_id || receipt.revocation.is_none(), "target account revocation pending");
+                    // The revocation came later and waits for the end of this advance.
+                    let waits=receipt.revocation.as_ref().is_some_and(|plan| plan.agents_unknown.iter().any(|id| id==key.session_id()));
+                    ensure!(waits || receipt.revocation_completed || receipt.account_id.as_str()!=to.provider_account_id || receipt.revocation.is_none(), "target account revocation pending");
                     if !receipt.revocation_completed && receipt.account_id.as_str()==from.provider_account_id && receipt.revocation.as_ref().is_some_and(|plan| plan.sessions.iter().any(|target| target.session_id==key.session_id() && target.agent_nos.contains(&from.agent_no))) {
                         // The agents of the other ones can be in the ledger.
                         if let Some(plan)=&mut receipt.revocation { plan.sessions.retain(|target| target.session_id==key.session_id()); }
