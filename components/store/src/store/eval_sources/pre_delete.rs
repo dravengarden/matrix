@@ -15,7 +15,7 @@ async fn project_session_before_delete(store: &Store, session: &str) -> Result<C
     loop {
         // Keep the projector's query and ledger futures out of the
         // persistence worker's Clear and purge futures, even in mode off.
-        let progress = Box::pin(store.project_eval_session_batch(session, None)).await?;
+        let progress = Box::pin(store.project_eval_session(session, None, true)).await?;
         if !progress.more {
             return Ok(progress.checkpoint);
         }
@@ -27,6 +27,8 @@ async fn project_session_before_delete(store: &Store, session: &str) -> Result<C
 #[derive(Default)]
 pub(in crate::store) struct Prepared {
     evals: Checkpoint,
+    /// The last turn whose cache fact is kept, where the transaction cannot do it.
+    facts_until: Option<u64>,
     moved: Option<Leaving>,
 }
 
@@ -40,11 +42,11 @@ impl Prepared {
     /// Nothing is known of a transcript that nobody can read.
     fn lost() -> Self {
         Self {
-            evals: None,
             moved: Some(Leaving {
                 last_turn: None,
                 children: Children::default(),
             }),
+            ..Self::default()
         }
     }
 
@@ -64,6 +66,14 @@ async fn last_turn(rows: &mut Transcript<'_>) -> Result<Option<u64>> {
     Ok(rows.outline(&last).await?.pop().map(|row| row.seq))
 }
 
+/// The facts are in another file, so they must be there before the transaction
+/// that deletes their source.
+async fn keep_facts(store: &Store, session: &str) -> Result<Option<u64>> {
+    let last = last_turn(&mut store.transcript(session).await?).await?;
+    store.project_missing_turns(session).await?;
+    Ok(last)
+}
+
 async fn prepare(store: &Store, session: &str, evals: bool) -> Result<Prepared> {
     let evals = if evals {
         project_session_before_delete(store, session).await?
@@ -71,7 +81,12 @@ async fn prepare(store: &Store, session: &str, evals: bool) -> Result<Prepared> 
         None
     };
     if !store.transcript_moved(session).await? {
-        return Ok(Prepared { evals, moved: None });
+        let facts_until = keep_facts(store, session).await?;
+        return Ok(Prepared {
+            evals,
+            facts_until,
+            moved: None,
+        });
     }
     store.project_missing_turns(session).await?;
     let segments = store.agent_segments(session).await?;
@@ -82,6 +97,7 @@ async fn prepare(store: &Store, session: &str, evals: bool) -> Result<Prepared> 
     };
     Ok(Prepared {
         evals,
+        facts_until: None,
         moved: Some(moved),
     })
 }
@@ -149,7 +165,13 @@ macro_rules! pre_delete {
             evals: bool,
         ) -> Result<bool> {
             let last = match Store::transcript_in(&mut **tx, session).await? {
-                Within::Here(mut rows) if evals => last_turn(&mut rows).await?,
+                Within::Here(mut rows) if evals || !$postgres => {
+                    let last = last_turn(&mut rows).await?;
+                    if !$postgres && last > prepared.and_then(|ready| ready.facts_until) {
+                        return Ok(false);
+                    }
+                    last
+                }
                 Within::Here(_) => return Ok(true),
                 Within::Moved => match prepared.and_then(|ready| ready.moved.as_ref()) {
                     Some(moved) => moved.last_turn,
