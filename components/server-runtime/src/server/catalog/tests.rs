@@ -374,7 +374,7 @@ async fn an_interrupted_move_leaves_all_rows_or_none() {
         assert_eq!(ledger_rows(dir), before, "{point}");
         assert_eq!(moved(dir), record, "{point}");
         assert_eq!(
-            ledger_format::inspect(&state(dir)),
+            ledger_format::inspect_as(&state(dir), FORMAT),
             LedgerState::InUse(FORMAT)
         );
     }

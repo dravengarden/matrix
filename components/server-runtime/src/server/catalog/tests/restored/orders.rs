@@ -34,6 +34,9 @@ async fn before(dir: &Path, to: DomainPlace) -> (Store, OpenedHomeAdmission) {
     let store = store(dir).await;
     sequence::seed(&store).await.unwrap();
     store.migrate().await.unwrap();
+    // The only table that the seed leaves empty.
+    let replaced = "INSERT INTO agent_replacements VALUES(?,'op','digest','{}')";
+    main(dir).execute(replaced, [OWNER]).unwrap();
     let home = started(dir, &store).await;
     if to == DomainPlace::Main {
         move_to_home(dir, &store, &home).await;
