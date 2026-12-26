@@ -579,6 +579,16 @@ impl Controller for HubController {
         store.upsert_wakeup(session, 1, text).await.unwrap();
     }
 
+    async fn store_overdue_draft(&self, session: &str, text: &str) {
+        let store = self.fixture.state.store.as_ref().unwrap();
+        let drafts = serde_json::json!([{
+            "id": format!("late-{session}"), "text": text,
+            "schedule": {"fire_at_ms": 1, "delivery": "back"},
+        }]);
+        let change = format!("UPDATE sessions SET drafts='{drafts}' WHERE id='{session}'");
+        store.execute_for_test(&change).await.unwrap();
+    }
+
     async fn set_timers(&self, session: &str, at_ms: i64) {
         let state = &self.fixture.state;
         let store = state.store.as_ref().unwrap();

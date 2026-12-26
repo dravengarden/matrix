@@ -2215,6 +2215,9 @@ async fn an_agent_releases_no_delivery_hold() {
         (state.hub).publish_delivery_hold(session, Some("stop".into()));
         let input = json!({"session_id": session, "operation": "stop"});
         denied_before_reservation(state, &parent, "queue.release_hold", &input).await;
+        // Nor the automatic prompts that wait for the owner.
+        let input = json!({"session_id": session, "automatic_prompts": [1]});
+        denied_before_reservation(state, &parent, "queue.release_hold", &input).await;
         let hold = state.hub.delivery_hold(session);
         assert_eq!(hold.as_deref(), Some("stop"), "{session}");
     }

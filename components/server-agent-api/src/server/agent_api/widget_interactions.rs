@@ -929,6 +929,22 @@ mod tests {
         fn open_transfers(&self) -> anyhow::Result<Vec<(String, String)>> {
             unreachable!()
         }
+
+        fn held_prompts<'a>(
+            &'a self,
+            _: &'a str,
+        ) -> matrix_codeact_runtime::BoxFuture<'a, anyhow::Result<Vec<actor_commands::HeldPrompts>>>
+        {
+            unreachable!()
+        }
+
+        fn release_prompts<'a>(
+            &'a self,
+            _: &'a str,
+            _: Vec<i64>,
+        ) -> matrix_codeact_runtime::BoxFuture<'a, anyhow::Result<()>> {
+            unreachable!()
+        }
     }
 
     /// A click in a session of an actor goes to the actor under its own message ID,

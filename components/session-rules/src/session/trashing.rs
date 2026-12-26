@@ -6,6 +6,11 @@ use super::{Command, Event, Item, Kind, Origin, Refusal, Release, Turn};
 type Done = Result<(), Refusal>;
 
 impl Turn<'_> {
+    pub(super) fn close(&mut self, on: bool) -> Done {
+        self.s.trash.closing = on;
+        Ok(())
+    }
+
     pub(super) fn refuse_trashed(&self) -> Done {
         if self.s.change().is_some() {
             return Err(Refusal::Stays(trash::Refusal::Changing));

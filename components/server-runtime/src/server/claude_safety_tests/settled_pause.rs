@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use super::hub::HubController;
 use super::machine::Machine;
-use super::moved_session::owner;
+use super::moved_session::{PROVIDER, owner};
 use super::released_hold::idle;
 use super::{Controller as _, End};
 use crate::acp::AgentCommand;
@@ -26,6 +26,7 @@ use crate::server::client_commands::{refuse_command, settled_pause};
 use crate::server::client_ws;
 use crate::superagent::{DispatchContext, PROMPT_PREFIX};
 
+const CLAUDE: &str = "claude-code";
 /// Its worker sleeps.
 const ASLEEP: &str = "asleep";
 /// Its worker is idle: a person has sent one prompt past the pause.
@@ -33,10 +34,23 @@ const RUNS: &str = "runs";
 
 /// Settled sessions with an empty queue, as they are after the next start.
 async fn settled(dir: &Path, machine: &Machine, sessions: &[&str]) -> HubController {
+    settled_of(CLAUDE, dir, machine, sessions).await
+}
+
+async fn settled_of(
+    provider: &str,
+    dir: &Path,
+    machine: &Machine,
+    sessions: &[&str],
+) -> HubController {
     let controller = HubController::start(dir, machine).await;
     let hub = controller.hub();
     for session in sessions {
-        controller.add_session(session).await;
+        if provider == CLAUDE {
+            controller.add_session(session).await;
+        } else {
+            controller.add_session_of(provider, session).await;
+        }
         let put = |prefix: &str, value: Value| hub.set_setting(format!("{prefix}{session}"), value);
         put(SESSION_QUEUE_PAUSED_PREFIX, json!(true));
         put(SESSION_PAUSE_REASON_PREFIX, json!(PAUSE_MAY_HAVE_BEEN_SENT));
@@ -54,7 +68,11 @@ async fn settled(dir: &Path, machine: &Machine, sessions: &[&str]) -> HubControl
 }
 
 async fn idle_and_asleep(dir: &Path, machine: &Machine) -> HubController {
-    let controller = settled(dir, machine, &[ASLEEP, RUNS]).await;
+    idle_and_asleep_of(CLAUDE, dir, machine).await
+}
+
+async fn idle_and_asleep_of(provider: &str, dir: &Path, machine: &Machine) -> HubController {
+    let controller = settled_of(provider, dir, machine, &[ASLEEP, RUNS]).await;
     person_sends(&controller, machine, RUNS, 1).await;
     assert!(controller.hub().waits_for_person(RUNS));
     controller
@@ -152,7 +170,8 @@ async fn waits_for_a_person(controller: &HubController, machine: &Machine, kind:
 async fn a_wakeup_of_a_settled_session_waits_for_a_person() {
     let directory = tempfile::tempdir().unwrap();
     let machine = Machine::default();
-    let controller = idle_and_asleep(directory.path(), &machine).await;
+    // Claude gets no wakeup of Matrix.
+    let controller = idle_and_asleep_of(PROVIDER, directory.path(), &machine).await;
     for session in [ASLEEP, RUNS] {
         let due = Utc::now().timestamp_millis() + 200;
         let hub = controller.hub();
