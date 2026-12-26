@@ -97,7 +97,7 @@ mod ledger_place;
 pub use in_flight_prompts::{
     InFlightPromptMutation, InFlightPromptOp, PersistedInFlightRow, PersistedInFlightState,
     apply_mutation_to_state, apply_op_to_state, encode_persisted_in_flight_state,
-    parse_persisted_in_flight_state, persisted_in_flight_key,
+    is_settled_attempt, parse_persisted_in_flight_state, persisted_in_flight_key,
 };
 pub use ledger_place::{DomainPlace, Keep, LedgerUnavailable};
 pub mod colocated_binding;

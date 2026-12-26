@@ -11,6 +11,7 @@ use crate::actor_ledger::{Connection, CoreTx};
 use crate::delivery_origin::{DeliveryOrigin, compute_dispatch_origin};
 use crate::model::QueuedMessage;
 use crate::session_rows::SessionTables;
+use crate::store::is_settled_attempt;
 
 /// A prompt that the actor sent.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -21,6 +22,10 @@ pub struct Sent {
     pub sender: Value,
     pub stage: String,
     pub at_ms: i64,
+    pub item: String,
+    /// Together with `epoch`, this attempt.
+    pub generation: u64,
+    pub epoch: u64,
 }
 
 /// What the ledger has of a session beside its state and its texts.
@@ -35,9 +40,10 @@ pub struct Records {
 }
 
 /// What the Hub still has open of a prompt while the actor has the session. It
-/// would take that prompt for one of its own.
+/// would take that prompt for one of its own. The record of an attempt of the actor may
+/// be the last place with the text, so it stays open until its message ID is `settled`.
 #[must_use]
-pub fn open(stored: &StoredSession) -> Vec<Refusal> {
+pub fn open(stored: &StoredSession, settled: &BTreeSet<String>) -> Vec<Refusal> {
     const OPEN: &[&str] = &[
         keys::SESSION_IN_FLIGHT_PROMPTS_PREFIX,
         keys::SESSION_CANCELLED_PROMPTS_PREFIX,
@@ -48,10 +54,47 @@ pub fn open(stored: &StoredSession) -> Vec<Refusal> {
     // Null: it was taken back, as on the way there. Most real sessions have one.
     let set = |prefix: &str| stored.settings.get(prefix).filter(|value| !value.is_null());
     let found = checks.filter_map(|(prefix, setting)| match setting {
+        Setting::Settled(check) if *prefix == keys::SESSION_IN_FLIGHT_PROMPTS_PREFIX => {
+            check(&without_settled(set(prefix)?, settled))
+        }
         Setting::Settled(check) => check(set(prefix)?),
         _ => None,
     });
     found.collect()
+}
+
+fn attempts(value: &Value) -> Option<&Vec<Value>> {
+    let prompts = value.get("prompts").and_then(Value::as_array);
+    value.as_array().or(prompts)
+}
+
+/// What cannot be read stays, and is refused.
+fn without_settled(value: &Value, settled: &BTreeSet<String>) -> Value {
+    let Some(rows) = attempts(value) else {
+        return value.clone();
+    };
+    let open = |row: &&Value| {
+        let prompt = row.get("prompt");
+        !prompt.is_some_and(|prompt| is_settled_attempt(prompt, settled))
+    };
+    let rows = rows.iter().filter(open).cloned().collect();
+    if value.is_array() {
+        return Value::Array(rows);
+    }
+    let mut value = value.clone();
+    value["prompts"] = Value::Array(rows);
+    value
+}
+
+/// The message IDs of the records that [`open`] lets pass.
+#[must_use]
+pub fn recorded(stored: &StoredSession, settled: &BTreeSet<String>) -> Vec<String> {
+    let value = stored.settings.get(keys::SESSION_IN_FLIGHT_PROMPTS_PREFIX);
+    let rows = value.and_then(attempts).into_iter().flatten();
+    let prompts = rows.filter_map(|row| row.get("prompt"));
+    let its = prompts.filter(|prompt| is_settled_attempt(prompt, settled));
+    let ids = its.filter_map(|prompt| prompt.get("cmid")?.as_str());
+    ids.map(str::to_owned).collect()
 }
 
 /// # Errors
@@ -59,21 +102,27 @@ pub fn open(stored: &StoredSession) -> Vec<Refusal> {
 pub fn records(db: &Connection, session: &str) -> Result<Records> {
     let mut records = Records::default();
     let mut query = db.prepare(
-        "SELECT cmid, origin, sender, stage, left_at_ms FROM core_session_prompts
+        "SELECT cmid, origin, sender, stage, left_at_ms, item_id, generation, epoch
+         FROM core_session_prompts
          WHERE session_id=? AND generation<>? ORDER BY generation, epoch",
     )?;
     let sent = query.query_map(params![session, HUB], |row| {
         let text = |at| row.get::<_, String>(at);
-        Ok((row.get(0)?, text(1)?, text(2)?, row.get(3)?, row.get(4)?))
+        let attempt = (text(5)?, row.get(6)?, row.get(7)?);
+        let sent = (row.get(0)?, text(1)?, text(2)?, row.get(3)?, row.get(4)?);
+        Ok((sent, attempt))
     })?;
     for sent in sent {
-        let (cmid, origin, sender, stage, at_ms) = sent?;
+        let ((cmid, origin, sender, stage, at_ms), (item, generation, epoch)) = sent?;
         records.sent.push(Sent {
             cmid,
             origin: serde_json::from_str(&origin)?,
             sender: serde_json::from_str(&sender)?,
             stage,
             at_ms,
+            item,
+            generation,
+            epoch,
         });
     }
     let mut query =

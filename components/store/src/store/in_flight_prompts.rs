@@ -5,6 +5,8 @@
 //! and commits queue ownership transfers (`Upsert`) and salvage requeues
 //! (`Salvage`) in the same SQL transaction as `sessions.queue` / `sessions.drafts`.
 
+use std::collections::BTreeSet;
+
 use crate::store::observed_sql as sql;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -96,6 +98,17 @@ pub fn encode_persisted_in_flight_state(state: &PersistedInFlightState) -> serde
     } else {
         serde_json::to_value(state).unwrap_or(serde_json::Value::Null)
     }
+}
+
+/// Whether an actor sent the prompt of this record and the text is where a person finds
+/// it: one of the message IDs of the attempt is among `settled`.
+#[must_use]
+pub fn is_settled_attempt(prompt: &serde_json::Value, settled: &BTreeSet<String>) -> bool {
+    let id = |name: &str| prompt.get(name).and_then(serde_json::Value::as_str);
+    let Some(attempt) = id("actor_attempt") else {
+        return false;
+    };
+    settled.contains(attempt) || id("cmid").is_some_and(|cmid| settled.contains(cmid))
 }
 
 /// Apply `op` to `state`. Returns `true` when the transaction should commit

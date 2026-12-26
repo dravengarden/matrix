@@ -1,5 +1,5 @@
 //! The rows of a session that goes back from its actor to the Hub.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context as _, Result, ensure};
 use serde_json::Value;
@@ -24,6 +24,9 @@ pub struct Back {
     /// Those that the main Store does not know.
     pub transfers: Vec<Transfer>,
     pub wakeup: Option<(i64, String)>,
+    /// The message IDs of prompts of the actor whose text is in these rows or was shown.
+    /// It is not written: only the records of these end after the hand over.
+    pub settled: BTreeSet<String>,
 }
 
 impl Back {

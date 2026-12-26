@@ -1661,7 +1661,7 @@
   "components/store/src/session_import/back.rs": {
     "setting:SESSION_CANCELLED_PROMPTS_PREFIX": 1,
     "setting:SESSION_HELD_SENDS_PREFIX": 1,
-    "setting:SESSION_IN_FLIGHT_PROMPTS_PREFIX": 1,
+    "setting:SESSION_IN_FLIGHT_PROMPTS_PREFIX": 3,
     "setting:SESSION_PENDING_UNDELIVERED_NOTICES_PREFIX": 1,
     "setting:SESSION_REMOVED_PROMPTS_PREFIX": 1,
     "setting:SESSION_STEER_RESERVATIONS_PREFIX": 1
@@ -4157,12 +4157,12 @@
     "ordering:sessions": 12
   },
   "src/core/lost_handoffs.rs": {
-    "call:mutate_in_flight_prompts": 1,
+    "call:mutate_in_flight_prompts": 2,
     "call:park_recovery_draft": 1,
     "call:park_with_actor": 1,
     "call:remove_draft_if_unchanged": 1,
     "call:retire_lost_handoff": 1,
-    "call:withdraw_echoed_draft": 1,
+    "call:withdraw_echoed_draft": 2,
     "call:withdraw_shown_draft": 1
   },
   "src/core/moved_output.rs": {
@@ -4331,6 +4331,7 @@
     "call:arm_draft_timer": 2,
     "call:arm_wakeup_timer": 1,
     "call:cancel_draft_timer": 1,
+    "call:note_returned_draft": 1,
     "call:publish_pending_snapshot": 2,
     "call:set_setting": 1,
     "ordering:sessions": 4,

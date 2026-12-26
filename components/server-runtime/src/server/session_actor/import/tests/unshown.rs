@@ -167,30 +167,241 @@ async fn delivery_a4_return_refuses_a_prompt_whose_text_is_gone() {
     desk.end().await;
 }
 
-/// The transcript shows it after the return. Its draft then does what that of a prompt
-/// does which nobody could confirm, and it is never sent again.
+/// The transcript shows it after the return. Its draft goes, unless a person changed it,
+/// and it is never sent again.
 #[tokio::test]
-async fn delivery_a4_return_treats_a_late_echo_as_for_an_unconfirmed_prompt() {
-    let mut left = Vec::new();
-    for unconfirmed in [true, false] {
+async fn delivery_a4_return_lets_a_late_echo_take_the_draft() {
+    for (unconfirmed, cmid, changed) in [
+        (true, Some("p"), false),
+        (false, Some("p"), false),
+        (false, Some("p"), true),
+        (false, None, false),
+    ] {
         let mut desk = Desk::new(Seed::default()).await;
         desk.moves().to_actor(S).await.unwrap();
-        desk.owner_sends("p", Some("p"), Vec::new()).await;
+        desk.owner_sends("p", cmid, Vec::new()).await;
+        let sent = desk.state().sent.unwrap();
         if unconfirmed {
-            let epoch = desk.state().sent.unwrap().epoch;
+            let epoch = sent.epoch;
             desk.give(Rule::Unconfirmed { epoch }, None).await.unwrap();
         } else {
             desk.is_over().await;
         }
         desk.moves().to_hub(S).await.unwrap();
-        desk.echo(Some("p"), TEXT);
+        let drafts = desk.main().await.drafts().unwrap();
+        if changed {
+            let other = "something else".to_owned();
+            let by = RequestCaller::Person;
+            (desk.hub).edit_draft(S, &drafts[0].id, other, Vec::new(), &by);
+        }
+        let shown = sought(S, 1, &sent).remove(0);
+        desk.echo(Some(&shown), TEXT);
         desk.flushed().await;
-        left.push(desk.main().await.drafts().unwrap().len());
+        let left = desk.main().await.drafts().unwrap();
+        assert_eq!(left.len(), usize::from(changed), "{cmid:?}");
         assert_eq!(desk.sent(), 1);
         desk.end().await;
     }
-    println!("DRAFTS {left:?}");
-    assert_eq!(left[0], left[1]);
+}
+
+impl Desk {
+    /// The records of prompts that a Machine has, as its connection makes them.
+    async fn records(&self, of: &[(&str, &str, Option<&str>)]) {
+        let row = |(command, cmid, attempt): &(&str, &str, Option<&str>)| {
+            json!({"command_id": command, "prompt": {
+                "session_id": S, "turn_id": "turn", "cmid": cmid,
+                "content": [{"type": "text", "text": TEXT}],
+                "dispatch_boot_id": self.hub.boot_id(), "actor_attempt": attempt,
+            }})
+        };
+        let rows: Vec<_> = of.iter().map(row).collect();
+        let key = format!("{}{S}", keys::SESSION_IN_FLIGHT_PROMPTS_PREFIX);
+        self.hub
+            .set_setting(key, json!({"prompts": rows, "seen_receipts": []}));
+        self.flushed().await;
+    }
+
+    async fn commands(&self) -> Vec<String> {
+        self.flushed().await;
+        let state = self.store.load_in_flight_prompt_state(S).await.unwrap();
+        state
+            .prompts
+            .into_iter()
+            .map(|row| row.command_id)
+            .collect()
+    }
+}
+
+/// Where the text of the prompt is when its session returns.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Place {
+    Unconfirmed,
+    Unshown,
+    /// The search has made a draft of it already.
+    Draft,
+    /// It came back and waits to leave again.
+    Queue,
+}
+
+/// The record of its attempt ends after its text is a row again. When the process ends
+/// between the two, the next start ends it and makes no other row.
+#[tokio::test]
+async fn delivery_a4_return_ends_the_record_of_its_attempt() {
+    for at in [
+        Place::Unconfirmed,
+        Place::Unshown,
+        Place::Draft,
+        Place::Queue,
+    ] {
+        // Its own ID was taken, or it has none: then it leaves under that of the attempt.
+        for (cmid, renewed) in [(Some("p"), false), (Some("p"), true), (None, true)] {
+            for killed in [false, true] {
+                let case = format!("{at:?} {cmid:?} {renewed} {killed}");
+                let mut desk = Desk::new(Seed::default()).await;
+                desk.moves().to_actor(S).await.unwrap();
+                desk.owner_sends("p", cmid, attached()).await;
+                let sent = desk.state().sent.unwrap();
+                let (epoch, left_as) = (sent.epoch, sought(S, 1, &sent));
+                let attempt = left_as.last().unwrap();
+                let id = if renewed { attempt } else { &left_as[0] };
+                desk.records(&[("its", id, Some(attempt))]).await;
+                match at {
+                    Place::Unconfirmed => {
+                        desk.give(Rule::Unconfirmed { epoch }, None).await.unwrap();
+                    }
+                    Place::Unshown => desk.is_over().await,
+                    Place::Draft => {
+                        desk.is_over().await;
+                        let (absent, own) = (left_as.clone(), left_as.clone());
+                        let nothing = Rule::NoTrace { epoch, absent, own };
+                        desk.give(nothing, None).await.unwrap();
+                    }
+                    Place::Queue => {
+                        desk.give(Rule::Pause { on: true }, None).await.unwrap();
+                        let back = Rule::Returned {
+                            epoch,
+                            keeps_request: false,
+                            passes: false,
+                            reason: None,
+                        };
+                        desk.give(back, None).await.unwrap();
+                    }
+                }
+                if killed {
+                    let (state, _) = desk.moves().export(S).await.unwrap();
+                    assert_eq!(desk.commands().await, ["its"], "the actor may need it");
+                    desk.moves().hand_over(S, &state).await.unwrap();
+                    assert_eq!(desk.commands().await, ["its"], "{case}");
+                    desk = desk.restarted().await;
+                    assert!(desk.hub.lost_handoffs().is_empty(), "{case}");
+                } else {
+                    desk.moves().to_hub(S).await.unwrap();
+                }
+                assert_eq!(desk.owned(), None);
+                assert_eq!(desk.commands().await, [""; 0], "{case}");
+                if at == Place::Queue {
+                    let stored = desk.main().await;
+                    let queue = stored.queue().unwrap();
+                    assert_eq!((queue.len(), queue[0].text.as_str()), (1, TEXT), "{case}");
+                    assert_eq!(queue[0].content, attached());
+                    assert!(stored.drafts().unwrap().is_empty(), "{case}");
+                } else {
+                    desk.has_the_draft().await;
+                }
+                assert_eq!(desk.sent(), 1, "{case}");
+                desk.end().await;
+            }
+        }
+    }
+}
+
+/// The turn seemed over and the session has nothing of the prompt any more, but no
+/// transcript shows it. Then the record is the last place with its text.
+#[tokio::test]
+async fn delivery_a4_return_waits_for_the_search_of_a_record_that_is_left() {
+    for echoed in [false, true] {
+        let mut desk = Desk::new(Seed::default()).await;
+        desk.moves().to_actor(S).await.unwrap();
+        desk.owner_sends("p", Some("p"), attached()).await;
+        let sent = desk.state().sent.unwrap();
+        let (epoch, attempt) = (sent.epoch, sought(S, 1, &sent).pop());
+        desk.records(&[("its", "p", attempt.as_deref())]).await;
+        desk.is_over().await;
+        let (cmid, origin) = ("p".to_owned(), None);
+        desk.give(Rule::Shown { cmid, origin }, None).await.unwrap();
+        assert!(desk.state().sent.is_none() && desk.state().drafts.is_empty());
+        desk.refuses_to_return("prompt_in_flight").await;
+        assert_eq!(desk.commands().await, ["its"]);
+        if echoed {
+            let echo = |tx: &CoreTx<'_, TranscriptTables>| {
+                tx.execute(
+                    "INSERT INTO core_transcript_sessions(session_id,next_seq,projection)
+                     VALUES(?,1,'{}')",
+                    [S],
+                )?;
+                tx.execute(
+                    "INSERT INTO core_transcript_rows(session_id,seq,event_kind,cmid,payload,
+                     created_at_ms,updated_at_ms) VALUES(?,0,'update','p','{}',1,1)",
+                    [S],
+                )?;
+                Ok(())
+            };
+            (desk.host.ledger().core(WriteClass::Command, echo).await).unwrap();
+        } else {
+            // What the search says when it has found nothing.
+            let command = Command::Decide {
+                rule: Rule::CameBack {
+                    epoch,
+                    new: New {
+                        id: "p".into(),
+                        cmid: Some("p".into()),
+                        kind: Kind::Prompt,
+                        text: Given::Given,
+                    },
+                    origin: Some(Origin::Owner),
+                    by: None,
+                    parked: true,
+                    stored: None,
+                },
+                open: true,
+                unread: false,
+                context: Ctx::Open,
+                text: Some(Text {
+                    text: TEXT.into(),
+                    content: attached(),
+                }),
+                request: None,
+                again: false,
+            };
+            desk.turn(command).await.unwrap();
+            assert_eq!(desk.state().drafts.len(), 1);
+        }
+        desk.moves().to_hub(S).await.unwrap();
+        assert!(desk.commands().await.is_empty());
+        if echoed {
+            assert!(desk.main().await.drafts().unwrap().is_empty());
+        } else {
+            desk.has_the_draft().await;
+        }
+        assert_eq!(desk.sent(), 1);
+        desk.end().await;
+    }
+}
+
+/// The Hub sent another one before the actor had the session. Its fate is still open.
+#[tokio::test]
+async fn delivery_a4_return_leaves_a_record_of_the_hub_alone() {
+    let mut desk = Desk::new(Seed::default()).await;
+    desk.moves().to_actor(S).await.unwrap();
+    desk.owner_sends("p", Some("p"), attached()).await;
+    desk.is_over().await;
+    let attempt = sought(S, 1, &desk.state().sent.unwrap()).pop();
+    let of_the_hub = ("of-the-hub", "other", None);
+    desk.records(&[("its", "p", attempt.as_deref()), of_the_hub])
+        .await;
+    desk.refuses_to_return("prompt_in_flight").await;
+    assert_eq!(desk.commands().await, ["its", "of-the-hub"]);
+    desk.end().await;
 }
 
 /// A notice stays with its session until its row says how it ended. Then its text is a

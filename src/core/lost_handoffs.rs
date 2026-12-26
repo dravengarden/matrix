@@ -6,8 +6,10 @@
 use super::{Hub, SessionMeta};
 use crate::runtime_wire::{WorkerSnapshot, WorkerState};
 use crate::store::{
-    InFlightPromptMutation, parse_persisted_in_flight_state, persisted_in_flight_key,
+    InFlightPromptMutation, is_settled_attempt, parse_persisted_in_flight_state,
+    persisted_in_flight_key,
 };
+use std::collections::BTreeSet;
 
 /// What is known about the worker of a session.
 pub enum HandoffOwner {
@@ -207,7 +209,13 @@ impl Hub {
                 };
                 let left = self.is_left(&session.id, &row.command_id);
                 let ours = handoff.dispatch_boot_id.as_deref() == Some(self.boot_id());
-                if (ours && !left) || has_ledger(&handoff.cmid) {
+                // Its actor gave the session back, and the process ended before the record
+                // did. No ledger looks for this one any more, also not for a notice.
+                let returned = handoff.actor_attempt.is_some()
+                    && !self.is_actor_session(&session.id)
+                    && (self.recovery_draft_stored(&session.id, &handoff.cmid)
+                        || self.has_queued_cmid(&session.id, &handoff.cmid));
+                if !returned && ((ours && !left) || has_ledger(&handoff.cmid)) {
                     continue;
                 }
                 let one = LostHandoff {
@@ -216,7 +224,8 @@ impl Hub {
                     handoff,
                     left,
                 };
-                if self.is_cmid_already_echoed(&session.id, one.cmid())
+                if returned
+                    || self.is_cmid_already_echoed(&session.id, one.cmid())
                     || self.recovery_draft_stored(&session.id, one.cmid())
                 {
                     self.retire_lost_handoff(&one);
@@ -303,6 +312,40 @@ impl Hub {
         let made = self.inner.lost_drafts.lock().remove(&key);
         if let Some(draft) = made {
             self.remove_draft_if_unchanged(session, &draft.id, &draft.text, &draft.content);
+        }
+    }
+
+    /// An actor gave the session back with this draft of a prompt that left before.
+    pub(super) fn note_returned_draft(
+        &self,
+        session: &str,
+        draft: &crate::model::QueuedMessage,
+        left_as: &[String],
+    ) {
+        for cmid in left_as {
+            let made = Draft {
+                id: draft.id.clone(),
+                text: draft.text.clone(),
+                content: draft.content.clone(),
+            };
+            let key = (session.to_owned(), cmid.clone());
+            self.inner.lost_drafts.lock().insert(key, made);
+            if self.is_cmid_already_echoed(session, cmid) {
+                self.withdraw_echoed_draft(session, cmid);
+            }
+        }
+    }
+
+    /// The Hub has the session again. Nobody needs the records of attempts of its actor
+    /// whose text is `settled`. Every other record stays.
+    pub(super) fn end_actor_attempts(&self, session: &str, settled: &BTreeSet<String>) {
+        let stored = self.setting(&persisted_in_flight_key(session));
+        for row in parse_persisted_in_flight_state(stored.as_ref()).prompts {
+            if is_settled_attempt(&row.prompt, settled) {
+                let command_id = row.command_id;
+                let end = InFlightPromptMutation::RetireCommand { command_id };
+                self.mutate_in_flight_prompts(session, end);
+            }
         }
     }
 

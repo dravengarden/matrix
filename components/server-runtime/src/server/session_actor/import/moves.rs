@@ -361,7 +361,7 @@ impl<B: PoolBackend, E: ActorPackExecutor> Moves<'_, B, E> {
     }
 
     /// Give the Hub what the main Store has now.
-    pub fn show_returned(&self, session: &str, state: &State, back: Back) {
+    pub fn show_returned(&self, session: &str, generation: u64, state: &State, back: Back) {
         let record = |dispatch: session_import::Dispatch| PromptDispatchRecord {
             session_id: session.to_owned(),
             cmid: dispatch.cmid,
@@ -371,6 +371,7 @@ impl<B: PoolBackend, E: ActorPackExecutor> Moves<'_, B, E> {
             undelivered_retired: dispatch.retired,
             dispatch_seq: dispatch.seq,
         };
+        let parked = back::parked((session, generation), state, &back.drafts);
         let returning = Returning {
             editing: back::editing(state, &back.drafts),
             editing_epoch: state.editing_epoch,
@@ -384,6 +385,8 @@ impl<B: PoolBackend, E: ActorPackExecutor> Moves<'_, B, E> {
             stop: state.stop,
             settings: back.settings.into_iter().collect(),
             dispatches: back.dispatches.into_iter().map(record).collect(),
+            parked,
+            settled: back.settled,
         };
         self.hub.returned_from_actor(session, returning);
     }
@@ -426,6 +429,7 @@ impl<B: PoolBackend, E: ActorPackExecutor> Moves<'_, B, E> {
             self.hand_over(session, state).await
         };
         let ledger = self.host.ledger();
+        let generation = ledger.read(|db| rows::generation(db, session))?;
         let done = (self.store.return_session(ledger, session, export, commit)).await;
         if done.is_err() && ledger.read(|db| rows::generation(db, session))?.is_none() {
             // The main Store still has the mark, so the Hub cannot write either.
@@ -433,7 +437,8 @@ impl<B: PoolBackend, E: ActorPackExecutor> Moves<'_, B, E> {
         }
         done?;
         let (state, back) = exported.into_inner().context("nothing was exported")?;
-        self.show_returned(session, &state, back);
+        let generation = generation.context("no actor has this session")?;
+        self.show_returned(session, generation, &state, back);
         self.hub.unmark_session(session);
         Ok(())
     }

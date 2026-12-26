@@ -116,6 +116,11 @@ pub struct Returning {
     /// Those that changed, by prefix.
     pub settings: Vec<(&'static str, serde_json::Value)>,
     pub dispatches: Vec<PromptDispatchRecord>,
+    /// The draft of a prompt that may have arrived after all, and the message IDs under
+    /// which it left. Its echo takes the draft away, unless somebody changed it.
+    pub parked: Option<(QueuedMessage, Vec<String>)>,
+    /// The message IDs of prompts of the actor whose text is in these rows or was shown.
+    pub settled: BTreeSet<String>,
 }
 
 impl Hub {
@@ -289,6 +294,12 @@ impl Hub {
             self.arm_draft_timer(session_id, &draft, at_ms);
         }
         self.returned_wakeup(session_id, back.wakeup, back.unattended);
+        if let Some((draft, left_as)) = back.parked {
+            self.note_returned_draft(session_id, &draft, &left_as);
+        }
+        // Their text is in the main Store by now, or was shown. A start that finds such a
+        // record ends it as well.
+        self.end_actor_attempts(session_id, &back.settled);
         self.publish_pending_snapshot(session_id, &[]);
         self.broadcast_session(session_id);
     }
@@ -445,6 +456,32 @@ mod tests {
         let leaving = hub.session_leaving("s").unwrap();
         assert_eq!(leaving.reasons, Vec::<&str>::new());
         assert!(hub.session_leaving("other").is_none());
+    }
+
+    #[test]
+    fn a_session_that_comes_back_ends_the_settled_records_of_its_actor() {
+        let hub = hub();
+        let row = |command: &str, attempt: Option<&str>| {
+            let prompt = serde_json::json!({"cmid": command, "actor_attempt": attempt});
+            serde_json::json!({"command_id": command, "prompt": prompt})
+        };
+        let rows = [
+            row("its", Some("attempt")),
+            row("open", Some("another")),
+            row("of-the-hub", None),
+        ];
+        let key = format!("{}s", keys::SESSION_IN_FLIGHT_PROMPTS_PREFIX);
+        let value = serde_json::json!({"prompts": rows, "seen_receipts": ["seen"]});
+        hub.set_setting(key.clone(), value);
+        let settled = ["attempt", "of-the-hub"].map(str::to_owned).into();
+        let back = Returning {
+            settled,
+            ..Returning::default()
+        };
+        hub.returned_from_actor("s", back);
+        let left = hub.setting(&key).unwrap();
+        let wanted = serde_json::json!({"prompts": rows[1..], "seen_receipts": ["seen"]});
+        assert_eq!(left, wanted);
     }
 
     #[tokio::test]

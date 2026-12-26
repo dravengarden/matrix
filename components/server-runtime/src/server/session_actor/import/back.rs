@@ -1,9 +1,12 @@
 //! The rows that the main Store gets when a session goes back to the Hub.
+use std::collections::BTreeSet;
+
 use anyhow::{Context as _, Result, ensure};
 use serde_json::{Value, json};
 
 use super::{Refusal, build};
 use crate::{
+    core::attempt_cmid,
     matrix_session_rules::{
         Now, Rules as _, Status,
         request::{FOR_PERSON_FIELD, NOT_STORED, TARGET_REASON},
@@ -13,8 +16,9 @@ use crate::{
         trash,
     },
     model::{QueuedMessage, settings_keys as keys},
+    prompt_origin::DeliveryOrigin,
     server::session_actor::{shown, sought},
-    session_import::{Back, Echo, StoredSession, back as stored_back},
+    session_import::{Back, Dispatch, Echo, StoredSession, back as stored_back},
 };
 
 /// What the actor must finish first.
@@ -125,6 +129,20 @@ fn rows(state: &State, texts: &shown::Texts) -> Result<(Vec<QueuedMessage>, Vec<
     Ok((give(shown.queue)?, give(shown.drafts)?))
 }
 
+/// The draft that [`export`] made of the prompt on its way, and the message IDs under
+/// which that can have left.
+pub fn parked(
+    (session, generation): (&str, u64),
+    state: &State,
+    drafts: &[QueuedMessage],
+) -> Option<(QueuedMessage, Vec<String>)> {
+    let sent = state.sent.as_ref()?;
+    let recovery = format!("{}{}", build::RECOVERY, sent.item.id);
+    let its = |draft: &&QueuedMessage| draft.id == recovery || draft.id == sent.item.id;
+    let draft = drafts.iter().find(its)?;
+    Some((draft.clone(), sought(session, generation, sent)))
+}
+
 /// The open row by the ID that the Hub has for it, and its token.
 pub fn editing(state: &State, drafts: &[QueuedMessage]) -> Option<(String, Option<String>)> {
     let open = state.editing.as_ref()?;
@@ -192,11 +210,39 @@ pub struct Sides<'a> {
     pub echoes: &'a [Echo],
 }
 
+/// The message IDs of attempts whose text is in what goes back, or in the transcript.
+/// Nobody can say that of any other attempt, whatever the state says of its turn.
+fn settled(sides: &Sides<'_>) -> BTreeSet<String> {
+    let (session, state) = (&sides.stored.id, sides.state);
+    let mut ids: BTreeSet<String> = (sides.echoes.iter())
+        .map(|echo| echo.cmid.clone())
+        .collect();
+    let mut items = BTreeSet::new();
+    if let Some(sent) = &state.sent {
+        ids.extend(sought(session, sides.generation, sent));
+        items.insert(&sent.item.id);
+    }
+    for item in state.queue.iter().chain(&state.drafts) {
+        ids.extend(item.cmid.clone());
+        items.insert(&item.id);
+    }
+    // One item can have left more than once, also under the ID of the attempt.
+    for sent in &sides.records.sent {
+        if items.contains(&sent.item) {
+            ids.extend(sent.cmid.clone());
+            ids.insert(attempt_cmid(session, sent.generation, sent.epoch));
+        }
+    }
+    ids
+}
+
 /// # Errors
 /// [`super::Stays`], or when something cannot be read.
 pub fn export(sides: &Sides<'_>, now_ms: i64) -> Result<Back> {
     let stored = sides.stored;
-    super::Stays::check((refusals(sides.state).into_iter()).chain(stored_back::open(stored)))?;
+    let settled = settled(sides);
+    let open = stored_back::open(stored, &settled);
+    super::Stays::check(refusals(sides.state).into_iter().chain(open))?;
     let mut state = park(&stored.id, sides.generation, sides.state, now_ms)?;
     state.in_trash(sides.trash.clone());
     if state.restored {
@@ -241,12 +287,31 @@ pub fn export(sides: &Sides<'_>, now_ms: i64) -> Result<Back> {
     let all: Vec<_> = queue.iter().chain(&drafts).collect();
     let mut dispatches = stored_back::dispatches(sides.records, stored, &all, sides.echoes)
         .context("the records of its prompts")?;
-    // Its row in the ledger may say that it arrived, but its text is a draft now. The
-    // Hub must neither wait for its echo nor make another draft of it.
-    let parked = sides.state.sent.as_ref();
-    if let Some(cmid) = parked.and_then(|sent| sent.item.cmid.as_ref()) {
-        let its = dispatches.iter_mut().filter(|one| one.cmid == *cmid);
-        its.for_each(|one| one.retired = true);
+    // Their rows in the ledger may say that they arrived, but their text is in a draft
+    // or a queue now. The Hub must neither wait for an echo nor make another draft, also
+    // when it finds the record of such an attempt at the next start.
+    let parked = (sides.state.sent.iter())
+        .flat_map(|sent| sought(&stored.id, sides.generation, sent))
+        .chain(stored_back::recorded(stored, &settled));
+    for cmid in parked {
+        // One in the queue may still leave under its own ID, and an echo says enough.
+        let goes = |row: &QueuedMessage| row.cmid.as_ref() == Some(&cmid);
+        if queue.iter().any(goes) || sides.echoes.iter().any(|echo| echo.cmid == cmid) {
+            continue;
+        }
+        if let Some(its) = dispatches.iter_mut().find(|one| one.cmid == cmid) {
+            its.retired = true;
+            continue;
+        }
+        let unrecorded = DeliveryOrigin::matrix("unrecorded");
+        dispatches.push(Dispatch {
+            cmid,
+            origin: unrecorded.clone(),
+            sender: unrecorded,
+            at_ms: now_ms,
+            retired: true,
+            seq: 0,
+        });
     }
     let wakeup = state.wakeup.as_ref().map(|held| {
         let text = sides.texts.get(&held.id).context("a wakeup has no text")?;
@@ -261,5 +326,6 @@ pub fn export(sides: &Sides<'_>, now_ms: i64) -> Result<Back> {
         settings,
         dispatches,
         transfers: stored_back::transfers(sides.records, stored, now_ms),
+        settled,
     })
 }
