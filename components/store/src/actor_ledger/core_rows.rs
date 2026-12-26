@@ -127,15 +127,19 @@ impl<'a, D: CoreTables> CoreTx<'a, D> {
 
     /// Drop every Object `holder` keeps. The bytes stay for the grace period.
     pub fn release(&self, holder: &str) -> Result<()> {
-        let digests: Vec<String> = self
-            .db
+        Self::release_in(self.db, holder)
+    }
+
+    /// Also used in a shared return transaction, before it clears the domain.
+    pub(crate) fn release_in(db: &Connection, holder: &str) -> Result<()> {
+        let digests: Vec<String> = db
             .prepare_cached(
                 "DELETE FROM core_objects WHERE domain=? AND holder=? RETURNING digest",
             )?
             .query_map([D::NAME, holder], |row| row.get(0))?
             .collect::<Result<_, _>>()?;
         for digest in digests {
-            history::unrefer(self.db, &digest)?;
+            history::unrefer(db, &digest)?;
         }
         Ok(())
     }

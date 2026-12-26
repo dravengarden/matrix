@@ -67,6 +67,8 @@ pub const ACKNOWLEDGEMENTS: u32 = 1001;
 pub const WORK: u32 = 1002;
 /// Widgets are in the ledger. All of them move at once, after the last session.
 pub const WIDGETS: u32 = 1003;
+/// Plugin operation evidence and the telemetry binding journal.
+pub const PLUGIN_JOURNALS: u32 = 1021;
 /// Everything that writes notices.
 pub const NOTICE_WRITERS: &[u32] = &[WORK];
 
@@ -87,6 +89,7 @@ const KINDS: &[u32] = &[
     ACKNOWLEDGEMENTS,
     WORK,
     WIDGETS,
+    PLUGIN_JOURNALS,
 ];
 
 /// The newest format this release reads.

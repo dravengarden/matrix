@@ -75,8 +75,8 @@ impl PluginOperationPage {
     }
 }
 
-#[derive(sqlx::FromRow)]
-struct ResolutionRecord {
+#[derive(sqlx::FromRow, serde::Deserialize)]
+pub(super) struct ResolutionRecord {
     operation_id: String,
     resolution_id: String,
     intent: String,
@@ -85,7 +85,7 @@ struct ResolutionRecord {
 }
 
 impl ResolutionRecord {
-    fn decode(self) -> Result<ResolutionReceipt> {
+    pub(super) fn decode(self) -> Result<ResolutionReceipt> {
         ensure!(
             self.intent.len() <= MAX_RESOLUTION_BYTES
                 && self.intent_sha256
@@ -108,8 +108,8 @@ impl ResolutionRecord {
     }
 }
 
-#[derive(sqlx::FromRow)]
-struct Record {
+#[derive(sqlx::FromRow, serde::Deserialize)]
+pub(super) struct Record {
     operation_id: String,
     service_id: String,
     machine_id: String,
@@ -125,7 +125,7 @@ struct Record {
 }
 
 impl Record {
-    fn decode(self) -> Result<Operation> {
+    pub(super) fn decode(self) -> Result<Operation> {
         ensure!(
             self.intent.len() <= MAX_INTENT_BYTES,
             "uninstall intent exceeds its budget"

@@ -103,8 +103,8 @@ fn before_commit(error: anyhow::Error) -> anyhow::Error {
     }
 }
 
-#[derive(sqlx::FromRow)]
-struct StagingResolutionRecord {
+#[derive(sqlx::FromRow, serde::Deserialize)]
+pub(super) struct StagingResolutionRecord {
     operation_id: String,
     resolution_id: String,
     intent: String,
@@ -113,7 +113,7 @@ struct StagingResolutionRecord {
 }
 
 impl StagingResolutionRecord {
-    fn decode(self) -> Result<InstallStagingResolutionReceipt> {
+    pub(super) fn decode(self) -> Result<InstallStagingResolutionReceipt> {
         ensure!(
             self.intent.len() <= MAX_INSTALL_STAGING_RESOLUTION_BYTES
                 && self.intent_sha256 == format!("{:x}", Sha256::digest(self.intent.as_bytes())),
@@ -135,8 +135,8 @@ impl StagingResolutionRecord {
     }
 }
 
-#[derive(sqlx::FromRow)]
-struct Record {
+#[derive(sqlx::FromRow, serde::Deserialize)]
+pub(super) struct Record {
     operation_id: String,
     service_id: String,
     machine_id: String,
@@ -154,7 +154,7 @@ struct Record {
 }
 
 impl Record {
-    fn decode(self) -> Result<InstallOperation> {
+    pub(super) fn decode(self) -> Result<InstallOperation> {
         let machine_receipt = match (self.machine_receipt, self.machine_receipt_sha256) {
             (None, None) => None,
             (Some(document), Some(checksum)) => {
@@ -463,7 +463,7 @@ impl Store {
 /// The whole journal, checked row by row. It only keeps what is open, so that its
 /// length does not matter.
 #[derive(Default)]
-struct History {
+pub(super) struct History {
     resolutions: std::collections::BTreeMap<String, InstallStagingResolutionReceipt>,
     resolved: usize,
     last_resolution: String,
@@ -472,7 +472,7 @@ struct History {
 }
 
 impl History {
-    fn resolution(&mut self, record: StagingResolutionRecord) -> Result<()> {
+    pub(super) fn resolution(&mut self, record: StagingResolutionRecord) -> Result<()> {
         let receipt = record.decode()?;
         self.last_resolution
             .clone_from(&receipt.intent.operation_id);
@@ -481,7 +481,7 @@ impl History {
         Ok(())
     }
 
-    fn operation(&mut self, record: Record) -> Result<()> {
+    pub(super) fn operation(&mut self, record: Record) -> Result<()> {
         let marker = record.staging_resolved_at_ms;
         let operation = record.decode()?;
         self.last.clone_from(&operation.intent.operation_id);
@@ -508,7 +508,7 @@ impl History {
         Ok(())
     }
 
-    fn open(self) -> Result<Vec<InstallOperation>> {
+    pub(super) fn open(self) -> Result<Vec<InstallOperation>> {
         ensure!(
             self.resolved == self.resolutions.len(),
             "install staging resolution lost its operation"
@@ -835,7 +835,7 @@ impl SqliteStorage {
 #[cfg(any(test, feature = "test-support"))]
 mod fill;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 #[cfg(test)]
 mod overview_tests {

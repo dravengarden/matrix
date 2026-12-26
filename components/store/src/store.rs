@@ -162,6 +162,7 @@ mod workspace_documents;
 pub use core_security::HandoffPoint;
 pub mod cache_events;
 mod plugin_installations;
+pub mod plugin_journals;
 mod plugin_operations;
 pub use plugin_installations::{InstallJournalFull, InstallNotWritten};
 pub use plugin_operations::PluginOperationPage;
@@ -490,6 +491,7 @@ pub struct Store {
     acknowledgements: std::sync::Arc<task_notifications::acknowledgements::Acknowledgements>,
     incidents: std::sync::Arc<runtime_incidents::Incidents>,
     moved: std::sync::Arc<ledger_place::Places>,
+    plugin_journals: std::sync::Arc<plugin_journals::Location>,
 }
 
 /// How long a storage gauge observation is reused. Counting every event row
