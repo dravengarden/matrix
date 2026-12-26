@@ -304,6 +304,20 @@ enum OperatorCommand {
               conflicts_with_all = ["to", "stop"])]
         begin: Vec<String>,
     },
+    /// List every prompt of a session actor that nobody has confirmed as shown, and
+    /// say whether the previous release can start without losing one. It only reads
+    /// the ledger file, also while the Controller is down, and fails if it is not safe.
+    UnshownPrompts {
+        /// The Home configuration of the Controller, which names the ledger.
+        #[arg(long, env = "MATRIX_HOME_ADMISSION_CONFIG")]
+        home_admission_config: PathBuf,
+        /// The URL of the main Store, if it is not the one in the data directory.
+        #[arg(long, env = crate::config::compat::env_name("MATRIX_DATABASE_URL", "COWBOY_DATABASE_URL"))]
+        database_url: Option<String>,
+        /// Write their full texts to this new file, which only this account can read.
+        #[arg(long)]
+        save: Option<PathBuf>,
+    },
     /// Delete a session whose history stays broken after a restart. A session
     /// that can go on, or be deleted as any other, is refused.
     DeleteBrokenSession {
@@ -522,6 +536,15 @@ impl ComponentCommand {
 }
 
 pub async fn run(args: OperatorArgs) -> Result<()> {
+    if let OperatorCommand::UnshownPrompts {
+        home_admission_config,
+        database_url,
+        save,
+    } = &args.command
+    {
+        let main = unshown::main_store(database_url.as_deref(), &args.data_dir);
+        return unshown::run(home_admission_config, main, save.as_deref());
+    }
     let directory = directory(&args.data_dir)?;
     match args.command {
         OperatorCommand::Enable => {
@@ -893,7 +916,8 @@ pub async fn run(args: OperatorArgs) -> Result<()> {
         | OperatorCommand::Unfreeze
         | OperatorCommand::Converge { .. }
         | OperatorCommand::Sessions { .. }
-        | OperatorCommand::SessionUpdate { .. } => unreachable!(),
+        | OperatorCommand::SessionUpdate { .. }
+        | OperatorCommand::UnshownPrompts { .. } => unreachable!(),
     };
     let segments = segments.iter().map(String::as_str).collect::<Vec<_>>();
     let (status, data) = converge::read_json(&client, method, &segments, body).await?;
@@ -996,6 +1020,7 @@ fn begins(given: &[String]) -> Result<Option<Request>> {
 
 mod converge;
 mod sessions;
+mod unshown;
 
 #[cfg(test)]
 mod tests;

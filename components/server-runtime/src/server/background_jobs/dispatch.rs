@@ -315,7 +315,7 @@ async fn dispatch_admitted(state: Arc<AppState>, req: DispatchReq) {
             )
             .await;
             hub.confirm_durably_retired_cmid(&session_id, &retired_cmid);
-            hub.clear_in_flight(&session_id);
+            hub.drop_retired_dispatch(&session_id);
             return;
         }
         Err((failed_cmid, reason)) => {

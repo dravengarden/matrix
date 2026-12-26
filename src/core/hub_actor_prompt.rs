@@ -58,8 +58,10 @@ pub enum ActorPromptEnd {
         passes: bool,
     },
     /// It certainly did not reach the agent and never will: it has nothing to
-    /// say, or its message ID was retired.
+    /// say, or somebody else has settled it.
     Dropped,
+    /// The same, because its message ID was retired. Its text may be nowhere else.
+    Retired,
     /// It may have reached the agent.
     Unconfirmed { reason: String },
 }
@@ -322,6 +324,14 @@ impl Hub {
         drop(travelling);
         self.rename_attempt(session_id, &renamed);
         Ok(renamed)
+    }
+
+    /// Drop a dispatch whose message ID was retired. As [`Self::clear_in_flight`], but
+    /// the actor of the session hears why, so that it can keep the text.
+    pub fn drop_retired_dispatch(&self, session_id: &str) {
+        if !self.end_actor_prompt(session_id, Of::Uncarried, ActorPromptEnd::Retired) {
+            self.clear_in_flight(session_id);
+        }
     }
 
     /// Tell the actor what became of its prompt. False when it is not one that

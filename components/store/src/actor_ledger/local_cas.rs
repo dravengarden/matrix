@@ -60,7 +60,8 @@ impl LocalCas {
     }
 
     /// For a process that only reads. Creates and checks nothing.
-    pub(crate) fn reader(home: &Path) -> Self {
+    #[must_use]
+    pub fn reader(home: &Path) -> Self {
         Self {
             root: home.join("objects"),
         }

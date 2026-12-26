@@ -392,6 +392,14 @@ pub fn leaves(db: &Connection, key: PromptKey<'_>) -> Result<bool> {
     is_at(db, key, Stage::Leaving)
 }
 
+/// Whether the actor knows that the agent has the prompt.
+///
+/// # Errors
+/// When the ledger cannot be read.
+pub fn arrived(db: &Connection, key: PromptKey<'_>) -> Result<bool> {
+    is_at(db, key, Stage::Delivered)
+}
+
 fn is_at(db: &Connection, key: PromptKey<'_>, at: Stage) -> Result<bool> {
     let stage: Option<String> = db
         .query_row(
