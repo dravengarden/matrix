@@ -2369,7 +2369,9 @@ async fn can_send_pending_command<W: tokio::io::AsyncWrite + Unpin + Send>(
                     accepted: false,
                     reason: Some(reason.to_owned()),
                 };
-                Box::pin(handle_frame(shared, refused, writer)).await?;
+                let settled: futures::future::BoxFuture<'_, _> =
+                    Box::pin(handle_frame(shared, refused, writer));
+                settled.await?;
             }
         }
         return Ok(false);
