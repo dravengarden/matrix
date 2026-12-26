@@ -219,69 +219,124 @@ pub(super) async fn search(
     } else {
         &parent.id
     };
-    let query = args["query"]
-        .as_str()
-        .filter(|q| !q.is_empty() && q.len() <= 256 && !q.contains('\0'))
-        .ok_or("invalid_argument: query must be non-empty text up to 256 bytes without NUL")?;
-    let before = arg_u64(args, "before", i64::MAX as u64, i64::MAX as u64)?;
-    let limit = page_limit(args, 20, 64)?;
-    let chars = arg_chars(args, 200, 1000)? as usize;
-    if chars < query.chars().count() {
-        return Err("invalid_argument: chars must be at least the query length (Unicode characters; max 1000)".into());
-    }
+    let search = Search::parse(args)?;
     let visible = |meta: &SessionMeta| {
         !meta.system && !meta.closing && meta.owner_user_id == parent.owner_user_id
     };
     hub.session_info(id)
         .filter(|info| visible(&info.meta))
         .ok_or("not_found")?;
-    let started = std::time::Instant::now();
     let source = if store.is_some() { "durable" } else { "memory" };
-    let mut matches = Vec::new();
-    let mut scanned = 0;
-    let mut cursor = before;
-    let mut reached_start = false;
-    let mut exhausted = false;
-    // Scan back page by page: one 64-record page covered under 1% of a long
-    // session, so most searches came back empty and agents rarely paged on.
-    'pages: while scanned < SEARCH_SCAN_EVENTS && started.elapsed() < SEARCH_SCAN_TIME {
-        let page = SEARCH_PAGE.min(SEARCH_SCAN_EVENTS - scanned);
-        let (events, start) = if let Some(store) = store {
-            let (events, _, start) = store
-                .history_page(id, cursor, page)
-                .await
-                .map_err(|_| "unavailable")?;
-            (events, start)
-        } else {
-            hub.log_window(id, None, Some(cursor), page, visible)
-                .ok_or("not_found")?
-        };
-        // Pages are also bounded by bytes, so a short page is not the start.
-        reached_start = start;
-        for event in events.iter().rev() {
-            scanned += 1;
-            cursor = event.seq;
-            let value = serde_json::to_value(&event.event).map_err(|_| "unavailable")?;
-            if let Some((path, text, offset)) = find_text(&value, query, chars, String::new()) {
-                matches.push(json!({"seq":event.seq,"path":path,"text":text,"offset":offset,"revision":crate::managed_calls::canonical_digest(&value)}));
-                if matches.len() == limit {
-                    exhausted = start && event.seq == events[0].seq;
-                    break 'pages;
-                }
-            }
-        }
-        if start || events.is_empty() {
-            exhausted = true;
-            break;
-        }
-    }
+    let mut result = search
+        .run(async |cursor, page| {
+            let (events, start) = if let Some(store) = store {
+                let (events, _, start) = store
+                    .history_page(id, cursor, page)
+                    .await
+                    .map_err(|_| "unavailable")?;
+                (events, start)
+            } else {
+                hub.log_window(id, None, Some(cursor), page, visible)
+                    .ok_or("not_found")?
+            };
+            Ok((events, start))
+        })
+        .await?;
     hub.session_info(id)
         .filter(|info| visible(&info.meta))
         .ok_or("not_found")?;
-    let more = !exhausted;
-    Ok(
-        json!({"matches":matches,"scanned":scanned,"next_before":if more {Some(cursor)} else {None},"reached_start":reached_start && !more,"source":source}),
-    )
+    result["source"] = json!(source);
+    Ok(result)
+}
+
+pub(super) async fn actor_search(
+    view: &mut crate::core::TranscriptView,
+    args: &Value,
+) -> Result<Value, String> {
+    only_keys(args, &["query", "before", "limit", "chars"])?;
+    Search::parse(args)?
+        .run(async |cursor, page| {
+            let (events, _, start) = view
+                .history_page(cursor, page)
+                .await
+                .map_err(|_| "unavailable")?;
+            Ok((events, start))
+        })
+        .await
+}
+
+struct Search<'a> {
+    query: &'a str,
+    before: u64,
+    limit: usize,
+    chars: usize,
+}
+
+impl<'a> Search<'a> {
+    fn parse(args: &'a Value) -> Result<Self, String> {
+        let query = args["query"]
+            .as_str()
+            .filter(|q| !q.is_empty() && q.len() <= 256 && !q.contains('\0'))
+            .ok_or("invalid_argument: query must be non-empty text up to 256 bytes without NUL")?;
+        let before = arg_u64(args, "before", i64::MAX as u64, i64::MAX as u64)?;
+        let limit = page_limit(args, 20, 64)?;
+        let chars = arg_chars(args, 200, 1000)? as usize;
+        if chars < query.chars().count() {
+            return Err("invalid_argument: chars must be at least the query length (Unicode characters; max 1000)".into());
+        }
+        Ok(Self {
+            query,
+            before,
+            limit,
+            chars,
+        })
+    }
+
+    async fn run(
+        self,
+        mut fetch: impl AsyncFnMut(u64, usize) -> Result<(Vec<Envelope>, bool), String>,
+    ) -> Result<Value, String> {
+        let Self {
+            query,
+            before,
+            limit,
+            chars,
+        } = self;
+        let started = std::time::Instant::now();
+        let mut matches = Vec::new();
+        let mut scanned = 0;
+        let mut cursor = before;
+        let mut reached_start = false;
+        let mut exhausted = false;
+        // Scan back page by page: one 64-record page covered under 1% of a long
+        // session, so most searches came back empty and agents rarely paged on.
+        'pages: while scanned < SEARCH_SCAN_EVENTS && started.elapsed() < SEARCH_SCAN_TIME {
+            let page = SEARCH_PAGE.min(SEARCH_SCAN_EVENTS - scanned);
+            let (events, start) = fetch(cursor, page).await?;
+            // Pages are also bounded by bytes, so a short page is not the start.
+            reached_start = start;
+            for event in events.iter().rev() {
+                scanned += 1;
+                cursor = event.seq;
+                let value = serde_json::to_value(&event.event).map_err(|_| "unavailable")?;
+                if let Some((path, text, offset)) = find_text(&value, query, chars, String::new()) {
+                    matches.push(json!({"seq":event.seq,"path":path,"text":text,"offset":offset,"revision":crate::managed_calls::canonical_digest(&value)}));
+                    if matches.len() == limit {
+                        exhausted = start && event.seq == events[0].seq;
+                        break 'pages;
+                    }
+                }
+            }
+            if start || events.is_empty() {
+                exhausted = true;
+                break;
+            }
+        }
+        let more = !exhausted;
+        Ok(
+            json!({"matches":matches,"scanned":scanned,"next_before":if more {Some(cursor)} else {None},"reached_start":reached_start && !more}),
+        )
+    }
 }
 
 /// Records fetched per storage round trip while searching.
@@ -361,34 +416,13 @@ pub(super) async fn read(
     other: bool,
     args: &Value,
 ) -> Result<Value, String> {
-    only_keys(
-        args,
-        if other {
-            &[
-                "session_id",
-                "seq",
-                "path",
-                "offset",
-                "limit",
-                "chars",
-                "describe",
-                "expected",
-            ]
-        } else {
-            &[
-                "seq", "path", "offset", "limit", "chars", "describe", "expected",
-            ]
-        },
-    )?;
+    event_keys(args, other)?;
     let id = if other {
         arg_str(args, "session_id")?
     } else {
         &parent.id
     };
-    let seq = args["seq"]
-        .as_u64()
-        .filter(|seq| *seq < i64::MAX as u64)
-        .ok_or("invalid_argument: seq must be an integer from 0 to 9223372036854775806")?;
+    let seq = event_seq(args)?;
     let allowed = |meta: &SessionMeta| {
         !meta.system && !meta.closing && meta.owner_user_id == parent.owner_user_id
     };
@@ -411,10 +445,63 @@ pub(super) async fn read(
     hub.session_info(id)
         .filter(|info| allowed(&info.meta))
         .ok_or("not_found: session not found or not visible; discover current IDs with matrix.sessions.list()")?;
-    let event = events
-        .into_iter()
-        .find(|event| event.seq == seq)
-        .ok_or("not_found: event seq not found in this session; use events/history/search to locate a current seq")?;
+    let event = events.into_iter().find(|event| event.seq == seq);
+    event_page(event, args, source)
+}
+
+fn event_keys(args: &Value, other: bool) -> Result<(), String> {
+    only_keys(
+        args,
+        if other {
+            &[
+                "session_id",
+                "seq",
+                "path",
+                "offset",
+                "limit",
+                "chars",
+                "describe",
+                "expected",
+            ]
+        } else {
+            &[
+                "seq", "path", "offset", "limit", "chars", "describe", "expected",
+            ]
+        },
+    )
+}
+
+fn event_seq(args: &Value) -> Result<u64, String> {
+    let seq = args["seq"]
+        .as_u64()
+        .filter(|seq| *seq < i64::MAX as u64)
+        .ok_or("invalid_argument: seq must be an integer from 0 to 9223372036854775806")?;
+    Ok(seq)
+}
+
+pub(super) async fn actor_event(
+    view: &mut crate::core::TranscriptView,
+    args: &Value,
+) -> Result<Value, String> {
+    event_keys(args, false)?;
+    let event = view
+        .event(event_seq(args)?)
+        .await
+        .map_err(|_| "unavailable")?;
+    event_page(
+        event,
+        args,
+        if view.has_pending() {
+            "memory"
+        } else {
+            "durable"
+        },
+    )
+}
+
+fn event_page(event: Option<Envelope>, args: &Value, source: &str) -> Result<Value, String> {
+    let event = event.ok_or("not_found: event seq not found in this session; use events/history/search to locate a current seq")?;
+    let seq = event.seq;
     let value = serde_json::to_value(event.event).map_err(|_| "unavailable")?;
     let revision = crate::managed_calls::canonical_digest(&value);
     if args

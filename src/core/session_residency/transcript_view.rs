@@ -55,6 +55,11 @@ impl TranscriptView {
         &self.id
     }
 
+    /// Whether a response could include a revision still held in memory.
+    pub fn has_pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
     /// One numbered projection from the actor, with the reducer's whole
     /// replacement (possibly at an older key), or no history row. On refusal
     /// the owner must stop publication until it can retry or reopen.

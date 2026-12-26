@@ -112,6 +112,83 @@ pub(super) fn list(
     Ok(json!({"sessions": sessions, "next": next}))
 }
 
+fn history_query(args: &Value) -> Result<(EventQuery, u64), String> {
+    only_keys(args, &["before", "limit", "chars", "kinds"])?;
+    let query = EventQuery::parse(args)?;
+    let before = query.before.unwrap_or(i64::MAX as u64);
+    if before > i64::MAX as u64 {
+        return Err(format!(
+            "invalid_argument: before must be an integer 0..={}",
+            i64::MAX
+        ));
+    }
+    Ok((query, before))
+}
+
+/// Unregistered read edge for the session actor. The caller supplies fresh
+/// metadata from the same ownership lifetime, including after storage I/O.
+pub async fn actor_transcript(
+    view: &mut crate::core::TranscriptView,
+    current: impl Fn() -> Option<SessionMeta>,
+    parent: &SessionMeta,
+    op: &str,
+    mut args: Value,
+) -> Result<Value, String> {
+    let (namespace, method) = op.split_once('.').ok_or("unknown_operation")?;
+    let id = match namespace {
+        "session" => parent.id.clone(),
+        "sessions" => {
+            let id = arg_str(&args, "session_id")?.to_owned();
+            args.as_object_mut()
+                .ok_or("invalid_argument")?
+                .remove("session_id");
+            id
+        }
+        _ => return Err("unknown_operation".into()),
+    };
+    if id != view.session_id() {
+        return Err("not_found".into());
+    }
+    let check = || {
+        current()
+            .filter(|meta| meta.id == id && visible(meta, parent.owner_user_id.as_deref()))
+            .ok_or("not_found")
+    };
+    let status = check()?.status;
+    let result = match method {
+        "events" => {
+            only_keys(&args, &["after", "before", "limit", "chars", "kinds"])?;
+            let query = EventQuery::parse(&args)?;
+            let (rows, start) = view
+                .log_window(status, query.after, query.before, EVENT_WINDOW)
+                .await
+                .map_err(|_| "session_unavailable")?;
+            Ok(query.page(&rows, start))
+        }
+        "history" => {
+            let (query, before) = history_query(&args)?;
+            let (rows, _, start) = view
+                .history_page(before, crate::core::HISTORY_PAGE)
+                .await
+                .map_err(|_| "unavailable")?;
+            Ok(query.page(&rows, start))
+        }
+        "search" => event_reads::actor_search(view, &args).await,
+        "event" => event_reads::actor_event(view, &args).await,
+        _ => return Err("unknown_operation".into()),
+    };
+    check()?;
+    let mut reply = result?;
+    if matches!(method, "history" | "search") {
+        reply["source"] = json!(if view.has_pending() {
+            "memory"
+        } else {
+            "durable"
+        });
+    }
+    Ok(reply)
+}
+
 pub(super) async fn history(
     hub: &crate::core::Hub,
     store: Option<&crate::store::Store>,
@@ -128,15 +205,7 @@ pub(super) async fn history(
     } else {
         parent.id.clone()
     };
-    only_keys(&args, &["before", "limit", "chars", "kinds"])?;
-    let query = EventQuery::parse(&args)?;
-    let before = query.before.unwrap_or(i64::MAX as u64);
-    if before > i64::MAX as u64 {
-        return Err(format!(
-            "invalid_argument: before must be an integer 0..={}",
-            i64::MAX
-        ));
-    }
+    let (query, before) = history_query(&args)?;
     let allowed = |meta: &SessionMeta| visible(meta, parent.owner_user_id.as_deref());
     let (events, reached_start, source) = if let Some(store) = store {
         hub.session_info(&id)

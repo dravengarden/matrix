@@ -60,6 +60,7 @@ mod workflow_actions;
 use result_window::result_window;
 mod review_defaults;
 mod session_reads;
+pub use session_reads::actor_transcript;
 mod skills_reads;
 mod usage_reads;
 mod widget_app_messages;
