@@ -57,7 +57,7 @@ async fn start(store: &Store) -> usize {
     changed.unwrap().len()
 }
 
-async fn a_restore_holds_every_claude_account_once(store: &Store) {
+pub(in crate::store) async fn a_restore_holds_every_claude_account_once(store: &Store) {
     let mut claude = Vec::new();
     for revision in 0..5 {
         claude.push(account(store, "claude-code", revision).await);
@@ -140,7 +140,7 @@ async fn start_and_release(store: &Store, account: &str) -> bool {
     held
 }
 
-async fn an_unobserved_file_holds_once(store: &Store) {
+pub(in crate::store) async fn an_unobserved_file_holds_once(store: &Store) {
     let account = account(store, "claude-code", 0).await;
     let origins = store.origins();
     let home = tempfile::tempdir().unwrap();

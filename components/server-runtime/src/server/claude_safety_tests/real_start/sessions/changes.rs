@@ -299,13 +299,14 @@ fn a_new_agent_that_cannot_begin_at_an_actor_begins_in_the_hub() {
 /// Nothing is left of an attempt that fails, and the next one works.
 #[test]
 fn a_change_that_fails_leaves_the_session_as_it_was() {
-    for point in [
+    let cases = [
         "before hold",
         "after a session is held",
         "after the plan of a birth",
         "after the new session is prepared",
         "before take",
-    ] {
+    ];
+    in_pairs(cases, |point| {
         let (directory, machine) = new_one();
         let dir = directory.path();
         process(begins(dir, &machine, true));
@@ -329,7 +330,7 @@ fn a_change_that_fails_leaves_the_session_as_it_was() {
             controller.end(End::Release).await;
         });
         gone(dir);
-    }
+    });
 }
 
 /// The ledger has it, and nobody heard of that.
@@ -438,7 +439,7 @@ fn a_kill_at_any_step_of_a_change_moves_everything_or_nothing() {
         ("after end", true),
         ("after the change ended", true),
     ];
-    for (point, taken) in kills {
+    in_pairs(kills, |(point, taken)| {
         let (directory, machine) = new_one();
         let dir = directory.path();
         process(begins(dir, &machine, true));
@@ -495,7 +496,7 @@ fn a_kill_at_any_step_of_a_change_moves_everything_or_nothing() {
             });
             gone(dir);
         }
-    }
+    });
 }
 
 /// `MOVED` goes on with the work of `OTHER`, which is in the Trash.
@@ -595,7 +596,7 @@ fn a_kill_at_any_step_of_the_way_back_moves_everything_or_nothing() {
         ("before end", true),
         ("after end", true),
     ];
-    for (point, taken) in kills {
+    in_pairs(kills, |(point, taken)| {
         let directory = tempfile::tempdir().unwrap();
         let (dir, machine) = (directory.path(), Machine::default());
         process(seeded(dir, &machine));
@@ -638,5 +639,5 @@ fn a_kill_at_any_step_of_the_way_back_moves_everything_or_nothing() {
             });
             gone(dir);
         }
-    }
+    });
 }

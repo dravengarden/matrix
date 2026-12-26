@@ -227,6 +227,8 @@ fn the_statements_on_receipts_are_in_known_files() {
     assert_eq!(
         found,
         [
+            // Asks for the mark of the holds in its own statements.
+            "account_controls.rs",
             // A test in which the receipt of an open interrupt is gone.
             "actor_tests.rs",
             // The mark of the sign-ins, which a move of the receipts leaves alone.
@@ -243,6 +245,9 @@ fn the_statements_on_receipts_are_in_known_files() {
             "file_tests.rs",
             "ledger.rs",
             "ledger_place.rs",
+            // Tests that read or write the marks of the holds and of the Machines.
+            "ledger_tests.rs",
+            "ledger_tests.rs",
             "lost_sign_ins.rs",
             // Reads the marks of moved work.
             "moved.rs",
@@ -259,6 +264,8 @@ fn the_statements_on_receipts_are_in_known_files() {
             "startup.rs",
             // A test that changes the note of the library's move.
             "switch.rs",
+            // Takes the mark of the holds out, as in an older copy.
+            "test_home.rs",
             // The library's tests with the mark of an open move.
             "tests.rs",
         ]

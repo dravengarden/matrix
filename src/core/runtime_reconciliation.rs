@@ -8,7 +8,7 @@ use parking_lot::Mutex;
 use tokio::time::Instant;
 
 use super::rule_inputs::{rule_now, rule_status};
-use super::{Envelope, Event, Hub, Session, Status, WorkerSnapshot};
+use super::{Envelope, Event, Hub, Session, Status, StoreWrite, WorkerSnapshot};
 use crate::matrix_session_rules::{
     Outcome, Rules,
     restart::{self, LastTurn, Verdict},
@@ -62,6 +62,21 @@ pub const RESTART_DETAIL: &str = "turn cut off by a cowboy restart — it never 
 /// stays the same: what waits in the queue must not leave by itself.
 const STOPPED_DETAIL: &str =
     "the last turn had stopped before Matrix restarted — it did not finish";
+
+impl Hub {
+    /// Store that the session is Exited, if it is. Sent under the lock that
+    /// every change of the status takes, so a later one is stored after it.
+    pub fn store_exited(&self, session_id: &str) {
+        let sessions = self.inner.sessions.lock();
+        let exited = (sessions.get(session_id)).is_some_and(|s| s.meta.status == Status::Exited);
+        if let Some(tx) = self.inner.store_tx.as_ref().filter(|_| exited) {
+            let _ = tx.send(StoreWrite::UpdateStatus {
+                session_id: session_id.to_owned(),
+                status: Status::Exited,
+            });
+        }
+    }
+}
 
 /// Whether a restart or what it revealed is given as the reason. The late end of
 /// that turn withdraws such an interruption.

@@ -123,12 +123,13 @@ enum Return {
 
 #[tokio::test]
 async fn a_prompt_returned_after_its_acceptance_goes_back_to_the_actor() {
-    for case in [
+    let cases = [
         Return::Once,
         Return::Again,
         Return::Crash,
         Return::AfterTheTurn,
-    ] {
+    ];
+    let checks = cases.map(|case| async move {
         let directory = tempfile::tempdir().unwrap();
         let machine = Machine::default();
         let kept = in_ledger(directory.path(), &machine, &["s"]).await;
@@ -199,7 +200,8 @@ async fn a_prompt_returned_after_its_acceptance_goes_back_to_the_actor() {
         assert_eq!((sent[1].id.as_str(), sent[1].text.as_str()), ("a", "a"));
         assert!(state(&actors.host, "s").queue.is_empty(), "{case:?}");
         actors.end(End::Release).await;
-    }
+    });
+    futures::future::join_all(checks).await;
 }
 
 /// Replace the state of the session's actor. Answers what was there.
