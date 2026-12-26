@@ -463,3 +463,50 @@ async fn a_different_key_cannot_finish_the_mark_after_an_actor_commit() {
     assert_eq!(home.desk.state_of(ID).queue.len(), 1);
     home.end().await;
 }
+
+#[tokio::test]
+async fn a_retry_keeps_the_first_plan_across_plugin_and_default_changes() {
+    let home = Home::new().await;
+    let (kind, original) = (local(), plan());
+    let store = &home.desk.store;
+    home.register(&kind, &original).await;
+    let mut updated = registration(&kind);
+    updated.provider_generation_digest = "later".into();
+    let mut defaults = original.clone();
+    defaults.preferences = json!({"model":"later"});
+    let retry = || async {
+        home.writer
+            .claim(
+                store,
+                ID,
+                "codex",
+                &kind.key()?,
+                kind.facts(&updated, &defaults)?,
+                &defaults,
+            )
+            .await
+    };
+    assert_eq!(retry().await.unwrap(), Claim::Open);
+    home.begin(&original).await.unwrap();
+    assert_eq!(retry().await.unwrap(), Claim::Existing);
+    assert_eq!(home.desk.state_of(ID).queue.len(), 1);
+    home.end().await;
+}
+
+#[tokio::test]
+async fn failed_work_read_is_retryable_but_unrelated_work_stays_held() {
+    let home = Home::new().await;
+    let kind = Kind::Call {
+        call: "expected".into(),
+    };
+    let mut plan = plan();
+    plan.prompt = None;
+    home.register(&kind, &plan).await;
+    let error = faults::failing_at("read birth work", home.begin(&plan))
+        .await
+        .unwrap_err();
+    assert!(!error.is::<Stays>(), "{error:#}");
+    let mismatch = home.begin(&plan).await.unwrap_err();
+    assert!(mismatch.is::<Stays>(), "{mismatch:#}");
+    home.end().await;
+}

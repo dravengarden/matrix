@@ -168,6 +168,8 @@ pub(crate) async fn check(
         );
     }
     if let Some((kind, id)) = facts.kind.work() {
+        #[cfg(test)]
+        crate::store::preferences::faults::hit("read birth work")?;
         let rows = store.session_work(&stored.id).await?;
         ensure!(
             rows.len() == 1
