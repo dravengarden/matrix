@@ -30,7 +30,7 @@ use crate::{
 
 /// The key in `settings` of what a person decided; the session ID and the time
 /// follow.
-const DECISION: &str = "session_ledger:decision:";
+pub(in crate::store) const DECISION: &str = "session_ledger:decision:";
 
 /// The key in `settings` of a session that a person left to its actor. The
 /// session ID follows, and the value is the time of the decision. The actor
@@ -272,10 +272,16 @@ impl Store {
     pub async fn show_held_session(&self, ledger: &Ledger, session: &str) -> Result<Value> {
         let deleted =
             self.is_purged_in(ledger, session).await? || self.purged_here(session).await?.is_some();
-        let (ledger, id) = (ledger.clone(), session.to_owned());
-        let actor = spawn_blocking(move || ledger.read(|db| in_ledger(db, &id)));
+        let (reads, id) = (ledger.clone(), session.to_owned());
+        let actor = spawn_blocking(move || reads.read(|db| in_ledger(db, &id)));
         let (actor, _) = actor.await?.context("read the session in the ledger")?;
         let left_out = self.left_out_sessions().await?.remove(session);
+        // What the person who says "deleted" has to know of, and can copy.
+        let unread = if deleted {
+            self.unread_at_purge(ledger, session).await?
+        } else {
+            Value::Null
+        };
         Ok(json!({
             "session_id": session,
             "held": match left_out {
@@ -286,6 +292,7 @@ impl Store {
             "deleted_for_good": deleted,
             "hub": self.in_main_store(session).await?,
             "actor": actor,
+            "unread": unread,
         }))
     }
 
@@ -319,7 +326,9 @@ impl Store {
             });
         }
         if purged {
-            let seen = self.show_held_session(ledger, session).await?;
+            let mut seen = self.show_held_session(ledger, session).await?;
+            // They stand in the note once, so that they can go again.
+            seen["unread"].take();
             if let Some(decision) = receipt {
                 self.purge_again(ledger, session, decision).await?;
                 #[cfg(any(test, feature = "test-support"))]

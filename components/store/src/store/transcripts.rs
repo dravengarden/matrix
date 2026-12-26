@@ -860,6 +860,7 @@ impl Store {
                 Vec::new()
             }
         };
+        self.forget_outdated_returns().await?;
         let mut unsettled: std::collections::HashSet<String> = moved.into_iter().collect();
         for (id, value) in marks {
             let moved = unsettled.contains(&id);
@@ -1092,6 +1093,7 @@ impl Store {
     /// Mark the session before the commit that moves it, and `done` after it.
     pub(crate) async fn mark_transcript(&self, session_id: &str, done: bool) -> Result<()> {
         let db = self.sqlite();
+        let mut tx = sql::immediate(&db.pool, "settings::mark_transcript").await?;
         sql::query(
             "INSERT INTO settings(key, value, updated_at_ms) VALUES ($1, $2, $3) \
              ON CONFLICT(key) DO UPDATE SET value = excluded.value, \
@@ -1100,17 +1102,20 @@ impl Store {
         .bind(mark_key(session_id))
         .bind(if done { MOVED } else { MOVING })
         .bind(chrono::Utc::now().timestamp_millis())
-        .execute(&db.pool)
+        .execute(&mut *tx)
         .await
         .context("mark the moved transcript")?;
         if done {
+            #[cfg(any(test, feature = "test-support"))]
+            crate::store::fixtures::SqliteWriteLatch::pause("transcript::moved_mark").await;
             // It moved again after a return.
             sql::query("DELETE FROM settings WHERE key = $1")
                 .bind(returns::returned_key(session_id))
-                .execute(&db.pool)
+                .execute(&mut *tx)
                 .await
                 .context("forget an earlier return")?;
         }
+        sql::commit(tx).await.context("mark the moved transcript")?;
         if let Some(home) = self.transcripts.0.get() {
             home.in_use.store(true, Ordering::Release);
         }
