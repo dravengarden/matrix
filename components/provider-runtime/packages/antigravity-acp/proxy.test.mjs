@@ -211,6 +211,14 @@ const nativePromptReply = (id, usage, stopReason = "end_turn") => ({
   result: { stopReason, ...(usage === undefined ? {} : { usage }) },
 });
 const steeringReply = (id, outcome) => ({ jsonrpc: "2.0", id, result: { outcome } });
+
+function assertSteeringUncertain(reply, id) {
+  assert.equal(reply.id, id);
+  assert.equal(reply.result, undefined);
+  assert.equal(reply.error?.code, TURN_ERROR_CODE);
+  assert.equal(reply.error.message, "antigravity_steering_uncertain");
+}
+
 const STEER_USAGE = { totalTokens: 30, inputTokens: 25, outputTokens: 5 };
 
 async function steeringTurn(options = {}) {
@@ -425,7 +433,7 @@ test("steering fails closed before a prompt is sent, for managed/child/closed tu
   await reject(managed, steer(2));
 });
 
-test("a new native prompt replying before the old one rolls back only the steering request", async () => {
+test("a new native prompt replying first leaves steering delivery uncertain", async () => {
   for (const response of [
     { error: { code: -32603, message: "steering prompt refused" } },
     { result: { stopReason: "end_turn" } },
@@ -434,7 +442,8 @@ test("a new native prompt replying before the old one rolls back only the steeri
     await proxy.fromClient(steer(2));
     const rejected = agent.at(-1).id;
     await proxy.fromAgent({ jsonrpc: "2.0", id: rejected, ...response });
-    assert.deepEqual(client, [steeringReply(2, "promptRequired")]);
+    assert.equal(client.length, 1);
+    assertSteeringUncertain(client[0], 2);
     assert.equal(turn.pendingSteer, undefined);
     assert.equal(turn.activeAgyId, 1);
     assert.equal(proxy.pending.get(1).supersededBy, undefined);
@@ -507,7 +516,7 @@ for (const cancelMethod of ["notification", "session/cancel", "_cowboy/cancelTur
           ? { jsonrpc: "2.0", method: "session/cancel", params: { sessionId: "s" } }
           : request(3, cancelMethod, { sessionId: "s" });
       const stopping = proxy.fromClient(cancel);
-      assert.deepEqual(client[0], steeringReply(2, "promptRequired"));
+      assertSteeringUncertain(client[0], 2);
       assert.equal(turn.pendingSteer, undefined);
       assert.equal(turn.cancelled, true);
       assert.equal(agent.at(-1).method, "session/cancel");
@@ -568,7 +577,9 @@ test("an unavailable cancel writer settles steering without admitting another ov
   await proxy.fromClient(steer(2));
   const next = agent.at(-1).id;
   await proxy.fromClient(request(3, "_cowboy/cancelTurn", { sessionId: "s" }));
-  assert.deepEqual(client, [steeringReply(2, "promptRequired"), steeringReply(3, "not_delivered")]);
+  assert.equal(client.length, 2);
+  assertSteeringUncertain(client[0], 2);
+  assert.deepEqual(client[1], steeringReply(3, "not_delivered"));
   assert.equal(turn.pendingSteer, undefined);
   await proxy.fromClient(steer(4));
   assert.deepEqual(client.at(-1), steeringReply(4, "promptRequired"));
@@ -645,10 +656,8 @@ test("shutdown resolves pending steering once and accepts buffered native replie
     }
     if (bufferedReply === "old-first" || bufferedReply === "new-first") {
       await proxy.fromAgent(bufferedReply === "old-first" ? old : next);
-      assert.deepEqual(
-        client[0],
-        steeringReply(2, bufferedReply === "old-first" ? "injected" : "promptRequired"),
-      );
+      if (bufferedReply === "old-first") assert.deepEqual(client[0], steeringReply(2, "injected"));
+      else assertSteeringUncertain(client[0], 2);
       assert.equal(turn.pendingSteer, undefined);
       assert.equal(client.length, 1);
       await proxy.fromAgent(bufferedReply === "old-first" ? next : old);
@@ -656,9 +665,7 @@ test("shutdown resolves pending steering once and accepts buffered native replie
     }
     proxy.settleExit({ force: true });
     if (bufferedReply === "none") {
-      assert.equal(client[0].id, 2);
-      assert.equal(client[0].error.code, TURN_ERROR_CODE);
-      assert.equal(client[0].error.message, "antigravity_steering_uncertain");
+      assertSteeringUncertain(client[0], 2);
       assert.equal(turn.pendingSteer, undefined);
       assert.ok(client[1].error);
     } else if (bufferedReply === "handed-off") {

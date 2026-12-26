@@ -2518,19 +2518,19 @@ export class AcpProxy {
   finishPendingSteer(turn, outcome) {
     const pending = turn?.pendingSteer;
     if (!pending) return;
-    // Stop may settle the steering RPC before either native reply arrives.
-    // Keep the linked prompt records until the reply order decides who owns
-    // the original worker prompt; never treat both as its ending.
     turn.pendingSteer = undefined;
     const next = this.pending.get(pending.newAgyId);
     if (next) delete next.steerClientId;
     this.replySteering(pending.clientSteerId, outcome);
   }
 
-  /** Fail an already-written steering RPC when agy exits before confirming handoff. */
-  failPendingSteer(turn, message) {
+  /** Once written, an unconfirmed steer cannot safely be sent again. */
+  failPendingSteer(turn, message = "Antigravity did not confirm steering delivery.") {
     const pending = turn?.pendingSteer;
     if (!pending) return;
+    // Stop may settle the steering RPC before either native reply arrives.
+    // Keep the linked prompt records until the reply order decides who owns
+    // the original worker prompt; never treat both as its ending.
     turn.pendingSteer = undefined;
     const next = this.pending.get(pending.newAgyId);
     if (next) delete next.steerClientId;
@@ -2552,7 +2552,7 @@ export class AcpProxy {
       // No handoff was confirmed; the predecessor still owns the turn.
       const old = this.pending.get(record.steerFrom);
       if (old?.supersededBy === id) delete old.supersededBy;
-      if (turn?.pendingSteer?.newAgyId === id) this.finishPendingSteer(turn, "promptRequired");
+      if (turn?.pendingSteer?.newAgyId === id) this.failPendingSteer(turn);
       return true;
     }
     if (record.supersededBy === undefined || turn?.activeAgyId !== id) return false;
@@ -2565,7 +2565,8 @@ export class AcpProxy {
     turn.attemptUsage.push(message.result?.usage);
     turn.activeAgyId = record.supersededBy;
     delete next.steerFrom;
-    this.finishPendingSteer(turn, turn.cancelled ? "promptRequired" : "injected");
+    if (turn.cancelled) this.failPendingSteer(turn);
+    else this.finishPendingSteer(turn, "injected");
     return true;
   }
 
@@ -3412,7 +3413,7 @@ export class AcpProxy {
     }
     // Even when a cancellation cannot be delivered (for example, a closed
     // turn or unavailable writer), its outstanding steering RPC must settle.
-    this.finishPendingSteer(turn, "promptRequired");
+    this.failPendingSteer(turn);
     this.client({ jsonrpc: "2.0", id, result: { outcome } });
   }
 
@@ -3451,7 +3452,7 @@ export class AcpProxy {
         // recovery retries, hints, and pending permissions fence immediately.
         turn.cancelled = true;
         turn.closed = true;
-        this.finishPendingSteer(turn, "promptRequired");
+        this.failPendingSteer(turn);
         if (turn.wrapUp) turn.wrapUp.pending = false;
         this.subagents.cancelled(sessionId);
         this.abortStepRetryWaiters(sessionId);
