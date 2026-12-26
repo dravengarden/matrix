@@ -7,10 +7,10 @@ use crate::plugin_operation::installation::machine_fixture;
 async fn phases(store: &Store) -> Vec<(String, i64)> {
     const SQL: &str =
         "SELECT phase, COUNT(*) FROM plugin_install_operations GROUP BY phase ORDER BY phase";
-    match &store.backend {
-        StorageBackend::Postgres(db) => sql::query_as(SQL).fetch_all(&db.pool).await.unwrap(),
-        StorageBackend::Sqlite(db) => sql::query_as(SQL).fetch_all(&db.pool).await.unwrap(),
-    }
+    sql::query_as(SQL)
+        .fetch_all(&store.sqlite().pool)
+        .await
+        .unwrap()
 }
 
 /// An operation for a Plugin of its own.

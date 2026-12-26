@@ -25,14 +25,21 @@ while IFS= read -r -d '' change; do
   exit 1
 done < "$work/changes"
 mkdir "$work/source"
-git archive "$tip" actors contract contracts tools justfile bunfig.toml package.json | tar -xC "$work/source"
+git archive "$tip" actors contract contracts tools components/evals-stats/oracle/vectors.json justfile bunfig.toml package.json | tar -xC "$work/source"
 mkdir -p "$work/source"/{actors/node_modules,contract/node_modules,target}
 # Tests may run arbitrary code. No network, checkout writes, secrets, shared
 # target, inherited environment or writable files survive a sandbox.
+if [[ -z ${NIX_LD:-} && -n ${NIX_CC:-} && -r $NIX_CC/nix-support/dynamic-linker ]]; then
+  NIX_LD=$(<"$NIX_CC/nix-support/dynamic-linker")
+fi
+if [[ -z ${NIX_LD:-} || ! -x $NIX_LD ]]; then
+  echo "view build requires NIX_LD or a dev shell with NIX_CC/nix-support/dynamic-linker" >&2
+  exit 1
+fi
 run() {
   timeout 30s bwrap --die-with-parent --new-session --unshare-all --clearenv \
     --setenv PATH "$PATH" --setenv HOME /tmp --setenv TMPDIR /tmp \
-    --symlink "$(realpath "${NIX_LD:?}")" /lib64/ld-linux-x86-64.so.2 --setenv LD_LIBRARY_PATH "$(realpath "$(dirname "$NIX_LD")")" \
+    --symlink "$(realpath "$NIX_LD")" /lib64/ld-linux-x86-64.so.2 --setenv LD_LIBRARY_PATH "$(realpath "$(dirname "$NIX_LD")")" \
     --ro-bind /nix/store /nix/store --dev /dev --proc /proc --tmpfs /tmp \
     --symlink "$(command -v bash)" /bin/sh --symlink "$(command -v env)" /usr/bin/env \
     --ro-bind "$work/source" /src --chdir /src --tmpfs /src/target \
@@ -40,7 +47,7 @@ run() {
     --ro-bind "$(realpath actors/node_modules)" /src/actors/node_modules \
     bash -ec "$1" </dev/null
 }
-run 'just check-actors actors/upgrade-overview' >"$work/gate"
+run 'just check-actors actors/upgrade-overview' >"$work/gate" || { cat "$work/gate" >&2; exit 44; }
 tail -1 "$work/gate"
 # A fresh builder only parses and bundles the approved tree. It never imports
 # the worker. The Rust signer compares the resulting bytes to the gate digest.

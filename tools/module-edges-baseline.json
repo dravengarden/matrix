@@ -744,7 +744,6 @@
     "matrix_store::store -> matrix_wire::mcp_binding",
     "matrix_store::store -> matrix_wire::provider_account",
     "matrix_store::store -> matrix_wire::runtime_wire",
-    "matrix_store::store -> matrix_wire::session_agent_advance",
     "matrix_store::store -> matrix_wire::worker_task",
     "matrix_store::supply_descriptor -> matrix_store::first_party_sources",
     "matrix_store::telemetry_binding -> matrix_store::operation_budget",

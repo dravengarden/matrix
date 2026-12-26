@@ -12,7 +12,7 @@ use super::{
 use crate::model::short_id;
 use crate::store::{
     PostgresStorage, SqliteStorage, Store,
-    session_presence::{LOOK, Missing, hold_live_pg, hold_live_sqlite},
+    session_presence::{LOOK, Missing, hold_live_sqlite},
 };
 
 /// Owner, digest, length, whether it was cut, and its time.
@@ -68,493 +68,515 @@ const REFERENCED_SNAPSHOTS: &str = "EXISTS (
 // Both backends use the exact same reachability, cap, and mutation queries.
 // Only transaction acquisition, owner locking and the live-session check
 // differ. In particular we never depend on a session FK cascade here.
-macro_rules! implementation {
-    ($storage:ty, $db:ty, $begin:literal, $lock_owner:ident, $hold_live:ident) => {
-        impl $storage {
-            #[allow(clippy::too_many_arguments)]
-            pub(super) async fn create_or_update_pinned_doc(
-                &self,
-                owner: &str,
-                session: &str,
-                update_doc_id: Option<&str>,
-                input: &PinnedDocInput,
-                content: &str,
-                truncated: bool,
-                now_ms: i64,
-            ) -> Result<SessionPinnedDoc> {
-                let snapshot = Snapshot::prepare(content, truncated);
-                let mut tx = sql::labeled_begin(&self.pool, $begin, "session_pinned_docs::create_or_update_pinned_doc").await?;
-                if !$hold_live(&mut tx, owner, session).await? {
-                    return Err(PinnedDocError::SessionNotFound.into());
-                }
-                $lock_owner(&mut tx, owner).await?;
 
-                let is_new = update_doc_id.is_none();
-                let doc = if let Some(id) = update_doc_id {
-                    let mut doc = Self::read_doc_tx(&mut tx, owner, id).await?;
-                    if doc.session_id.as_deref() != Some(session) {
-                        return Err(PinnedDocError::NotFound.into());
-                    }
-                    doc.update_presentation(input, &snapshot.sha256, now_ms);
-                    doc
-                } else {
-                    Self::check_active_slot_tx(&mut tx, owner, session).await?;
-                    let id = short_id::mint_m("doc");
-                    SessionPinnedDoc::new(id, owner, session, input, &snapshot.sha256, now_ms)
-                };
-                Self::put_snapshot_tx(&mut tx, owner, &snapshot, now_ms).await?;
-                Self::save_doc_tx(&mut tx, &doc, is_new).await?;
-                // Decide admission from the actual prospective referenced set,
-                // including previous versions, but not legacy/orphaned bytes.
-                // Rejections roll back both the pin and snapshot insert.
-                if is_new && Self::referenced_bytes_tx(&mut tx, owner).await?
-                    > MAX_REFERENCED_SNAPSHOT_BYTES_PER_OWNER
-                {
-                    sql::rollback(tx).await?;
-                    return Err(PinnedDocError::SnapshotBudgetExceeded.into());
-                }
-                Self::gc_snapshots_tx(&mut tx, owner).await?;
-                sql::commit(tx).await?;
-                Ok(doc)
+impl SqliteStorage {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn create_or_update_pinned_doc(
+        &self,
+        owner: &str,
+        session: &str,
+        update_doc_id: Option<&str>,
+        input: &PinnedDocInput,
+        content: &str,
+        truncated: bool,
+        now_ms: i64,
+    ) -> Result<SessionPinnedDoc> {
+        let snapshot = Snapshot::prepare(content, truncated);
+        let mut tx = sql::labeled_begin(
+            &self.pool,
+            "BEGIN IMMEDIATE",
+            "session_pinned_docs::create_or_update_pinned_doc",
+        )
+        .await?;
+        if !hold_live_sqlite(&mut tx, owner, session).await? {
+            return Err(PinnedDocError::SessionNotFound.into());
+        }
+        lock_owner_sqlite(&mut tx, owner).await?;
+
+        let is_new = update_doc_id.is_none();
+        let doc = if let Some(id) = update_doc_id {
+            let mut doc = Self::read_doc_tx(&mut tx, owner, id).await?;
+            if doc.session_id.as_deref() != Some(session) {
+                return Err(PinnedDocError::NotFound.into());
             }
+            doc.update_presentation(input, &snapshot.sha256, now_ms);
+            doc
+        } else {
+            Self::check_active_slot_tx(&mut tx, owner, session).await?;
+            let id = short_id::mint_m("doc");
+            SessionPinnedDoc::new(id, owner, session, input, &snapshot.sha256, now_ms)
+        };
+        Self::put_snapshot_tx(&mut tx, owner, &snapshot, now_ms).await?;
+        Self::save_doc_tx(&mut tx, &doc, is_new).await?;
+        // Decide admission from the actual prospective referenced set,
+        // including previous versions, but not legacy/orphaned bytes.
+        // Rejections roll back both the pin and snapshot insert.
+        if is_new
+            && Self::referenced_bytes_tx(&mut tx, owner).await?
+                > MAX_REFERENCED_SNAPSHOT_BYTES_PER_OWNER
+        {
+            sql::rollback(tx).await?;
+            return Err(PinnedDocError::SnapshotBudgetExceeded.into());
+        }
+        Self::gc_snapshots_tx(&mut tx, owner).await?;
+        sql::commit(tx).await?;
+        Ok(doc)
+    }
 
-            pub(super) async fn refresh_pinned_doc_snapshot(
-                &self,
-                owner: &str,
-                id: &str,
-                revision: &PinnedDocRevision,
-                content: &str,
-                truncated: bool,
-                now_ms: i64,
-            ) -> Result<SessionPinnedDoc> {
-                let snapshot = Snapshot::prepare(content, truncated);
-                let mut tx = sql::labeled_begin(&self.pool, $begin, "session_pinned_docs::refresh_pinned_doc_snapshot").await?;
-                $lock_owner(&mut tx, owner).await?;
-                let mut doc = Self::read_doc_tx(&mut tx, owner, id).await?;
-                if doc.session_id.is_none() {
-                    return Err(PinnedDocError::Detached.into());
-                }
-                Self::put_snapshot_tx(&mut tx, owner, &snapshot, now_ms).await?;
-                doc.refresh(revision, &snapshot.sha256, now_ms);
-                Self::save_doc_tx(&mut tx, &doc, false).await?;
-                Self::gc_snapshots_tx(&mut tx, owner).await?;
-                sql::commit(tx).await?;
-                Ok(doc)
-            }
+    pub(super) async fn refresh_pinned_doc_snapshot(
+        &self,
+        owner: &str,
+        id: &str,
+        revision: &PinnedDocRevision,
+        content: &str,
+        truncated: bool,
+        now_ms: i64,
+    ) -> Result<SessionPinnedDoc> {
+        let snapshot = Snapshot::prepare(content, truncated);
+        let mut tx = sql::labeled_begin(
+            &self.pool,
+            "BEGIN IMMEDIATE",
+            "session_pinned_docs::refresh_pinned_doc_snapshot",
+        )
+        .await?;
+        lock_owner_sqlite(&mut tx, owner).await?;
+        let mut doc = Self::read_doc_tx(&mut tx, owner, id).await?;
+        if doc.session_id.is_none() {
+            return Err(PinnedDocError::Detached.into());
+        }
+        Self::put_snapshot_tx(&mut tx, owner, &snapshot, now_ms).await?;
+        doc.refresh(revision, &snapshot.sha256, now_ms);
+        Self::save_doc_tx(&mut tx, &doc, false).await?;
+        Self::gc_snapshots_tx(&mut tx, owner).await?;
+        sql::commit(tx).await?;
+        Ok(doc)
+    }
 
-            pub(super) async fn get_pinned_doc(
-                &self,
-                owner: &str,
-                id: &str,
-            ) -> Result<Option<SessionPinnedDoc>> {
-                sql::query_as(SELECT_DOC)
-                    .bind(owner)
-                    .bind(id)
-                    .fetch_optional(&self.pool)
-                    .await
-                    .context("read pinned doc")
-            }
+    pub(super) async fn get_pinned_doc(
+        &self,
+        owner: &str,
+        id: &str,
+    ) -> Result<Option<SessionPinnedDoc>> {
+        sql::query_as(SELECT_DOC)
+            .bind(owner)
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .context("read pinned doc")
+    }
 
-            pub(super) async fn get_pinned_doc_snapshot(
-                &self,
-                owner: &str,
-                sha256: &str,
-            ) -> Result<Option<SessionDocSnapshot>> {
-                sql::query_as(
-                    "SELECT * FROM session_doc_snapshots WHERE owner_user_id = $1 AND sha256 = $2",
-                )
-                .bind(owner)
-                .bind(sha256)
-                .fetch_optional(&self.pool)
-                .await
-                .context("read pinned doc snapshot")
-            }
+    pub(super) async fn get_pinned_doc_snapshot(
+        &self,
+        owner: &str,
+        sha256: &str,
+    ) -> Result<Option<SessionDocSnapshot>> {
+        sql::query_as(
+            "SELECT * FROM session_doc_snapshots WHERE owner_user_id = $1 AND sha256 = $2",
+        )
+        .bind(owner)
+        .bind(sha256)
+        .fetch_optional(&self.pool)
+        .await
+        .context("read pinned doc snapshot")
+    }
 
-            pub(super) async fn list_session_pinned_docs(
-                &self,
-                owner: &str,
-                session: &str,
-            ) -> Result<Vec<SessionPinnedDoc>> {
-                sql::query_as(
-                    "SELECT * FROM session_pinned_docs WHERE owner_user_id = $1 AND session_id = $2 \
+    pub(super) async fn list_session_pinned_docs(
+        &self,
+        owner: &str,
+        session: &str,
+    ) -> Result<Vec<SessionPinnedDoc>> {
+        sql::query_as(
+            "SELECT * FROM session_pinned_docs WHERE owner_user_id = $1 AND session_id = $2 \
                       AND status = 'active' ORDER BY updated_at_ms DESC, id",
-                )
-                .bind(owner)
-                .bind(session)
-                .fetch_all(&self.pool)
-                .await
-                .context("list active session pinned docs")
-            }
+        )
+        .bind(owner)
+        .bind(session)
+        .fetch_all(&self.pool)
+        .await
+        .context("list active session pinned docs")
+    }
 
-            pub(super) async fn list_session_pending_feedback_docs(
-                &self,
-                owner: &str,
-                session: &str,
-            ) -> Result<Vec<SessionPinnedDoc>> {
-                sql::query_as(
-                    "SELECT * FROM session_pinned_docs WHERE owner_user_id = $1 AND session_id = $2 \
+    pub(super) async fn list_session_pending_feedback_docs(
+        &self,
+        owner: &str,
+        session: &str,
+    ) -> Result<Vec<SessionPinnedDoc>> {
+        sql::query_as(
+            "SELECT * FROM session_pinned_docs WHERE owner_user_id = $1 AND session_id = $2 \
                       AND status = 'active' AND presented_by = 'agent' AND request_feedback \
                       ORDER BY updated_at_ms DESC, id",
-                )
-                .bind(owner)
-                .bind(session)
-                .fetch_all(&self.pool)
-                .await
-                .context("list pending feedback session pinned docs")
-            }
+        )
+        .bind(owner)
+        .bind(session)
+        .fetch_all(&self.pool)
+        .await
+        .context("list pending feedback session pinned docs")
+    }
 
-            pub(super) async fn list_sidebar_pinned_docs(
-                &self,
-                owner: &str,
-            ) -> Result<Vec<SessionPinnedDoc>> {
-                sql::query_as(
-                    "SELECT * FROM session_pinned_docs WHERE owner_user_id = $1 AND promoted_to_sidebar \
+    pub(super) async fn list_sidebar_pinned_docs(
+        &self,
+        owner: &str,
+    ) -> Result<Vec<SessionPinnedDoc>> {
+        sql::query_as(
+            "SELECT * FROM session_pinned_docs WHERE owner_user_id = $1 AND promoted_to_sidebar \
                       ORDER BY sidebar_folder_id, updated_at_ms DESC, id",
-                )
-                .bind(owner)
-                .fetch_all(&self.pool)
-                .await
-                .context("list sidebar pinned docs")
-            }
+        )
+        .bind(owner)
+        .fetch_all(&self.pool)
+        .await
+        .context("list sidebar pinned docs")
+    }
 
-            pub(super) async fn update_pinned_doc_placement(
-                &self,
-                owner: &str,
-                id: &str,
-                update: &PinnedDocPlacementUpdate,
-                now_ms: i64,
-            ) -> Result<SessionPinnedDoc> {
-                let mut tx = sql::labeled_begin(&self.pool, $begin, "session_pinned_docs::update_pinned_doc_placement").await?;
-                $lock_owner(&mut tx, owner).await?;
-                let mut doc = Self::read_doc_tx(&mut tx, owner, id).await?;
-                if doc.status == PinnedDocStatus::Unpinned
-                    && update.status == Some(PinnedDocStatus::Active)
-                    && let Some(session) = &doc.session_id
-                {
-                    Self::check_active_slot_tx(&mut tx, owner, session).await?;
-                }
+    pub(super) async fn update_pinned_doc_placement(
+        &self,
+        owner: &str,
+        id: &str,
+        update: &PinnedDocPlacementUpdate,
+        now_ms: i64,
+    ) -> Result<SessionPinnedDoc> {
+        let mut tx = sql::labeled_begin(
+            &self.pool,
+            "BEGIN IMMEDIATE",
+            "session_pinned_docs::update_pinned_doc_placement",
+        )
+        .await?;
+        lock_owner_sqlite(&mut tx, owner).await?;
+        let mut doc = Self::read_doc_tx(&mut tx, owner, id).await?;
+        if doc.status == PinnedDocStatus::Unpinned
+            && update.status == Some(PinnedDocStatus::Active)
+            && let Some(session) = &doc.session_id
+        {
+            Self::check_active_slot_tx(&mut tx, owner, session).await?;
+        }
 
-                let before = doc.clone();
-                doc.update_placement(update);
-                if doc.session_id.is_none() && !doc.promoted_to_sidebar {
-                    return Err(PinnedDocError::Detached.into());
-                }
-                if doc != before {
-                    doc.updated_at_ms = now_ms;
-                    Self::save_placement_tx(&mut tx, &doc).await?;
-                }
-                sql::commit(tx).await?;
-                Ok(doc)
-            }
+        let before = doc.clone();
+        doc.update_placement(update);
+        if doc.session_id.is_none() && !doc.promoted_to_sidebar {
+            return Err(PinnedDocError::Detached.into());
+        }
+        if doc != before {
+            doc.updated_at_ms = now_ms;
+            Self::save_placement_tx(&mut tx, &doc).await?;
+        }
+        sql::commit(tx).await?;
+        Ok(doc)
+    }
 
-            pub(super) async fn delete_pinned_doc(&self, owner: &str, id: &str) -> Result<bool> {
-                let mut tx = sql::labeled_begin(&self.pool, $begin, "session_pinned_docs::delete_pinned_doc").await?;
-                $lock_owner(&mut tx, owner).await?;
-                let count = sql::query(
-                    "DELETE FROM session_pinned_docs WHERE owner_user_id = $1 AND id = $2",
-                )
+    pub(super) async fn delete_pinned_doc(&self, owner: &str, id: &str) -> Result<bool> {
+        let mut tx = sql::labeled_begin(
+            &self.pool,
+            "BEGIN IMMEDIATE",
+            "session_pinned_docs::delete_pinned_doc",
+        )
+        .await?;
+        lock_owner_sqlite(&mut tx, owner).await?;
+        let count =
+            sql::query("DELETE FROM session_pinned_docs WHERE owner_user_id = $1 AND id = $2")
                 .bind(owner)
                 .bind(id)
                 .execute(&mut *tx)
                 .await?
                 .rows_affected();
-                Self::gc_snapshots_tx(&mut tx, owner).await?;
-                sql::commit(tx).await?;
-                Ok(count != 0)
-            }
+        Self::gc_snapshots_tx(&mut tx, owner).await?;
+        sql::commit(tx).await?;
+        Ok(count != 0)
+    }
 
-            pub(super) async fn purge_expired_unpinned_docs(&self, cutoff: i64) -> Result<u64> {
-                let mut tx = sql::labeled_begin(&self.pool, $begin, "session_pinned_docs::purge_expired_unpinned_docs").await?;
-                let mut owners: Vec<String> = sql::query_scalar(
-                    "SELECT DISTINCT owner_user_id FROM session_pinned_docs \
+    pub(super) async fn purge_expired_unpinned_docs(&self, cutoff: i64) -> Result<u64> {
+        let mut tx = sql::labeled_begin(
+            &self.pool,
+            "BEGIN IMMEDIATE",
+            "session_pinned_docs::purge_expired_unpinned_docs",
+        )
+        .await?;
+        let mut owners: Vec<String> = sql::query_scalar(
+            "SELECT DISTINCT owner_user_id FROM session_pinned_docs \
                       WHERE status = 'unpinned' AND NOT promoted_to_sidebar AND updated_at_ms <= $1",
-                )
-                .bind(cutoff)
-                .fetch_all(&mut *tx)
-                .await?;
-                owners.sort_unstable();
-                let mut count = 0_u64;
-                for owner in owners {
-                    $lock_owner(&mut tx, &owner).await?;
-                    // Recheck the cutoff, status, and sidebar promotion after taking the owner
-                    // lock: a concurrent re-pin, promotion, or refresh may have won the race.
-                    count += sql::query(
-                        "DELETE FROM session_pinned_docs WHERE owner_user_id = $1 \
+        )
+        .bind(cutoff)
+        .fetch_all(&mut *tx)
+        .await?;
+        owners.sort_unstable();
+        let mut count = 0_u64;
+        for owner in owners {
+            lock_owner_sqlite(&mut tx, &owner).await?;
+            // Recheck the cutoff, status, and sidebar promotion after taking the owner
+            // lock: a concurrent re-pin, promotion, or refresh may have won the race.
+            count += sql::query(
+                "DELETE FROM session_pinned_docs WHERE owner_user_id = $1 \
                           AND status = 'unpinned' AND NOT promoted_to_sidebar AND updated_at_ms <= $2",
-                    )
-                    .bind(&owner)
-                    .bind(cutoff)
-                    .execute(&mut *tx)
-                    .await?
-                    .rows_affected();
-                    Self::gc_snapshots_tx(&mut tx, &owner).await?;
-                }
-                sql::commit(tx).await?;
-                Ok(count)
-            }
+            )
+            .bind(&owner)
+            .bind(cutoff)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+            Self::gc_snapshots_tx(&mut tx, &owner).await?;
+        }
+        sql::commit(tx).await?;
+        Ok(count)
+    }
 
-            pub(super) async fn clear_sidebar_folder_for_pinned_docs(
-                &self,
-                owner: &str,
-                folder: &str,
-                now_ms: i64,
-            ) -> Result<u64> {
-                let mut tx = sql::labeled_begin(&self.pool, $begin, "session_pinned_docs::clear_sidebar_folder_for_pinned_docs").await?;
-                $lock_owner(&mut tx, owner).await?;
-                let count = sql::query(
-                    "UPDATE session_pinned_docs SET sidebar_folder_id = '', updated_at_ms = $3 \
+    pub(super) async fn clear_sidebar_folder_for_pinned_docs(
+        &self,
+        owner: &str,
+        folder: &str,
+        now_ms: i64,
+    ) -> Result<u64> {
+        let mut tx = sql::labeled_begin(
+            &self.pool,
+            "BEGIN IMMEDIATE",
+            "session_pinned_docs::clear_sidebar_folder_for_pinned_docs",
+        )
+        .await?;
+        lock_owner_sqlite(&mut tx, owner).await?;
+        let count = sql::query(
+            "UPDATE session_pinned_docs SET sidebar_folder_id = '', updated_at_ms = $3 \
                       WHERE owner_user_id = $1 AND sidebar_folder_id = $2",
-                )
-                .bind(owner)
-                .bind(folder)
-                .bind(now_ms)
-                .execute(&mut *tx)
-                .await?
-                .rows_affected();
-                sql::commit(tx).await?;
-                Ok(count)
-            }
+        )
+        .bind(owner)
+        .bind(folder)
+        .bind(now_ms)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        sql::commit(tx).await?;
+        Ok(count)
+    }
 
-            /// Every document and snapshot, for a move.
-            pub(super) async fn all_pins(
-                &self,
-            ) -> Result<(Vec<SessionPinnedDoc>, Vec<SnapshotRow>)> {
-                let mut tx = sql::begin(&self.pool).await?;
-                let rows = Self::all_pins_tx(&mut tx).await?;
-                sql::commit(tx).await?;
-                Ok(rows)
-            }
+    /// Every document and snapshot, for a move.
+    pub(super) async fn all_pins(&self) -> Result<(Vec<SessionPinnedDoc>, Vec<SnapshotRow>)> {
+        let mut tx = sql::begin(&self.pool).await?;
+        let rows = Self::all_pins_tx(&mut tx).await?;
+        sql::commit(tx).await?;
+        Ok(rows)
+    }
 
-            async fn all_pins_tx(
-                tx: &mut Transaction<'_, $db>,
-            ) -> Result<(Vec<SessionPinnedDoc>, Vec<SnapshotRow>)> {
-                let docs = sql::query_as("SELECT * FROM session_pinned_docs")
-                    .fetch_all(&mut **tx)
-                    .await
-                    .context("read all pinned docs")?;
-                let snapshots = sql::query_as(
-                    "SELECT owner_user_id, sha256, byte_len, truncated, created_at_ms \
+    async fn all_pins_tx(
+        tx: &mut Transaction<'_, Sqlite>,
+    ) -> Result<(Vec<SessionPinnedDoc>, Vec<SnapshotRow>)> {
+        let docs = sql::query_as("SELECT * FROM session_pinned_docs")
+            .fetch_all(&mut **tx)
+            .await
+            .context("read all pinned docs")?;
+        let snapshots = sql::query_as(
+            "SELECT owner_user_id, sha256, byte_len, truncated, created_at_ms \
                       FROM session_doc_snapshots",
-                )
-                .fetch_all(&mut **tx)
-                .await
-                .context("read all pinned doc snapshots")?;
-                Ok((docs, snapshots))
-            }
+        )
+        .fetch_all(&mut **tx)
+        .await
+        .context("read all pinned doc snapshots")?;
+        Ok((docs, snapshots))
+    }
 
-            /// Have exactly these rows, with the texts from the ledger.
-            pub(super) async fn put_all_pins(&self, store: &Store, rows: &PinRows) -> Result<()> {
-                let mut tx = sql::labeled_begin(&self.pool, $begin, "session_pinned_docs::put_all_pins").await?;
-                sql::query("DELETE FROM session_pinned_docs").execute(&mut *tx).await?;
-                sql::query("DELETE FROM session_doc_snapshots").execute(&mut *tx).await?;
-                for (owner, meta) in &rows.snapshots {
-                    let bytes = PinRows::text(store, &meta.sha256).await?;
-                    let snapshot = Snapshot {
-                        sha256: meta.sha256.clone(),
-                        bytes: &bytes,
-                        truncated: meta.truncated,
-                    };
-                    Self::put_snapshot_tx(&mut tx, owner, &snapshot, meta.created_at_ms).await?;
-                }
-                for doc in &rows.docs {
-                    Self::save_doc_tx(&mut tx, doc, true).await?;
-                    Self::save_placement_tx(&mut tx, doc).await?;
-                }
-                let stored = PinRows::of_main(Self::all_pins_tx(&mut tx).await?);
-                // On this connection: another one may have to wait for this one.
-                let mut missing = Missing::default();
-                for session in rows.session_ids() {
-                    let found = sql::query_as(LOOK).bind(&session).fetch_one(&mut *tx).await?;
-                    missing.note(session, found);
-                }
-                rows.check_returned(&stored, &missing)?;
-                sql::commit(tx).await?;
-                Ok(())
-            }
-
-            async fn read_doc_tx(
-                tx: &mut Transaction<'_, $db>,
-                owner: &str,
-                id: &str,
-            ) -> Result<SessionPinnedDoc> {
-                sql::query_as(SELECT_DOC)
-                    .bind(owner)
-                    .bind(id)
-                    .fetch_optional(&mut **tx)
-                    .await?
-                    .ok_or_else(|| PinnedDocError::NotFound.into())
-            }
-
-            async fn check_active_slot_tx(
-                tx: &mut Transaction<'_, $db>,
-                owner: &str,
-                session: &str,
-            ) -> Result<()> {
-                let count: i64 = sql::query_scalar(
-                    "SELECT COUNT(*) FROM session_pinned_docs WHERE owner_user_id = $1 \
-                      AND session_id = $2 AND status = 'active'",
-                )
-                .bind(owner)
-                .bind(session)
-                .fetch_one(&mut **tx)
+    /// Have exactly these rows, with the texts from the ledger.
+    pub(super) async fn put_all_pins(&self, store: &Store, rows: &PinRows) -> Result<()> {
+        let mut tx = sql::labeled_begin(
+            &self.pool,
+            "BEGIN IMMEDIATE",
+            "session_pinned_docs::put_all_pins",
+        )
+        .await?;
+        sql::query("DELETE FROM session_pinned_docs")
+            .execute(&mut *tx)
+            .await?;
+        sql::query("DELETE FROM session_doc_snapshots")
+            .execute(&mut *tx)
+            .await?;
+        for (owner, meta) in &rows.snapshots {
+            let bytes = PinRows::text(store, &meta.sha256).await?;
+            let snapshot = Snapshot {
+                sha256: meta.sha256.clone(),
+                bytes: &bytes,
+                truncated: meta.truncated,
+            };
+            Self::put_snapshot_tx(&mut tx, owner, &snapshot, meta.created_at_ms).await?;
+        }
+        for doc in &rows.docs {
+            Self::save_doc_tx(&mut tx, doc, true).await?;
+            Self::save_placement_tx(&mut tx, doc).await?;
+        }
+        let stored = PinRows::of_main(Self::all_pins_tx(&mut tx).await?);
+        // On this connection: another one may have to wait for this one.
+        let mut missing = Missing::default();
+        for session in rows.session_ids() {
+            let found = sql::query_as(LOOK)
+                .bind(&session)
+                .fetch_one(&mut *tx)
                 .await?;
-                if count >= MAX_ACTIVE_PINS_PER_SESSION {
-                    return Err(PinnedDocError::ActiveLimit.into());
-                }
-                Ok(())
-            }
+            missing.note(session, found);
+        }
+        rows.check_returned(&stored, &missing)?;
+        sql::commit(tx).await?;
+        Ok(())
+    }
 
-            async fn put_snapshot_tx(
-                tx: &mut Transaction<'_, $db>,
-                owner: &str,
-                snapshot: &Snapshot<'_>,
-                now_ms: i64,
-            ) -> Result<()> {
-                // An exact-size doc and a truncated longer doc can share
-                // stored bytes. Latch truncation conservatively while either
-                // reference survives, never turning a truncated fallback
-                // into an approvable full read by deduplicating the bytes.
-                sql::query(
-                    "INSERT INTO session_doc_snapshots \
+    async fn read_doc_tx(
+        tx: &mut Transaction<'_, Sqlite>,
+        owner: &str,
+        id: &str,
+    ) -> Result<SessionPinnedDoc> {
+        sql::query_as(SELECT_DOC)
+            .bind(owner)
+            .bind(id)
+            .fetch_optional(&mut **tx)
+            .await?
+            .ok_or_else(|| PinnedDocError::NotFound.into())
+    }
+
+    async fn check_active_slot_tx(
+        tx: &mut Transaction<'_, Sqlite>,
+        owner: &str,
+        session: &str,
+    ) -> Result<()> {
+        let count: i64 = sql::query_scalar(
+            "SELECT COUNT(*) FROM session_pinned_docs WHERE owner_user_id = $1 \
+                      AND session_id = $2 AND status = 'active'",
+        )
+        .bind(owner)
+        .bind(session)
+        .fetch_one(&mut **tx)
+        .await?;
+        if count >= MAX_ACTIVE_PINS_PER_SESSION {
+            return Err(PinnedDocError::ActiveLimit.into());
+        }
+        Ok(())
+    }
+
+    async fn put_snapshot_tx(
+        tx: &mut Transaction<'_, Sqlite>,
+        owner: &str,
+        snapshot: &Snapshot<'_>,
+        now_ms: i64,
+    ) -> Result<()> {
+        // An exact-size doc and a truncated longer doc can share
+        // stored bytes. Latch truncation conservatively while either
+        // reference survives, never turning a truncated fallback
+        // into an approvable full read by deduplicating the bytes.
+        sql::query(
+            "INSERT INTO session_doc_snapshots \
                       (owner_user_id, sha256, content_bytes, byte_len, truncated, created_at_ms) \
                       VALUES ($1, $2, $3, $4, $5, $6) \
                       ON CONFLICT (owner_user_id, sha256) DO UPDATE SET truncated = TRUE \
                       WHERE excluded.truncated AND NOT session_doc_snapshots.truncated",
-                )
-                .bind(owner)
-                .bind(&snapshot.sha256)
-                .bind(snapshot.bytes)
-                .bind(i32::try_from(snapshot.bytes.len())?)
-                .bind(snapshot.truncated)
-                .bind(now_ms)
-                .execute(&mut **tx)
-                .await
-                .context("store pinned doc snapshot")?;
-                Ok(())
-            }
+        )
+        .bind(owner)
+        .bind(&snapshot.sha256)
+        .bind(snapshot.bytes)
+        .bind(i32::try_from(snapshot.bytes.len())?)
+        .bind(snapshot.truncated)
+        .bind(now_ms)
+        .execute(&mut **tx)
+        .await
+        .context("store pinned doc snapshot")?;
+        Ok(())
+    }
 
-            // The owner lock covers the preceding read and all fields below.
-            // Updating a presentation preserves origin, placement, and card linkage.
-            // Use plain INSERT for new ids: a short-id collision must never
-            // accidentally update an unrelated doc.
-            async fn save_doc_tx(
-                tx: &mut Transaction<'_, $db>,
-                doc: &SessionPinnedDoc,
-                is_new: bool,
-            ) -> Result<()> {
-                let query = sql::query(if is_new { INSERT_DOC } else { UPDATE_DOC })
-                    .bind(&doc.id)
-                    .bind(&doc.owner_user_id)
-                    .bind(doc.presented_by)
-                    .bind(doc.source_kind)
-                    .bind(&doc.title)
-                    .bind(doc.title_source)
-                    .bind(&doc.summary)
-                    .bind(&doc.change_id)
-                    .bind(&doc.workspace_path)
-                    .bind(&doc.message_id)
-                    .bind(&doc.draft_id)
-                    .bind(&doc.machine_id)
-                    .bind(&doc.branch)
-                    .bind(&doc.worktree_head_sha)
-                    .bind(&doc.closed_commit_sha)
-                    .bind(&doc.revision_label)
-                    .bind(&doc.spec_digest)
-                    .bind(&doc.snapshot_sha)
-                    .bind(&doc.previous_snapshot_sha)
-                    .bind(doc.request_feedback)
-                    .bind(doc.updated_at_ms)
-                    .bind(&doc.resource_plugin_id)
-                    .bind(&doc.resource_kind)
-                    .bind(&doc.resource_uri)
-                    .bind(&doc.resource_key);
-                let query = if is_new {
-                    query.bind(&doc.session_id).bind(doc.created_at_ms)
-                } else {
-                    query
-                };
-                let changed = query
-                    .execute(&mut **tx)
-                    .await
-                    .context("write pinned doc")?
-                    .rows_affected();
-                if changed != 1 {
-                    return Err(PinnedDocError::NotFound.into());
-                }
-                Ok(())
-            }
+    // The owner lock covers the preceding read and all fields below.
+    // Updating a presentation preserves origin, placement, and card linkage.
+    // Use plain INSERT for new ids: a short-id collision must never
+    // accidentally update an unrelated doc.
+    async fn save_doc_tx(
+        tx: &mut Transaction<'_, Sqlite>,
+        doc: &SessionPinnedDoc,
+        is_new: bool,
+    ) -> Result<()> {
+        let query = sql::query(if is_new { INSERT_DOC } else { UPDATE_DOC })
+            .bind(&doc.id)
+            .bind(&doc.owner_user_id)
+            .bind(doc.presented_by)
+            .bind(doc.source_kind)
+            .bind(&doc.title)
+            .bind(doc.title_source)
+            .bind(&doc.summary)
+            .bind(&doc.change_id)
+            .bind(&doc.workspace_path)
+            .bind(&doc.message_id)
+            .bind(&doc.draft_id)
+            .bind(&doc.machine_id)
+            .bind(&doc.branch)
+            .bind(&doc.worktree_head_sha)
+            .bind(&doc.closed_commit_sha)
+            .bind(&doc.revision_label)
+            .bind(&doc.spec_digest)
+            .bind(&doc.snapshot_sha)
+            .bind(&doc.previous_snapshot_sha)
+            .bind(doc.request_feedback)
+            .bind(doc.updated_at_ms)
+            .bind(&doc.resource_plugin_id)
+            .bind(&doc.resource_kind)
+            .bind(&doc.resource_uri)
+            .bind(&doc.resource_key);
+        let query = if is_new {
+            query.bind(&doc.session_id).bind(doc.created_at_ms)
+        } else {
+            query
+        };
+        let changed = query
+            .execute(&mut **tx)
+            .await
+            .context("write pinned doc")?
+            .rows_affected();
+        if changed != 1 {
+            return Err(PinnedDocError::NotFound.into());
+        }
+        Ok(())
+    }
 
-            async fn save_placement_tx(
-                tx: &mut Transaction<'_, $db>,
-                doc: &SessionPinnedDoc,
-            ) -> Result<()> {
-                // This patch never writes snapshot references or the origin session.
-                let changed = sql::query(
-                    "UPDATE session_pinned_docs SET status = $3, promoted_to_sidebar = $4, \
+    async fn save_placement_tx(
+        tx: &mut Transaction<'_, Sqlite>,
+        doc: &SessionPinnedDoc,
+    ) -> Result<()> {
+        // This patch never writes snapshot references or the origin session.
+        let changed = sql::query(
+            "UPDATE session_pinned_docs SET status = $3, promoted_to_sidebar = $4, \
                      sidebar_folder_id = $5, trashed_at_ms = $6, closed_commit_sha = $7, \
                      card_id = $8, card_event_seq = $9, updated_at_ms = $10 \
                      WHERE id = $1 AND owner_user_id = $2",
-                )
-                .bind(&doc.id)
-                .bind(&doc.owner_user_id)
-                .bind(doc.status)
-                .bind(doc.promoted_to_sidebar)
-                .bind(&doc.sidebar_folder_id)
-                .bind(doc.trashed_at_ms)
-                .bind(&doc.closed_commit_sha)
-                .bind(&doc.card_id)
-                .bind(doc.card_event_seq)
-                .bind(doc.updated_at_ms)
-                .execute(&mut **tx)
-                .await
-                .context("write pinned doc placement")?
-                .rows_affected();
-                if changed != 1 {
-                    return Err(PinnedDocError::NotFound.into());
-                }
-                Ok(())
-            }
-
-            async fn referenced_bytes_tx(tx: &mut Transaction<'_, $db>, owner: &str) -> Result<i64> {
-                sql::query_scalar(&format!(
-                    "SELECT COALESCE(SUM(byte_len), 0) FROM session_doc_snapshots \
-                      WHERE owner_user_id = $1 AND {REFERENCED_SNAPSHOTS}",
-                ))
-                .bind(owner)
-                .fetch_one(&mut **tx)
-                .await
-                .context("count referenced pinned doc snapshot bytes")
-            }
-
-            async fn gc_snapshots_tx(tx: &mut Transaction<'_, $db>, owner: &str) -> Result<()> {
-                sql::query(&format!(
-                    "DELETE FROM session_doc_snapshots WHERE owner_user_id = $1 \
-                      AND NOT {REFERENCED_SNAPSHOTS}",
-                ))
-                .bind(owner)
-                .execute(&mut **tx)
-                .await
-                .context("GC unreferenced pinned doc snapshots")?;
-                Ok(())
-            }
+        )
+        .bind(&doc.id)
+        .bind(&doc.owner_user_id)
+        .bind(doc.status)
+        .bind(doc.promoted_to_sidebar)
+        .bind(&doc.sidebar_folder_id)
+        .bind(doc.trashed_at_ms)
+        .bind(&doc.closed_commit_sha)
+        .bind(&doc.card_id)
+        .bind(doc.card_event_seq)
+        .bind(doc.updated_at_ms)
+        .execute(&mut **tx)
+        .await
+        .context("write pinned doc placement")?
+        .rows_affected();
+        if changed != 1 {
+            return Err(PinnedDocError::NotFound.into());
         }
-    };
-}
+        Ok(())
+    }
 
-implementation!(
-    PostgresStorage,
-    Postgres,
-    "BEGIN",
-    lock_owner_pg,
-    hold_live_pg
-);
-implementation!(
-    SqliteStorage,
-    Sqlite,
-    "BEGIN IMMEDIATE",
-    lock_owner_sqlite,
-    hold_live_sqlite
-);
+    async fn referenced_bytes_tx(tx: &mut Transaction<'_, Sqlite>, owner: &str) -> Result<i64> {
+        sql::query_scalar(&format!(
+            "SELECT COALESCE(SUM(byte_len), 0) FROM session_doc_snapshots \
+                      WHERE owner_user_id = $1 AND {REFERENCED_SNAPSHOTS}",
+        ))
+        .bind(owner)
+        .fetch_one(&mut **tx)
+        .await
+        .context("count referenced pinned doc snapshot bytes")
+    }
+
+    async fn gc_snapshots_tx(tx: &mut Transaction<'_, Sqlite>, owner: &str) -> Result<()> {
+        sql::query(&format!(
+            "DELETE FROM session_doc_snapshots WHERE owner_user_id = $1 \
+                      AND NOT {REFERENCED_SNAPSHOTS}",
+        ))
+        .bind(owner)
+        .execute(&mut **tx)
+        .await
+        .context("GC unreferenced pinned doc snapshots")?;
+        Ok(())
+    }
+}
 
 // Only run for sessions actually removed by DELETE ... RETURNING, not the
 // earlier purge-candidate list (the deletion guards are rechecked). At this
@@ -601,6 +623,20 @@ macro_rules! purge_sessions {
         }
         Ok(())
     }};
+}
+
+impl PostgresStorage {
+    async fn gc_snapshots_tx(tx: &mut Transaction<'_, Postgres>, owner: &str) -> Result<()> {
+        sql::query(&format!(
+            "DELETE FROM session_doc_snapshots WHERE owner_user_id = $1 \
+             AND NOT {REFERENCED_SNAPSHOTS}",
+        ))
+        .bind(owner)
+        .execute(&mut **tx)
+        .await
+        .context("GC unreferenced pinned doc snapshots")?;
+        Ok(())
+    }
 }
 
 pub(in crate::store) async fn purge_session_pins_pg(

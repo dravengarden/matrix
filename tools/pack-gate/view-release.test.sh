@@ -6,7 +6,7 @@ dir=$(mktemp -d -p "$scratch")
 trap 'rm -rf "$dir"' EXIT
 runner=$PWD/tools/pack-gate/view-release.sh
 tools=$PWD/actors/node_modules
-git clone -q --local --no-checkout . "$dir/repo"
+git clone -q --local --no-hardlinks --no-checkout . "$dir/repo"
 cd "$dir/repo"
 git remote set-url origin "$PWD"
 git update-ref refs/matrix/view-host HEAD
@@ -32,7 +32,7 @@ grep -q 'outside the view' "$dir/log"
 candidate actors/upgrade-overview/rules.ts
 if bash "$runner" "$base" >"$dir/out" 2>"$dir/log"; then echo "accepted unreviewed main"; exit 1; fi
 grep -q 'approved commit' "$dir/log"
-time bash "$runner" "$(git rev-parse main)" >"$dir/out" 2>"$dir/log" || { head -14 "$dir/log"; exit 1; }
+time bash "$runner" "$(git rev-parse main)" >"$dir/out" 2>"$dir/log" || { cat "$dir/log" >&2; exit 1; }
 grep -q 'choose fewer machines' "$dir/out"
 grep -q "$(git rev-parse main)" "$dir/out"
 tail -3 "$dir/log"

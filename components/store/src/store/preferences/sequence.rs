@@ -4,9 +4,7 @@ use super::{
     DELEGATION_SCOPE, DOC_TRANSLATION_SCOPE, PreferenceChange, PreferenceResult, SKILLS_SCOPE,
     skills,
 };
-use crate::store::{
-    ProductUser, StorageBackend, Store, observed_sql as sql, portolan::BlueprintCommit,
-};
+use crate::store::{ProductUser, Store, observed_sql as sql, portolan::BlueprintCommit};
 use anyhow::Result;
 use rand::{Rng as _, SeedableRng as _, rngs::StdRng, seq::SliceRandom as _};
 use serde_json::{Value, json};
@@ -112,19 +110,13 @@ fn legacy() -> PreferenceChange {
 }
 
 async fn execute(store: &Store, statement: &str, values: &[&str]) -> Result<()> {
-    macro_rules! run {
-        ($db:expr) => {{
-            let mut query = sql::query(statement);
-            for value in values {
-                query = query.bind(*value);
-            }
-            query.execute(&$db.pool).await?;
-        }};
-    }
-    match &store.backend {
-        StorageBackend::Postgres(db) => run!(db),
-        StorageBackend::Sqlite(db) => run!(db),
-    }
+    {
+        let mut query = sql::query(statement);
+        for value in values {
+            query = query.bind(*value);
+        }
+        query.execute(&store.sqlite().pool).await?;
+    };
     Ok(())
 }
 
@@ -345,19 +337,11 @@ pub async fn contents(store: &Store) -> Result<Vec<String>> {
             row.revision, row.owner_id, row.actor, row.privileged, row.projection
         ));
     }
-    macro_rules! approvals {
-        ($db:expr) => {
-            sql::query_as::<_, (String, String)>(
-                "SELECT owner_id,operation_id FROM portolan_approvals ORDER BY owner_id,operation_id",
-            )
-            .fetch_all(&$db.pool)
-            .await?
-        };
-    }
-    let approvals = match &store.backend {
-        StorageBackend::Postgres(db) => approvals!(db),
-        StorageBackend::Sqlite(db) => approvals!(db),
-    };
+    let approvals = sql::query_as::<_, (String, String)>(
+        "SELECT owner_id,operation_id FROM portolan_approvals ORDER BY owner_id,operation_id",
+    )
+    .fetch_all(&store.sqlite().pool)
+    .await?;
     lines.extend(approvals.iter().map(|row| format!("approval {row:?}")));
     Ok(lines)
 }
