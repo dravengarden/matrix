@@ -37,6 +37,11 @@ use crate::{
 /// ID follows.
 pub(in crate::store) const RECEIPT: &str = "session_ledger:purged:";
 
+/// What the main Store keeps there: every setting is JSON.
+pub(in crate::store) fn receipt_of(decision: &str) -> String {
+    Value::from(decision).to_string()
+}
+
 /// The name of the actor of a session starts with it.
 const ACTOR: &str = "session:";
 
@@ -208,7 +213,7 @@ async fn left(db: &mut sqlx::SqliteConnection, purge: &Decided) -> Result<Left> 
         (row, receipt, mark)
     };
     match (row, receipt, mark) {
-        (None, Some(receipt), None) if receipt == purge.decision => Ok(Left::Nothing),
+        (None, Some(receipt), None) if receipt == receipt_of(&purge.decision) => Ok(Left::Nothing),
         (Some(deleted), None, Some(mark))
             if deleted == Some(purge.deleted_at_ms)
                 && generation_of(&mark) == Some(purge.generation) =>
@@ -473,7 +478,8 @@ async fn put_setting(tx: &mut sqlx::SqliteConnection, key: &str, value: &str) ->
 
 /// The receipt of the main Store, in the commit that does its part.
 async fn confirm(tx: &mut sqlx::SqliteConnection, session: &str, decision: &str) -> Result<()> {
-    put_setting(tx, &format!("{RECEIPT}{session}"), decision).await
+    let receipt = receipt_of(decision);
+    put_setting(tx, &format!("{RECEIPT}{session}"), &receipt).await
 }
 
 /// The main Store has done its part.

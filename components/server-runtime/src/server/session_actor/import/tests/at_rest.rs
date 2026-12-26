@@ -54,6 +54,16 @@ async fn deleted() -> Desk {
     })
     .await;
     desk.host.ledger().install_core::<PurgeTables>().unwrap();
+    // The purge keeps a session whose transcript it cannot read.
+    let empty = |tx: &CoreTx<'_, TranscriptTables>| {
+        let empty = "INSERT INTO core_transcript_sessions(session_id,next_seq,projection)
+             VALUES(?,0,'{}')";
+        Ok(tx.execute(empty, [S])?)
+    };
+    let ledger = desk.host.ledger();
+    ledger.core(WriteClass::Command, empty).await.unwrap();
+    let home = desk.directory().join("home");
+    desk.store.locate_transcripts(home).await.unwrap();
     desk.machine(&["exited"]);
     desk.hub.set_status(S, Status::Exited, None);
     let gone = [S.to_owned()];
@@ -75,7 +85,8 @@ async fn a_deleted_session_at_rest_is_purged_with_its_actor() {
     let revision = desk.at_rest().await;
     // Any turn since then, also one that changes little.
     desk.give(Rule::Pause { on: true }, None).await.unwrap();
-    assert!(desk.purge(revision).await.is_err());
+    let refused = desk.purge(revision).await;
+    assert!(refused.is_err(), "{refused:?}");
     assert!(desk.owned().is_some());
     let revision = desk.at_rest().await;
     assert!(desk.purge(revision).await.unwrap());

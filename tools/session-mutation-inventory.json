@@ -895,9 +895,6 @@
     "call:remove_web_push_subscription": 2,
     "call:upsert_web_push_subscription": 1
   },
-  "components/server-runtime/src/server/notifications/place.rs": {
-    "call:note_notifications_moved": 1
-  },
   "components/server-runtime/src/server/peer_notices.rs": {
     "call:note_superseded_startup_failures": 1,
     "call:submit_peer_notice": 1
@@ -2354,7 +2351,10 @@
     "call:release_fork_rows": 2
   },
   "components/store/src/store/session_lineage/moved_purge.rs": {
-    "call:delete_decided_sqlite": 1
+    "call:delete_decided_sqlite": 2,
+    "call:put_sqlite": 1,
+    "sql:insert_into:session_purges": 1,
+    "sql:insert_into:settings": 1
   },
   "components/store/src/store/session_lineage/pg.rs": {
     "call:enqueue_purged_session_scope_pg": 1,

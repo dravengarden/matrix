@@ -28,7 +28,7 @@ use super::preferences::faults;
 use super::{
     StorageBackend, Store, observed_sql as sql,
     session_fence::{self, MARK},
-    session_lineage::moved_purge::{Purged, RECEIPT, purged_under},
+    session_lineage::moved_purge::{Purged, RECEIPT, purged_under, receipt_of},
     sqlite::SqliteStorage,
 };
 use crate::{actor_ledger::Ledger, ledger_format};
@@ -557,7 +557,7 @@ impl Store {
                 && deleted_at_ms == Some(purge.deleted_at_ms)
                 && receipt.is_none()
                 && mark == Some(&moved);
-            let after = !row && receipt.as_ref() == Some(&purge.decision) && mark.is_none();
+            let after = !row && receipt == Some(receipt_of(&purge.decision)) && mark.is_none();
             if before || (purge.goes_on && after) {
                 left_out.insert(id, LeftOut::Unavailable(PURGE_GOES_ON.to_owned()));
             } else if !after {
