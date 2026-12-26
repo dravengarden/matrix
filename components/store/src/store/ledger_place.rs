@@ -886,7 +886,7 @@ impl Store {
             (Ok(Some(Found::Empty)), Some(MOVING), Some(home)) => {
                 // The move ended before its commit, or the way back after it. Only
                 // the ledger of that move can say so.
-                if D::CHOICE && !self.began_here::<D>(home, known).await? {
+                if D::REPEATS && !self.began_here::<D>(home, known).await? {
                     Source::Lost(ANOTHER_MOVE.into())
                 } else {
                     self.set_moved_mark::<D>(None).await?;
