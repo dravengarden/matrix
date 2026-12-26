@@ -1,13 +1,12 @@
 //! Record observations only. The caller supplies facts under the Machine and
 //! session leases and rolls the transaction back on any error.
-use super::{
-    OptionalExtension as _, Result, Tx, ensure, invalid, merge_text, operation, params, registry,
-};
+use super::{Result, Tx, ensure, invalid, merge_text, operation, params, registry};
 use crate::store::provider_accounts::{
     Receipt, Registry,
     revocation::{agent_stops::AgentStop, stops::Evidence},
 };
 use anyhow::Context as _;
+use rusqlite::OptionalExtension as _;
 
 pub(super) struct Stop<'a> {
     pub owner: &'a str,

@@ -1,10 +1,11 @@
 //! One named login's observations. Use the caller's guarded transaction for
 //! both the binding watermark and the login receipt it belongs to.
-use super::{Connection, OptionalExtension as _, Result, Tx, capacity, ensure, invalid, params};
+use super::{Connection, Result, Tx, capacity, ensure, invalid, params};
 use crate::store::provider_accounts::{
     ProviderAccountId,
     logins::{NativeLoginFinalizationState, NativeLoginRenewal, Receipt},
 };
+use rusqlite::OptionalExtension as _;
 
 pub(super) struct Login<'a> {
     pub owner: &'a str,
