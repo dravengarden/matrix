@@ -5,9 +5,8 @@ use std::collections::BTreeMap;
 use anyhow::{Context as _, Result, ensure};
 
 use crate::{
-    actor_ledger::Connection,
+    actor_ledger::{self, Connection},
     core::{ActorRows, ActorView},
-    ledger_format,
     serve_args::ServeArgs,
     server::session_actor,
     session_rows,
@@ -47,7 +46,7 @@ pub(in crate::server) fn restore(
         .ledger_reader_floor
         .as_deref()
         .context("missing reader floor")?;
-    ledger_format::rehearsal(&dir, floor, |db, cas| {
+    actor_ledger::rehearsal(&dir, floor, |db, cas| {
         require_domains(db)?;
         let mut restored = BTreeMap::new();
         let mut owners = db.prepare(
