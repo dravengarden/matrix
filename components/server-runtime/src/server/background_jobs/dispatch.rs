@@ -63,36 +63,59 @@ const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// A prompt of the superagent is in no queue to which it could go back. It waits here,
 /// without a place, and is still the one its session sends. When that ends, as when the
-/// owner writes there or pauses it, or at a stop, it is given up: it did not leave.
+/// owner writes there, stops or pauses it, or when the Controller stops, it is given up:
+/// it did not leave.
 async fn wait_supervised(state: Arc<AppState>, req: DispatchReq) {
-    let mut shutdown = state.shutdown.clone();
     let (session, cmid) = (req.session_id.as_str(), req.cmid.as_deref());
+    let (Some(cmid), Some(context)) = (cmid, req.ownership.supervision()) else {
+        return;
+    };
+    let hub = &state.hub;
+    hub.begin_supervised_wait(session, cmid);
+    let goes =
+        || hub.supervised_waits(session, cmid) && hub.superagent_dispatch_current(context, cmid);
     let turn = async {
-        let (cmid, context) = (cmid?, req.ownership.supervision()?);
-        loop {
+        while goes() {
             tokio::time::sleep(LOOK_AGAIN).await;
-            if !state.hub.superagent_dispatch_current(context, cmid) {
-                return None;
-            }
-            if !state.hub.prompt_may_leave(session, cmid) {
+            if !hub.prompt_may_leave(session, cmid) {
                 continue;
             }
-            let place = state.hub.dispatch_places().acquire_owned().await.ok()?;
-            if let Some(leaves) = state.hub.leave_from_hub(session, cmid) {
+            let place = hub.dispatch_places().acquire_owned();
+            tokio::pin!(place);
+            let place = loop {
+                tokio::select! {
+                    biased;
+                    // Never closed.
+                    place = &mut place => break place.ok()?,
+                    () = tokio::time::sleep(LOOK_AGAIN) => {
+                        if !goes() {
+                            return None;
+                        }
+                        // It stays the first of its account.
+                        let _ = hub.prompt_may_leave(session, cmid);
+                    }
+                }
+            };
+            if goes()
+                && let Some(leaves) = hub.leave_from_hub(session, cmid)
+            {
                 return Some((leaves, place));
             }
         }
+        None
     };
+    let mut shutdown = state.shutdown.clone();
     let turn = tokio::select! {
         biased;
         _ = shutdown.wait_for(|stop| *stop) => None,
         turn = turn => turn,
     };
-    if let Some(_turn) = turn {
-        dispatch_one(state, req).await;
-    } else if let Some(cmid) = cmid {
+    let unstopped = hub.end_supervised_wait(session, cmid);
+    if let Some(_turn) = turn.filter(|_| unstopped) {
+        dispatch_one(Arc::clone(&state), req).await;
+    } else {
         tracing::info!(session, cmid, "a supervised prompt was given up unsent");
-        state.hub.abandon_superagent_prompt(session, cmid);
+        hub.abandon_superagent_prompt(session, cmid);
     }
 }
 

@@ -25,6 +25,8 @@ struct Notes {
     most: AtomicUsize,
     /// The account of the sessions `queued-…` has no room for a turn.
     full: AtomicBool,
+    /// Its prompts that wait, and whether one is leaving.
+    line: Mutex<(Vec<String>, bool)>,
 }
 
 struct Fake(Arc<Notes>, Arc<Semaphore>);
@@ -42,16 +44,25 @@ impl EffectHandler for Fake {
         })
     }
 
-    fn queue(&self, actor: &str) -> Option<String> {
-        actor.starts_with("queued-").then(|| "queued".into())
-    }
-
-    fn may_leave(&self, actor: &str, _effect: &str) -> bool {
-        !actor.starts_with("queued-") || !self.0.full.load(Ordering::SeqCst)
+    fn may_leave(&self, actor: &str, effect: &str) -> bool {
+        if !actor.starts_with("queued-") {
+            return true;
+        }
+        let mut line = self.0.line.lock();
+        if !line.0.iter().any(|waits| waits == effect) {
+            line.0.push(effect.to_owned());
+        }
+        line.0[0] == effect && !line.1 && !self.0.full.load(Ordering::SeqCst)
     }
 
     fn dispatch(&self, request: EffectRequest) -> BoxFuture<'_, Result<EffectReply>> {
         Box::pin(async move {
+            let queued = request.actor.starts_with("queued-");
+            if queued {
+                let mut line = self.0.line.lock();
+                line.0.retain(|waits| *waits != request.effect_id);
+                line.1 = true;
+            }
             let started = Instant::now();
             let now = self.0.now.fetch_add(1, Ordering::SeqCst) + 1;
             self.0.most.fetch_max(now, Ordering::SeqCst);
@@ -61,6 +72,9 @@ impl EffectHandler for Fake {
                 _ => Duration::from_millis(50),
             };
             sleep(takes).await;
+            if queued {
+                self.0.line.lock().1 = false;
+            }
             self.0.now.fetch_sub(1, Ordering::SeqCst);
             let done = (request.effect_id, started, Instant::now());
             self.0.asked.lock().push(done);

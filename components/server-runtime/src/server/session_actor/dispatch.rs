@@ -395,12 +395,6 @@ impl EffectHandler for Prompts {
         })
     }
 
-    fn queue(&self, actor: &str) -> Option<String> {
-        let session = actor.strip_prefix(PREFIX)?;
-        let account = self.state.hub.queued_account(session)?;
-        Some(format!("{} {}", account.0, account.1))
-    }
-
     fn may_leave(&self, actor: &str, effect: &str) -> bool {
         let session = actor.strip_prefix(PREFIX);
         session.is_none_or(|session| self.state.hub.actor_may_leave(session, effect))

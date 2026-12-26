@@ -46,7 +46,11 @@ struct Line {
 type Lines = Mutex<HashMap<Account, Line>>;
 
 #[derive(Default)]
-pub(super) struct AccountQueues(Arc<Lines>);
+pub(super) struct AccountQueues {
+    lines: Arc<Lines>,
+    /// The prompt of the superagent that waits for a session, by its message ID.
+    supervised: Mutex<HashMap<String, String>>,
+}
 
 /// Held until the prompt is with the Machine's connection. Empty for an account
 /// without a queue.
@@ -109,7 +113,7 @@ impl Hub {
         actor: bool,
         take: bool,
     ) -> Option<Leaves> {
-        let queues = &self.inner.account_queues.0;
+        let queues = &self.inner.account_queues.lines;
         let mut lines = queues.lock();
         let Some(account) = self.queued_account(session_id) else {
             return Some(Leaves(None));
@@ -187,6 +191,33 @@ impl Hub {
     #[must_use]
     pub fn leave_from_hub(&self, session_id: &str, cmid: &str) -> Option<Leaves> {
         self.ask_to_leave((session_id, cmid), false, true)
+    }
+
+    /// A prompt of the superagent begins to wait. Until it ends that, a Stop of the
+    /// session takes it back.
+    pub fn begin_supervised_wait(&self, session_id: &str, cmid: &str) {
+        let mut waits = self.inner.account_queues.supervised.lock();
+        waits.insert(session_id.to_owned(), cmid.to_owned());
+    }
+
+    /// Whether nobody stopped the session meanwhile.
+    #[must_use]
+    pub fn supervised_waits(&self, session_id: &str, cmid: &str) -> bool {
+        let waits = self.inner.account_queues.supervised.lock();
+        waits.get(session_id).is_some_and(|waits| waits == cmid)
+    }
+
+    /// The same at the end of the wait. A Stop after this finds the prompt on its way.
+    #[must_use]
+    pub fn end_supervised_wait(&self, session_id: &str, cmid: &str) -> bool {
+        let mut waits = self.inner.account_queues.supervised.lock();
+        let ours = waits.get(session_id).is_some_and(|waits| waits == cmid);
+        ours && waits.remove(session_id).is_some()
+    }
+
+    pub(super) fn stop_supervised_wait(&self, session_id: &str) {
+        let mut waits = self.inner.account_queues.supervised.lock();
+        waits.remove(session_id);
     }
 }
 

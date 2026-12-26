@@ -230,7 +230,7 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
         let refusals = Arc::<Refusals>::default();
         let mut committed = self.ledger.committed();
         let mut running = JoinSet::new();
-        // The actor, the effect and its account's queue by the task that offers it.
+        // The actor and the effect by the task that offers it.
         let mut active = BTreeMap::new();
         // Until everything from before this process went back.
         let mut earlier = true;
@@ -249,22 +249,17 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
                         let Some(handler) = handlers.get(&effect.component, &effect.kind) else {
                             continue;
                         };
-                        let queue = handler.queue(&effect.actor);
                         let stale = earlier || effect.attempts > 0;
                         // Each one has its place from now on, in this order. The
                         // handler asks once more when the prompt leaves.
                         // Only the first of a session has one.
                         if waiting.contains(&effect.actor)
-                            || active.values().any(|(actor, _, _)| *actor == effect.actor)
+                            || active.values().any(|(actor, _)| *actor == effect.actor)
                         {
                             continue;
                         }
                         let id = &effect.attempt.effect_id;
-                        if queue.is_some() && !stale && !handler.may_leave(&effect.actor, id) {
-                            waiting.insert(effect.actor);
-                            continue;
-                        }
-                        if queue.is_some() && active.values().any(|(_, _, other)| *other == queue) {
+                        if !stale && !handler.may_leave(&effect.actor, id) {
                             waiting.insert(effect.actor);
                             continue;
                         }
@@ -275,11 +270,7 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
                             shutdown: shutdown.clone(),
                             place: Mutex::new(None),
                         };
-                        let who = (
-                            effect.actor.clone(),
-                            effect.attempt.effect_id.clone(),
-                            queue,
-                        );
+                        let who = (effect.actor.clone(), effect.attempt.effect_id.clone());
                         let task = self.clone().offer(effect, offer, Arc::clone(&places));
                         active.insert(running.spawn(task).id(), who);
                     }
@@ -304,7 +295,7 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
                 Some(done) = running.join_next_with_id() => match done {
                     Ok((task, _)) => drop(active.remove(&task)),
                     Err(error) => {
-                        failed = active.remove(&error.id()).map(|(_, effect, _)| (effect, error));
+                        failed = active.remove(&error.id()).map(|(_, effect)| (effect, error));
                     }
                 },
                 _ = committed.changed() => {}

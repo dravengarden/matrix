@@ -42,7 +42,7 @@ const HOLDS: &[(&str, &str, &str, &str)] = &[
     ("H20", "src/core/hub_superagent.rs", "dispatch_superagent_once", "4921da012caf"),
     ("H14", "src/session_context.rs", "allows_dispatch", "52c1838acbb8"),
     ("H38", "src/session_context.rs", "waits_for_agent", "9d1c9d4f943d"),
-    ("H49", "src/core/account_queue.rs", "ask_to_leave", "c7d317239da9"),
+    ("H49", "src/core/account_queue.rs", "ask_to_leave", "595b28b617ea"),
     ("H49", "components/server-runtime/src/server/background_jobs/dispatch.rs", "dispatch_in_queue", "45f1353c0ba4"),
     ("H21, H22, H49", "components/server-runtime/src/server/background_jobs/dispatch.rs", "run_dispatcher", "49e17fdbc7ed"),
     ("H21, H22", "components/server-runtime/src/server/background_jobs/dispatch.rs", "dispatch_in_places", "c22a05563d94"),

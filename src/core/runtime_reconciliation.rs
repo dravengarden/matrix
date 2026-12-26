@@ -161,6 +161,7 @@ impl Hub {
     /// again for any other reason.
     pub fn note_stop_asked(&self, session_id: &str) {
         self.tell_actor_stop(session_id);
+        self.stop_supervised_wait(session_id);
         let works = matches!(
             self.status(session_id),
             Some(Status::Busy | Status::Starting | Status::Interrupted)

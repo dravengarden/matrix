@@ -123,13 +123,7 @@ pub trait EffectHandler: Send + Sync + 'static {
         None
     }
 
-    /// The queue of its account, if the prompts of all its sessions leave one at a
-    /// time.
-    fn queue(&self, _actor: &str) -> Option<String> {
-        None
-    }
-
-    /// Whether that queue lets the prompt `_effect` leave now. If not, asking keeps its
+    /// Whether the queue of its account, if that has one, lets the prompt `_effect` leave now. If not, asking keeps its
     /// place.
     fn may_leave(&self, _actor: &str, _effect: &str) -> bool {
         true

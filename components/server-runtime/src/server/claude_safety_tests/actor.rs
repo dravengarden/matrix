@@ -125,10 +125,6 @@ impl<H: EffectHandler> EffectHandler for Mortal<H> {
         self.handler.line(request)
     }
 
-    fn queue(&self, actor: &str) -> Option<String> {
-        self.handler.queue(actor)
-    }
-
     fn may_leave(&self, actor: &str, effect: &str) -> bool {
         self.handler.may_leave(actor, effect)
     }
