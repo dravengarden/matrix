@@ -13,7 +13,6 @@ use sha2::{Digest as _, Sha256};
 pub use sqlite_observe::ArtifactCaller;
 use sqlite_observe::{ArtifactPhase, ArtifactTimings};
 
-pub mod images_cas;
 mod timing;
 
 static ARTIFACT_TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -89,7 +88,7 @@ pub use echo::{ECHO_ARTIFACT_FIELD, large_image_digest, reference_echoed_image};
 
 #[derive(Clone)]
 pub struct ArtifactStore {
-    root: PathBuf,
+    pub(crate) root: PathBuf,
     timings: Option<Arc<ArtifactTimings>>,
 }
 
@@ -263,7 +262,7 @@ impl ArtifactStore {
     /// an object a crash could lose. A failure removes what this call staged
     /// and, when the directory fsync after the rename fails, the object it
     /// published, so a failed call leaves nothing a later reuse could adopt.
-    fn write_object(&self, name: &str, bytes: &[u8], caller: ArtifactCaller) -> Result<bool> {
+    pub(crate) fn write_object(&self, name: &str, bytes: &[u8], caller: ArtifactCaller) -> Result<bool> {
         let _guard = self.write_guard(caller);
         self.write_object_locked(name, bytes, caller)
     }
@@ -751,14 +750,14 @@ pub fn valid_artifact_name(name: &str) -> bool {
 
 /// What happens when a generated image cannot be stored.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Failure {
+pub(crate) enum Failure {
     /// The event says so in place of the image, and is lost for good.
     Noted,
     Reported,
 }
 
 // Both destinations use the same ACP walk, thresholds and rejection rules.
-trait ImageSink: Sized {
+pub(crate) trait ImageSink: Sized {
     fn put_bytes_for(&self, bytes: &[u8], mime: &str, caller: ArtifactCaller) -> Result<String>;
     fn echo(&self, name: &str) -> Result<bool>;
 

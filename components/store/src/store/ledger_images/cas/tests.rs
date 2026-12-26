@@ -9,33 +9,37 @@ fn ledger(root: &Path) -> Result<Ledger> {
         RecoveryEvidence { deleted: &[], revoked: &[] })?))
 }
 
-fn setup(root: &Path) -> Result<Connection> {
+async fn setup(root: &Path) -> Result<Store> {
     fs::create_dir(root.join("artifacts"))?;
     fs::write(root.join("floor"),format!(r#"{{"schema":1,"readerSchema":{IMAGES}}}"#))?;
-    let db = Connection::open(root.join("main"))?;
-    db.execute_batch(include_str!("../../../../../migrations/sqlite/0035_agent_api_operations.sql"))?;
-    db.execute_batch("CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL CHECK(json_valid(value)),updated_at_ms INTEGER NOT NULL);
-        INSERT INTO settings VALUES('transcript_ledger:in_use','true',0);")?;
-    Ok(db)
+    let store = connect(root,"main").await?;
+    store.migrate().await?;
+    store.expect_ledger_images().await?;
+    Ok(store)
 }
 
-fn change(main: &mut Connection, home: &Ledger, root: &Path, forward: bool) -> Result<()> {
-    ImageReader::change(main,home,&root.join("artifacts"),&root.join("floor"),forward,&[IMAGES], |_| Ok(()))
+async fn connect(root:&Path,file:&str)->Result<Store> {
+    Store::connect(&format!("sqlite://{}?mode=rwc",root.join(file).display()),root.join("artifacts")).await
 }
 
-#[test]
-fn round_trip_keeps_old_urls_and_new_transcript_bytes() -> Result<()> {
+async fn change(main: &Store, home: &Ledger, root: &Path, forward: bool) -> Result<()> {
+    ImageReader::change(main,home,root,&root.join("floor"),forward,&[IMAGES]).await
+}
+
+#[tokio::test]
+async fn round_trip_keeps_old_urls_and_new_transcript_bytes() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
-    let mut main = setup(root)?;
+    let main = setup(root).await?;
+    let db = Connection::open(root.join("main"))?;
     let home = ledger(root)?;
     let old = root.join("artifacts");
     let name = format!("{}.png", hex_sha256(b"old"));
     fs::write(old.join(&name),b"old")?;
-    assert!(ImageReader::move_to_home(&mut main,&home,&old,&root.join("floor")).is_err());
-    assert!(ImageReader::change(&mut main,&home,&old,&root.join("missing"),true,&[IMAGES], |_| Ok(())).is_err());
-    change(&mut main,&home,root,true)?;
-    let mut reader = ImageReader::open(&main,&home,&old)?;
+    assert!(ImageReader::move_to_home(&main,&home,root,&root.join("floor")).await.is_err());
+    assert!(ImageReader::change(&main,&home,root,&root.join("missing"),true,&[IMAGES]).await.is_err());
+    change(&main,&home,root,true).await?;
+    let mut reader = ImageReader::open(&main,&home,root).await?;
     assert_eq!(reader.read(&name)?.unwrap(),b"old");
     assert!(reader.put(b"new","image/png").is_err());
     reader.writes = &[IMAGES];
@@ -44,7 +48,7 @@ fn round_trip_keeps_old_urls_and_new_transcript_bytes() -> Result<()> {
         "UPDATE settings SET value='false' WHERE key='transcript_ledger:in_use'",
         "DELETE FROM settings WHERE key='transcript_ledger:in_use'",
     ] {
-        assert!(main.execute_batch(sql).is_err());
+        assert!(db.execute_batch(sql).is_err());
     }
     let secret = home.cas().stage(b"other domain")?;
     assert!(reader.read(&format!("{}.jpg",secret.digest()))?.is_none());
@@ -61,123 +65,124 @@ fn round_trip_keeps_old_urls_and_new_transcript_bytes() -> Result<()> {
     assert_eq!(update["content"]["url"],format!("/api/artifacts/{new}"));
     assert_eq!(reader.read(&new)?.unwrap(),bytes);
     assert_eq!(fs::read_dir(&old)?.count(),1);
-    change(&mut main,&home,root,false)?;
+    change(&main,&home,root,false).await?;
     assert!(reader.put(b"stale","image/png").is_err());
-    let back = ImageReader::open(&main,&home,&old)?;
+    let back = ImageReader::open(&main,&home,root).await?;
     assert_ne!(back.main_directory(),Some(old.as_path()));
     assert_eq!(back.read(&new)?.unwrap(),bytes);
     assert_eq!(back.read(&name)?.unwrap(),b"old");
     assert_eq!(fs::read(old.join(&name))?,b"old");
-    main.execute_batch("UPDATE settings SET value='true' WHERE key='transcript_ledger:in_use'")?;
-    change(&mut main,&home,root,true)?;
-    assert_eq!(ImageReader::open(&main,&home,&old)?.read(&new)?.unwrap(),bytes);
+    db.execute_batch("UPDATE settings SET value='true' WHERE key='transcript_ledger:in_use'")?;
+    change(&main,&home,root,true).await?;
+    assert_eq!(ImageReader::open(&main,&home,root).await?.read(&new)?.unwrap(),bytes);
     Ok(())
 }
 
-#[test]
-fn empty_home_rejects_older_main_in_both_directions() -> Result<()> {
+#[tokio::test]
+async fn empty_home_rejects_older_main_in_both_directions() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
-    let mut main = setup(root)?;
+    let main = setup(root).await?;
+    let db = Connection::open(root.join("main"))?;
     let home = ledger(root)?;
-    let old = root.join("artifacts");
     for (i,forward) in [true,false,true].into_iter().enumerate() {
         let path = root.join(format!("older{i}"));
-        main.execute("VACUUM INTO ?",[path.to_str().unwrap()])?;
-        change(&mut main,&home,root,forward)?;
-        assert!(ImageReader::open(&Connection::open(path)?,&home,&old).is_err());
-        assert_eq!(ImageReader::open(&main,&home,&old)?.in_home(),forward);
+        db.execute("VACUUM INTO ?",[path.to_str().unwrap()])?;
+        change(&main,&home,root,forward).await?;
+        assert!(ImageReader::open(&connect(root,&format!("older{i}")).await?,&home,root).await.is_err());
+        assert_eq!(ImageReader::open(&main,&home,root).await?.in_home(),forward);
     }
-    assert!(ImageReader::open(&Connection::open(root.join("older1"))?,&home,&old).is_err());
+    assert!(ImageReader::open(&connect(root,"older1").await?,&home,root).await.is_err());
     let empty = tempfile::tempdir()?;
-    assert!(ImageReader::open(&main,&ledger(empty.path())?,&old).is_err());
+    assert!(ImageReader::open(&main,&ledger(empty.path())?,empty.path()).await.is_err());
     Ok(())
 }
 
-#[test]
-fn wrong_bytes_refuse_move_or_read() -> Result<()> {
+#[tokio::test]
+async fn wrong_bytes_refuse_move_or_read() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
-    let mut main = setup(root)?;
+    let main = setup(root).await?;
     let home = ledger(root)?;
     let old = root.join("artifacts");
     let hash = hex_sha256(b"right");
     let name = format!("{hash}.png");
     fs::write(old.join(&name),b"wrong")?;
-    assert!(change(&mut main,&home,root,true).is_err());
+    assert!(change(&main,&home,root,true).await.is_err());
     fs::write(old.join(&name),b"right")?;
-    change(&mut main,&home,root,true)?;
-    let reader = ImageReader::open(&main,&home,&old)?;
+    change(&main,&home,root,true).await?;
+    let reader = ImageReader::open(&main,&home,root).await?;
     fs::write(root.join("objects").join(hash),b"wrong")?;
     assert!(reader.read(&name).is_err());
-    assert!(ImageReader::open(&main,&home,&old).is_err());
+    assert!(ImageReader::open(&main,&home,root).await.is_err());
     Ok(())
 }
 
-#[test]
-fn image_crash_child() -> Result<()> {
+#[tokio::test]
+async fn image_crash_child() -> Result<()> {
     let Some(path) = std::env::var_os("IMAGE_CRASH_ROOT") else {return Ok(())};
     let root = PathBuf::from(path);
-    let mut main = setup(&root)?;
+    let main = setup(&root).await?;
     let home = ledger(&root)?;
-    let old = root.join("artifacts");
-    fs::write(old.join(format!("{}.png",hex_sha256(b"old"))),b"old")?;
+    fs::write(root.join("artifacts").join(format!("{}.png",hex_sha256(b"old"))),b"old")?;
     let forward = std::env::var("IMAGE_DIRECTION")? == "true";
     if !forward {
-        change(&mut main,&home,&root,true)?;
+        change(&main,&home,&root,true).await?;
     }
     let point = std::env::var("IMAGE_CRASH_POINT")?;
-    ImageReader::change(&mut main,&home,&old,&root.join("floor"),forward,&[IMAGES], move |step| {
-        if step == point {std::process::exit(73);}
-        Ok(())
-    })
+    // SAFETY: no environment changes are needed. The parent selects one
+    // fault at process start, including return-only points.
+    assert!(!point.is_empty());
+    change(&main,&home,&root,forward).await
 }
 
-#[test]
-fn crash_each_step_in_either_direction() -> Result<()> {
+#[tokio::test]
+async fn crash_each_step_in_either_direction() -> Result<()> {
+    use std::os::unix::process::ExitStatusExt as _;
     for forward in [true,false] {
-        for point in ["installed","file-sync","publish","dir-sync","file","staged","fence","pending","rows","generation","committed","confirm","finished"] {
-            if !forward && matches!(point,"file-sync"|"publish"|"dir-sync") {
-                continue;
-            }
+        let points:&[&str] = if forward {
+            &["before the mark","after the mark","file-sync","publish","dir-sync","before the ledger commit","image holders","after the ledger commit","between the last marks"]
+        } else {
+            &["returned file","released holders"]
+        };
+        for &point in points {
             let dir = tempfile::tempdir()?;
             let root = dir.path();
             let output = Command::new(std::env::current_exe()?)
-                .args(["--exact","artifacts::images_cas::tests::image_crash_child"])
+                .args(["--exact","store::ledger_images::cas::tests::image_crash_child"])
                 .env("IMAGE_CRASH_ROOT",root)
                 .env("IMAGE_DIRECTION",forward.to_string())
                 .env("ACTOR_LEDGER_TEST_CRASH",point)
+                .env("MATRIX_TEST_KILL_AT",point)
                 .env("IMAGE_CRASH_POINT",point).output()?;
-            assert_eq!(output.status.code(),Some(73),"{point}: {output:?}");
-            let main = Connection::open(root.join("main"))?;
+            assert!(output.status.code()==Some(73)||output.status.signal()==Some(9),"{point}: {output:?}");
+            let main = connect(root,"main").await?;
             let home = ledger(root)?;
-            let old = root.join("artifacts");
-            let committed = matches!(point,"committed"|"confirm"|"finished");
-            let active = committed == forward;
+            let active = !forward || matches!(point,"after the ledger commit"|"between the last marks");
             home.read(|db| {
                 let count: i64 = db.query_row("SELECT count(*) FROM core_objects WHERE domain='images'",[],|r| r.get(0))?;
                 assert_eq!(count,i64::from(active));
-                assert_eq!(place(db)?.is_some_and(|m|m.starts_with("home:")),active);
+                assert_eq!(place(db)?.is_some_and(|m|m.starts_with("moved:")),active);
                 Ok(())
             })?;
-            let opened = ImageReader::open(&main,&home,&old);
-            if matches!(point,"pending"|"rows"|"generation"|"committed"|"confirm") {
-                assert!(opened.is_err());
+            let opened = ImageReader::open(&main,&home,root).await;
+            if point=="before the mark" {
+                assert!(!opened?.in_home());
             } else {
-                assert_eq!(opened?.in_home(),active);
+                assert!(opened.is_err());
             }
-            assert_eq!(fs::read_dir(old)?.count(),1);
+            assert_eq!(fs::read_dir(root.join("artifacts"))?.count(),1);
         }
     }
     Ok(())
 }
 
-#[test]
-fn incomplete_transcript_inventory_cannot_move() -> Result<()> {
+#[tokio::test]
+async fn incomplete_transcript_inventory_cannot_move() -> Result<()> {
     use crate::transcript::sqlite::TranscriptTables;
     let dir = tempfile::tempdir()?;
     let root = dir.path();
-    let mut main = setup(root)?;
+    let main = setup(root).await?;
     let home = ledger(root)?;
     home.install_core::<TranscriptTables>()?;
     home.write(crate::actor_ledger::WriteClass::Control, |writer| {
@@ -191,7 +196,7 @@ fn incomplete_transcript_inventory_cannot_move() -> Result<()> {
             Ok(())
         })
     })?;
-    assert!(change(&mut main,&home,root,true).is_err());
+    assert!(change(&main,&home,root,true).await.is_err());
     assert!(home.read(place)?.is_none());
     Ok(())
 }

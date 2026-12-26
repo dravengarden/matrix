@@ -84,7 +84,7 @@ pub const AUTH: u32 = 1015;
 /// the restores dealt with.
 pub const HOLDS: u32 = 1016;
 /// Image names and their exact CAS objects.
-pub const IMAGES: u32 = 1021;
+pub const IMAGES: u32 = 1024;
 /// Everything that writes notices.
 pub const NOTICE_WRITERS: &[u32] = &[WORK];
 

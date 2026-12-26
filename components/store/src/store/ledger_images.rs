@@ -14,13 +14,15 @@ use parking_lot::RwLock;
 
 use super::{SqliteStorage, StorageBackend, Store, observed_sql as sql};
 
-use crate::artifacts::images_cas::IN_USE;
+mod cas;
+pub use cas::ImageReader;
+const IN_USE: &str = "transcript_ledger:in_use";
 
 type Read = Arc<dyn Fn() -> Result<HashSet<String>> + Send + Sync>;
 
 /// How this process reads the ledger's images.
 #[derive(Default)]
-pub(super) struct LedgerImages(RwLock<Option<Read>>);
+pub(super) struct LedgerImages(RwLock<Option<Read>>, super::ledger_place::Place<cas::Images>);
 
 impl Store {
     /// Note durably that the ledger may hold transcripts. Call it before the

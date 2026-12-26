@@ -11,24 +11,29 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result, ensure};
 use rusqlite::{Connection, OptionalExtension as _};
 
-use super::{ArtifactCaller, ArtifactStore, Failure, ImageSink, valid_artifact_name};
+use crate::artifacts::{ArtifactCaller, ArtifactStore, Failure, ImageSink, valid_artifact_name};
 use crate::actor_ledger::{CoreTables, CoreTx, Ledger, ObjectRef};
 use crate::digest::hex_sha256;
 use crate::ledger_format;
 
-pub(crate) const IN_USE: &str = "transcript_ledger:in_use";
+use super::IN_USE;
+use crate::store::{Store, ledger_place};
 
 mod movement;
 #[cfg(test)]
 mod tests;
 
-struct Images;
+pub(super) struct Images;
 
 impl CoreTables for Images {
     const NAME: &'static str = "images";
-    const STEPS: &'static [&'static str] = &["CREATE TABLE core_images_place (
+    const STEPS: &'static [&'static str] = &["CREATE TABLE core_images_moved (
             singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-            place TEXT NOT NULL
+            generation TEXT NOT NULL DEFAULT ''
+        ) STRICT;
+        CREATE TABLE core_images_returned (
+            singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+            generation TEXT NOT NULL
         ) STRICT;"];
 }
 
@@ -55,16 +60,15 @@ fn directory_read(dir: &Path, name: &str) -> Result<Option<Vec<u8>>> {
 }
 
 fn place(db: &Connection) -> Result<Option<String>> {
-    if !ledger_format::has_table(db, "core_images_place")? {
-        return Ok(None);
+    if ledger_place::says(db,"core_images_moved")? == Some(true) {
+        let generation: String = db.query_row("SELECT generation FROM core_images_moved", [], |r|r.get(0))?;
+        return Ok(Some(format!("moved:{generation}")));
     }
-    Ok(db
-        .query_row(
-            "SELECT place FROM core_images_place WHERE singleton=1",
-            [],
-            |r| r.get(0),
-        )
-        .optional()?)
+    if ledger_place::says(db,"core_images_returned")? == Some(true) {
+        let generation: String = db.query_row("SELECT generation FROM core_images_returned", [], |r|r.get(0))?;
+        return Ok(Some(format!("main:{generation}")));
+    }
+    Ok(None)
 }
 
 /// Validated at startup, before admitting work. Moves require offline access.
@@ -78,7 +82,7 @@ pub struct ImageReader {
 
 impl ImageReader {
     pub fn in_home(&self) -> bool {
-        self.mark.as_deref().is_some_and(|m| m.starts_with("home:"))
+        self.mark.as_deref().is_some_and(|m| m.starts_with("moved:"))
     }
 
     /// Blocking read for the authenticated artifact route. A corrupt CAS
@@ -124,7 +128,7 @@ impl ImageReader {
         let batch = Batch::new(self)?;
         batch.externalize(value, false, Failure::Reported, ArtifactCaller::HubEvent)?;
         let mut names = std::collections::HashSet::new();
-        super::collect_references(value, &mut names);
+        crate::artifacts::collect_references(value, &mut names);
         for name in names {
             ensure!(batch.echo(&name)?, "missing image {name}");
         }

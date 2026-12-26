@@ -88,6 +88,7 @@ pub use eval_facts::events_map::sources as eval_sources;
 pub mod experiments;
 pub mod in_flight_prompts;
 mod ledger_images;
+pub use ledger_images::ImageReader;
 mod ledger_place;
 pub use in_flight_prompts::{
     InFlightPromptMutation, InFlightPromptOp, PersistedInFlightRow, PersistedInFlightState,

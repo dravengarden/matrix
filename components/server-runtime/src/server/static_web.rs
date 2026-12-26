@@ -44,7 +44,7 @@ pub async fn api_artifact(
 /// The same authenticated route for a Home with an image reader. Kept
 /// unregistered until the format is released.
 pub async fn api_home_artifact(
-    State(reader): State<crate::artifacts::images_cas::ImageReader>,
+    State(reader): State<crate::store::ImageReader>,
     Extension(_authenticated): Extension<AuthenticatedProductRequest>,
     Path(name): Path<String>,
 ) -> Response {
