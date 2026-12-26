@@ -234,8 +234,8 @@ impl ReadQuery for Compare {
             "observational": true, "omitted": {}, "budget": ctx.budget.body(),
         });
         #[cfg(target_os = "linux")]
-        if let Some(mut obs) = ctx.observation.take() {
-            obs.start("compare", metric);
+        if let Some(mut obs) = ctx.take_comparison() {
+            obs.start(metric);
             obs.input["a"] = obs.total(
                 a_cell.as_ref(),
                 data.excluded(&families, self.a.bounds()),

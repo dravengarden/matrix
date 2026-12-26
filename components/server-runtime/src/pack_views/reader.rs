@@ -34,7 +34,8 @@ impl Comparisons {
         }
     }
 
-    pub(crate) fn missed(&self) {
+    pub(crate) fn missed(&self, view: &'static str, reason: &'static str) {
+        tracing::warn!(view, reason, "view comparison unavailable");
         self.unavailable.fetch_add(1, Ordering::Relaxed);
     }
 }
@@ -94,25 +95,71 @@ impl Reader {
         .map_err(Unavailable::caused_by)?
     }
 
-    pub(crate) fn compare(self, row: Fact, expected: Value, counts: Arc<Comparisons>) {
+    pub(crate) fn compare(
+        self,
+        view: &'static str,
+        row: Fact,
+        expected: Value,
+        counts: Arc<Comparisons>,
+    ) {
         tokio::spawn(async move {
+            let deadline = self.deadline;
             match self.answer(row).await {
-                Ok(actual) => counts.record(&actual, &expected),
-                Err(_) => counts.missed(),
+                Ok(actual) => counts.record(view, &actual, &expected),
+                Err(_) if Instant::now() >= deadline => counts.missed(view, "worker_timeout"),
+                Err(_) => counts.missed(view, "worker_or_contract"),
             }
         });
     }
 }
 
 impl Comparisons {
-    fn record(&self, actual: &Value, expected: &Value) {
+    fn record(&self, view: &'static str, actual: &Value, expected: &Value) {
         let counter = if same(actual, expected) {
             &self.matched
         } else {
+            tracing::warn!(view, fields = ?differing_fields(actual, expected), "view comparison differs");
             &self.different
         };
         counter.fetch_add(1, Ordering::Relaxed);
     }
+}
+
+// Only the host's projection supplies log keys. Never log a worker-provided
+// tag, an unexpected key, a nested map key or a field value.
+fn differing_fields<'a>(actual: &Value, expected: &'a Value) -> Vec<&'a str> {
+    let mut fields = Vec::new();
+    let (actual, expected) = if let Some(value) = expected.get("value")
+        && expected.get("tag").is_some()
+    {
+        if actual.get("tag") != expected.get("tag") {
+            fields.push("tag");
+        }
+        if actual
+            .as_object()
+            .is_some_and(|obj| obj.keys().any(|k| k != "tag" && k != "value"))
+        {
+            fields.push("unexpected_field");
+        }
+        (&actual["value"], value)
+    } else {
+        (actual, expected)
+    };
+    if let (Some(a), Some(b)) = (actual.as_object(), expected.as_object()) {
+        for (key, value) in b {
+            if !a.get(key).is_some_and(|v| same(v, value)) {
+                fields.push(key.as_str());
+            }
+        }
+        if a.keys().any(|key| !b.contains_key(key)) {
+            fields.push("unexpected_field");
+        }
+    } else if !same(actual, expected) {
+        fields.push("value");
+    }
+    fields.sort_unstable();
+    fields.dedup();
+    fields
 }
 
 fn same(actual: &Value, expected: &Value) -> bool {
@@ -136,6 +183,17 @@ mod tests {
     use super::*;
     use serde_json::json;
     #[test]
+    fn view_comparison_logs_only_host_field_names() {
+        let expected =
+            json!({"tag":"example","value":{"rows":[{"private":42}],"ratio":0.5,"missing":null}});
+        let actual = json!({"tag":"worker input","value":{"rows":[{"private":99}],"ratio":0.5000000005,"secret":42}});
+        assert_eq!(
+            differing_fields(&actual, &expected),
+            ["missing", "rows", "tag", "unexpected_field"]
+        );
+    }
+
+    #[test]
     fn view_comparison_preserves_shape_order_and_integer_counts() {
         let tally = Comparisons::default();
         let original = json!({"rows":[0.5,null,2_000_000_000_i64]});
@@ -146,9 +204,9 @@ mod tests {
             json!({"rows":[null,0.5,2_000_000_000_i64]}),
             json!({"rows":[0.5,null,2_000_000_000_i64],"extra":false}),
         ] {
-            tally.record(&trial, &original);
+            tally.record("example", &trial, &original);
         }
-        tally.missed();
+        tally.missed("example", "admission");
         assert_eq!(
             tally.counts(),
             Counts {

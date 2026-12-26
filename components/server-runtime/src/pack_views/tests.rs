@@ -31,10 +31,18 @@ fn binary() -> PathBuf {
         .expect("pinned workerd required")
 }
 
+impl View {
+    pub(crate) async fn test_fixture() -> anyhow::Result<std::sync::Arc<Self>> {
+        Ok(std::sync::Arc::new(
+            Self::prepare(&binary(), ECHO.into(), DESCRIPTOR, 64).await?,
+        ))
+    }
+}
+
 #[tokio::test]
 async fn view_comparison_scopes_snapshots_and_releases_the_slot() -> anyhow::Result<()> {
     use super::reader::Reader;
-    let view = std::sync::Arc::new(View::prepare(&binary(), ECHO.into(), DESCRIPTOR, 64).await?);
+    let view = View::test_fixture().await?;
     let first = Reader::begin(&view, "owner", 7)?;
     let second = Reader::begin(&view, "owner", 7)?;
     assert!(Reader::begin(&view, "owner", 7).is_err());
@@ -46,6 +54,7 @@ async fn view_comparison_scopes_snapshots_and_releases_the_slot() -> anyhow::Res
     );
     let counts = std::sync::Arc::new(Comparisons::default());
     third.compare(
+        "example",
         row("owner", "different"),
         json!({"labels":["allowed"],"ratio":0.125}),
         counts.clone(),

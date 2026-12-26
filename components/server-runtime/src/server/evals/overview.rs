@@ -83,7 +83,7 @@ impl ReadQuery for Overview {
         let registry = std::sync::Arc::clone(&ctx.registry);
         let selected: Vec<_> = self.selected(&registry).collect();
         #[cfg(target_os = "linux")]
-        if let Some(obs) = &mut ctx.observation {
+        if let Some((obs, _pause)) = ctx.budget.snapshot(&mut ctx.observation) {
             obs.input = json!({"tag":"overview","previous":self.bounds().1,"scores":[],"remaining":super::query::POINT_LIMIT,
                 "watermark":ctx.complete_through_ms,"emitted":data.capture.0,"dropped":data.capture.1});
         }
@@ -111,7 +111,7 @@ impl ReadQuery for Overview {
             "budget": ctx.budget.body(),
         });
         #[cfg(target_os = "linux")]
-        if let Some(obs) = ctx.observation.take() {
+        if let Some(obs) = ctx.take_comparison() {
             obs.compare(&body, &["schema", "domains", "budget"]);
         }
         Ok(cap(body, self.detail, trim))
@@ -158,21 +158,21 @@ impl Overview {
         }
         .total(data, &ctx.budget, None);
         #[cfg(target_os = "linux")]
-        if let Some(obs) = &mut ctx.observation
-            && obs.reserve(256)
-        {
-            use super::query::observation;
-            let d = &metric.declaration;
-            let updated: Vec<_> = families
-                .iter()
-                .filter_map(|family| ctx.projectors.get(family.as_str()))
-                .collect();
-            let score = json!({"metric":observation::metric(metric),"domain":d.domain,"version":d.version,"role":d.role,
+        if let Some((obs, _pause)) = ctx.budget.snapshot(&mut ctx.observation) {
+            if obs.reserve(256) {
+                use super::query::observation;
+                let d = &metric.declaration;
+                let updated: Vec<_> = families
+                    .iter()
+                    .filter_map(|family| ctx.projectors.get(family.as_str()))
+                    .collect();
+                let score = json!({"metric":observation::metric(metric),"domain":d.domain,"version":d.version,"role":d.role,
                 "unit":d.unit,"direction":d.direction,"lifecycle":d.lifecycle,"updated":updated,
                 "current":obs.total(total.as_ref(),excluded,Some(&seed)),
                 "previous":obs.total(baseline.as_ref(),data.excluded(&families,previous),Some(&format!("{seed}|previous"))),
                 "seed":observation::seed(&format!("{seed}|delta"))});
-            obs.input["scores"].as_array_mut().unwrap().push(score);
+                obs.input["scores"].as_array_mut().unwrap().push(score);
+            }
         }
         let before = estimate(
             metric,
@@ -245,7 +245,7 @@ fn sparkline(ctx: &mut Context, data: &Data, slice: &Slice<'_>) -> Value {
     let groups = slice.fold(data, &ctx.budget, step, false, None);
     #[cfg(target_os = "linux")]
     if groups.is_none()
-        && let Some(obs) = &mut ctx.observation
+        && let Some((obs, _pause)) = ctx.budget.snapshot(&mut ctx.observation)
     {
         obs.reject();
     }
@@ -253,15 +253,15 @@ fn sparkline(ctx: &mut Context, data: &Data, slice: &Slice<'_>) -> Value {
         .and_then(|mut cells| cells.remove(&None))
         .unwrap_or_default();
     #[cfg(target_os = "linux")]
-    if let Some(obs) = &mut ctx.observation
-        && obs.reserve(0)
-    {
-        let points = obs.buckets(groups.iter().map(|(&at, cell)| (at, cell)), None);
-        if let Some(score) = obs.input["scores"]
-            .as_array_mut()
-            .and_then(|v| v.last_mut())
-        {
-            score["sparkline"] = points;
+    if let Some((obs, _pause)) = ctx.budget.snapshot(&mut ctx.observation) {
+        if obs.reserve(0) {
+            let points = obs.buckets(groups.iter().map(|(&at, cell)| (at, cell)), None);
+            if let Some(score) = obs.input["scores"]
+                .as_array_mut()
+                .and_then(|v| v.last_mut())
+            {
+                score["sparkline"] = points;
+            }
         }
     }
     if ctx.budget.timed_out() {

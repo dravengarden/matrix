@@ -54,9 +54,14 @@ impl Evals {
         counts
     }
 
-    fn observe(&self, scope: &query::Scope, now: i64) -> Option<query::observation::Observation> {
+    fn observe(
+        &self,
+        scope: &query::Scope,
+        now: i64,
+        tag: &'static str,
+    ) -> Option<query::observation::Observation> {
         let (view, counts) = self.comparison.read().clone()?;
-        query::observation::Observation::new(&view, scope, now, counts)
+        query::observation::Observation::new(&view, scope, now, tag, counts)
     }
 }
 

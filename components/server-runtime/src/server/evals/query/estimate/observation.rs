@@ -10,6 +10,7 @@ use std::{collections::BTreeMap, sync::Arc};
 type SessionKey = BTreeMap<ClusterKey, usize>;
 
 pub(in crate::server::evals) struct Observation {
+    tag: &'static str,
     reader: Reader,
     owner: String,
     counts: Arc<Comparisons>,
@@ -53,6 +54,7 @@ impl Observation {
         view: &Arc<View>,
         scope: &Scope,
         now: i64,
+        tag: &'static str,
         counts: Arc<Comparisons>,
     ) -> Option<Self> {
         let owner = match scope {
@@ -60,10 +62,11 @@ impl Observation {
             Scope::Admin(id) => format!("admin:{id}"),
         };
         let Ok(reader) = Reader::begin(view, &owner, now) else {
-            counts.missed();
+            counts.missed(tag, "admission");
             return None;
         };
         Some(Self {
+            tag,
             reader,
             owner,
             counts,
@@ -71,6 +74,10 @@ impl Observation {
             left: 1024 * 1024,
             input: Value::Null,
         })
+    }
+
+    pub(in crate::server::evals) fn unavailable(self, reason: &'static str) {
+        self.counts.missed(self.tag, reason);
     }
 
     pub(in crate::server::evals) fn reject(&mut self) {
@@ -88,8 +95,8 @@ impl Observation {
         true
     }
 
-    pub(in crate::server::evals) fn start(&mut self, tag: &str, m: &RegistryMetric) {
-        self.input = json!({"tag":tag,"metric":metric(m),"remaining":POINT_LIMIT});
+    pub(in crate::server::evals) fn start(&mut self, m: &RegistryMetric) {
+        self.input = json!({"tag":self.tag,"metric":metric(m),"remaining":POINT_LIMIT});
     }
 
     // Session exclusions come from the scan, independently of fold completion.
@@ -172,7 +179,14 @@ impl Observation {
 
     fn finish(mut self) -> Option<(Reader, Fact)> {
         if self.left == 0 || self.reader.expired() {
-            self.counts.missed();
+            self.counts.missed(
+                self.tag,
+                if self.reader.expired() {
+                    "snapshot_timeout"
+                } else {
+                    "snapshot_rejected"
+                },
+            );
             return None;
         }
         let mut ranks = vec![0; self.keys.len()];
@@ -190,22 +204,22 @@ impl Observation {
 
     pub(in crate::server::evals) fn compare_expected(self, expected: &impl serde::Serialize) {
         let counts = self.counts.clone();
-        let tag = self.input["tag"].clone();
+        let tag = self.tag;
         let Some((reader, fact)) = self.finish() else {
             return;
         };
         let mut bytes = vec![0; 1024 * 1024];
         let mut buffer = bytes.as_mut_slice();
         if serde_json::to_writer(&mut buffer, expected).is_err() {
-            counts.missed();
+            counts.missed(tag, "expected_encoding");
             return;
         }
         let left = buffer.len();
         let Ok(value) = serde_json::from_slice::<Value>(&bytes[..bytes.len() - left]) else {
-            counts.missed();
+            counts.missed(tag, "expected_encoding");
             return;
         };
-        reader.compare(fact, json!({"tag":tag,"value":value}), counts);
+        reader.compare(tag, fact, json!({"tag":tag,"value":value}), counts);
     }
 }
 

@@ -144,8 +144,8 @@ impl ReadQuery for Metric {
         let total = slice.total(data, &ctx.budget, None);
         let seed = format!("{}|{}", registry.digest, self.fingerprint());
         #[cfg(target_os = "linux")]
-        if let Some(obs) = &mut ctx.observation {
-            obs.start("metric", metric);
+        if let Some((obs, _pause)) = ctx.budget.snapshot(&mut ctx.observation) {
+            obs.start(metric);
             obs.input["total"] = obs.total(
                 total.as_ref(),
                 data.excluded(&families, bounds),
@@ -225,7 +225,7 @@ impl ReadQuery for Metric {
             omit(&mut body, "distribution", 1);
         }
         #[cfg(target_os = "linux")]
-        if let Some(obs) = ctx.observation.take() {
+        if let Some(obs) = ctx.take_comparison() {
             obs.compare(
                 &body,
                 &[
@@ -281,7 +281,7 @@ impl Metric {
             });
         }
         #[cfg(target_os = "linux")]
-        if let Some(obs) = &mut ctx.observation {
+        if let Some((obs, _pause)) = ctx.budget.snapshot(&mut ctx.observation) {
             let mut groups = Vec::new();
             if !complete {
                 obs.reject();
@@ -409,14 +409,14 @@ fn control(
         daily_cells(ctx, data, &prefix).zip(daily_cells(ctx, data, &slice))
     else {
         #[cfg(target_os = "linux")]
-        if let Some(obs) = &mut ctx.observation {
+        if let Some((obs, _pause)) = ctx.budget.snapshot(&mut ctx.observation) {
             obs.reject();
         }
         ctx.budget.exhaust(&slice.metric.declaration.id);
         return (Value::Null, Some("budget_exhausted"));
     };
     #[cfg(target_os = "linux")]
-    if let Some(obs) = &mut ctx.observation {
+    if let Some((obs, _pause)) = ctx.budget.snapshot(&mut ctx.observation) {
         let before = obs.buckets(baseline.buckets(EVAL_DAY_MS).zip(&previous), None);
         let after = obs.buckets(slice.bounds.buckets(EVAL_DAY_MS).zip(&current), None);
         obs.input["control"] = json!({"baseline":baseline,"previous":before,"current":after});

@@ -78,7 +78,7 @@ async fn read(state: &AppState, scope: &Scope, uri: &Uri) -> Response {
     };
     let totals = capture_counts();
     #[cfg(target_os = "linux")]
-    let observation = state.evals.observe(scope, now).map(|mut obs| {
+    let observation = state.evals.observe(scope, now, "health").map(|mut obs| {
         snapshot(&mut obs, &counts, totals, _oldest);
         obs
     });

@@ -285,3 +285,102 @@ async fn overlapping_windows_share_their_buckets_and_their_sessions() {
     assert_eq!(actual.estimate, manual.absolute.estimate);
     assert_eq!(actual.ci, manual.absolute.ci);
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn eval_views_slow_snapshot_preserves_the_rust_answer() {
+    let view = crate::pack_views::View::test_fixture().await.unwrap();
+    let day = today();
+    let bounds = Bounds::new(day, day + EVAL_DAY_MS);
+    let registry = cache_registry();
+    let metric = registry.metric("evals-cache/cache_hit_ratio").unwrap();
+    let data = read(
+        metric,
+        &registry,
+        &[bounds],
+        &[Turns { at: day, count: 12 }],
+    )
+    .await;
+    tokio::time::pause();
+    let deadline = Instant::now() + Duration::from_millis(1);
+    let mut budget = Budget::new(deadline);
+    let slice = Slice {
+        bounds,
+        metric,
+        families: &[Family::Turn],
+    };
+    let aggregate = slice.total(&data, &budget, None).unwrap();
+    let answer = |budget: &mut Budget| {
+        let result = estimate(metric, Some(&aggregate), 0, budget, "same");
+        json!({"summary":result.summary, "budget":budget.body()})
+    };
+    let expected = answer(&mut Budget::new(deadline));
+    assert!(expected["summary"]["estimate"].is_number());
+    {
+        let mut observation = observation::Observation::new(
+            &view,
+            &Scope::Admin("test".into()),
+            day,
+            "metric",
+            Arc::default(),
+        );
+        let (obs, _pause) = budget.snapshot(&mut observation).unwrap();
+        obs.start(metric);
+        obs.input["total"] = obs.total(Some(&aggregate), 0, Some("same"));
+        tokio::time::advance(Duration::from_secs(2)).await;
+    }
+    assert!(Instant::now() > deadline);
+    assert_eq!(answer(&mut budget), expected);
+    tokio::time::advance(Duration::from_millis(1)).await;
+    assert!(budget.timed_out());
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn eval_views_timeout_with_an_aggregate_is_unavailable() {
+    use super::super::metric::Metric;
+    use crate::pack_views::{Comparisons, Counts, View};
+    let view = View::test_fixture().await.unwrap();
+    let counts = Arc::new(Comparisons::default());
+    let registry = Arc::new(cache_registry());
+    let (_, mut ctx, _) =
+        prepare::<Metric>(&registry, "metric=evals-cache/cache_hit_ratio&window=1d", 0).unwrap();
+    let day = today();
+    let bounds = Bounds::new(day, day + EVAL_DAY_MS);
+    let metric = registry.metric("evals-cache/cache_hit_ratio").unwrap();
+    let data = read(
+        metric,
+        &registry,
+        &[bounds],
+        &[Turns { at: day, count: 12 }],
+    )
+    .await;
+    tokio::time::pause();
+    ctx.budget = Budget::new(Instant::now() + Duration::from_millis(1));
+    ctx.observation = observation::Observation::new(
+        &view,
+        &Scope::Admin("test".into()),
+        ctx.now,
+        "metric",
+        counts.clone(),
+    );
+    let slice = Slice {
+        bounds,
+        metric,
+        families: &[Family::Turn],
+    };
+    let aggregate = slice.total(&data, &ctx.budget, None).unwrap();
+    tokio::time::advance(Duration::from_millis(1)).await;
+    assert!(ctx.observation.is_some());
+    assert_eq!(counts.counts(), Counts::default());
+    let result = estimate(metric, Some(&aggregate), 0, &mut ctx.budget, "late");
+    assert_eq!(result.summary.ci_unavailable, Some("budget_exhausted"));
+    assert!(ctx.take_comparison().is_none());
+    assert_eq!(
+        counts.counts(),
+        Counts {
+            unavailable: 1,
+            ..Counts::default()
+        }
+    );
+}
