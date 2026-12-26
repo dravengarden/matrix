@@ -200,18 +200,11 @@ impl Evidence {
         Some(false)
     }
 
-    /// The prompt has a draft now. An echo that came meanwhile did not find it.
-    async fn look_again(&mut self, from: &Sources<'_>, session: &str, left_as: &[String]) {
-        if self.found(from, session, left_as).await == Some(true) {
-            from.hub.withdraw_echoed_drafts(session, left_as);
-        }
-    }
-
     /// The agent can show a prompt before its draft is stored, or right before the
     /// Controller stops. Its draft goes then, unless somebody changed it.
     async fn withdraw_shown(&mut self, from: &Sources<'_>, session: &str, sought: &[String]) {
         let known = self.absent.remove(session).unwrap_or_default();
-        let mut absent = HashSet::new();
+        let (mut absent, mut echoed) = (Vec::new(), Vec::new());
         for cmid in sought {
             // Of an echo that comes later the Hub knows.
             let shown = if known.contains(cmid) {
@@ -219,18 +212,14 @@ impl Evidence {
             } else {
                 (self.found(from, session, std::slice::from_ref(cmid))).await
             };
-            match shown {
-                Some(true) => {
-                    (from.hub).withdraw_echoed_drafts(session, std::slice::from_ref(cmid));
-                }
-                Some(false) => {
-                    absent.insert(cmid.clone());
-                }
-                None => {}
+            if let Some(shown) = shown {
+                let ids = if shown { &mut echoed } else { &mut absent };
+                ids.push(cmid.clone());
             }
         }
+        from.hub.withdraw_echoed_drafts(session, &echoed);
         if !absent.is_empty() {
-            self.absent.insert(session.to_owned(), absent);
+            (self.absent).insert(session.to_owned(), absent.into_iter().collect());
         }
     }
 
@@ -262,7 +251,8 @@ impl Evidence {
         if !stored(heard).await {
             return false;
         }
-        self.look_again(from, &session.id, &ids).await;
+        // An echo that came meanwhile did not find the draft.
+        self.withdraw_shown(from, &session.id, &ids).await;
         for lost in from.hub.lost_actor_handoffs(&session.id) {
             if lost.is_attempt(&way.sought) {
                 from.hub.retire_lost_handoff(&lost);
@@ -306,7 +296,9 @@ impl Evidence {
                 Some(false) => stored(from.hub.park_actor_handoff(&lost)).await,
             };
             if over && found == Some(false) {
-                self.look_again(from, &session.id, &lost.left_as()).await;
+                // An echo that came meanwhile did not find the draft.
+                self.withdraw_shown(from, &session.id, &lost.left_as())
+                    .await;
             }
             if over {
                 from.hub.retire_lost_handoff(&lost);
