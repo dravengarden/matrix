@@ -7,6 +7,7 @@ use serde_json::Value;
 
 use crate::model::settings_keys as keys;
 
+mod lifecycle;
 pub mod rows;
 pub mod workers;
 
