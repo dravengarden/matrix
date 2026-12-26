@@ -407,7 +407,7 @@ async fn delivery_a5_a_person_releases_one_restored_session_or_all() {
     assert_eq!(answer["released"], json!(["held-b"]));
     assert_eq!(answer["failed"][0]["session_id"], "unknown");
     assert_eq!(answer["still_held"], 2);
-    assert_eq!(answer["next"].as_array().unwrap().len(), 1, "{answer}");
+    assert_eq!(answer["next"].as_array().unwrap().len(), 2, "{answer}");
     assert_eq!(
         look().await.1["restore"]["sessions"],
         json!(["held-a", "held-c"])
@@ -416,7 +416,7 @@ async fn delivery_a5_a_person_releases_one_restored_session_or_all() {
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(answer["released"], json!(["held-a", "held-c"]));
     assert_eq!(answer["still_held"], 0);
-    assert!(answer["next"][1].as_str().unwrap().contains("Restart"));
+    assert!(answer["next"][2].as_str().unwrap().contains("Restart"));
     assert!(look().await.1["restore"].is_null());
     let paused = crate::core::settings_keys::SESSION_QUEUE_PAUSED_PREFIX;
     for id in names {

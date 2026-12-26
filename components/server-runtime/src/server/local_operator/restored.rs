@@ -9,6 +9,9 @@ use crate::server::send_delivery::release_restored;
 
 const RELEASED: &str = "Nothing was sent. Each released session is paused: look at what waits in \
      it, remove what was sent already, then resume it.";
+const OLD_WORKER: &str = "If the page of a session says that its history cannot be read, a worker \
+     from before the restore still runs in it. Its prompts wait, also after a resume, until that \
+     worker has ended.";
 const NONE_LEFT: &str = "No session is held any more. Restart the Controller once, so that timers \
      and unfinished new sessions go on.";
 
@@ -106,7 +109,7 @@ pub(super) async fn release(
     };
     let mut next = Vec::new();
     if !released.is_empty() {
-        next.push(RELEASED);
+        next.extend([RELEASED, OLD_WORKER]);
     }
     if left == 0 {
         next.push(NONE_LEFT);
