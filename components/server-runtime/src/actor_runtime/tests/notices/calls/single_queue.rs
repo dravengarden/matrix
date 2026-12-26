@@ -78,6 +78,11 @@ async fn single_queue_hold_until_choice() -> Result<()> {
     let dir = tempdir()?;
     let path = dir.path();
     let (store, host) = with_queue(path).await?;
+    let hold = store.hold_notices()?;
+    store
+        .move_notices_for_test(&hold, path, host.ledger(), &path.join("test-outbox-floor"))
+        .await?;
+    drop(hold);
     let (old, end) = ending(&host, &store, "a").await?;
     store.execute_for_test("UPDATE agent_api_operations SET request_hash='moved:old' WHERE owner_user_id='matrix.moved' AND operation_id='outbox'").await?;
     assert!(store.locate_outbox(path, host.ledger()).await.is_err());
@@ -109,11 +114,20 @@ async fn single_queue_hold_until_choice() -> Result<()> {
         .outbox_difference()
         .await?
         .context("no restore choice")?;
+    let denied = store
+        .settle_outbox(Keep::Main, choice["accept"].as_str().unwrap())
+        .await;
+    assert!(denied.unwrap_err().to_string().contains("WORK"));
     store
         .settle_outbox(Keep::Home, choice["accept"].as_str().unwrap())
         .await?;
     Forward::default().bring(&host, "kind='wake'")?;
     settle(&host).await?;
+    assert!(row(&host, "end").unwrap().record == end);
+    host.shutdown().await?;
+    drop((host, store));
+    let (store, host) = reopen(path).await?;
+    store.locate_outbox(path, host.ledger()).await?;
     assert!(row(&host, "end").unwrap().record == end);
     assert_eq!(
         say(&host, "again", "end", &command).await?,

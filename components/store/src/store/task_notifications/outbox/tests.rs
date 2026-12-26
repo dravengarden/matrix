@@ -1186,5 +1186,9 @@ async fn single_queue_work_must_return_first() -> Result<()> {
     assert!(back.unwrap_err().to_string().contains("WORK"));
     assert_eq!(h.locate().await?, DomainPlace::Home);
     assert_eq!(h.store.due_intents(i64::MAX, 10).await?.len(), 1);
+    h.store.return_work(&hold, &h.ledger).await?;
+    h.move_to(DomainPlace::Main).await?;
+    assert_eq!(h.locate().await?, DomainPlace::Main);
+    assert_eq!(h.store.due_intents(i64::MAX, 10).await?.len(), 1);
     Ok(())
 }
