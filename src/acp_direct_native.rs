@@ -241,6 +241,7 @@ mod tests {
             remove_env_prefixes: vec![],
             package_remove_env: std::collections::BTreeSet::new(),
             package_remove_env_prefixes: std::collections::BTreeSet::new(),
+            acp_v2_required: false,
         })
     }
 

@@ -286,6 +286,7 @@ fn fixture_spec(provider: &str, scenario: &str, managed: bool) -> LaunchSpec {
         remove_env_prefixes: Vec::new(),
         package_remove_env: BTreeSet::new(),
         package_remove_env_prefixes: BTreeSet::new(),
+        acp_v2_required: false,
     }
 }
 
@@ -1027,5 +1028,38 @@ fn offer_table_is_unchanged_for_present_providers() {
         ] {
             assert!(!offer_for(&fixture_spec(id, "", false), &sink, "s"), "{id}");
         }
+    }
+}
+
+#[test]
+fn required_v2_fails_on_a_v1_answer_and_on_a_v1_only_error() {
+    for scenario in ["lower-version", "explicit-v1"] {
+        let work = tempfile::tempdir().unwrap();
+        let mut spec = fixture_spec("test-cloud", scenario, false);
+        spec.acp_v2_required = true;
+        let sink: Arc<dyn AgentSink> = Arc::new(RecordingSink {
+            ready: blocking::channel().0,
+            events: blocking::channel().0,
+            ended: Mutex::default(),
+            pins: Mutex::default(),
+            configs: Mutex::default(),
+            system: false,
+            managed_read_only: false,
+        });
+        assert!(offer_for(&spec, &sink, "s"));
+        let (tx, rx) = mpsc::unbounded_channel();
+        drop(tx);
+        assert!(!crate::acp::run_agent_with_sink(
+            &spec,
+            "s",
+            work.path().to_owned(),
+            NativeStart::New,
+            false,
+            rx,
+            &sink
+        ));
+        let log = std::fs::read_to_string(work.path().join("protocol.jsonl")).unwrap();
+        assert_eq!(log.lines().count(), 1, "{log}");
+        assert_eq!(serde_json::from_str::<Value>(&log).unwrap()["version"], 2);
     }
 }

@@ -25,6 +25,8 @@ pub(crate) const CODEX_REQUEST_OBSERVATION_ENV: &str = "COWBOY_PRIVATE_CODEX_REQ
 /// How to spawn one provider's ACP adapter as a subprocess.
 #[derive(Debug, Clone)]
 pub struct LaunchSpec {
+    /// Only the selected signed runtime may require ACP v2.
+    pub acp_v2_required: bool,
     /// Stable provider id, e.g. `"claude-code"`.
     pub id: String,
     /// Executable to run.
@@ -329,6 +331,7 @@ fn spec_with_custom_default_args(
             remove_env_prefixes: Vec::new(),
             package_remove_env: std::collections::BTreeSet::new(),
             package_remove_env_prefixes: std::collections::BTreeSet::new(),
+            acp_v2_required: false,
         },
         // Default command (npx): `_ARGS` may still override the pinned adapter args.
         None => LaunchSpec {
@@ -341,6 +344,7 @@ fn spec_with_custom_default_args(
             remove_env_prefixes: Vec::new(),
             package_remove_env: std::collections::BTreeSet::new(),
             package_remove_env_prefixes: std::collections::BTreeSet::new(),
+            acp_v2_required: false,
         },
     }
 }
@@ -490,6 +494,7 @@ pub fn remote_generation(id: &str) -> Option<LaunchSpec> {
         remove_env_prefixes: Vec::new(),
         package_remove_env: std::collections::BTreeSet::new(),
         package_remove_env_prefixes: std::collections::BTreeSet::new(),
+        acp_v2_required: false,
     })
 }
 
@@ -530,6 +535,39 @@ fn select_backend(
     Ok(package.manifest.runtime.behavior.clone())
 }
 
+pub(crate) fn requires_v2(
+    manifest: &cowboy_provider_sdk::ProviderManifest,
+    selected: Option<&str>,
+) -> Result<bool> {
+    use cowboy_provider_sdk::backend::{backend_parts, legacy_backend};
+    let runtime = &manifest.runtime;
+    if !matches!(runtime.environment.get("MATRIX_ACP_V2"), Some(RuntimeValue::Literal(value)) if value == "required")
+    {
+        return Ok(false);
+    }
+    for id in [legacy_backend(&manifest.id), selected]
+        .into_iter()
+        .flatten()
+    {
+        let (family, vendor) = backend_parts(id).context("invalid ACP Backend")?;
+        ensure!(
+            !matches!(family, "claude-code" | "codex"),
+            "runtime cannot require ACP v2"
+        );
+        ensure!(vendor != "anthropic", "vendor cannot require ACP v2");
+    }
+    for component in runtime.platforms.iter().flat_map(|p| &p.private_components) {
+        ensure!(
+            !matches!(
+                component.dependency.as_str(),
+                "claude-agent-acp" | "codex-acp" | "anthropic-claude-code" | "openai-codex"
+            ),
+            "component cannot require ACP v2"
+        );
+    }
+    Ok(true)
+}
+
 /// Resolve a signed, Machine-validated Provider generation supplied to this
 /// worker and start every declared sidecar before the ACP adapter. All links
 /// are closed SDK values; no shell interpolation or Provider code is involved.
@@ -547,6 +585,7 @@ async fn prepare_package_launch(
     let mut package =
         parse_process_package(&bytes).context("validating exact Provider process package")?;
     let behavior = select_backend(&mut package, id, scope)?;
+    let acp_v2_required = requires_v2(&package.manifest, scope.map(|s| s.backend_id.as_str()))?;
     // Resolve before starting sidecars: an unsupported profile has no launch
     // effects, and must never inherit ordinary full-access arguments.
     let launch_arguments = match profile {
@@ -670,6 +709,7 @@ async fn prepare_package_launch(
                 remove_env_prefixes: Vec::new(),
                 package_remove_env: package.manifest.runtime.remove_environment,
                 package_remove_env_prefixes: package.manifest.runtime.remove_environment_prefixes,
+                acp_v2_required,
             },
             sidecars,
         },
@@ -2558,4 +2598,41 @@ fn package_launch_and_behavior_select_the_same_backend() {
     assert_eq!(behavior, alt.manifest.runtime.behavior);
     assert_eq!(p.manifest.runtime, alt.manifest.runtime);
     assert_eq!(p.manifest.authentication, alt.manifest.authentication);
+}
+
+#[test]
+fn required_v2_is_refused_for_both_deepseek_variants_and_anthropic() {
+    use cowboy_provider_sdk::{StandardProviderSource, build_package};
+    let source: StandardProviderSource =
+        serde_json::from_str(include_str!("../../plugins/deepseek-harness/provider.json")).unwrap();
+    let mut m = build_package(source.compile().unwrap()).unwrap().manifest;
+    assert!(!requires_v2(&m, None).unwrap());
+    m.runtime.environment.insert(
+        "MATRIX_ACP_V2".into(),
+        RuntimeValue::Literal("required".into()),
+    );
+    for id in [
+        "codex",
+        "claude-code",
+        "codex-deepseek",
+        "claude-deepseek",
+        "matrix-pi-anthropic",
+    ] {
+        m.id = id.into();
+        assert!(requires_v2(&m, Some("other.example")).is_err(), "{id}");
+    }
+    m.id = "codex-like".into();
+    assert!(requires_v2(&m, Some("codex-like.example")).unwrap());
+    for backend in ["codex.other", "claude-code.other", "other.anthropic"] {
+        assert!(requires_v2(&m, Some(backend)).is_err(), "{backend}");
+    }
+    for dependency in [
+        "claude-agent-acp",
+        "codex-acp",
+        "anthropic-claude-code",
+        "openai-codex",
+    ] {
+        m.runtime.platforms[0].private_components[0].dependency = dependency.into();
+        assert!(requires_v2(&m, None).is_err(), "{dependency}");
+    }
 }

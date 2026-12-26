@@ -77,7 +77,7 @@ pub(super) fn offer_for(
             .env
             .get("COWBOY_CLAUDE_ACP_V2")
             .is_some_and(|flag| flag == "1"),
-        _ => false,
+        _ => spec.acp_v2_required,
     }
 }
 
@@ -169,7 +169,10 @@ pub(super) async fn connect(
             agent_client_protocol::on_receive_request!(),
         )
         .connect_with(transport, async move |cx: v2::ConnectionTo<Agent>| {
-            let initialize = initialize(&cx).await.map_err(|error| {
+            // Only the two original offer arms can enter this connection
+            // without a signed requirement. Keep the v1 driver independent.
+            let required = !matches!(state.provider_id.as_str(), "codex" | "claude-code");
+            let initialize = initialize(&cx, required).await.map_err(|error| {
                 super::projected_auth_error(
                     &state.provider_id,
                     state.service_auth_projected,
@@ -221,7 +224,15 @@ fn permission_request(
 // v2 connection stays uninitialized after LowerVersion.
 pub(super) async fn initialize(
     connection: &v2::ConnectionTo<Agent>,
+    required: bool,
 ) -> Result<Option<Box<schema::InitializeResponse>>, Error> {
+    let downgrade = || {
+        if required {
+            Err(Error::new(-32022, "This agent must speak ACP v2"))
+        } else {
+            Ok(None)
+        }
+    };
     let request = schema::InitializeRequest::new(
         ProtocolVersion::V2,
         schema::Implementation::new("cowboy", env!("CARGO_PKG_VERSION")),
@@ -239,10 +250,10 @@ pub(super) async fn initialize(
         Ok(InitializeOutcome::LowerVersion(mismatch))
             if matches!(mismatch.response, SelectedInitializeResponse::V1(_)) =>
         {
-            Ok(None)
+            downgrade()
         }
         Ok(_) => Err(Error::invalid_request().data("Unsupported ACP initialization response")),
-        Err(error) if permits_v1_retry(&error) => Ok(None),
+        Err(error) if permits_v1_retry(&error) => downgrade(),
         Err(error) => Err(error),
     }
 }
