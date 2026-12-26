@@ -141,7 +141,19 @@ fn old_copy_and_unmarked_empty_ledger_cannot_claim_a_generation() -> Result<()> 
         .vacuum_into(&old.path().join("home.sqlite3"))?;
     let second = update(&mut home, &first)?;
     let returned = home.core(|tx| screen::back(tx, "one", &second))?;
-    let mut stale = open(old.path())?;
+    assert!(open(old.path()).is_err());
+    let mut stale = HomeWriter::open(
+        old.path(),
+        10,
+        2,
+        Startup::Restore {
+            epoch_floor: home.epoch()?,
+        },
+        RecoveryEvidence {
+            deleted: &[],
+            revoked: &[],
+        },
+    )?;
     assert!(screen::read(&stale.db, "one", &first)?.is_some());
     assert!(screen::read(&stale.db, "one", &second).is_err());
     assert!(screen::returned(&stale.db, "one", &returned).is_err());
