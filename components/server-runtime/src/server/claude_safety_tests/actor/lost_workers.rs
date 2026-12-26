@@ -73,12 +73,13 @@ async fn a_prompt_whose_worker_is_gone_becomes_one_draft_unless_the_agent_showed
 }
 
 /// Nobody could tell whether the prompt arrived, and its draft was made too early.
+/// The echo proves that the agent has the prompt, also to a later process.
 #[tokio::test]
 async fn a_late_echo_takes_back_the_draft_that_nobody_changed() {
-    for edited in [false, true] {
+    for (edited, restarted) in [(false, false), (true, false), (false, true), (true, true)] {
         let directory = tempfile::tempdir().unwrap();
         let machine = Machine::default();
-        let actors = begun(directory.path(), &machine).await;
+        let mut actors = begun(directory.path(), &machine).await;
         give(&actors.host, "s", "work", &submit("a")).await;
         actors.stage("s", Some(Stage::Delivered)).await;
         machine.settled().await;
@@ -103,12 +104,22 @@ async fn a_late_echo_takes_back_the_draft_that_nobody_changed() {
             };
             give(&actors.host, "s", "edit", &decide(edit, Some("better"))).await;
         }
+        if restarted {
+            let before = kept(&actors);
+            actors.end(End::Crash).await;
+            let (next, told) = shown(directory.path(), &machine).await;
+            actors = next;
+            maintain(&actors);
+            listen(&mut actors, told);
+            settle(&actors).await;
+            assert_eq!((before.len(), kept(&actors)), (1, before));
+        }
         machine.echo("s", "a", "a");
         machine.settled().await;
         tokio::time::sleep(Duration::from_secs(1)).await;
         let better = vec![(Kind::Recovery, Some("better".to_owned()))];
         let expected = if edited { better } else { Vec::new() };
-        assert_eq!(kept(&actors), expected);
+        assert_eq!(kept(&actors), expected, "edited {edited}, {restarted}");
         assert_eq!(machine.settled().await.len(), 1, "sent again");
         actors.end(End::Release).await;
     }

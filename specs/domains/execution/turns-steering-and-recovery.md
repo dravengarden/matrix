@@ -259,7 +259,10 @@ that it has the prompt, the prompt waits for that answer. It is never sent by
 itself, and a client that submits it again adds nothing. When the worker shows
 the prompt after the draft was made, the same Controller process removes the
 draft unless the owner changed it. After a further restart the draft stays, and so
-does one that the browser made first.
+does one that the browser made first. The actor of a session keeps with the draft
+under which message IDs its prompt left and whether anybody changed it, so such a
+draft goes after a further restart as well: the agent has the prompt then, and the
+timeline shows it.
 
 The same holds while the Controller runs. When a worker ends with a prompt that
 it accepted and never showed, the prompt becomes such a recovery draft. A prompt
