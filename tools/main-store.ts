@@ -375,7 +375,8 @@ export function mainAccess(path: string, source: string, code: string): Access[]
   if (/(?:^|\/)(?:postgres|pg)(?:\.rs|\/)/.test(path)) return [];
   // These SQL statements use independently opened files or test-only fixtures.
   if (
-    /^components\/store\/src\/(?:actor_ledger\/|(?:core_passkeys|plugin_storage)\.rs$|store\/(?:agents|session_widgets)\/sequence\.rs$)/.test(
+    /^components\/(?:store|ledger)\/src\/actor_ledger\//.test(path) ||
+    /^components\/store\/src\/(?:(?:core_passkeys|plugin_storage)\.rs$|store\/(?:agents|session_widgets)\/sequence\.rs$)/.test(
       path,
     ) ||
     path === "components/machine/src/provider_usage_spool.rs"

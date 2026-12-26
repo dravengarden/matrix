@@ -170,3 +170,12 @@ test("only the two moved-table updates on the ledger transaction stay out of Mai
     );
   }
 });
+
+test("the extracted ledger still owns its own SQL", () => {
+  const source = 'fn apply() { db.execute("UPDATE machines SET status=?", []); }';
+  const scanAt = (path: string) => mainAccess(path, source, rustCode(source));
+  for (const root of ["store", "ledger"]) {
+    assert.deepEqual(scanAt(`components/${root}/src/actor_ledger/ledger.rs`), []);
+    assert.equal(scanAt(`components/${root}/src/other/ledger.rs`).length, 1);
+  }
+});
