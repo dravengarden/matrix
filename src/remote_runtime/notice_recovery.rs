@@ -22,6 +22,9 @@ mod of_actors_tests;
 #[cfg(test)]
 mod superseded_tests;
 mod teardown;
+mod unanswered;
+#[cfg(test)]
+mod unanswered_tests;
 pub(super) use acknowledged::{settle_rejected_steer, take_acked_command};
 use teardown::{aborted_for_actor, strip_prompt_preamble_and_text};
 pub(super) use teardown::{
@@ -32,6 +35,7 @@ pub(super) use teardown::{
     retire_unbound_prompts_after_reset, revive_and_try_prompt, set_connected,
     set_connected_if_active,
 };
+pub use unanswered::recover_unanswered_notices;
 
 /// Per-session execution-recovery send fence owned exclusively by
 /// [`recover_execution_durable`] (Finding 3 & Finding 8). Never cleared by
@@ -1403,7 +1407,7 @@ pub(super) fn reset_shared(shared: &Shared, mut session: StartSession, fence_id:
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     #[tokio::test]
@@ -1772,7 +1776,7 @@ mod tests {
         );
     }
 
-    async fn seed_deferred_notice_fixture(
+    pub(super) async fn seed_deferred_notice_fixture(
         root: &std::path::Path,
         hub: &crate::core::Hub,
     ) -> crate::store::Store {

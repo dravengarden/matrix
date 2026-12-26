@@ -648,6 +648,20 @@ pub(in crate::remote_runtime) fn park_ambiguous_prompt_command(
     }
 }
 
+/// The draft of a notice is stored, or the notice needs none: its record can go.
+pub(super) fn finish_parked_notice(
+    hub: &crate::core::Hub,
+    session: &str,
+    command_id: String,
+    draft: Option<String>,
+) {
+    let retired = crate::store::InFlightPromptMutation::RetireCommand { command_id };
+    hub.mutate_in_flight_prompts(session, retired);
+    if let Some(reason) = draft {
+        hub.broadcast_error(Some(session.to_owned()), reason);
+    }
+}
+
 /// Park and retire a pending cross-epoch or disconnected prompt synchronously
 /// via `Hub::park_recovery_draft`, then reconcile the idle guard against the
 /// current admitted worker when a replacement epoch superseded the prompt.
