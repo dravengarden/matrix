@@ -79,7 +79,7 @@ impl Settle for WidgetTables {
     }
 
     fn clear(tx: &CoreTx<'_, Self>) -> Result<()> {
-        Self::release(tx)?;
+        Self::before_clear(tx)?;
         for table in Self::TABLES {
             tx.execute(&format!("DELETE FROM {table}"), [])?;
         }
