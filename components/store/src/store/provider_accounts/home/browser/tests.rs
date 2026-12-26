@@ -92,6 +92,7 @@ fn admission<'a>(
         machine: MACHINE,
         instance: INSTANCE,
         incarnation: 7,
+        held: Some(false),
         current: &|_| true,
     }
 }
@@ -313,20 +314,29 @@ async fn refusal_and_revocation_evidence_survive_rollback_and_retry() -> Result<
             seed(tx)?;
             let key = account();
             let mut admit = admission(&key, &key, 1);
+            for hold in [None, Some(true)] {
+                admit.held = hold;
+                assert!(admit.admit::<Fake>(tx, 18).is_err());
+            }
+            admit.held = Some(false);
             admit.current = &|_| false;
             assert!(admit.admit::<Fake>(tx, 18).is_err());
             assert!(placement(tx, OWNER, &key, MACHINE)?.is_none());
             let admit = admission(&key, &key, 1);
             admit.admit::<Fake>(tx, 20)?;
             admit.record_navigation::<Fake>(tx, &request(&key))?;
-            Fake::insert(tx, OWNER, &retirement_slot(&key, MACHINE), "wipe", "{}")?;
-            assert!(admit.admit::<Fake>(tx, 31).is_err());
             Fake::save_registry(tx, OWNER, 1, &accounts(2, false, false))?;
             assert!(admission(&key, &key, 2).admit::<Fake>(tx, 31).is_err());
-            Fake::save_registry(tx, OWNER, 2, &accounts(3, false, true))?;
+            Fake::save_registry(tx, OWNER, 2, &accounts(3, true, true))?;
             assert!(admission(&key, &key, 3).admit::<Fake>(tx, 31).is_err());
+            Fake::save_registry(tx, OWNER, 3, &accounts(4, true, false))?;
+            let target = placement(tx, OWNER, &key, MACHINE)?.unwrap();
+            assert!(claim_retirement::<Fake>(tx, OWNER, &target, "wipe")?);
+            assert!(!claim_retirement::<Fake>(tx, OWNER, &target, "retry")?);
+            assert!(admission(&key, &key, 4).admit::<Fake>(tx, 31).is_err());
+            Fake::save_registry(tx, OWNER, 4, &accounts(5, false, true))?;
             let plan = json!({"account_id":ID,"future":42,"revocation":{
-            "sessions":[{"agent_no":2147483647}],
+            "sessions":[{"agent_no":i32::MAX}],
             "browsers":[{"machine_id":MACHINE,"instance_id":INSTANCE}]}});
             Fake::insert(tx, OWNER, "disable", "request", &plan.to_string())
         })
@@ -364,7 +374,7 @@ async fn refusal_and_revocation_evidence_survive_rollback_and_retry() -> Result<
             assert!(Fake::operation(tx, OWNER, &retirement_slot(&key, MACHINE))?.is_none());
             assert_eq!(
                 receipt()?["revocation"]["sessions"][0]["agent_no"],
-                2147483647
+                i32::MAX
             );
             assert_eq!(receipt()?["future"], 42);
             assert_eq!(

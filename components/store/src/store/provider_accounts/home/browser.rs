@@ -5,7 +5,7 @@
 use super::super::{
     Mutation, Receipt, Registry,
     browser_pending_navigations::{PENDING_NAVIGATION_TTL_MS, PendingNavigationRecord},
-    browser_placements::{Placement, retirement_slot},
+    browser_placements::{Placement, Retirement, retirement_slot},
     browser_shares::{self, Member, PendingReset, ShareContext, Shares, share_key},
     revocation::browser_revocations::Evidence,
 };
@@ -191,7 +191,7 @@ pub(super) fn mutate<O: Operations>(
         "registry changed"
     );
     let mut state = shares(tx, owner)?;
-    let mut query=tx.prepare("SELECT DISTINCT account_id FROM core_account_registry_browser_placements WHERE owner_user_id=?")?;
+    let mut query = tx.prepare("SELECT DISTINCT account_id FROM core_account_registry_browser_placements WHERE owner_user_id=?")?;
     let placed = query
         .query_map([owner], |r| r.get::<_, String>(0))?
         .map(|key| ProviderAccountId::try_from(key?).map_err(anyhow::Error::msg))
@@ -234,7 +234,7 @@ pub(super) fn mutate<O: Operations>(
 }
 
 pub(super) fn retire_cards<O: Operations>(tx: &Tx<'_>) -> Result<usize> {
-    let mut query=tx.prepare("SELECT owner_user_id FROM core_account_registry_provider_browser_share_members WHERE member LIKE 'card:%'
+    let mut query = tx.prepare("SELECT owner_user_id FROM core_account_registry_provider_browser_share_members WHERE member LIKE 'card:%'
         UNION SELECT owner_user_id FROM core_account_registry_provider_legacy_browsers")?;
     let owners = query
         .query_map([], |row| row.get::<_, String>(0))?
@@ -264,6 +264,8 @@ pub(super) struct Admission<'a> {
     pub machine: &'a str,
     pub instance: &'a str,
     pub incarnation: u64,
+    /// Only a known clear account under the owner's hold lock may open.
+    pub held: Option<bool>,
     pub current: &'a dyn Fn(&Admission<'_>) -> bool,
 }
 
@@ -280,7 +282,8 @@ impl Admission<'_> {
     fn check<O: Operations>(&self, tx: &Tx<'_>) -> Result<()> {
         let registry = registry::<O>(tx, self.owner)?;
         ensure!(
-            registry.revision == self.revision
+            self.held == Some(false)
+                && registry.revision == self.revision
                 && !self.account.is_default()
                 && registry
                     .accounts
@@ -401,23 +404,42 @@ pub(super) fn placement(
     key: &ProviderAccountId,
     machine: &str,
 ) -> Result<Option<Placement>> {
-    Ok(db.query_row("SELECT instance_id,profile_revision,last_open_ms FROM core_account_registry_browser_placements
-        WHERE owner_user_id=? AND account_id=? AND machine_id=?",params![owner,key.as_str(),machine],|r|Ok(Placement{
-            account_id:key.clone(),machine_id:machine.into(),instance_id:r.get(0)?,profile_revision:r.get(1)?,last_open_ms:r.get(2)?
-        })).optional()?)
+    let query = "SELECT instance_id,profile_revision,last_open_ms FROM core_account_registry_browser_placements
+        WHERE owner_user_id=? AND account_id=? AND machine_id=?";
+    Ok(db
+        .query_row(query, params![owner, key.as_str(), machine], |r| {
+            Ok(Placement {
+                account_id: key.clone(),
+                machine_id: machine.into(),
+                instance_id: r.get(0)?,
+                profile_revision: r.get(1)?,
+                last_open_ms: r.get(2)?,
+            })
+        })
+        .optional()?)
 }
 
 pub(super) fn observe_profile(tx: &Tx<'_>, owner: &str, placement: &Placement) -> Result<bool> {
-    Ok(tx.execute("UPDATE core_account_registry_browser_placements SET profile_revision=?
-        WHERE owner_user_id=? AND account_id=? AND machine_id=? AND instance_id=? AND profile_revision<=?1",
-        params![i64::try_from(placement.profile_revision)?,owner,placement.account_id.as_str(),placement.machine_id,placement.instance_id])?==1)
+    let update = "UPDATE core_account_registry_browser_placements SET profile_revision=?
+        WHERE owner_user_id=? AND account_id=? AND machine_id=? AND instance_id=? AND profile_revision<=?1";
+    let changed = tx.execute(
+        update,
+        params![
+            i64::try_from(placement.profile_revision)?,
+            owner,
+            placement.account_id.as_str(),
+            placement.machine_id,
+            placement.instance_id
+        ],
+    )?;
+    Ok(changed == 1)
 }
 
 pub(super) fn navigation(
     db: &Connection,
     request: &str,
 ) -> Result<Option<PendingNavigationRecord>> {
-    let mut query=db.prepare("SELECT owner_user_id,browser_key,machine_id,instance_id,incarnation,observed_at_ms,started_at_ms
+    let mut query = db.prepare("SELECT owner_user_id,browser_key,machine_id,instance_id,incarnation,observed_at_ms,started_at_ms
         FROM core_account_registry_browser_pending_navigations WHERE request_id=?")?;
     let mut rows = query.query([request])?;
     let Some(row) = rows.next()? else {
@@ -548,6 +570,38 @@ pub(super) fn finish_reset<O: Operations>(
     Ok(renewed.then_some(registry.revision))
 }
 
+/// Store a retirement claim once. A pending slot is evidence to inspect,
+/// never a fresh command, even if the observed profile revision advanced.
+pub(super) fn claim_retirement<O: Operations>(
+    tx: &Tx<'_>,
+    owner: &str,
+    expected: &Placement,
+    operation: &str,
+) -> Result<bool> {
+    let key = &expected.account_id;
+    let machine = &expected.machine_id;
+    let slot = retirement_slot(key, machine);
+    if O::operation(tx, owner, &slot)?.is_some() {
+        return Ok(false);
+    }
+    let current = placement(tx, owner, key, machine)?.context("browser_not_placed")?;
+    ensure!(
+        current.instance_id == expected.instance_id
+            && current.profile_revision == expected.profile_revision,
+        "browser_identity_changed"
+    );
+    let mut result = serde_json::to_value(Receipt {
+        account_id: key.clone(),
+        ..Receipt::default()
+    })?;
+    result["retirement"] = serde_json::to_value(Retirement {
+        operation_id: operation.to_owned(),
+        before_revision: current.profile_revision,
+    })?;
+    O::insert(tx, owner, &slot, operation, &result.to_string())?;
+    Ok(true)
+}
+
 /// Confirmed removal clears only this instance. No subsequent observation
 /// can re-create its placement. A stale receipt must not remove a new one.
 fn remove_profile<O: Operations>(
@@ -584,7 +638,7 @@ pub(super) fn revoked<O: Operations>(
     current: impl Fn() -> bool,
 ) -> Result<()> {
     let (_, raw) = O::operation(tx, owner, operation)?.context("missing revocation")?;
-    let mut receipt: Value =
+    let receipt: Value =
         serde_json::from_str(&raw).map_err(|_| anyhow::anyhow!("unreadable revocation"))?;
     let machine = &evidence.machine_id;
     let report = serde_json::to_value(evidence)?;
@@ -622,8 +676,16 @@ pub(super) fn revoked<O: Operations>(
         receipt["browser_revocations"].is_object() || receipt.get("browser_revocations").is_none(),
         "invalid browser evidence"
     );
-    receipt["browser_revocations"][machine.as_str()] = report;
-    O::replace(tx, owner, operation, &raw, &receipt.to_string())?;
+    // Patch only this report. In particular, do not re-encode a future
+    // plan or round numbers in fields this reader does not understand.
+    let updated: String = tx.query_row(
+        "SELECT json_set(?1,'$.browser_revocations',
+            json_patch(coalesce(json_extract(?1,'$.browser_revocations'),'{}'),
+                       json_object(?2,json(?3))))",
+        params![raw, machine, report.to_string()],
+        |row| row.get(0),
+    )?;
+    O::replace(tx, owner, operation, &raw, &updated)?;
     remove_profile::<O>(tx, owner, &key, machine, &evidence.instance_id)?;
     ensure!(current(), "machine_connection_changed");
     Ok(())
