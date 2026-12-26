@@ -115,13 +115,13 @@ model OverviewBody { schema: Label; domains: Domains; budget: Budget; }
 model OverviewAnswer { tag: OverviewTag; value: OverviewBody; }
 
 alias HealthTag = "health";
-model Lane { lane: Label; family: Label; emitted: Signed; dropped: Signed; lag_ms: NullableLag; }
+model Lane { lane: Label; family: Maybe; emitted: Signed; dropped: Signed; lag_ms: NullableLag; }
 alias NullableLag = Nullable<Signed>;
 alias Lanes = List<Lane,4096>;
 model Projector { family: Label; updated_at_ms: Time; rows_projected: Time; last_error_code: Maybe; }
 alias Projectors = List<Projector,4096>;
 model Health { tag: HealthTag; lanes: Lanes; projectors: Projectors; emitted: Time; dropped: Time; oldest: At; }
-model LaneSummary { lane: Label; family: Label; emitted: Time; dropped: Time; lag_ms_p95: Point; }
+model LaneSummary { lane: Label; family: Maybe; emitted: Time; dropped: Time; lag_ms_p95: Point; }
 alias LaneSummaries = List<LaneSummary,4096>;
 model Progress { family: Label; cursor_age_ms: Time; rows_projected: Time; last_error_code: Maybe; }
 alias ProgressRows = List<Progress,4096>;

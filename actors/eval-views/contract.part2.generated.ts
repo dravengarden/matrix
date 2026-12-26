@@ -1,6 +1,6 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part1.generated.ts";
-import { Refusal, record, refusal, type T_Label, decodeLabel, type T_ScoreRows, decodeScoreRows, array, type T_Budget, decodeBudget, type T_OverviewTag, decodeOverviewTag, type T_Time, decodeTime, type T_Point, decodePoint, type T_Maybe, decodeMaybe, type T_At, decodeAt, type T_Compared, decodeCompared, type T_Measured, decodeMeasured, type T_DrillAnswer, decodeDrillAnswer, brand, type T_CompareTag, decodeCompareTag, type T_Window, decodeWindow, type T_MetricTag, decodeMetricTag, type T_Flag, decodeFlag, type T_DrillTag, decodeDrillTag, type T_Direction, decodeDirection } from "./contract.part1.generated.ts";
+import { Refusal, record, refusal, type T_Label, decodeLabel, type T_ScoreRows, decodeScoreRows, array, type T_Budget, decodeBudget, type T_OverviewTag, decodeOverviewTag, type T_Maybe, decodeMaybe, type T_Time, decodeTime, type T_Point, decodePoint, type T_At, decodeAt, type T_Compared, decodeCompared, type T_Measured, decodeMeasured, type T_DrillAnswer, decodeDrillAnswer, brand, type T_CompareTag, decodeCompareTag, type T_Window, decodeWindow, type T_MetricTag, decodeMetricTag, type T_Flag, decodeFlag, type T_DrillTag, decodeDrillTag, type T_Direction, decodeDirection } from "./contract.part1.generated.ts";
 
 
 export type T_Domain = { readonly domain: T_Label; readonly metrics: T_ScoreRows };
@@ -70,7 +70,7 @@ export function decodeHealthTag(raw: unknown): T_HealthTag | Refusal {
   return raw === "health" ? raw : refusal;
 }
 
-export type T_LaneSummary = { readonly lane: T_Label; readonly family: T_Label; readonly emitted: T_Time; readonly dropped: T_Time; readonly lag_ms_p95: T_Point };
+export type T_LaneSummary = { readonly lane: T_Label; readonly family: T_Maybe; readonly emitted: T_Time; readonly dropped: T_Time; readonly lag_ms_p95: T_Point };
 
 export function decodeLaneSummary(raw: unknown): T_LaneSummary | Refusal {
   if (!record(raw)) return refusal;
@@ -80,7 +80,7 @@ export function decodeLaneSummary(raw: unknown): T_LaneSummary | Refusal {
   const v_lane = decodeLabel(raw["lane"]);
   if (v_lane instanceof Refusal) return refusal;
   if (!Object.hasOwn(raw, "family")) return refusal;
-  const v_family = decodeLabel(raw["family"]);
+  const v_family = decodeMaybe(raw["family"]);
   if (v_family instanceof Refusal) return refusal;
   if (!Object.hasOwn(raw, "emitted")) return refusal;
   const v_emitted = decodeTime(raw["emitted"]);
@@ -689,7 +689,7 @@ export function decodeNullableLag(raw: unknown): T_NullableLag | Refusal {
   return raw === null ? null : decodeSigned(raw);
 }
 
-export type T_Lane = { readonly lane: T_Label; readonly family: T_Label; readonly emitted: T_Signed; readonly dropped: T_Signed; readonly lag_ms: T_NullableLag };
+export type T_Lane = { readonly lane: T_Label; readonly family: T_Maybe; readonly emitted: T_Signed; readonly dropped: T_Signed; readonly lag_ms: T_NullableLag };
 
 export function decodeLane(raw: unknown): T_Lane | Refusal {
   if (!record(raw)) return refusal;
@@ -699,7 +699,7 @@ export function decodeLane(raw: unknown): T_Lane | Refusal {
   const v_lane = decodeLabel(raw["lane"]);
   if (v_lane instanceof Refusal) return refusal;
   if (!Object.hasOwn(raw, "family")) return refusal;
-  const v_family = decodeLabel(raw["family"]);
+  const v_family = decodeMaybe(raw["family"]);
   if (v_family instanceof Refusal) return refusal;
   if (!Object.hasOwn(raw, "emitted")) return refusal;
   const v_emitted = decodeSigned(raw["emitted"]);
