@@ -1,0 +1,41 @@
+import { test } from "bun:test";
+import { assertEquals } from "../tools/test-assert.ts";
+import { lower } from "./lower.ts";
+import { generate } from "./generate.ts";
+
+function rejects(source: string): void {
+  try {
+    lower("namespace Demo; " + source);
+  } catch (error) {
+    if (error instanceof Error && !(error instanceof RangeError)) return;
+    throw error;
+  }
+  throw new Error("accepted: " + source);
+}
+
+test("refuse unsupported constructs even in unreachable declarations", () => {
+  for (const bad of [
+    "alias B = Int<1,0>;", "alias B = Int<0,9007199254740992>;", "alias B = Text<1.5>;",
+    "alias B = Token<\"é\",\"a\",1>;", "alias B = A<1>;", "alias B = Missing;",
+    "alias B = B;", "alias B = C; alias C = B;", "alias A = Bool;",
+    "model B extends Contract {}", "model B { x: A = true; }", "model B { constructor: A; }",
+    "model B { x: A; x: A; }", "model B { ...Contract; }", "enum B { x,x }",
+    "model B {x:A;tag:A;} union C { B }", 'alias T = "a"; model B {tag:T;} union C { B,B }',
+    "@doc(\"no\") model B {}", "import \"bad\";", "alias B = unknown;",
+  ]) rejects("alias A = Bool; model Contract {state:A;} " + bad);
+});
+
+test("bound the longest path including shared references", () => {
+  const chain = Array.from({length:23},(_,i) => "alias A"+(i+1)+" = A"+i+";");
+  const source = "alias A0 = Bool; " + chain.join("");
+  rejects(source + "model Contract {state:A23;}");
+  lower("namespace Demo; " + source + "model Contract {state:A22;}");
+  rejects("model Contract {state:A;} model A {" + Array.from({length:257},(_,i) => "a"+i+":A;").join("") + "}");
+});
+
+test("stable across declaration order and whitespace", () => {
+  const a = lower("namespace Demo; alias X = Bool; model Contract {state:X;}");
+  const b = lower("namespace Demo; model Contract { state: X; } alias X = Bool;");
+  assertEquals(JSON.stringify(a),JSON.stringify(b));
+  assertEquals(generate(a),generate(b));
+});

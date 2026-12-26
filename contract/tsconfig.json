@@ -1,0 +1,5 @@
+{
+  "extends": "../actors/tsconfig.json",
+  "compilerOptions": {"types":["bun"], "allowImportingTsExtensions":true},
+  "include": ["./*.ts"]
+}
