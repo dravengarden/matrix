@@ -16,7 +16,7 @@ pub struct Capacity {
     pub progressing: bool,
 }
 
-fn held(s: &Session) -> bool {
+pub(super) fn held(s: &Session) -> bool {
     !(matches!(s.state, State::Killed | State::Failed) && s.cleanup_state == Cleanup::Confirmed)
 }
 
@@ -258,4 +258,53 @@ pub(super) fn settle(req: SettleSubagentTurn, s: &mut Session, t: &mut Turn) -> 
         created_at_ms: now,
         updated_at_ms: now,
     })
+}
+
+/// After a restore neither copy can prove that an unacknowledged effect never
+/// ran. Keep the cleanup obligation. Never restart a turn or dispatch a notice.
+pub(super) fn uncertain(mut kept: WorkersView, other: Option<&WorkersView>) -> WorkersView {
+    for s in &mut kept.sessions {
+        if s.state.is_active() {
+            s.state = State::Stopping;
+            s.cleanup_state = Cleanup::Unconfirmed;
+        }
+    }
+    for t in &mut kept.turns {
+        if matches!(
+            t.state,
+            SubagentTurnState::Starting | SubagentTurnState::Running
+        ) {
+            t.state = SubagentTurnState::Failed;
+            t.error = Some("worker outcome unknown after restore".into());
+            if t.cancel_operation_id.is_some() {
+                t.cancel_state = Some("settled".into());
+            }
+        }
+    }
+    for n in &mut kept.notices {
+        if n.state != NoticeDeliveryState::Enqueued {
+            continue;
+        }
+        // A later claim may exist only on the side being discarded.
+        if let Some(prior) = other.and_then(|rows| {
+            rows.notices.iter().find(|old| {
+                old.completion_id == n.completion_id
+                    && old.parent_session_id == n.parent_session_id
+                    && old.clear_generation == n.clear_generation
+            })
+        }) && n.dispatch_started_at_ms.is_none()
+            && n.dispatch_command_id.is_none()
+            && n.dispatch_worker_epoch.is_none()
+            && n.echo_seq.is_none()
+        {
+            n.dispatch_started_at_ms = prior.dispatch_started_at_ms;
+            n.dispatch_command_id.clone_from(&prior.dispatch_command_id);
+            n.dispatch_worker_epoch
+                .clone_from(&prior.dispatch_worker_epoch);
+            n.echo_seq = prior.echo_seq;
+        }
+        n.state = NoticeDeliveryState::Unknown;
+        n.reason = Some("restore_unconfirmed".into());
+    }
+    kept
 }

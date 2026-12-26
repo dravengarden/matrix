@@ -41,14 +41,11 @@ struct Entry {
 
 /// Add a domain with `entry::<ItsTables>()`.
 static DOMAINS: &[Entry] = &[
+    entry::<crate::store::swarm_workers::Workers>(),
     #[cfg(test)]
     entry::<crate::store::ledger_place::model_tests::ModelTables>(),
 ];
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the first domain comes with its move")
-)]
 const fn entry<D: SessionRows>() -> Entry {
     Entry {
         name: D::NAME,

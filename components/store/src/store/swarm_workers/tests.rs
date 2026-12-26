@@ -29,10 +29,7 @@ async fn start(dir: &Path) -> Store {
     store
 }
 
-fn seed(dir: &Path) -> Connection {
-    let db = Connection::open(dir.join("main")).unwrap();
-    db.execute_batch(
-        "INSERT INTO subagent_sessions
+const SEED: &str = "INSERT INTO subagent_sessions
         (subagent_id,parent_session_id,child_session_id,operation_id,args_hash,owner_user_id,
         provider_account_id,runtime_machine_id,target_machine_id,type_name,role,workspace_mode,
         enable_write_tools,state,cleanup_state,created_at_ms,updated_at_ms)
@@ -40,9 +37,11 @@ fn seed(dir: &Path) -> Connection {
         'review','share',1,'running','unconfirmed',1,1);
         INSERT INTO subagent_turns(subagent_id,turn_seq,operation_id,args_hash,prompt_preview,state,
         created_at_ms,delivery_worker_epoch,delivery_turn_id,delivery_cmid)
-        VALUES('w',1,'op','hash','prompt','running',1,'epoch','turn','subagent-turn:w:1');",
-    )
-    .unwrap();
+        VALUES('w',1,'op','hash','prompt','running',1,'epoch','turn','subagent-turn:w:1');";
+
+fn seed(dir: &Path) -> Connection {
+    let db = Connection::open(dir.join("main")).unwrap();
+    db.execute_batch(SEED).unwrap();
     db
 }
 
@@ -64,7 +63,7 @@ fn ledger(dir: &Path) -> Ledger {
 
 async fn move_in(store: &Store, dir: &Path, ledger: &Ledger) {
     store
-        .move_workers(
+        .move_domain::<Workers>(
             &dir.join("home"),
             ledger,
             &dir.join("floor"),
@@ -117,7 +116,21 @@ async fn guarded_round_trip_preserves_delivery_and_cancellation() {
             .is_err()
     );
     assert!(store.moved_mark::<Workers>().await.unwrap().is_none());
-    move_in(&store, dir, &ledger).await;
+    let file = dir.join("main");
+    crate::store::preferences::faults::meanwhile_at(
+        "after the mark",
+        move || {
+            let db = Connection::open(&file).unwrap();
+            assert!(
+                db.execute("DELETE FROM subagent_sessions", [])
+                    .unwrap_err()
+                    .to_string()
+                    .contains("are moving")
+            );
+        },
+        move_in(&store, dir, &ledger),
+    )
+    .await;
     let view = store.swarm_workers().await.unwrap();
     assert_eq!(before, view);
     assert_eq!(
@@ -186,7 +199,6 @@ async fn guarded_round_trip_preserves_delivery_and_cancellation() {
         db.execute("UPDATE subagent_turns SET report='wrong'", [])
             .is_err()
     );
-    assert!(db.execute("DELETE FROM subagent_sessions", []).is_err());
     let after = store.swarm_workers().await.unwrap();
     assert_eq!(
         after.turn("w", 1).unwrap().cancel_state.as_deref(),
@@ -346,4 +358,94 @@ async fn crash_at_each_commit() {
             }
         }
     }
+}
+
+#[tokio::test]
+async fn both_restore_choices_survive_interruption() {
+    use crate::store::ledger_place::choice_tests::{Restored, a_choice_always_works};
+    let case = Restored::<Workers> {
+        main: |store| {
+            Box::pin(async move {
+                store.insert_session(&session("parent")).await?;
+                for statement in SEED.split_terminator(';') {
+                    store.execute_for_test(statement).await?;
+                }
+                let id = completion_id_for_subagent_turn("w", 1);
+                let insert = format!(
+                    "INSERT INTO subagent_notices
+                (completion_id,subagent_id,turn_seq,parent_session_id,clear_generation,
+                 state,notice_text,created_at_ms,updated_at_ms)
+                VALUES('{id}','w',1,'parent',0,'enqueued','finished',5,5)"
+                );
+                store.execute_for_test(&insert).await
+            })
+        },
+        later: |tx| {
+            let mut rows = Workers::read(tx)?;
+            let notice = &mut rows.notices[0];
+            assert!(Delivery::Claim.apply(notice, "once", 10));
+            assert!(Delivery::Accepted(7).apply(notice, "once", 11));
+            let update = "UPDATE core_swarm_workers_notices SET entry=?";
+            tx.execute(update, [serde_json::to_string(notice)?])?;
+            Ok(())
+        },
+        with: || (),
+        also_reads: &[],
+    };
+    a_choice_always_works(&case).await;
+}
+
+#[tokio::test]
+async fn choosing_an_older_copy_does_not_repeat_a_send() {
+    use crate::store::ledger_place::Settle;
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let store = start(dir).await;
+    seed(dir);
+    move_in(&store, dir, &ledger(dir)).await;
+    store.settle_swarm_worker(settle(0)).await.unwrap().unwrap();
+    let before = store.swarm_workers().await.unwrap();
+    assert!(step(&store, "once", Delivery::Claim).await);
+    let after = store.swarm_workers().await.unwrap();
+    let mut joined = Workers::join(before, Some(&after), &()).unwrap();
+    let notice = &mut joined.notices[0];
+    assert_eq!(notice.state, NoticeDeliveryState::Unknown);
+    assert_eq!(notice.dispatch_command_id.as_deref(), Some("once"));
+    assert!(!Delivery::Claim.apply(notice, "second", 12));
+    let evidence = Workers::copy(&joined).unwrap().to_string();
+    for private in ["prompt", "finished", "once", "hash"] {
+        assert!(!evidence.contains(private));
+    }
+}
+
+#[tokio::test]
+async fn parent_purge_removes_the_three_tables_and_rollback_keeps_them_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let store = start(dir).await;
+    let db = seed(dir);
+    db.execute(
+        "UPDATE subagent_sessions SET state='killed',cleanup_state='confirmed'",
+        [],
+    )
+    .unwrap();
+    db.execute("UPDATE subagent_turns SET state='completed'", [])
+        .unwrap();
+    db.execute("INSERT INTO subagent_notices
+        (completion_id,subagent_id,turn_seq,parent_session_id,clear_generation,state,notice_text,created_at_ms,updated_at_ms)
+        VALUES(?,'w',1,'parent',0,'consumed','finished',5,5)",[completion_id_for_subagent_turn("w",1)]).unwrap();
+    let ledger = ledger(dir);
+    ledger
+        .install_core::<crate::session_rows::SessionTables>()
+        .unwrap();
+    store.delete_session("parent").await.unwrap();
+    move_in(&store, dir, &ledger).await;
+    assert_eq!(store.purge_deleted(-1).await.unwrap(), 1);
+    assert_eq!(store.swarm_workers().await.unwrap().notices.len(), 1);
+    assert_eq!(store.forget_purged_session_rows().await.unwrap(), 1);
+    assert_eq!(store.forget_purged_session_rows().await.unwrap(), 0);
+    let rows = store.swarm_workers().await.unwrap();
+    assert!(rows.sessions.is_empty() && rows.turns.is_empty() && rows.notices.is_empty());
+    store.return_swarm_workers().await.unwrap();
+    assert_eq!(store.swarm_workers().await.unwrap(), rows);
 }

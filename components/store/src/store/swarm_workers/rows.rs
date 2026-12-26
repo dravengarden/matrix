@@ -27,7 +27,8 @@ impl CoreTables for Workers {
         CREATE TABLE core_swarm_workers_moved(
             singleton INTEGER PRIMARY KEY CHECK(singleton=1),
             at_ms INTEGER NOT NULL,
-            generation TEXT NOT NULL DEFAULT ''
+            generation TEXT NOT NULL DEFAULT '',
+            restored INTEGER
         ) STRICT;
     "];
 }
@@ -85,8 +86,10 @@ fn entries<T: DeserializeOwned + Serialize>(db: &Connection, select: &str) -> Re
 impl Domain for Workers {
     const FORMAT: u32 = ledger_format::SWARM_WORKERS;
     const REPEATS: bool = true;
-    // Require the shared preparation witness even on an empty ledger.
-    const CHOICE: bool = true;
+    const GUARDED: &'static [&'static str] = &MAIN;
+    const WITH_SESSION: bool = true;
+    const COPY_IN_DOUBT: bool = true;
+    const COMMAND: &'static str = "matrix operator home-domains";
     type Rows = WorkersView;
     fn place(store: &Store) -> &Place<Self> {
         &store.moved.swarm_workers
