@@ -700,7 +700,7 @@ impl Store {
                 now,
             )
         )?;
-        widgets.committed(session_id, applied).await
+        Ok(widgets.committed(session_id, applied).await)
     }
 
     /// Atomically release/reopen a notice claim AND update the session's
@@ -738,7 +738,7 @@ impl Store {
                 now,
             )
         )?;
-        widgets.committed(session_id, applied).await
+        Ok(widgets.committed(session_id, applied).await)
     }
 }
 

@@ -5,9 +5,9 @@
 use super::home::{self, WidgetTables};
 use crate::{
     model::QueuedMessage,
-    store::{Store, ledger_place::Stay},
+    store::{Store, StorageBackend, observed_sql as sql, ledger_place::{Stay,Home}},
 };
-use anyhow::Result;
+use anyhow::{Result, bail};
 
 pub(in crate::store) struct Delivery<'a> {
     owner: Option<Stay<'a>>,
@@ -45,18 +45,50 @@ impl<'a> Delivery<'a> {
         }
     }
 
-    pub(in crate::store) async fn committed(self, session: &str, applied: bool) -> Result<bool> {
+    pub(in crate::store) async fn committed(self, session: &str, applied: bool) -> bool {
         if applied && let Some(owner) = self.owner.as_ref().and_then(Stay::home) {
-            let session = session.to_owned();
-            owner
-                .write::<WidgetTables, _>(move |tx| {
-                    for cmid in self.clicks {
-                        home::settle(tx, &session, &cmid)?;
-                    }
-                    Ok(())
-                })
-                .await?;
+            settle(owner, session, self.clicks).await;
         }
-        Ok(applied)
+        applied
+    }
+}
+
+// Main has committed already. A failed acknowledgement must never look like a
+// failed queue commit. Recovery checks the durable result before offering a click.
+async fn settle(owner: &Home, session: &str, clicks: Vec<String>) {
+    let id = session.to_owned();
+    let result = owner.write::<WidgetTables, _>(move |tx| {
+        for cmid in clicks {
+            home::settle(tx, &id, &cmid)?;
+        }
+        Ok(())
+    }).await;
+    if let Err(error) = result {
+        tracing::warn!(session, %error, "widget delivery committed, recovery will retry settlement");
+    }
+}
+
+impl Store {
+    /// A pending commit may have survived without the corresponding Home write.
+    pub(super) async fn already_delivered(
+        &self, owner: &Home, session: &str, cmid: &str,
+    ) -> Result<bool> {
+        let StorageBackend::Sqlite(db) = &self.backend else {
+            bail!("only SQLite widgets move")
+        };
+        let found: (bool,) = sql::query_as(
+            "SELECT EXISTS(
+                SELECT 1 FROM sessions s, json_each(s.queue) q
+                WHERE s.id=?1 AND json_extract(q.value,'$.cmid')=?2
+                UNION ALL SELECT 1 FROM sessions s, json_each(s.drafts) d
+                WHERE s.id=?1 AND json_extract(d.value,'$.cmid')=?2
+                UNION ALL SELECT 1 FROM prompt_dispatches
+                WHERE session_id=?1 AND cmid=?2 AND undelivered_retired=1)",
+        ).bind(session).bind(cmid).fetch_one(&db.pool).await?;
+        if found.0 || self.prompt_echoed(session, cmid).await? {
+            settle(owner, session, vec![cmid.to_owned()]).await;
+            return Ok(true);
+        }
+        Ok(false)
     }
 }
