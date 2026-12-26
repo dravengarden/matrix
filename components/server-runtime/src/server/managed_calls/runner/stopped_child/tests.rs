@@ -1,7 +1,7 @@
 use super::super::lost_prompt::tests::{Restarted, running_labelled};
 use super::super::recovery::recover_until_it_waits;
 use super::*;
-use crate::core::{Event, RESTART_DETAIL, Status};
+use crate::core::{ABSENT_WORKER_DETAIL, Event, RESTART_DETAIL, Status};
 use crate::managed_calls::review::NOTIFY;
 use crate::server::RUNTIME_SNAPSHOT_SETTLEMENT_SECONDS;
 use serde_json::json;
@@ -96,4 +96,23 @@ async fn a_call_whose_child_was_cut_off_fails_once_its_machine_had_its_time() {
 async fn any_other_interruption_fails_the_call_at_once() {
     let mut call = interrupted("codex", "current turn stopped by session reload").await;
     assert_eq!(outcome(&mut call).await, failed(1));
+}
+
+/// Its Machine came back without the worker of the child, which comes later.
+#[tokio::test]
+async fn the_parent_of_a_child_without_a_worker_hears_of_it_once() {
+    for provider in PROVIDERS {
+        let mut call = interrupted(provider, ABSENT_WORKER_DETAIL).await;
+        assert_eq!(outcome(&mut call).await, failed(1));
+        let hub = &call.fixture.state.hub;
+        hub.set_status("child", Status::Busy, None);
+        hub.push("child", text("agent_message_chunk", "the result"));
+        let end = Event::TurnEnd {
+            stop_reason: "end_turn".into(),
+            usage: None,
+        };
+        hub.push("child", end);
+        // The notice of the first time has left the queue.
+        assert_eq!(outcome(&mut call).await, failed(0));
+    }
 }

@@ -109,7 +109,18 @@ interruption: an automatic prompt that came back undelivered waits for a person,
 also one that waited for its execution Machine, and after another restart. A turn
 that finishes before the stop reaches it lets the queue go on, as without a restart.
 
+In a running Controller, a turn whose Machine is connected and reports no worker
+for it is over after 60 seconds of unbroken connection and absence. The session is
+Interrupted with a reason of its own, and everything in its queue waits for a
+person. Only when the history shows the end of the turn does the queue go on. A
+Stop ends such a turn at once and sends nothing; the Machine is not told, because
+it would keep the stop for the next worker. A worker that comes later with the turn
+makes the session Busy again, and hears of a stop then. A late normal end lifts the
+interruption. A managed call whose child lost its worker fails once; what comes
+later does not reopen it.
+
 Source: `src/remote_runtime/turn_end.rs`, `src/core/runtime_reconciliation.rs`,
+`src/core/absent_turns.rs`, `src/remote_runtime/absent_worker.rs`,
 `src/acp_prompt_finish.rs`.
 
 - Verified-by: `test:src/core/runtime_reconciliation_tests.rs::connected_worker_adopts_restored_busy_turn`
@@ -125,6 +136,11 @@ Source: `src/remote_runtime/turn_end.rs`, `src/core/runtime_reconciliation.rs`,
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/interrupted.rs::a_stop_that_is_answered_late_still_waits_for_a_person`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/interrupted.rs::a_turn_that_finishes_despite_a_stop_lets_the_queue_go_on`
 - Verified-by: `test:components/session-rules/tests/session.rs::a_normal_end_after_a_stop_lets_the_queue_go_on_as_without_a_restart`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/without_worker.rs::a_turn_without_a_worker_is_over_after_a_while_and_what_waits_stays`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/without_worker.rs::a_late_worker_has_its_turn_again_and_its_end_goes_on`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/without_worker.rs::a_stop_without_a_worker_ends_the_turn_at_once_and_sends_nothing`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/actor/without_worker.rs::a_turn_without_a_worker_is_over_and_only_a_person_goes_on`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/runner/stopped_child/tests.rs::the_parent_of_a_child_without_a_worker_hears_of_it_once`
 
 ### req-v8hqq5: Advertise only implemented ACP client capabilities
 

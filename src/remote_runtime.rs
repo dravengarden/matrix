@@ -34,6 +34,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::core::{Event, Hub, Status, config_option_accepts, wait_reason};
 
+mod absent_worker;
 pub mod account_gate;
 pub mod account_stop;
 mod broker_protocol;

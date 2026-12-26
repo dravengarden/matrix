@@ -19,7 +19,7 @@ async fn begun(directory: &Path, machine: &Machine) -> Actors {
     actors
 }
 
-fn kept(actors: &Actors) -> Vec<(Kind, Option<String>)> {
+pub(super) fn kept(actors: &Actors) -> Vec<(Kind, Option<String>)> {
     let state = state(&actors.host, "s");
     let rows = state.drafts.iter();
     rows.map(|item| (item.kind, text(actors, &item.id)))
@@ -146,6 +146,33 @@ async fn offer_all(actors: &mut Actors) {
     actors.run_with(Offered(handler(&actors.hub, &actors.host)));
 }
 
+/// The worker has the prompt "a", and somebody has looked at the session before.
+pub(super) async fn working(
+    directory: &Path,
+    machine: &Machine,
+    claude: bool,
+) -> (Actors, Evidence) {
+    let (mut actors, told) = shown(directory, machine).await;
+    if claude {
+        actors.hub.start_without_gap();
+        actors.hub.add_session("s").await;
+        offer_all(&mut actors).await;
+    } else {
+        actors.hub.add_session_of(PROVIDER, "s").await;
+    }
+    begin(&actors.host, "s").await;
+    (actors.hub.hub()).mark_session("s", crate::core::SessionMark::Moved);
+    maintain(&actors);
+    listen(&mut actors, told);
+    let mut evidence = Evidence::default();
+    while look(&actors, &mut evidence).await {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    give(&actors.host, "s", "work", &submit("a")).await;
+    actors.stage("s", Some(Stage::Delivered)).await;
+    (actors, evidence)
+}
+
 /// Somebody has looked at the session before, and the Machine tells nothing of its
 /// end: the worker is only missing.
 #[tokio::test]
@@ -154,24 +181,7 @@ async fn a_prompt_whose_worker_is_missing_after_a_reconnect_becomes_one_draft() 
         for missing in [false, true] {
             let directory = tempfile::tempdir().unwrap();
             let machine = Machine::default();
-            let (mut actors, told) = shown(directory.path(), &machine).await;
-            if claude {
-                actors.hub.start_without_gap();
-                actors.hub.add_session("s").await;
-                offer_all(&mut actors).await;
-            } else {
-                actors.hub.add_session_of(PROVIDER, "s").await;
-            }
-            begin(&actors.host, "s").await;
-            (actors.hub.hub()).mark_session("s", crate::core::SessionMark::Moved);
-            maintain(&actors);
-            listen(&mut actors, told);
-            let mut evidence = Evidence::default();
-            while look(&actors, &mut evidence).await {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-            give(&actors.host, "s", "work", &submit("a")).await;
-            actors.stage("s", Some(Stage::Delivered)).await;
+            let (mut actors, mut evidence) = working(directory.path(), &machine, claude).await;
             actors.hub.disconnect();
             if missing {
                 machine.part_worker("s");

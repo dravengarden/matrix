@@ -39,6 +39,7 @@ mod settled_pause;
 mod trashed_move;
 mod turn;
 mod with_incidents;
+mod without_worker;
 
 use std::path::Path;
 

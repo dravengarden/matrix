@@ -8,6 +8,7 @@ use super::{
     *,
 };
 
+pub(super) mod absent_workers;
 pub(super) mod lost_handoffs;
 
 /// `--check-plugin-catalog`: report the Catalog releases this Controller can
@@ -269,6 +270,18 @@ pub(super) fn keep_reconciling(
         Arc::clone(router),
         shutdown.clone(),
     );
+    let absent = {
+        let (hub, control, router) = (hub.clone(), machine_control.clone(), router.clone());
+        let mut shutdown = shutdown.clone();
+        async move {
+            tokio::select! {
+                biased;
+                _ = shutdown.wait_for(|stop| *stop) => {}
+                () = end_absent_turns(&hub, &control, &router) => {}
+            }
+        }
+    };
+    tokio::spawn(absent);
     tokio::spawn(async move {
         let mut wait = grace;
         loop {
@@ -290,6 +303,23 @@ pub(super) fn keep_reconciling(
             }
         }
     })
+}
+
+/// End the turns that no worker has any more, also long after the start.
+async fn end_absent_turns(
+    hub: &Hub,
+    machine_control: &MachineControl,
+    router: &crate::runtime_router::RuntimeRouter,
+) {
+    let mut workers = absent_workers::AbsentWorkers::after(absent_workers::ABSENCE_LIMIT);
+    loop {
+        tokio::time::sleep(MACHINE_RECONNECT_SWEEP_INTERVAL).await;
+        for session in workers.look(hub, router, |machine| {
+            machine_control.connection_age(machine)
+        }) {
+            tracing::warn!(session, "a running turn ended without its worker");
+        }
+    }
 }
 
 /// [`spawn_runtime_reconciliation`] with the time that workers have to come back.

@@ -212,7 +212,12 @@ pub(super) fn apply_snapshot(shared: &Shared, worker: &WorkerSnapshot) -> bool {
                 None,
             );
         }
+        let stopped =
+            status == Status::Busy && shared.hub.stopped_without_worker(&worker.session_id);
         project_status(shared, &worker.session_id, status, detail);
+        if stopped {
+            super::absent_worker::stop_again(shared, &worker.session_id);
+        }
     }
     shared
         .hub

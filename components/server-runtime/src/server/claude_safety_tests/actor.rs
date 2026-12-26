@@ -14,6 +14,7 @@ mod settled_pause;
 mod slow_retry;
 mod supervised;
 mod unseen;
+mod without_worker;
 
 use std::{
     collections::VecDeque,

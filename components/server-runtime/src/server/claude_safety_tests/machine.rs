@@ -442,6 +442,18 @@ impl Machine {
         state.apart.insert(session.to_owned(), worker);
     }
 
+    /// The turn of a parted worker ends, which only it knows.
+    pub(super) fn finish_apart(&self, session: &str) {
+        let mut state = self.0.lock();
+        let connection = state.connection.take();
+        let worker = state.apart.remove(session).unwrap();
+        state.workers.insert(session.to_owned(), worker);
+        state.finish(session);
+        let worker = state.workers.remove(session).unwrap();
+        state.apart.insert(session.to_owned(), worker);
+        state.connection = connection;
+    }
+
     pub(super) fn rejoin_worker(&self, session: &str) {
         let mut state = self.0.lock();
         let worker = state.apart.remove(session).unwrap();

@@ -52,7 +52,7 @@ pub(super) struct Restored {
     pub(super) waiting: Mutex<Waiting>,
     /// Held while a turn is judged: from the look at it to the row about it, and
     /// while its wait begins or its end arrives.
-    judging: Mutex<()>,
+    pub(super) judging: Mutex<()>,
 }
 
 type Decided = Outcome<restart::State, restart::Event, restart::Effect>;
@@ -63,10 +63,13 @@ pub const RESTART_DETAIL: &str = "turn cut off by a cowboy restart — it never 
 const STOPPED_DETAIL: &str =
     "the last turn had stopped before Matrix restarted — it did not finish";
 
-/// Whether a restart or what it revealed is given as the reason. The late end of
+/// Whether a restart, what it revealed or a missing worker is given as the reason. The late end of
 /// that turn withdraws such an interruption.
 fn blames_a_restart(detail: Option<&str>) -> bool {
-    matches!(detail, Some(RESTART_DETAIL | STOPPED_DETAIL))
+    matches!(
+        detail,
+        Some(RESTART_DETAIL | STOPPED_DETAIL | super::ABSENT_WORKER_DETAIL)
+    )
 }
 
 /// Restore the Controller status from an observed runtime, otherwise use
@@ -176,6 +179,10 @@ impl Hub {
 
     /// Whether the session is interrupted and a restart is blamed for it.
     pub fn is_reported_cut_off(&self, session_id: &str) -> bool {
+        self.is_interrupted_by(session_id, RESTART_DETAIL)
+    }
+
+    pub(super) fn is_interrupted_by(&self, session_id: &str, why: &str) -> bool {
         let sessions = self.inner.sessions.lock();
         let log = sessions.get(session_id).map(|session| session.log.iter());
         let newest = log.and_then(|log| {
@@ -184,7 +191,7 @@ impl Hub {
                 _ => None,
             })
         });
-        newest == Some((Status::Interrupted, Some(RESTART_DETAIL)))
+        newest == Some((Status::Interrupted, Some(why)))
     }
 
     /// Whether somebody asked to stop the turn that was interrupted.
@@ -523,7 +530,7 @@ impl Hub {
     }
 }
 
-fn verdict(session: &Session, repeats: bool) -> Verdict {
+pub(super) fn verdict(session: &Session, repeats: bool) -> Verdict {
     restart::verdict(
         restart::last_turn(session.log.iter().map(rule_trace)),
         repeats,
