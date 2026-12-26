@@ -150,7 +150,8 @@ fn registry_preserves_denials_and_refuses_divergent_operations() {
                 .is_empty()
         );
     }
-    assert!(Tables::join(old.clone(), Some(&snapshot(1, true, false)), &()).is_err());
+    let tied = Tables::join(old.clone(), Some(&snapshot(1, true, false)), &()).unwrap();
+    assert_eq!(tied["provider_account_registries"][0][1], 2);
     for (side, result) in [(&mut old, "first"), (&mut new, "second")] {
         side.insert(
             "provider_account_operations".into(),
@@ -346,8 +347,14 @@ fn registry_portable_mark_is_sticky_at_the_same_revision() -> Result<()> {
     assert!(both.accounts.iter().all(|a| a.portable_credentials));
     registry.accounts[0].label = "different".into();
     home.get_mut(key).unwrap()[0][2] = serde_json::to_string(&registry)?.into();
-    assert!(Tables::join(main.clone(), Some(&home), &()).is_err());
-    assert!(Tables::join(home, Some(&main), &()).is_err());
+    for (selected, other, label) in [(&main, &home, "first"), (&home, &main, "different")] {
+        let joined = Tables::join(selected.clone(), Some(other), &())?;
+        let value: super::super::Registry =
+            serde_json::from_str(joined[key][0][2].as_str().unwrap())?;
+        assert_eq!(value.revision, 3);
+        assert_eq!(value.accounts[0].label, label);
+        assert!(value.accounts.iter().all(|a| a.portable_credentials));
+    }
     Ok(())
 }
 
