@@ -90,6 +90,11 @@ pub async fn reconcile_machine(
     let Some(store) = state.store.as_ref() else {
         return;
     };
+    // Restored rows do not say what the Machine did since, and what it still has is
+    // evidence for whoever looks.
+    if store.restored_work_waits() {
+        return;
+    }
     let Ok(rows) = store
         .active_or_unconfirmed_background_commands_for_machine(machine_id)
         .await

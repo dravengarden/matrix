@@ -197,6 +197,9 @@ async fn stays(state: &AppState, new: &New<'_>) -> Result<Option<&'static str>> 
     if state.hub.every_session_held().is_some() {
         return Ok(Some("every session is held"));
     }
+    if store.restored_work_waits() {
+        return Ok(Some("restored sessions wait for a person"));
+    }
     Ok(None)
 }
 
