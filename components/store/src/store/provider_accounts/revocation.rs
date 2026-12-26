@@ -76,7 +76,8 @@ pub(in crate::store) fn valid_number(number: i64) -> bool {
 pub(super) type AgentRow = (String, Option<String>, i64);
 
 /// The agents of an account by the main Store, for `$1` the owner and `$2` the account.
-pub(super) const AGENTS_HERE: &str = "SELECT s.id,s.machine_id,a.agent_no FROM sessions s JOIN session_agents a ON a.session_id=s.id WHERE COALESCE(s.owner_user_id,CASE WHEN s.required_policy_schema=1 THEN 'local' END)=$1 AND a.provider_account_id=$2 UNION SELECT s.id,s.machine_id,1 FROM sessions s WHERE COALESCE(s.owner_user_id,CASE WHEN s.required_policy_schema=1 THEN 'local' END)=$1 AND s.provider_account_id=$2 AND NOT EXISTS(SELECT 1 FROM session_agents a WHERE a.session_id=s.id) ORDER BY 1,3";
+/// SQLite keeps a number that is too large for an integer as a real one: it is 0 here.
+pub(super) const AGENTS_HERE: &str = "SELECT s.id,s.machine_id,CASE WHEN typeof(a.agent_no)='integer' THEN a.agent_no ELSE 0 END FROM sessions s JOIN session_agents a ON a.session_id=s.id WHERE COALESCE(s.owner_user_id,CASE WHEN s.required_policy_schema=1 THEN 'local' END)=$1 AND a.provider_account_id=$2 UNION SELECT s.id,s.machine_id,1 FROM sessions s WHERE COALESCE(s.owner_user_id,CASE WHEN s.required_policy_schema=1 THEN 'local' END)=$1 AND s.provider_account_id=$2 AND NOT EXISTS(SELECT 1 FROM session_agents a WHERE a.session_id=s.id) ORDER BY 1,3";
 
 /// Those that are really here, and those that are in the ledger. An agent counts by its
 /// own account, also if its session has another one. The agents of a session are unknown

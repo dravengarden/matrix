@@ -406,28 +406,34 @@ async fn a_session_with_unknown_agents_keeps_the_revocation_open() {
 /// The account goes off all the same, and the agents are known when the number is right.
 #[tokio::test]
 async fn an_agent_here_without_a_valid_number_is_unknown() {
-    for number in [i64::from(i32::MAX), 3_000_000_000] {
+    for (number, state) in [
+        ("2147483647", "active"),
+        ("3000000000", "active"),
+        ("9223372036854775808", "active"),
+        ("9223372036854775808", "retired"),
+    ] {
         let (_dir, store, account) = main_store().await;
-        let set = |number: i64| {
+        let set = |number: &str| {
             // The segments of the transcript name the agent.
             format!(
                 "BEGIN; PRAGMA defer_foreign_keys=ON;
-                 UPDATE session_agents SET agent_no={number} WHERE session_id='{NAMED}';
+                 UPDATE session_agents SET agent_no={number},state='{state}'
+                 WHERE session_id='{NAMED}';
                  UPDATE session_agent_segments SET agent_no={number} WHERE session_id='{NAMED}';
                  COMMIT"
             )
         };
         store.execute_for_test(&set(number)).await.unwrap();
         let begun = revoke(&store, &account).await.unwrap();
-        assert_eq!(unknown(&begun), [NAMED], "{number}");
+        assert_eq!(unknown(&begun), [NAMED], "{number} {state}");
         let accounts = store.provider_accounts(OWNER).await.unwrap().accounts;
         assert!(accounts.iter().all(|one| !one.enabled && one.revoking));
         store.find_revoked_agents(OWNER, "revoke").await.unwrap();
-        assert_eq!(unknown(&plan_of(&store).await), [NAMED], "{number}");
-        store.execute_for_test(&set(1)).await.unwrap();
+        assert_eq!(unknown(&plan_of(&store).await), [NAMED], "{number} {state}");
+        store.execute_for_test(&set("1")).await.unwrap();
         store.find_revoked_agents(OWNER, "revoke").await.unwrap();
         let whole = plan_of(&store).await;
-        assert_eq!(plan(&whole), [(NAMED, vec![1])], "{number}");
+        assert_eq!(plan(&whole), [(NAMED, vec![1])], "{number} {state}");
         assert!(!whole.has_unknown_agents());
     }
 }
