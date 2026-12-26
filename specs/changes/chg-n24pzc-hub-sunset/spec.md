@@ -5933,6 +5933,7 @@ Every domain that moves with a generation uses the choice above, also the catalo
 - Verified-by: `test:components/store/src/store/ledger_place/model_tests.rs::a_choice_is_refused_after_a_change_and_during_work`
 - Verified-by: `test:components/store/src/store/ledger_place/model_tests.rs::no_domain_has_forgotten_a_table`
 - Verified-by: `test:components/store/src/store/ledger_place/model_tests.rs::a_domain_does_not_move_with_another_fence`
+- Verified-by: `test:components/store/src/store/ledger_place/model_tests.rs::a_move_that_is_not_allowed_changes_no_schema`
 - Verified-by: `test:components/store/src/store/ledger_place/model_tests.rs::a_domain_without_generations_takes_no_other_along`
 - Verified-by: `test:components/store/src/store/ledger_place/model_tests.rs::a_purge_goes_through_after_the_move`
 - Verified-by: `test:components/store/src/store/ledger_place/model_tests.rs::a_purge_goes_through_after_a_choice`

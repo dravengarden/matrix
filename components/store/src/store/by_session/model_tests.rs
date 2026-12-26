@@ -17,7 +17,7 @@ use crate::{
     store::{
         ledger_place::{
             Keep,
-            choice_tests::{back_up, put_back},
+            choice_tests::{back_up, put_back, schemas},
         },
         preferences::faults::{failing_at, meanwhile_at},
         session_lineage::purge_list,
@@ -581,10 +581,12 @@ async fn a_session_with_open_work_does_not_move() {
     assert!(refused.unwrap_err().to_string().contains("is open"));
     let missing = move_there::<NoteTables>(&store, dir, "missing", true).await;
     assert!(missing.unwrap_err().to_string().contains("not here"));
+    let before = schemas(dir);
     let old = store
         .move_one_session::<NoteTables>("a", true, &dir.join("none"), &[])
         .await;
     assert!(old.unwrap_err().to_string().contains("unverified"));
+    assert_eq!(schemas(dir), before);
     assert!(
         store
             .known_sessions::<NoteTables>()

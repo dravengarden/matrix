@@ -235,3 +235,16 @@ pub(in crate::store) async fn unfenced(
     }
     wrong
 }
+
+/// Every table, index and trigger of both stores.
+pub(in crate::store) fn schemas(dir: &Path) -> Vec<(String, Option<String>)> {
+    let mut all = Vec::new();
+    for file in ["main.sqlite", "home/home.sqlite3"] {
+        let db = Connection::open(dir.join(file)).unwrap();
+        let query = "SELECT name,sql FROM sqlite_schema ORDER BY name";
+        let mut query = db.prepare(query).unwrap();
+        let rows = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)));
+        all.extend(rows.unwrap().map(Result::unwrap));
+    }
+    all
+}
