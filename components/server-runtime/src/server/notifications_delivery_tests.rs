@@ -993,11 +993,79 @@ async fn without_its_ledger_a_moved_store_delivers_nothing() {
     rig.stop().await;
 }
 
+/// A new ledger, or one from before the move, does not have the deliveries either.
+/// That says nothing about the rows of the main Store: they were perhaps sent.
+#[tokio::test]
+async fn another_ledger_in_the_place_of_its_own_delivers_nothing() {
+    let mut rig = Rig::new(false).await;
+    rig.enroll("phone", false).await;
+    rig.occur("ask-1", Category::Input, 0).await;
+    rig.pass(&[Status(503)], 0).await;
+    rig.stop().await;
+    let (home, own) = (home_state(rig.dir()), rig.dir().join("own"));
+    let older = rig.dir().join("older");
+    copy_dir(&home, &older);
+
+    rig.start(true).await;
+    assert_eq!(rig.pass(&[], 10 * MINUTE).await, ["phone ask-1 high"]);
+    rig.stop().await;
+    std::fs::rename(&home, &own).unwrap();
+    let sent = rig.push.arrived.lock().len();
+    for (why, other) in [("a new one", None), ("an older one", Some(&older))] {
+        if let Some(other) = other {
+            copy_dir(other, &home);
+        }
+        // The second start finds what the first one left.
+        for _ in 0..2 {
+            rig.start(false).await;
+            let place = rig.state().notifications.deliveries.domain_place();
+            assert_eq!(place, crate::store::DomainPlace::Unreadable, "{why}");
+            // The old rows do not go into it either.
+            let (opened, _) = rig.home.as_ref().unwrap();
+            assert!(rig.move_to(opened).await.is_err(), "{why}");
+            let there = opened.service.ledger().await.unwrap().read(|db| {
+                let query = "SELECT EXISTS(SELECT 1 FROM sqlite_schema
+                    WHERE name='core_notifications_deliveries')";
+                if !db.query_row(query, [], |row| row.get::<_, bool>(0))? {
+                    return Ok(0);
+                }
+                let query = "SELECT count(*) FROM core_notifications_deliveries";
+                Ok(db.query_row(query, [], |row| row.get::<_, i64>(0))?)
+            });
+            assert_eq!(there.unwrap(), 0, "{why}");
+            rig.stop().await;
+        }
+        assert_eq!(rig.push.arrived.lock().len(), sent, "{why}");
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    // Its own ledger comes back, and nothing is pushed twice.
+    std::fs::rename(&own, &home).unwrap();
+    rig.start(false).await;
+    assert!(rig.is_moved());
+    assert!(rig.pass(&[], 30 * MINUTE).await.is_empty());
+    rig.stop().await;
+}
+
+fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir(to).unwrap();
+    // A Home opens only with the private modes of its directories.
+    std::fs::set_permissions(to, std::fs::metadata(from).unwrap().permissions()).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &to.join(entry.file_name()));
+        } else {
+            std::fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
+        }
+    }
+}
+
 /// A move that failed leaves the deliveries where they are.
 #[tokio::test]
 async fn a_refused_move_does_not_stop_delivery() {
     let mut rig = Rig::new(false).await;
-    rig.store().note_notifications_moved(true).await.unwrap();
+    rig.store().note_notifications_moving().await.unwrap();
     rig.stop().await;
     rig.start(false).await;
     assert!(!rig.is_moved());
