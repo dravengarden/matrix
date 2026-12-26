@@ -45,3 +45,5 @@ switch call through the first changed workerd reply took **223 ms**.
 The Home stayed open with no Rust rebuild or restart. Switching back
 restored the complete original reply. The timing excludes the offline
 TypeScript check, bundling and signing. This was a single synthetic run.
+
+See [the signed release and rollback procedure](release.md) for the operator path.
