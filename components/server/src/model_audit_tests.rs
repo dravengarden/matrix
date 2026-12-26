@@ -274,3 +274,100 @@ async fn audit_calls_follow_the_work_generation_without_finishing_a_move() {
     moved().await;
     assert!(completed_calls(&args).await.is_err(), "older Main");
 }
+
+#[tokio::test]
+async fn audit_events_follow_moves_and_returns_at_each_commit() -> anyhow::Result<()> {
+    use crate::store::fixtures::{SqliteWriteLatch, TranscriptHome, session};
+    use matrix_server_runtime::transcript::import::{Pace, Returning};
+    use model_audit::moved_events;
+
+    for cut in [
+        "transcript::marked",
+        "transcript::sealed",
+        "transcript::returning",
+        "transcript::returned",
+    ] {
+        let root = tempfile::tempdir()?;
+        let url = format!("sqlite://{}", root.path().join("main.sqlite3").display());
+        let store = Store::connect(&url, root.path().join("artifacts")).await?;
+        store.migrate().await?;
+        let home = TranscriptHome::new(&store).await;
+        let args = StoresArgs {
+            database_url: url.clone(),
+            home: home.path(),
+        };
+        store.insert_session(&session("s")).await?;
+        let db = sqlx::SqlitePool::connect(&url).await?;
+        let block = json!({"type":"text","text":"private prompt"});
+        let update = crate::prompt_origin::steering_echo(&block, "test");
+        let prompt = json!({"kind":"update","update":update});
+        let end = json!({"kind":"turn_end","stop_reason":"end_turn"});
+        for (seq, value) in [prompt, end].into_iter().enumerate() {
+            sqlx::query("INSERT INTO events(session_id,seq,ts_ms,payload) VALUES('s',?,10,?)")
+                .bind(i64::try_from(seq)?)
+                .bind(value.to_string())
+                .execute(&db)
+                .await?;
+        }
+        sqlx::query("UPDATE sessions SET next_seq=2 WHERE id='s'")
+            .execute(&db)
+            .await?;
+        let empty = json!({"schema":1, "sessions":[]});
+        assert_eq!(moved_events(&args).await?, empty);
+        let older = root.path().join("old.sqlite3");
+        sqlx::query("VACUUM INTO ?")
+            .bind(older.to_str().unwrap())
+            .execute(&db)
+            .await?;
+        let latch = SqliteWriteLatch::new(cut);
+        let change = async {
+            home.take(&store, "s", &[]).await;
+            let mut back = Returning::begin(&Pace::default(), &store, &home.ledger, "s")
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(back.catch_up(None).await.unwrap());
+            back.settle().await.unwrap();
+        };
+        tokio::select! {
+            () = latch.scope(change) => panic!("missed {cut}"),
+            () = latch.reached() => {}
+        }
+        let shown = moved_events(&args).await?;
+        assert_eq!(
+            shown["sessions"][0]["rows"].as_array().unwrap().len(),
+            2,
+            "{cut}"
+        );
+        assert!(!shown.to_string().contains("private prompt"));
+        let meta = &shown["sessions"][0]["rows"][0][2]["update"]["_meta"];
+        assert_eq!(
+            meta[crate::store::transcripts::Row::LEGACY_DELIVERY_FIELD],
+            "current_turn"
+        );
+        store.settle_transcript_marks().await?;
+        let settled = moved_events(&args).await?;
+        if matches!(cut, "transcript::sealed" | "transcript::returning") {
+            assert_eq!(settled, shown);
+            let old = StoresArgs {
+                database_url: format!("sqlite://{}", older.display()),
+                home: home.path(),
+            };
+            assert_eq!(moved_events(&old).await?, shown);
+            let missing = StoresArgs {
+                database_url: url,
+                home: root.path().to_owned(),
+            };
+            assert!(moved_events(&missing).await.is_err());
+        } else {
+            assert_eq!(settled, empty);
+        }
+        assert!(
+            store
+                .audit_usage(&home.path(), "fixture", 0)
+                .await?
+                .is_empty()
+        );
+    }
+    Ok(())
+}
