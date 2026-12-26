@@ -27,7 +27,8 @@ pub(super) struct Images;
 
 impl CoreTables for Images {
     const NAME: &'static str = "images";
-    const STEPS: &'static [&'static str] = &["CREATE TABLE core_images_moved (
+    const STEPS: &'static [&'static str] = &[
+        "CREATE TABLE core_images_moved (
             singleton INTEGER PRIMARY KEY CHECK(singleton=1),
             generation TEXT NOT NULL DEFAULT ''
         ) STRICT;

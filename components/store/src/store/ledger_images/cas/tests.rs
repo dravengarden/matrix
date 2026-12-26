@@ -251,15 +251,16 @@ async fn crash_each_step_in_either_direction() -> Result<()> {
                 .env("IMAGE_DIRECTION", forward.to_string())
                 .env("MATRIX_TEST_KILL_AT", point)
                 .output()?;
-            assert!(
-                output.status.signal() == Some(9),
-                "{point}: {output:?}"
-            );
+            assert!(output.status.signal() == Some(9), "{point}: {output:?}");
             let main = connect(root, "main").await?;
             let home = ledger(root)?;
-            let committed = matches!(point,
-                "after the ledger commit" | "before the end is noted" |
-                "between the last marks" | "after the end is noted");
+            let committed = matches!(
+                point,
+                "after the ledger commit"
+                    | "before the end is noted"
+                    | "between the last marks"
+                    | "after the end is noted"
+            );
             let active = forward == committed;
             home.read(|db| {
                 let count: i64 = db.query_row(
@@ -267,7 +268,14 @@ async fn crash_each_step_in_either_direction() -> Result<()> {
                     [],
                     |r| r.get(0),
                 )?;
-                assert_eq!(count, if active { if forward {1} else {2} } else {0});
+                assert_eq!(
+                    count,
+                    if active {
+                        if forward { 1 } else { 2 }
+                    } else {
+                        0
+                    }
+                );
                 assert_eq!(place(db)?.is_some_and(|m| m.starts_with("moved:")), active);
                 Ok(())
             })?;
@@ -330,7 +338,12 @@ async fn failed_return_keeps_its_generation_and_reuses_checked_files() -> Result
     reader.writes = &[IMAGES];
     reader.put(b"only copy", "image/png")?;
     let name = format!("{}.png", hex_sha256(b"only copy"));
-    let id = reader.mark.as_deref().unwrap().strip_prefix("moved:").unwrap();
+    let id = reader
+        .mark
+        .as_deref()
+        .unwrap()
+        .strip_prefix("moved:")
+        .unwrap();
     let partial = root.join(format!("images-{id}"));
     fs::create_dir(&partial)?;
     fs::write(partial.join(&name), b"wrong")?;
@@ -341,10 +354,15 @@ async fn failed_return_keeps_its_generation_and_reuses_checked_files() -> Result
     assert_eq!(fs::read(partial.join(&name))?, b"wrong");
     fs::write(partial.join(&name), b"only copy")?;
     let result = crate::store::preferences::faults::failing_at(
-        "after the main commit", change(&main, &home, root, false),
-    ).await;
+        "after the main commit",
+        change(&main, &home, root, false),
+    )
+    .await;
     assert!(result.is_err());
-    assert_eq!(ImageReader::open(&main, &home, root).await?.mark, reader.mark);
+    assert_eq!(
+        ImageReader::open(&main, &home, root).await?.mark,
+        reader.mark
+    );
     change(&main, &home, root, false).await?;
     let back = ImageReader::open(&main, &home, root).await?;
     assert!(!back.in_home());
@@ -366,22 +384,29 @@ async fn moving_rejects_an_older_empty_ledger_before_reconciling() -> Result<()>
         drop(main);
     }
     let output = Command::new(std::env::current_exe()?)
-        .args(["--exact", "store::ledger_images::cas::tests::image_crash_child"])
-        .env("IMAGE_CRASH_ROOT",root)
-        .env("IMAGE_DIRECTION","true")
-        .env("MATRIX_TEST_KILL_AT","after the mark")
+        .args([
+            "--exact",
+            "store::ledger_images::cas::tests::image_crash_child",
+        ])
+        .env("IMAGE_CRASH_ROOT", root)
+        .env("IMAGE_DIRECTION", "true")
+        .env("MATRIX_TEST_KILL_AT", "after the mark")
         .output()?;
     use std::os::unix::process::ExitStatusExt as _;
-    assert_eq!(output.status.signal(),Some(9),"{output:?}");
-    let main = connect(root,"main").await?;
+    assert_eq!(output.status.signal(), Some(9), "{output:?}");
+    let main = connect(root, "main").await?;
     let older = tempfile::tempdir()?;
     fs::copy(root.join("older"), older.path().join("home.sqlite3"))?;
     let foreign = ledger(older.path())?;
-    assert!(ImageReader::open(&main,&foreign,older.path()).await.is_err());
+    assert!(
+        ImageReader::open(&main, &foreign, older.path())
+            .await
+            .is_err()
+    );
     assert!(main.moved_mark::<Images>().await?.is_some());
     let home = ledger(root)?;
-    assert!(!ImageReader::open(&main,&home,root).await?.in_home());
-    change(&main,&home,root,true).await
+    assert!(!ImageReader::open(&main, &home, root).await?.in_home());
+    change(&main, &home, root, true).await
 }
 
 #[tokio::test]
@@ -390,15 +415,23 @@ async fn session_purge_still_cascades_with_the_image_fence() -> Result<()> {
     let root = dir.path();
     let main = setup(root).await?;
     let home = ledger(root)?;
-    main.insert_session(&crate::store::fixtures::session("purge-image")).await?;
+    main.insert_session(&crate::store::fixtures::session("purge-image"))
+        .await?;
     let db = Connection::open(root.join("main"))?;
-    db.execute("INSERT INTO events(session_id,seq,payload) VALUES('purge-image',0,'{}')",[])?;
-    change(&main,&home,root,true).await?;
+    db.execute(
+        "INSERT INTO events(session_id,seq,payload) VALUES('purge-image',0,'{}')",
+        [],
+    )?;
+    change(&main, &home, root, true).await?;
     main.delete_session("purge-image").await?;
-    assert_eq!(main.purge_deleted(-1).await?,1);
-    let left:i64 = db.query_row("SELECT count(*) FROM events WHERE session_id='purge-image'",[],|r|r.get(0))?;
-    assert_eq!(left,0);
-    assert!(ImageReader::open(&main,&home,root).await?.in_home());
+    assert_eq!(main.purge_deleted(-1).await?, 1);
+    let left: i64 = db.query_row(
+        "SELECT count(*) FROM events WHERE session_id='purge-image'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(left, 0);
+    assert!(ImageReader::open(&main, &home, root).await?.in_home());
     Ok(())
 }
 
@@ -423,8 +456,15 @@ async fn a_dealt_with_restore_does_not_block_later_starts() -> Result<()> {
         origins.locate(root.to_owned());
         origins.observe_main(&root.join("main"));
         let home = Ledger::start(HomeWriter::open_observed(
-            root, 10, 1024, Startup::Live,
-            RecoveryEvidence {deleted: &[], revoked: &[]}, Some(origins),
+            root,
+            10,
+            1024,
+            Startup::Live,
+            RecoveryEvidence {
+                deleted: &[],
+                revoked: &[],
+            },
+            Some(origins),
         )?);
         for (file, epoch) in files.into_iter().zip(&mut dealt_with) {
             if start == 0 {

@@ -229,9 +229,10 @@ impl Images {
         let id = tokio::task::spawn_blocking(move || {
             let (id, rows) = ledger.read(|db| {
                 let tx = db.unchecked_transaction()?;
-                let id: String = tx.query_row("SELECT generation FROM core_images_moved", [], |row| {
-                    row.get(0)
-                })?;
+                let id: String =
+                    tx.query_row("SELECT generation FROM core_images_moved", [], |row| {
+                        row.get(0)
+                    })?;
                 Ok((id, Self::read(&tx)?))
             })?;
             let path = returned(&old, &id)?;
@@ -312,11 +313,16 @@ async fn begin_attempt(store: &Store, ledger: &Ledger) -> Result<()> {
     tokio::task::spawn_blocking(move || install.install_core::<Images>()).await??;
     let token = uuid::Uuid::new_v4().simple().to_string();
     let copy = token.clone();
-    ledger.core::<Images, _>(WriteClass::Control, move |tx| {
-        ensure!(!ledger_place::has::<Images>(tx)?, "images already moved");
-        tx.execute("INSERT OR REPLACE INTO core_images_attempt VALUES(1,?)", [copy])?;
-        Ok(())
-    }).await?;
+    ledger
+        .core::<Images, _>(WriteClass::Control, move |tx| {
+            ensure!(!ledger_place::has::<Images>(tx)?, "images already moved");
+            tx.execute(
+                "INSERT OR REPLACE INTO core_images_attempt VALUES(1,?)",
+                [copy],
+            )?;
+            Ok(())
+        })
+        .await?;
     #[cfg(test)]
     hit("ledger attempt")?;
     store.set_mark(ATTEMPT, Some(&token)).await?;
@@ -339,7 +345,10 @@ fn matches_move(
     let Some(id) = mark.strip_prefix("moving:") else {
         return Ok(mark.starts_with("moved:") && found == Some(mark));
     };
-    ensure!(uuid::Uuid::parse_str(id)?.simple().to_string() == id, "invalid move generation");
+    ensure!(
+        uuid::Uuid::parse_str(id)?.simple().to_string() == id,
+        "invalid move generation"
+    );
     if found == Some(format!("moved:{id}").as_str()) {
         // Either the import committed or the return has not committed.
         return Ok(true);
@@ -353,10 +362,13 @@ fn matches_move(
     }
     // Import stopped before its ledger commit. An unrelated empty ledger
     // (or the one from an earlier attempt) must never clear this fence.
-    let Some(token) = attempt else { return Ok(false) };
+    let Some(token) = attempt else {
+        return Ok(false);
+    };
     Ok(db.query_row(
         "SELECT EXISTS(SELECT 1 FROM core_images_attempt WHERE token=?)",
-        [token], |r| r.get(0),
+        [token],
+        |r| r.get(0),
     )?)
 }
 
@@ -377,7 +389,13 @@ impl ImageReader {
                 let tx = db.unchecked_transaction()?;
                 let found = place(&tx)?;
                 ensure!(
-                    matches_move(&tx, found.as_deref(), moved.as_deref(), back.as_deref(), attempt.as_deref())?,
+                    matches_move(
+                        &tx,
+                        found.as_deref(),
+                        moved.as_deref(),
+                        back.as_deref(),
+                        attempt.as_deref()
+                    )?,
                     "image generations disagree"
                 );
                 if found.is_some() {
@@ -476,7 +494,9 @@ impl ImageReader {
         } else {
             let returning = store.go_back::<Images>().await?;
             Images::prepare_return(store).await?;
-            store.return_together(vec![returning], ledger, Box::new(|_| Ok(()))).await
+            store
+                .return_together(vec![returning], ledger, Box::new(|_| Ok(())))
+                .await
         }
     }
 }
