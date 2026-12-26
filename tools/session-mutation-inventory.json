@@ -2321,6 +2321,13 @@
     "call:apply_push": 1,
     "call:apply_push_settings": 1
   },
+  "components/store/src/store/quota_admission.rs": {
+    "call:move_together": 1,
+    "call:reset_timers_may_run": 1,
+    "call:set_mark": 3,
+    "call:set_moved_mark": 1,
+    "call:settle_as": 1
+  },
   "components/store/src/store/restore/benchmark.rs": {
     "call:insert_session": 1,
     "call:update_agent_session_id": 1,
