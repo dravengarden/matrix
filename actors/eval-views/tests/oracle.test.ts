@@ -16,6 +16,12 @@ function pair(raw: unknown): readonly [number, number] {
 function bins(raw: unknown) {
   return Object.entries(object(raw)).map(([k, v]) => ({ bits: Number(k), count: number(v) }));
 }
+function betaStrata(data: Readonly<Record<string, unknown>>) {
+  return list(data["strata"]).map((row): readonly [number, number, number] => [
+    ...pair(row),
+    number(list(row)[2]),
+  ]);
+}
 function evaluate(kind: string, input: unknown): unknown {
   const data = object(input);
   const keys = new Map<string, { session_id: string; session_created_at_ms: number }>();
@@ -94,7 +100,7 @@ function evaluate(kind: string, input: unknown): unknown {
         list(data["strata"]).map((row) => [number(list(row)[0]), nullable(list(row)[1])]),
       );
     case "eb_beta_binomial":
-      return betaPrior(list(data["strata"]).map((row) => [...pair(row), number(list(row)[2])]));
+      return betaPrior(betaStrata(data), 1e-10);
     case "laney_p_chart":
     case "xmr_chart": {
       const a = list(data["baseline"]),
@@ -109,8 +115,24 @@ function evaluate(kind: string, input: unknown): unknown {
       throw new Error(kind);
   }
 }
-for (const v of vectors.vectors)
+for (const v of vectors.vectors) {
   test(v.id, () => check(evaluate(v.estimator, v.input), v.expected, v.id));
+  if (v.estimator === "eb_beta_binomial") {
+    test(v.id + " at the Rust stopping tolerance", () => {
+      const fit = betaPrior(betaStrata(object(v.input)));
+      const expected = object(v.expected);
+      check(fit.shrunk, expected["shrunk"], v.id + ".shrunk");
+      check(fit.reason, expected["reason"], v.id + ".reason");
+      if (fit.prior === null) check(null, expected["prior"], v.id + ".prior");
+      else {
+        const prior = object(expected["prior"]);
+        const tolerance = number(object(v.tolerances)["prior"]);
+        for (const key of ["alpha", "beta"] as const)
+          assert(Math.abs(fit.prior[key] - number(prior[key])) <= tolerance);
+      }
+    });
+  }
+}
 
 test("large counts converge at the Rust beta-binomial stopping tolerance", () => {
   const fit = betaPrior([

@@ -121,7 +121,7 @@ function likelihood(rows: readonly Counts[], odds: number, logK: number) {
     c = alpha ** 2 * ha + beta ** 2 * hb - k ** 2 * ht + gc;
   return { value, gm, gc, m, cross, c, prior: { alpha, beta } };
 }
-function fit(rows: readonly Counts[]): Beta | null {
+function fit(rows: readonly Counts[], tolerance: number): Beta | null {
   const events = sum(rows.map((r) => r.y)),
     failures = sum(rows.map((r) => r.f)),
     p = events / (events + failures);
@@ -146,7 +146,7 @@ function fit(rows: readonly Counts[]): Beta | null {
     const newton = m < 0 && det > 0;
     let a = newton ? (cross * gc - c * gm) / det : gm / Math.max(-m, 1);
     let b = newton ? (cross * gm - m * gc) / det : gc / Math.max(-c, 1);
-    if (newton && gradient < 1e-7 && Math.hypot(a, b) < 1e-7)
+    if (newton && gradient < tolerance && Math.hypot(a, b) < tolerance)
       return state.value > limit + roundoff ? state.prior : null;
     const scale = Math.max(Math.abs(a), Math.abs(b), 2) / 2;
     a /= scale;
@@ -175,14 +175,16 @@ function fit(rows: readonly Counts[]): Beta | null {
   }
   return null;
 }
-export function betaPrior(strata: readonly Triple[]): Fit<Beta> {
+// Rust stops at 1e-7. The independent SciPy oracle also checks the
+// internal prior with a tighter solve than the displayed posterior needs.
+export function betaPrior(strata: readonly Triple[], tolerance: 1e-7 | 1e-10 = 1e-7): Fit<Beta> {
   const counts = strata.map(([events, trials, effect]) => {
     if (trials <= 0 || events < 0 || events > trials) return null;
     const d = events === 0 || events === trials ? 1 : Math.max(1, effect);
     return Number.isFinite(d) ? { y: events / d, f: (trials - events) / d } : null;
   });
   const valid = counts.filter((row) => row !== null);
-  const prior = valid.length < 3 ? null : fit(valid);
+  const prior = valid.length < 3 ? null : fit(valid, tolerance);
   if (prior === null) return unsupported;
   return {
     prior,
