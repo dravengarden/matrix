@@ -185,7 +185,7 @@ impl Store {
 macro_rules! check_agents {
     ($name:ident,$db:ty) => {
         pub(in crate::store::provider_accounts) async fn $name(tx:&mut sqlx::Transaction<'_, $db>,owner:&str,operation:&str,receipt:&Receipt,plan:&super::Plan)->Result<bool> {
-            if !plan.agents_unknown.is_empty() { return Ok(false); }
+            if plan.has_unknown_agents() { return Ok(false); }
             for target in &plan.sessions {
                 anyhow::ensure!(!target.agent_nos.is_empty() && target.agent_nos.iter().all(|n|*n>0), "invalid revocation agent scope");
                 let value: Option<String> = sql::query_scalar("SELECT value FROM provider_account_stops WHERE owner_user_id=$1 AND operation_id=$2 AND session_id=$3")

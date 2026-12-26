@@ -17,6 +17,8 @@ mod revocation;
 pub mod transitions;
 pub mod translation;
 pub mod usage;
+#[cfg(test)]
+pub(in crate::server) use revocation::UNKNOWN_SESSION;
 pub use revocation::reconcile;
 
 /// Account startup runs after legacy metadata reconciliation. Neither recovery
@@ -60,8 +62,8 @@ pub fn receipt_value(receipt: &crate::store::provider_accounts::Receipt) -> Valu
         let mut value = json!({"status":if receipt.revocation_completed { "completed" } else { "revoking" },"revision":receipt.registry.revision,"account_id":receipt.account_id,
             "planned":{"logins":plan.logins.len(),"sessions":plan.sessions.len(),"grants":plan.grants.len(),"browsers":plan.browsers.len()},
             "completion_state":if receipt.revocation_completed { "completed" } else { "unconfirmed" }});
-        if !plan.agents_unknown.is_empty() {
-            value["unknown_sessions"] = json!(plan.agents_unknown.len());
+        if plan.has_unknown_agents() {
+            value["unknown_sessions"] = json!(plan.agents_unknown().count());
         }
         return value;
     }
@@ -720,7 +722,6 @@ mod tests {
                 grants: vec![],
                 browsers: vec![],
                 portable_credentials: false,
-                agents_unknown: vec![],
             }),
             remote_wipes: Default::default(),
             local_wipes: Default::default(),

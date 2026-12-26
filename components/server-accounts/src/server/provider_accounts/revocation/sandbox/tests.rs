@@ -204,10 +204,16 @@ async fn no_sandbox_is_removed_while_the_agents_of_a_session_are_unknown() {
     let key = store.machine_encryption_public_key("machine").await;
     *fake.enrollment.lock() = Some(crate::admin::hex_sha256(key.unwrap().unwrap().as_bytes()));
     *fake.connected.lock() = true;
-    for (unknown, asked) in [(r#"["gone"]"#, 0), ("[]", 1)] {
+    for (unknown, asked) in [
+        (
+            crate::server::provider_accounts::revocation::UNKNOWN_SESSION,
+            0,
+        ),
+        ("[]", 1),
+    ] {
         let change = format!(
             "UPDATE provider_account_operations SET \
-             result=json_set(result,'$.revocation.agents_unknown',json('{unknown}')) \
+             result=json_set(result,'$.revocation.sessions',json('{unknown}')) \
              WHERE operation_id='revoke'"
         );
         store.execute_for_test(&change).await.unwrap();

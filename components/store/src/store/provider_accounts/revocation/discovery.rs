@@ -123,7 +123,7 @@ impl Store {
             ),
             StorageBackend::Sqlite(db) => read!(
                 db,
-                "json_type(result, '$.revocation') IS NOT NULL AND json_type(result, '$.revocation') <> 'null'"
+                "COALESCE(CASE WHEN json_valid(result) THEN json_type(result, '$.revocation') ELSE 'unreadable' END, 'null') <> 'null'"
             ),
         };
         let mut accounts = Vec::new();
@@ -161,7 +161,7 @@ impl Store {
             ),
             StorageBackend::Sqlite(db) => read!(
                 db,
-                "json_type(o.result, '$.revocation') IS NOT NULL AND json_type(o.result, '$.revocation') <> 'null'"
+                "COALESCE(CASE WHEN json_valid(o.result) THEN json_type(o.result, '$.revocation') ELSE 'unreadable' END, 'null') <> 'null'"
             ),
         };
         let more = rows.len() > 32;

@@ -378,6 +378,40 @@ async fn standalone_and_account_browsers_never_resolve_each_other() {
 }
 
 #[tokio::test]
+async fn a_profile_of_an_account_stays_while_the_agents_of_a_session_are_unknown() {
+    let root = tempfile::tempdir().unwrap();
+    let (state, store) = fixture_state(root.path()).await;
+    let script = machine(&state, "ovh", 1);
+    let account = add_account(&store).await;
+    let placement = format!(
+        "INSERT INTO browser_placements(owner_user_id,account_id,machine_id,instance_id,\
+         profile_revision,last_open_ms) VALUES('{OWNER}','{}','ovh','one',0,1)",
+        account.as_str()
+    );
+    store.execute_for_test(&placement).await.unwrap();
+    let revision = store.provider_accounts(OWNER).await.unwrap().revision;
+    let revoke = Mutation {
+        expected_revision: revision,
+        change: Change::BeginRevocation { id: account },
+    };
+    let begun = store.mutate_provider_accounts(OWNER, "revoke", &revoke);
+    assert!(matches!(begun.await.unwrap(), MutationResult::Applied(_)));
+    let unknown = crate::server::provider_accounts::UNKNOWN_SESSION;
+    for (sessions, asked) in [(unknown, 0), ("[]", 1)] {
+        let change = format!(
+            "UPDATE provider_account_operations SET \
+             result=json_set(result,'$.revocation.sessions',json('{sessions}')) \
+             WHERE operation_id='revoke'"
+        );
+        store.execute_for_test(&change).await.unwrap();
+        account_browser::revocation::run(&state, OWNER, "revoke")
+            .await
+            .unwrap();
+        assert_eq!(script.commands.lock().len(), asked, "{sessions}");
+    }
+}
+
+#[tokio::test]
 async fn creation_needs_the_gate_and_a_machine_with_a_browser_slot() {
     let root = tempfile::tempdir().unwrap();
     let (state, _store) = fixture_state(root.path()).await;

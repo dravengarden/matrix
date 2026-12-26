@@ -53,7 +53,7 @@ pub async fn run(state: &Arc<AppState>, owner: &str, operation: &str) -> anyhow:
         return Ok(json!({"state":"none"}));
     }
     let plan = receipt.revocation.as_ref();
-    if plan.is_some_and(|plan| !plan.agents_unknown.is_empty()) {
+    if plan.is_some_and(|plan| plan.has_unknown_agents()) {
         return Ok(json!({"state":"waiting_for_session_stop"}));
     }
     let local = match receipt.portable_wipe.clone() {

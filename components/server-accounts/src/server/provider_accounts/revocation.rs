@@ -511,6 +511,10 @@ async fn stop_planned_session(
     target: &crate::store::provider_accounts::revocation::SessionTarget,
 ) -> Result<Step> {
     let session = &target.session_id;
+    if target.is_unknown() {
+        // One of its agents can still run.
+        return Ok(Step::Pending);
+    }
     if let Some(evidence) = store
         .provider_account_stop(owner, operation, session)
         .await?
@@ -566,6 +570,11 @@ async fn stop_planned_session(
         Outcome::Unconfirmed => Ok(Step::Pending),
     }
 }
+
+/// The sessions of a plan with one whose agents nobody knows.
+#[cfg(test)]
+pub(in crate::server) const UNKNOWN_SESSION: &str =
+    r#"[{"session_id":"gone","agent_nos":[2147483647],"machine_id":null}]"#;
 
 #[cfg(test)]
 mod tests {
@@ -701,11 +710,11 @@ mod tests {
         let vault = vault.unwrap();
         let router = RuntimeRouter::new();
         let control = crate::machine_control::MachineControl::default();
-        for (unknown, stopped) in [(r#"["gone"]"#, false), ("[]", true)] {
+        for (unknown, stopped) in [(UNKNOWN_SESSION, false), ("[]", true)] {
             let change = format!(
                 "UPDATE provider_account_operations SET \
-                 result=json_set(result,'$.revocation.sessions',json('[]'), \
-                 '$.revocation.agents_unknown',json('{unknown}')) WHERE operation_id='revoke'"
+                 result=json_set(result,'$.revocation.sessions',json('{unknown}')) \
+                 WHERE operation_id='revoke'"
             );
             store.execute_for_test(&change).await.unwrap();
             let report = pass::run(

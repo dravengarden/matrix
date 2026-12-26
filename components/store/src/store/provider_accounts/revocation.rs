@@ -46,6 +46,26 @@ pub struct SessionTarget {
     pub machine_id: Option<String>,
 }
 
+impl SessionTarget {
+    /// Stands for the agents of a session that nobody can say yet. No agent gets this
+    /// number, so its stop is never confirmed. A release that does not know what it means
+    /// can still read the plan, and neither erases nor completes anything either.
+    const UNKNOWN: u32 = i32::MAX.unsigned_abs();
+
+    fn unknown(session_id: String) -> Self {
+        Self {
+            session_id,
+            agent_nos: vec![Self::UNKNOWN],
+            machine_id: None,
+        }
+    }
+
+    #[must_use]
+    pub fn is_unknown(&self) -> bool {
+        self.agent_nos == [Self::UNKNOWN]
+    }
+}
+
 /// An agent of the account, with its session and its Machine.
 pub(super) type AgentRow = (String, Option<String>, i32);
 
@@ -112,11 +132,6 @@ pub struct Plan {
     /// must be wiped (targets are fixed when the vault is wiped).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub portable_credentials: bool,
-    /// Sessions whose agents could not be read yet, or are about to change. The account is off, but nothing of
-    /// it is erased or completed until
-    /// [`Store::find_revoked_agents`](crate::store::Store::find_revoked_agents) has them.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub agents_unknown: Vec<String>,
 }
 
 impl Plan {
@@ -127,8 +142,28 @@ impl Plan {
     }
 
     pub(super) fn with_unknown(mut self, unknown: impl IntoIterator<Item = String>) -> Self {
-        self.agents_unknown = unknown.into_iter().collect();
+        let unknown = unknown.into_iter().map(SessionTarget::unknown);
+        self.sessions.extend(unknown);
+        self.sort_sessions();
         self
+    }
+
+    fn sort_sessions(&mut self) {
+        self.sessions
+            .sort_by(|a, b| a.session_id.cmp(&b.session_id));
+    }
+
+    /// Sessions whose agents could not be read yet, or are about to change. The account is
+    /// off, but nothing of it is erased or completed until
+    /// [`Store::find_revoked_agents`](crate::store::Store::find_revoked_agents) has them.
+    pub fn agents_unknown(&self) -> impl Iterator<Item = &str> {
+        let unknown = self.sessions.iter().filter(|target| target.is_unknown());
+        unknown.map(|target| target.session_id.as_str())
+    }
+
+    #[must_use]
+    pub fn has_unknown_agents(&self) -> bool {
+        self.agents_unknown().next().is_some()
     }
 
     pub(super) fn capture(
@@ -140,7 +175,6 @@ impl Plan {
     ) -> Result<Self> {
         let mut plan = Self {
             portable_credentials: false,
-            agents_unknown: Vec::new(),
             logins: Vec::new(),
             grants: Vec::new(),
             sessions: session_targets(sessions),
@@ -380,8 +414,7 @@ async fn switch_back_refuses_retired_target_captured_by_pending_revocation() {
         panic!("{outcome:?}")
     };
     let plan = receipt.revocation.unwrap();
-    assert!(plan.sessions.is_empty());
-    assert_eq!(plan.agents_unknown, ["retired"]);
+    assert_eq!(plan.sessions, [SessionTarget::unknown("retired".into())]);
 }
 
 #[cfg(test)]

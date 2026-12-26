@@ -4731,16 +4731,18 @@ back. Its row in `sessions` still has the owner and the Machine.
   with the account of its row.
 - If the ledger is not open, contradicts the mark of a session, or has rows that cannot
   be read, the account is off all the same, for new prompts, starts and leases, and stays
-  off after a restart. The plan names each such session, and the agents that are known
+  off after a restart. The plan names each such session with an agent number that no agent has,
+  so a release without this rule can read the plan and does not end it. The agents that are known
   are stopped. Until those sessions are settled the revocation is unfinished, and
   no credential is erased. The recovery of revocations asks again by itself.
 - The report of the revocation names each such session with the reason: the ledger cannot
   say its agents, one of them is about to change, or the session was deleted. A deleted one
   stays open, because nobody can prove any more that its worker has ended.
-- No step that erases something on a Machine begins while one of them is open.
+- No step that erases something on a Machine begins while one of them is open. This is also
+  true for the browser profile of the account.
 - **Order of the move:** a release with this rule has to be live for one full release
-  before a session with a named account moves to an actor. Otherwise the release to go back
-  to could not read such a plan. The recovery skips a plan that it cannot read and says
+  before a session with a named account moves to an actor. The release before
+  it does not look for agents in the ledger, so it would leave them out of a new plan. The recovery skips a plan that it cannot read and says
   so; the account of that plan stays off, and the other revocations go on.
 - A session with a pending advance to the account counts as one with unknown agents: the
   account is off at once, and the revocation goes on after the advance has ended. An advance
@@ -4753,6 +4755,8 @@ back. Its row in `sessions` still has the owner and the Machine.
 - Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::a_session_with_unknown_agents_keeps_the_revocation_open`
 - Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::a_pending_change_to_the_account_stops_it_at_once_and_ends_the_revocation_later`
 - Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::a_deleted_session_with_unknown_agents_is_named`
+- Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::agents_in_a_ledger_that_does_not_fit_the_mark_are_unknown`
+- Verified-by: `test:components/server-accounts/src/server/standalone_browsers/lifecycle_tests.rs::a_profile_of_an_account_stays_while_the_agents_of_a_session_are_unknown`
 - Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::a_plan_that_cannot_be_read_does_not_hold_up_the_others`
 - Verified-by: `test:components/server-accounts/src/server/provider_accounts/revocation/sandbox/tests.rs::no_sandbox_is_removed_while_the_agents_of_a_session_are_unknown`
 - Verified-by: `test:components/server-accounts/src/server/provider_accounts/revocation.rs::no_cleanup_begins_while_the_agents_of_a_session_are_unknown`

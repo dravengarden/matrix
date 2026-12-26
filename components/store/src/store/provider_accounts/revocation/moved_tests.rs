@@ -135,8 +135,24 @@ async fn revoke(store: &Store, account: &ProviderAccountId) -> anyhow::Result<Pl
     }
 }
 
+/// The sessions with unknown agents. The release before can read the plan as well: it has
+/// none but its own fields.
+fn unknown(plan: &Plan) -> Vec<&str> {
+    let value = serde_json::to_value(plan).unwrap();
+    let mut fields = value.as_object().unwrap().keys();
+    let old = [
+        "logins",
+        "grants",
+        "sessions",
+        "browsers",
+        "portable_credentials",
+    ];
+    assert!(fields.all(|field| old.contains(&field.as_str())), "{value}");
+    plan.agents_unknown().collect()
+}
+
 fn plan(plan: &Plan) -> Vec<(&str, Vec<u32>)> {
-    let targets = plan.sessions.iter();
+    let targets = plan.sessions.iter().filter(|one| !one.is_unknown());
     targets
         .map(|one| {
             assert_eq!(one.machine_id.as_deref(), Some(MACHINE));
@@ -302,7 +318,7 @@ async fn a_closed_ledger_stops_the_account_at_once_and_ends_the_revocation_later
     prompt(&store, &account).await.unwrap();
     let begun = revoke(&store, &account).await.unwrap();
     assert_eq!(plan(&begun), [(NAMED, vec![1])]);
-    assert_eq!(begun.agents_unknown, [OTHER]);
+    assert_eq!(unknown(&begun), [OTHER]);
     drop(store);
 
     // The next process knows it, and still not the agents.
@@ -334,6 +350,18 @@ async fn a_closed_ledger_stops_the_account_at_once_and_ends_the_revocation_later
 async fn a_session_with_unknown_agents_keeps_the_revocation_open() {
     for (damage, repair) in [
         (
+            "UPDATE core_session_details SET body=json_set(body,'$.agent_no',-2)
+             WHERE part='agent' AND key='2'",
+            "UPDATE core_session_details SET body=json_set(body,'$.agent_no',2)
+             WHERE part='agent' AND key='2'",
+        ),
+        (
+            "UPDATE core_session_details SET body=json_set(body,'$.agent_no',3000000000)
+             WHERE part='agent' AND key='2'",
+            "UPDATE core_session_details SET body=json_set(body,'$.agent_no',2)
+             WHERE part='agent' AND key='2'",
+        ),
+        (
             "UPDATE core_session_details SET body=body||'x' WHERE part='agent' AND key='2'",
             "UPDATE core_session_details SET body=substr(body,1,length(body)-1)
              WHERE part='agent' AND key='2'",
@@ -361,7 +389,7 @@ async fn a_session_with_unknown_agents_keeps_the_revocation_open() {
         change(damage).await.unwrap();
         let begun = revoke(&store, &account).await.unwrap();
         assert_eq!(plan(&begun), [(NAMED, vec![1])]);
-        assert_eq!(begun.agents_unknown, [OTHER]);
+        assert_eq!(unknown(&begun), [OTHER]);
         store.find_revoked_agents(OWNER, "revoke").await.unwrap();
         assert!(
             is_missing(&store, "session_agents_unreadable").await,
@@ -371,7 +399,35 @@ async fn a_session_with_unknown_agents_keeps_the_revocation_open() {
         store.find_revoked_agents(OWNER, "revoke").await.unwrap();
         let whole = plan_of(&store).await;
         assert_eq!(plan(&whole), [(OTHER, vec![2]), (NAMED, vec![1])]);
-        assert!(whole.agents_unknown.is_empty());
+        assert!(!whole.has_unknown_agents());
+    }
+}
+
+/// The ledger can be older than the mark, or a person has to look at the session.
+#[tokio::test]
+async fn agents_in_a_ledger_that_does_not_fit_the_mark_are_unknown() {
+    for other in [
+        "UPDATE settings SET value='{\"state\":\"held\",\"reason\":\"look\"}'",
+        "UPDATE settings SET value='{\"state\":\"moved\",\"generation\":2}'",
+        "DELETE FROM settings",
+    ] {
+        let (dir, store, account) = main_store().await;
+        let ledger = ledger(dir.path(), true);
+        store.connect_moved_agents(&ledger);
+        let mut details = details(&store, OTHER).await;
+        add_agent(&mut details, 3, None);
+        give(&store, &ledger, OTHER, "actor", &details).await;
+        store.execute_for_test(other).await.unwrap();
+        let begun = revoke(&store, &account).await.unwrap();
+        assert_eq!(unknown(&begun), [OTHER], "{other}");
+        mark(&store, NAMED).await;
+        store
+            .execute_for_test("DELETE FROM settings")
+            .await
+            .unwrap();
+        mark(&store, OTHER).await;
+        store.find_revoked_agents(OWNER, "revoke").await.unwrap();
+        assert!(!plan_of(&store).await.has_unknown_agents(), "{other}");
     }
 }
 
@@ -384,7 +440,7 @@ async fn a_deleted_session_with_unknown_agents_is_named() {
     let delete = "DELETE FROM settings; DELETE FROM sessions WHERE id='other'";
     store.execute_for_test(delete).await.unwrap();
     store.find_revoked_agents(OWNER, "revoke").await.unwrap();
-    assert_eq!(plan_of(&store).await.agents_unknown, [OTHER]);
+    assert_eq!(unknown(&plan_of(&store).await), [OTHER]);
     assert!(is_missing(&store, "session_deleted_with_unknown_agents").await);
     let complete = store.complete_provider_revocation(OWNER, "revoke");
     assert!(!complete.await.unwrap());
@@ -400,6 +456,11 @@ async fn a_plan_that_cannot_be_read_does_not_hold_up_the_others() {
         SELECT owner_user_id,'a-newer-one',request_hash,json_set(result,'$.revocation.newer',1)
         FROM provider_account_operations WHERE operation_id='revoke'";
     store.execute_for_test(newer).await.unwrap();
+    let broken =
+        "INSERT INTO provider_account_operations(owner_user_id,operation_id,request_hash,result)
+        SELECT owner_user_id,'a-broken-one',request_hash,'{' FROM provider_account_operations
+        WHERE operation_id='revoke'";
+    store.execute_for_test(broken).await.unwrap();
     let page = store.provider_account_revocations(None).await.unwrap();
     let operations: Vec<_> = page.operations.iter().map(|one| &one.operation).collect();
     assert_eq!(operations, ["revoke"]);
@@ -440,10 +501,16 @@ async fn a_pending_change_to_the_account_stops_it_at_once_and_ends_the_revocatio
         if asked {
             phase("planned", "stop_requested", None).await.unwrap();
         }
+        // Of another account, by a newer release.
+        let newer = "INSERT INTO provider_account_operations(owner_user_id,operation_id,\
+            request_hash,result) SELECT owner_user_id,'newer',request_hash,json_set(result,\
+            '$.account_id','22222222-2222-4222-8222-222222222222','$.revocation',\
+            json('{\"newer\":1}')) FROM provider_account_operations WHERE operation_id='create'";
+        store.execute_for_test(newer).await.unwrap();
 
         let begun = revoke(&store, &account).await.unwrap();
         assert_eq!(plan(&begun), [(NAMED, vec![1])]);
-        assert_eq!(begun.agents_unknown, [OTHER]);
+        assert_eq!(unknown(&begun), [OTHER]);
         let accounts = store.provider_accounts(OWNER).await.unwrap().accounts;
         assert!(accounts.iter().all(|one| !one.enabled && one.revoking));
         stop_named(&store, &account).await;
@@ -483,7 +550,7 @@ async fn a_pending_change_to_the_account_stops_it_at_once_and_ends_the_revocatio
         store.find_revoked_agents(OWNER, "revoke").await.unwrap();
         let whole = plan_of(&store).await;
         assert_eq!(plan(&whole), expected);
-        assert!(whole.agents_unknown.is_empty());
+        assert!(!whole.has_unknown_agents());
         assert_eq!(complete().await.unwrap(), !asked);
     }
 }
@@ -523,12 +590,12 @@ async fn no_portable_key_is_gone_while_the_agents_of_a_session_are_unknown() {
     mark(&store, OTHER).await;
     let begun = revoke(&store, &account).await.unwrap();
     assert!(begun.portable_credentials);
-    assert_eq!(begun.agents_unknown, [OTHER]);
+    assert_eq!(unknown(&begun), [OTHER]);
     let wipe = || store.record_portable_local_wipe(OWNER, "revoke", 1);
     let refused = wipe().await.unwrap_err();
     assert_eq!(refused.to_string(), "session_agents_unknown");
     let known = "UPDATE provider_account_operations SET \
-        result=json_set(result,'$.revocation.agents_unknown',json('[]'))";
+        result=json_set(result,'$.revocation.sessions',json('[]'))";
     store.execute_for_test(known).await.unwrap();
     assert_eq!(wipe().await.unwrap().generation, 1);
 }

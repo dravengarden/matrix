@@ -1,9 +1,10 @@
 //! The agents of the sessions whose state is with an actor. The main Store keeps their
 //! rows of `sessions`, but those of `session_agents` are old.
 use super::{
-    BTreeMap, Ledger, LeftOut, Mark, Result, Store, bail, compare, owner_in, spawn_blocking,
+    BTreeMap, Ledger, LeftOut, Mark, Result, Store, bail, compare, ensure, owner_in, spawn_blocking,
 };
 use crate::{
+    actor_ledger::LocalCas,
     ledger_format::has_table,
     session_binding::rows::{Place, part},
     session_details::rows::{Agent, agents},
@@ -99,7 +100,7 @@ fn read(ledger: &Ledger, known: Vec<Known>) -> Result<Moved> {
         }
         for (id, machine, account, mark) in known {
             let found = is_there(db, &id, mark.as_deref())
-                .and_then(|there| there.then(|| agents(db, &cas, &id)).transpose());
+                .and_then(|there| there.then(|| numbered(db, &cas, &id)).transpose());
             match found {
                 Ok(None) => {}
                 Ok(Some(mut all)) => {
@@ -125,19 +126,25 @@ fn read(ledger: &Ledger, known: Vec<Known>) -> Result<Moved> {
     })
 }
 
-/// Whether the ledger has the agents of the session.
+/// Whether the ledger has the agents of the session. Only one that agrees with the mark can
+/// say who has them.
 fn is_there(db: &Connection, session: &str, mark: Option<&str>) -> Result<bool> {
-    if part(db, session)?.place != Place::Main {
-        return Ok(true);
-    }
-    let Some(mark) = mark else {
-        return Ok(false);
-    };
-    // Only a ledger that agrees with the mark can say that the main Store has them.
-    let mark: Mark = serde_json::from_str(mark)?;
+    let there = part(db, session)?.place != Place::Main;
+    let mark: Option<Mark> = mark.map(serde_json::from_str).transpose()?;
     let owner = owner_in(db, session)?.map(|(owner, _)| owner);
-    match compare(Some(&mark), owner).left_out {
+    match compare(mark.as_ref(), owner).left_out {
         Some(LeftOut::Unavailable(reason)) => bail!(reason),
-        _ => Ok(false),
+        Some(LeftOut::Moved { .. }) => Ok(there),
+        None if there => bail!("the ledger has the agents of a session that is with the Hub"),
+        None => Ok(false),
     }
+}
+
+/// All its agents. Whoever stops one needs its number, and the last one stands for those
+/// that nobody knows.
+fn numbered(db: &Connection, cas: &LocalCas, session: &str) -> Result<Vec<Agent>> {
+    let all = agents(db, cas, session)?;
+    let valid = |agent: &Agent| (1..i64::from(i32::MAX)).contains(&agent.agent_no);
+    ensure!(all.iter().all(valid), "an agent without a valid number");
+    Ok(all)
 }

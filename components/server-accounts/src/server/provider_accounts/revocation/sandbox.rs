@@ -98,7 +98,7 @@ pub async fn run(
         .await?
         .context("revocation_operation_missing")?;
     let plan = receipt.revocation.as_ref();
-    let unknown = plan.is_some_and(|plan| !plan.agents_unknown.is_empty());
+    let unknown = plan.is_some_and(|plan| plan.has_unknown_agents());
     let mut targets = Vec::new();
     for machine in account_removals::required_machines(&receipt) {
         // One of them can still run there.

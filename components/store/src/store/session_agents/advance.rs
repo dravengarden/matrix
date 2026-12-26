@@ -47,6 +47,20 @@ impl ExitProof {
 const MOVED_AWAY: &str =
     "SELECT EXISTS(SELECT 1 FROM settings WHERE key='transcript_ledger:session:'||$1)";
 
+/// The receipt, if it can be of one of these accounts. One of another account can come from
+/// a newer release, and says nothing here.
+fn receipt_of(
+    json: &str,
+    accounts: &[&str],
+) -> Result<Option<crate::store::provider_accounts::Receipt>> {
+    let receipt: Value = serde_json::from_str(json)?;
+    let other = |account: &str| !accounts.contains(&account);
+    if receipt["account_id"].as_str().is_some_and(other) {
+        return Ok(None);
+    }
+    Ok(Some(serde_json::from_value(receipt)?))
+}
+
 macro_rules! journal {
     ($plan:ident, $phase:ident, $commit:ident, $db:ty, $event_stamp:literal, $event_time:literal, $capture:path) => {
         async fn $plan(tx: &mut sqlx::Transaction<'_, $db>, key: &SessionAgentKey, op: &str, from: &AgentRef, to: &AgentRef, target: Option<&Target>,policy:Option<&Verified>) -> Result<()> {
@@ -71,7 +85,7 @@ macro_rules! journal {
             if let Some(owner)=owner {
                 let receipts: Vec<String>=sql::query_scalar("SELECT result FROM provider_account_operations WHERE owner_user_id=$1").bind(&owner).fetch_all(&mut **tx).await?;
                 for receipt in receipts {
-                    let receipt: crate::store::provider_accounts::Receipt=serde_json::from_str(&receipt)?;
+                    let Some(receipt)=receipt_of(&receipt,&[&to.provider_account_id])? else { continue };
                     ensure!(receipt.revocation_completed || receipt.account_id.as_str()!=to.provider_account_id || receipt.revocation.is_none(), "target account revocation pending");
                 }
             }
@@ -172,9 +186,9 @@ macro_rules! journal {
             if let Some(owner)=owner {
                 let operations: Vec<(String,String)>=sql::query_as("SELECT operation_id,result FROM provider_account_operations WHERE owner_user_id=$1").bind(&owner).fetch_all(&mut **tx).await?;
                 for (operation,receipt) in operations {
-                    let mut receipt: crate::store::provider_accounts::Receipt=serde_json::from_str(&receipt)?;
+                    let Some(mut receipt)=receipt_of(&receipt,&[&from.provider_account_id,&to.provider_account_id])? else { continue };
                     // The revocation came later and waits for the end of this advance.
-                    let waits=receipt.revocation.as_ref().is_some_and(|plan| plan.agents_unknown.iter().any(|id| id==key.session_id()));
+                    let waits=receipt.revocation.as_ref().is_some_and(|plan| plan.agents_unknown().any(|id| id==key.session_id()));
                     ensure!(waits || receipt.revocation_completed || receipt.account_id.as_str()!=to.provider_account_id || receipt.revocation.is_none(), "target account revocation pending");
                     if !receipt.revocation_completed && receipt.account_id.as_str()==from.provider_account_id && receipt.revocation.as_ref().is_some_and(|plan| plan.sessions.iter().any(|target| target.session_id==key.session_id() && target.agent_nos.contains(&from.agent_no))) {
                         // The agents of the other ones can be in the ledger.
