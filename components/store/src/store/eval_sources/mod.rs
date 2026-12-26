@@ -30,6 +30,7 @@ mod events;
 pub(crate) mod pre_delete;
 pub(super) mod prices;
 mod requests;
+mod state_view;
 
 pub use context::component_versions;
 pub use events::{EventProgress, mark_session_dirty};
