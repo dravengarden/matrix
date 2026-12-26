@@ -29,7 +29,7 @@ while IFS= read -r -d '' change; do
   exit 1
 done < "$work/changes"
 mkdir "$work/source"
-git archive "$tip" actors contract contracts tools justfile bunfig.toml package.json | tar -xC "$work/source"
+git archive "$tip" actors contract contracts tools components/evals-stats/oracle/vectors.json justfile bunfig.toml package.json | tar -xC "$work/source"
 mkdir -p "$work/source"/{actors/node_modules,contract/node_modules,target}
 # Tests may run arbitrary code. No network, checkout writes, secrets, shared
 # target, inherited environment or writable files survive a sandbox.
@@ -44,7 +44,7 @@ run() {
     --ro-bind "$(realpath actors/node_modules)" /src/actors/node_modules \
     bash -ec "$1" </dev/null
 }
-run 'just check-actors actors/upgrade-overview' >"$work/gate"
+run 'just check-actors actors/upgrade-overview' >"$work/gate" || { head -8 "$work/gate" >&2; exit 1; }
 tail -1 "$work/gate"
 # A fresh builder only parses and bundles the approved tree. It never imports
 # the worker. The Rust signer compares the resulting bytes to the gate digest.
