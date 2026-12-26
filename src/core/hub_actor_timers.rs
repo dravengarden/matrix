@@ -43,7 +43,28 @@ fn take(
     }
 }
 
+fn look_again(at_ms: i64, now_ms: i64) -> i64 {
+    let wait = (now_ms - at_ms) / 10;
+    now_ms + wait.clamp(RECONNECT_RECHECK_MS, LOOK_AGAIN_MS)
+}
+
 impl Hub {
+    /// When to look again at a timer that sends nothing, while nobody knows
+    /// whether the session's worker is there.
+    #[must_use]
+    pub fn actor_awaits_machine(&self, session_id: &str, at_ms: i64, now_ms: i64) -> Option<i64> {
+        self.session_runtime_reconciliation_pending(session_id)
+            .then(|| look_again(at_ms, now_ms))
+    }
+
+    /// When a timer last fired for this account, of the Hub or of an actor.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn timer_fired_at(&self, account: &(String, String)) -> Option<i64> {
+        let actors = self.inner.actor_sessions.lock();
+        actors.timers.get(account).map(|fired| fired.at_ms)
+    }
+
     /// Whether a timer that is due may fire now for its account. It is asked and the
     /// turn is taken under one lock, for the timers of the Hub and of the actors: they
     /// decide side by side.
@@ -97,13 +118,9 @@ impl Hub {
         let (due, _turn) =
             self.take_timer_turn(account, timer, reconnecting, now_ms, OVERDUE_GAP_MS);
         match due {
-            Due::Wait { .. } if reconnecting => {
-                let wait = (now_ms - at_ms) / 10;
-                let wait = wait.clamp(RECONNECT_RECHECK_MS, LOOK_AGAIN_MS);
-                Due::Wait {
-                    until_ms: now_ms + wait,
-                }
-            }
+            Due::Wait { .. } if reconnecting => Due::Wait {
+                until_ms: look_again(at_ms, now_ms),
+            },
             Due::Fire | Due::Wait { .. } => due,
         }
     }

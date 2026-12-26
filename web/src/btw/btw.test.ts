@@ -327,3 +327,43 @@ test("a session refusal cannot be retried even before the capability update arri
   retryBtw(id);
   assert.equal(send.mock.calls.length, 1);
 });
+
+for (const mobile of [false, true]) {
+  test(
+    (mobile ? "phone" : "desktop") +
+      " explains a blocked side question and hides an absent feature",
+    async () => {
+      const { DesktopBtwButton } = await import("./DesktopBtwPanel");
+      const { MobileBtwButton } = await import("./MobileBtwSheet");
+      const { BrowserProductTheme } = await import("../browserProductTheme");
+      const { renderToStaticMarkup } = await import("react-dom/server");
+      const saved = rt.presentedState;
+      try {
+        rt.presentedState = rt.state;
+        const render = () =>
+          renderToStaticMarkup(
+            createElement(
+              BrowserProductTheme,
+              null,
+              mobile
+                ? createElement(MobileBtwButton, { id, beforeOpen: assert.fail })
+                : createElement(DesktopBtwButton, { id }),
+            ),
+          );
+        session.btw = undefined;
+        assert.doesNotMatch(render(), /<button/);
+        session.btw = { ...caps, supported: false };
+        const blocked = render();
+        assert.match(blocked, /<button[^>]*disabled/);
+        assert.match(blocked, /Side questions don’t work with a remote workspace\./);
+        openBtw(id);
+        assert.equal(getBtw(id), undefined);
+        session.btw = caps;
+        assert.match(render(), /<button/);
+        assert.doesNotMatch(render(), /remote workspace/);
+      } finally {
+        rt.presentedState = saved;
+      }
+    },
+  );
+}

@@ -1,7 +1,5 @@
-//! Store fixtures for contracts that must hold on both backends. A contract
-//! is an `async fn(&Store)`; each backend gets a thin test that opens its
-//! fixture and runs it, and the PostgreSQL twin is named `postgres_*` so
-//! `just test-postgres` runs it in an isolated empty database.
+//! Store fixtures for storage contracts. A contract is an `async fn(&Store)`;
+//! a thin `sqlite_*` test opens the fixture and runs it.
 
 use crate::store::Store;
 

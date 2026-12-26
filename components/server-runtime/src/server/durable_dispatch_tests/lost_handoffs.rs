@@ -127,6 +127,51 @@ async fn an_unreadable_transcript_keeps_the_record() {
     assert_eq!(controller.records(), 0);
 }
 
+/// Somebody looks also long after the start, when a worker of this process ends.
+#[tokio::test]
+async fn a_prompt_that_a_worker_leaves_later_becomes_one_draft() {
+    let controller = Controller::ended("another", 0).await;
+    let control = Arc::new(crate::machine_control::MachineControl::new(
+        crate::service_identity::ServiceIdentity::fixture(),
+    ));
+    let (stop, shutdown) = tokio::sync::watch::channel(false);
+    let task = crate::server::startup_tasks::keep_reconciling(
+        &controller.hub,
+        Some(&controller.store),
+        &control,
+        &RuntimeRouter::new(),
+        &shutdown,
+        Duration::ZERO,
+    );
+    let mut handoff = handoff();
+    handoff["dispatch_boot_id"] = controller.hub.boot_id().into();
+    let saved = controller
+        .hub
+        .admit_durable_in_flight_prompt(SESSION, "command", handoff.clone());
+    assert!(saved.unwrap().unwrap().await.unwrap().unwrap());
+    let kept = crate::store::InFlightPromptOp::Upsert {
+        command_id: "command".into(),
+        prompt: handoff,
+        update_pending_queue: false,
+    };
+    (controller.hub).mirror_in_flight_op_memory_only(SESSION, &kept);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    // Its worker is there, or has not accepted it.
+    controller.hub.worker_left(SESSION, |_| true);
+    assert_eq!(controller.records(), 0);
+    assert!(controller.rows().is_empty());
+    controller.hub.worker_left(SESSION, |_| false);
+    for _ in 0..500 {
+        if !controller.rows().is_empty() && controller.records() == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(controller.rows(), ["prompt"]);
+    stop.send(true).unwrap();
+    task.await.unwrap();
+}
+
 /// The draft answers the cancel, once and not before.
 #[tokio::test]
 async fn a_cancelled_prompt_without_a_worker_becomes_one_draft() {

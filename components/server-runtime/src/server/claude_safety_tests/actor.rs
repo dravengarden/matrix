@@ -6,6 +6,7 @@ mod approved_calls;
 mod evidence;
 mod interrupted_update;
 mod lost_connections;
+mod lost_workers;
 mod notices;
 mod one_queue;
 mod refusals;
@@ -16,6 +17,7 @@ mod slow_retry;
 mod storms;
 mod supervised;
 mod unseen;
+mod wakeups;
 
 use std::{
     collections::VecDeque,

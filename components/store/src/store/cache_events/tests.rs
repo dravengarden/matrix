@@ -363,14 +363,6 @@ async fn sqlite_cache_events_contract() {
 }
 
 #[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_cache_events_contract() {
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap();
-    let temp = tempfile::tempdir().unwrap();
-    check_backend(&url, temp.path()).await;
-}
-
-#[tokio::test]
 async fn delayed_cache_event_keeps_its_admitted_agent() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::connect("sqlite::memory:", dir.path().to_owned())

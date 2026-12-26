@@ -1,7 +1,7 @@
 //! What Evals and the model audit read of managed calls.
 use anyhow::Result;
 
-use super::super::{eval_sources::read_source, ledger_place::from_place};
+use super::super::ledger_place::from_place;
 use super::{
     Store,
     ledger::{CallTables, reads},
@@ -42,17 +42,15 @@ impl Store {
     }
 
     async fn completed_calls_in_main(&self, after: i64, limit: i64) -> Result<Vec<CompletedCall>> {
-        Ok(read_source!(self, |pool, _postgres| {
-            sql::query_as(
-                "SELECT admission_order, document, request_document FROM managed_agent_calls
+        Ok(sql::query_as(
+            "SELECT admission_order, document, request_document FROM managed_agent_calls
                  WHERE admission_order > $1 AND state = 'completed'
                  ORDER BY admission_order LIMIT $2",
-            )
-            .bind(after)
-            .bind(limit)
-            .fetch_all(pool)
-            .await
-        })?)
+        )
+        .bind(after)
+        .bind(limit)
+        .fetch_all(&self.sqlite().pool)
+        .await?)
     }
 
     pub async fn last_call_admission(&self) -> Result<i64> {
@@ -65,11 +63,11 @@ impl Store {
     }
 
     async fn last_call_admission_in_main(&self) -> Result<i64> {
-        Ok(read_source!(self, |pool, _postgres| {
+        Ok(
             sql::query_scalar("SELECT COALESCE(MAX(admission_order), 0) FROM managed_agent_calls")
-                .fetch_one(pool)
-                .await
-        })?)
+                .fetch_one(&self.sqlite().pool)
+                .await?,
+        )
     }
 
     /// Calls that have ended, in the order of their admission.
@@ -93,19 +91,17 @@ impl Store {
         through: i64,
         limit: i64,
     ) -> Result<Vec<EndedCall>> {
-        Ok(read_source!(self, |pool, _postgres| {
-            sql::query_as(
-                "SELECT admission_order, document FROM managed_agent_calls
+        Ok(sql::query_as(
+            "SELECT admission_order, document FROM managed_agent_calls
                  WHERE admission_order > $1 AND admission_order <= $2
                    AND state IN ('completed', 'failed', 'cancelled')
                  ORDER BY admission_order LIMIT $3",
-            )
-            .bind(after)
-            .bind(through)
-            .bind(limit)
-            .fetch_all(pool)
-            .await
-        })?)
+        )
+        .bind(after)
+        .bind(through)
+        .bind(limit)
+        .fetch_all(&self.sqlite().pool)
+        .await?)
     }
 
     /// Whether a call created this session.
@@ -120,13 +116,11 @@ impl Store {
     }
 
     async fn session_is_called_in_main(&self, session_id: &str) -> Result<bool> {
-        Ok(read_source!(self, |pool, _postgres| {
-            sql::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM managed_agent_calls WHERE child_session_id = $1)",
-            )
-            .bind(session_id)
-            .fetch_one(pool)
-            .await
-        })?)
+        Ok(sql::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM managed_agent_calls WHERE child_session_id = $1)",
+        )
+        .bind(session_id)
+        .fetch_one(&self.sqlite().pool)
+        .await?)
     }
 }

@@ -3,13 +3,18 @@
 //! until a person removes it, so nothing is sent.
 use serde_json::json;
 
-use super::sessions::{give, items_of, moves, nothing_leaves, prepared, run, runs, seeded};
+use super::sessions::{CODEX, give, items_of, moves, nothing_leaves, prepared, run, runs, seeded};
 use super::*;
 use crate::{
+    core::{SessionMeta, settings_keys},
     matrix_session_rules::session::Command as Rule,
-    server::peer_notices::{
-        leased,
-        leased::tests::{takes_up_all, watch_from_before},
+    server::{
+        claude_safety_tests::login,
+        managed_calls::wake_notices_for_machine,
+        peer_notices::{
+            leased,
+            leased::tests::{takes_up_all, watch_from_before},
+        },
     },
 };
 
@@ -113,8 +118,11 @@ fn an_end_is_told_once(sender_moves: bool, target_moves: bool, given_up: bool) {
             assert_eq!(stays(&controller, dir, MOVED, "main").await, [""; 0]);
         }
         if sender_moves {
-            // The agent has not read it yet.
-            assert_eq!(stays(&controller, dir, OTHER, "main").await, ["notice"]);
+            // The agent has not read it yet. The process before may have ended while the
+            // first start for the notice began: nothing left, but until the Machine is
+            // compared, a worker still starts for the actor, which counts as a turn.
+            let why = stays(&controller, dir, OTHER, "main").await;
+            assert!(why == ["notice"] || why == ["notice", "turn"], "{why:?}");
         }
         controller.end(End::Release).await;
     });
@@ -145,4 +153,115 @@ fn an_actor_watches_an_actor() {
 #[test]
 fn a_target_whose_deletion_was_refused_is_still_watched() {
     an_end_is_told_once(true, true, true);
+}
+
+/// Between the starts of two sessions of a Claude account, and between the start of the
+/// Controller and the first one.
+const START_GAP: Duration = Duration::from_secs(15);
+
+fn told(machine: &Machine) -> usize {
+    let all = machine.delivered();
+    all.iter().filter(|sent| sent.id == NOTICE).count()
+}
+
+/// What every connection of the Machine does.
+async fn machine_connects(controller: &HubController) {
+    let state = controller.state();
+    wake_notices_for_machine(&state.hub, state.store.as_ref(), login::MACHINE).await;
+}
+
+/// Two sessions that are signed in. The one that waits sleeps, so a notice may wake it.
+fn signed_in(dir: &Path, machine: &Machine, claude: bool) {
+    process(async {
+        let controller = HubController::start(dir, machine).await;
+        let profile = login::sign_in_to_codex(&controller.store()).await;
+        let named = |meta: &mut SessionMeta| {
+            meta.provider_account_id = profile.account_id.clone();
+            meta.provider_auth_generation = Some(profile.generation);
+        };
+        controller.add_changed_session(CODEX, MOVED, named).await;
+        if claude {
+            controller.add_session(OTHER).await;
+        } else {
+            controller.add_changed_session(CODEX, OTHER, named).await;
+        }
+        controller.end(End::Release).await;
+    });
+    process(prepared(dir, machine, true));
+    gone(dir);
+    let db = Connection::open(dir.join("matrix.sqlite")).unwrap();
+    let key = format!("{}{OTHER}", settings_keys::SESSION_HIBERNATED_PREFIX);
+    let sleeps = "INSERT INTO settings (key,value,updated_at_ms) VALUES (?,'true',1)
+        ON CONFLICT(key) DO UPDATE SET value='true'";
+    db.execute(sleeps, [key]).unwrap();
+}
+
+/// The Controller is killed when the notice is queued and has not left. The next one
+/// sends it when the Machine connects, once, however often that happens and through
+/// two more starts. All of it is in the Hub.
+fn a_queued_notice_leaves_once(claude: bool) {
+    let directory = tempfile::tempdir().unwrap();
+    let (dir, machine) = (directory.path(), Machine::default());
+    signed_in(dir, &machine, claude);
+    process(async {
+        let controller = runs(dir, &machine).await;
+        assert!(watch_from_before(controller.state(), OTHER, MOVED, WAITS).await);
+        controller.end(End::Crash).await;
+    });
+    gone(dir);
+    process(async {
+        let controller = runs(dir, &machine).await;
+        takes_up_all(controller.state()).await;
+        // Without its Machine the notice cannot leave.
+        controller.disconnect();
+        removes_the_prompt(&controller).await;
+        until("the end is told", async || {
+            items_of(&controller, OTHER)[0] == [NOTICE] && watches(&controller).await == 0
+        })
+        .await;
+        controller.end(End::Crash).await;
+    });
+    assert_eq!(told(&machine), 0);
+    for start in 0..3 {
+        gone(dir);
+        process(async {
+            let began = std::time::Instant::now();
+            let controller = runs(dir, &machine).await;
+            takes_up_all(controller.state()).await;
+            if start == 0 {
+                assert_eq!(items_of(&controller, OTHER), [vec![NOTICE], vec![]]);
+            }
+            machine_connects(&controller).await;
+            let left = machine.wait_within(1, Duration::from_secs(90)).await;
+            assert!(left, "{}", controller.explain().await);
+            if start == 0 {
+                let asked = machine.asked_to_start();
+                assert_eq!(asked.len(), 1, "{asked:?}");
+                let after = asked[0].1.duration_since(began);
+                assert!(!claude || after >= START_GAP, "after {after:?}");
+                machine.echo(OTHER, NOTICE, "the notice");
+                machine.say(OTHER, "answer", "answer");
+                machine.finish(OTHER);
+                taken(&machine, OTHER).await;
+            }
+            machine_connects(&controller).await;
+            // Longer than a start would wait for its turn.
+            let longer = if claude { START_GAP } else { Duration::ZERO };
+            tokio::time::sleep(longer + Duration::from_secs(3)).await;
+            machine.settled().await;
+            assert_eq!(told(&machine), 1, "start {start}");
+            assert_eq!(items_of(&controller, OTHER), [[""; 0]; 2]);
+            controller.end(End::Crash).await;
+        });
+    }
+}
+
+#[test]
+fn a_queued_notice_of_claude_leaves_once_after_a_kill_and_waits_for_its_turn() {
+    a_queued_notice_leaves_once(true);
+}
+
+#[test]
+fn a_queued_notice_of_codex_leaves_once_after_a_kill() {
+    a_queued_notice_leaves_once(false);
 }

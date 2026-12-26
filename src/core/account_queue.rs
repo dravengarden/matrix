@@ -70,6 +70,13 @@ impl Drop for Leaves {
 }
 
 impl Hub {
+    /// A place for each prompt that is being sent. The dispatcher and the
+    /// prompts of session actors take theirs from the same ones.
+    #[must_use]
+    pub fn dispatch_places(&self) -> Arc<tokio::sync::Semaphore> {
+        Arc::clone(&self.inner.dispatch_places)
+    }
+
     /// The account whose prompts leave in one queue, if this session has one.
     #[must_use]
     pub fn queued_account(&self, session_id: &str) -> Option<Account> {

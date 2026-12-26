@@ -274,10 +274,14 @@ fn live_worker(shared: &Shared, session: &str) -> Option<WorkerSnapshot> {
     })
 }
 
-/// What the Controller may offer and send. The Claude Code launcher refuses the provider's
-/// side-question control in an execution-bound session, although the adapter
-/// still advertises it, so every question there would fail.
-pub(super) fn offered(shared: &Shared, worker: &WorkerSnapshot) -> Option<BtwCapabilities> {
+/// Sending always requires a usable capability, including at write time.
+fn offered(shared: &Shared, worker: &WorkerSnapshot) -> Option<BtwCapabilities> {
+    projected(shared, worker).filter(|caps| caps.supported)
+}
+
+/// Only a live, negotiated feature gets an entry. The Claude launcher refuses
+/// side questions with remote execution, so show that entry disabled.
+pub(super) fn projected(shared: &Shared, worker: &WorkerSnapshot) -> Option<BtwCapabilities> {
     let refused = worker.launch.as_ref().is_some_and(|launch| {
         launch.provider == "claude-code"
             && launch
@@ -285,14 +289,19 @@ pub(super) fn offered(shared: &Shared, worker: &WorkerSnapshot) -> Option<BtwCap
                 .as_ref()
                 .is_some_and(|binding| !binding.is_colocated())
     });
-    worker.btw.filter(|c| {
-        !refused
-            && c.supported
-            && shared.protocol.load(Ordering::Acquire) >= BTW_PROTOCOL_VERSION
-            && worker.has_connected_owner()
-            && !worker.drain_requested
-            && matches!(worker.state, WorkerState::Running | WorkerState::Busy)
-    })
+    worker
+        .btw
+        .filter(|c| {
+            c.supported
+                && shared.protocol.load(Ordering::Acquire) >= BTW_PROTOCOL_VERSION
+                && worker.has_connected_owner()
+                && !worker.drain_requested
+                && matches!(worker.state, WorkerState::Running | WorkerState::Busy)
+        })
+        .map(|caps| BtwCapabilities {
+            supported: !refused,
+            ..caps
+        })
 }
 
 impl RemoteRuntime {
@@ -529,11 +538,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn btw_no_entry_without_a_live_negotiated_feature() {
+        let runtime = bound_claude();
+        let shared = &runtime.shared;
+        let mut worker = live_worker(shared, "s").unwrap();
+        assert!(projected(shared, &worker).is_some_and(|caps| !caps.supported));
+        worker.drain_requested = true;
+        assert!(projected(shared, &worker).is_none());
+        worker.drain_requested = false;
+        worker.btw.as_mut().unwrap().supported = false;
+        assert!(projected(shared, &worker).is_none());
+        worker.btw = None;
+        assert!(projected(shared, &worker).is_none());
+    }
+
+    #[tokio::test]
     async fn btw_bound_claude_global_refresh() {
         let runtime = bound_claude();
         runtime.refresh_wrap_up_steering();
         let info = runtime.shared.hub.session_info("s").unwrap();
-        assert!(info.meta.btw.is_none());
+        assert!(info.meta.btw.is_some_and(|caps| !caps.supported));
     }
 
     #[tokio::test]
@@ -548,7 +572,7 @@ mod tests {
             .wrap_up_steering = true;
         runtime.refresh_session_wrap_up_steering("s");
         let info = runtime.shared.hub.session_info("s").unwrap();
-        assert!(info.meta.btw.is_none());
+        assert!(info.meta.btw.is_some_and(|caps| !caps.supported));
     }
 
     #[tokio::test]
@@ -559,7 +583,7 @@ mod tests {
             .shared
             .apply_wrap_up_capability_update("s", &serde_json::json!({}), &mut worker);
         let info = runtime.shared.hub.session_info("s").unwrap();
-        assert!(info.meta.btw.is_none());
+        assert!(info.meta.btw.is_some_and(|caps| !caps.supported));
     }
 
     #[tokio::test]

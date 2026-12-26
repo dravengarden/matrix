@@ -840,10 +840,9 @@ async fn finish_dispatch_outcome(
             config_revert::clear(hub, &session_id);
             // Successful sends synchronously enter the runtime pending set.
             // Failed sends retain dispatch ownership until requeue completes.
-            drop(ownership);
-            // A Send now held meanwhile for another row keeps its wait;
-            // checked under the section that installs a hold.
-            hub.clear_resource_wait_unless_held(&session_id);
+            // A Send now held meanwhile for another row keeps its wait, and so
+            // does a prompt that a disconnect returned since the send.
+            hub.finish_sent_dispatch(ownership);
             if let Some(t) = title {
                 hub.auto_title(&session_id, t);
             }
@@ -1153,14 +1152,15 @@ pub fn retain_failed_dispatch(
         // Before it is back, so that nothing sends it in between.
         hub.keep_for_person(&session_id, cmid);
     }
-    if !returned {
-        hub.requeue_prompt(&session_id, text, content, cmid, origin, initiator);
-    }
     // A refusal that is not a wait ends an earlier retry: the prompt stays
     // queued for explicit intervention instead of failing every two seconds.
-    // A Send now held meanwhile for another row keeps the wait it needs.
+    // A Send now held meanwhile for another row keeps the wait it needs. This
+    // comes before the row, which lets the next dispatch begin its own wait.
     if !not_stored {
         hub.clear_resource_wait_unless_held(&session_id);
+    }
+    if !returned {
+        hub.requeue_prompt(&session_id, text, content, cmid, origin, initiator);
     }
     // Restore-timeout holds already explain the queue and the next step.
     // Prefixing "send failed:" makes a protective refusal look like a

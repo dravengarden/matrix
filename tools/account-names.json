@@ -187,6 +187,10 @@
     "count": 2,
     "why": "table: asks the present list until the rule reads the table"
   },
+  "components/store/src/store/account_controls/ledger/settle.rs": {
+    "count": 1,
+    "why": "Closes the stored holds of named Claude accounts after a restore"
+  },
   "components/store/src/store/agents/sequence.rs": {
     "count": 3,
     "why": "Name that a program, call, setting or default can contain"
@@ -258,6 +262,10 @@
   "components/store/src/supply_descriptor/mod.rs": {
     "count": 1,
     "why": "Which client, credential and custody belong together"
+  },
+  "contracts/actor-sdk-v1/session-supervisor-pack/arbiter-fixtures.ts": {
+    "count": 1,
+    "why": "Test data of a Pack"
   },
   "contracts/actor-sdk-v1/session-supervisor-pack/replay-scenarios.ts": {
     "count": 4,

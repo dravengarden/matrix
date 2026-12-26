@@ -111,8 +111,8 @@ HTTPS 地址。产品登录和设备签名认证均为必选：按需启用已�
 Passkeys 或标准 OIDC（包括自托管
 [Better Auth](examples/authentication/better-auth/README.md)、Google 与 Apple）；
 反向代理与设备注册参见[通信安全](docs/device-transport-security.md)。Controller
-需要数据库持久化设备绑定。SQLite 是零运维的存储方案；规模更大的部署可以通过同一
-个 Store API 使用 PostgreSQL。
+需要数据库持久化设备绑定。Matrix 把状态保存在
+SQLite 中，无需运行数据库服务器。
 
 ### 3. 加入 Machine
 
@@ -258,7 +258,7 @@ Matrix 负责目标绑定、传输、重连、取消与目标 worktree；各 Pro
 
 | 不变量                         | Matrix 的契约                                                                       |
 | ------------------------------ | ----------------------------------------------------------------------------------- |
-| **自托管状态**                 | Hub 与 SQLite/PostgreSQL 数据保留在你控制的基础设施上。                              |
+| **自托管状态**                 | Hub 与 SQLite 数据保留在你控制的基础设施上。                                         |
 | **Machine 主动建立连接**       | 远程 Machine 主动连接 Hub；开发主机不暴露 public listener。                         |
 | **绑定 Machine 的身份**        | Ed25519 私钥以 mode 0600 保留在所属 Machine 上。                                     |
 | **有边界的 enrollment**        | Code 只能使用一次、15 分钟后过期，并且只保存 digest。                                |
