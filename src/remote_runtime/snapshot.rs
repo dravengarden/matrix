@@ -108,7 +108,7 @@ pub(super) fn apply_snapshot(shared: &Shared, worker: &WorkerSnapshot) -> bool {
     shared.hub.set_current_turn_support(
         &worker.session_id,
         worker.supports_current_turn && draining_delivery,
-        super::btw::offered(shared, worker),
+        super::btw::projected(shared, worker),
     );
     shared.hub.set_wrap_up_steering(
         &worker.session_id,

@@ -1,3 +1,4 @@
+import { UnavailableBtwButton } from "./UnavailableBtwButton";
 import { Box, Button } from "@mui/material";
 import { useId, useLayoutEffect, useRef } from "react";
 import { useDesktopFocusLayer } from "../desktop/desktopLayerFocusStore";
@@ -19,6 +20,7 @@ import { btwKey } from "./btwKeys";
 
 export function DesktopBtwButton({ id, label = BTW_TITLE }: { id: string; label?: string }) {
   const supported = useBtwCaps(id)?.supported;
+  if (supported === false) return <UnavailableBtwButton />;
   if (supported !== true) return null;
   return (
     <Button
