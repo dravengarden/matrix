@@ -52,7 +52,16 @@ function guard(t: Shape): string | undefined {
       return `typeof raw === "string" && raw.isWellFormed() && Array.from(raw).length <= ${t.max}`;
     case "token":
       return `typeof raw === "string" && raw.length > 0 && raw.length <= ${t.max} && ${quote(t.first)}.includes(raw.charAt(0)) && Array.from(raw.slice(1)).every(c => ${quote(t.rest)}.includes(c))`;
-    default:
+    case "bool":
+    case "int64":
+    case "const":
+    case "enum":
+    case "ref":
+    case "nullable":
+    case "list":
+    case "map":
+    case "object":
+    case "union":
       return undefined;
   }
 }

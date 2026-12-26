@@ -23,7 +23,7 @@ export interface Descriptor {
   readonly types: Readonly<Record<string, Shape>>;
 }
 
-export function check(ok: unknown, why: string): asserts ok {
+export function check(ok: boolean, why: string): asserts ok {
   if (!ok) throw new Error(why);
 }
 
