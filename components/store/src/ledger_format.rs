@@ -87,6 +87,8 @@ pub const HOLDS: u32 = 1016;
 /// The moves of a Session to another sign-in and the logouts asked of the Machines are
 /// in the ledger.
 pub const SIGN_INS: u32 = 1033;
+/// Frozen Supply and Portolan rows, each with its own move generation.
+pub const SUPPLY_PORTOLAN: u32 = 1030;
 /// Everything that writes notices.
 pub const NOTICE_WRITERS: &[u32] = &[WORK];
 
@@ -113,6 +115,7 @@ const KINDS: &[u32] = &[
     AUTH,
     HOLDS,
     SIGN_INS,
+    SUPPLY_PORTOLAN,
 ];
 
 /// The newest format this release reads.

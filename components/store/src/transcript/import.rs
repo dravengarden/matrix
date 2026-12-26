@@ -104,6 +104,15 @@ pub struct Gate {
     pace: Pace,
 }
 
+#[cfg(any(test, feature = "test-support"))]
+impl crate::store::session_export::rehearsal::Candidate {
+    /// Keep the ordinary reader floor and the protected-provider veto.
+    #[must_use]
+    pub fn transcript(self, gate: Gate) -> Gate {
+        gate.moving(self.providers())
+    }
+}
+
 impl Gate {
     /// `floor` is the file named by `MATRIX_LEDGER_READER_FLOOR`.
     #[must_use]
