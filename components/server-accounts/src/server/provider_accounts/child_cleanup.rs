@@ -3,8 +3,7 @@ use std::{sync::Arc, time::Duration};
 
 use super::super::AppState;
 use crate::machine_protocol::execution::{Action, Request, Response};
-use crate::store::Store;
-use cowboy::remote_runtime::StopAnswer;
+use crate::{remote_runtime::StopAnswer, store::Store};
 
 /// Whether the child has ended and its deletion is stored. Without the answer of each
 /// Machine that it can be on, the cleanup stays unconfirmed: `matrix operator end-subagent`

@@ -91,7 +91,7 @@
     "call:settle_retired_intake_registrations": 1
   },
   "components/server-accounts/src/server/provider_accounts/child_cleanup.rs": {
-    "call:delete_session": 3,
+    "call:delete_session": 4,
     "call:reserve_execution_maintenance": 1,
     "call:set_closing": 2
   },
@@ -3415,11 +3415,11 @@
     "main:insert into:subagent_notices:SqliteStorage::settle_subagent_turn:9bfb197554349fef": 1,
     "main:update:subagent_sessions:SqliteStorage::mark_subagent_stopping:06d6a1b80949099c": 1,
     "main:update:subagent_sessions:SqliteStorage::mark_all_subagents_stopping_for_parent:778ccdf15f115925": 1,
-    "main:update:subagent_sessions:SqliteStorage::confirm_subagent_killed:52b0a011c432bc69": 1,
-    "main:update:subagent_turns:SqliteStorage::confirm_subagent_killed:593b92caf809808f": 1,
-    "main:update:subagent_notices:SqliteStorage::confirm_subagent_killed:7513908daa588001": 1,
-    "main:update:subagent_sessions:SqliteStorage::mark_subagent_failed_confirmed:0f41bd764714986e": 1,
-    "main:update:subagent_turns:SqliteStorage::mark_subagent_failed_confirmed:a8ed72003c0fff82": 1,
+    "main:update:subagent_sessions:kill_confirmed:52b0a011c432bc69": 1,
+    "main:update:subagent_turns:kill_confirmed:593b92caf809808f": 1,
+    "main:update:subagent_notices:kill_confirmed:7513908daa588001": 1,
+    "main:update:subagent_sessions:fail_confirmed:0f41bd764714986e": 1,
+    "main:update:subagent_turns:fail_confirmed:a8ed72003c0fff82": 1,
     "main:update:subagent_notices:SqliteStorage::withdraw_subagent_notices_up_to:9f0320b5a004b0ec": 1
   },
   "components/store/src/store/supply/extensions.rs": {
