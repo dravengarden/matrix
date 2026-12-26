@@ -5905,6 +5905,8 @@ loses, and `accept`. The choice is
 ##### The same choice for every other domain, and the purge of a session
 
 Every domain that moves with a generation uses the choice above, also the catalog.
+No domain with this choice moves on a host before the purge of a session and an end date
+also reach the files in `before-choices`.
 
 - A person can always go on with one side. A domain refuses a choice only while work goes
   on that ends by itself, never for what its rows say. If both sides have different rows
