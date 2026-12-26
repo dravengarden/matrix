@@ -276,6 +276,9 @@ async fn off_in_a_turn(dir: &Path, machine: &Machine, case: Case) -> HubControll
     controller
 }
 
+/// This is no proof of the check of the account: the session stays busy, and that alone
+/// holds the prompt back, also over the restarts. Only the last step, where a person asks
+/// for it, needs the check.
 #[test]
 fn a_disabled_account_sends_nothing_when_its_turn_ends() {
     alike(|dir, machine, case| {
@@ -320,22 +323,39 @@ fn a_person_stops_a_turn_of_a_disabled_account() {
     });
 }
 
+/// The Machine lost the request for a worker, so the command of the prompt waits in the
+/// connection, and a new connection writes the request again. What is asked for and
+/// started in all.
+async fn written_again(
+    dir: &Path,
+    machine: &Machine,
+    case: Case,
+    off: bool,
+) -> (HubController, [usize; 2]) {
+    let mut controller = begun(dir, machine, case).await;
+    machine.lose_launches(true);
+    say(&controller, "go").await;
+    let asked = || machine.asked_to_start().len();
+    until("the worker is asked for", async || asked() > 0).await;
+    assert_eq!(asked(), 1, "{case:?}");
+    if off {
+        turn_off(&controller, case.off).await;
+    }
+    machine.lose_launches(false);
+    controller.disconnect();
+    controller.reconnect(machine).await;
+    machine.settled().await;
+    (controller, [asked(), machine.launches()])
+}
+
 #[test]
-fn a_command_of_a_disabled_account_in_the_connection_is_not_written() {
+fn a_new_connection_does_not_write_a_command_of_a_disabled_account_again() {
     alike(|dir, machine, case| {
         let mut story = Story::new();
         process(async {
-            let controller = begun(dir, machine, case).await;
-            machine.lose_launches(true);
-            say(&controller, "go").await;
-            until("the worker is asked for", async || {
-                !machine.asked_to_start().is_empty()
-            })
-            .await;
-            turn_off(&controller, case.off).await;
-            machine.lose_launches(false);
+            let (controller, done) = written_again(dir, machine, case, true).await;
+            assert_eq!(done, [1, 0], "{case:?}");
             nothing_leaves(machine, 0).await;
-            assert_eq!(machine.launches(), 0, "{case:?}");
             controller.end(End::Crash).await;
         });
         stays(dir, machine, case, "go", &mut story);
@@ -343,6 +363,24 @@ fn a_command_of_a_disabled_account_in_the_connection_is_not_written() {
         // and not in the queue, and which one it is differs from run to run.
         Story::new()
     });
+}
+
+/// Otherwise the test above would show nothing.
+#[test]
+fn a_new_connection_writes_a_command_of_an_enabled_account_again() {
+    for actor in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let (dir, machine) = (directory.path(), Machine::default());
+        with_a_key(dir, &machine);
+        let off = Off::Disabled;
+        process(async {
+            let case = Case { actor, off };
+            let (controller, done) = written_again(dir, &machine, case, false).await;
+            assert_eq!(done, [2, 1], "actor: {actor}");
+            controller.end(End::Release).await;
+        });
+        gone(dir);
+    }
 }
 
 #[test]
