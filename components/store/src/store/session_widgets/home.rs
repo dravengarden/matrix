@@ -3,7 +3,7 @@
 //!
 //! A widget is cleared when its publication generation falls behind its session's.
 //! Before adding 1022 to WRITES, route /clear, generation locks and all generation
-//! reads to the widget owner. After a move the fence on session_widget_clears
+//! reads to the widget owner. After a move the fence on `session_widget_clears`
 //! rejects Main's generation writes and locks, and Main reads can be stale.
 //! Readers include background commands, managed calls, conversation notices,
 //! session export, worker tasks and workflows.
