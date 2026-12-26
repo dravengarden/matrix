@@ -81,6 +81,7 @@ sqlx = { optional = true, version = "0.9.1", default-features = false, features 
 ] }
 serde = { optional = true, version = "1", features = ["derive"] }
 serde_json = { optional = true, version = "1" }
+regex = "1"
 sha2 = "0.10"
 tempfile = { optional = true, version = "3" }
 tokio = { optional = true, version = "1", features = ["full", "test-util"] }
