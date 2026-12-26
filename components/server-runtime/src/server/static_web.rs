@@ -48,11 +48,10 @@ pub async fn api_home_artifact(
     Extension(_authenticated): Extension<AuthenticatedProductRequest>,
     Path(name): Path<String>,
 ) -> Response {
-    let lookup = name.clone();
-    match tokio::task::spawn_blocking(move || reader.read(&lookup)).await {
-        Ok(Ok(Some(bytes))) => artifact_response(&name, bytes),
-        Ok(Ok(None)) => StatusCode::NOT_FOUND.into_response(),
-        _ => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    match reader.read(&name).await {
+        Ok(Some(bytes)) => artifact_response(&name, bytes),
+        Ok(None) => StatusCode::NOT_FOUND.into_response(),
+        Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
 }
 

@@ -85,10 +85,21 @@ fn place(db: &Connection) -> Result<Option<String>> {
     Ok(None)
 }
 
+// Home checks the move generation. Images also have a return witness for
+// their directory, which must never coexist with a Home owner.
+fn no_return(db: &Connection) -> Result<()> {
+    ensure!(
+        ledger_place::says(db, "core_images_returned")? == Some(false),
+        "inconsistent image witnesses"
+    );
+    Ok(())
+}
+
 /// Validated at startup, before admitting work. Moves require offline access.
 #[derive(Clone)]
 pub struct ImageReader {
     ledger: Ledger,
+    home: Option<std::sync::Arc<ledger_place::Home>>,
     directory: PathBuf,
     legacy: PathBuf,
     mark: Option<String>,
@@ -97,39 +108,51 @@ pub struct ImageReader {
 
 impl ImageReader {
     pub fn in_home(&self) -> bool {
-        self.mark
-            .as_deref()
-            .is_some_and(|m| m.starts_with("moved:"))
+        self.home.is_some()
     }
 
-    /// Blocking read for the authenticated artifact route. A corrupt CAS
-    /// publication is an error even if the old directory still has a copy.
-    pub fn read(&self, name: &str) -> Result<Option<Vec<u8>>> {
+    /// Only Main has no Home handle. In that case check its witness before
+    /// reading the directory, and never consult ledger holders for a fallback.
+    pub async fn read(&self, name: &str) -> Result<Option<Vec<u8>>> {
         if !valid_artifact_name(name) {
             return Ok(None);
         }
-        let found = self.ledger.read(|db| {
-            let tx = db.unchecked_transaction()?;
-            ensure!(place(&tx)? == self.mark, "image location changed");
-            if !self.in_home() {
-                return Ok(None);
-            }
-            let held: Option<String> = tx
-                .query_row(
-                    "SELECT digest FROM core_objects WHERE domain='images' AND holder=?",
-                    [name],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            held.map(|hash| {
-                ensure!(digest(name)? == hash, "wrong image holder");
-                self.ledger.cas().read(&hash)
-            })
-            .transpose()
-        })?;
-        if found.is_some() {
-            return Ok(found);
+        let name = name.to_owned();
+        let reader = self.clone();
+        if let Some(home) = &self.home {
+            return home
+                .read::<Images, _>(move |db| {
+                    no_return(db)?;
+                    reader.read_in(db, &name)
+                })
+                .await;
         }
+        tokio::task::spawn_blocking(move || {
+            ensure!(
+                reader.ledger.read(place)? == reader.mark,
+                "image location changed"
+            );
+            reader.file(&name)
+        })
+        .await?
+    }
+
+    fn read_in(&self, db: &Connection, name: &str) -> Result<Option<Vec<u8>>> {
+        let held: Option<String> = db
+            .query_row(
+                "SELECT digest FROM core_objects WHERE domain='images' AND holder=?",
+                [name],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(hash) = held {
+            ensure!(digest(name)? == hash, "wrong image holder");
+            return self.ledger.cas().read(&hash).map(Some);
+        }
+        self.file(name)
+    }
+
+    fn file(&self, name: &str) -> Result<Option<Vec<u8>>> {
         let file = directory_read(&self.directory, name)?;
         if file.is_none() && self.legacy != self.directory {
             return directory_read(&self.legacy, name);
@@ -137,58 +160,75 @@ impl ImageReader {
         Ok(file)
     }
 
+    fn writer(&self) -> Result<&std::sync::Arc<ledger_place::Home>> {
+        ensure!(
+            self.writes.contains(&ledger_format::IMAGES),
+            "image writer disabled"
+        );
+        self.home.as_ref().context("images are not in Home")
+    }
+
     /// Publish explicit deliveries before a row can name them.
-    pub fn put(&self, bytes: &[u8], mime: &str) -> Result<String> {
-        let batch = Batch::new(self)?;
-        let url = batch.put_bytes_for(bytes, mime, ArtifactCaller::Delivery)?;
-        batch.commit()?;
+    pub async fn put(&self, bytes: &[u8], mime: &str) -> Result<String> {
+        let home = self.writer()?;
+        let url = ArtifactStore::url_for(bytes, mime);
+        let name = url
+            .strip_prefix("/api/artifacts/")
+            .context("artifact URL")?
+            .to_owned();
+        let ledger = self.ledger.clone();
+        let bytes = bytes.to_vec();
+        let pin = tokio::task::spawn_blocking(move || ledger.cas().stage(&bytes)).await??;
+        Self::commit(home, BTreeMap::from([(name, pin)])).await?;
         Ok(url)
     }
 
-    pub(crate) fn prepare(&self, value: &mut serde_json::Value) -> Result<()> {
-        let batch = Batch::new(self)?;
-        batch.externalize(value, false, Failure::Reported, ArtifactCaller::HubEvent)?;
-        let mut names = std::collections::HashSet::new();
-        crate::artifacts::collect_references(value, &mut names);
-        for name in names {
-            ensure!(batch.echo(&name)?, "missing image {name}");
+    async fn commit(home: &ledger_place::Home, pins: BTreeMap<String, ObjectRef>) -> Result<()> {
+        home.write::<Images, _>(move |tx| {
+            no_return(tx)?;
+            publish(tx, pins)
+        })
+        .await
+    }
+
+    pub(crate) async fn prepare(&self, value: &mut serde_json::Value) -> Result<()> {
+        let home = self.writer()?;
+        let reader = self.clone();
+        let mut event = value.take();
+        let (prepared, pins) = home
+            .read::<Images, _>(move |db| {
+                no_return(db)?;
+                let batch = Batch {
+                    reader: &reader,
+                    db,
+                    pins: Default::default(),
+                };
+                batch.externalize(
+                    &mut event,
+                    false,
+                    Failure::Reported,
+                    ArtifactCaller::HubEvent,
+                )?;
+                let mut names = std::collections::HashSet::new();
+                crate::artifacts::collect_references(&event, &mut names);
+                for name in names {
+                    ensure!(batch.echo(&name)?, "missing image {name}");
+                }
+                Ok((event, batch.pins.into_inner()))
+            })
+            .await?;
+        if !pins.is_empty() {
+            Self::commit(home, pins).await?;
         }
-        batch.commit()
+        *value = prepared;
+        Ok(())
     }
 }
 
 struct Batch<'a> {
     reader: &'a ImageReader,
+    db: &'a Connection,
     pins: std::cell::RefCell<BTreeMap<String, ObjectRef>>,
-}
-
-impl<'a> Batch<'a> {
-    fn new(reader: &'a ImageReader) -> Result<Self> {
-        ensure!(
-            reader.in_home() && reader.writes.contains(&ledger_format::IMAGES),
-            "image writer disabled"
-        );
-        Ok(Self {
-            reader,
-            pins: Default::default(),
-        })
-    }
-
-    fn commit(self) -> Result<()> {
-        let pins = self.pins.into_inner();
-        if pins.is_empty() {
-            return Ok(());
-        }
-        let mark = self.reader.mark.clone();
-        self.reader
-            .ledger
-            .write(crate::actor_ledger::WriteClass::Command, move |home| {
-                home.core::<Images, _>(|tx| {
-                    ensure!(place(tx)? == mark, "image generation changed");
-                    publish(tx, pins)
-                })
-            })
-    }
 }
 
 fn publish(tx: &CoreTx<'_, Images>, pins: BTreeMap<String, ObjectRef>) -> Result<()> {
@@ -214,7 +254,10 @@ impl ImageSink for Batch<'_> {
         if self.pins.borrow().contains_key(name) {
             return Ok(true);
         }
-        let Some(bytes) = self.reader.read(name)? else {
+        if !valid_artifact_name(name) {
+            return Ok(false);
+        }
+        let Some(bytes) = self.reader.read_in(self.db, name)? else {
             return Ok(false);
         };
         self.pins

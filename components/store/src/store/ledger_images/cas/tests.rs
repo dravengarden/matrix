@@ -63,11 +63,11 @@ async fn round_trip_keeps_old_urls_and_new_transcript_bytes() -> Result<()> {
     );
     change(&main, &home, root, true).await?;
     let mut reader = ImageReader::open(&main, &home, root).await?;
-    assert_eq!(reader.read(&name)?.unwrap(), b"old");
+    assert_eq!(reader.read(&name).await?.unwrap(), b"old");
     let fallback = format!("{}.jpg", hex_sha256(b"legacy"));
     fs::write(old.join(&fallback), b"legacy")?;
-    assert_eq!(reader.read(&fallback)?.unwrap(), b"legacy");
-    assert!(reader.put(b"new", "image/png").is_err());
+    assert_eq!(reader.read(&fallback).await?.unwrap(), b"legacy");
+    assert!(reader.put(b"new", "image/png").await.is_err());
     reader.writes = &[IMAGES];
     for sql in [
         "INSERT OR REPLACE INTO settings VALUES('transcript_ledger:in_use','false',1)",
@@ -82,9 +82,14 @@ async fn round_trip_keeps_old_urls_and_new_transcript_bytes() -> Result<()> {
         DELETE FROM settings WHERE key='other'",
     )?;
     let secret = home.cas().stage(b"other domain")?;
-    assert!(reader.read(&format!("{}.jpg", secret.digest()))?.is_none());
-    assert!(reader.read(&name.replace("png", "jpg"))?.is_none());
-    assert!(reader.read("../main")?.is_none());
+    assert!(
+        reader
+            .read(&format!("{}.jpg", secret.digest()))
+            .await?
+            .is_none()
+    );
+    assert!(reader.read(&name.replace("png", "jpg")).await?.is_none());
+    assert!(reader.read("../main").await?.is_none());
     let bytes = vec![3; 40000];
     let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
     let event = crate::agent_model::Event::Update {
@@ -92,28 +97,38 @@ async fn round_trip_keeps_old_urls_and_new_transcript_bytes() -> Result<()> {
             "sessionUpdate":"agent_message_chunk","content":{"type":"image","data":data,"mimeType":"image/jpeg"}
         }),
     };
-    let event = crate::transcript::images::prepare_cas(&reader, event)?;
+    let event = crate::transcript::images::prepare_cas(&reader, event).await?;
     let new = format!("{}.jpg", hex_sha256(&bytes));
     let crate::agent_model::Event::Update { update } = event else {
         unreachable!()
     };
     assert_eq!(update["content"]["url"], format!("/api/artifacts/{new}"));
-    assert_eq!(reader.read(&new)?.unwrap(), bytes);
+    assert_eq!(reader.read(&new).await?.unwrap(), bytes);
+    let mut echo = serde_json::json!({
+        "type":"image", "mimeType":"image/jpeg", "artifactSha256":hex_sha256(&bytes)
+    });
+    reader.prepare(&mut echo).await?;
+    assert_eq!(echo["url"], format!("/api/artifacts/{new}"));
     assert_eq!(fs::read_dir(&old)?.count(), 2);
     change(&main, &home, root, false).await?;
-    assert!(reader.put(b"stale", "image/png").is_err());
+    assert!(reader.put(b"stale", "image/png").await.is_err());
+    assert!(reader.read(&name).await.is_err());
     let back = ImageReader::open(&main, &home, root).await?;
     assert_ne!(back.main_directory(), Some(old.as_path()));
-    assert_eq!(back.read(&new)?.unwrap(), bytes);
-    assert_eq!(back.read(&name)?.unwrap(), b"old");
-    assert_eq!(back.read(&fallback)?.unwrap(), b"legacy");
+    assert_eq!(back.read(&new).await?.unwrap(), bytes);
+    assert_eq!(back.read(&name).await?.unwrap(), b"old");
+    assert_eq!(back.read(&fallback).await?.unwrap(), b"legacy");
     assert_eq!(fs::read(old.join(&name))?, b"old");
     db.execute_batch("UPDATE settings SET value='true' WHERE key='transcript_ledger:in_use'")?;
     change(&main, &home, root, true).await?;
+    assert!(reader.read(&name).await.is_err());
+    assert!(reader.put(b"stale", "image/png").await.is_err());
+    assert!(back.read(&name).await.is_err());
     assert_eq!(
         ImageReader::open(&main, &home, root)
             .await?
-            .read(&new)?
+            .read(&new)
+            .await?
             .unwrap(),
         bytes
     );
@@ -170,7 +185,7 @@ async fn wrong_bytes_refuse_move_or_read() -> Result<()> {
     change(&main, &home, root, true).await?;
     let reader = ImageReader::open(&main, &home, root).await?;
     fs::write(root.join("objects").join(hash), b"wrong")?;
-    assert!(reader.read(&name).is_err());
+    assert!(reader.read(&name).await.is_err());
     assert!(ImageReader::open(&main, &home, root).await.is_err());
     Ok(())
 }
@@ -239,7 +254,7 @@ async fn crash_each_step_in_either_direction() -> Result<()> {
                     change(&main, &home, root, true).await?;
                     let mut reader = ImageReader::open(&main, &home, root).await?;
                     reader.writes = &[IMAGES];
-                    reader.put(b"new", "image/jpeg")?;
+                    reader.put(b"new", "image/jpeg").await?;
                 }
             }
             let output = Command::new(std::env::current_exe()?)
@@ -283,16 +298,16 @@ async fn crash_each_step_in_either_direction() -> Result<()> {
             assert_eq!(opened.in_home(), active, "{point}");
             let new = format!("{}.jpg", hex_sha256(b"new"));
             if !forward {
-                assert_eq!(opened.read(&new)?.unwrap(), b"new");
+                assert_eq!(opened.read(&new).await?.unwrap(), b"new");
             }
             change(&main, &home, root, forward).await.context(point)?;
             let retried = ImageReader::open(&main, &home, root).await?;
             assert_eq!(retried.in_home(), forward, "{point}");
             if !forward {
-                assert_eq!(retried.read(&new)?.unwrap(), b"new");
+                assert_eq!(retried.read(&new).await?.unwrap(), b"new");
             }
             let name = format!("{}.png", hex_sha256(b"old"));
-            assert_eq!(retried.read(&name)?.unwrap(), b"old");
+            assert_eq!(retried.read(&name).await?.unwrap(), b"old");
             assert_eq!(fs::read_dir(root.join("artifacts"))?.count(), 1);
         }
     }
@@ -336,7 +351,7 @@ async fn failed_return_keeps_its_generation_and_reuses_checked_files() -> Result
     change(&main, &home, root, true).await?;
     let mut reader = ImageReader::open(&main, &home, root).await?;
     reader.writes = &[IMAGES];
-    reader.put(b"only copy", "image/png")?;
+    reader.put(b"only copy", "image/png").await?;
     let name = format!("{}.png", hex_sha256(b"only copy"));
     let id = reader
         .mark
@@ -350,7 +365,7 @@ async fn failed_return_keeps_its_generation_and_reuses_checked_files() -> Result
     assert!(change(&main, &home, root, false).await.is_err());
     let reopened = ImageReader::open(&main, &home, root).await?;
     assert!(reopened.in_home());
-    assert_eq!(reopened.read(&name)?.unwrap(), b"only copy");
+    assert_eq!(reopened.read(&name).await?.unwrap(), b"only copy");
     assert_eq!(fs::read(partial.join(&name))?, b"wrong");
     fs::write(partial.join(&name), b"only copy")?;
     let result = crate::store::preferences::faults::failing_at(
@@ -366,7 +381,7 @@ async fn failed_return_keeps_its_generation_and_reuses_checked_files() -> Result
     change(&main, &home, root, false).await?;
     let back = ImageReader::open(&main, &home, root).await?;
     assert!(!back.in_home());
-    assert_eq!(back.read(&name)?.unwrap(), b"only copy");
+    assert_eq!(back.read(&name).await?.unwrap(), b"only copy");
     Ok(())
 }
 
@@ -517,12 +532,12 @@ async fn older_main_needs_an_exact_choice_and_keeps_a_copy_of_the_bytes() -> Res
             change(&main, &home, root, true).await?;
             let mut reader = ImageReader::open(&main, &home, root).await?;
             reader.writes = &[IMAGES];
-            reader.put(b"home", "image/jpeg")?;
+            reader.put(b"home", "image/jpeg").await?;
             let older = connect(root, "older").await?;
             assert!(ImageReader::open(&older, &home, root).await.is_err());
             let shown = ImageReader::doubt(&older).await?.unwrap();
             assert_eq!(shown["main"]["loses"]["images"][0], only);
-            reader.put(b"later", "image/png")?;
+            reader.put(b"later", "image/png").await?;
             assert!(
                 ImageReader::settle(&older, keep, shown["accept"].as_str().unwrap())
                     .await
@@ -543,7 +558,7 @@ async fn older_main_needs_an_exact_choice_and_keeps_a_copy_of_the_bytes() -> Res
         let reopened = ImageReader::open(&older, &home, root).await?;
         assert!(ImageReader::doubt(&older).await?.is_none());
         assert_eq!(reopened.in_home(), keep == Keep::Home);
-        assert_eq!(reopened.read(&only)?.is_some(), keep == Keep::Home);
+        assert_eq!(reopened.read(&only).await?.is_some(), keep == Keep::Home);
         change(&older, &home, root, keep == Keep::Main).await?;
     }
     Ok(())
@@ -606,9 +621,77 @@ async fn older_empty_home_requires_a_recorded_main_choice() -> Result<()> {
     assert!(!reopened.in_home());
     assert!(
         reopened
-            .read(&format!("{}.png", hex_sha256(b"main")))?
+            .read(&format!("{}.png", hex_sha256(b"main")))
+            .await?
             .is_some()
     );
     assert!(main.last_choice::<Images>().await?.is_some());
+    Ok(())
+}
+
+#[tokio::test]
+async fn restored_home_with_the_same_image_generation_needs_a_choice() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let name = format!("{}.png", hex_sha256(b"kept"));
+    {
+        let main = setup(root).await?;
+        let home = ledger(root)?;
+        change(&main, &home, root, true).await?;
+        let mut reader = ImageReader::open(&main, &home, root).await?;
+        reader.writes = &[IMAGES];
+        reader.put(b"kept", "image/png").await?;
+    }
+    Connection::open(root.join("home.sqlite3"))?.execute_batch(
+        "CREATE TABLE snapshot_origin(id TEXT NOT NULL, taken_at_ms INTEGER NOT NULL);
+         INSERT INTO snapshot_origin VALUES('restored',1);",
+    )?;
+    let main = connect(root, "main").await?;
+    main.origins().locate(root.to_owned());
+    let home = Ledger::start(HomeWriter::open_observed(
+        root,
+        10,
+        1024,
+        Startup::Live,
+        RecoveryEvidence {
+            deleted: &[],
+            revoked: &[],
+        },
+        Some(main.origins()),
+    )?);
+    assert!(ImageReader::open(&main, &home, root).await.is_err());
+    let shown = ImageReader::doubt(&main).await?.unwrap();
+    ImageReader::settle(
+        &main,
+        ledger_place::Keep::Home,
+        shown["accept"].as_str().unwrap(),
+    )
+    .await?;
+    let reader = ImageReader::open(&main, &home, root).await?;
+    assert_eq!(reader.read(&name).await?.unwrap(), b"kept");
+    Ok(())
+}
+
+#[tokio::test]
+async fn contradictory_return_witness_stops_an_open_image_handle() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let main = setup(root).await?;
+    let home = ledger(root)?;
+    change(&main, &home, root, true).await?;
+    let mut reader = ImageReader::open(&main, &home, root).await?;
+    reader.writes = &[IMAGES];
+    reader.put(b"old", "image/png").await?;
+    Connection::open(root.join("home.sqlite3"))?.execute(
+        "INSERT INTO core_images_returned SELECT singleton,generation FROM core_images_moved",
+        [],
+    )?;
+    assert!(
+        reader
+            .read(&format!("{}.png", hex_sha256(b"old")))
+            .await
+            .is_err()
+    );
+    assert!(reader.put(b"new", "image/png").await.is_err());
     Ok(())
 }

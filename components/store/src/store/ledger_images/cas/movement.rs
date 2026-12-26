@@ -286,20 +286,21 @@ impl Domain for Images {
 }
 
 impl Images {
-    async fn prepare_return(store: &Store) -> Result<()> {
-        let ledger = Self::place(store)
-            .opened()
-            .context("missing image ledger")?;
-        let old = store.artifacts().root;
-        tokio::task::spawn_blocking(move || {
-            let (id, rows) = ledger.read(|db| {
-                let tx = db.unchecked_transaction()?;
+    async fn prepare_return(store: &Store, reader: &ImageReader) -> Result<()> {
+        let home = reader.home.as_ref().context("missing image Home")?;
+        let (id, rows) = home
+            .read::<Self, _>(|db| {
+                no_return(db)?;
                 let id: String =
-                    tx.query_row("SELECT generation FROM core_images_moved", [], |row| {
+                    db.query_row("SELECT generation FROM core_images_moved", [], |row| {
                         row.get(0)
                     })?;
-                Ok((id, Self::read(&tx)?))
-            })?;
+                Ok((id, Self::read(db)?))
+            })
+            .await?;
+        let ledger = reader.ledger.clone();
+        let old = store.artifacts().root;
+        tokio::task::spawn_blocking(move || {
             let path = returned(&old, &id)?;
             let existing = match fs::create_dir(&path) {
                 Ok(()) => Vec::new(),
@@ -421,7 +422,8 @@ impl ImageReader {
         } else {
             Pointer::default()
         };
-        let in_home = store.place_of::<Images>().await == DomainPlace::Home;
+        let home = store.stay::<Images>().await?.home().cloned();
+        let in_home = home.is_some();
         let expected = if in_home {
             store.moved_mark::<Images>().await?
         } else {
@@ -434,28 +436,33 @@ impl ImageReader {
             anyhow::bail!("image generations disagree");
         }
         let reader = ledger.clone();
-        let mark = tokio::task::spawn_blocking(move || {
-            reader.read(|db| {
-                let tx = db.unchecked_transaction()?;
-                let found = place(&tx)?;
-                ensure!(found == expected, "image generation changed");
-                if found.is_some() {
-                    ensure!(
-                        ledger_format::required_reader(&tx)? >= Some(IMAGES),
-                        "missing image format"
-                    );
+        let inspect = move |db: &Connection| {
+            let found = place(db)?;
+            ensure!(found == expected, "image generation changed");
+            if found.is_some() {
+                ensure!(
+                    ledger_format::required_reader(db)? >= Some(IMAGES),
+                    "missing image format"
+                );
+            }
+            if in_home {
+                for hash in Images::read(db)?.names.values() {
+                    reader.cas().read(hash)?;
                 }
-                if found.as_ref().is_some_and(|m| m.starts_with("moved:")) {
-                    for hash in Images::read(&tx)?.names.values() {
-                        reader.cas().read(hash)?;
-                    }
-                } else {
-                    ensure!(holders(&tx)?.is_empty(), "unowned image holders");
-                }
-                Ok(found)
+            } else {
+                ensure!(holders(db)?.is_empty(), "unowned image holders");
+            }
+            Ok(found)
+        };
+        let mark = if let Some(owner) = &home {
+            owner.read::<Images, _>(inspect).await?
+        } else {
+            let ledger = ledger.clone();
+            tokio::task::spawn_blocking(move || {
+                ledger.read(|db| inspect(&*db.unchecked_transaction()?))
             })
-        })
-        .await??;
+            .await??
+        };
         let directory = if in_home {
             store.artifacts().root
         } else {
@@ -467,6 +474,7 @@ impl ImageReader {
         );
         Ok(Self {
             ledger: ledger.clone(),
+            home,
             directory,
             legacy: store.artifacts().root,
             mark,
@@ -526,7 +534,7 @@ impl ImageReader {
                 .await
         } else {
             let returning = store.go_back::<Images>().await?;
-            Images::prepare_return(store).await?;
+            Images::prepare_return(store, &current).await?;
             store
                 .return_together(vec![returning], ledger, Box::new(|_| Ok(())))
                 .await
