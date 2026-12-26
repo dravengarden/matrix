@@ -231,24 +231,35 @@ pub async fn recover_widget(
     cmid: String,
 ) -> bool {
     let session = admission.session_id();
-    let Some(movement) = admission.movement() else { return false };
+    let Some(movement) = admission.movement() else {
+        return false;
+    };
     if !state.hub.is_actor_session(session)
         || crate::agent_model::is_reserved_call_notice_cmid(&cmid)
         || fence_refusal(state, session).is_some()
     {
         return false;
     }
-    let Some(actors) = state.session_maintenance.commands.actors() else { return false };
-    let client = Client { state, caller: &RequestCaller::Person, session, cmid: Some(&cmid) };
+    let Some(actors) = state.session_maintenance.commands.actors() else {
+        return false;
+    };
+    let client = Client {
+        state,
+        caller: &RequestCaller::Person,
+        session,
+        cmid: Some(&cmid),
+    };
     let item = client.item(&client.op("submit"));
-    let answer = actors.deliver_widget(actor_commands::RecoveredClick {
-        session: session.to_owned(),
-        movement: movement.to_owned(),
-        admitted: admission.generation(),
-        cmid,
-        message,
-        item,
-    }).await;
+    let answer = actors
+        .deliver_widget(actor_commands::RecoveredClick {
+            session: session.to_owned(),
+            movement: movement.to_owned(),
+            admitted: admission.generation(),
+            cmid,
+            message,
+            item,
+        })
+        .await;
     matches!(answer, Answer::Done { .. } | Answer::Repeated { .. })
 }
 

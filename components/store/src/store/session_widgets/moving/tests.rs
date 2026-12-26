@@ -604,9 +604,11 @@ async fn retire_child() -> Result<()> {
     };
     let h = Host::open(Path::new(&dir)).await?;
     assert_eq!(h.start().await?, DomainPlace::Home);
-    h.ledger.core::<WidgetTables, _>(WriteClass::Control, |tx| {
-        home::retire(tx, "a", "one", &["c".to_owned()])
-    }).await?;
+    h.ledger
+        .core::<WidgetTables, _>(WriteClass::Control, |tx| {
+            home::retire(tx, "a", "one", &["c".to_owned()])
+        })
+        .await?;
     crate::store::preferences::faults::hit("after widget retirement")
 }
 
@@ -646,16 +648,26 @@ async fn notice_delivery_settles_clicks_at_their_owner() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let h = Host::open(dir.path()).await?;
         h.seed().await?;
-        h.db.execute("UPDATE session_widget_interactions SET cmid='widget-c' WHERE cmid='c'", [])?;
+        h.db.execute(
+            "UPDATE session_widget_interactions SET cmid='widget-c' WHERE cmid='c'",
+            [],
+        )?;
         if moved {
             h.take().await?;
         }
-        let queue = [serde_json::from_value(json!({"id":"q","cmid":"widget-c","text":"yes"}))?];
-        h.store.update_pending_with_notice_ops("a", &queue, &[], &[], &[], &[]).await?;
-        let settled = || h.db.query_row(
-            "SELECT delivery_settled FROM session_widget_interactions WHERE cmid='widget-c'",
-            [], |row| row.get::<_,bool>(0),
-        );
+        let queue = [serde_json::from_value(
+            json!({"id":"q","cmid":"widget-c","text":"yes"}),
+        )?];
+        h.store
+            .update_pending_with_notice_ops("a", &queue, &[], &[], &[], &[])
+            .await?;
+        let settled = || {
+            h.db.query_row(
+                "SELECT delivery_settled FROM session_widget_interactions WHERE cmid='widget-c'",
+                [],
+                |row| row.get::<_, bool>(0),
+            )
+        };
         assert_eq!(settled()?, !moved);
         if moved {
             h.ledger.read(|db| {
@@ -680,15 +692,21 @@ async fn home_images_survive_and_damage_holds_only_one_session() -> Result<()> {
         let body = json!({"image":format!("/api/artifacts/{name}"),"text":"b".repeat(5000)});
         let cas = h.ledger.cas().clone();
         let object = Body::stage(&cas, body.to_string())?;
-        h.ledger.core::<WidgetTables, _>(WriteClass::Control, move |tx| {
-            home::publish(tx, &cas, ("b", 0), "two", object, 9)?;
-            Ok(())
-        }).await?;
+        h.ledger
+            .core::<WidgetTables, _>(WriteClass::Control, move |tx| {
+                home::publish(tx, &cas, ("b", 0), "two", object, 9)?;
+                Ok(())
+            })
+            .await?;
         let mut images = std::collections::HashSet::new();
         h.store.home_widget_images(&mut images).await?;
         assert!(images.contains(&name));
         let digest: String = h.ledger.read(|db| {
-            Ok(db.query_row("SELECT object FROM core_widgets_documents WHERE widget_id='one'", [], |r| r.get(0))?)
+            Ok(db.query_row(
+                "SELECT object FROM core_widgets_documents WHERE widget_id='one'",
+                [],
+                |r| r.get(0),
+            )?)
         })?;
         let path = h.home.join("objects").join(digest);
         if damaged {

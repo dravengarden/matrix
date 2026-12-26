@@ -2,7 +2,12 @@
 //! ordinary user prompt; this table only remembers which input, revision and
 //! option labels it answered, keyed by that prompt's client message id.
 use super::super::{StorageBackend, Store};
-use super::{StoredWidget, home::{self, WidgetTables}, moving, order::WidgetAdmission};
+use super::{
+    StoredWidget,
+    home::{self, WidgetTables},
+    moving,
+    order::WidgetAdmission,
+};
 use crate::store::observed_sql as sql;
 use crate::store::transcripts::Find;
 use anyhow::Result;
@@ -124,14 +129,19 @@ impl Store {
             let session = write.session_id().to_owned();
             let admitted = write.generation();
             let id = cmid.to_owned();
-            return owner.read::<WidgetTables, _>(move |db| {
-                let current: String = db.query_row("SELECT generation FROM core_widgets_moved", [], |row| row.get(0))?;
-                if movement.as_ref() != Some(&current) {
-                    return Ok(false);
-                }
-                home::check_documents(db, &moving::cas(db)?, &session)?;
-                home::deliverable(db, &session, admitted, &id)
-            }).await;
+            return owner
+                .read::<WidgetTables, _>(move |db| {
+                    let current: String =
+                        db.query_row("SELECT generation FROM core_widgets_moved", [], |row| {
+                            row.get(0)
+                        })?;
+                    if movement.as_ref() != Some(&current) {
+                        return Ok(false);
+                    }
+                    home::check_documents(db, &moving::cas(db)?, &session)?;
+                    home::deliverable(db, &session, admitted, &id)
+                })
+                .await;
         }
         if movement.is_some() {
             return Ok(false);
@@ -211,10 +221,15 @@ impl Store {
     ) -> Result<Vec<(super::order::WidgetAdmission, String, String)>> {
         let stay = self.stay::<WidgetTables>().await?;
         if let Some(owner) = stay.home() {
-            let (movement, clicks) = owner.read::<WidgetTables, _>(move |db| {
-                let movement: String = db.query_row("SELECT generation FROM core_widgets_moved", [], |row| row.get(0))?;
-                Ok((movement, home::undelivered(db, since_ms)?))
-            }).await?;
+            let (movement, clicks) = owner
+                .read::<WidgetTables, _>(move |db| {
+                    let movement: String =
+                        db.query_row("SELECT generation FROM core_widgets_moved", [], |row| {
+                            row.get(0)
+                        })?;
+                    Ok((movement, home::undelivered(db, since_ms)?))
+                })
+                .await?;
             let mut pending = Vec::new();
             for click in clicks {
                 if self.prompt_echoed(&click.session, &click.cmid).await? {

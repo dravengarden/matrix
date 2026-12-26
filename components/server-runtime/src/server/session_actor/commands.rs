@@ -212,10 +212,17 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> ActorCommands for
         Box::pin(self.ask(command))
     }
 
-    fn deliver_widget(&self, click: crate::server::actor_commands::RecoveredClick) -> BoxFuture<'_, Answer> {
+    fn deliver_widget(
+        &self,
+        click: crate::server::actor_commands::RecoveredClick,
+    ) -> BoxFuture<'_, Answer> {
         Box::pin(async move {
             use super::widgets::{Action, Write};
-            let ActorFacts { open, unread, context } = self.hub.actor_facts(&click.session);
+            let ActorFacts {
+                open,
+                unread,
+                context,
+            } = self.hub.actor_facts(&click.session);
             let op = format!("widget/{}/{}", click.movement, click.cmid);
             let write = Write {
                 movement: click.movement,
@@ -229,7 +236,8 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> ActorCommands for
                     context,
                 },
             };
-            self.answer(click.session, op, Command::Widget(Box::new(write))).await
+            self.answer(click.session, op, Command::Widget(Box::new(write)))
+                .await
         })
     }
 

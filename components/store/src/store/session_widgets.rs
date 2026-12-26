@@ -500,9 +500,9 @@ impl Store {
     ) -> Result<()> {
         let stay = self.stay::<home::WidgetTables>().await?;
         if let Some(owner) = stay.home() {
-            let documents = owner.read::<home::WidgetTables, _>(|db| {
-                home::live_documents(db, &moving::cas(db)?)
-            }).await?;
+            let documents = owner
+                .read::<home::WidgetTables, _>(|db| home::live_documents(db, &moving::cas(db)?))
+                .await?;
             for document in documents {
                 collect_document_references(&document, referenced);
             }

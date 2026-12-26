@@ -16,8 +16,8 @@ use crate::store::notices::{
     reads as rows,
 };
 use crate::store::observed_sql as sql;
-use crate::store::tasks::steps::Step;
 use crate::store::session_widgets::delivery::Delivery as WidgetDelivery;
+use crate::store::tasks::steps::Step;
 use crate::store::transcript_steps::Claim;
 use crate::store::transcripts::Within;
 use anyhow::{Context as _, ensure};

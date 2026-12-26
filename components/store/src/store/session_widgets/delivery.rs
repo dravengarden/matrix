@@ -21,12 +21,19 @@ impl<'a> Delivery<'a> {
         drafts: &[QueuedMessage],
         retired: &[String],
     ) -> Result<Self> {
-        let clicks: Vec<_> = queue.iter().chain(drafts)
+        let clicks: Vec<_> = queue
+            .iter()
+            .chain(drafts)
             .filter_map(|row| row.cmid.as_ref())
             .chain(retired)
             .filter(|id| id.starts_with("widget-"))
-            .cloned().collect();
-        let owner = if clicks.is_empty() { None } else { Some(store.stay::<WidgetTables>().await?) };
+            .cloned()
+            .collect();
+        let owner = if clicks.is_empty() {
+            None
+        } else {
+            Some(store.stay::<WidgetTables>().await?)
+        };
         Ok(Self { owner, clicks })
     }
 
@@ -41,12 +48,14 @@ impl<'a> Delivery<'a> {
     pub(in crate::store) async fn committed(self, session: &str, applied: bool) -> Result<bool> {
         if applied && let Some(owner) = self.owner.as_ref().and_then(Stay::home) {
             let session = session.to_owned();
-            owner.write::<WidgetTables, _>(move |tx| {
-                for cmid in self.clicks {
-                    home::settle(tx, &session, &cmid)?;
-                }
-                Ok(())
-            }).await?;
+            owner
+                .write::<WidgetTables, _>(move |tx| {
+                    for cmid in self.clicks {
+                        home::settle(tx, &session, &cmid)?;
+                    }
+                    Ok(())
+                })
+                .await?;
         }
         Ok(applied)
     }
