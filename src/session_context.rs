@@ -249,6 +249,13 @@ pub struct Returned {
     pub content: Vec<serde_json::Value>,
 }
 
+/// A returned message retained across a restore choice. This is never a send.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecoveredHandoff {
+    pub operation: String,
+    pub returned: Returned,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StagedAgent {
     /// Replay compares the original selector. Execution always uses id and revision.
@@ -280,6 +287,8 @@ pub struct Context {
     pub applied_revision: u64,
     #[serde(default)]
     pub delivery: Option<Delivery>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recovered_handoffs: Vec<RecoveredHandoff>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub injection: Option<Injection>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -481,30 +490,39 @@ pub fn read(hub: &crate::core::Hub, id: &str) -> Result<Context, String> {
                 .map_err(|_| "Session context is unreadable; no agent was changed".to_owned())
         },
     )?;
-    if context.applied_revision > context.revision
-        || validate_sources(&context.sources).is_err()
-        || context.delivery.as_ref().is_some_and(|delivery| {
-            !matches!(
-                delivery.state.as_str(),
-                "preparing" | "accepted" | "failed" | "unknown" | "cancelled"
-            )
-        })
-    {
-        return Err(
-            "Session context has an invalid revision or receipt; no agent was changed".into(),
-        );
-    }
+    context.validate()?;
     Ok(context)
 }
 
-pub fn pending(hub: &crate::core::Hub, id: &str) -> bool {
-    read(hub, id).map_or(true, |context| {
-        context.revision != context.applied_revision
-            || context
+impl Context {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.applied_revision > self.revision
+            || validate_sources(&self.sources).is_err()
+            || self.delivery.as_ref().is_some_and(|delivery| {
+                !matches!(
+                    delivery.state.as_str(),
+                    "preparing" | "accepted" | "failed" | "unknown" | "cancelled"
+                )
+            })
+        {
+            return Err(
+                "Session context has an invalid revision or receipt; no agent was changed".into(),
+            );
+        }
+        Ok(())
+    }
+
+    pub fn pending(&self) -> bool {
+        self.revision != self.applied_revision
+            || self
                 .delivery
                 .as_ref()
                 .is_some_and(|delivery| matches!(delivery.state.as_str(), "preparing" | "unknown"))
-    })
+    }
+}
+
+pub fn pending(hub: &crate::core::Hub, id: &str) -> bool {
+    read(hub, id).map_or(true, |context| context.pending())
 }
 
 /// Queue admission uses the same fence as dispatch, without reading sessions
@@ -562,7 +580,7 @@ pub fn renewal_preamble(hub: &crate::core::Hub, id: &str) -> Option<String> {
 }
 
 /// The preamble text of a renewal record, pending or not.
-fn renewal_text(id: &str, rollover: &crate::context_rollover::Rollover) -> String {
+pub(crate) fn renewal_text(id: &str, rollover: &crate::context_rollover::Rollover) -> String {
     let source = serde_json::to_string(&[Source {
         session_id: id.to_owned(),
         before: rollover.before,

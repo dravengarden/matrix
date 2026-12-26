@@ -76,6 +76,7 @@ pub mod automations;
 pub mod background_commands;
 mod browser_devices;
 mod by_session;
+pub use by_session::{Stay as SessionStay, session_context_home};
 mod cardea_operations;
 pub mod child_capacity;
 mod context_start;

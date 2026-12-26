@@ -104,6 +104,8 @@ pub const QUOTA_ADMISSION: u32 = 1023;
 /// - Bound the work in `ImageReader::open`. It currently reads and hashes every
 ///   image at each start.
 pub const IMAGES: u32 = 1024;
+/// Fork and context receipts, in the same move as the session binding.
+pub const SESSION_CONTEXT: u32 = 1027;
 /// Frozen Supply and Portolan rows, each with its own move generation.
 pub const SUPPLY_PORTOLAN: u32 = 1030;
 /// Everything that writes notices.
@@ -141,6 +143,7 @@ const KINDS: &[u32] = &[
     OBSERVATIONS,
     QUOTA_ADMISSION,
     IMAGES,
+    SESSION_CONTEXT,
     SUPPLY_PORTOLAN,
 ];
 

@@ -1896,12 +1896,20 @@
     "main:update:background_commands:SqliteStorage::confirm_background_command_cleanup:feb76b8e72cabc0f": 1
   },
   "components/store/src/store/by_session.rs": {
+    "call:purge_main": 1,
     "call:write_main": 1,
     "ordering:sessions": 2,
     "main:drop trigger if exists:{trigger}:fence:84e2c2eaaebabc73": 1,
     "main:create trigger:{trigger}:fence:d174336e9785184f": 1,
     "main:create trigger:{text}:fence:c55103ccf4120110": 1,
     "main:drop trigger if exists:{named}:fence:e51bf9639fece36a": 1
+  },
+  "components/store/src/store/by_session/session_context_home.rs": {
+    "call:write_main": 1,
+    "sql:delete_from:settings": 1,
+    "sql:insert_into:settings": 1,
+    "main:delete from:settings:ContextTables::write_main:96ada9da35d0665e": 1,
+    "main:insert into:settings:ContextTables::write_main:c61e5242965f5559": 1
   },
   "components/store/src/store/by_session/settle.rs": {
     "call:write_main": 1
@@ -4353,6 +4361,9 @@
     "ordering:sessions": 7,
     "ordering:settings": 1,
     "setting:SESSION_CONTINUED_FROM_PREFIX": 1
+  },
+  "src/core/session_continuation/home.rs": {
+    "call:replace_context": 1
   },
   "src/core/session_fork.rs": {
     "call:set_forked_from": 1,

@@ -32,6 +32,7 @@ use crate::{
     ledger_format,
 };
 
+pub mod session_context_home;
 mod settle;
 
 #[cfg(test)]
@@ -69,6 +70,14 @@ pub(in crate::store) trait SessionDomain: CoreTables {
         session: &str,
         rows: &Self::Rows,
     ) -> impl Future<Output = Result<()>> + Send;
+    /// Main rows without a cascading foreign key need explicit cleanup
+    /// in the transaction removing the marks of a confirmed purge.
+    fn purge_main(
+        _db: &mut sqlx::SqliteConnection,
+        _session: &str,
+    ) -> impl Future<Output = Result<()>> + Send {
+        std::future::ready(Ok(()))
+    }
     /// Every row of the ledger, sorted.
     fn read(db: &Connection, session: &str) -> Result<Self::Rows>;
     /// The ledger has none of the session yet.
@@ -134,12 +143,47 @@ impl BySession {
 }
 
 /// Every session stays where it is, in all these parts.
-pub(in crate::store) struct Stay<'a> {
+pub struct Stay<'a> {
     store: &'a Store,
     _turn: tokio::sync::RwLockReadGuard<'a, ()>,
 }
 
 impl Stay<'_> {
+    /// An index can identify a destination before we have a session handle.
+    /// Select only its ID. The caller must still resolve ownership with
+    /// `side_of` and read the receipt through the resulting handle.
+    async fn indexed_session<D: SessionDomain>(
+        &self,
+        table: &'static str,
+        query: &'static str,
+        key: [String; 2],
+    ) -> Result<Option<String>> {
+        let ledger = self.store.by_session::<D>()?.0.clone();
+        let home = self
+            .store
+            .moved
+            .directory
+            .get()
+            .context("the Home is not open")?
+            .clone();
+        spawn_blocking(move || {
+            ledger.read(|db| {
+                let tx = db.unchecked_transaction()?;
+                // Even a miss must come from the current file. Per-session
+                // restore epochs are checked on the matching handles below.
+                ensure!(
+                    !ledger_restored_since(&tx, &home, recorded_restore(&tx)?)?,
+                    "{OLDER_COPY}"
+                );
+                if !has_table(&tx, table)? {
+                    return Ok(None);
+                }
+                Ok(tx.query_row(query, key, |row| row.get(0)).optional()?)
+            })
+        })
+        .await?
+    }
+
     /// The rows in the ledger, or `None` if the main Store has the session.
     ///
     /// # Errors
@@ -346,7 +390,6 @@ impl<D: SessionDomain> Here<D> {
     ///
     /// # Errors
     /// When this ledger does not have the session any more. The whole commit has to fail.
-    #[cfg_attr(not(test), expect(dead_code, reason = "comes with the first part"))]
     pub(in crate::store) fn within<'a, T: CoreTables>(
         &self,
         tx: &CoreTx<'a, T>,
@@ -523,7 +566,7 @@ impl Store {
     /// Nobody moves a session, or chooses for one, as long as this lives. Take it once for
     /// an operation and ask it for every part: a second one in the same task waits for a
     /// move that waits for the first, for ever.
-    pub(in crate::store) async fn sessions_stay(&self) -> Stay<'_> {
+    pub async fn sessions_stay(&self) -> Stay<'_> {
         Stay {
             store: self,
             _turn: self.moved.by_session.turn.read().await,
@@ -583,9 +626,8 @@ impl Store {
     }
 
     /// The last thing of a purge, once the ledger has nothing of these sessions.
-    pub(in crate::store) async fn forget_session_marks(
+    pub(in crate::store) async fn forget_session_marks<D: SessionDomain>(
         &self,
-        domain: &str,
         sessions: &BTreeSet<String>,
     ) -> Result<()> {
         let StorageBackend::Sqlite(db) = &self.backend else {
@@ -593,8 +635,9 @@ impl Store {
         };
         let mut tx = sql::immediate(&db.pool, "by_session::purge").await?;
         for session in sessions {
-            put_mark(&mut tx, &format!("{domain}:{session}"), None).await?;
-            put_mark(&mut tx, &format!("choice:{domain}:{session}"), None).await?;
+            put_mark(&mut tx, &name::<D>(session), None).await?;
+            put_mark(&mut tx, &choice::<D>(session), None).await?;
+            D::purge_main(&mut tx, session).await?;
         }
         sql::commit(tx).await?;
         Ok(())
