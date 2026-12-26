@@ -1,6 +1,6 @@
 use super::*;
 
-fn fixture() -> (UsageSnapshot, Vec<PluginUsageSpec>) {
+pub(super) fn fixture() -> (UsageSnapshot, Vec<PluginUsageSpec>) {
     let bindings = ["future-account", "not-collected"]
         .into_iter()
         .map(|account| {

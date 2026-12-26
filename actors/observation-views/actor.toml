@@ -1,0 +1,7 @@
+name = "observation-views"
+language = "typescript"
+prefix = "observation-views:"
+spec = "chg-swqe90"
+capabilities = ["read"]
+receives = []
+hot_update = false

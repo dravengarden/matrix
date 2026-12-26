@@ -1,0 +1,50 @@
+{
+  "actorId": "observation-views:sample",
+  "initialState": null,
+  "turns": [
+    {
+      "nowMs": 1,
+      "opId": "page",
+      "input": {
+        "facts": [
+          {
+            "tag": "page",
+            "data": "[1,2]",
+            "args": {
+              "limit": 1
+            }
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "page",
+            "value": {
+              "path": "",
+              "kind": "array",
+              "describe": false,
+              "data": "[1]",
+              "range": {
+                "offset": 0,
+                "next": 1,
+                "total": 2
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 2,
+      "opId": "bad",
+      "input": {
+        "facts": [
+          {}
+        ]
+      },
+      "expect": "refuse"
+    }
+  ]
+}
