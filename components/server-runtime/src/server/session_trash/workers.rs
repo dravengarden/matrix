@@ -50,9 +50,11 @@ impl Removed {
         let id = &meta.id;
         let machine = &meta.machine_id;
         let runtime = state.runtime_router.runtime(machine);
-        if state.hub.delivery_hold(id).is_some()
+        // An actor records the deletion request and shows the delivery hold
+        // while returning. Check again on the Hub before claiming its row.
+        if (!state.hub.is_actor_session(id) && state.hub.delivery_hold(id).is_some())
             || state.hub.waits_for_person(id)
-            || state.hub.misses_output(id)
+            || (state.hub.misses_output(id) && !state.hub.output_is_abandoned(id))
         {
             return Err(
                 "The session is on hold or still has unsaved output. Keep it in Trash.".into(),
