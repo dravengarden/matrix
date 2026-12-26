@@ -263,6 +263,7 @@ const RESTORED: Restored<MachineTables> = Restored {
         )?;
         Ok(())
     },
+    also_reads: &[],
     with: || (),
 };
 

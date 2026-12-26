@@ -519,6 +519,7 @@ const BLOCKED_LATER: Restored<HoldTables> = Restored {
         tx.execute(blocked, [])?;
         Ok(())
     },
+    also_reads: &[],
     with: <<HoldTables as Settle>::With>::none,
 };
 

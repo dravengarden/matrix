@@ -152,6 +152,7 @@ impl Store {
             "{} are not in the ledger",
             D::NAME
         );
+        self.fence::<D>().await?;
         Ok(Returning {
             permanent: D::PERMANENT_KEYS,
             name: D::NAME,

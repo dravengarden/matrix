@@ -5,14 +5,23 @@ use rusqlite::params;
 use serde_json::{Value, json};
 
 use super::{
-    choice_tests::{Restored, a_choice_always_works, move_out, restored, settle, start},
+    choice_tests::{
+        Restored, a_choice_always_works, every_table_has_a_fence, move_out, restored, settle, start,
+    },
     *,
 };
 use crate::{
     session_rows::{self, SessionTables},
     store::{
+        account_controls::ledger::HoldTables,
+        agents::home::rows::CatalogTables,
         fixtures::session,
+        machines::ledger::MachineTables,
+        managed_calls::ledger::CallTables,
+        notices::{ledger::NoticeTables, watches::WatchTables},
         session_lineage::purge_list::{self, SessionRows},
+        tasks::TaskTables,
+        workflows::ledger::WorkflowTables,
     },
 };
 
@@ -181,12 +190,78 @@ const RESTORED: Restored<ModelTables> = Restored {
         tx.execute(ended, [])?;
         Ok(())
     },
+    also_reads: &[],
     with: || false,
 };
 
 #[tokio::test]
 async fn a_person_can_always_choose_one_side() {
     a_choice_always_works(&RESTORED).await;
+}
+
+/// Every one with a generation, that has no test of its own with `a_choice_always_works`.
+#[tokio::test]
+async fn no_domain_has_forgotten_a_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let (store, _ledger) = start::<ModelTables>(dir).await;
+    every_table_has_a_fence::<CatalogTables>(dir, &store, &[]).await;
+    every_table_has_a_fence::<HoldTables>(dir, &store, &[]).await;
+    every_table_has_a_fence::<MachineTables>(dir, &store, &[]).await;
+    // Work moves together, so one part can read the tables of another. The owner of a
+    // session and how often it was cleared matter only for open work, which does not move.
+    let mut work = CallTables::main_tables();
+    work.extend(TaskTables::main_tables());
+    work.extend(WorkflowTables::main_tables());
+    work.extend(WatchTables::main_tables());
+    work.extend(NoticeTables::main_tables());
+    let mut work: Vec<_> = work.iter().map(|table| &**table).collect();
+    work.extend(["sessions", "session_widget_clears"]);
+    every_table_has_a_fence::<CallTables>(dir, &store, &work).await;
+    every_table_has_a_fence::<TaskTables>(dir, &store, &work).await;
+    every_table_has_a_fence::<WorkflowTables>(dir, &store, &work).await;
+    every_table_has_a_fence::<WatchTables>(dir, &store, &work).await;
+    every_table_has_a_fence::<NoticeTables>(dir, &store, &work).await;
+}
+
+/// The fence of another release has the same name and lets something through.
+#[tokio::test]
+async fn a_domain_does_not_move_with_another_fence() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let (store, ledger) = start::<ModelTables>(dir).await;
+    tables(&store).await.unwrap();
+    let other = "CREATE TRIGGER model_tickets_moving_delete BEFORE DELETE ON model_tickets \
+         WHEN 0 BEGIN SELECT 1; END";
+    store.execute_for_test(other).await.unwrap();
+    let refused = store.leave::<ModelTables>(&ledger).await.err().unwrap();
+    assert!(refused.to_string().contains("another fence"), "{refused}");
+    assert!(store.moved_mark::<ModelTables>().await.unwrap().is_none());
+    let remove = "DROP TRIGGER model_tickets_moving_delete";
+    store.execute_for_test(remove).await.unwrap();
+    move_out::<ModelTables>(dir, &store, &ledger).await;
+}
+
+/// The others would lose the generation of their move.
+#[tokio::test]
+async fn a_domain_without_generations_takes_no_other_along() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let (store, ledger) = start::<ModelTables>(dir).await;
+    tables(&store).await.unwrap();
+    let all = vec![
+        store.leave::<ModelTables>(&ledger).await.unwrap().unwrap(),
+        store
+            .leave::<ReceiptTables>(&ledger)
+            .await
+            .unwrap()
+            .unwrap(),
+    ];
+    let floor = dir.join("floor");
+    let moved = store.move_together(all, dir, &ledger, &floor, &[], None);
+    let refused = moved.await.unwrap_err().to_string();
+    assert!(refused.contains("generations"), "{refused}");
+    assert!(store.moved_mark::<ModelTables>().await.unwrap().is_none());
 }
 
 async fn write(ledger: &Ledger, statement: &'static str) {
@@ -235,8 +310,7 @@ async fn a_purge_goes_through_after_the_move() {
         ticket(&store, id, IDLE).await.unwrap();
     }
     store.delete_session("a").await.unwrap();
-    let fenced = store.fence_deletions::<ModelTables>(ModelTables::GUARDED);
-    fenced.await.unwrap();
+    store.fence::<ModelTables>().await.unwrap();
     let mark = store.set_moved_mark::<ModelTables>(Some(MOVING));
     mark.await.unwrap();
     // While both stores have the rows, the purge waits.

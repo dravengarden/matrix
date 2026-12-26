@@ -8,20 +8,17 @@
 //! from another line. Then nobody gets an answer from either, until a person
 //! has seen what each choice loses and has chosen. Which file was restored,
 //! `file_origin` tells.
-use super::{
-    place::Catalog,
-    rows::{Cell, Domain, StoredRow},
-};
+use super::rows::{Cell, Domain, StoredRow};
 use crate::{
-    actor_ledger::Ledger,
+    actor_ledger::CoreTx,
     store::{
-        DomainPlace, StorageBackend, Store,
+        StorageBackend, Store,
         agents::home::rows::CatalogTables,
-        ledger_place::{Home, Keep, main},
+        ledger_place::{ANOTHER_MOVE, Home, Keep, Settle, main},
         observed_sql as sql,
     },
 };
-use anyhow::{Context as _, Result, anyhow, bail, ensure};
+use anyhow::{Result, anyhow, bail, ensure};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -33,10 +30,14 @@ const CODE: &str = "catalog_differs_after_restore";
 const ADVICE: &str = "the Agents in the main Store and in the ledger are from different times. \
      Nothing starts until a person has chosen: `matrix operator home-domains` shows both";
 
+/// Why the catalog is closed. The mark can be that of the ledger's move.
+pub(super) const DIFFERS: &str =
+    "the main Store and the Home ledger have catalogs from different times";
+
 /// Agent, revision and number of sessions that are bound to it.
 type Uses = Vec<(String, i64, i64)>;
 
-fn refusal() -> anyhow::Error {
+pub(super) fn refusal() -> anyhow::Error {
     anyhow!(CODE).context(ADVICE)
 }
 
@@ -133,70 +134,128 @@ impl<'a> Side<'a> {
             .filter(|(agent, revision, _)| {
                 let key = (agent.as_str(), *revision);
                 let own = self.revisions.get(&key);
-                own.is_none()
-                    || main
-                        .revisions
-                        .get(&key)
-                        .is_some_and(|main| own != Some(main))
+                // What the main Store does not have either is not lost now.
+                let main = main.revisions.get(&key);
+                main.is_some() && own != main
             })
             .map(|(_, _, count)| count)
             .sum()
     }
+}
 
-    /// What is gone if this side goes on instead of `other`. `main` is the
-    /// side that the sessions were stored with.
-    fn loses(&self, other: &Self, main: &Self, uses: &Uses) -> Value {
-        let missing = other
-            .agents
-            .iter()
-            .filter(|(id, _)| !self.agents.contains_key(*id));
-        let older = other
-            .agents
-            .iter()
-            .filter(|(id, head)| self.agents.get(*id).is_some_and(|own| own.1 < head.1));
-        let list = |agents: &mut dyn Iterator<Item = (&(&str, &str), &(&str, i64))>| -> Vec<Value> {
-            agents
-                .map(|((_, id), (name, _))| json!({"id": id, "name": name}))
-                .collect()
-        };
-        json!({
-            "agents": list(&mut { missing }),
-            "newer_revisions_of": list(&mut { older }),
-            "rows": other.rows.difference(&self.rows).count(),
-            "bound_sessions": self.unbinds(main, uses),
-        })
+/// The Agents that `domain` lacks or has in an older revision, each once, and the rows.
+fn lost_from<'a>(joined: &Side<'_>, sides: impl Iterator<Item = Side<'a>>) -> Value {
+    let (mut missing, mut older) = (BTreeMap::new(), BTreeMap::new());
+    let mut rows = BTreeSet::new();
+    for side in sides {
+        for ((owner, id), (name, revision)) in &side.agents {
+            let shown = || json!({"id": id, "name": name});
+            match joined.agents.get(&(*owner, *id)) {
+                None => drop(missing.insert((*owner, *id), shown())),
+                Some(own) if own.1 < *revision => {
+                    older.insert((*owner, *id), shown());
+                }
+                Some(_) => {}
+            }
+        }
+        rows.extend(side.rows.difference(&joined.rows).copied());
+    }
+    json!({
+        "agents": missing.into_values().collect::<Vec<_>>(),
+        "newer_revisions_of": older.into_values().collect::<Vec<_>>(),
+        "rows": rows.len(),
+    })
+}
+
+/// The sessions of the main Store, and its catalog, which they were stored with.
+pub(in crate::store) struct Bound {
+    uses: Uses,
+    main: Domain,
+}
+
+impl Bound {
+    /// How many sessions would lose the Agent they are bound to, or find another
+    /// definition or other rights there. Never one if the main Store goes on.
+    fn unbinds(&self, joined: &Domain) -> Result<i64> {
+        let main = Side::new(&self.main)?;
+        Ok(Side::new(joined)?.unbinds(&main, &self.uses))
     }
 }
 
-impl Catalog {
-    pub(super) fn token(main: &Domain, home: &Domain) -> Result<String> {
-        let both = format!("{}{}", main.digest()?, home.digest()?);
-        Ok(crate::digest::hex_sha256(both.as_bytes()))
+/// Neither side changes: the rows of one owner belong together. So nothing of the main
+/// Store is written if it goes on.
+impl Settle for CatalogTables {
+    type With = Bound;
+
+    const AFTER: &'static str = "No session loses the Agent it is bound to, and none starts by \
+         itself. Read the Agents, and send the waiting prompts by hand.";
+
+    /// The main Store can always go on. The ledger cannot if a session of the main Store is
+    /// bound to something that it lacks.
+    fn join(kept: Domain, _other: Option<&Domain>, bound: &Bound) -> Result<Domain> {
+        let sessions = bound.unbinds(&kept)?;
+        ensure!(
+            sessions == 0,
+            "{sessions} sessions are bound to Agents that would be lost; go on with the main \
+             Store, or restore it and the ledger from the same backup"
+        );
+        Ok(kept)
+    }
+
+    fn facts(rows: &Domain) -> Value {
+        rows.len().into()
+    }
+
+    fn loses(joined: &Domain, sides: &[&Domain]) -> Value {
+        let lost = || {
+            let sides = sides.iter().map(|side| Side::new(side));
+            let sides = sides.collect::<Result<Vec<_>>>()?;
+            anyhow::Ok(lost_from(&Side::new(joined)?, sides.into_iter()))
+        };
+        // Rows of another kind, which `read` refuses.
+        lost().unwrap_or_else(|error| format!("{error:#}").into())
+    }
+
+    fn change_main(
+        _: &mut sqlx::SqliteConnection,
+        _: &Domain,
+    ) -> impl Future<Output = Result<()>> + Send {
+        std::future::ready(Err(anyhow!("a choice changes no Agent of the main Store")))
+    }
+
+    fn clear(tx: &CoreTx<'_, Self>) -> Result<()> {
+        // What the ledger owes belongs to its own rows.
+        super::rows::forget_owed(tx)?;
+        Domain::clear(tx)
+    }
+
+    /// A person has decided what `check_catalog` asks. The copy has not followed yet.
+    fn settled(store: &Store, keep: Keep) {
+        let catalog = &store.moved.catalog;
+        catalog.checked.store(keep == Keep::Home, SeqCst);
+        catalog.behind.store(keep == Keep::Home, SeqCst);
+        if keep == Keep::Main {
+            catalog.unfinished.lock().clear();
+        }
     }
 }
 
 impl Store {
     /// Before the first answer: do both belong together? Later changes of this
     /// process keep it so.
-    pub(super) async fn check_catalog(&self, home: &Arc<Home>) -> Result<()> {
+    pub(super) async fn check_catalog(&self, home: &Arc<Home>) -> Result<bool> {
         let catalog = &self.moved.catalog;
         let _turn = catalog.turn.lock().await;
         if catalog.checked.load(SeqCst) {
-            return Ok(());
-        }
-        if catalog.differs.load(SeqCst) {
-            return Err(refusal());
+            return Ok(true);
         }
         let (rows, past) = home
             .read::<CatalogTables, _>(|db| Ok((Domain::read(db)?, super::rows::past(db)?)))
             .await?;
         let main = self.main_catalog().await?;
         let positions = self.catalog_positions().await?;
-        // Another move brought the ledger's rows, so neither is an older state of the
-        // other one, also if the rows are equal.
-        let of_one_move = self.is_of_last_move::<CatalogTables>(home).await?;
-        let mut follows = of_one_move && main == rows;
-        if of_one_move && !follows && is_older(&main, &rows, &positions, &past)? {
+        let mut follows = main == rows;
+        if !follows && is_older(&main, &rows, &positions, &past)? {
             let uses = self.agent_uses().await?;
             let old = Side::new(&main)?;
             follows = Side::new(&rows)?.unbinds(&old, &uses) == 0;
@@ -205,16 +264,22 @@ impl Store {
             // The repair also notes the last write in the copy.
             catalog.behind.store(true, SeqCst);
             catalog.checked.store(true, SeqCst);
-            return Ok(());
+            return Ok(true);
         }
-        catalog.differs.store(true, SeqCst);
         tracing::error!(
             main_rows = main.len(),
             ledger_rows = rows.len(),
             files = %self.origins().report(),
             "the catalogs of the main Store and of the ledger differ; both are refused"
         );
-        Err(refusal())
+        Ok(false)
+    }
+
+    /// What a refused prompt shows if the two do not belong together. `None` if the
+    /// catalog is there, or closed for another reason.
+    pub(super) async fn catalog_refusal(&self) -> Option<anyhow::Error> {
+        let reason = self.why_closed::<CatalogTables>().await?;
+        [DIFFERS, ANOTHER_MOVE].contains(&&*reason).then(refusal)
     }
 
     async fn agent_uses(&self) -> Result<Uses> {
@@ -229,37 +294,33 @@ impl Store {
         }))
     }
 
+    async fn bound(&self) -> Result<Bound> {
+        Ok(Bound {
+            uses: self.agent_uses().await?,
+            main: self.main_catalog().await?,
+        })
+    }
+
     /// What a person has to choose from, `None` while there is nothing to
     /// choose. `accept` stands for exactly these rows.
     ///
     /// # Errors
     /// When one of the two cannot be read.
     pub async fn catalog_difference(&self) -> Result<Option<Value>> {
-        let catalog = &self.moved.catalog;
-        let place = self.catalog_domain_place().await;
-        if place == DomainPlace::Lost {
-            let main = self.main_catalog().await?;
-            return Ok(Some(json!({
-                "accept": Catalog::token(&main, &Domain::default())?,
-                "files": self.origins().report(),
-                "home": null,
-                "main": {"rows": main.len()},
-            })));
-        }
-        if place != DomainPlace::Home || !catalog.differs.load(SeqCst) {
+        if self.is_available::<CatalogTables>().await {
             return Ok(None);
         }
-        let stay = self.stay::<CatalogTables>().await?;
-        let home = stay.home().context("the catalog is not in the ledger")?;
-        let rows = home.read::<CatalogTables, _>(Domain::read).await?;
-        let (main, uses) = (self.main_catalog().await?, self.agent_uses().await?);
-        let (old, new) = (Side::new(&main)?, Side::new(&rows)?);
-        Ok(Some(json!({
-            "accept": Catalog::token(&main, &rows)?,
-            "files": self.origins().report(),
-            "home": {"rows": rows.len(), "loses": new.loses(&old, &old, &uses)},
-            "main": {"rows": main.len(), "loses": old.loses(&new, &old, &uses)},
-        })))
+        let bound = self.bound().await?;
+        let Some(mut shown) = self.doubt::<CatalogTables>(&bound).await? else {
+            return Ok(None);
+        };
+        if let Some(home) = self.rows_in_ledger::<CatalogTables>().await? {
+            // Also if it is refused because of the sessions.
+            shown["home"]["loses"] = CatalogTables::loses(&home, &[&bound.main]);
+            shown["home"]["loses"]["bound_sessions"] = bound.unbinds(&home)?.into();
+            shown["main"]["loses"]["bound_sessions"] = 0.into();
+        }
+        Ok(Some(shown))
     }
 
     /// Go on with one of two catalogs that do not belong together. `accept` is
@@ -268,49 +329,10 @@ impl Store {
     /// # Errors
     /// When the rows are not those, or a session would lose what it is bound
     /// to. Nothing has changed then.
-    pub async fn settle_catalog(&self, ledger: &Ledger, keep: Keep, accept: &str) -> Result<()> {
-        let catalog = &self.moved.catalog;
-        let difference = self
-            .catalog_difference()
-            .await?
-            .context("the catalogs do not differ")?;
-        ensure!(
-            difference["accept"] == accept,
-            "the catalogs have changed; look at them again"
-        );
-        let side = match keep {
-            Keep::Main => &difference["main"],
-            Keep::Home => &difference["home"],
-        };
-        ensure!(!side.is_null(), "the ledger has no catalog");
-        let sessions = side["loses"]["bound_sessions"].as_i64().unwrap_or(0);
-        ensure!(
-            sessions == 0,
-            "{sessions} sessions are bound to Agents that would be lost; \
-             restore the main Store and the ledger from the same backup"
-        );
-        if self.catalog_domain_place().await == DomainPlace::Lost {
-            return self.leave_lost_domain::<CatalogTables>().await;
-        }
-        if keep == Keep::Home {
-            let stay = self.stay::<CatalogTables>().await?;
-            let home = stay.home().context("the catalog is not in the ledger")?;
-            let _turn = catalog.turn.lock().await;
-            // First, so that a start after a crash goes on with this ledger or asks again.
-            self.take_generation::<CatalogTables>(home).await?;
-            Box::pin(self.repair_catalog(home)).await?;
-            catalog.checked.store(true, SeqCst);
-            catalog.differs.store(false, SeqCst);
-        } else {
-            self.fence_catalog().await?;
-            *catalog.keep_main.lock() = Some(accept.to_owned());
-            let left = Box::pin(self.refuse_ledger::<CatalogTables>(ledger)).await;
-            *catalog.keep_main.lock() = None;
-            left?;
-            catalog.unfinished.lock().clear();
-            catalog.behind.store(false, SeqCst);
-            catalog.differs.store(false, SeqCst);
-        }
+    pub async fn settle_catalog(&self, keep: Keep, accept: &str) -> Result<()> {
+        let bound = self.bound().await?;
+        Box::pin(self.settle::<CatalogTables>(keep, accept, &bound)).await?;
+        drop(Box::pin(self.catalog_copy()).await?);
         self.index_catalog_rows().await?;
         self.follow_all_defaults().await
     }

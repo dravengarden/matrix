@@ -1,5 +1,5 @@
 //! What keeps the rows of the main Store as they are, while a domain moves and after it.
-use anyhow::{Result, bail};
+use anyhow::{Result, bail, ensure};
 
 #[cfg(any(test, feature = "test-support"))]
 use super::faults;
@@ -24,6 +24,19 @@ fn guards<D: Domain>(tables: &[&str], changes: &[&str]) -> Vec<String> {
     all.map(guard).collect()
 }
 
+/// The trigger of `fence_moving`.
+fn moving<D: Domain>(table: &str, change: &str) -> String {
+    format!(
+        "CREATE TRIGGER IF NOT EXISTS {table}_moving_{} BEFORE {change} ON {table} \
+         WHEN EXISTS(SELECT 1 FROM agent_api_operations \
+             WHERE owner_user_id='{MARKS}' AND parent_session_id='' \
+             AND operation_id='{name}' AND request_hash LIKE '{MOVING}%') \
+         BEGIN SELECT RAISE(ABORT,'{name} are moving, try again'); END",
+        change.to_lowercase(),
+        name = D::NAME
+    )
+}
+
 /// Every change, for `GUARDED` tables.
 const CHANGES: [&str; 3] = ["INSERT", "UPDATE", "DELETE"];
 
@@ -37,6 +50,46 @@ pub(super) fn refused<D: Domain>() -> &'static [&'static str] {
 }
 
 impl Store {
+    /// Before the first mark of a move, in either direction: nobody can change a row of
+    /// the main Store while both stores have it. The `main_tables` get what they lack. One
+    /// that has another fence, or a domain that names none, does not move.
+    pub(super) async fn fence<D: Domain>(&self) -> Result<()> {
+        // The moves of the others are over, and none comes back.
+        if !D::REPEATS {
+            return Ok(());
+        }
+        let StorageBackend::Sqlite(db) = &self.backend else {
+            // No installation has its rows there, and Stage 11 ends it.
+            return Ok(());
+        };
+        let tables = D::main_tables();
+        ensure!(!tables.is_empty(), "{} name no table to fence", D::NAME);
+        self.fence_moved::<D>(D::GUARDED, refused::<D>()).await?;
+        for table in &tables {
+            for change in CHANGES {
+                let moved = &guards::<D>(&[table], &[change])[0];
+                if !self.has_trigger(&db.pool, moved).await? {
+                    let moving = moving::<D>(table, change);
+                    sql::query(&moving).execute(&db.pool).await?;
+                    ensure!(
+                        self.has_trigger(&db.pool, &moving).await?,
+                        "{} do not move: {table} has another fence",
+                        D::NAME
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Exactly this one, not only its name.
+    async fn has_trigger(&self, db: &sqlx::SqlitePool, trigger: &str) -> Result<bool> {
+        // SQLite keeps the text without these words.
+        let text = trigger.replacen("IF NOT EXISTS ", "", 1);
+        let query = "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger' AND sql=$1)";
+        Ok(sql::query_scalar(query).bind(text).fetch_one(db).await?)
+    }
+
     /// Refuse each deletion of a row while its domain is on its way. See
     /// `fence_moving`.
     pub(in crate::store) async fn fence_deletions<D: Domain>(&self, tables: &[&str]) -> Result<()> {
@@ -56,17 +109,9 @@ impl Store {
         };
         for table in tables {
             for change in changes {
-                sql::query(&format!(
-                    "CREATE TRIGGER IF NOT EXISTS {table}_moving_{} BEFORE {change} ON {table} \
-                     WHEN EXISTS(SELECT 1 FROM agent_api_operations \
-                         WHERE owner_user_id='{MARKS}' AND parent_session_id='' \
-                         AND operation_id='{name}' AND request_hash LIKE '{MOVING}%') \
-                     BEGIN SELECT RAISE(ABORT,'{name} are moving, try again'); END",
-                    change.to_lowercase(),
-                    name = D::NAME
-                ))
-                .execute(&db.pool)
-                .await?;
+                sql::query(&moving::<D>(table, change))
+                    .execute(&db.pool)
+                    .await?;
             }
         }
         Ok(())
