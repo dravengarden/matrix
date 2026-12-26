@@ -28,7 +28,7 @@ use super::preferences::faults;
 use super::{
     StorageBackend, Store, observed_sql as sql,
     session_fence::{self, MARK},
-    session_lineage::moved_purge::purged_under,
+    session_lineage::moved_purge::{Purged, RECEIPT, purged_under},
     sqlite::SqliteStorage,
 };
 use crate::{actor_ledger::Ledger, ledger_format};
@@ -93,8 +93,8 @@ type Owners = BTreeMap<String, Owner>;
 
 /// Why a session is left out that the ledger has purged.
 const PURGE_GOES_ON: &str = "this session is being deleted";
-const PURGED: &str =
-    "this session was deleted for good, but the main Store does not agree; it may be another copy";
+const PURGED: &str = "this session was deleted for good, but the main Store does not agree; it may be another copy. \
+     A person can say that it stays deleted";
 
 fn has_owners(db: &Connection) -> Result<bool> {
     let query = "SELECT EXISTS(SELECT 1 FROM sqlite_schema \
@@ -521,34 +521,44 @@ impl Store {
     }
 
     /// The sessions that the ledger has purged. While the main Store has a part to do, it has
-    /// the session with the mark of its move. After that it has the note of the purge and
-    /// nothing else. Anything else can only come from another copy, also one that never knew
-    /// the session. So a person decides, and until then nothing may use or delete what is
-    /// there.
+    /// the very session that was deleted, with the mark of its move. After that it has the
+    /// receipt of this purge and nothing else. Anything else can only come from another copy,
+    /// also one that never knew the session, or that has purged it on its own. So a person
+    /// decides, and until then nothing may use or delete what is there.
     async fn settle_purged(
         &self,
-        purges: &BTreeMap<String, bool>,
+        purges: &BTreeMap<String, Purged>,
         marks: &BTreeMap<String, Mark>,
     ) -> Result<BTreeMap<String, LeftOut>> {
         let StorageBackend::Sqlite(db) = &self.backend else {
             return Ok(BTreeMap::new());
         };
         let ids = serde_json::to_string(&purges.keys().collect::<Vec<_>>())?;
-        let found: Vec<(String, bool, bool)> = sql::query_as(
-            "SELECT value, value IN (SELECT id FROM sessions), \
-             value IN (SELECT session_id FROM session_purges) FROM json_each($1)",
+        let found: Vec<(String, bool, Option<i64>, Option<String>)> = sql::query_as(
+            "SELECT ids.value, row.id IS NOT NULL, row.deleted_at_ms, receipt.value \
+             FROM json_each($1) AS ids LEFT JOIN sessions AS row ON row.id=ids.value \
+             LEFT JOIN settings AS receipt ON receipt.key=$2 || ids.value",
         )
         .bind(ids)
+        .bind(RECEIPT)
         .fetch_all(&db.pool)
         .await
         .context("look for sessions that the ledger has purged")?;
         let mut left_out = BTreeMap::new();
-        for (id, row, noted) in found {
-            let goes_on = purges.get(&id).copied().unwrap_or_default();
+        for (id, row, deleted_at_ms, receipt) in found {
+            let Some(purge) = purges.get(&id) else {
+                continue;
+            };
             let mark = marks.get(&id);
-            let before = goes_on && row && !noted && matches!(mark, Some(Mark::Moved { .. }));
-            let after = !row && noted && mark.is_none();
-            if before || (goes_on && after) {
+            let moved = Mark::Moved {
+                generation: purge.generation,
+            };
+            let before = purge.goes_on
+                && deleted_at_ms == Some(purge.deleted_at_ms)
+                && receipt.is_none()
+                && mark == Some(&moved);
+            let after = !row && receipt.as_ref() == Some(&purge.decision) && mark.is_none();
+            if before || (purge.goes_on && after) {
                 left_out.insert(id, LeftOut::Unavailable(PURGE_GOES_ON.to_owned()));
             } else if !after {
                 let held = Mark::Held {

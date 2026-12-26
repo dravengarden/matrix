@@ -1,6 +1,6 @@
 //! A person settles a session that neither side may have, because the main Store
-//! and the ledger contradict each other. Nothing is deleted on either side and
-//! nothing is sent: the queue that stays waits until a person resumes it, and
+//! and the ledger contradict each other. Nothing is deleted on either side, unless
+//! the ledger has already deleted the session for good, and nothing is sent: the queue that stays waits until a person resumes it, and
 //! what may have been sent is left as unknown. The session comes back at the
 //! next start.
 use anyhow::{Context as _, Result, bail, ensure};
@@ -24,6 +24,7 @@ use crate::{
     session_rows::{self, SessionTables},
     store::{
         StorageBackend,
+        session_lineage::moved_purge::purged,
         transcripts::{Find, Order},
     },
 };
@@ -45,6 +46,8 @@ pub enum Side {
     Hub,
     /// The ledger.
     Actor,
+    /// Neither: the ledger has deleted the session for good, and it stays deleted.
+    Deleted,
 }
 
 /// The IDs of prompts that may have been sent, and nobody knows.
@@ -259,11 +262,18 @@ impl Store {
             .map(|row| row.at_ms))
     }
 
+    async fn is_purged_in(&self, ledger: &Ledger, session: &str) -> Result<bool> {
+        let (ledger, id) = (ledger.clone(), session.to_owned());
+        let purged = spawn_blocking(move || ledger.read(purged)).await??;
+        Ok(purged.contains_key(&id))
+    }
+
     /// What each side has of a session that was left out at the start.
     ///
     /// # Errors
     /// When one of them cannot be read.
     pub async fn show_held_session(&self, ledger: &Ledger, session: &str) -> Result<Value> {
+        let deleted = self.is_purged_in(ledger, session).await?;
         let (ledger, id) = (ledger.clone(), session.to_owned());
         let actor = spawn_blocking(move || ledger.read(|db| in_ledger(db, &id)));
         let (actor, _) = actor.await?.context("read the session in the ledger")?;
@@ -275,6 +285,7 @@ impl Store {
                 _ => None,
             },
             "mark": self.session_marks().await?.get(session),
+            "deleted_for_good": deleted,
             "hub": self.in_main_store(session).await?,
             "actor": actor,
         }))
@@ -298,6 +309,24 @@ impl Store {
             matches!(left_out.get(session), Some(LeftOut::Unavailable(_))),
             "this session is not held"
         );
+        let purged = self.is_purged_in(ledger, session).await?;
+        if purged != (keep == Side::Deleted) {
+            bail!(if purged {
+                "the ledger has deleted this session for good, so it can only stay deleted"
+            } else {
+                "the ledger has not deleted this session for good"
+            });
+        }
+        if purged {
+            let seen = self.show_held_session(ledger, session).await?;
+            let at_ms = now_ms();
+            let decision = json!({"at_ms": at_ms, "by": by, "kept": keep, "seen": seen});
+            let key = format!("{DECISION}{session}:{at_ms}");
+            self.stay_deleted(ledger, session, (&key, &decision))
+                .await?;
+            tracing::warn!(session, %by, "a person says that a session stays deleted");
+            return Ok(());
+        }
         let mark = self.session_marks().await?.remove(session);
         let mark = mark.context("this session is settled, and comes back at the next start")?;
         let (owner, _) = ask(ledger, session).await?;
@@ -310,6 +339,7 @@ impl Store {
         );
         let seen = self.show_held_session(ledger, session).await?;
         let mark = match (keep, owner) {
+            (Side::Deleted, _) => bail!("the ledger has not deleted this session for good"),
             (Side::Actor, Owner::Actor(generation)) => Some(Mark::Moved { generation }),
             (Side::Actor, Owner::Hub) => bail!("the ledger does not give this session to an actor"),
             (Side::Hub, owner) => {

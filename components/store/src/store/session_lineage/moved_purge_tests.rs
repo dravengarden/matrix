@@ -5,10 +5,15 @@ use std::{
     time::Duration,
 };
 
+use serde_json::json;
+
 use super::*;
 use crate::{
     actor_ledger::{HomeWriter, LedgerBusy, RecoveryEvidence, Startup},
-    store::{preferences::faults::KILL_AT, session_lineage::worktree_deletions::Evidence},
+    store::{
+        preferences::faults::KILL_AT, session_lineage::worktree_deletions::Evidence,
+        session_marks::Side,
+    },
 };
 
 /// It is purged.
@@ -208,6 +213,7 @@ fn is_purged(dir: &Path, ledger: &Ledger, case: &str) {
     assert_eq!(
         main_rows(dir),
         [
+            format!("mark session_ledger:purged:{S}"),
             format!("mark session_ledger:session:{OTHER}"),
             format!("native {S} {native} pending"),
             format!("purge {S}"),
@@ -433,6 +439,137 @@ async fn an_older_main_store_gives_nothing_away() {
                 "{copy}"
             );
             assert_eq!(main_rows(dir), old, "{copy}");
+            stop(store).await;
+        }
+    }
+}
+
+/// Another copy of the main Store, whose session `S` is as `change` leaves it. The purge in
+/// the ledger is over, or its first commit is all that has happened.
+async fn beside_a_purge(over: bool, change: &[&str]) -> tempfile::TempDir {
+    let held = tempfile::tempdir().unwrap();
+    let dir = held.path();
+    seed(dir).await;
+    let db = main_db(dir);
+    db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+        .unwrap();
+    drop(db);
+    copy_main(dir, "main.sqlite", "copy");
+    if over {
+        let (store, ledger) = (start(dir).await, ledger(dir).await);
+        assert!(purge(&store, &ledger).await.unwrap());
+        stop(store).await;
+    } else {
+        killed_at(dir, "after the purge commit");
+    }
+    copy_main(dir, "copy", "main.sqlite");
+    let db = main_db(dir);
+    for change in change {
+        db.execute(change, [S]).unwrap();
+    }
+    held
+}
+
+const NO_MARK: &str = "DELETE FROM settings WHERE key='session_ledger:session:' || ?";
+const LIVES: &str = "UPDATE sessions SET deleted_at_ms=NULL WHERE id=?";
+
+async fn is_held(dir: &Path, store: &Store, ledger: &Ledger) {
+    let left = store.left_out_sessions().await.unwrap();
+    assert!(format!("{:?}", left.get(S)).contains("deleted for good"));
+    assert_eq!(store.finish_purges(ledger).await.unwrap(), 0);
+    assert_eq!(store.purge_deleted(3).await.unwrap(), 0);
+    assert_eq!(
+        store.worktree_deletion(S).await.unwrap(),
+        Evidence::LiveOrUnsupported
+    );
+    assert!(main_rows(dir).contains(&format!("mark session_ledger:session:{S}")));
+}
+
+/// The rows are gone, and nothing outside the databases may follow them.
+async fn stays_deleted(dir: &Path, store: &Store, ledger: &Ledger) {
+    let left = store.left_out_sessions().await.unwrap();
+    assert_eq!(left.keys().collect::<Vec<_>>(), [OTHER]);
+    assert_eq!(store.finish_purges(ledger).await.unwrap(), 0);
+    assert_eq!(store.worktree_deletion(S).await.unwrap(), Evidence::Kept);
+    let rows = main_rows(dir);
+    assert!(rows.contains(&format!("purge {S}")) && !rows.contains(&format!("session {S}")));
+    assert!(
+        !rows.iter().any(|row| row.starts_with("native")),
+        "{rows:?}"
+    );
+    let ledger = ledger_rows(ledger);
+    assert!(ledger.contains(&format!("purge {S} 0")), "{ledger:?}");
+    assert!(!ledger.contains(&format!("owner {S}")), "{ledger:?}");
+}
+
+/// A copy in which the Hub has purged the same session has the same note. Its rows named a
+/// worktree that the purge in the ledger does not name.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_purge_of_another_copy_is_no_receipt() {
+    for over in [true, false] {
+        let dir = beside_a_purge(over, &[NO_MARK]).await;
+        let dir = dir.path();
+        let url = format!("sqlite://{}", dir.join("main.sqlite").display());
+        // It ran without the ledger, so no start has compared them.
+        let store = Store::connect(&url, dir.join("artifacts")).await.unwrap();
+        store
+            .execute_for_test(&format!(
+                "DELETE FROM session_native_conversations WHERE session_id='{S}'"
+            ))
+            .await
+            .unwrap();
+        assert_eq!(store.purge_deleted(3).await.unwrap(), 1);
+        let evidence = store.worktree_deletion(S).await.unwrap();
+        assert!(matches!(evidence, Evidence::Deleted { .. }), "{evidence:?}");
+        stop(store).await;
+
+        let (store, open) = (start(dir).await, ledger(dir).await);
+        is_held(dir, &store, &open).await;
+        let by = json!("person");
+        let settled = store.settle_held_session(&open, S, Side::Deleted, &by);
+        settled.await.unwrap();
+        stop(store).await;
+        drop(open);
+        let (store, open) = (start(dir).await, ledger(dir).await);
+        stays_deleted(dir, &store, &open).await;
+    }
+}
+
+/// The copy has the session alive, or deleted at another time.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_can_say_once_that_a_session_stays_deleted() {
+    let later = "UPDATE sessions SET deleted_at_ms=2 WHERE id=?";
+    for (over, change) in [
+        (true, &[LIVES, NO_MARK][..]),
+        (true, &[LIVES]),
+        (false, &[LIVES, NO_MARK]),
+        (false, &[later]),
+    ] {
+        let dir = beside_a_purge(over, change).await;
+        let dir = dir.path();
+        let (store, open) = (start(dir).await, ledger(dir).await);
+        is_held(dir, &store, &open).await;
+        let by = json!("person");
+        let before = main_rows(dir);
+        for side in [Side::Hub, Side::Actor] {
+            let settled = store.settle_held_session(&open, S, side, &by).await;
+            assert!(settled.is_err(), "{side:?} would be asked again");
+        }
+        assert_eq!(main_rows(dir), before);
+        let settled = store.settle_held_session(&open, S, Side::Deleted, &by);
+        let point = "after a session stayed deleted";
+        assert!(faults::failing_at(point, settled).await.is_err());
+        stop(store).await;
+        drop(open);
+
+        let (store, open) = (start(dir).await, ledger(dir).await);
+        let finished = store.finish_purges(&open).await.unwrap();
+        assert_eq!(finished, usize::from(!over));
+        stop(store).await;
+        drop(open);
+        for _ in 0..2 {
+            let (store, open) = (start(dir).await, ledger(dir).await);
+            stays_deleted(dir, &store, &open).await;
             stop(store).await;
         }
     }

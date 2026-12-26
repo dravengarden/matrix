@@ -1,4 +1,4 @@
-use super::moved_purge::Decided;
+use super::moved_purge::Rest;
 use super::worktree_deletions::ISOLATED_WEB;
 use crate::store::observed_sql as sql;
 use std::collections::{HashMap, HashSet};
@@ -810,31 +810,31 @@ async fn after_delete_sqlite(
 }
 
 /// Delete one session whose purge the ledger has decided. Its rows here can be old, so
-/// nothing about its worktree and its conversations is read from them.
+/// nothing about its worktree and its conversations is read from them. `deleted_at_ms` if
+/// it has to be this very deletion.
 pub(super) async fn delete_decided_sqlite(
     tx: &mut Transaction<'_, Sqlite>,
-    purge: &Decided,
+    id: &str,
+    deleted_at_ms: Option<i64>,
+    rest: &Rest,
     now_ms: i64,
 ) -> Result<()> {
-    let id = &purge.session;
-    let purging = [id.clone()];
+    let purging = [id.to_owned()];
     seal_purged_sqlite(tx, &purging, now_ms).await?;
     crate::store::turn_cache_facts::project_missing_for_session_sqlite(tx, id).await?;
     let purged: Vec<(String, Option<String>)> = sql::query_as(
-        "DELETE FROM sessions WHERE id=$1 AND deleted_at_ms=$2 RETURNING id, owner_user_id",
+        "DELETE FROM sessions WHERE id=$1 AND ($2 IS NULL OR deleted_at_ms=$2) \
+         RETURNING id, owner_user_id",
     )
     .bind(id)
-    .bind(purge.deleted_at_ms)
+    .bind(deleted_at_ms)
     .fetch_all(&mut **tx)
     .await
     .context("delete a session that was purged in the ledger")?;
     ensure!(purged.len() == 1, "the deleted session is not there");
-    super::worktree_deletions::put_sqlite(tx, id, purge.rest.worktree.as_ref()).await?;
+    super::worktree_deletions::put_sqlite(tx, id, rest.worktree.as_ref()).await?;
     let purging = serde_json::to_string(&purging)?;
-    after_delete_sqlite(tx, &purged, &purging, now_ms, |_| {
-        purge.rest.natives.clone()
-    })
-    .await?;
+    after_delete_sqlite(tx, &purged, &purging, now_ms, |_| rest.natives.clone()).await?;
     gc_lineage_edges_sqlite(tx).await
 }
 

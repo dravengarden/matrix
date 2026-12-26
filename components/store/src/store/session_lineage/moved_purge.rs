@@ -8,12 +8,15 @@
 //! leaves the rest to [`Store::finish_purges`].
 //!
 //! The note of the purge stays. So an older main Store that still has the session cannot
-//! bring it back, and nothing is deleted because of it: a person decides.
+//! bring it back, and nothing is deleted because of it: a person decides. Only the receipt
+//! of this very decision says that the main Store has done its part. Another copy can have
+//! purged the session on its own, from rows that name another worktree.
 use std::{collections::BTreeMap, path::Path};
 
 use anyhow::{Context as _, Result, bail, ensure};
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use tokio::task::spawn_blocking;
 
 use super::{StorageBackend, Store, worktree_deletions::Worktree};
@@ -30,6 +33,10 @@ use crate::{
     },
 };
 
+/// The key in `settings` of the decision that this main Store has carried out. The session
+/// ID follows.
+pub(in crate::store) const RECEIPT: &str = "session_ledger:purged:";
+
 /// The name of the actor of a session starts with it.
 const ACTOR: &str = "session:";
 
@@ -42,6 +49,8 @@ impl CoreTables for PurgeTables {
         CREATE TABLE core_purge_sessions(
             session_id TEXT PRIMARY KEY,
             generation INTEGER NOT NULL,
+            -- Names this decision, and the main Store keeps it as its receipt.
+            decision TEXT NOT NULL,
             deleted_at_ms INTEGER NOT NULL,
             -- What the main Store still has to do, as JSON. NULL once it is done.
             rest TEXT,
@@ -78,6 +87,7 @@ pub struct AtRest {
 pub(super) struct Decided {
     pub session: String,
     generation: u64,
+    pub decision: String,
     pub deleted_at_ms: i64,
     pub rest: Rest,
 }
@@ -88,17 +98,36 @@ fn has_tables(db: &Connection) -> Result<bool> {
     Ok(db.query_row(query, [], |row| row.get(0))?)
 }
 
-/// Every session that was purged in this ledger, and whether the main Store has still
-/// something to do for it.
+/// What a start has to know of a purge.
+pub(in crate::store) struct Purged {
+    pub generation: u64,
+    pub decision: String,
+    pub deleted_at_ms: i64,
+    /// The main Store has still something to do for it.
+    pub goes_on: bool,
+}
+
+/// Every session that was purged in this ledger.
 ///
 /// # Errors
 /// When the ledger cannot be read.
-pub(in crate::store) fn purged(db: &Connection) -> Result<BTreeMap<String, bool>> {
+pub(in crate::store) fn purged(db: &Connection) -> Result<BTreeMap<String, Purged>> {
     if !has_tables(db)? {
         return Ok(BTreeMap::new());
     }
-    let mut query = db.prepare("SELECT session_id, rest IS NOT NULL FROM core_purge_sessions")?;
-    let rows = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    let mut query = db.prepare(
+        "SELECT session_id, generation, decision, deleted_at_ms, rest IS NOT NULL
+         FROM core_purge_sessions",
+    )?;
+    let rows = query.query_map([], |row| {
+        let purged = Purged {
+            generation: row.get(1)?,
+            decision: row.get(2)?,
+            deleted_at_ms: row.get(3)?,
+            goes_on: row.get(4)?,
+        };
+        Ok((row.get(0)?, purged))
+    })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
@@ -107,7 +136,7 @@ fn decided(db: &Connection) -> Result<Vec<Decided>> {
         return Ok(Vec::new());
     }
     let mut query = db.prepare(
-        "SELECT session_id, generation, deleted_at_ms, rest FROM core_purge_sessions
+        "SELECT session_id, generation, deleted_at_ms, rest, decision FROM core_purge_sessions
          WHERE rest IS NOT NULL ORDER BY session_id",
     )?;
     let mut rows = query.query([])?;
@@ -118,6 +147,7 @@ fn decided(db: &Connection) -> Result<Vec<Decided>> {
             session: row.get(0)?,
             generation: row.get(1)?,
             deleted_at_ms: row.get(2)?,
+            decision: row.get(4)?,
             rest: serde_json::from_str(&rest).context("read what a purge has left to do")?,
         });
     }
@@ -140,10 +170,11 @@ fn decide(tx: &Tx<'_>, purge: &Decided, revision: i64, at_ms: i64) -> Result<()>
     ensure!(!transfer, "a draft is on its way to or from this session");
     tx.end_actor(&format!("{ACTOR}{id}"), revision)?;
     tx.execute(
-        "INSERT INTO core_purge_sessions VALUES(?,?,?,?,?)",
+        "INSERT INTO core_purge_sessions VALUES(?,?,?,?,?,?)",
         params![
             id,
             purge.generation,
+            purge.decision,
             purge.deleted_at_ms,
             serde_json::to_string(&purge.rest)?,
             at_ms
@@ -161,25 +192,24 @@ enum Left {
 }
 
 async fn left(db: &mut sqlx::SqliteConnection, purge: &Decided) -> Result<Left> {
-    let (row, noted, mark): (Option<Option<i64>>, bool, Option<String>) = {
+    let (row, receipt, mark): (Option<Option<i64>>, Option<String>, Option<String>) = {
         let row = sql::query_scalar("SELECT deleted_at_ms FROM sessions WHERE id=$1")
             .bind(&purge.session)
             .fetch_optional(&mut *db)
             .await?;
-        let noted =
-            sql::query_scalar("SELECT EXISTS(SELECT 1 FROM session_purges WHERE session_id=$1)")
-                .bind(&purge.session)
-                .fetch_one(&mut *db)
-                .await?;
+        let receipt = sql::query_scalar("SELECT value FROM settings WHERE key=$1")
+            .bind(format!("{RECEIPT}{}", purge.session))
+            .fetch_optional(&mut *db)
+            .await?;
         let mark = sql::query_scalar("SELECT value FROM settings WHERE key=$1")
             .bind(format!("{}{}", session_fence::MARK, purge.session))
             .fetch_optional(&mut *db)
             .await?;
-        (row, noted, mark)
+        (row, receipt, mark)
     };
-    match (row, noted, mark) {
-        (None, true, None) => Ok(Left::Nothing),
-        (Some(deleted), false, Some(mark))
+    match (row, receipt, mark) {
+        (None, Some(receipt), None) if receipt == purge.decision => Ok(Left::Nothing),
+        (Some(deleted), None, Some(mark))
             if deleted == Some(purge.deleted_at_ms)
                 && generation_of(&mark) == Some(purge.generation) =>
         {
@@ -252,6 +282,7 @@ impl Store {
         let mut purge = Decided {
             session: session.to_owned(),
             generation,
+            decision: uuid::Uuid::new_v4().to_string(),
             deleted_at_ms,
             rest: Rest::default(),
         };
@@ -318,7 +349,7 @@ impl Store {
         let found = left(&mut tx, purge).await?;
         tx.rollback().await?;
         if matches!(found, Left::Nothing) {
-            return end(ledger, purge).await;
+            return end(ledger, purge.session.clone(), purge.generation).await;
         }
         let ready = Box::pin(begin_purge_of(self, &db.pool, &purge.session)).await?;
         let (tx, _) = ready.context("its transcript cannot be read now")?;
@@ -336,20 +367,117 @@ impl Store {
         // Another one can have done it since.
         if matches!(left(&mut tx, purge).await?, Left::Row) {
             session_fence::open(&mut tx, &purge.session).await?;
-            super::sqlite::delete_decided_sqlite(&mut tx, purge, now_ms).await?;
+            let deleted_at = Some(purge.deleted_at_ms);
+            super::sqlite::delete_decided_sqlite(
+                &mut tx,
+                &purge.session,
+                deleted_at,
+                &purge.rest,
+                now_ms,
+            )
+            .await?;
+            confirm(&mut tx, &purge.session, &purge.decision).await?;
             #[cfg(any(test, feature = "test-support"))]
             faults::hit("inside the purge of the main Store")?;
         }
         sql::commit(tx).await?;
         #[cfg(any(test, feature = "test-support"))]
         faults::hit("after the purge of the main Store")?;
-        end(ledger, purge).await
+        end(ledger, purge.session.clone(), purge.generation).await
+    }
+
+    /// A person says that a session stays deleted, although this main Store is another
+    /// copy than the one in which it was deleted. Its rows here go. Nothing outside the
+    /// databases does: not the worktree, and no conversation at the Provider, because it is
+    /// not certain which ones are meant. The decision in the ledger stays as it is.
+    ///
+    /// # Errors
+    /// When the ledger has not purged it, or work of it is still open here. Repeat the same
+    /// call after any other error.
+    pub(in crate::store) async fn stay_deleted(
+        &self,
+        ledger: &Ledger,
+        session: &str,
+        note: (&str, &Value),
+    ) -> Result<()> {
+        let StorageBackend::Sqlite(db) = &self.backend else {
+            bail!("only a SQLite Store has a ledger")
+        };
+        let purge = read(ledger, purged).await?.remove(session);
+        let purge = purge.context("the ledger has not deleted this session for good")?;
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let moved = self.moved_work(None, now_ms).await?;
+        let there: bool = sql::query_scalar("SELECT EXISTS(SELECT 1 FROM sessions WHERE id=$1)")
+            .bind(session)
+            .fetch_one(&db.pool)
+            .await?;
+        let mut tx = if there {
+            let ready = Box::pin(begin_purge_of(self, &db.pool, session)).await?;
+            ready.context("its transcript cannot be read now")?.0
+        } else {
+            sql::immediate(&db.pool, "session_lineage::stay_deleted").await?
+        };
+        if there {
+            let free: bool = sql::query_scalar(&format!(
+                "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=$1 {})",
+                moved_purge_guards(&moved)
+            ))
+            .bind(session)
+            .fetch_one(&mut *tx)
+            .await?;
+            ensure!(
+                free && !moved.keeps().contains(session),
+                "work of this session is still open here, so its rows stay for now"
+            );
+        }
+        // It has none if an earlier call did this part.
+        let marked: bool = sql::query_scalar(session_fence::HAS_LEFT)
+            .bind(session)
+            .fetch_one(&mut *tx)
+            .await?;
+        if marked {
+            session_fence::open(&mut tx, session).await?;
+        }
+        if there {
+            let nothing = Rest::default();
+            super::sqlite::delete_decided_sqlite(&mut tx, session, None, &nothing, now_ms).await?;
+        } else {
+            let note = "INSERT INTO session_purges(session_id, purged_at_ms) VALUES($1,$2) \
+                        ON CONFLICT(session_id) DO NOTHING";
+            sql::query(note)
+                .bind(session)
+                .bind(now_ms)
+                .execute(&mut *tx)
+                .await?;
+            // This copy can have purged it on its own, with a worktree of another time.
+            super::worktree_deletions::put_sqlite(&mut tx, session, None).await?;
+        }
+        confirm(&mut tx, session, &purge.decision).await?;
+        put_setting(&mut tx, note.0, &note.1.to_string()).await?;
+        sql::commit(tx).await?;
+        #[cfg(any(test, feature = "test-support"))]
+        faults::hit("after a session stayed deleted")?;
+        if purge.goes_on {
+            end(ledger, session.to_owned(), purge.generation).await?;
+        }
+        Ok(())
     }
 }
 
+async fn put_setting(tx: &mut sqlx::SqliteConnection, key: &str, value: &str) -> Result<()> {
+    let query = "INSERT INTO settings(key, value) VALUES($1, $2) \
+                 ON CONFLICT(key) DO UPDATE SET value=excluded.value";
+    sql::query(query).bind(key).bind(value).execute(tx).await?;
+    Ok(())
+}
+
+/// The receipt of the main Store, in the commit that does its part.
+async fn confirm(tx: &mut sqlx::SqliteConnection, session: &str, decision: &str) -> Result<()> {
+    put_setting(tx, &format!("{RECEIPT}{session}"), decision).await
+}
+
 /// The main Store has done its part.
-async fn end(ledger: &Ledger, purge: &Decided) -> Result<()> {
-    let (session, generation) = (purge.session.clone(), purge.generation);
+async fn end(ledger: &Ledger, session: String, generation: u64) -> Result<()> {
     ledger
         .core::<PurgeTables, _>(WriteClass::Control, move |tx| {
             tx.execute(
@@ -363,7 +491,7 @@ async fn end(ledger: &Ledger, purge: &Decided) -> Result<()> {
 }
 
 /// Every purge in the ledger under `home`, before anything has opened it.
-pub(in crate::store) fn purged_under(home: &Path) -> Result<BTreeMap<String, bool>> {
+pub(in crate::store) fn purged_under(home: &Path) -> Result<BTreeMap<String, Purged>> {
     match crate::store::ledger_place::open_read_only(home)? {
         Some(db) => purged(&db),
         None => Ok(BTreeMap::new()),
