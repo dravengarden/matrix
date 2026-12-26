@@ -1,7 +1,8 @@
 # Matrix control plane (prototype)
 
-One Cloudflare Worker with one SQLite Durable Object, `Fleet`. Its only job today is
-**presence**: notice that a Home has gone silent, and raise an alarm. The design is
+One Cloudflare Worker with one SQLite Durable Object, `Fleet`. It does two
+things: **presence**, which notices that a Home has gone silent, and it passes on the
+**alarms of Matrix** about work that its storm guard has stopped. The design is
 `specs/changes/chg-zzyvak-cloud-control-plane/spec.md`, section "Prototype". It has never
 been deployed. It holds no session, prompt, title, account or credential of a Home.
 
@@ -9,7 +10,8 @@ been deployed. It holds no session, prompt, title, account or credential of a Ho
 Home                                       Cloudflare
  timer, each minute                         Worker: size, fields, signature
   └ home/reporter.ts ── signed report ──▶    └ Fleet: time, number, last report, one timer
-      └ asks Matrix /healthz (loopback)           └ outbox ── alarm ──▶ receiver (Hermes)
+      ├ asks Matrix /healthz (loopback)           └ outbox ── alarm ──▶ receiver (Hermes)
+      └ reads the alarms of Matrix (file)
 ```
 
 | File                               | Content                                                         |
@@ -17,6 +19,8 @@ Home                                       Cloudflare
 | `src/gate.ts`, `src/index.ts`      | The only public path: limits, signature, clock                  |
 | `src/report.ts`                    | Format of a report                                              |
 | `src/presence.ts`                  | States, incidents. No clock and no timer of its own             |
+| `src/home-alarm.ts`                | Format of an alarm of Matrix in a report                        |
+| `src/home-alarms.ts`               | Which alarms of Matrix are stored already                       |
 | `src/outbox.ts`                    | Alarms that are still owed                                      |
 | `src/alarm.ts`, `src/receivers.ts` | General alarm interface; adapters: Hermes, and `log` for trials |
 | `src/fleet.ts`, `src/timer.ts`     | The Durable Object: storage, clock, timer                       |
@@ -39,9 +43,26 @@ Home                                       Cloudflare
 - A Home that is in the settings but never reports is `silent` too, 15 minutes after the
   object first sees the setting. A wrong key or a unit that never started looks like this.
 - Only reports of the Home itself, over the whole 5 minutes, end its silence.
+- **Alarms of Matrix** come in the report. Each `(incident, state)` of a Home is told once. It
+  is stored together with its place in the outbox. The answer that confirms it leaves only
+  after that is durable, and Matrix offers the alarm until then. What is owed is never dropped. So one alarm reaches Hermes at most about 90 seconds after the hold,
+  while the cloud is reachable. After a start of the host it is one minute more.
+- Only the end that Matrix gives closes the episode, never the absence of an alarm. One
+  exception: Matrix forgets a `writer_stuck` when it is started again. It is ended here when
+  `writer_works` says that the new process has committed a change and the list was written
+  after the one that reported the stall. An undated list cannot prove recovery. `attempts`
+  and `failed_turns` have no end: their text says that a person closes the episode.
+- No list for 10 minutes while Matrix is healthy: **P2 `alarms_unreadable`**. It ends after 5
+  good minutes. "No list" means missing, older than 3 minutes, or that Matrix cannot read its
+  ledger. It is never taken for "no alarms". A list with wrong entries is the same alarm;
+  its good entries still count. A Home that has never sent a list is not missed.
+- Presence comes first. Nothing in the list can make a Home look silent.
 - Alarms carry closed words and numbers. They stay stored until the receiver accepts
   them; waits grow from 30 seconds to 10 minutes. "resolved" waits for "opened".
-  Each alarm keeps the receiver of its time: another `receiver` is for new alarms only, so
+  A resolution that arrives first carries the original opening details. Both notifications
+  enter the same transaction in opening order. Only resolved incidents with nothing in the
+  outbox are eligible for cleanup after 90 days.
+  P1 goes first. Each alarm keeps the receiver of its time: another `receiver` is for new alarms only, so
   what Hermes is owed still goes to Hermes. Leave its URL and token in place until then.
 - Hermes sends the beginning of a P1 or P2 incident to the phone and as an email. Its end
   closes the same episode there and sends one push without sound and no email. An episode
@@ -52,7 +73,7 @@ Home                                       Cloudflare
 
 ## Contract with the Home
 
-`POST /v1/report`, at most 1024 bytes, exactly these fields:
+`POST /v1/report`, at most 8 KiB, exactly these fields, and `alarms` if there is a list:
 
 ```json
 {
@@ -73,9 +94,44 @@ Home                                       Cloudflare
 
 - `node` is an alias, never a host name. `matrix` is `ok`, `failing` or `unreachable`.
   `release` is a commit or null.
+- `alarms` is `null` if the reporter could not read them, or:
+
+  ```json
+  {
+    "complete": true,
+    "writer_works": true,
+    "written_at_ms": 1767225600000,
+    "more": 0,
+    "broken": 0,
+    "entries": [
+      {
+        "incident": "5f9c1f0e-0000-4000-8000-000000000002",
+        "state": "opened",
+        "priority": "P2",
+        "kind": "work_held",
+        "reason": "lane",
+        "work": "waits",
+        "target": { "type": "session", "alias": "1" },
+        "pending": 14,
+        "opened_at": "2025-12-24T18:13:20.000Z",
+        "at": "2025-12-24T18:13:20.000Z"
+      }
+    ]
+  }
+  ```
+
+  `written_at_ms` is the time on the Home when Matrix wrote the list. Older reporters omit
+  it. Retrying with a corrected report clock never changes the time of the list.
+  Only words, numbers, times and that UUID pass, first in the reporter and then here. `alias`
+  is a row number of the Home. A word that is not known here is told as unknown, an unknown
+  `kind` as P2. The most urgent come first; `more` counts those that did not fit.
 - Header `x-matrix-signature`: ECDSA P-256 with SHA-256 over
   `matrix.control-plane.report.v1\n/v1/report\n` and the exact body; `r||s`, base64url.
-- 200 `{"accepted":true,"state":…}`. 409 with `reason`: `clock` (more than 5 minutes off,
+- 200 `{"accepted":true,"state":…,"alarms":{"v":1,"stored":[{"incident":…,"state":…}]}}`.
+  `alarms` in the answer says that this Worker takes them. The reporter sends none before it has
+  seen that, and stops after a 401 or 413. If the reporter cannot save the first positive
+  answer, it sends the list immediately in a second report marked incomplete. Matrix
+  keeps offering unconfirmed alarms. 409 with `reason`: `clock` (more than 5 minutes off,
   with `now_ms`) or `replay` (`seq` not higher, with `last_seq`); the reporter corrects
   itself and tries again. 401 for everything that is not signed by the named node.
 - 429: more than 10 verified reports of one node, or 60 requests of one address, in a minute
@@ -154,7 +210,27 @@ The output of wrangler is not shown, because it contains settings. An error give
 and Cloudflare's error codes. Ctrl-C stops wrangler first, and then all temporary files go.
 
 No `workers.dev` address, no preview addresses, no D1, KV, R2 or queue. Workers Logs
-keep changes of state and errors, not requests.
+keep changes of state, errors and the cron drain check. They omit requests.
+
+### Roll back to a Worker without Matrix alarms
+
+The original Worker understands only four health reasons. It cannot deliver queued Matrix
+alarms or `alarms_unreadable`. Mapping either to a health failure would mislead the owner.
+Keep the current Worker, its receiver and the same SQLite object until delivery is complete.
+
+1. On every Home, run `systemctl stop matrix-reporter.timer`. Wait for
+   `systemctl show matrix-reporter.service -p ActiveState --value` to show `inactive` or
+   `failed` on each. Leave Matrix running. It keeps alarms owed locally.
+2. In Workers Logs for `matrix-control-plane`, find a **new** five-minute cron entry after
+   the last reporter finished. Require `{"event":"alarm_outbox","drained":true}`.
+   A missing entry or `false` blocks rollback, including when a send is awaiting retry.
+   Restore the receiver and wait for acceptance. Never clear the outbox. If the pause
+   approaches the 15-minute silence threshold, resume the timers and defer rollback.
+3. With reports still paused, use the Deploy procedure above from the approved older
+   revision, retaining the Fleet binding, object and receiver. Start each timer with
+   `systemctl start matrix-reporter.timer` and confirm a healthy report. Also restart
+   timers if rollback is abandoned. The older Worker monitors presence only. Restore the
+   alarm-capable Worker before expecting new Matrix alarms to leave the Home.
 
 ### The Home
 
@@ -186,6 +262,17 @@ WantedBy=timers.target
 
 `--release-file` names a file with the commit of the running release, if the host has one.
 
+`--alarms=<directory>` turns on the alarms of Matrix. The directory has two others in it:
+
+| Directory | Written by        | File        | Content                                             |
+| --------- | ----------------- | ----------- | --------------------------------------------------- |
+| `owed`    | Matrix only       | `list.json` | What nobody has confirmed. Written every 5 seconds  |
+| `stored`  | the reporter only | `list.json` | `taken`, and what the last answer said to be stored |
+
+Matrix gets the same directory as `MATRIX_ALARM_DIRECTORY`. Both must be able to read the
+file of the other, and neither to write it. A confirmation never lets work go on. If the
+reporter cannot write `stored`, it still reports, and ends with exit code 1.
+
 ### Prove it
 
 1. Start the unit by hand. It prints `"state":"healthy"`. Any problem is an exit code
@@ -214,7 +301,9 @@ Home, so a second Home adds only its reports.
 | Logs                    |         |               |        | under 1 MB: a few lines for each incident | 50 GB                     |
 
 - **Measured** in the local runtime with `rowsRead` and `rowsWritten`, and one row for each
-  `setAlarm()`: a report reads 7 rows and writes 1, a look by cron reads 4 and writes 0. A
+  `setAlarm()`: a report reads 7 rows and writes 1. With a list
+  of alarms it reads 8, and one more for each alarm in it; only a new alarm or a change writes
+  more. That is at most 43,200 more rows read a month. The requests stay the same. And a look by cron reads 4 and writes 0. A
   test keeps these numbers. The wakes of the timer were counted in a simulation of 30 days;
   the rows that they read are an estimate.
 - Active time is a calculation with 128 MB. Normal: 10 ms for each event; a whole signed
@@ -265,6 +354,6 @@ monitoring agent sleeps too. An alarm or a schedule wakes it, and it never polls
 3. Check in the dashboard that the object, the custom domain and its DNS record are gone,
    and delete by hand what is left. Revoke the Hermes token and the Cloudflare token.
 
-Matrix does not know that any of this exists, so nothing else changes. To remove one Home,
+Matrix goes on without it: its alarms stay owed and in its log. To remove one Home,
 take it out of `nodes` and deploy: an open alarm of it ends, and it is not missed again.
 To change a key, replace it there and on the host.

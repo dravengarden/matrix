@@ -9,6 +9,7 @@ use super::{
 };
 
 pub(super) mod lost_handoffs;
+mod stored_status;
 
 /// `--check-plugin-catalog`: report the Catalog releases this Controller can
 /// read without activating any host.
@@ -275,6 +276,7 @@ pub(super) fn reconcile_runtimes(
         }
         let mut wait = grace.saturating_sub(started.elapsed());
         let mut handoffs = lost_handoffs::LostHandoffs::default();
+        let mut statuses = stored_status::StoredStatuses::default();
         loop {
             tokio::select! {
                 () = tokio::time::sleep(wait) => {}
@@ -303,7 +305,8 @@ pub(super) fn reconcile_runtimes(
             let next = handoffs
                 .settle(&hub, store.as_ref(), &router, settled)
                 .await;
-            wait = if hub.runtime_reconciliation_pending() {
+            let waits = statuses.settle(&hub, store.as_ref(), settled).await;
+            wait = if hub.runtime_reconciliation_pending() || waits {
                 MACHINE_RECONNECT_SWEEP_INTERVAL
             } else if let Some(next) = next {
                 next

@@ -316,6 +316,7 @@ mod tests {
                     unread: false,
                     context: Context::Open,
                     known: vec![],
+                    prompts_held: false,
                 };
                 let command = Command::DraftDue {
                     id: due.draft,

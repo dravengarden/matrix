@@ -338,3 +338,45 @@ async fn a_prompt_that_hangs_does_not_hold_the_stop() -> Result<()> {
     assert_eq!(hangs.attempt.attempt_generation, 1);
     lane.end().await
 }
+
+#[tokio::test]
+async fn an_alarm_needs_no_place_and_no_actor() -> Result<()> {
+    let lane = Lane::start(1).await?;
+    // Everything that could send something for an actor is taken, and stays so.
+    commit(&lane.host, "s1", &[("s1", prompt("codex", "a", "hangs"))]).await?;
+    lane.sending(1).await;
+    commit(&lane.host, "s2", &[("s2", prompt("codex", "b", ""))]).await?;
+    let held = crate::actor_ledger::OwedAlarm {
+        id: 0,
+        reason: "lane".into(),
+        operation: "notices>session".into(),
+        session_id: Some("s2".into()),
+        count: 600,
+        pending: 1,
+        held_at_ms: 1,
+        enforced: true,
+        waits: true,
+        ended_at_ms: None,
+    };
+    lane.host.ledger.write(WriteClass::Control, move |home| {
+        home.enforce_guard()?;
+        home.raise_alarm(&held)
+    })?;
+    let fake = Arc::<crate::actor_runtime::guard::tests::Fake>::default();
+    let alarms = crate::actor_runtime::guard::AlarmThread::start(
+        lane.host.ledger.clone(),
+        None,
+        Some(fake.clone()),
+        "home-1",
+    )?;
+    let handed_over = async {
+        while fake.got().is_empty() {
+            sleep(Duration::from_millis(5)).await;
+        }
+    };
+    timeout(Duration::from_secs(20), handed_over).await?;
+    assert_eq!(lane.places.available_permits(), 0);
+    assert_eq!(lane.notes.now.load(Ordering::SeqCst), 1, "s2 still waits");
+    alarms.stop().await;
+    lane.end().await
+}

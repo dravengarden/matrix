@@ -12,6 +12,7 @@ mod renamed;
 mod repeated;
 mod settled_pause;
 mod slow_retry;
+mod storms;
 mod supervised;
 mod unseen;
 mod wakeups;
@@ -44,6 +45,7 @@ use crate::{
     actor_ledger::{CoreMessage, CoreTx, EffectOutcome, WriteClass},
     actor_runtime::{
         ACCOUNT_REFUSED, EffectHandler, EffectHandlers, EffectReply, EffectRequest, PASSES, Turn,
+        UNSTARTED,
         tests::{Backend, Executor, Host, open, request},
     },
     machine_protocol::MachineCapacity,
@@ -357,12 +359,13 @@ async fn packs_that_hang_neither_hold_nor_repeat_a_prompt() {
     let mut actors = Actors::start(directory.path(), &machine).await;
     let hang = |tx: &CoreTx<'_, SessionTables>| {
         for n in 0..40 {
-            tx.send(&CoreMessage {
+            let sent = tx.send(&CoreMessage {
                 owner_scope: "owner/session",
                 component: "default",
                 recipient: &format!("pack-{n}"),
                 payload: b"\"pause\"",
             })?;
+            assert_eq!(sent, crate::actor_ledger::CoreSent::Queued);
         }
         Ok(())
     };
@@ -634,16 +637,14 @@ impl ActorQueues for Failing {
         self.queues.heads()
     }
 
-    fn go_on(&self, drain: ActorDrain) -> BoxFuture<'_, anyhow::Result<()>> {
+    fn go_on(&self, drain: ActorDrain) -> BoxFuture<'_, anyhow::Result<bool>> {
         Box::pin(async move {
             let round = self.round.load(Ordering::SeqCst);
             self.asked.lock().push((round, drain.session.clone()));
             let fails = self.fails.lock().pop_front();
-            if fails != Some(Fails::Before) {
-                self.queues.go_on(drain).await?;
-            }
+            let sent = fails != Some(Fails::Before) && self.queues.go_on(drain).await?;
             anyhow::ensure!(fails.is_none(), "the ledger failed: {fails:?}");
-            Ok(())
+            Ok(sent)
         })
     }
 }

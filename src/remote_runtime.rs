@@ -1151,15 +1151,15 @@ impl RemoteRuntime {
     pub async fn snapshot_native_test(&self, worker: WorkerSnapshot) -> bool {
         self.shared.workers.lock().clear();
         let id = worker.session_id.clone();
-        handle_frame(
+        let mut out = Vec::new();
+        let handled = handle_frame(
             &self.shared,
             Frame::Snapshot {
                 worker: Box::new(worker),
             },
-            &mut Vec::new(),
-        )
-        .await
-        .unwrap();
+            &mut out,
+        );
+        Box::pin(handled).await.unwrap();
         self.shared.workers.lock().contains_key(&id)
     }
 
@@ -5248,7 +5248,9 @@ pub(crate) mod tests {
 
     async fn pending_wire_commands(runtime: &RemoteRuntime) -> Vec<CoreCommand> {
         let mut bytes = Vec::new();
-        send_pending(&runtime.shared, &mut bytes).await.unwrap();
+        Box::pin(send_pending(&runtime.shared, &mut bytes))
+            .await
+            .unwrap();
         let mut input = bytes.as_slice();
         let mut commands = Vec::new();
         while let Some(frame) = read_frame(&mut input).await.unwrap() {

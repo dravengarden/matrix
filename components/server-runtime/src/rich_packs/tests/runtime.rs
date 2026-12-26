@@ -1,4 +1,5 @@
 use super::*;
+use crate::actor_ledger::Source;
 use crate::actor_runtime::{
     ActorRuntimeHost, ActorSnapshot, ProposalExecutor, Turn, TurnAdmission,
 };
@@ -43,6 +44,7 @@ fn turn<'a>(op_id: &'a str, input: Value) -> Turn<'a> {
         actor: "leader",
         component: None,
         delivery: None,
+        source: Source::Host,
         owner_scope: AUTH.owner_scope,
         origin: AdmissionOrigin::LocalLoopback,
         home_epoch: 1,

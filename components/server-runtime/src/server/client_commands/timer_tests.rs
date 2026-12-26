@@ -24,7 +24,7 @@ async fn deliver(host: &Host, hurry: bool) {
         });
         write.unwrap();
     }
-    while host.deliver_due().await.unwrap() > 0 {}
+    host.deliver_all().await.unwrap();
 }
 
 /// Queued and scheduled prompts of the actors' sessions.

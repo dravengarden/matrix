@@ -39,6 +39,27 @@ pub struct RestoreIndexRow {
     pub behavior_unreadable: bool,
 }
 
+impl Store {
+    /// The sessions whose row says that a worker starts, or runs without a turn.
+    pub async fn sessions_stored_as_started(&self) -> Result<Vec<String>> {
+        macro_rules! read {
+            ($db:expr, $deleted:literal) => {
+                sql::query_scalar::<_, String>(concat!(
+                    "SELECT id FROM sessions WHERE ",
+                    $deleted,
+                    " IS NULL AND status IN ('starting','running') ORDER BY id"
+                ))
+                .fetch_all(&$db.pool)
+                .await?
+            };
+        }
+        Ok(match &self.backend {
+            StorageBackend::Postgres(db) => read!(db, "deleted_at"),
+            StorageBackend::Sqlite(db) => read!(db, "deleted_at_ms"),
+        })
+    }
+}
+
 /// A loaded bounded canonical transcript. An empty vector here really means
 /// the read completed; it is not an unloaded marker.
 pub struct RestoreTail {

@@ -24,6 +24,7 @@ mod library;
 mod live_move;
 mod login;
 mod machine;
+mod moved_holds;
 mod moved_session;
 mod not_stored;
 mod notice_replay;

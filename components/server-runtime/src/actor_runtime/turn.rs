@@ -7,7 +7,7 @@ use super::{
     envelope, names, now_ms,
     rust_actor::{ActorCall, RustSlot},
 };
-use crate::actor_ledger::{Authority, Ledger, Receipt, TransitionPriority, component_of};
+use crate::actor_ledger::{Authority, Ledger, Receipt, Source, TransitionPriority, component_of};
 use crate::home_admission::AdmissionOrigin;
 use anyhow::Result;
 use matrix_codeact_runtime::bluegreen_pool::PoolBackend;
@@ -71,6 +71,7 @@ pub(super) struct TurnContext {
     /// An actor without a recorded component belongs to the first one.
     first: bool,
     pub(super) delivery: Option<i64>,
+    pub(super) source: Source,
 }
 
 impl TurnContext {
@@ -86,6 +87,7 @@ impl TurnContext {
             component: component.into(),
             first,
             delivery: turn.delivery,
+            source: turn.source.clone(),
         }
     }
 }
