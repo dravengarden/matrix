@@ -4,17 +4,21 @@ The first Controller release goes through the complete Rust and product gate,
 independent review and owner approval. It installs the trusted executable,
 fixed data descriptor and preflight, the sandboxed build script, and the
 host policy reader. The default mode is `off`. Linux only.
-No agent or HTTP method can issue a release or change these settings.
+The HTTP API cannot sign or switch a release.
 
 ## Build one signed release
 
 The command exists. The dedicated signing unit and its access controls
 still need to be built and tested before provisioning a credential.
 
-The operator verifies review and records the approved full 40-character
-commit ID as `approved_commit`. Only the operator may submit that ID to
-the dedicated signer service. The signer checks that exact ID against
+The build command checks the approved full 40-character commit ID against
 main before and after the build. It cannot verify who reviewed the code.
+Before enabling routine requests, build a single-purpose command that
+accepts only that ID from an agent. The service must independently verify
+an authorized review and passing checks bound to the exact commit and
+trusted host revision, reject missing or revoked evidence, and assign the
+next release number itself. A push or a caller's assertion is insufficient.
+The owner decides once about key use and activation for this view.
 
 Run this as the signer service, with the next unused positive
 release number and a private 64-byte seed stream on standard input.
@@ -81,15 +85,32 @@ floor = 1
 Supply an existing release directory, raw hybrid public key and executable.
 Use real, absolute paths. Root must own the file, inputs, journal and all
 parent directories. No links or group/other writes. Publish the complete
-file by atomic rename. An absent file keeps Rust active. An invalid file
-refuses product reads. Use a separate unprivileged Controller with only
+file by atomic rename. An absent file or an inaccessible parent keeps Rust
+active. A visible file that fails the trust or contents check refuses
+product reads. Use a separate unprivileged Controller with only
 read, traversal and worker execution access. It rejects writable paths.
 The root operator creates `home/` (0755) and atomically publishes its
 public records (0644). Protect durable storage from restoring old records.
 
-Run these commands separately as root. Preflight starts the configured
-worker under the command's identity. Protect the executable and review
-its isolation before any live use.
+### Provisioning still required on the host
+
+The group-writable Nix store parent fails the path checks. At installation,
+root must copy the pinned workerd and bubblewrap executables into
+`/opt/matrix-views/bin/` as `workerd` and `bwrap` (0555, no setuid).
+Resolve input links first. Stage and verify the bytes against the reviewed
+release before publishing them. Populate `/opt/matrix-views/runtime/` with
+only the Controller and worker runtime libraries and loaders at their Nix
+store relative paths. Keep the tree root-owned and read-only to others.
+Never put state, policies or credentials there. Keep the matching copies
+for rollback. Test both execution and rollback before enabling the view.
+
+Run the commands below separately as root. The operator keeps the journal
+lock. It drops to UID and GID 65534 before launching bubblewrap and sends
+only the verified module and memory limit over a pipe. The checker sees a
+read-only runtime, checker and worker, private temporary space and private
+loopback for the health and sample requests. No host network, state or key
+directory is mounted. The checker refuses UID 0. If isolation or preflight
+fails, publication fails. Never fall back to a direct worker launch.
 
 ```sh
 "$controller" view-release init 0 < baseline.json
@@ -133,7 +154,7 @@ host with its signed version. Both returns must work without Rust.
 ## First cutover
 
 1. Leave the Rust reader, scope, redaction, admission and cursor authority in
-   place. After approval set `mode = "shadow"`. Signed-in
+   place. Under the one-time authorization set `mode = "shadow"`. Signed-in
    product requests see Rust while a bounded background comparison runs
    on the same cached fleet, history page, offers, unresolved rows and fences.
    The admin-cookie path stays in Rust.
@@ -143,9 +164,9 @@ host with its signed version. Both returns must work without Rust.
    lifecycle changes and a signed switch. Investigate every mismatch and
    unavailable sample. Do not count skipped requests as matches. Start the
    observation period again after a change. Never log user facts or answers.
-3. After acceptance and the owner's go-ahead set the mode to `serve`.
+3. Once comparison passes under that authorization, set the mode to `serve`.
    With both slots occupied, another reader gets HTTP 429 and
-   `Retry-After: 2`. The dashboard shows **Busy · retry in 2s** and keeps
+   `Retry-After: 2`. The dashboard shows **Busy · press Refresh** and keeps
    any previous snapshot visible. A failed view returns HTTP 503 with no stored response. The dashboard
    clears previous evidence and shows **Could not read upgrade evidence**
    with **Upgrade evidence unavailable (HTTP 503).** Use Refresh after
