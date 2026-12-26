@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{
     actor_ledger::{Connection, CoreTx},
-    actor_runtime::{ActorInput, Decision, Delivered, PASSES},
+    actor_runtime::{ActorInput, Decision, Delivered, PASSES, UNSTARTED},
     core::MANAGED_CALL_CMID_PREFIX,
     matrix_session_rules::{
         session::{
@@ -128,8 +128,13 @@ impl Woken {
         }
     }
 
-    fn rule(self, session: &str) -> Rule {
+    /// `retires`: the agent of the session wakes itself.
+    fn rule(self, session: &str, retires: bool) -> Rule {
         match self {
+            Self::Wakeup(due) if retires => Rule::RetireWakeup {
+                id: due.wakeup,
+                at_ms: due.at_ms,
+            },
             Self::Wakeup(due) => Rule::WakeupDue {
                 cmid: timers::wakeup_cmid(session, due.at_ms),
                 id: due.wakeup,
@@ -479,12 +484,14 @@ impl SessionActor {
             unread: false,
             context: Context::Open,
             known: known.messages,
+            prompts_held: known.prompts_held,
         };
         let turn = |generation, asked: Option<ToSession>| -> Result<Turn<'_>> {
             Ok(Turn {
                 actor: self,
                 supervision: None,
                 by_message: asked.is_some(),
+                unstarted: false,
                 asked,
                 id,
                 generation,
@@ -529,7 +536,8 @@ impl SessionActor {
                         facts.context = Context::TakenOver;
                     }
                 }
-                (turn, due.rule(id), None)
+                let retires = self.hub.as_ref().is_some_and(|hub| hub.wakes_itself(id));
+                (turn, due.rule(id, retires), None)
             }
             Delivered::Effect { payload } => {
                 let ended = Ended::deserialize(&payload)?;
@@ -540,7 +548,9 @@ impl SessionActor {
                 else {
                     return Ok(Decision::keep(done()));
                 };
-                let turn = turn(generation, None)?;
+                let mut turn = turn(generation, None)?;
+                let unstarted = ended.result.get(UNSTARTED).and_then(Value::as_bool);
+                turn.unstarted = unstarted == Some(true);
                 let sent = turn.before.sent.as_ref();
                 let leaves = |sent: &Sent| sent.epoch == epoch && sent.stage == Stage::Leaving;
                 let rule = ended.rule(epoch, sent.is_some_and(leaves));

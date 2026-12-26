@@ -114,9 +114,9 @@ async fn authorized(state: &AppState, machine: &str, candidate: &WorktreeCandida
                 && incarnation == candidate.incarnation
         }
         Ok(Evidence::ArchivedPurge) => true,
-        Ok(Evidence::Missing) => {
-            // Pre-migration hard purge. Require positive durable deletion
-            // evidence in addition to the execution Machine's ownership proof.
+        Ok(Evidence::Purged) => {
+            // Require positive durable deletion evidence in addition to the
+            // execution Machine's ownership proof.
             candidate.journaled
                 || (candidate.runtime != machine
                     && matches!(
@@ -131,7 +131,9 @@ async fn authorized(state: &AppState, machine: &str, candidate: &WorktreeCandida
                         Some(Response::Terminal { deleted: true })
                     ))
         }
-        Ok(Evidence::LiveOrUnsupported) => false,
+        // The journal of a Machine alone is no proof: every plain stop
+        // writes it, also the one before a Plugin uninstall that is then given up.
+        Ok(Evidence::LiveOrUnsupported | Evidence::Missing) => false,
         Err(error) => {
             tracing::warn!(session = %id, %error, "worktree deletion evidence unavailable");
             false
@@ -241,6 +243,100 @@ mod tests {
         }
     }
 
+    /// The ledger can be the older or the newer side, so neither may speak for it.
+    #[tokio::test]
+    async fn a_worktree_stays_while_its_session_has_a_mark() {
+        let fixture = document_fixture().await;
+        let state = &fixture.state;
+        let store = state.store.as_ref().unwrap();
+        let id = "sess-marked";
+        fixture.add(id, "codex", true).await;
+        store.delete_session(id).await.unwrap();
+        state.hub.detach_session(id);
+        let Evidence::Deleted {
+            runtime,
+            execution,
+            incarnation,
+        } = store.worktree_deletion(id).await.unwrap()
+        else {
+            panic!("the row of a deleted session names its worktree")
+        };
+        let candidate = WorktreeCandidate {
+            session_id: id.into(),
+            runtime,
+            incarnation,
+            // Enough by itself for a session that nothing is known about.
+            journaled: true,
+            root_identity: "test".into(),
+        };
+        assert!(authorized(state, &execution, &candidate).await);
+        let marks = [
+            r#"{"state":"held","reason":"the ledger is older"}"#,
+            r#"{"state":"moving","generation":1}"#,
+            r#"{"state":"moved","generation":1}"#,
+        ];
+        // The second time the row is gone.
+        for purged in [false, true] {
+            for mark in marks {
+                store
+                    .execute_for_test(&format!(
+                        "INSERT INTO settings (key,value) VALUES ('session_ledger:session:{id}','{mark}')"
+                    ))
+                    .await
+                    .unwrap();
+                assert!(!authorized(state, &execution, &candidate).await, "{mark}");
+                store
+                    .execute_for_test(&format!(
+                        "DELETE FROM settings WHERE key='session_ledger:session:{id}'"
+                    ))
+                    .await
+                    .unwrap();
+            }
+            assert!(authorized(state, &execution, &candidate).await);
+            if !purged {
+                store
+                    .execute_for_test("UPDATE sessions SET deleted_at_ms=1 WHERE id='sess-marked'")
+                    .await
+                    .unwrap();
+                assert_eq!(store.purge_deleted(3).await.unwrap(), 1);
+            }
+        }
+    }
+
+    /// The backup is from before the session. Its Machine has stopped it for good
+    /// before a Plugin uninstall that was given up, and the session lives.
+    #[tokio::test]
+    async fn an_older_main_store_gives_no_worktree_away() {
+        let fixture = document_fixture().await;
+        let state = &fixture.state;
+        let store = state.store.as_ref().unwrap();
+        let candidate = |id: &str| WorktreeCandidate {
+            session_id: id.into(),
+            runtime: "host".into(),
+            incarnation: "incarnation".into(),
+            journaled: true,
+            root_identity: "test".into(),
+        };
+        assert!(!authorized(state, "host", &candidate("sess-unknown")).await);
+        // One whose purge this Store has noted, without a place, still goes.
+        fixture.add("sess-gone", "codex", false).await;
+        store.delete_session("sess-gone").await.unwrap();
+        state.hub.detach_session("sess-gone");
+        store
+            .execute_for_test("UPDATE sessions SET deleted_at_ms=1 WHERE id='sess-gone'")
+            .await
+            .unwrap();
+        assert_eq!(store.purge_deleted(3).await.unwrap(), 1);
+        assert_eq!(
+            store.worktree_deletion("sess-gone").await.unwrap(),
+            Evidence::Purged
+        );
+        assert!(authorized(state, "host", &candidate("sess-gone")).await);
+        let mut other = candidate("sess-gone");
+        other.journaled = false;
+        assert!(!authorized(state, "host", &other).await);
+    }
+
     #[tokio::test]
     async fn deleted_session_worktree_skips_disconnected_and_old_peers() {
         let fixture = document_fixture().await;
@@ -322,7 +418,7 @@ mod tests {
                     if pass == 0 {
                         Evidence::LiveOrUnsupported
                     } else {
-                        Evidence::Missing
+                        Evidence::Purged
                     }
                 );
             }

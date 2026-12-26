@@ -101,6 +101,10 @@ impl Domain for TaskTables {
     const TOGETHER: &'static [&'static str] = &crate::store::notices::moving::WORK;
     type Rows = Rows;
 
+    fn main_tables() -> Vec<String> {
+        FENCED.map(Into::into).into()
+    }
+
     fn place(store: &Store) -> &Place<Self> {
         &store.moved.tasks
     }

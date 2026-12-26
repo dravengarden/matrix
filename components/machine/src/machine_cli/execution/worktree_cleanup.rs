@@ -290,6 +290,24 @@ mod tests {
         assert!(!path.exists());
     }
 
+    /// The Machine cannot tell a stop of a living session from its deletion. It offers
+    /// the checkout as deleted, so the Controller needs a proof of its own.
+    #[tokio::test]
+    async fn a_plain_stop_offers_the_worktree_as_deleted() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().canonicalize().unwrap();
+        let id = "sess-stopped";
+        let (manager, view, _owner, prepared) = fixture(&state, id).await;
+        let work = PathBuf::from(prepared.path).join("work");
+        std::fs::write(&work, "not committed").unwrap();
+        assert!(!manager.observe_checkout(id).unwrap().candidate.journaled);
+        view.stop_from_controller(id, "reset-1").await;
+        assert!(!manager.observe_checkout(id).unwrap().candidate.journaled);
+        view.stop_from_controller(id, "stop-1").await;
+        assert!(manager.observe_checkout(id).unwrap().candidate.journaled);
+        assert_eq!(std::fs::read_to_string(work).unwrap(), "not committed");
+    }
+
     #[tokio::test]
     async fn deleted_session_worktree_split_refuses_symlinked_parent_before_effects() {
         let temp = tempfile::tempdir().unwrap();

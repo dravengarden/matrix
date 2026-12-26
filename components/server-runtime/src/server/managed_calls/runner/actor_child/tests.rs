@@ -62,6 +62,17 @@ impl ActorCommands for Actors {
     fn open_transfers(&self) -> Result<Vec<(String, String)>> {
         unreachable!("a call only gives work")
     }
+
+    fn held_prompts<'a>(
+        &'a self,
+        _: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<crate::server::actor_commands::HeldPrompts>>> {
+        unreachable!("a call only gives work")
+    }
+
+    fn release_prompts<'a>(&'a self, _: &'a str, _: Vec<i64>) -> BoxFuture<'a, Result<()>> {
+        unreachable!("a call only gives work")
+    }
 }
 
 /// A running call whose child belongs to an actor.

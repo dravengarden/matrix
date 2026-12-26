@@ -274,8 +274,73 @@ fn pending_result() -> serde_json::Value {
 pub const RELEASE_NEEDS_A_PERSON: &str = "A person must decide about this hold: look at the conversation, then release it in the app. Nothing was changed.";
 
 #[derive(Deserialize)]
-pub struct ReleaseHold {
+#[serde(untagged)]
+pub enum ReleaseHold {
+    Message(HeldMessage),
+    AutomaticPrompts(AutomaticPrompts),
+}
+
+/// The message that holds the queue.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeldMessage {
     operation: String,
+}
+
+/// The holds of the storm guard that the person saw.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AutomaticPrompts {
+    automatic_prompts: Vec<i64>,
+}
+
+pub const PROMPTS_NEED_THE_OWNER: &str = "Only the owner of this session can let its automatic prompts go on, signed in to the app. Nothing was changed.";
+
+/// Let the automatic prompts of a session go on that the storm guard holds. A person
+/// at the app does it, and no program with that person's credential.
+async fn release_automatic(
+    state: &AppState,
+    authenticated: &AuthenticatedProductRequest,
+    session: &str,
+    holds: Vec<i64>,
+) -> Response {
+    let info = state.hub.session_info(session);
+    let owner = info.and_then(|info| info.meta.owner_user_id);
+    if !authenticated.is_signed_in_person()
+        || owner.as_deref() != Some(&authenticated.principal.user_id)
+    {
+        return (StatusCode::FORBIDDEN, PROMPTS_NEED_THE_OWNER).into_response();
+    }
+    let Some(actors) = state.session_maintenance.commands.actors() else {
+        return StatusCode::NO_CONTENT.into_response();
+    };
+    match actors.release_prompts(session, holds).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => {
+            tracing::warn!(session, %error, "the automatic prompts were not released");
+            StatusCode::SERVICE_UNAVAILABLE.into_response()
+        }
+    }
+}
+
+/// What the client shows while the automatic prompts of a session wait for its owner.
+async fn automatic_prompts(state: &AppState, info: &crate::core::SessionInfo) -> serde_json::Value {
+    let Some(actors) = state.session_maintenance.commands.actors() else {
+        return serde_json::Value::Null;
+    };
+    let holds = match actors.held_prompts(&info.meta.id).await {
+        Ok(holds) if !holds.is_empty() => holds,
+        Ok(_) => return serde_json::Value::Null,
+        Err(error) => {
+            tracing::warn!(session = info.meta.id, %error, "the held prompts cannot be read");
+            return serde_json::Value::Null;
+        }
+    };
+    let vendor = crate::supervisor::p10::EgressVendor::from_provider(&info.meta.provider);
+    serde_json::json!({
+        "holds": holds,
+        "claude": vendor == crate::supervisor::p10::EgressVendor::Anthropic,
+    })
 }
 
 /// The message that holds the queue may have arrived, so only a person decides
@@ -286,6 +351,13 @@ pub async fn release(
     Path(session): Path<String>,
     Json(request): Json<ReleaseHold>,
 ) -> Response {
+    let request = match request {
+        ReleaseHold::Message(message) => message,
+        ReleaseHold::AutomaticPrompts(prompts) => {
+            let holds = prompts.automatic_prompts;
+            return release_automatic(&state, &authenticated, &session, holds).await;
+        }
+    };
     if !authenticated.caller.is_person() {
         return (StatusCode::FORBIDDEN, RELEASE_NEEDS_A_PERSON).into_response();
     }
@@ -1067,6 +1139,7 @@ pub async fn options(State(state): State<Arc<AppState>>, Path(session): Path<Str
         "status": info.meta.status,
         "paused": info.meta.paused,
         "hold": state.hub.delivery_hold(&session),
+        "automatic_prompts": automatic_prompts(&state, &info).await,
         "policy": policy(&state.hub, &session),
     }))
     .into_response()
@@ -1538,9 +1611,9 @@ pub(super) mod tests {
                 State(state.clone()),
                 actor_tests::as_caller(crate::prompt_origin::RequestCaller::Person),
                 Path(id.into()),
-                Json(ReleaseHold {
+                Json(ReleaseHold::Message(HeldMessage {
                     operation: "held".into(),
-                }),
+                })),
             )
             .await;
             assert_eq!(response.status(), status);
