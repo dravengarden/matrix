@@ -113,6 +113,8 @@ pub(super) async fn reserve_and_admit(
         return Err(error("invalid_contract", "not_submitted"));
     }
     let claim = super::super::release::prepare(
+        state,
+        generation.as_ref(),
         request,
         meta,
         &target.agent,

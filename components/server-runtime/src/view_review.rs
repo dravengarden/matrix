@@ -1,6 +1,6 @@
 //! Private, per-view review history. The caller supplies neither the history
 //! nor the slot. The journal and the released numbers must survive restores.
-use crate::provider_family::same_family;
+use crate::provider_family::vendor;
 use anyhow::{Context as _, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -16,6 +16,10 @@ pub struct Vote {
     pub call: String,
     pub provider: String,
     pub preset: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub vendor: String,
     pub account: String,
     pub revision: String,
     pub prompt: String,
@@ -50,13 +54,14 @@ impl Review {
                 && self.commit == commit
                 && self.base == base
                 && a.call != b.call
-                && !same_family(&a.provider, &b.provider)
+                && a.vendor != b.vendor
                 && a.revision == b.revision,
             "two different reviewers on the same revision required"
         );
         for vote in &self.votes {
             ensure!(
-                vote.prompt == crate::digest::hex_sha256(PROMPT.as_bytes())
+                vendor(&vote.provider, &vote.model) == Some(vote.vendor.as_str())
+                    && vote.prompt == crate::digest::hex_sha256(PROMPT.as_bytes())
                     && [
                         &vote.call,
                         &vote.provider,
@@ -82,6 +87,8 @@ struct Start {
     call: String,
     provider: String,
     preset: String,
+    #[serde(default)]
+    model: String,
     revision: String,
     prompt: String,
     epoch: u64,
@@ -337,12 +344,12 @@ impl<'a> Journal<'a> {
         self.save()
     }
 
-    pub fn first_family(&self, commit: &str) -> Option<&str> {
+    pub fn first_vendor(&self, commit: &str) -> Option<&str> {
         self.history
             .starts
             .iter()
             .find(|s| s.commit == commit)
-            .map(|s| s.provider.as_str())
+            .and_then(|s| vendor(&s.provider, &s.model))
     }
 
     pub fn start(&mut self, input: StartInput<'_>) -> Result<usize> {
@@ -354,12 +361,14 @@ impl<'a> Journal<'a> {
             call,
             provider,
             preset,
+            model,
             revision,
         } = input;
         ensure!(
             oid(commit) && oid(tree) && oid(base),
             "invalid review identity"
         );
+        let current = vendor(provider, model).context("unknown review model vendor")?;
         if self.history.starts.iter().any(|s| s.call == call) {
             return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists).into());
         }
@@ -383,7 +392,7 @@ impl<'a> Journal<'a> {
                     && first.previous == previous
                     && first.base == base
                     && first.revision == revision
-                    && !same_family(provider, &first.provider),
+                    && vendor(&first.provider, &first.model).is_some_and(|old| old != current),
                 "second reviewer or document mismatch"
             );
             2
@@ -397,6 +406,7 @@ impl<'a> Journal<'a> {
             call: call.into(),
             provider: provider.into(),
             preset: preset.into(),
+            model: model.into(),
             revision: revision.into(),
             prompt: crate::digest::hex_sha256(PROMPT.as_bytes()),
             previous,
@@ -456,6 +466,10 @@ impl<'a> Journal<'a> {
                 call: start.call.clone(),
                 provider: start.provider.clone(),
                 preset: start.preset.clone(),
+                model: start.model.clone(),
+                vendor: vendor(&start.provider, &start.model)
+                    .context("unknown review model vendor")?
+                    .into(),
                 revision: start.revision.clone(),
                 account: account.into(),
                 prompt: start.prompt.clone(),
@@ -547,5 +561,6 @@ pub struct StartInput<'a> {
     pub call: &'a str,
     pub provider: &'a str,
     pub preset: &'a str,
+    pub model: &'a str,
     pub revision: &'a str,
 }

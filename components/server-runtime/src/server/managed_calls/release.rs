@@ -1,7 +1,7 @@
 //! Same-host review records guard against operator mistakes. An agent with
 //! a privileged shell can alter this host, including its policies and records.
 //! Only the pinned local signer identity may request the review evidence.
-//! Each immutable tree needs two fresh calls across different provider families.
+//! Each immutable tree needs two fresh calls across different model vendors.
 //! No input from the session is a repository, a reviewer or a verdict.
 use super::super::agent_tools;
 use crate::managed_calls::{
@@ -10,6 +10,7 @@ use crate::managed_calls::{
     lifecycle::{Record, State},
     protocol::Action,
 };
+use crate::provider_family::vendor;
 use anyhow::{Context as _, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -70,6 +71,8 @@ pub(super) struct Claim {
     requester: String,
     provider: String,
     preset: String,
+    #[serde(default)]
+    model: String,
     digest: String,
     document: String,
     required: Vec<String>,
@@ -119,6 +122,7 @@ impl Claim {
             call: &self.call,
             provider: &self.provider,
             preset: &self.preset,
+            model: &self.model,
             revision: &claim.revision(),
         })?;
         step("journal");
@@ -157,6 +161,8 @@ impl Claim {
 }
 
 pub(super) async fn prepare(
+    state: &crate::server::AppState,
+    generation: Option<&(String, String)>,
     request: &Request,
     parent: &crate::core::SessionMeta,
     provider: &str,
@@ -175,6 +181,14 @@ pub(super) async fn prepare(
         !preset.is_empty() && agent_tools::custom_values(&preset).is_none(),
         "unsigned preset"
     );
+    let (version, digest) = generation.context("missing review generation")?;
+    let presets = agent_tools::presets_on(state, provider, Some((version, digest)));
+    let model = presets
+        .as_array()
+        .and_then(|list| list.iter().find(|p| p["id"] == preset))
+        .and_then(|p| p["values"]["model"].as_str())
+        .context("missing signed model")?;
+    vendor(provider, model).context("unknown model vendor")?;
     let policy = policy()?;
     let (tree, document) = capture::fetch(&policy, commit).await?;
     Ok(Some(Claim {
@@ -189,6 +203,7 @@ pub(super) async fn prepare(
         requester: parent.provider.clone(),
         provider: provider.into(),
         preset,
+        model: model.into(),
         digest: request.digest(),
     }))
 }
@@ -215,18 +230,28 @@ pub(super) fn documents(record: &Record, request: &Request) -> Result<Vec<Contex
     Ok(claim.documents())
 }
 
-pub(super) fn independent_targets(
+pub(super) fn independent_presets(
     request: &Request,
-    targets: &mut Vec<agent_tools::CallTarget>,
+    provider: &str,
+    runnable: &mut Value,
 ) -> Result<()> {
     if let Some(commit) = &request.view_release {
         policy()?;
         let book = Journal::open(Path::new(ROOT))?;
-        if let Some(first) = book.first_family(commit) {
-            targets.retain(|t| !agent_tools::same_family(first, &t.agent));
-            ensure!(!targets.is_empty(), "no second reviewer family");
-        }
+        filter_vendor(provider, runnable, book.first_vendor(commit))?;
     }
+    Ok(())
+}
+
+fn filter_vendor(provider: &str, runnable: &mut Value, first: Option<&str>) -> Result<()> {
+    let presets = runnable.as_array_mut().context("no review presets")?;
+    presets.retain(|p| {
+        p["values"]["model"]
+            .as_str()
+            .and_then(|m| vendor(provider, m))
+            .is_some_and(|v| Some(v) != first)
+    });
+    ensure!(!presets.is_empty(), "no independent review vendor");
     Ok(())
 }
 
@@ -273,11 +298,13 @@ impl Claim {
                 && record.input_revision.as_ref() == Some(&self.revision())
                 && record.provider_account_id.is_some()
                 && record.provider_generation_digest.is_some()
+                && record.configuration.as_ref().and_then(|c| c.get("model")) == Some(&self.model)
                 && super::runner::reviewed_by_reviewer(record),
             "unverified review"
         );
+        let vendor = vendor(&self.provider, &self.model).context("unknown reviewer vendor")?;
         Ok(
-            json!({"purpose":self.purpose,"commit":self.commit,"tree":self.tree,"base":self.base,
+            json!({"model":self.model,"vendor":vendor,"purpose":self.purpose,"commit":self.commit,"tree":self.tree,"base":self.base,
             "call":self.call,"requester":self.requester,"provider":self.provider,
             "account":record.provider_account_id,"preset":self.preset}),
         )

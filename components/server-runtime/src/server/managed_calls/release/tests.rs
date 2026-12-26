@@ -13,6 +13,7 @@ pub(super) fn fixture() -> Claim {
         requester: "claude-code".into(),
         provider: "codex".into(),
         preset: "astra-6-3-medium".into(),
+        model: "gpt-6.3-astra".into(),
         document: "{}".into(),
         required: vec![],
     }
@@ -213,5 +214,24 @@ fn signer_review_7_generic_label_is_not_a_release() {
     };
     assert!(gateway.validate().is_err());
     assert!(!requested(&ordinary));
-    assert!(independent_targets(&ordinary, &mut vec![]).is_ok());
+    assert!(independent_presets(&ordinary, "codex", &mut json!([])).is_ok());
+}
+
+#[test]
+fn signer_review_1_routing_and_binding_use_executed_model() -> Result<()> {
+    let mut presets = json!([{"values":{"model":"claude-opus-5-5"}},{"values":{"model":"unknown"}},{"values":{"model":"gemini-3-neon"}}]);
+    filter_vendor("antigravity", &mut presets, Some("anthropic"))?;
+    assert_eq!(presets, json!([{"values":{"model":"gemini-3-neon"}}]));
+    let mut c = fixture();
+    c.provider = "antigravity".into();
+    c.model = "gemini-3-neon".into();
+    let mut call = record(&c)?;
+    call.configuration
+        .as_mut()
+        .unwrap()
+        .insert("model".into(), "claude-opus-5-5".into());
+    assert!(c.binding(&call).is_err());
+    c.model = "claude-opus-5-5".into();
+    assert_eq!(c.binding(&call)?["vendor"], "anthropic");
+    Ok(())
 }
