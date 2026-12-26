@@ -655,13 +655,13 @@ impl Home {
         .await?
     }
 
-    /// Change rows in one commit. Not `async`, because one more layer here
-    /// makes the future of every caller larger.
-    pub(in crate::store) fn write<D: Domain, T: Send + 'static>(
+    /// Change rows in one commit.
+    pub(in crate::store) async fn write<D: Domain, T: Send + 'static>(
         &self,
         write: impl FnOnce(&CoreTx<'_, D>) -> Result<T> + Send + 'static,
-    ) -> impl Future<Output = Result<T>> + Send {
-        self.write_with_admission::<D, T>(WriteClass::Control, write)
+    ) -> Result<T> {
+        let (ledger, write) = self.checked_write::<D, T, _>(write)?;
+        ledger.core::<D, T>(WriteClass::Control, write).await
     }
 
     /// Streaming writers keep their byte admission class and the generation check.
@@ -670,17 +670,34 @@ impl Home {
         class: WriteClass,
         write: impl FnOnce(&CoreTx<'_, D>) -> Result<T> + Send + 'static,
     ) -> Result<T> {
+        let (ledger, write) = self.checked_write::<D, T, _>(write)?;
+        ledger.core::<D, T>(class, write).await
+    }
+
+    /// Refuse the write when another generation has the ledger by then. Both
+    /// writers call this instead of each other: one more future inside the
+    /// first one makes those of all its callers larger.
+    fn checked_write<D, T, W>(
+        &self,
+        write: W,
+    ) -> Result<(
+        &Ledger,
+        impl FnOnce(&CoreTx<'_, D>) -> Result<T> + Send + 'static + use<D, T, W>,
+    )>
+    where
+        D: Domain,
+        T: Send + 'static,
+        W: FnOnce(&CoreTx<'_, D>) -> Result<T> + Send + 'static,
+    {
         let ledger = self
             .ledger
             .get()
             .ok_or_else(|| LedgerUnavailable::new::<D>("the Home is not open"))?;
         let expected = self.generation.clone();
-        ledger
-            .core::<D, T>(class, move |tx| {
-                check::<D>(tx, expected.as_deref())?;
-                write(tx)
-            })
-            .await
+        Ok((ledger, move |tx: &CoreTx<'_, D>| {
+            check::<D>(tx, expected.as_deref())?;
+            write(tx)
+        }))
     }
 }
 
