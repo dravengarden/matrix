@@ -7,7 +7,9 @@
 //! no start. `ledger_place` does the same for a part that moves as a whole.
 use std::{
     collections::BTreeSet,
+    marker::PhantomData,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use anyhow::{Context as _, Result, bail, ensure};
@@ -144,7 +146,7 @@ impl Stay<'_> {
     pub(in crate::store) async fn side_of<D: SessionDomain>(
         &self,
         session: &str,
-    ) -> Result<Option<Here>> {
+    ) -> Result<Option<Here<D>>> {
         let (mark, there, side) = self.store.both_marks::<D>(session, false).await?;
         let ended = |mark: &String| mark.starts_with("home:");
         ensure!(
@@ -272,22 +274,25 @@ pub(in crate::store) fn forget<D: SessionDomain>(tx: &CoreTx<'_, D>, session: &s
     Ok(())
 }
 
-/// The ledger has the session, from the move that the main Store knows.
-pub(in crate::store) struct Here {
+/// The ledger has the session, from the move that the main Store knows. This is the only
+/// way to its rows: each method looks again in its own transaction, because another file
+/// can be in the place of the ledger since [`Stay::side_of`], also an older copy from the
+/// same move. A closure gets the ID of the session, and asks for no other one.
+pub(in crate::store) struct Here<D> {
+    at: Arc<At>,
+    part: PhantomData<fn() -> D>,
+}
+
+struct At {
     session: String,
     generation: String,
     /// The state directory of the Home.
     home: PathBuf,
+    ledger: Ledger,
 }
 
-impl Here {
-    /// Ask it in each transaction that reads or changes the rows, before that. Another
-    /// file can be in the place of the ledger since [`Stay::side_of`], also an older copy
-    /// from the same move.
-    ///
-    /// # Errors
-    /// When this ledger does not have the session, or not from that move, or was put back.
-    pub(in crate::store) fn check<D: SessionDomain>(&self, db: &Connection) -> Result<()> {
+impl At {
+    fn check<D: SessionDomain>(&self, db: &Connection) -> Result<()> {
         let there = there(db, D::NAME, &self.session)?;
         let there = there.filter(|there| there.step == HOME && there.generation == self.generation);
         let there = there.with_context(|| format!("{} of this session are not here", D::NAME))?;
@@ -297,6 +302,56 @@ impl Here {
             D::NAME
         );
         Ok(())
+    }
+}
+
+impl<D: SessionDomain> Here<D> {
+    /// Read committed rows, all from the same commit.
+    ///
+    /// # Errors
+    /// When this ledger does not have the session any more, or `read` fails.
+    pub(in crate::store) async fn rows<T: Send + 'static>(
+        &self,
+        read: impl FnOnce(&Connection, &str) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let at = Arc::clone(&self.at);
+        let read = move || {
+            at.ledger.read(|db| {
+                let tx = db.unchecked_transaction()?;
+                at.check::<D>(&tx)?;
+                read(&tx, &at.session)
+            })
+        };
+        spawn_blocking(read).await?
+    }
+
+    /// Change rows in one commit.
+    ///
+    /// # Errors
+    /// Like `rows`. Nothing has changed then.
+    pub(in crate::store) async fn change<T: Send + 'static>(
+        &self,
+        write: impl FnOnce(&CoreTx<'_, D>, &str) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let at = Arc::clone(&self.at);
+        let write = move |tx: &CoreTx<'_, D>| {
+            at.check::<D>(tx)?;
+            write(tx, &at.session)
+        };
+        self.at.ledger.core(WriteClass::Control, write).await
+    }
+
+    /// Join a commit of something else in the same ledger.
+    ///
+    /// # Errors
+    /// When this ledger does not have the session any more. The whole commit has to fail.
+    #[cfg_attr(not(test), expect(dead_code, reason = "comes with the first part"))]
+    pub(in crate::store) fn within<'a, T: CoreTables>(
+        &self,
+        tx: &CoreTx<'a, T>,
+    ) -> Result<CoreTx<'a, D>> {
+        self.at.check::<D>(tx)?;
+        Ok(tx.of::<D>())
     }
 }
 
@@ -399,7 +454,8 @@ fn step(point: &str) -> Result<()> {
 }
 
 impl Store {
-    /// The Home is open. Until then nothing says where a session is.
+    /// The Home is open. Until then nothing says where a session is. `home` is the directory
+    /// that `Origins::locate` got: with another one no moved session answers.
     pub(in crate::store) fn connect_by_session(&self, ledger: &Ledger, home: &Path) {
         let _ = self.moved.by_session.ledger.set(ledger.clone());
         let _ = self.moved.directory.set(home.to_owned());
@@ -416,12 +472,18 @@ impl Store {
         Ok((ledger, &db.pool))
     }
 
-    fn here(&self, session: &str, generation: String) -> Result<Here> {
+    fn here<D: SessionDomain>(&self, session: &str, generation: String) -> Result<Here<D>> {
+        let (ledger, _) = self.by_session::<D>()?;
         let home = self.moved.directory.get();
-        Ok(Here {
+        let at = At {
             session: session.to_owned(),
             generation,
             home: home.context("the Home is not open")?.clone(),
+            ledger: ledger.clone(),
+        };
+        Ok(Here {
+            at: Arc::new(at),
+            part: PhantomData,
         })
     }
 
@@ -700,18 +762,17 @@ impl Store {
         step("before the main commit")?;
         sql::commit(tx).await?;
         step("after the mark")?;
-        let (of, here) = (session.to_owned(), self.here(session, generation)?);
-        let leave = move |tx: &CoreTx<'_, D>| {
-            here.check::<D>(tx)?;
+        let own = generation.clone();
+        let leave = move |tx: &CoreTx<'_, D>, session: &str| {
             ensure!(
-                D::read(tx, &of)? == rows,
+                D::read(tx, session)? == rows,
                 "the ledger has other {}",
                 D::NAME
             );
-            D::clear(tx, &of)?;
-            put(tx, &of, "main", &here.generation)
+            D::clear(tx, session)?;
+            put(tx, session, "main", &own)
         };
-        ledger.core(WriteClass::Control, leave).await?;
+        self.here::<D>(session, generation)?.change(leave).await?;
         step("after the ledger commit")?;
         // Removes the mark, and then the row of the ledger.
         self.recover::<D>(session).await?;
