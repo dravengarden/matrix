@@ -23,7 +23,7 @@ pub use cowboy::{
     workspace, workspace_extensions, wrap_up,
 };
 #[cfg(test)]
-pub use cowboy::{matrix_session_rules, test_fifo};
+pub use cowboy::{actor_ledger, matrix_session_rules, test_fifo};
 
 pub use matrix_server_runtime::agent_api;
 pub mod server;

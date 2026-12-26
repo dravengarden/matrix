@@ -353,6 +353,15 @@ fn decoded((seq, at_ms, text): (u64, i64, Vec<u8>)) -> Result<Row> {
 }
 
 impl Transcript<'_> {
+    /// Visible ledger positions in this same read transaction. A main-store
+    /// snapshot cannot be joined to output numbered by the ledger writer.
+    pub fn ledger_range(&self) -> Result<Range<u64>> {
+        ensure!(self.in_ledger(), "the ledger does not own this transcript");
+        let range = unsigned(self.visible.start)?..unsigned(self.visible.end)?;
+        ensure!(range.start <= range.end, "invalid transcript bounds");
+        Ok(range)
+    }
+
     /// The sequence after the newest row, when the ledger keeps this session.
     pub(super) fn moved_to(&self) -> Option<u64> {
         self.objects

@@ -60,7 +60,7 @@ fn asked(row: &Row) -> Option<&str> {
 
 impl Transcript<'_> {
     /// A row as clients get it. One that this release cannot read is left out.
-    pub(in crate::store) fn envelope(&self, row: Row) -> Option<Envelope> {
+    pub fn envelope(&self, row: Row) -> Option<Envelope> {
         let mut payload = row.payload;
         let cmid = crate::persistence::take_persisted_cmid(&mut payload);
         match serde_json::from_value(payload) {
