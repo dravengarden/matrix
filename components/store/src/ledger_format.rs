@@ -76,6 +76,8 @@ pub const RECORDS: u32 = 1040;
 pub const WORK: u32 = 1002;
 /// Stable creation keys for the remaining kinds of session births.
 pub const SESSION_BIRTHS: u32 = 1028;
+/// Swarm worker sessions, turns and delivery evidence. Provisional only.
+pub const SWARM_WORKERS: u32 = 1032;
 /// Widgets are in the ledger. All of them move at once, after the last session.
 pub const WIDGETS: u32 = 1022;
 /// Plugin operation evidence and the telemetry binding journal.
@@ -138,6 +140,7 @@ const KINDS: &[u32] = &[
     WORK,
     SESSION_BIRTHS,
     DISPATCH_HOLDS,
+    SWARM_WORKERS,
     WIDGETS,
     PLUGIN_JOURNALS,
     CATALOG_MOVE,

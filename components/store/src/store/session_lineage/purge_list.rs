@@ -60,6 +60,7 @@ static DOMAINS: &[Entry] = &[
     one_by_one::<crate::store::subagent_events::home::Observations>(),
     one_by_one::<crate::store::small_homes::Assignments>(),
     one_by_one::<crate::store::session_context_home::ContextTables>(),
+    entry::<crate::store::swarm_workers::Workers>(),
     #[cfg(test)]
     entry::<crate::store::ledger_place::model_tests::ModelTables>(),
     #[cfg(test)]

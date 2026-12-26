@@ -35,7 +35,7 @@ mod together_back;
 pub(in crate::store) use copies::write_copy;
 pub use settle::Keep;
 pub(in crate::store) use settle::Settle;
-pub(in crate::store) use together_back::{Back, Table, with};
+pub(in crate::store) use together_back::{Back, Table, put as put_main_rows, with};
 
 /// The reserved owner of the marks in `agent_api_operations`, one row for each
 /// domain. No user has such an ID.
@@ -403,6 +403,7 @@ pub(in crate::store) struct Places {
     pub(super) creations: Place<super::session_marks::births::keyed::Keys>,
     pub(super) dispatch_holds: Place<super::supply::dispatch::Holds>,
     pub(super) usage: Place<super::usage::home::Usage>,
+    pub(super) swarm_workers: Place<super::swarm_workers::Workers>,
     pub(super) receipts: Place<ReceiptTables>,
     pub(super) experiments: Place<ExperimentTables>,
     pub(super) holds: Place<super::account_controls::ledger::HoldTables>,

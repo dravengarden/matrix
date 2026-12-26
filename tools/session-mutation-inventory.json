@@ -3443,6 +3443,15 @@
     "call:move_domain": 1,
     "call:write_main": 1
   },
+  "components/store/src/store/swarm_workers/mod.rs": {
+    "call:move_domain": 1
+  },
+  "components/store/src/store/swarm_workers/restore.rs": {
+    "ordering:sessions": 1
+  },
+  "components/store/src/store/swarm_workers/rules.rs": {
+    "call:stop_target": 1
+  },
   "components/store/src/store/task_notifications.rs": {
     "call:record_occurrence_inserted": 1,
     "main:insert into:notification_intents:INSERT_INTENT:246010a97fd2515e": 1,
