@@ -1,0 +1,7 @@
+name = "eval-views"
+language = "typescript"
+prefix = "eval-views:"
+spec = "chg-swqe90"
+capabilities = ["read"]
+receives = []
+hot_update = false

@@ -7,7 +7,7 @@
 use std::collections::BTreeSet;
 
 use anyhow::Result;
-use tokio::{sync::RwLockReadGuard, task::spawn_blocking};
+use tokio::task::spawn_blocking;
 
 use crate::{
     actor_ledger::{Connection, CoreTables, CoreTx, Ledger, WriteClass},
@@ -15,7 +15,8 @@ use crate::{
     session_rows::{self, SessionTables},
     store::{
         Store,
-        ledger_place::{Domain, Source, has},
+        by_session::{self, SessionDomain},
+        ledger_place::{Domain, Source, copies, has},
     },
 };
 
@@ -30,19 +31,26 @@ pub(in crate::store) trait SessionRows: Domain {
 }
 
 /// Its ledger, and the domain does not move as long as the first is held.
-type Open<'a> = (RwLockReadGuard<'a, Source>, Ledger);
+type Open<'a> = (Box<dyn Send + 'a>, Ledger);
 
 struct Entry {
     name: &'static str,
     open: fn(&Store) -> Option<Open<'_>>,
     sessions: fn(&Connection) -> Result<Vec<String>>,
     forget: fn(&CoreTx<'_, SessionTables>, &str) -> Result<()>,
+    /// Each session has marks of its own in the main Store, see `by_session`.
+    marks: bool,
+    #[cfg(test)]
+    part: fn() -> &'static str,
 }
 
-/// Add a domain with `entry::<ItsTables>()`.
+/// Add a domain with `entry::<ItsTables>()`, and one whose sessions move one by one with
+/// `one_by_one::<ItsTables>()`.
 static DOMAINS: &[Entry] = &[
     #[cfg(test)]
     entry::<crate::store::ledger_place::model_tests::ModelTables>(),
+    #[cfg(test)]
+    one_by_one::<crate::store::by_session::model_tests::NoteTables>(),
 ];
 
 #[cfg_attr(
@@ -59,7 +67,7 @@ const fn entry<D: SessionRows>() -> Entry {
             if !matches!(*source, Source::Home(_)) {
                 return None;
             }
-            Some((source, place.opened()?))
+            Some((Box::new(source), place.opened()?))
         },
         sessions: |db| {
             if has::<D>(db)? {
@@ -74,7 +82,39 @@ const fn entry<D: SessionRows>() -> Entry {
             }
             Ok(())
         },
+        marks: false,
+        #[cfg(test)]
+        part: std::any::type_name::<D>,
     }
+}
+
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the first domain comes with its move")
+)]
+const fn one_by_one<D: SessionDomain>() -> Entry {
+    Entry {
+        name: D::NAME,
+        open: |store| {
+            let (turn, ledger) = store.moved.by_session.open()?;
+            Some((Box::new(turn), ledger))
+        },
+        sessions: |db| by_session::sessions(db, D::NAME),
+        forget: |tx, session| by_session::forget(&tx.of::<D>(), session),
+        marks: true,
+        #[cfg(test)]
+        part: std::any::type_name::<D>,
+    }
+}
+
+/// The name and the type of every part whose sessions move one by one.
+#[cfg(test)]
+pub(in crate::store) fn one_by_one_parts() -> Vec<(&'static str, &'static str)> {
+    let parts = DOMAINS.iter().filter(|domain| domain.marks);
+    let parts = parts.map(|domain| (domain.name, (domain.part)()));
+    parts
+        .map(|(name, part)| (name, part.rsplit("::").next().unwrap_or(part)))
+        .collect()
 }
 
 /// Remove the rows of the session from every domain that this ledger has. For the commit
@@ -106,13 +146,24 @@ impl Store {
             // This main Store is perhaps not the one that belongs to the ledger.
             return Ok(0);
         }
+        let forgotten = self.forget_purged_in_domains().await;
+        // Whatever a person has left between the files keeps no row in the ledger.
+        self.forget_purged_in_copies().await.and(forgotten)
+    }
+
+    async fn forget_purged_in_domains(&self) -> Result<usize> {
         let mut forgotten = 0;
         for domain in DOMAINS {
             let Some((_stay, ledger)) = (domain.open)(self) else {
                 continue;
             };
             let look = ledger.clone();
-            let sessions = spawn_blocking(move || look.read(domain.sessions)).await??;
+            let mut sessions = spawn_blocking(move || look.read(domain.sessions)).await??;
+            if domain.marks {
+                sessions.extend(self.marked_sessions(domain.name).await?);
+                sessions.sort_unstable();
+                sessions.dedup();
+            }
             let missing = self.missing_sessions(sessions).await?;
             if !missing.unknown.is_empty() {
                 tracing::warn!(
@@ -125,19 +176,51 @@ impl Store {
                 continue;
             }
             let purged: BTreeSet<String> = missing.purged.into_iter().collect();
-            forgotten += ledger
+            let gone = ledger
                 .core::<SessionTables, _>(WriteClass::Control, move |tx| {
-                    let mut gone = 0;
-                    for session in &purged {
-                        if !lives_here(tx, session)? {
-                            (domain.forget)(tx, session)?;
-                            gone += 1;
+                    let mut gone = BTreeSet::new();
+                    for session in purged {
+                        if !lives_here(tx, &session)? {
+                            (domain.forget)(tx, &session)?;
+                            gone.insert(session);
                         }
                     }
                     Ok(gone)
                 })
                 .await?;
+            if domain.marks {
+                // Only now, or the rest in the ledger would look like that of another line.
+                self.forget_session_marks(domain.name, &gone).await?;
+            }
+            forgotten += gone.len();
         }
         Ok(forgotten)
+    }
+
+    /// Remove the purged sessions from what a person can still read of earlier choices,
+    /// and each file whose time is over.
+    async fn forget_purged_in_copies(&self) -> Result<()> {
+        let Some(home) = self.moved.directory.get().cloned() else {
+            return Ok(());
+        };
+        let now = chrono::Utc::now().timestamp_millis();
+        let (files, mut failed) = spawn_blocking(move || copies::end_copies(&home, now)).await??;
+        if files.is_empty() {
+            return failed.map_or(Ok(()), Err);
+        }
+        let purged = self.purged_sessions().await?;
+        for (path, words) in files {
+            let named = words.into_iter().filter(|word| purged.contains(word));
+            // One that has a row again is not gone.
+            let gone = self.missing_sessions(named.collect()).await?.purged;
+            if !gone.is_empty() {
+                let gone = gone.into_iter().collect();
+                let forget = move || copies::forget_in_copy(&path, &gone);
+                if let Err(error) = spawn_blocking(forget).await? {
+                    failed = Some(error);
+                }
+            }
+        }
+        failed.map_or(Ok(()), Err)
     }
 }

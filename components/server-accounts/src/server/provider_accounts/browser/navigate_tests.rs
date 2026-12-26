@@ -1699,6 +1699,28 @@ async fn state_with_store(root: &std::path::Path, store: Store) -> Arc<AccountsS
     })
 }
 
+/// End this Controller as far as its files go. The observer's tasks hold the state
+/// during a pass, so a dropped state can keep the vault a little longer than the
+/// test. A real restart is a new process, and the kernel has released the lock.
+async fn ended(root: &std::path::Path, state: Arc<AccountsState>) {
+    let lock = root.join("provider-auth/provider-auth-service/owner.lock");
+    let lock = std::fs::File::open(lock).unwrap();
+    assert!(
+        matches!(lock.try_lock(), Err(std::fs::TryLockError::WouldBlock)),
+        "this state owns the vault"
+    );
+    drop(state);
+    // A thread of its own, not `spawn_blocking`: the runtime would wait for that one
+    // without end if the state leaks. The lock goes with the file.
+    let (free, freed) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || free.send(lock.lock().and_then(|()| lock.unlock())));
+    let freed = tokio::time::timeout(Duration::from_secs(20), freed).await;
+    freed
+        .expect("something still holds the state of the ended Controller")
+        .unwrap()
+        .unwrap();
+}
+
 pub(super) fn ipv4_cap() -> crate::machine_protocol::machine_browser::Capability {
     crate::machine_protocol::machine_browser::Capability {
         guarded_policy: Some(true),
@@ -1844,7 +1866,7 @@ async fn controller_restart_keeps_durable_navigation_fence_and_reconciles_withou
     assert!(rx1.try_recv().is_ok());
 
     // Simulate full Controller restart with fresh empty Coordinator on the same DB.
-    drop(state1);
+    ended(root.path(), state1).await;
     drop(store1);
     let store2 = Store::connect(&db_url, root.path().join("artifacts"))
         .await

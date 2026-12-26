@@ -1,8 +1,9 @@
-//! Session-local advance reservation and installation of the store's already
-//! committed marker. No user entry point initiates this reservation in S1.
-use super::rule_inputs::{rule_now, rule_status};
+//! Session-local execution maintenance and legacy reservation fixtures.
+use super::rule_inputs::rule_now;
+#[cfg(test)]
+use super::rule_inputs::rule_status;
 use super::*;
-use crate::matrix_session_rules::advance::{Advance, Command, Refusal, Standing, State};
+use crate::matrix_session_rules::advance::{Advance, Command, Refusal, State};
 
 /// Only sessions that have a reservation.
 #[derive(Default)]
@@ -76,8 +77,7 @@ impl Hub {
             .is_some_and(State::taken)
     }
 
-    /// Called under Supervisor's synchronous lifecycle lock; the reservation,
-    /// not that lock, survives the subsequent store and Machine awaits.
+    #[cfg(test)]
     pub fn reserve_agent_advance(&self, session: &str, op: &str) -> Result<(), String> {
         let _projection = self.runtime_projection_exclusive();
         if self.is_actor_session(session) {
@@ -87,7 +87,7 @@ impl Hub {
         let sessions = self.inner.sessions.lock();
         let state = sessions.get(session).ok_or("session unavailable")?;
         let waits = self.waiting(state);
-        let standing = Standing {
+        let standing = crate::matrix_session_rules::advance::Standing {
             status: rule_status(state.meta.status),
             prompt: waits.queued > 0
                 || waits.in_flight
@@ -117,8 +117,7 @@ impl Hub {
             })
     }
 
-    /// Startup loads the complete nonterminal set before admitting ingress.
-    /// Recovery must retain this fence even if the old runtime looks active.
+    #[cfg(test)]
     pub fn restore_agent_advance_reservations(
         &self,
         pending: Vec<(String, String)>,
@@ -128,78 +127,6 @@ impl Hub {
             let restored = reservations.settle(&session, Command::Restore { operation });
             anyhow::ensure!(restored.is_ok(), "multiple nonterminal advances");
         }
-        Ok(())
-    }
-
-    /// The installed startup fence also retains locally committed but not yet
-    /// projected operations, so a failed projection read is retried.
-    pub fn reserved_agent_advances(&self) -> Vec<(String, String)> {
-        self.inner
-            .agent_advance_reservations
-            .lock()
-            .0
-            .iter()
-            .filter_map(|(session, held)| Some((session.clone(), held.operation.clone()?)))
-            .collect()
-    }
-
-    pub fn release_agent_advance(&self, session: &str, op: &str) {
-        let operation = op.to_owned();
-        let mut reservations = self.inner.agent_advance_reservations.lock();
-        let _released = reservations.settle(session, Command::Release { operation });
-    }
-
-    pub fn apply_committed_agent_advance(
-        &self,
-        from: u32,
-        row: crate::store::RestoreIndexRow,
-        marker: Envelope,
-    ) -> anyhow::Result<()> {
-        let session = row.meta.id.clone();
-        let guard = self.runtime_projection_exclusive();
-        {
-            let mut sessions = self.inner.sessions.lock();
-            let current = sessions
-                .get_mut(&session)
-                .ok_or_else(|| anyhow::anyhow!("session unavailable"))?;
-            if current.meta.active_agent_no == row.meta.active_agent_no {
-                return Ok(());
-            }
-            anyhow::ensure!(
-                current.meta.active_agent_no == from
-                    && marker.session_id == session
-                    && marker.seq >= current.next_seq,
-                "Hub advance projection changed"
-            );
-            current.meta.active_agent_no = row.meta.active_agent_no;
-            current.meta.agent_count = row.meta.agent_count;
-            current.meta.provider = row.meta.provider;
-            current.meta.provider_account_id = row.meta.provider_account_id;
-            current.meta.provider_version = row.meta.provider_version;
-            current.meta.provider_generation_digest = row.meta.provider_generation_digest;
-            current.meta.provider_auth_generation = row.meta.provider_auth_generation;
-            current.meta.provider_behavior = row.meta.provider_behavior;
-            current.meta.execution_binding = row.meta.execution_binding;
-            current.meta.agent_session_id = row.meta.agent_session_id;
-            current.config_preferences = row.config_preferences;
-            // An advance is not a Clear: preserve every old event and native
-            // root, but fence the old runtime context before the next launch.
-            current.runtime_epochs.advance();
-            current.next_seq = row.next_seq;
-            if let Some(boundary) = context_rollover::HistoryBoundary::from_event(&marker.event) {
-                current.history_boundary = boundary;
-            }
-            if let Event::Update { update } = &marker.event {
-                current.restored_context_has_user_message =
-                    Some(crate::context_rollover::resumes_native(update));
-            }
-            if let Some(canonical) = self.inner.history_reducer.lock().reduce(marker.clone()) {
-                Self::apply_canonical_hot_log(current, marker.seq, canonical);
-            }
-            current.last_activity = std::time::Instant::now();
-        }
-        drop(guard);
-        self.finish_pushed_event(&session, marker, true, false);
         Ok(())
     }
 }

@@ -687,10 +687,22 @@ impl Hub {
     /// whose actor's rows are not known: an empty value would remove them from the client.
     #[must_use]
     pub fn queue_resync(&self, session_id: &str) -> Option<Outbound> {
+        self.queue_resync_for(session_id, |_| true)
+    }
+
+    /// Check the captured row against the owner under the same lock as the queue.
+    pub fn queue_resync_for(
+        &self,
+        session_id: &str,
+        visible: impl FnOnce(&super::SessionMeta) -> bool,
+    ) -> Option<Outbound> {
         let state = format!("queue:{session_id}");
         let reg = self.inner.sync.lock();
         let sessions = self.inner.sessions.lock();
         let s = sessions.get(session_id)?;
+        if !visible(&s.meta) {
+            return None;
+        }
         let version = reg.get(&state).map_or(0, |e| e.version);
         if self.actor_has_rows(session_id) {
             let hub_actor_sessions::ShownRows { value, confirmed } = self.shown_rows(session_id)?;

@@ -44,7 +44,7 @@ Source: `components/machine/src/execution_host.rs`,
 `components/machine/src/machine_broker/worker_launch.rs`,
 `src/worker/execution_launch.rs`.
 
-- Verified-by: `test:components/server-runtime/src/server/execution/sessions.rs::split_binding_survives_agent_advance_and_close_stays_deletion_only`
+- Verified-by: `test:components/server-runtime/src/server/agents/policy/resume_tests.rs::pending_recovery_keeps_the_execution_machine_of_its_binding`
 
 ### req-e10003: Recover only proven lost lifetimes
 

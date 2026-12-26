@@ -20,6 +20,8 @@ use crate::{
     store::{StorageBackend, session_export::PROVIDERS},
 };
 
+pub mod keyed;
+
 /// Why such a session is held. A mark with other words is of another kind, and a
 /// person decides about it.
 pub const REASON: &str = "this session is being created";
@@ -123,6 +125,10 @@ impl Store {
             PROVIDERS.contains(&provider),
             "a session of {provider} does not begin at an actor"
         );
+        self.save_birth(session, serde_json::to_string(plan)?).await
+    }
+
+    async fn save_birth(&self, session: &str, plan: String) -> Result<()> {
         let mut tx = begin(self.marks_in()?).await?;
         let used: bool = sql::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=$1) \
@@ -135,7 +141,7 @@ impl Store {
         ensure!(!used, "there is a session with this ID");
         sql::query("INSERT INTO session_births(session_id,plan,planned_at_ms) VALUES ($1,$2,$3)")
             .bind(session)
-            .bind(serde_json::to_string(plan)?)
+            .bind(plan)
             .bind(now_ms())
             .execute(&mut *tx)
             .await
@@ -172,7 +178,7 @@ impl Store {
                 .await
                 .context("read the sessions that are being created")?;
         let plan = |plan: String| {
-            serde_json::from_str(&plan)
+            keyed::decode(&plan)
                 .map_err(|error| format!("the plan of this session cannot be read: {error}"))
         };
         let rows = rows.into_iter().map(|(id, text)| (id, plan(text)));

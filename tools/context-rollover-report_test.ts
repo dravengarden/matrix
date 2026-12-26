@@ -213,3 +213,56 @@ test("report query keeps prior-turn gates across the date cutoff and non-human t
     db.close();
   }
 });
+
+test("ledger rows supersede stale main rows including with an older unmarked Store", () => {
+  for (const marked of [true, false]) {
+    const db = new Database(":memory:");
+    try {
+      db.exec(`CREATE TABLE sessions(id TEXT, provider TEXT);
+        INSERT INTO sessions VALUES ('a','first'),('b','second');
+        CREATE TABLE settings(key TEXT);
+        CREATE TABLE events(session_id TEXT,seq INTEGER,ts_ms INTEGER,payload TEXT);`);
+      if (marked) db.exec("INSERT INTO settings VALUES('transcript_ledger:session:a')");
+      const turn = (input_tokens: number) => ({ kind: "turn_end", usage: { input_tokens } });
+      const prompt = { kind: "update", update: { sessionUpdate: "user_message_chunk" } };
+      for (const id of ["a", "b"]) {
+        const add = db.query("INSERT INTO events VALUES(?,?,?,?)");
+        add.run(id, 0, 1, JSON.stringify(turn(20)));
+        add.run(id, 1, 2, JSON.stringify(prompt));
+        add.run(id, 2, 3, JSON.stringify(turn(30)));
+      }
+      const report = (rows: unknown[]) =>
+        db
+          .transaction(() => readRolloverTurns(db, 0, { schema: 1, sessions: [{ id: "a", rows }] }))
+          .deferred();
+      const rows = report([
+        [0, 1, turn(20)],
+        [1, 4, prompt],
+        [2, 5, turn(60)],
+      ]);
+      assertEquals(rows.map((row) => row.input).sort(), [30, 60]);
+      assertEquals(rows.find((row) => row.provider === "first")?.gap_ms, 3);
+    } finally {
+      db.close();
+    }
+  }
+});
+
+test("a missing marked transcript fails the report, an empty one hides its old rows", () => {
+  const db = new Database(":memory:");
+  try {
+    db.exec(`CREATE TABLE settings(key TEXT);
+      INSERT INTO settings VALUES('transcript_ledger:session:a');
+      CREATE TABLE sessions(id TEXT,provider TEXT);
+      CREATE TABLE events(session_id TEXT,seq INTEGER,ts_ms INTEGER,payload TEXT);
+      INSERT INTO sessions VALUES ('a','fixture');
+      INSERT INTO events VALUES('a',0,0,'malformed');`);
+    const read = db.transaction((sessions: unknown[]) =>
+      readRolloverTurns(db, 0, { schema: 1, sessions }),
+    );
+    expect(() => read([])).toThrow("transcript_unavailable");
+    assertEquals(read([{ id: "a", rows: [] }]), []);
+  } finally {
+    db.close();
+  }
+});

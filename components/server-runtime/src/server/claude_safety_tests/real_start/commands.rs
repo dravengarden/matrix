@@ -11,6 +11,7 @@ use crate::server::{
     claude_safety_tests::login,
     session_actor::deleting,
 };
+use crate::store::NoticeDeliveryState as Notice;
 
 pub(super) const WAITS: &str = "waits";
 
@@ -194,8 +195,9 @@ fn a_session_goes_home_after_a_notice_that_nobody_can_confirm() {
 }
 
 /// The owner restores the session while its return is tried. The deletion had been
-/// asked for before that, so it stops no command and drops no notice. The Trash takes
-/// no session that works, so here only the Hub puts it there.
+/// asked for before that, so it stops no command and drops no notice. The restore
+/// itself makes a draft of the notice, as of everything that no person sent. The Trash
+/// takes no session that works, so here only the Hub puts it there.
 #[test]
 fn a_deletion_leaves_the_commands_of_a_restored_session() {
     let directory = tempfile::tempdir().unwrap();
@@ -224,21 +226,46 @@ fn a_deletion_leaves_the_commands_of_a_restored_session() {
             let command = store.background_command(MOVED, &running).await.unwrap();
             !command.unwrap().state.is_terminal()
         };
+        let rows = || hub.queue_and_drafts(MOVED, |_| true).unwrap();
+        let told = rows().0.pop().unwrap().text;
         let before = trashed(1);
         assert_eq!(before, Some(1));
         hub.restore_items(&actor, &[], &members).unwrap();
+        // The actor hears of the restore a little later.
+        until("the notice is a draft", async || {
+            let (queue, drafts) = rows();
+            let drafts = drafts.iter().filter(|draft| draft.text == told);
+            (queue.len(), drafts.count()) == (1, 1)
+        })
+        .await;
         let goes_on = deleting::back(state, MOVED, before, &members).await;
         assert_eq!(goes_on, Ok(false));
         assert!(runs().await && hub.is_actor_session(MOVED));
-        assert_eq!(store.waiting_notices(MOVED).await.unwrap(), [&*notice]);
-        assert_eq!(items(&controller)[0], [WAITS, &notice]);
+        assert_eq!(items(&controller)[0], [WAITS]);
+        assert_eq!(rows().1.iter().filter(|row| row.text == told).count(), 1);
+        let end = async |notice: &str| {
+            let row = store.background_command_notice(MOVED, notice).await;
+            let row = row.unwrap().unwrap();
+            (row.state, row.reason)
+        };
+        leased::follow_all(state).await;
+        let kept = "dispatch_unconfirmed".to_owned();
+        assert_eq!(end(&notice).await, (Notice::Unknown, Some(kept)));
 
+        // One that still waits when the session is deleted for good.
+        let ended = made_up::run_in(state, MOVED, "third").await;
+        made_up::ends(state, &ended).await;
+        let notice = made_up::notice_of(&ended);
+        queue_is(&controller, &[WAITS, &notice]).await;
+        assert_eq!(store.waiting_notices(MOVED).await.unwrap(), [&*notice]);
         let now = trashed(2);
         assert_eq!(now, Some(2));
         let goes_on = deleting::back(state, MOVED, now, &members).await;
         assert_eq!(goes_on, Ok(true));
         assert!(!runs().await && !hub.is_actor_session(MOVED));
         assert!(store.waiting_notices(MOVED).await.unwrap().is_empty());
+        let deleted = "session_deleted".to_owned();
+        assert_eq!(end(&notice).await, (Notice::Consumed, Some(deleted)));
         nothing_leaves(&machine, 0).await;
         controller.end(End::Release).await;
     });
