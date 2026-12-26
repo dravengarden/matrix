@@ -6,15 +6,12 @@
 //! Trash after their outcome-aware TTL, and cleanly promote into ordinary human
 //! sessions when a person replies or files them into a workspace folder.
 
-use super::{Hub, Status, settings_keys};
+use super::{Hub, settings_keys};
 use crate::model::TriggerSessionMeta;
+use crate::trigger_rules as rules;
 
 fn key(session_id: &str) -> String {
     format!("{}{session_id}", settings_keys::SESSION_TRIGGER_PREFIX)
-}
-
-fn is_settled_outcome(outcome: &str) -> bool {
-    matches!(outcome, "resolved" | "suppressed")
 }
 
 impl Hub {
@@ -106,16 +103,7 @@ impl Hub {
             let Some(session) = sessions.get(id) else {
                 continue;
             };
-            let meta = &session.meta;
-            if meta.closing || meta.trashed_at_ms.is_some() || meta.system {
-                continue;
-            }
-            let Some(trigger) = meta.trigger.as_ref() else {
-                continue;
-            };
-            if trigger.correlation_key.as_deref() == Some(trimmed)
-                && !is_settled_outcome(&trigger.outcome)
-            {
+            if rules::active(&session.meta, trimmed) {
                 return Some(id.clone());
             }
         }
@@ -130,19 +118,14 @@ impl Hub {
             .values()
             .filter_map(|session| {
                 let (meta, waits) = (&session.meta, self.waiting(session));
-                if meta.closing
-                    || meta.trashed_at_ms.is_some()
-                    || meta.system
-                    || waits.in_flight
-                    || meta.status == Status::Busy
-                    || (meta.status != Status::Exited
-                        && session.worker_background.pins() != Some(0))
-                    || waits.queued > 0
-                {
-                    return None;
-                }
-                let due = meta.trigger.as_ref()?.auto_trash_at_ms?;
-                (due <= now_ms).then(|| meta.id.clone())
+                rules::expired(
+                    meta,
+                    waits.in_flight,
+                    waits.queued,
+                    session.worker_background.pins(),
+                    now_ms,
+                )
+                .then(|| meta.id.clone())
             })
             .collect()
     }

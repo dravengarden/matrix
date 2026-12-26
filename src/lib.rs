@@ -281,6 +281,8 @@ pub mod session_context;
 pub mod session_deletion_admission;
 #[cfg(feature = "full")]
 pub mod sol_delegation_delivery;
+#[cfg(feature = "full")]
+pub mod trigger_rules;
 #[cfg(feature = "machine-host")]
 pub use matrix_store::session_workspace;
 #[cfg(feature = "full")]

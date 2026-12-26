@@ -18,9 +18,6 @@ const MAX_DISPATCHES: usize = 256;
 const MIN_TOKEN_BYTES: usize = 32;
 const DEFAULT_TIMEOUT_SECS: u64 = 240;
 const POST_TURN_HIBERNATE_GRACE_SECS: u64 = 30;
-const SETTLED_TRIGGER_TTL_MS: i64 = 3 * 86_400_000;
-const ATTENTION_TRIGGER_TTL_MS: i64 = 14 * 86_400_000;
-
 #[derive(Clone, Debug)]
 pub struct Config {
     pub token_sha256: Option<[u8; 32]>,
@@ -392,7 +389,7 @@ async fn dispatch(
 
 /// The same for a repeated request. After a lost answer of the actor nobody knows
 /// whether it has the prompt, so the repeat must have the same message ID.
-fn dispatch_id_for(idem_key: &str, session: &str) -> String {
+pub(super) fn dispatch_id_for(idem_key: &str, session: &str) -> String {
     let digest = sha2::Sha256::digest(json!([idem_key, session]).to_string());
     short_id::mint_deterministic("intk", &digest, short_id::TIER_M)
 }
@@ -668,18 +665,6 @@ fn trigger_session_title(req: &DispatchRequest) -> String {
     combined.chars().take(120).collect()
 }
 
-fn normalize_trigger_outcome(status: &str, verdict: &str) -> (&'static str, i64) {
-    if status != "completed" {
-        return ("failed", ATTENTION_TRIGGER_TTL_MS);
-    }
-    match verdict {
-        "resolved_by_ai" | "resolved" => ("resolved", SETTLED_TRIGGER_TTL_MS),
-        "suppress_noise" | "suppressed" => ("suppressed", SETTLED_TRIGGER_TTL_MS),
-        "needs_approval" => ("needs_approval", ATTENTION_TRIGGER_TTL_MS),
-        _ => ("escalated", ATTENTION_TRIGGER_TTL_MS),
-    }
-}
-
 fn settle_trigger_session(
     service: &Arc<Service>,
     session_id: &str,
@@ -698,10 +683,7 @@ fn settle_trigger_session(
         return;
     }
     let now_ms = chrono::Utc::now().timestamp_millis();
-    let (outcome, ttl_ms) = normalize_trigger_outcome(status, &verdict.verdict);
-    trigger_meta.outcome = outcome.to_owned();
-    trigger_meta.settled_at_ms = Some(now_ms);
-    trigger_meta.auto_trash_at_ms = Some(now_ms.saturating_add(ttl_ms));
+    crate::trigger_rules::settle(&mut trigger_meta, status, &verdict.verdict, now_ms);
     service
         .state
         .hub
