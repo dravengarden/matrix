@@ -125,16 +125,32 @@ explicit flag still wins and the setting's documentation says so.
 
 ### Retired workflows
 
-Startup logs the ID of any unfinished workflow or unconfirmed child. It makes
-no changes. Account removal waits for confirmed cleanup. Before upgrading,
-drain these runs on the last workflow-capable release. If a restore brings one
-back, pause the upgrade and check the rollback constraints above. Only with a
-compatible Controller and Machines, use the original parent session’s
-`workflows.stop` action with the reported `workflow_id`. Wait for the target and
-every child to confirm cleanup. Allow normal retention to finish before moving
-WORK. Never mark a process stopped based on a timeout or clear rows by hand.
-If rollback is unsafe or a Machine cannot confirm cleanup, leave the hold in
-place and escalate to the operator responsible for that Machine.
+Startup reports unfinished workflow IDs and unconfirmed children in the
+Controller log. It leaves them alone. Account removal waits for confirmed
+cleanup. Drain these runs on the last workflow-capable release before upgrading.
+If a restore brings one back, check the rollback constraints above first.
+
+1. For a run in the main SQLite Store, open the database read-only with
+   `?mode=ro`. Bind the reported ID in
+   `SELECT parent_session_id FROM workflows WHERE workflow_id = ?`.
+   If WORK moved, the main copy cannot establish ownership. Stop here and
+   reconcile the ledger with the operator responsible for the restore.
+2. With a compatible workflow-capable Controller and Machines, the owner can
+   use `workflows.stop` from that parent session or send
+   `POST /api/sessions/{parent_session_id}/workflows/{workflow_id}/stop`
+   through the authenticated owner API. The retired Controller refuses this
+   action. A `cancelling` response only acknowledges the request.
+3. Read `GET /api/sessions/{parent_session_id}/workflows/{workflow_id}` on the
+   same release. Wait for a terminal workflow and for every child to be
+   `killed` or `failed`. Verify that `workflow.cleanup_state` and every
+   `agents[].cleanup_state` are `confirmed`. If the workflow is already
+   terminal, let the old release reconcile outstanding cleanup.
+4. Check that the next startup no longer reports the ID. WORK still requires
+   empty legacy tables. Closing a run preserves its history.
+
+If rollback is unsafe, the parent is unknown, or cleanup cannot be confirmed,
+leave the hold in place and escalate to the responsible operator. Never infer
+cleanup from a timeout or edit rows by hand.
 
 ## Where a setting belongs
 
