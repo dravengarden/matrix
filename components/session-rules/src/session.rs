@@ -86,6 +86,10 @@ pub struct Sent {
     /// an earlier one; after it, see [`State::unshown`].
     #[serde(default)]
     pub over: bool,
+    /// It was shown while it was still leaving. That can have been an earlier attempt,
+    /// so if this one comes back, it does not leave again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shown: bool,
 }
 
 /// What an operation wants of a session that it reserved.
@@ -541,9 +545,15 @@ pub enum Command {
         sought: bool,
     },
     /// The agent shows the prompt that left under this message ID, or the item with
-    /// this ID, as one of `origin` if that is still known. Its text goes, also from
-    /// the queue, and its recovery draft unless somebody changed it or holds it. While the prompt still
-    /// leaves this only says that it arrived, so it is said again after that.
+    /// this ID, as one of `origin` if that is still known. Its text goes, and its
+    /// recovery draft unless somebody changed it or holds it. While the prompt still
+    /// leaves this only says that it arrived, so it is said again after that. This
+    /// attempt may leave only while its stage is [`Stage::Leaving`]; one that did not
+    /// is reported as [`Command::Dropped`].
+    ///
+    /// Whatever waits in the queue does not leave by itself after this. The rules do
+    /// not store which items left before, so this may only be said of a message that
+    /// was sent: whoever reports it needs the record of that dispatch.
     Shown {
         cmid: String,
         origin: Option<Origin>,
@@ -997,7 +1007,7 @@ impl Turn<'_> {
                 reason,
             } => self.returned(epoch, keeps_request, passes, reason),
             Command::Dropped { epoch, retired } if retired => self.retired(epoch),
-            Command::Dropped { epoch, .. } => self.never_leaves(epoch),
+            Command::Dropped { epoch, .. } => self.had_nothing(epoch),
             Command::Unconfirmed { epoch } => self.unconfirmed(epoch),
             Command::NoTrace { epoch, absent, own } => self.no_trace(epoch, &absent, own),
             Command::CameBack {

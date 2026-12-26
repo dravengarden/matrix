@@ -45,6 +45,13 @@ impl Passed {
     }
 }
 
+/// Whether an echo of `cmid` from `origin` is that of this item. It can have left
+/// under the ID of the attempt, and then the item ID names it.
+fn names(item: &Item, cmid: &str, origin: Option<&Origin>) -> bool {
+    let its = origin.is_none_or(|by| item.origin.as_ref() == Some(by));
+    item.id == cmid || item.cmid.as_deref() == Some(cmid) && its
+}
+
 impl State {
     /// What stands between the session and its next prompt. `unread` is
     /// [`super::Facts::unread`].
@@ -482,6 +489,7 @@ impl Turn<'_> {
             requested,
             cancelled: false,
             over: false,
+            shown: false,
         });
     }
 
@@ -767,7 +775,11 @@ impl Turn<'_> {
         passes: bool,
         reason: Option<String>,
     ) -> Done {
-        if self.sent(epoch)?.item.kind == Kind::Supervised {
+        let returns = |sent: &Sent| {
+            let prompts = sent.item.kind != Kind::Supervised;
+            sent.epoch == epoch && prompts && !sent.shown
+        };
+        if !self.s.sent.as_ref().is_some_and(returns) {
             return self.never_leaves(epoch);
         }
         let Some(sent) = self.s.sent.take() else {
@@ -826,13 +838,27 @@ impl Turn<'_> {
         Ok(())
     }
 
+    /// This attempt did not leave, and nothing sends the prompt again. If the agent
+    /// showed it all the same, that was an earlier attempt.
     pub(super) fn never_leaves(&mut self, epoch: u64) -> Done {
-        self.sent(epoch)?;
         let owner = flight::Owner::Epoch(epoch);
+        // The echo was told twice, so its text is gone already.
+        if self.s.sent.is_none() && self.s.flight.running() == Some(epoch) {
+            self.fly(flight::Command::Return { owner });
+            self.turn_is_over();
+            self.drain_automatic();
+            return Ok(());
+        }
+        let shown = self.sent(epoch)?.shown;
         self.fly(flight::Command::Return { owner });
         if let Some(sent) = self.s.sent.take() {
             self.effects.push(Effect::Drop { id: sent.item.id });
-            self.cancelled(sent.item.cmid.filter(|_| sent.cancelled));
+            if shown {
+                self.left.over.extend(sent.item.cmid);
+                self.drain_automatic();
+            } else {
+                self.cancelled(sent.item.cmid.filter(|_| sent.cancelled));
+            }
         }
         Ok(())
     }
@@ -864,6 +890,16 @@ impl Turn<'_> {
             return self.never_leaves(epoch);
         }
         self.keep_sent(epoch, left_as, true)
+    }
+
+    /// There was nothing to send. Of a prompt that arrived that cannot be true, so its
+    /// text is kept, unless the agent has shown it.
+    pub(super) fn had_nothing(&mut self, epoch: u64) -> Done {
+        let arrived = |sent: &Sent| sent.stage == Stage::Delivered && !sent.shown;
+        if self.s.sent.as_ref().is_some_and(arrived) {
+            return self.retired(epoch);
+        }
+        self.never_leaves(epoch)
     }
 
     /// Its message ID was used up before it left, so it cannot leave as it is.
@@ -908,14 +944,16 @@ impl Turn<'_> {
     /// The agent has the prompt on its way, so nobody needs its text any more. Its
     /// turn may go on.
     fn shown_on_its_way(&mut self, cmid: &str, origin: Option<&Origin>) -> bool {
-        let this = |sent: &&Sent| {
-            let its = origin.is_none_or(|by| sent.item.origin.as_ref() == Some(by));
-            sent.item.id == cmid || sent.item.cmid.as_deref() == Some(cmid) && its
-        };
-        let Some(sent) = self.s.sent.as_ref().filter(this) else {
+        let Some(sent) = self
+            .s
+            .sent
+            .as_mut()
+            .filter(|sent| names(&sent.item, cmid, origin))
+        else {
             return false;
         };
         let (epoch, stage) = (sent.epoch, sent.stage);
+        sent.shown |= stage == Stage::Leaving;
         // It is this one, so nothing refuses it.
         let _: Done = self.delivered(epoch);
         // The word that it arrived still brings where its turn begins.
@@ -936,21 +974,29 @@ impl Turn<'_> {
         true
     }
 
-    /// It came back and waits to leave again, but the agent has it.
+    /// It came back and waits to leave again, but the agent has it. A person may have
+    /// written something else there, so only the text of a notice goes: an edit makes
+    /// another prompt of it. The rest is a draft from now on.
     fn shown_in_queue(&mut self, cmid: &str, origin: Option<&Origin>) -> bool {
-        let at = self.s.queue.iter().position(|item| {
-            item.cmid.as_deref() == Some(cmid)
-                && origin.is_none_or(|by| item.origin.as_ref() == Some(by))
-                && !self.s.is_steered(&item.id)
-                && (self.s.editing.as_ref()).is_none_or(|open| open.id != item.id)
-        });
-        let Some(at) = at else {
+        let this = |item: &Item| names(item, cmid, origin);
+        let Some(at) = self.s.queue.iter().position(this) else {
             return false;
         };
-        let item = self.s.queue.remove(at);
-        self.s.came_back.take_if(|back| back.id == item.id);
-        self.dropped(&item);
-        self.left.joined.extend(item.cmid);
+        let item = &self.s.queue[at];
+        let (id, notice) = (item.id.clone(), item.kind == Kind::Notice);
+        // It is decided when the message that was made of it ends.
+        if let Some(held) = self.s.steered.iter_mut().find(|held| held.id == id) {
+            held.shown = true;
+            return true;
+        }
+        self.s.came_back.take_if(|back| back.id == id);
+        if notice && (self.s.editing.as_ref()).is_none_or(|open| open.id != id) {
+            self.left.joined.extend(self.s.queue[at].cmid.clone());
+            self.take_queued(at);
+            self.settle_requests();
+        } else {
+            self.park(&id);
+        }
         self.drain_automatic();
         true
     }

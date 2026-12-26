@@ -390,15 +390,162 @@ mod tests {
         assert_eq!(newer.state.sent.unwrap().stage, Stage::Leaving);
     }
 
-    /// It came back and waits to leave again when the agent shows it after all.
+    /// The worker had accepted it and gives it back. Nobody showed it.
+    #[test]
+    fn delivery_a2_proof_returns_an_accepted_prompt_too() {
+        let over = Command::Over { epoch: Some(1) };
+        let retry = Command::Drain {
+            by: super::super::super::queue::Drain::Retry,
+            row: None,
+            revive: false,
+        };
+        let empty = Command::Dropped {
+            epoch: 1,
+            retired: false,
+        };
+        for first in [notice("1"), prompt("1")] {
+            for heard in [vec![ARRIVED], vec![ARRIVED, over.clone()]] {
+                let state = after(idle(), [first.clone(), prompt("2")]);
+                let state = after(state, heard);
+                let out = give(&state, back(1, true)).unwrap();
+                assert_eq!((sends(&out), drops(&out)), (vec![], vec![]));
+                let queue: Vec<_> = out.state.queue.iter().map(|item| &item.id).collect();
+                assert_eq!(queue, ["1", "2"]);
+                assert!(out.state.sent.is_none() && out.state.flight.free());
+                let next = give(&out.state, retry.clone()).unwrap();
+                assert_eq!((sends(&next), drops(&next)), (vec!["1"], vec![]));
+
+                // That it was empty contradicts that it arrived.
+                let kept = give(&state, empty.clone()).unwrap();
+                assert_eq!((sends(&kept), drops(&kept)), (vec!["2"], vec![]));
+                assert_eq!(drafts(&kept.state), [("1", Kind::Recovery)]);
+            }
+        }
+    }
+
+    /// An echo while the attempt still leaves can be that of an earlier one. It counts
+    /// also after the acceptance and a restart.
+    #[test]
+    fn delivery_a2_an_accepted_prompt_that_was_shown_before_is_never_sent_again() {
+        for first in [notice("1"), prompt("1")] {
+            let state = after(idle(), [first, prompt("2")]);
+            let old = serde_json::to_value(&state).unwrap();
+            assert!(old["sent"].get("shown").is_none());
+            assert_eq!(serde_json::from_value::<State>(old).unwrap(), state);
+            let state = after(state, [shown("1"), ARRIVED]);
+            let stored = serde_json::to_string(&state).unwrap();
+            let state: State = serde_json::from_str(&stored).unwrap();
+            assert!(state.sent.as_ref().unwrap().shown);
+            let out = give(&state, back(1, true)).unwrap();
+            assert_eq!((sends(&out), drops(&out)), (vec!["2"], vec!["1"]));
+            assert!(out.state.queue.is_empty() && out.state.drafts.is_empty());
+        }
+    }
+
+    /// It came back and waits to leave again when the agent shows it after all. It can
+    /// have left under the ID of the attempt.
     #[test]
     fn delivery_a2_proof_gives_way_to_an_echo() {
-        for first in [notice("1"), prompt("1")] {
-            for passes in [true, false] {
+        for (first, dropped) in [(notice("1"), true), (prompt("1"), false)] {
+            for (passes, named) in [(true, true), (false, true), (true, false)] {
                 let commands = [first.clone(), prompt("2"), back(1, passes)];
-                let out = give(&after(idle(), commands), shown("1")).unwrap();
-                assert_eq!((sends(&out), drops(&out)), (vec!["2"], vec!["1"]));
+                let mut state = after(idle(), commands);
+                if !named && !dropped {
+                    state.queue[0].cmid = None;
+                }
+                let out = give(&state, shown("1")).unwrap();
+                assert_eq!(sends(&out), ["2"]);
                 assert!(out.state.came_back.is_none() && out.state.queue.is_empty());
+                // A person may have changed the prompt, so it stays as a draft.
+                let kept = [("1", Kind::Recovery)];
+                assert_eq!(drops(&out) == ["1"], dropped);
+                assert_eq!(drafts(&out.state) == kept, !dropped);
+                // Told again, it still loses nothing.
+                assert_eq!(drops(&give(&out.state, shown("1")).unwrap()), [""; 0]);
+            }
+        }
+    }
+
+    /// Whoever holds the item lets go of it, and it still does not leave again.
+    #[test]
+    fn delivery_a2_proof_gives_way_to_an_echo_although_somebody_holds_it() {
+        let edit = |id: Option<&str>| Command::Edit {
+            id: id.map(Into::into),
+            token: None,
+        };
+        let steer = Command::Steer {
+            id: Some("1".into()),
+            operation: "op".into(),
+        };
+        let steered = |delivered| Command::Steered {
+            operation: "op".into(),
+            delivered,
+        };
+        let holds = [
+            (edit(Some("1")), edit(None), true),
+            (steer.clone(), steered(false), true),
+            (steer, steered(true), false),
+        ];
+        for first in [notice("1"), prompt("1")] {
+            for (hold, ends, kept) in &holds {
+                let start = [first.clone(), prompt("2"), back(1, true), hold.clone()];
+                let mut state = after(idle(), start);
+                let mut sent = Vec::new();
+                for command in [shown("1"), ends.clone()] {
+                    let out = give(&state, command).unwrap();
+                    sent.extend(sends(&out).into_iter().map(str::to_owned));
+                    state =
+                        serde_json::from_str(&serde_json::to_string(&out.state).unwrap()).unwrap();
+                }
+                assert_eq!(sent, ["2"], "{hold:?} {ends:?}");
+                assert_eq!(drafts(&state) == [("1", Kind::Recovery)], *kept);
+            }
+        }
+    }
+
+    /// The echo of an earlier attempt comes while the next one is about to leave. That
+    /// one asks for its stage first, does not leave, and says so.
+    #[test]
+    fn delivery_a2_an_echo_stops_the_attempt_that_has_not_left() {
+        let retry = Command::Drain {
+            by: super::super::super::queue::Drain::Retry,
+            row: None,
+            revive: false,
+        };
+        let dropped = Command::Dropped {
+            epoch: 2,
+            retired: false,
+        };
+        for first in [notice("1"), prompt("1")] {
+            let ways = [
+                (dropped.clone(), 1),
+                (back(2, true), 1),
+                (dropped.clone(), 2),
+                (back(2, true), 2),
+            ];
+            for (ends, echoes) in ways {
+                let start = [first.clone(), prompt("2"), back(1, true), retry.clone()];
+                let state = after(idle(), start);
+                assert_eq!(state.sent.as_ref().unwrap().stage, Stage::Leaving);
+                let state = after(state, [shown("1")]);
+                assert_eq!(state.sent.as_ref().unwrap().stage, Stage::Delivered);
+                let (state, gone) = if echoes == 2 {
+                    let out = give(&state, shown("1")).unwrap();
+                    assert_eq!((sends(&out), drops(&out)), (vec![], vec!["1"]));
+                    (out.state, vec![])
+                } else {
+                    (state, vec!["1"])
+                };
+                let out = give(&state, ends).unwrap();
+                assert_eq!((sends(&out), drops(&out)), (vec!["2"], gone));
+                assert!(out.state.drafts.is_empty() && out.state.queue.is_empty());
+                assert!(!out.events.contains(&Event::Cancelled { cmid: "1".into() }));
+                let row = |effect: &Effect| match effect {
+                    Effect::Notice { row, .. } => Some(row.state),
+                    _ => None,
+                };
+                let told = (first == notice("1")).then_some(NoticeState::Sent { turn_over: true });
+                assert_eq!(out.effects.iter().find_map(row), told);
             }
         }
     }
