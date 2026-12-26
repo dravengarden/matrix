@@ -85,7 +85,7 @@ async fn bring_about(desk: &mut Desk, fate: Fate) {
             let absent = sought(ACTOR, 1, &desk.state().sent.unwrap());
             desk.worker(Rule::NoTrace {
                 epoch,
-                left_as: absent.clone(),
+                own: absent.clone(),
                 absent,
             })
             .await;

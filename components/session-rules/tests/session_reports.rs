@@ -550,7 +550,9 @@ fn a_supervised_prompt_is_refused_unless_both_sessions_are_idle() {
                 .state,
             Command::NoTrace {
                 epoch: 1,
-                left_as: vec!["c-s".into()], absent: vec!["c-s".into()], },
+                own: vec!["c-s".into()],
+                absent: vec!["c-s".into()],
+            },
         ),
     ];
     for gone in gone {

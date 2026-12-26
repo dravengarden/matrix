@@ -130,7 +130,7 @@ async fn a_search_for_a_renamed_prompt_needs_both_message_ids() {
             let rule = decide(
                 Rule::NoTrace {
                     epoch,
-                    left_as: absent.clone(),
+                    own: absent.clone(),
                     absent,
                 },
                 None,
@@ -145,7 +145,7 @@ async fn a_search_for_a_renamed_prompt_needs_both_message_ids() {
         let absent = decide(
             Rule::NoTrace {
                 epoch,
-                left_as: both.clone(),
+                own: both.clone(),
                 absent: both,
             },
             None,

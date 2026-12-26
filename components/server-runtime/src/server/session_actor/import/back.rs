@@ -62,7 +62,7 @@ fn park(session: &str, generation: u64, state: &State, now_ms: i64) -> Result<St
     };
     let no_trace = Rule::NoTrace {
         epoch: sent.epoch,
-        left_as: Vec::new(),
+        own: Vec::new(),
         absent: sought(session, generation, sent),
     };
     let state = decided(state, no_trace, now_ms)?;

@@ -515,7 +515,7 @@ impl Hub {
                 Command::NoTrace {
                     epoch,
                     absent,
-                    left_as: ids.to_vec(),
+                    own: ids.to_vec(),
                 },
                 Some(stored),
             );

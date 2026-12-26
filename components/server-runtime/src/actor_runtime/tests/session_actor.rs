@@ -295,7 +295,7 @@ async fn a_very_old_repeat_is_seen_and_a_returned_prompt_is_not_a_repeat() -> Re
     assert_eq!(absent.len(), 2, "its own, and that of the attempt");
     let no_trace = Rule::NoTrace {
         epoch,
-        left_as: absent.clone(),
+        own: absent.clone(),
         absent,
     };
     give(&host, "worker/3", &command(no_trace, None)).await?;
@@ -637,7 +637,7 @@ fn random(state: &State, n: usize, dice: &mut StdRng) -> (Rule, bool) {
         14 => (
             Rule::NoTrace {
                 epoch,
-                left_as: absent(state),
+                own: absent(state),
                 absent: absent(state),
             },
             false,

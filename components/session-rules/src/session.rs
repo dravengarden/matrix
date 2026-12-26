@@ -545,7 +545,7 @@ pub enum Command {
         /// The message IDs under which nothing was found.
         absent: Vec<String>,
         /// Those that were certainly its own when it left.
-        left_as: Vec<String>,
+        own: Vec<String>,
     },
     /// The prompt of `epoch` never reached the agent, but its turn seemed over
     /// and the item is gone. The caller has its text and has checked that it
@@ -1008,11 +1008,7 @@ impl Turn<'_> {
             } => self.returned(epoch, keeps_request, passes, reason),
             Command::Dropped { epoch } => self.never_leaves(epoch),
             Command::Unconfirmed { epoch } => self.unconfirmed(epoch),
-            Command::NoTrace {
-                epoch,
-                absent,
-                left_as,
-            } => self.no_trace(epoch, &absent, left_as),
+            Command::NoTrace { epoch, absent, own } => self.no_trace(epoch, &absent, own),
             Command::CameBack {
                 epoch,
                 new,

@@ -110,7 +110,9 @@ fn an_unconfirmed_prompt_holds_the_queue_until_there_is_evidence() {
         &state,
         Command::NoTrace {
             epoch: 1,
-            left_as: vec!["c-a".into()], absent: vec!["c-a".into()], },
+            own: vec!["c-a".into()],
+            absent: vec!["c-a".into()],
+        },
     )
     .unwrap();
     assert_eq!(sends(&parked), 0);
@@ -167,7 +169,9 @@ fn a_prompt_that_may_have_left_needs_a_new_message_id() {
         Command::Unconfirmed { epoch: 1 },
         Command::NoTrace {
             epoch: 1,
-            left_as: vec!["c-a".into()], absent: vec!["c-a".into()], },
+            own: vec!["c-a".into()],
+            absent: vec!["c-a".into()],
+        },
     ]);
     let send = |cmid: Option<&str>| Command::SendDraft {
         id: "a".into(),
@@ -201,7 +205,9 @@ fn a_prompt_that_is_shown_takes_back_only_a_draft_that_nobody_changed() {
         Command::Unconfirmed { epoch: 1 },
         Command::NoTrace {
             epoch: 1,
-            left_as: vec!["c-a".into()], absent: vec!["c-a".into()], },
+            own: vec!["c-a".into()],
+            absent: vec!["c-a".into()],
+        },
     ]);
     let shown = |cmid: &str, origin: Origin| Command::Shown {
         cmid: cmid.into(),
@@ -224,7 +230,7 @@ fn a_prompt_that_is_shown_takes_back_only_a_draft_that_nobody_changed() {
         Command::NoTrace {
             epoch: 1,
             absent: vec!["c-a".into(), "attempt".into()],
-            left_as: vec!["attempt".into()],
+            own: vec!["attempt".into()],
         },
     ]);
     assert_eq!(left(&renamed, unknown("c-a")), 1);
@@ -266,7 +272,11 @@ fn a_draft_goes_when_its_prompt_is_shown_under_the_id_that_it_left_as() {
     let no_trace = [
         submit("a"),
         Command::Unconfirmed { epoch: 1 },
-        Command::NoTrace { epoch: 1, left_as: absent.clone(), absent },
+        Command::NoTrace {
+            epoch: 1,
+            own: absent.clone(),
+            absent,
+        },
     ];
     for parked in [
         after(no_trace),
@@ -728,11 +738,13 @@ fn command(state: &State, n: usize, what: u8, pick: usize) -> Command {
         18 | 19 => Command::Unconfirmed { epoch },
         20 => Command::NoTrace {
             epoch,
-            left_as: (state.sent.iter())
+            own: (state.sent.iter())
                 .filter_map(|sent| sent.item.cmid.clone())
-                .collect(), absent: (state.sent.iter())
+                .collect(),
+            absent: (state.sent.iter())
                 .filter_map(|sent| sent.item.cmid.clone())
-                .collect(), },
+                .collect(),
+        },
         21 if pick == 7 => Command::Dropped { epoch },
         21 => Command::TurnEnded {
             turn: None,
@@ -1477,7 +1489,9 @@ fn a_prompt_that_comes_back_after_its_turn_sends_nothing_by_itself() {
 fn a_delivered_prompt_without_a_trace_becomes_a_draft() {
     let no_trace = || Command::NoTrace {
         epoch: 1,
-        left_as: vec!["c-a".into()], absent: vec!["c-a".into()], };
+        own: vec!["c-a".into()],
+        absent: vec!["c-a".into()],
+    };
     let sent = after([submit("a"), submit("b")]);
     let refused = decide(&sent, no_trace()).unwrap_err();
     assert_eq!(refused, Refusal::NotUnconfirmed);
