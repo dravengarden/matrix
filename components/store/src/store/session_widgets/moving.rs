@@ -39,7 +39,7 @@ struct Clear {
 }
 
 #[derive(Clone, PartialEq, Serialize, sqlx::FromRow)]
-struct Document {
+struct WidgetRow {
     session_id: String,
     widget_id: String,
     handle: String,
@@ -87,7 +87,7 @@ impl Interaction {
 #[derive(Clone, Default, PartialEq, Serialize)]
 struct Data {
     clears: Vec<Clear>,
-    documents: Vec<Document>,
+    documents: Vec<WidgetRow>,
     clicks: Vec<Interaction>,
 }
 
@@ -141,7 +141,7 @@ impl Domain for WidgetTables {
             sql::query_as("SELECT * FROM session_widget_clears ORDER BY session_id")
                 .fetch_all(&db.pool)
                 .await?;
-        let documents: Vec<Document> =
+        let documents: Vec<WidgetRow> =
             sql::query_as("SELECT * FROM session_widgets ORDER BY session_id,widget_id")
                 .fetch_all(&db.pool)
                 .await?;
@@ -205,7 +205,7 @@ impl Domain for WidgetTables {
                 None => r.get(7)?,
             };
             objects.push(object.map(DocumentObject::Held));
-            documents.push(Document {
+            documents.push(WidgetRow {
                 session_id: r.get(0)?,
                 widget_id: r.get(1)?,
                 handle: format!("w{}", r.get::<_, i64>(2)?),
