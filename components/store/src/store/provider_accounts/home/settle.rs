@@ -133,7 +133,15 @@ impl Settle for Tables {
 
     fn join(mut kept: Rows, other: Option<&Rows>, (): &()) -> Result<Rows> {
         if let Some(other) = other {
+            // Select each identity graph against the original registry revisions,
+            // before applying denials can advance the chosen revision. Browser
+            // rows stay together on the side selected by the operator.
+            identity::reconcile(&mut kept, other)?;
+            browser::reconcile(&mut kept, other)?;
             for table in TABLES {
+                if identity::GROUP.contains(&table.name) || browser::GROUP.contains(&table.name) {
+                    continue;
+                }
                 let rows = kept.get_mut(table.name).context("missing registry table")?;
                 reconcile(table, rows, &other[table.name])?;
             }

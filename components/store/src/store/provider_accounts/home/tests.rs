@@ -104,6 +104,9 @@ async fn registry_private_copy_forgets_session_details_only_in_the_copy() {
     let (files, error) = copies::end_copies(dir.path(), i64::MAX - 1).unwrap();
     assert!(error.is_none());
     assert_eq!(files.len(), 1);
+    // Purge drops whole copy rows naming the session, including an operation
+    // whose plan names it. This fixture names it only in the agent stop.
+    // The authoritative journal keeps both rows.
     copies::forget_in_copy(&path, &["session-test".to_owned()].into()).unwrap();
     let saved = std::fs::read_to_string(path).unwrap();
     assert!(!saved.contains("session-test"));
@@ -160,4 +163,108 @@ fn registry_preserves_denials_and_refuses_divergent_operations() {
         );
     }
     assert!(Tables::join(old, Some(&new), &()).is_err());
+}
+
+fn related_rows(side: &str, revision: i64) -> Rows {
+    let mut rows: Rows = TABLES.iter().map(|t| (t.name.into(), Vec::new())).collect();
+    let member = format!("account:{side}");
+    let account = json!({"id":"shared","enabled":revision==2,"revoking":revision==1});
+    let mut accounts = vec![account];
+    if revision == 2 {
+        accounts.push(json!({"id":"added","enabled":true}));
+    }
+    let registry = json!({"revision":revision,"accounts":accounts});
+    // On the other side the entitlement has the same key but a different
+    // parent. The placement and share revisions point in opposite directions.
+    for (name, row) in [
+        (
+            "provider_account_registries",
+            json!(["o", revision, registry.to_string()]),
+        ),
+        (
+            "account_metadata",
+            json!([
+                "o",
+                "shared",
+                "v",
+                "subscription",
+                "schema",
+                "portable",
+                "ready",
+                1,
+                side,
+                null,
+                null
+            ]),
+        ),
+        (
+            "identities",
+            json!(["o", side, "v", null, side, "shared", 1]),
+        ),
+        (
+            "entitlements",
+            json!(["o", "ent", side, "v", "subscription", "shared", revision]),
+        ),
+        ("provider_accounts", json!(["o", "shared", "ent"])),
+        (
+            "browser_placements",
+            json!(["o", "key", "machine", side, 3 - revision, 1]),
+        ),
+        (
+            "provider_browser_shares",
+            json!(["o", "share", "key", side, 1, revision, null, null]),
+        ),
+        (
+            "provider_browser_share_members",
+            json!(["o", member, "share", "family"]),
+        ),
+        (
+            "provider_browser_share_bindings",
+            json!(["o", "share", "family", member]),
+        ),
+    ] {
+        rows.get_mut(name)
+            .unwrap()
+            .push(row.as_array().unwrap().clone());
+    }
+    if revision == 2 {
+        let metadata = rows.get_mut("account_metadata").unwrap();
+        let mut added = metadata[0].clone();
+        added[1] = json!("added");
+        metadata.insert(0, added);
+    }
+    rows
+}
+
+#[tokio::test]
+async fn registry_join_keeps_related_rows_and_denials_for_either_choice() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (store, _ledger) = start::<Tables>(dir.path()).await;
+    let StorageBackend::Sqlite(db) = &store.backend else {
+        bail!("expected SQLite")
+    };
+    let main = related_rows("main", 1);
+    let home = related_rows("home", 2);
+    for (selected, other) in [(&main, &home), (&home, &main)] {
+        let joined = Tables::join(selected.clone(), Some(other), &())?;
+        for name in identity::GROUP {
+            assert_eq!(joined[name], home[name], "{name}");
+        }
+        for name in browser::GROUP {
+            assert_eq!(joined[name], selected[name], "{name}");
+        }
+        let raw = joined["provider_account_registries"][0][2]
+            .as_str()
+            .unwrap();
+        let registry: Value = serde_json::from_str(raw)?;
+        assert_eq!(registry["accounts"][0]["revoking"], true);
+        assert_eq!(registry["accounts"][0]["enabled"], false);
+        assert_eq!(registry["accounts"][1]["enabled"], false);
+        assert_eq!(Tables::join(joined.clone(), Some(other), &())?, joined);
+        let mut tx = db.pool.begin().await?;
+        transfer::replace(&mut tx, &joined).await?;
+        tx.commit().await?;
+        assert_eq!(Tables::read_main(&store).await?, joined);
+    }
+    Ok(())
 }
