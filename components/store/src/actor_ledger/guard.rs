@@ -6,7 +6,16 @@ use anyhow::{Context as _, Result, ensure};
 use rusqlite::{Connection, OptionalExtension as _, Params, params};
 
 use super::{HomeWriter, Transition, TurnMeta, core_rows, ledger::now_ms};
-use crate::ledger_format;
+mod host;
+pub(super) use host::POLICY;
+
+#[derive(Clone, Copy)]
+pub(crate) struct Policy {
+    pub guard_floor: u32,
+    pub required_reader: fn(&rusqlite::Connection) -> Result<Option<u32>>,
+    pub restricted: &'static [&'static str],
+    pub digest: fn(&[u8]) -> String,
+}
 
 pub(super) mod prompts;
 pub use prompts::{PromptPayer, only_held_before, prompt_holds, prompts_held};
@@ -608,7 +617,7 @@ pub(super) fn cost(payload: &[u8]) -> i64 {
 /// Adding more than any turn may is an error of that turn.
 fn check_turn(tx: &Connection, cost: i64) -> Result<()> {
     ensure!(
-        cost <= MOST_IN_A_TURN || !enforced(tx)?,
+        cost <= MOST_IN_A_TURN || !enforced(tx, POLICY)?,
         "one turn adds too much"
     );
     Ok(())
@@ -616,9 +625,9 @@ fn check_turn(tx: &Connection, cost: i64) -> Result<()> {
 
 /// Whether anything waits. Before the ledger is marked, a rollback could select a
 /// release without the guard, which would let everything go at once.
-fn enforced(tx: &Connection) -> Result<bool> {
-    let reader = ledger_format::required_reader(tx)?;
-    Ok(reader.is_some_and(|reader| reader >= ledger_format::GUARD))
+fn enforced(tx: &Connection, policy: Policy) -> Result<bool> {
+    let reader = (policy.required_reader)(tx)?;
+    Ok(reader.is_some_and(|reader| reader >= policy.guard_floor))
 }
 
 /// Pay for what `lane` added, in the same transaction. Never refuses.
@@ -680,7 +689,7 @@ impl Balance<'_> {
                 reason: self.reason,
                 points: used / POINT,
                 until_ms: (!self.until_owner).then_some(ready),
-                enforced: enforced(tx)?,
+                enforced: enforced(tx, POLICY)?,
             };
             hold(tx, self.key, zero, now)?;
             return Ok(taken.generation);
@@ -731,7 +740,7 @@ pub fn recovered_holds(db: &Connection, now: i64) -> Result<Vec<i64>> {
         let limit = match hold.reason {
             HoldReason::Home => HOME,
             HoldReason::NewActors => NEW_ACTORS,
-            HoldReason::Prompts => prompts::limit(&hold.actor),
+            HoldReason::Prompts => prompts::limit(&hold.actor, POLICY.restricted),
             HoldReason::Lane => match Source::parse(&hold.source) {
                 Some(source) => source.limit(),
                 None => continue,
@@ -817,7 +826,7 @@ impl HomeWriter {
                 reader INTEGER NOT NULL CHECK(reader>0)) STRICT;
              INSERT INTO ledger_use VALUES(1,{0})
                 ON CONFLICT(singleton) DO UPDATE SET reader={0};",
-            ledger_format::GUARD
+            POLICY.guard_floor
         ))?;
         Ok(())
     }

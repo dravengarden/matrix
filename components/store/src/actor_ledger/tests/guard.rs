@@ -12,7 +12,7 @@ const HOUR: i64 = 3_600_000;
 #[test]
 fn the_lower_limit_covers_every_claude_provider() {
     assert_eq!(
-        guard::prompts::CLAUDE,
+        guard::POLICY.restricted,
         crate::store::transcript_source::ANTHROPIC
     );
 }
@@ -284,7 +284,7 @@ fn a_kill_after_each_turn_gives_a_loop_nothing() -> Result<()> {
 /// ledger is when the first release with the guard starts.
 #[test]
 fn until_the_ledger_is_marked_the_guard_only_counts() -> Result<()> {
-    for older in [None, Some(crate::ledger_format::GUARD - 1)] {
+    for older in [None, Some(guard::POLICY.guard_floor - 1)] {
         let dir = tempdir()?;
         let mut home = open(dir.path())?;
         if let Some(older) = older {

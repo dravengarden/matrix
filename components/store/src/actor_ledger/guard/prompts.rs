@@ -9,6 +9,7 @@ use super::{
     now_ms, select_with, time,
 };
 use crate::actor_ledger::{CoreTables, CoreTx, HomeWriter};
+use super::POLICY;
 
 pub(super) const SOURCE: &str = "prompts";
 /// Marks for an hour that the owner let the automatic prompts of a key go on.
@@ -29,16 +30,10 @@ const ACCOUNT_LIMIT: Limit = Limit {
     points: 60,
     per_hour: 45,
 };
-const CLAUDE_LIMIT: Limit = Limit {
+const RESTRICTED_LIMIT: Limit = Limit {
     points: 50,
     per_hour: 35,
 };
-
-/// The Providers with the lower limit. A copy, so that the ledger does not
-/// depend on the store above it; a test keeps it equal to
-/// `transcript_source::ANTHROPIC`.
-pub(in crate::actor_ledger) const CLAUDE: &[&str] =
-    &["claude-code", "claude-deepseek", "matrix-pi-anthropic"];
 
 /// Whose automatic prompt it is.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -70,13 +65,13 @@ impl PromptPayer {
     }
 }
 
-pub(super) fn limit(key: &str) -> Limit {
+pub(super) fn limit(key: &str, restricted: &[&str]) -> Limit {
     let Some(account) = key.strip_prefix(ACCOUNT) else {
         return SESSION_LIMIT;
     };
     let provider = account.split('/').next().unwrap_or(account);
-    if CLAUDE.contains(&provider) {
-        CLAUDE_LIMIT
+    if restricted.contains(&provider) {
+        RESTRICTED_LIMIT
     } else {
         ACCOUNT_LIMIT
     }
@@ -87,7 +82,7 @@ pub(in crate::actor_ledger) fn charge(tx: &Connection, key: &str, now: i64) -> R
     let balance = Balance {
         key: (key, SOURCE),
         reason: HoldReason::Prompts,
-        limit: limit(key),
+        limit: limit(key, POLICY.restricted),
         until_owner: true,
     };
     balance.charge(tx, 1, now)
@@ -96,7 +91,7 @@ pub(in crate::actor_ledger) fn charge(tx: &Connection, key: &str, now: i64) -> R
 /// Points of `key` that are used at `now`, in percent of its limit.
 #[cfg(test)]
 pub(in crate::actor_ledger) fn percent(db: &Connection, key: &str, now: i64) -> Result<i64> {
-    let limit = limit(key);
+    let limit = limit(key, POLICY.restricted);
     let left = super::left(db, (key, SOURCE), limit, now)?;
     Ok((limit.points - left) * 100 / limit.points)
 }
@@ -236,7 +231,7 @@ impl<D: CoreTables> CoreTx<'_, D> {
             reason: HoldReason::Prompts,
             points: 0,
             until_ms: None,
-            enforced: enforced(self)?,
+            enforced: enforced(self, POLICY)?,
         };
         super::hold(self, (&payer.session, SOURCE), zero, time(self, now_ms())?)
     }
