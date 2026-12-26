@@ -70,7 +70,7 @@ const OWN: &[(&str, Why, &str)] = &[
     ("src/core/hub_managed_calls.rs", Asks, "has_no_trace_of"),
     ("src/core/hub_managed_calls.rs", Notices, "finish_in_flight_pending_commit discard_managed_prompt queued_managed_calls preview_and_send_undelivered_notice_requeue commit_undelivered_notice_requeue release_rejected_settled_notice_dispatch fallback_undelivered_notice_requeue fallback_undelivered_notice_requeue_rejected preview_and_send_reconcile_notice_requeue"),
     ("src/core/hub_managed_calls/withdrawals.rs", Notices, "apply_or_preview_owner_notice_withdrawal preview_and_send_owner_notice_withdrawal commit_owner_notice_withdrawal queued_row_id_by_cmid remove_queued_by_id_if_cmid queued_call_notices queue_head_call_notice"),
-    ("src/core/hub_managed_calls/withdrawals.rs", Uncertain, "preview_park_recovery_notices commit_park_recovery_notices park_recovery_draft recovery_park_known release_parked_dispatch park_ordinary_recovery_draft retry_recovery_park_write finish_committed_recovery_park"),
+    ("src/core/hub_managed_calls/withdrawals.rs", Uncertain, "preview_park_recovery_notices commit_park_recovery_notices park_recovery_draft recovery_park_known release_parked_dispatch note_lost_draft park_ordinary_recovery_draft retry_recovery_park_write finish_committed_recovery_park"),
     ("src/core/hub_peer_notice.rs", Asks, "keeps_as_draft"),
     ("src/core/hub_peer_notice.rs", Notices, "queue_durable_peer_notice durable_pending_snapshot prepare_durable_peer_notice remove_trusted_queued_by_cmid stranded_reclaim_notice"),
     ("src/core/hub_queue.rs", Restore, "seed_restored_queue_ids"),
