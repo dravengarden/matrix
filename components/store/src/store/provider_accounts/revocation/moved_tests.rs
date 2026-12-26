@@ -114,9 +114,10 @@ async fn give(store: &Store, ledger: &Ledger, session: &str, place: &str, detail
 }
 
 async fn mark(store: &Store, session: &str) {
-    let mark = format!(
-        "INSERT INTO settings(key,value) VALUES('session_ledger:session:{session}','{MARK}')"
-    );
+    // With the triggers that a move puts in place.
+    store.fence_session_for_test(session).await.unwrap();
+    let mark =
+        format!("UPDATE settings SET value='{MARK}' WHERE key='session_ledger:session:{session}'");
     store.execute_for_test(&mark).await.unwrap();
 }
 
@@ -162,13 +163,13 @@ async fn an_agent_that_only_the_ledger_knows_is_in_the_plan_and_is_stopped() {
         give(&store, &ledger, OTHER, place, &other).await;
 
         let begun = revoke(&store, &account).await.unwrap();
-        assert_eq!(plan(&begun), [(NAMED, vec![1, 2]), (OTHER, vec![2])]);
+        assert_eq!(plan(&begun), [(OTHER, vec![2]), (NAMED, vec![1, 2])]);
         for (session, number) in [(NAMED, 1), (OTHER, 2)] {
             let key = SessionAgentKey::new(session, number);
             let stop = store.provider_account_agent_stop(OWNER, "revoke", &key);
             assert!(stop.await.unwrap().unwrap().retired(), "{session}");
         }
-        let key = store.current_revocation_agent_key(&begun.sessions[0], &account);
+        let key = store.current_revocation_agent_key(&begun.sessions[1], &account);
         assert_eq!(key.await.unwrap(), SessionAgentKey::new(NAMED, 2));
 
         let evidence = Evidence {
@@ -323,7 +324,7 @@ async fn a_closed_ledger_stops_the_account_at_once_and_ends_the_revocation_later
     store.find_revoked_agents(OWNER, "revoke").await.unwrap();
     assert!(!is_missing(&store, "session_agents_unreadable").await);
     let whole = plan_of(&store).await;
-    assert_eq!(plan(&whole), [(NAMED, vec![1]), (OTHER, vec![2])]);
+    assert_eq!(plan(&whole), [(OTHER, vec![2]), (NAMED, vec![1])]);
     assert!(complete().await.unwrap());
     prompt(&store, &account).await.unwrap_err();
 }
@@ -369,7 +370,7 @@ async fn a_session_with_unknown_agents_keeps_the_revocation_open() {
         change(repair).await.unwrap();
         store.find_revoked_agents(OWNER, "revoke").await.unwrap();
         let whole = plan_of(&store).await;
-        assert_eq!(plan(&whole), [(NAMED, vec![1]), (OTHER, vec![2])]);
+        assert_eq!(plan(&whole), [(OTHER, vec![2]), (NAMED, vec![1])]);
         assert!(whole.agents_unknown.is_empty());
     }
 }
@@ -380,7 +381,7 @@ async fn a_deleted_session_with_unknown_agents_is_named() {
     let (_dir, store, account) = main_store().await;
     mark(&store, OTHER).await;
     revoke(&store, &account).await.unwrap();
-    let delete = "DELETE FROM sessions WHERE id='other'; DELETE FROM settings";
+    let delete = "DELETE FROM settings; DELETE FROM sessions WHERE id='other'";
     store.execute_for_test(delete).await.unwrap();
     store.find_revoked_agents(OWNER, "revoke").await.unwrap();
     assert_eq!(plan_of(&store).await.agents_unknown, [OTHER]);
@@ -472,7 +473,7 @@ async fn a_pending_change_to_the_account_stops_it_at_once_and_ends_the_revocatio
             };
             let committed = store.commit_agent_advance(&key, "change", &target);
             committed.await.unwrap();
-            vec![(NAMED, vec![1]), (OTHER, vec![2])]
+            vec![(OTHER, vec![2]), (NAMED, vec![1])]
         } else {
             // Nothing was asked of the Machine, so nothing is.
             phase("planned", "stop_requested", None).await.unwrap_err();
