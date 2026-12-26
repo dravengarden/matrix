@@ -1866,7 +1866,11 @@ Agents that are not active keep their own values.
 | --- | --- |
 | **Actor turn** | State, details, settings |
 | **Ingest** (`Stream`) | Transcript rows and position, inbox entry, observed values, completion of a turn, a new native ID, the first sight of an epoch. The worker gets its acknowledgement only after it |
-| **Binding** | Binding, native IDs, workers, the ID of the operation, and an inbox entry if the status or title follows from it. It names the revision it expects. A repeat of the operation changes nothing |
+| **Binding** | Binding, native IDs, workers, the ID of the operation, and an inbox entry if the status or title follows from it. It names the revision it expects, and raises it. A repeat of the operation changes nothing |
+
+Each change of the binding raises its revision in the same commit, also one by ingest. A
+binding operation that finds another revision reads again and computes again; it never
+writes what it computed from the old one.
 
 **Every ledger writer** names place and generation of the part, and they are compared
 inside its commit. Each also names the generation of the session's owner; ingest the epoch
@@ -1906,7 +1910,12 @@ may repeat. The entry goes last.
 
 - Epochs have no order. Only a snapshot with a connected owner whose launch fits the
   binding makes one `current`, and ends the one before in the same commit. `ended` and
-  `cleared` never become current again; if a snapshot says so, the session is held.
+  `cleared` never become current again. If a snapshot says so of an ended one, the session
+  is held.
+- A connected worker whose epoch is `cleared` is no contradiction: the Clear left it. Its
+  output is fenced and nothing is dispatched to it. The next **admitted** prompt may
+  replace it on the path of today. No replacement starts by itself, and one of a Claude
+  session keeps admission and the spacing of starts as they are.
 - An event of an unknown epoch without such a snapshot is not acknowledged. A late event
   of an old epoch changes nothing in the binding.
 - Known epochs are rebuilt from the rows. Machine lineage, lifecycle epoch, code
@@ -1954,8 +1963,14 @@ begins from that generation, so rows changed in the meantime are no contradictio
 | The generation that the mark names as after | Decided. The start finishes step 5, or removes the mark |
 | Anything else, a missing ledger or a failed comparison | Damage or an older copy. The session is held with the reason and sends nothing until a person decides |
 
+A mark `moved` beside `leaving` with the same generation is a return that ended before its
+commit in the main Store. So `leaving` can keep the generation: the place tells it from a
+session at rest. Recovery first sets `actor` in the ledger, keeps the mark, and only then
+opens admission. It does not go on with the return.
+
 Only an operator command begins a move. New sessions get the part in the commit that
-creates them, once it can be written.
+creates them, once it can be written. The destination of a fork does not: its binding stays
+in the main Store until the fork is settled, and it moves later like any other session.
 
 **What a rollback target must read.** One format, `SESSION_STATE`, provisional until its
 reader ships; it needs `SESSIONS`. First a release reads it, then the host's floor, then
@@ -1974,7 +1989,7 @@ Otherwise the work stops and the change is asked for.
 **Order of the code.** (1) The refusal of the clean-up. (2) One list of the fields and
 one function per group, still on the main Store. (3) Tables and types, unused. (4) Readers
 that know the place, also those of other domains. (5) Copy, fence, both ways, and a kill
-test at each step. (6) The command. (7) Births. Each is dark until the command runs. New
+test at each step, on the way back too. (6) The command. (7) Births. Each is dark until the command runs. New
 code has SQLite only.
 
 #### Clear, fork, Trash and purge
