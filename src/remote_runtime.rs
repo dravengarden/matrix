@@ -2051,8 +2051,8 @@ async fn connection_manager(
         let connected_at = tokio::time::Instant::now();
         shared.protocol.store(protocol, Ordering::Release);
         shared.account_stop_epoch.fetch_add(1, Ordering::AcqRel);
-        notice_recovery::set_connected_if_active(&shared);
         shared.stop_answers.lock().clear();
+        notice_recovery::set_connected_if_active(&shared);
         shared.sent.lock().clear();
         shared.sent_ensure_versions.lock().clear();
         shared.accepted_reset_ensure_versions.lock().clear();
