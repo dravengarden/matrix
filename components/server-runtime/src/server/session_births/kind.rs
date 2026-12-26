@@ -1,0 +1,175 @@
+//! Facts owned by the five callers. They decide neither placement nor account
+//! admission. Only a child whose own work is present can import that work.
+use anyhow::{Context as _, Result, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::{
+    core::{SessionMeta, SessionRegistration},
+    model::settings_keys as keys,
+    session_import::{Refusal, StoredSession},
+    store::{
+        Store,
+        experiments::{AssignmentSource, ExposureState},
+        session_marks::births::Plan,
+    },
+};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Kind {
+    Call {
+        call: String,
+    },
+    Workflow {
+        workflow: String,
+        agent: String,
+    },
+    Experiment {
+        operation: String,
+        experiment: String,
+        arm: String,
+    },
+    System {
+        operation: String,
+    },
+    Local {
+        operation: String,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Facts {
+    kind: Kind,
+    owner: Option<String>,
+    account: String,
+    machine: String,
+    cwd: String,
+}
+
+impl Kind {
+    fn work(&self) -> Option<(&'static str, &str)> {
+        match self {
+            Self::Call { call } => Some(("managed_call", call)),
+            Self::Workflow { agent, .. } => Some(("workflow", agent)),
+            _ => None,
+        }
+    }
+
+    pub(super) fn key(&self) -> Result<String> {
+        let (kind, id) = match self {
+            Self::System { operation } => ("system", operation),
+            Self::Local { operation } => ("local", operation),
+            Self::Experiment { operation, .. } => ("experiment", operation),
+            Self::Call { call } => ("call", call),
+            Self::Workflow { workflow, agent } => {
+                ensure!(!workflow.trim().is_empty(), "missing workflow");
+                // Agent IDs are unique across workflows.
+                ("workflow", agent)
+            }
+        };
+        ensure!(!id.trim().is_empty(), "missing creation key");
+        Ok(format!("{kind}/{id}"))
+    }
+
+    pub(super) fn facts(&self, registration: &SessionRegistration, plan: &Plan) -> Result<Value> {
+        ensure!(
+            registration.provider == "codex",
+            "only Codex may begin at an actor"
+        );
+        ensure!(
+            matches!(self, Self::System { .. }) == registration.system,
+            "wrong session kind"
+        );
+        if matches!(self, Self::Local { .. }) {
+            ensure!(
+                registration.machine_id == "local" && registration.execution_binding.is_none(),
+                "not a local session"
+            );
+        }
+        ensure!(
+            self.work().is_none() || plan.prompt.is_none(),
+            "WORK owns child prompts"
+        );
+        Ok(serde_json::to_value(Facts {
+            kind: self.clone(),
+            owner: registration.owner_user_id.clone(),
+            account: registration.provider_account_id.as_str().to_owned(),
+            machine: registration.machine_id.clone(),
+            cwd: registration.cwd.clone(),
+        })?)
+    }
+}
+
+/// Returns the managed-child flag for the actor. Check all facts again after
+/// registration, including on recovery before the managed Hub view exists.
+pub(crate) async fn check(
+    store: &Store,
+    stored: &mut StoredSession,
+    meta: &SessionMeta,
+    facts: Value,
+) -> Result<bool> {
+    let facts: Facts = serde_json::from_value(facts)?;
+    ensure!(
+        meta.provider == "codex"
+            && stored.providers.iter().all(|v| v == "codex")
+            && stored.columns.get("provider").and_then(Value::as_str) == Some("codex")
+            && meta.id == stored.id
+            && facts.owner == meta.owner_user_id
+            && facts.account == meta.provider_account_id.as_str()
+            && facts.machine == meta.machine_id
+            && facts.cwd == meta.cwd,
+        "registration differs from its birth"
+    );
+    let system = matches!(facts.kind, Kind::System { .. });
+    ensure!(
+        meta.system == system
+            && stored.columns.get("system").and_then(Value::as_i64) == Some(i64::from(system)),
+        "system identity differs"
+    );
+    if let Kind::Experiment {
+        experiment, arm, ..
+    } = &facts.kind
+    {
+        let rows = store
+            .list_session_experiment_assignments(&stored.id)
+            .await?;
+        ensure!(
+            rows.iter().any(|row| {
+                row.experiment_id == *experiment
+                    && row.arm_id.as_ref() == Some(arm)
+                    && row.agent_no == 1
+                    && Some(row.session_created_at_ms) == meta.created_at_ms
+                    && row.assignment_source == AssignmentSource::DebugPin
+                    && row.exposure_state == ExposureState::AssignedPending
+            }),
+            "missing or fenced experiment assignment"
+        );
+    }
+    if let Kind::Workflow { workflow, agent } = &facts.kind {
+        let identity = stored
+            .settings
+            .get(keys::SESSION_WORKFLOW_AGENT_IDENTITY_PREFIX)
+            .context("missing workflow identity")?;
+        ensure!(
+            identity["workflow_id"] == *workflow && identity["agent_id"] == *agent,
+            "workflow identity differs"
+        );
+    }
+    if let Some((kind, id)) = facts.kind.work() {
+        let rows = store.session_work(&stored.id).await?;
+        ensure!(
+            rows.len() == 1
+                && rows[0].work_kind == kind
+                && rows[0].work_id == id
+                && rows[0].role == "participant"
+                && rows[0].stage == "active",
+            "expected only this child's active work"
+        );
+        stored
+            .open
+            .retain(|reason| !matches!(reason, Refusal::Work(name) if name == kind));
+    }
+    Ok(matches!(facts.kind, Kind::Call { .. }))
+}

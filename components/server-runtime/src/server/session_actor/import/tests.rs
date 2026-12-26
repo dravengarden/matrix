@@ -61,7 +61,7 @@ const S: &str = "sess-1";
 const SCOPE: &str = "owner/session";
 const DUE: i64 = 4_000_000_000_000;
 
-pub(super) struct Desk {
+pub(in crate::server) struct Desk {
     pub store: Store,
     pub hub: Hub,
     pub host: Arc<Host>,
@@ -133,7 +133,7 @@ fn rows_of(rows: &[Value]) -> Vec<QueuedMessage> {
 
 /// What a session has when it wants to move.
 #[derive(Default)]
-pub(super) struct Seed {
+pub(in crate::server) struct Seed {
     queue: Vec<Value>,
     drafts: Vec<Value>,
     settings: Vec<(&'static str, Value)>,

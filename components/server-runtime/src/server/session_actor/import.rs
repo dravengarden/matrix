@@ -29,7 +29,7 @@ pub mod moves;
 #[cfg(test)]
 pub mod rehearsal;
 #[cfg(test)]
-mod tests;
+pub(in crate::server) mod tests;
 
 /// Why a session stays where it is.
 #[derive(Clone, Debug, PartialEq, Eq)]

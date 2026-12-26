@@ -96,11 +96,28 @@ impl<B: PoolBackend, E: ActorPackExecutor> Moves<'_, B, E> {
 
     async fn born(&self, session: &str, plan: &Plan, generation: u64) -> Result<Import> {
         let stored = self.store.stored_session(session).await?;
-        let stored = as_stored(stored.context("the session is not registered")?, plan)?;
+        let mut stored = as_stored(stored.context("the session is not registered")?, plan)?;
         let status = self
             .hub
             .session_info(session)
             .context("the Hub does not know it")?;
+        let facts = self
+            .store
+            .birth_facts(self.host.ledger(), session, plan)
+            .await?;
+        let keyed_system = facts.is_some() && status.meta.system;
+        let managed = match facts {
+            Some(facts) => {
+                crate::server::session_births::kind::check(
+                    self.store,
+                    &mut stored,
+                    &status.meta,
+                    facts,
+                )
+                .await?
+            }
+            None => self.hub.is_managed_child(session),
+        };
         let hub = Leaving::of_a_birth(
             plan.prompt.iter().cloned().collect(),
             plan.drafts.clone(),
@@ -116,9 +133,9 @@ impl<B: PoolBackend, E: ActorPackExecutor> Moves<'_, B, E> {
             stored: &stored,
             hub: &hub,
             echoes: &[],
-            managed: self.hub.is_managed_child(session),
+            managed,
             automated: self.hub.is_automation_run(session),
         };
-        build::import(&sides, generation, now_ms())
+        build::import_birth(&sides, generation, now_ms(), keyed_system)
     }
 }
