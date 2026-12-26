@@ -4,6 +4,7 @@
 //! of a session removes its rows from them too, and each file goes after [`KEPT_MS`]. One
 //! that nobody can read, or without any time, is perhaps all that is left of a side. It
 //! stays, with whatever sessions it has, and each pass reports it until a person acts.
+//! Copies of the account registry do not expire.
 use std::{
     collections::BTreeSet,
     fs,
@@ -58,7 +59,14 @@ pub(in crate::store) fn write_copy(home: &Path, domain: &str, mut copy: Value) -
         _ => {}
     }
     let at_ms = copy["at_ms"].as_i64().context("a copy without its time")?;
-    copy[UNTIL] = at_ms.saturating_add(KEPT_MS).into();
+    // A registry choice or return can leave the only copy of an operation
+    // here. Keep it until explicit removal. Session purges still apply.
+    copy[UNTIL] = if domain == "account_registry" {
+        i64::MAX
+    } else {
+        at_ms.saturating_add(KEPT_MS)
+    }
+    .into();
     let path = directory.join(format!("{domain}-{}.json", uuid::Uuid::new_v4()));
     store(&path, &copy, false)?;
     sync(home)?;

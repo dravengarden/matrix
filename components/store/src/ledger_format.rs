@@ -109,6 +109,8 @@ pub const IMAGES: u32 = 1024;
 pub const SESSION_CONTEXT: u32 = 1027;
 /// Frozen Supply and Portolan rows, each with its own move generation.
 pub const SUPPLY_PORTOLAN: u32 = 1030;
+/// Provisional account registry snapshot. No release writes this format.
+pub const ACCOUNT_REGISTRY: u32 = 1041;
 /// Everything that writes notices.
 pub const NOTICE_WRITERS: &[u32] = &[WORK];
 
@@ -147,6 +149,7 @@ const KINDS: &[u32] = &[
     IMAGES,
     SESSION_CONTEXT,
     SUPPLY_PORTOLAN,
+    ACCOUNT_REGISTRY,
 ];
 
 /// The newest format this release reads.

@@ -2,6 +2,7 @@
 use super::*;
 use crate::store::library::agent_folders::chosen;
 use crate::store::portolan;
+use crate::store::provider_accounts::identities::rows;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -78,8 +79,8 @@ pub(super) fn receipt(
 macro_rules! snapshot {
  ($tx:ident,$owner:expr,$source:expr,$account:expr,$held:expr)=>{{
  let revision:i64=sql::query_scalar("SELECT current_revision FROM agents WHERE owner_user_id=$1 AND id=$2 AND archived=FALSE").bind($owner).bind($source).fetch_optional(&mut *$tx).await?.context("agent_conflict")?;
- let registry:i64=sql::query_scalar("SELECT revision FROM provider_account_registries WHERE owner_user_id=$1").bind($owner).fetch_one(&mut *$tx).await?;
- let identity:i64=sql::query_scalar("SELECT i.revision FROM provider_accounts p JOIN entitlements e ON e.owner_user_id=p.owner_user_id AND e.entitlement_id=p.entitlement_id JOIN identities i ON i.owner_user_id=e.owner_user_id AND i.identity_id=e.identity_id WHERE p.owner_user_id=$1 AND p.account_id=$2").bind($owner).bind($account).fetch_one(&mut *$tx).await?;
+ let registry = RegistryRow::found($tx.registry_row($owner).await?)?.revision;
+ let identity:i64=rows::identity_revision!(&mut *$tx, $owner, $account);
  let aliases:Vec<(String,i64)>=sql::query_as("SELECT id,current_revision FROM agents WHERE owner_user_id=$1 AND alias_of=$2").bind($owner).bind($source).fetch_all(&mut *$tx).await?;
  ensure_place_of_folders!(&mut *$tx,$held);
  let folders=if let Some(held)=$held {Folders::clone(held)} else {
@@ -192,16 +193,8 @@ impl Store {
             let mut tx = db.policy_write_tx("agents::replace_agent").await?;
             db.confirm_agent_edit(&mut tx, owner, r.operation, r.digest)
                 .await?;
-            sql::query(
-                "UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1",
-            )
-            .bind(owner)
-            .execute(&mut *tx)
-            .await?;
-            sql::query("UPDATE identities SET revision=revision WHERE owner_user_id=$1")
-                .bind(owner)
-                .execute(&mut *tx)
-                .await?;
+            tx.lock_registry(owner).await?;
+            rows::lock_identities!(&mut *tx, owner);
             // Serialize against a concurrent PATCH of the source even when
             // no automation currently refers to it.
             let locked = sql::query("UPDATE agents SET current_revision=current_revision WHERE owner_user_id=$1 AND id=$2 AND current_revision=$3 AND archived=FALSE")
@@ -286,12 +279,7 @@ impl Store {
         let row: Option<(String, String)> = both!(self, db, {
             let mut tx = db.policy_write_tx("agents::settled_replacement").await?;
             // The first lock that a replacement takes.
-            sql::query(
-                "UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1",
-            )
-            .bind(owner)
-            .execute(&mut *tx)
-            .await?;
+            tx.lock_registry(owner).await?;
             // The one that every archiving takes.
             sql::query("UPDATE agents SET current_revision=current_revision WHERE owner_user_id=$1 AND id=$2")
                 .bind(owner)

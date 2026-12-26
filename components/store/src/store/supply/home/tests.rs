@@ -22,29 +22,17 @@ const DATA: &str = "
     INSERT INTO portolan_watermark VALUES(1,1,0,0,1);
     INSERT INTO portolan_approvals VALUES('proof','u','op','digest');";
 
-// The registry is a separate migration. Supply needs its two witnesses, not
-// a test copy of any account or of that migration's writers.
-struct Registry;
-
-impl CoreTables for Registry {
-    const NAME: &'static str = Supply::PREDECESSOR;
-    const STEPS: &'static [&'static str] = &[
-        "CREATE TABLE core_account_registry_moved(singleton INTEGER PRIMARY KEY, generation TEXT NOT NULL) STRICT;",
-    ];
-}
-
-async fn registry(store: &Store, ledger: &Ledger) -> Result<()> {
-    ledger.install_core::<Registry>()?;
-    ledger
-        .core::<Registry, _>(WriteClass::Control, |tx| {
-            tx.execute(
-                "INSERT INTO core_account_registry_moved VALUES(1,'reg')",
-                [],
-            )?;
-            Ok(())
-        })
-        .await?;
-    store.set_mark(Supply::PREDECESSOR, Some("moved:reg")).await
+async fn registry(store: &Store, ledger: &Ledger, home: &Path) -> Result<()> {
+    use crate::store::{ledger_place::choice_tests::move_out, provider_accounts::home::Tables};
+    store.locate_domain::<Tables>(Some(home.to_owned())).await?;
+    store.connect_domain::<Tables>(ledger).await?;
+    Box::pin(move_out::<Tables>(
+        home.parent().context("test root")?,
+        store,
+        ledger,
+    ))
+    .await;
+    Ok(())
 }
 
 struct Host {
@@ -89,7 +77,9 @@ impl Host {
 
     async fn prepare(&self, part: Collection) {
         match part {
-            Collection::Supply => registry(&self.store, &self.ledger).await.unwrap(),
+            Collection::Supply => registry(&self.store, &self.ledger, &self.home)
+                .await
+                .unwrap(),
             Collection::Portolan => {
                 Box::pin(
                     self.store
@@ -619,7 +609,8 @@ async fn seed<D: Set + Domain>(store: &Store) -> Result<()> {
         }).await?;
         store.set_mark(D::PREDECESSOR, Some("moved:cat")).await?;
     } else {
-        registry(store, &ledger).await?;
+        let home = D::place(store).looked().context("missing test Home")?;
+        registry(store, &ledger, &home).await?;
     }
     for statement in DATA.split(';').map(str::trim).filter(|s| !s.is_empty()) {
         store.execute_for_test(statement).await?;
