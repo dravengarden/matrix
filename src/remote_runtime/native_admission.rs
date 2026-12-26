@@ -421,7 +421,7 @@ async fn recover_restarted_reload_rollback(
         Ok(false) => {
             shared
                 .hub
-                .clear_provider_reload_rollback(&worker.session_id);
+                .clear_provider_reload_rollback(&worker.session_id, &rollback.operation_id);
             warn_declined_launch(meta, worker);
             Err(EventAdmission::DefinitiveDiscard)
         }

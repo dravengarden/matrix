@@ -151,107 +151,23 @@ async fn settled_notices_move_with_every_column() {
     host.move_there().await.unwrap();
 }
 
-/// Open notices of every kind, in each of the three ways.
-const OPEN: &str = "
-    UPDATE managed_call_notices SET state='enqueued', reason=NULL, echo_seq=NULL,
-        dispatch_started_at_ms=7 WHERE call_id='a';
-    UPDATE managed_call_notices SET state='accepted', reason=NULL, echo_seq=6
-        WHERE call_id='b';
-    UPDATE background_command_notices SET state='enqueued', reason=NULL;
-    UPDATE workflow_notices SET state='enqueued', reason=NULL, notice_text='flow';
-    UPDATE peer_notices SET state='enqueued', reason=NULL, echo_seq=NULL, delivery_cmid=NULL;
-    INSERT INTO approval_notices(completion_id,approval_id,parent_session_id,outcome,
-        clear_generation,state,notice_text,created_at_ms,updated_at_ms)
-    VALUES ('approval-notice:x','x','s','declined',0,'enqueued','declined',1,1);";
-
+/// The last Controller may have given an open one to a worker. Whatever it says, it
+/// keeps all of them in the main Store, as they are.
 #[tokio::test]
-async fn open_notices_move_as_they_are() {
-    let host = Host::new().await;
-    host.db.execute_batch(OPEN).unwrap();
-    let main = NoticeTables::read_main(&host.store).await.unwrap();
-    for _ in 0..2 {
-        host.move_there().await.unwrap();
-        assert_eq!(host.ledger.read(NoticeTables::read).unwrap(), main);
-    }
-    let open = host.ledger.read(left).unwrap();
-    let as_left: Vec<_> = open
-        .iter()
-        .map(|one| (one.entry.id.as_str(), one.entry.left.unwrap()))
-        .collect();
-    assert_eq!(
-        as_left,
-        [
-            ("approval-notice:x", Left::Unsent),
-            ("call-notice:a", Left::HandedOut),
-            ("call-notice:b", Left::Arrived),
-            ("bg-command-notice:c", Left::Unsent),
-            ("workflow-notice:w", Left::Unsent),
-            ("session-notice:p", Left::Unsent),
-        ]
-    );
-    for one in &open {
-        // Nothing is waiting to be said, and nothing says that it was.
-        assert_eq!((&one.entry.tell, one.entry.revision), (&None, 0));
-        let past = past_the_hub(&host, &one.entry.notice.delivery);
-        let arrived = one.entry.left == Some(Left::Arrived);
-        assert_eq!(past, arrived, "{}", one.entry.id);
-    }
-    assert_eq!(open[3].old("notice_text"), "done \"c\"");
-    assert_eq!(open[3].old("clear_generation"), 4);
-    assert_eq!(open[1].old("dispatch_started_at_ms"), 7);
-}
-
-fn past_the_hub(host: &Host, delivery: &str) -> bool {
-    host.ledger
-        .read(|db| super::past_the_hub(db, "s", delivery))
-        .unwrap()
-}
-
-/// One that the actor cannot continue exactly keeps all of them where they are.
-#[tokio::test]
-async fn a_notice_that_does_not_fit_keeps_all_in_the_main_store() {
-    for (what, change) in [
-        (
-            "a tool still waits for it",
-            "UPDATE workflow_notices SET state='pending_sync', reason=NULL",
-        ),
-        (
-            "accepted without an echo",
-            "UPDATE managed_call_notices SET state='accepted', reason=NULL, echo_seq=NULL",
-        ),
-        (
-            "echoed, but waiting",
-            "UPDATE peer_notices SET state='enqueued', reason=NULL, echo_seq=4",
-        ),
-        (
-            "waiting for a reason",
-            "UPDATE background_command_notices SET state='enqueued', reason='x'",
-        ),
-        (
-            "half a claim",
-            "UPDATE background_command_notices SET state='enqueued', reason=NULL,
-                 dispatch_command_id='cmd'",
-        ),
-        (
-            "nothing to say",
-            "UPDATE workflow_notices SET state='enqueued', reason=NULL, notice_text=''",
-        ),
-        (
-            "its prompt has another ID",
-            "UPDATE peer_notices SET delivery_cmid='session-notice:p2'",
-        ),
-        (
-            "no such call",
-            "UPDATE managed_call_notices SET state='enqueued', reason=NULL, echo_seq=NULL,
-                 dispatch_command_id=NULL, dispatch_started_at_ms=NULL WHERE call_id='a'",
-        ),
+async fn an_open_notice_keeps_all_in_the_main_store() {
+    for change in [
+        "UPDATE managed_call_notices SET state='enqueued', reason=NULL, echo_seq=NULL
+             WHERE call_id='a'",
+        "UPDATE managed_call_notices SET state='accepted', reason=NULL WHERE call_id='a'",
+        "UPDATE background_command_notices SET state='enqueued', reason=NULL",
+        "UPDATE workflow_notices SET state='pending_sync', reason=NULL",
+        "UPDATE peer_notices SET state='enqueued', reason=NULL, echo_seq=NULL",
     ] {
         let host = Host::new().await;
-        host.db.execute_batch(OPEN).unwrap();
-        host.db.execute(change, []).unwrap();
+        assert_eq!(host.db.execute(change, []).unwrap(), 1);
         let error = host.move_there().await.unwrap_err();
-        assert!(format!("{error:#}").contains("cannot move"), "{error:#}");
-        assert_eq!(host.writable(), [true, true], "{what}");
+        assert!(format!("{error:#}").contains("is not over"), "{error:#}");
+        assert_eq!(host.writable(), [true, true], "{change}");
         assert!(!host.store.notices_tell_themselves().await.unwrap());
     }
 }
@@ -282,7 +198,6 @@ async fn notices_are_held_only_before_anything_has_one() {
 #[tokio::test]
 async fn a_move_that_fails_leaves_the_main_store_as_it_was() {
     let host = Host::new().await;
-    host.db.execute_batch(OPEN).unwrap();
     floor(host.dir.path(), ledger_format::WORK - 1);
     assert!(host.move_there().await.is_err());
     assert_eq!(host.writable(), [true, true]);
@@ -296,8 +211,7 @@ async fn a_move_that_fails_leaves_the_main_store_as_it_was() {
         .await
         .unwrap();
     assert_eq!(host.writable(), [false, false]);
-    assert_eq!(host.ledger.read(NoticeTables::read).unwrap().len(), 6);
-    assert_eq!(host.ledger.read(left).unwrap().len(), 6);
+    assert_eq!(host.ledger.read(NoticeTables::read).unwrap().len(), 5);
 }
 
 #[tokio::test]

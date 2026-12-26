@@ -130,6 +130,19 @@ impl Hub {
         )
     }
 
+    /// Whether the session is interrupted and a restart is blamed for it.
+    pub fn is_reported_cut_off(&self, session_id: &str) -> bool {
+        let sessions = self.inner.sessions.lock();
+        let log = sessions.get(session_id).map(|session| session.log.iter());
+        let newest = log.and_then(|log| {
+            log.rev().find_map(|entry| match &entry.event {
+                Event::Lifecycle { status, detail } => Some((*status, detail.as_deref())),
+                _ => None,
+            })
+        });
+        newest == Some((Status::Interrupted, Some(RESTART_DETAIL)))
+    }
+
     /// Whether somebody asked to stop the turn that was interrupted.
     pub fn is_stop_asked(&self, session_id: &str) -> bool {
         self.setting(&stop_asked_key(session_id)).is_some()

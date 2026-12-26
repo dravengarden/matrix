@@ -31,7 +31,6 @@ pub use notice_delivery::{
 pub(in crate::store) use notice_delivery::{
     clear_calls_on_transcript_clear_pg, clear_calls_on_transcript_clear_sqlite,
     echo_origin_compatible, kind_key, kind_table, project_events_pg, project_events_sqlite,
-    trusted_origin_list,
 };
 pub use peer_approval_notices::{
     ApprovalNoticeOutcome, ApprovalNoticeRecord, IrrecoverableReason, NewPeerNotice,

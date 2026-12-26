@@ -178,15 +178,6 @@ impl Store {
         })
     }
 
-    /// The same for an import, which holds the place of the calls.
-    pub(in crate::store) async fn managed_call_in_main(
-        &self,
-        parent: &str,
-        id: &str,
-    ) -> Result<Option<Record>> {
-        dispatch!(self, managed_call(parent, id))
-    }
-
     pub async fn managed_call_request(
         &self,
         parent: &str,
