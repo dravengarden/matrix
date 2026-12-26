@@ -1,6 +1,6 @@
 use serde_json::json;
 
-use super::{
+use matrix_store::session_binding::{
     Binding, Change, Login, Outcome, Release, Stored, fork_is_settled,
     workers::{Epoch, Fit, Seen, Workers},
 };

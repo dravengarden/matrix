@@ -6,6 +6,8 @@
 
 mod core_passkeys;
 mod core_security;
+mod reload_binding;
+mod session_binding;
 mod native_sessions;
 mod subagent_events;
 mod telemetry_bindings;
