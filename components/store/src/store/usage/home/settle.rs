@@ -25,9 +25,39 @@ fn lost(kept: &[Value], other: &[Value], keys: &[&str]) -> Vec<Value> {
         .collect()
 }
 
+// Stored events contain integer counters and flags, nulls, identifiers,
+// labels and fingerprints. Refuse unexpected payloads instead of redacting
+// them and then discarding the only complete record.
+fn evidence_value(value: &Value) -> bool {
+    let Some(text) = value.as_str() else {
+        return value.is_null() || value.is_i64();
+    };
+    let lower = text.to_ascii_lowercase();
+    text.len() <= 128
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_./:+".contains(&b))
+        && ![
+            "bearer:",
+            "password:",
+            "secret:",
+            "token:",
+            "api_key:",
+            "api-key:",
+            "sk-",
+            "cow_",
+            "ghp_",
+            "github_pat_",
+            "-----begin",
+            "://",
+        ]
+        .iter()
+        .any(|prefix| lower.contains(prefix))
+}
+
 impl Settle for Usage {
     type With = ();
-    const AFTER: &'static str = "The selected events, producer sequences and execution Machines stay together. The evidence file keeps counts only. This choice acknowledges no batch.";
+    const AFTER: &'static str = "The selected events, producer sequences and execution Machines stay together. Before the choice, a private evidence file keeps all events from both sides for 30 days. Only the selected events count. This choice acknowledges no batch.";
 
     fn join(kept: Rows, _: Option<&Rows>, (): &()) -> Result<Rows> {
         Ok(kept)
@@ -45,9 +75,22 @@ impl Settle for Usage {
         })).collect())
     }
 
-    // Event bodies hold fingerprints. Copies outlive the retention purge.
+    // The shared writer labels the two copies and syncs them before noting
+    // the choice. Do not export execution accounts or arbitrary ledger JSON.
     fn copy(rows: &Rows) -> Result<Value> {
-        Ok(Self::facts(rows))
+        let columns: Vec<_> = PROVIDER_USAGE_COLUMNS.split(',').map(str::trim).collect();
+        for event in &rows.events {
+            let fields = event.as_object().context("invalid usage evidence")?;
+            ensure!(
+                fields.len() == columns.len()
+                    && columns.iter().all(|name| fields.contains_key(*name))
+                    && fields.values().all(evidence_value),
+                "cannot safely retain a complete usage event"
+            );
+        }
+        let mut copy = Self::facts(rows);
+        copy["events"] = serde_json::to_value(&rows.events)?;
+        Ok(copy)
     }
 
     fn change_main(
