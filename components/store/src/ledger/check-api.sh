@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# From the repository root in the pinned shell. The record is reviewed, never
+# updated by the check. Pass --print to inspect a proposed replacement.
+set -euo pipefail
+dir=components/store/src/ledger
+export LC_ALL=C
+(cd "$dir"/../actor_ledger && sha256sum -- *.sql) | diff -u "$dir/schema.sha256" -
+doc=target/test-graph/doc/matrix_store.json
+env -u MATRIX_PROVIDER_PACKAGE_PATH -u COWBOY_PROVIDER_PACKAGE_PATH -u CARGO_INCREMENTAL \
+  cargo rustdoc -Z feature-unification --config 'resolver.feature-unification="workspace"' \
+  -p matrix-store --lib --all-features --locked --target-dir "$PWD/target/test-graph" \
+  -- -Z unstable-options --output-format json
+tool=$(nix build --no-link --print-out-paths --impure --expr \
+  '(builtins.getFlake (toString ./.)).inputs.nixpkgs.legacyPackages.${builtins.currentSystem}.cargo-public-api')
+api=$("$tool/bin/cargo-public-api" public-api -s --rustdoc-json "$doc" |
+  grep -E 'matrix_store::ledger(::|$|<)' | sed 's/matrix_store::ledger/ledger/g')
+test "$(wc -l <<<"$api")" -le 300
+if grep -Ei 'matrix_store::|rusqlite|Connection|CoreTx|provider|vendor|prompt|session|transcript|account|usage|billing|claude|anthropic|codex|openai' <<<"$api"; then
+  echo "non-general ledger API" >&2
+  exit 1
+fi
+if [[ ${1:-} == --print ]]; then
+  printf '%s\n' "$api"
+else
+  diff -u "$dir/api.txt" - <<<"$api"
+fi

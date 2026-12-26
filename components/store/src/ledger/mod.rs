@@ -259,3 +259,37 @@ pub struct Hold {
     pub until_ms: Option<i64>,
     pub enforced: bool,
 }
+
+/// Keep this guard until all objects in the snapshot have been copied.
+#[non_exhaustive]
+pub struct Backup(inner::BackupReader);
+
+impl Backup {
+    pub fn vacuum_into(&mut self, target: &Path) -> Result<()> {
+        self.0.vacuum_into(target)
+    }
+}
+
+#[non_exhaustive]
+pub struct Checkpoint {
+    pub total_frames: u64,
+    pub checkpointed_frames: u64,
+    pub uncheckpointed_frames: u64,
+    pub background_writes_paused: bool,
+}
+
+impl Writer {
+    pub fn backup(&self) -> Result<Backup> {
+        self.writer.checkpoints().backup().map(Backup)
+    }
+
+    pub fn status(&self) -> Checkpoint {
+        let status = self.writer.checkpoints().status();
+        Checkpoint {
+            total_frames: status.total_frames,
+            checkpointed_frames: status.checkpointed_frames,
+            uncheckpointed_frames: status.uncheckpointed_frames,
+            background_writes_paused: status.background_writes_paused,
+        }
+    }
+}
