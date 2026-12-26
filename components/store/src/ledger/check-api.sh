@@ -9,7 +9,8 @@ doc=target/test-graph/doc/matrix_store.json
 env -u MATRIX_PROVIDER_PACKAGE_PATH -u COWBOY_PROVIDER_PACKAGE_PATH -u CARGO_INCREMENTAL \
   cargo rustdoc -Z feature-unification --config 'resolver.feature-unification="workspace"' \
   -p matrix-store --lib --all-features --locked --target-dir "$PWD/target/test-graph" \
-  -- -Z unstable-options --output-format json
+  -- -Z unstable-options --output-format json \
+    -A rustdoc::private_intra_doc_links -A rustdoc::broken_intra_doc_links
 tool=$(nix build --no-link --print-out-paths --impure --expr \
   '(builtins.getFlake (toString ./.)).inputs.nixpkgs.legacyPackages.${builtins.currentSystem}.cargo-public-api')
 api=$("$tool/bin/cargo-public-api" public-api -s --rustdoc-json "$doc" |
