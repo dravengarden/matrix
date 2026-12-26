@@ -160,6 +160,14 @@ async fn a_new_session_after_a_restore_can_move_restart_and_return() -> Result<(
         assert_eq!(ledger.read(|db| here.read(db))?, before);
         assert_eq!(stay.moved_fork("source", "s").await?.unwrap().1, before);
         assert!(stay.session_context("elsewhere").await?.is_none());
+        // A different reader can open an older copy after side_of succeeded.
+        let copy = dir.join("older.sqlite");
+        let file = Connection::open(dir.join("home/home.sqlite3"))?;
+        file.execute("VACUUM INTO ?", [copy.to_str().unwrap()])?;
+        let older = Connection::open(copy)?;
+        older.pragma_update(None, "application_id", crate::file_origin::SNAPSHOT_ID)?;
+        assert!(here.read(&older).is_err());
+        assert_eq!(ledger.read(|db| here.read(db))?, before);
     }
     assert!(
         store

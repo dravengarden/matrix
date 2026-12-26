@@ -217,7 +217,7 @@ impl SessionDomain for Tables {
 /// Borrow the operation's single session guard for the entire read or turn.
 pub struct Here<'a> {
     session: &'a str,
-    generation: String,
+    location: super::Here,
 }
 
 impl Stay<'_> {
@@ -226,10 +226,7 @@ impl Stay<'_> {
         Ok(self
             .side_of::<Tables>(session)
             .await?
-            .map(|generation| Here {
-                session,
-                generation,
-            }))
+            .map(|location| Here { session, location }))
     }
 
     /// Locate only the destination by index. Before using its receipt,
@@ -269,7 +266,7 @@ impl Here<'_> {
         self.session
     }
     pub fn check(&self, db: &Connection) -> Result<()> {
-        check::<Tables>(db, self.session, &self.generation)
+        self.location.check::<Tables>(db)
     }
     pub fn read(&self, db: &Connection) -> Result<Stored> {
         self.check(db)?;
@@ -280,6 +277,7 @@ impl Here<'_> {
 #[cfg(feature = "test-support")]
 pub fn fixture<'a>(
     writer: &mut crate::actor_ledger::HomeWriter,
+    home: &Path,
     session: &'a str,
 ) -> Result<Here<'a>> {
     writer.install_core::<Places>()?;
@@ -290,6 +288,10 @@ pub fn fixture<'a>(
     })?;
     Ok(Here {
         session,
-        generation: "test".into(),
+        location: super::Here {
+            session: session.to_owned(),
+            generation: "test".into(),
+            home: home.to_owned(),
+        },
     })
 }

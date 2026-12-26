@@ -25,7 +25,7 @@ fn writer(dir: &std::path::Path) -> HomeWriter {
 fn renewal_joins_the_binding_commit_and_cannot_repeat_a_prompt() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut w = writer(dir.path());
-    let here = fixture(&mut w, "s")?;
+    let here = fixture(&mut w, dir.path(), "s")?;
     let at = At {
         here: &here,
         owner: 1,
@@ -117,7 +117,8 @@ fn an_uncertain_context_delivery_has_no_dispatch_exception_after_restart() -> Re
     use crate::matrix_session_rules::session::Context as Gate;
     use crate::session_context::{Delivery, Injection};
     let dir = tempfile::tempdir()?;
-    let here = fixture(&mut w, "s")?;
+    let mut w = writer(dir.path());
+    let here = fixture(&mut w, dir.path(), "s")?;
     let at = At {
         here: &here,
         owner: 1,
