@@ -634,9 +634,7 @@ async fn an_older_copy_of_the_same_move_answers_no_reader() {
     };
     let answers = async || {
         let joined = {
-            let here = store
-                .here::<NoteTables>("a", here.at.generation.clone())
-                .unwrap();
+            let here = here.clone();
             move |tx: &CoreTx<'_, SessionTables>| here.within(tx).map(drop)
         };
         let answers = [

@@ -42,6 +42,13 @@ fn release_metadata_declares_these_formats() {
 }
 
 #[test]
+fn prompt_sends_stay_provisional() {
+    assert_eq!(PROMPT_SENDS, 1039);
+    assert!(KINDS.contains(&PROMPT_SENDS));
+    assert!(!WRITES.contains(&PROMPT_SENDS));
+}
+
+#[test]
 fn a_kind_is_released_with_the_next_number_or_is_provisional() {
     let (first, second) = (PROVISIONAL, PROVISIONAL + 1);
     let kinds = [2, 3, first, second];

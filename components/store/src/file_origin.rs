@@ -221,6 +221,14 @@ impl Origins {
         Some(last.map(|restore| restore.epoch))
     }
 
+    /// Pin the state directory and restore epoch for an operation on the open Home.
+    pub(crate) fn observed_ledger(&self) -> Option<(PathBuf, Option<i64>)> {
+        Some((
+            self.dir.get()?.clone(),
+            self.last_restore(DataFile::Ledger)?,
+        ))
+    }
+
     /// Whether a start of this Service should have observed `file`. Without a
     /// Home there is no ledger.
     #[must_use]

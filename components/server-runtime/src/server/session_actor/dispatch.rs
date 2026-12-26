@@ -29,12 +29,15 @@ use crate::{
     prompt_origin::{DeliveryOrigin, PromptDispatchRecord, compute_dispatch_origin},
     server::{AppState, background_jobs, provider_accounts},
     session_rows as rows,
+    store::{PromptAccess, PromptRows},
     superagent::DispatchContext,
 };
 
 /// Shorter than the scheduler's own limit, after which a prompt that never left
 /// would count as uncertain.
 const PATIENCE: Duration = Duration::from_secs(240);
+
+pub mod direct;
 
 pub(crate) const KIND: &str = "session.prompt";
 /// In the result of a prompt that was not sent.
@@ -117,20 +120,33 @@ impl Prompts {
     /// leaves: then nobody knows whether it did. A notice also needs its row, which
     /// takes the place of the Hub's claim: only an actor of this Home has told it, and
     /// nobody took it back meanwhile.
-    async fn text(&self, prompt: &Prompt) -> Result<Option<Text>> {
-        let (ledger, cas) = (self.ledger.clone(), self.cas.clone());
-        let (session, item) = (prompt.session.clone(), prompt.item.clone());
+    async fn text(&self, here: &PromptRows, prompt: &Prompt, effect: &str) -> Result<Option<Text>> {
+        let cas = self.cas.clone();
+        let item = prompt.item.clone();
         let (generation, epoch) = (prompt.generation, prompt.epoch);
-        let notice = prompt.cmid.clone();
+        let cmid = prompt.cmid.clone();
+        let effect = effect.to_owned();
+        let owner_request = prompt.requested && prompt.by.is_owner();
+        let notice = cmid.clone();
         let notice = notice.filter(|cmid| crate::agent_model::is_reserved_call_notice_cmid(cmid));
-        let json = tokio::task::spawn_blocking(move || {
-            ledger.read(|db| {
+        let json = here
+            .rows(move |db, session| {
+                if !direct::bridge_allowed(
+                    db,
+                    session,
+                    &item,
+                    cmid.as_deref(),
+                    &effect,
+                    owner_request,
+                )? {
+                    return Ok(None);
+                }
                 ensure!(
-                    rows::generation(db, &session)? == Some(generation),
+                    rows::generation(db, session)? == Some(generation),
                     "the session has moved"
                 );
                 let key = rows::PromptKey {
-                    session: &session,
+                    session,
                     generation,
                     epoch,
                 };
@@ -139,18 +155,17 @@ impl Prompts {
                     return Ok(None);
                 }
                 if let Some(notice) = notice {
-                    let row = inbox::notice(db, &session, &notice)?;
+                    let row = inbox::notice(db, session, &notice)?;
                     let row = row.context("nobody has told this notice")?;
                     ensure!(
                         row.state == NoticeState::Sending && !row.untold,
                         "the notice was taken back"
                     );
                 }
-                let text = rows::item(db, &cas, &session, &item)?;
+                let text = rows::item(db, &cas, session, &item)?;
                 text.context("the prompt has no text").map(Some)
             })
-        })
-        .await??;
+            .await?;
         Ok(json.map(|json| serde_json::from_str(&json)).transpose()?)
     }
 
@@ -170,7 +185,7 @@ impl Prompts {
     /// another attempt of the actor under the same ID did not come back, or the
     /// dispatcher noted a send of the same author since the actor decided this one. A
     /// new attempt after one that came back is decided later than that one was noted.
-    async fn attempted(&self, prompt: &Prompt, attempt: &str) -> Result<bool> {
+    async fn attempted(&self, here: &PromptRows, prompt: &Prompt, attempt: &str) -> Result<bool> {
         let session = prompt.session.as_str();
         if !self.noted(session, attempt).await?.is_empty() {
             return Ok(true);
@@ -178,19 +193,20 @@ impl Prompts {
         let Some(cmid) = prompt.cmid.as_deref() else {
             return Ok(false);
         };
-        let (ledger, id) = (self.ledger.clone(), prompt.session.clone());
         let (generation, epoch) = (prompt.generation, prompt.epoch);
-        let decided = tokio::task::spawn_blocking(move || {
-            ledger.read(|db| {
-                let key = rows::PromptKey {
-                    session: &id,
-                    generation,
-                    epoch,
-                };
-                rows::decided(db, key)
+        let decided = here
+            .rows(move |db, session| {
+                rows::decided(
+                    db,
+                    rows::PromptKey {
+                        session,
+                        generation,
+                        epoch,
+                    },
+                )
             })
-        });
-        let Some(decided) = decided.await?? else {
+            .await?;
+        let Some(decided) = decided else {
             return Ok(false);
         };
         let (author, by) = (prompt.origin.clone().map(origin), origin(prompt.by.clone()));
@@ -313,16 +329,25 @@ impl Prompts {
         if let Some(reason) = self.state.hub.left_out_reason(&session) {
             bail!("the session is unavailable: {reason}");
         }
-        let text = match self.text(&prompt).await {
+        let access = PromptAccess::acquire(
+            self.state.store.as_ref(),
+            &self.ledger,
+            &session,
+            prompt.generation,
+            false,
+        )
+        .await;
+        let text = match self.text(&access.here, &prompt, &request.effect_id).await {
             Ok(None) => bail!("the actor does not know whether this prompt left before"),
             text => text,
         };
         let attempt = attempt_cmid(&session, prompt.generation, prompt.epoch);
-        match timeout_at(until, self.attempted(&prompt, &attempt)).await {
+        match timeout_at(until, self.attempted(&access.here, &prompt, &attempt)).await {
             Ok(Ok(false)) => {}
             Ok(Ok(true)) => bail!(ATTEMPT_TAKEN),
             Ok(Err(_)) | Err(_) => return Ok(not_offered("earlier attempts cannot be read")),
         }
+        drop(access);
         // Only now: it may be the reason that an earlier attempt left.
         let text = match text {
             Ok(text) => text.context("the prompt has no text")?,
