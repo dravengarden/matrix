@@ -1,0 +1,7 @@
+name = "catalog-query"
+language = "typescript"
+prefix = "catalog-query:"
+spec = "chg-swqe90"
+capabilities = ["read"]
+receives = []
+hot_update = false

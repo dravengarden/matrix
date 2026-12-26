@@ -1,0 +1,1809 @@
+{
+  "actorId": "catalog-query:sample",
+  "initialState": null,
+  "turns": [
+    {
+      "nowMs": 1,
+      "opId": "rust-0",
+      "input": {
+        "facts": [
+          {
+            "kind": "session",
+            "left": {
+              "cards": [],
+              "tombstones": [],
+              "evidence": []
+            },
+            "start": 0,
+            "take": 32,
+            "filters": []
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "find",
+            "total": 0,
+            "take": 32,
+            "items": []
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 1,
+      "opId": "rust-1",
+      "input": {
+        "facts": [
+          {
+            "kind": "session",
+            "left": {
+              "cards": [
+                {
+                  "ref": "session:🦀",
+                  "kind": "session",
+                  "name": "🦀",
+                  "summary": "a",
+                  "state": "a",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:",
+                  "kind": "session",
+                  "name": "",
+                  "summary": "a",
+                  "state": "a",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:b",
+                  "kind": "session",
+                  "name": "b",
+                  "summary": "f",
+                  "state": "f",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:c",
+                  "kind": "session",
+                  "name": "c",
+                  "summary": "d",
+                  "state": "d",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:d",
+                  "kind": "session",
+                  "name": "d",
+                  "summary": "b",
+                  "state": "b",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:e",
+                  "kind": "session",
+                  "name": "e",
+                  "summary": "c",
+                  "state": "c",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:f",
+                  "kind": "session",
+                  "name": "f",
+                  "summary": "e",
+                  "state": "e",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:g",
+                  "kind": "session",
+                  "name": "g",
+                  "summary": "e",
+                  "state": "e",
+                  "rev": "1",
+                  "links": []
+                }
+              ],
+              "tombstones": [],
+              "evidence": []
+            },
+            "start": 0,
+            "take": 2,
+            "filters": []
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "find",
+            "refine": [
+              {
+                "state": "a",
+                "count": 2
+              },
+              {
+                "state": "e",
+                "count": 2
+              },
+              {
+                "state": "b",
+                "count": 1
+              },
+              {
+                "state": "c",
+                "count": 1
+              },
+              {
+                "state": "d",
+                "count": 1
+              }
+            ],
+            "total": 8,
+            "next": 2,
+            "take": 2,
+            "items": [
+              {
+                "ref": "session:b",
+                "rev": "1",
+                "kind": "session",
+                "name": "b",
+                "summary": "f",
+                "state": "f"
+              },
+              {
+                "ref": "session:c",
+                "rev": "1",
+                "kind": "session",
+                "name": "c",
+                "summary": "d",
+                "state": "d"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 1,
+      "opId": "rust-2",
+      "input": {
+        "facts": [
+          {
+            "kind": "session",
+            "left": {
+              "cards": [
+                {
+                  "ref": "session:🦀",
+                  "kind": "session",
+                  "name": "🦀",
+                  "summary": "a",
+                  "state": "a",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:",
+                  "kind": "session",
+                  "name": "",
+                  "summary": "a",
+                  "state": "a",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:b",
+                  "kind": "session",
+                  "name": "b",
+                  "summary": "f",
+                  "state": "f",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:c",
+                  "kind": "session",
+                  "name": "c",
+                  "summary": "d",
+                  "state": "d",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:d",
+                  "kind": "session",
+                  "name": "d",
+                  "summary": "b",
+                  "state": "b",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:e",
+                  "kind": "session",
+                  "name": "e",
+                  "summary": "c",
+                  "state": "c",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:f",
+                  "kind": "session",
+                  "name": "f",
+                  "summary": "e",
+                  "state": "e",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:g",
+                  "kind": "session",
+                  "name": "g",
+                  "summary": "e",
+                  "state": "e",
+                  "rev": "1",
+                  "links": []
+                }
+              ],
+              "tombstones": [],
+              "evidence": []
+            },
+            "start": 6,
+            "take": 2,
+            "filters": []
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "find",
+            "refine": [
+              {
+                "state": "a",
+                "count": 2
+              },
+              {
+                "state": "e",
+                "count": 2
+              },
+              {
+                "state": "b",
+                "count": 1
+              },
+              {
+                "state": "c",
+                "count": 1
+              },
+              {
+                "state": "d",
+                "count": 1
+              }
+            ],
+            "total": 8,
+            "take": 2,
+            "items": [
+              {
+                "ref": "session:",
+                "rev": "1",
+                "kind": "session",
+                "name": "",
+                "summary": "a",
+                "state": "a"
+              },
+              {
+                "ref": "session:🦀",
+                "rev": "1",
+                "kind": "session",
+                "name": "🦀",
+                "summary": "a",
+                "state": "a"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 1,
+      "opId": "rust-3",
+      "input": {
+        "facts": [
+          {
+            "kind": "session",
+            "left": {
+              "cards": [
+                {
+                  "ref": "session:🦀",
+                  "kind": "session",
+                  "name": "🦀",
+                  "summary": "a",
+                  "state": "a",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:",
+                  "kind": "session",
+                  "name": "",
+                  "summary": "a",
+                  "state": "a",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:b",
+                  "kind": "session",
+                  "name": "b",
+                  "summary": "f",
+                  "state": "f",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:c",
+                  "kind": "session",
+                  "name": "c",
+                  "summary": "d",
+                  "state": "d",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:d",
+                  "kind": "session",
+                  "name": "d",
+                  "summary": "b",
+                  "state": "b",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:e",
+                  "kind": "session",
+                  "name": "e",
+                  "summary": "c",
+                  "state": "c",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:f",
+                  "kind": "session",
+                  "name": "f",
+                  "summary": "e",
+                  "state": "e",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:g",
+                  "kind": "session",
+                  "name": "g",
+                  "summary": "e",
+                  "state": "e",
+                  "rev": "1",
+                  "links": []
+                }
+              ],
+              "tombstones": [],
+              "evidence": []
+            },
+            "start": 1,
+            "take": 2,
+            "filters": [
+              {
+                "field": "state",
+                "values": [
+                  "e",
+                  "a",
+                  "f"
+                ]
+              },
+              {
+                "field": "name",
+                "gte": "b",
+                "lte": "🦀"
+              }
+            ],
+            "select": [
+              "state",
+              "name",
+              "rev"
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "find",
+            "refine": [
+              {
+                "state": "a",
+                "count": 2
+              },
+              {
+                "state": "e",
+                "count": 2
+              },
+              {
+                "state": "f",
+                "count": 1
+              }
+            ],
+            "total": 5,
+            "next": 3,
+            "take": 2,
+            "items": [
+              {
+                "ref": "session:f",
+                "rev": "1",
+                "state": "e",
+                "name": "f"
+              },
+              {
+                "ref": "session:g",
+                "rev": "1",
+                "state": "e",
+                "name": "g"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 1,
+      "opId": "rust-4",
+      "input": {
+        "facts": [
+          {
+            "kind": "session",
+            "left": {
+              "cards": [
+                {
+                  "ref": "session:🦀",
+                  "kind": "session",
+                  "name": "🦀",
+                  "summary": "a",
+                  "state": "a",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:",
+                  "kind": "session",
+                  "name": "",
+                  "summary": "a",
+                  "state": "a",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:b",
+                  "kind": "session",
+                  "name": "b",
+                  "summary": "f",
+                  "state": "f",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:c",
+                  "kind": "session",
+                  "name": "c",
+                  "summary": "d",
+                  "state": "d",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:d",
+                  "kind": "session",
+                  "name": "d",
+                  "summary": "b",
+                  "state": "b",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:e",
+                  "kind": "session",
+                  "name": "e",
+                  "summary": "c",
+                  "state": "c",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:f",
+                  "kind": "session",
+                  "name": "f",
+                  "summary": "e",
+                  "state": "e",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:g",
+                  "kind": "session",
+                  "name": "g",
+                  "summary": "e",
+                  "state": "e",
+                  "rev": "1",
+                  "links": []
+                }
+              ],
+              "tombstones": [],
+              "evidence": []
+            },
+            "start": 0,
+            "take": 32,
+            "filters": [
+              {
+                "field": "name",
+                "prefix": "x"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "find",
+            "refine": [],
+            "total": 0,
+            "take": 32,
+            "items": []
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 1,
+      "opId": "rust-5",
+      "input": {
+        "facts": [
+          {
+            "kind": "session",
+            "left": {
+              "cards": [
+                {
+                  "ref": "session:a",
+                  "kind": "session",
+                  "name": "a",
+                  "summary": "ok",
+                  "state": "ok",
+                  "rev": "1",
+                  "links": [
+                    "machine:m"
+                  ]
+                },
+                {
+                  "ref": "session:b",
+                  "kind": "session",
+                  "name": "b",
+                  "summary": "ok",
+                  "state": "ok",
+                  "rev": "1",
+                  "links": [
+                    "machine:m"
+                  ]
+                },
+                {
+                  "ref": "machine:m",
+                  "kind": "machine",
+                  "name": "m",
+                  "summary": "ok",
+                  "state": "ok",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:b",
+                  "kind": "session",
+                  "name": "b",
+                  "summary": "ok",
+                  "state": "ok",
+                  "rev": "1",
+                  "links": []
+                }
+              ],
+              "tombstones": [],
+              "evidence": []
+            },
+            "start": 0,
+            "take": 32,
+            "filters": [
+              {
+                "field": "name",
+                "not": "x"
+              }
+            ],
+            "link": {
+              "rel": "machine",
+              "filters": [
+                {
+                  "field": "state",
+                  "values": [
+                    "ok"
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "find",
+            "refine": [
+              {
+                "state": "ok",
+                "count": 1
+              }
+            ],
+            "total": 1,
+            "take": 32,
+            "items": [
+              {
+                "ref": "session:a",
+                "rev": "1",
+                "kind": "session",
+                "name": "a",
+                "summary": "ok",
+                "state": "ok"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 1,
+      "opId": "rust-6",
+      "input": {
+        "facts": [
+          {
+            "kind": "session",
+            "left": {
+              "cards": [
+                {
+                  "ref": "session:a",
+                  "kind": "session",
+                  "name": "a",
+                  "summary": "old",
+                  "state": "old",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:b",
+                  "kind": "session",
+                  "name": "b",
+                  "summary": "ok",
+                  "state": "ok",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:c",
+                  "kind": "session",
+                  "name": "c",
+                  "summary": "ok",
+                  "state": "ok",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:e",
+                  "kind": "session",
+                  "name": "e",
+                  "summary": "ok",
+                  "state": "ok",
+                  "rev": "1",
+                  "links": []
+                }
+              ],
+              "tombstones": [
+                "session:d"
+              ],
+              "evidence": [
+                {
+                  "ref": "session:a",
+                  "runtime_override": true,
+                  "pending_activation": true
+                }
+              ]
+            },
+            "start": 0,
+            "take": 32,
+            "filters": [
+              {
+                "field": "state",
+                "values": [
+                  "ok"
+                ]
+              }
+            ],
+            "diff": {
+              "right": {
+                "cards": [
+                  {
+                    "ref": "session:a",
+                    "kind": "session",
+                    "name": "a",
+                    "summary": "ok",
+                    "state": "ok",
+                    "rev": "2",
+                    "links": []
+                  },
+                  {
+                    "ref": "session:d",
+                    "kind": "session",
+                    "name": "d",
+                    "summary": "ok",
+                    "state": "ok",
+                    "rev": "1",
+                    "links": []
+                  },
+                  {
+                    "ref": "session:e",
+                    "kind": "session",
+                    "name": "e",
+                    "summary": "ok",
+                    "state": "ok",
+                    "rev": "2",
+                    "links": []
+                  }
+                ],
+                "tombstones": [
+                  "session:b"
+                ],
+                "evidence": [
+                  {
+                    "ref": "session:a",
+                    "policy_narrowing": true,
+                    "external_unavailability": true
+                  }
+                ]
+              },
+              "pair": "accepted_live"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "diff",
+            "total": 4,
+            "take": 32,
+            "items": [
+              {
+                "ref": "session:a",
+                "change": "changed",
+                "left": {
+                  "state": "old",
+                  "rev": "1",
+                  "summary": "old"
+                },
+                "right": {
+                  "state": "ok",
+                  "rev": "2",
+                  "summary": "ok"
+                },
+                "cause": "external_unavailability"
+              },
+              {
+                "ref": "session:b",
+                "change": "removed",
+                "left": {
+                  "ref": "session:b",
+                  "rev": "1",
+                  "kind": "session",
+                  "name": "b",
+                  "summary": "ok",
+                  "state": "ok"
+                },
+                "right": null,
+                "cause": "definition_drift"
+              },
+              {
+                "ref": "session:d",
+                "change": "added",
+                "left": null,
+                "right": {
+                  "ref": "session:d",
+                  "rev": "1",
+                  "kind": "session",
+                  "name": "d",
+                  "summary": "ok",
+                  "state": "ok"
+                },
+                "cause": "definition_drift"
+              },
+              {
+                "ref": "session:e",
+                "change": "changed",
+                "left": {
+                  "rev": "1"
+                },
+                "right": {
+                  "rev": "2"
+                },
+                "cause": "definition_drift"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 1,
+      "opId": "rust-7",
+      "input": {
+        "facts": [
+          {
+            "kind": "session",
+            "left": {
+              "cards": [
+                {
+                  "ref": "session:a",
+                  "kind": "session",
+                  "name": "a",
+                  "summary": "old",
+                  "state": "old",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:b",
+                  "kind": "session",
+                  "name": "b",
+                  "summary": "ok",
+                  "state": "ok",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:c",
+                  "kind": "session",
+                  "name": "c",
+                  "summary": "ok",
+                  "state": "ok",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:e",
+                  "kind": "session",
+                  "name": "e",
+                  "summary": "ok",
+                  "state": "ok",
+                  "rev": "1",
+                  "links": []
+                }
+              ],
+              "tombstones": [
+                "session:d"
+              ],
+              "evidence": [
+                {
+                  "ref": "session:a",
+                  "runtime_override": true,
+                  "pending_activation": true
+                }
+              ]
+            },
+            "start": 0,
+            "take": 32,
+            "filters": [
+              {
+                "field": "state",
+                "values": [
+                  "ok"
+                ]
+              }
+            ],
+            "diff": {
+              "right": {
+                "cards": [
+                  {
+                    "ref": "session:a",
+                    "kind": "session",
+                    "name": "a",
+                    "summary": "ok",
+                    "state": "ok",
+                    "rev": "2",
+                    "links": []
+                  },
+                  {
+                    "ref": "session:d",
+                    "kind": "session",
+                    "name": "d",
+                    "summary": "ok",
+                    "state": "ok",
+                    "rev": "1",
+                    "links": []
+                  },
+                  {
+                    "ref": "session:e",
+                    "kind": "session",
+                    "name": "e",
+                    "summary": "ok",
+                    "state": "ok",
+                    "rev": "2",
+                    "links": []
+                  }
+                ],
+                "tombstones": [
+                  "session:b"
+                ],
+                "evidence": [
+                  {
+                    "ref": "session:a",
+                    "policy_narrowing": true,
+                    "external_unavailability": true
+                  }
+                ]
+              },
+              "pair": "live_accepted"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "diff",
+            "total": 4,
+            "take": 32,
+            "items": [
+              {
+                "ref": "session:a",
+                "change": "changed",
+                "left": {
+                  "state": "old",
+                  "rev": "1",
+                  "summary": "old"
+                },
+                "right": {
+                  "state": "ok",
+                  "rev": "2",
+                  "summary": "ok"
+                },
+                "cause": "runtime_override"
+              },
+              {
+                "ref": "session:b",
+                "change": "removed",
+                "left": {
+                  "ref": "session:b",
+                  "rev": "1",
+                  "kind": "session",
+                  "name": "b",
+                  "summary": "ok",
+                  "state": "ok"
+                },
+                "right": null,
+                "cause": "definition_drift"
+              },
+              {
+                "ref": "session:d",
+                "change": "added",
+                "left": null,
+                "right": {
+                  "ref": "session:d",
+                  "rev": "1",
+                  "kind": "session",
+                  "name": "d",
+                  "summary": "ok",
+                  "state": "ok"
+                },
+                "cause": "definition_drift"
+              },
+              {
+                "ref": "session:e",
+                "change": "changed",
+                "left": {
+                  "rev": "1"
+                },
+                "right": {
+                  "rev": "2"
+                },
+                "cause": "definition_drift"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 1,
+      "opId": "rust-8",
+      "input": {
+        "facts": [
+          {
+            "kind": "session",
+            "left": {
+              "cards": [
+                {
+                  "ref": "session:a",
+                  "kind": "session",
+                  "name": "a",
+                  "summary": "old",
+                  "state": "old",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:b",
+                  "kind": "session",
+                  "name": "b",
+                  "summary": "ok",
+                  "state": "ok",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:c",
+                  "kind": "session",
+                  "name": "c",
+                  "summary": "ok",
+                  "state": "ok",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:e",
+                  "kind": "session",
+                  "name": "e",
+                  "summary": "ok",
+                  "state": "ok",
+                  "rev": "1",
+                  "links": []
+                }
+              ],
+              "tombstones": [
+                "session:d"
+              ],
+              "evidence": [
+                {
+                  "ref": "session:a",
+                  "runtime_override": true,
+                  "pending_activation": true
+                }
+              ]
+            },
+            "start": 0,
+            "take": 32,
+            "filters": [
+              {
+                "field": "state",
+                "values": [
+                  "ok"
+                ]
+              }
+            ],
+            "diff": {
+              "right": {
+                "cards": [
+                  {
+                    "ref": "session:a",
+                    "kind": "session",
+                    "name": "a",
+                    "summary": "ok",
+                    "state": "ok",
+                    "rev": "2",
+                    "links": []
+                  },
+                  {
+                    "ref": "session:d",
+                    "kind": "session",
+                    "name": "d",
+                    "summary": "ok",
+                    "state": "ok",
+                    "rev": "1",
+                    "links": []
+                  },
+                  {
+                    "ref": "session:e",
+                    "kind": "session",
+                    "name": "e",
+                    "summary": "ok",
+                    "state": "ok",
+                    "rev": "2",
+                    "links": []
+                  }
+                ],
+                "tombstones": [
+                  "session:b"
+                ],
+                "evidence": [
+                  {
+                    "ref": "session:a",
+                    "policy_narrowing": true,
+                    "external_unavailability": true
+                  }
+                ]
+              },
+              "pair": "other"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "diff",
+            "total": 4,
+            "take": 32,
+            "items": [
+              {
+                "ref": "session:a",
+                "change": "changed",
+                "left": {
+                  "state": "old",
+                  "rev": "1",
+                  "summary": "old"
+                },
+                "right": {
+                  "state": "ok",
+                  "rev": "2",
+                  "summary": "ok"
+                }
+              },
+              {
+                "ref": "session:b",
+                "change": "removed",
+                "left": {
+                  "ref": "session:b",
+                  "rev": "1",
+                  "kind": "session",
+                  "name": "b",
+                  "summary": "ok",
+                  "state": "ok"
+                },
+                "right": null
+              },
+              {
+                "ref": "session:d",
+                "change": "added",
+                "left": null,
+                "right": {
+                  "ref": "session:d",
+                  "rev": "1",
+                  "kind": "session",
+                  "name": "d",
+                  "summary": "ok",
+                  "state": "ok"
+                }
+              },
+              {
+                "ref": "session:e",
+                "change": "changed",
+                "left": {
+                  "rev": "1"
+                },
+                "right": {
+                  "rev": "2"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 1,
+      "opId": "rust-9",
+      "input": {
+        "facts": [
+          {
+            "kind": "session",
+            "left": {
+              "cards": [
+                {
+                  "ref": "session:size",
+                  "kind": "session",
+                  "name": "size",
+                  "summary": "🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀",
+                  "state": "ok",
+                  "rev": "1",
+                  "links": []
+                }
+              ],
+              "tombstones": [],
+              "evidence": []
+            },
+            "start": 0,
+            "take": 32,
+            "filters": []
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "query_too_expensive"
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 1,
+      "opId": "rust-10",
+      "input": {
+        "facts": [
+          {
+            "kind": "session",
+            "left": {
+              "cards": [
+                {
+                  "ref": "session:0",
+                  "kind": "session",
+                  "name": "0",
+                  "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                  "state": "ok",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:1",
+                  "kind": "session",
+                  "name": "1",
+                  "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                  "state": "ok",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:2",
+                  "kind": "session",
+                  "name": "2",
+                  "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                  "state": "ok",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:3",
+                  "kind": "session",
+                  "name": "3",
+                  "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                  "state": "ok",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:4",
+                  "kind": "session",
+                  "name": "4",
+                  "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                  "state": "ok",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:5",
+                  "kind": "session",
+                  "name": "5",
+                  "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                  "state": "ok",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:6",
+                  "kind": "session",
+                  "name": "6",
+                  "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                  "state": "ok",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:7",
+                  "kind": "session",
+                  "name": "7",
+                  "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                  "state": "ok",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:8",
+                  "kind": "session",
+                  "name": "8",
+                  "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                  "state": "ok",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:9",
+                  "kind": "session",
+                  "name": "9",
+                  "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                  "state": "ok",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:10",
+                  "kind": "session",
+                  "name": "10",
+                  "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                  "state": "ok",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:11",
+                  "kind": "session",
+                  "name": "11",
+                  "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                  "state": "ok",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:12",
+                  "kind": "session",
+                  "name": "12",
+                  "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                  "state": "ok",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:13",
+                  "kind": "session",
+                  "name": "13",
+                  "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                  "state": "ok",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:14",
+                  "kind": "session",
+                  "name": "14",
+                  "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                  "state": "ok",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:15",
+                  "kind": "session",
+                  "name": "15",
+                  "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                  "state": "ok",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:16",
+                  "kind": "session",
+                  "name": "16",
+                  "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                  "state": "ok",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:17",
+                  "kind": "session",
+                  "name": "17",
+                  "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                  "state": "ok",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:18",
+                  "kind": "session",
+                  "name": "18",
+                  "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                  "state": "ok",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:19",
+                  "kind": "session",
+                  "name": "19",
+                  "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                  "state": "ok",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:20",
+                  "kind": "session",
+                  "name": "20",
+                  "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                  "state": "ok",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:21",
+                  "kind": "session",
+                  "name": "21",
+                  "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                  "state": "ok",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:22",
+                  "kind": "session",
+                  "name": "22",
+                  "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                  "state": "ok",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:23",
+                  "kind": "session",
+                  "name": "23",
+                  "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                  "state": "ok",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:24",
+                  "kind": "session",
+                  "name": "24",
+                  "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                  "state": "ok",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:25",
+                  "kind": "session",
+                  "name": "25",
+                  "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                  "state": "ok",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:26",
+                  "kind": "session",
+                  "name": "26",
+                  "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                  "state": "ok",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:27",
+                  "kind": "session",
+                  "name": "27",
+                  "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                  "state": "ok",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:28",
+                  "kind": "session",
+                  "name": "28",
+                  "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                  "state": "ok",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:29",
+                  "kind": "session",
+                  "name": "29",
+                  "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                  "state": "ok",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:30",
+                  "kind": "session",
+                  "name": "30",
+                  "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                  "state": "ok",
+                  "rev": "1",
+                  "links": []
+                },
+                {
+                  "ref": "session:31",
+                  "kind": "session",
+                  "name": "31",
+                  "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                  "state": "ok",
+                  "rev": "1",
+                  "links": []
+                }
+              ],
+              "tombstones": [],
+              "evidence": []
+            },
+            "start": 0,
+            "take": 32,
+            "filters": []
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "find",
+            "refine": [
+              {
+                "state": "ok",
+                "count": 32
+              }
+            ],
+            "total": 32,
+            "next": 27,
+            "take": 27,
+            "items": [
+              {
+                "ref": "session:0",
+                "rev": "1",
+                "kind": "session",
+                "name": "0",
+                "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "state": "ok"
+              },
+              {
+                "ref": "session:1",
+                "rev": "1",
+                "kind": "session",
+                "name": "1",
+                "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "state": "ok"
+              },
+              {
+                "ref": "session:10",
+                "rev": "1",
+                "kind": "session",
+                "name": "10",
+                "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "state": "ok"
+              },
+              {
+                "ref": "session:11",
+                "rev": "1",
+                "kind": "session",
+                "name": "11",
+                "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "state": "ok"
+              },
+              {
+                "ref": "session:12",
+                "rev": "1",
+                "kind": "session",
+                "name": "12",
+                "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "state": "ok"
+              },
+              {
+                "ref": "session:13",
+                "rev": "1",
+                "kind": "session",
+                "name": "13",
+                "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "state": "ok"
+              },
+              {
+                "ref": "session:14",
+                "rev": "1",
+                "kind": "session",
+                "name": "14",
+                "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "state": "ok"
+              },
+              {
+                "ref": "session:15",
+                "rev": "1",
+                "kind": "session",
+                "name": "15",
+                "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "state": "ok"
+              },
+              {
+                "ref": "session:16",
+                "rev": "1",
+                "kind": "session",
+                "name": "16",
+                "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "state": "ok"
+              },
+              {
+                "ref": "session:17",
+                "rev": "1",
+                "kind": "session",
+                "name": "17",
+                "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "state": "ok"
+              },
+              {
+                "ref": "session:18",
+                "rev": "1",
+                "kind": "session",
+                "name": "18",
+                "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "state": "ok"
+              },
+              {
+                "ref": "session:19",
+                "rev": "1",
+                "kind": "session",
+                "name": "19",
+                "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "state": "ok"
+              },
+              {
+                "ref": "session:2",
+                "rev": "1",
+                "kind": "session",
+                "name": "2",
+                "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "state": "ok"
+              },
+              {
+                "ref": "session:20",
+                "rev": "1",
+                "kind": "session",
+                "name": "20",
+                "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "state": "ok"
+              },
+              {
+                "ref": "session:21",
+                "rev": "1",
+                "kind": "session",
+                "name": "21",
+                "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "state": "ok"
+              },
+              {
+                "ref": "session:22",
+                "rev": "1",
+                "kind": "session",
+                "name": "22",
+                "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "state": "ok"
+              },
+              {
+                "ref": "session:23",
+                "rev": "1",
+                "kind": "session",
+                "name": "23",
+                "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "state": "ok"
+              },
+              {
+                "ref": "session:24",
+                "rev": "1",
+                "kind": "session",
+                "name": "24",
+                "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "state": "ok"
+              },
+              {
+                "ref": "session:25",
+                "rev": "1",
+                "kind": "session",
+                "name": "25",
+                "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "state": "ok"
+              },
+              {
+                "ref": "session:26",
+                "rev": "1",
+                "kind": "session",
+                "name": "26",
+                "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "state": "ok"
+              },
+              {
+                "ref": "session:27",
+                "rev": "1",
+                "kind": "session",
+                "name": "27",
+                "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "state": "ok"
+              },
+              {
+                "ref": "session:28",
+                "rev": "1",
+                "kind": "session",
+                "name": "28",
+                "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "state": "ok"
+              },
+              {
+                "ref": "session:29",
+                "rev": "1",
+                "kind": "session",
+                "name": "29",
+                "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "state": "ok"
+              },
+              {
+                "ref": "session:3",
+                "rev": "1",
+                "kind": "session",
+                "name": "3",
+                "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "state": "ok"
+              },
+              {
+                "ref": "session:30",
+                "rev": "1",
+                "kind": "session",
+                "name": "30",
+                "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "state": "ok"
+              },
+              {
+                "ref": "session:31",
+                "rev": "1",
+                "kind": "session",
+                "name": "31",
+                "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "state": "ok"
+              },
+              {
+                "ref": "session:4",
+                "rev": "1",
+                "kind": "session",
+                "name": "4",
+                "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "state": "ok"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 1,
+      "opId": "bad",
+      "input": {
+        "unknown": true
+      },
+      "expect": "refuse"
+    }
+  ]
+}
