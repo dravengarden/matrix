@@ -2,7 +2,7 @@
 //! transactions, and what each write makes of the stored one. Recorded before
 //! the holds got a source of their own; a changed line is a changed decision.
 //! Record on purpose with `RECORD_HOLDS=1`.
-use super::account_controls::{Raise, StateChange};
+use super::account_controls::{Raise, StateChange, test_home};
 use super::background_commands::types::{AdmitBackgroundCommand, AdmitBackgroundCommandOutcome};
 use super::provider_accounts::portable::{PortableCall, Use};
 use super::provider_accounts::{Change, Mutation, MutationResult};
@@ -22,13 +22,18 @@ const CONTROLS: &str = "provider_account_controls";
 
 struct Book {
     store: Store,
+    /// Where the Home is, if its ledger has the holds.
+    home: Option<std::path::PathBuf>,
     account: ProviderAccountId,
     provider: &'static str,
 }
 
 impl Book {
     async fn run(&self, sql: &str) {
-        self.store.execute_for_test(sql).await.unwrap();
+        match &self.home {
+            Some(dir) if sql.contains("provider_account_") => test_home::execute(dir, sql),
+            _ => self.store.execute_for_test(sql).await.unwrap(),
+        }
     }
 
     async fn registry(&self, change: Change) -> ProviderAccountId {
@@ -300,7 +305,7 @@ async fn change_registry(store: &Store, change: Change) -> ProviderAccountId {
     }
 }
 
-async fn answers(url: &str) -> Value {
+async fn answers(url: &str, moved: bool) -> Value {
     let root = tempfile::tempdir().unwrap();
     let store = Store::connect(url, root.path().join("artifacts"))
         .await
@@ -311,6 +316,11 @@ async fn answers(url: &str) -> Value {
         "title": "holds", "origin": "api", "status": "running",
     }));
     store.insert_session(&session.unwrap()).await.unwrap();
+    let ledger = moved.then(|| test_home::open(root.path()));
+    if let Some(ledger) = &ledger {
+        let moved = test_home::move_out(&store, ledger, root.path()).await;
+        moved.unwrap();
+    }
     let mut out = serde_json::Map::new();
     for provider in ["claude-code", "antigravity", "codex"] {
         let create = Change::Create {
@@ -320,6 +330,7 @@ async fn answers(url: &str) -> Value {
         let account = change_registry(&store, create).await;
         let book = Book {
             store: store.clone(),
+            home: moved.then(|| root.path().to_owned()),
             account,
             provider,
         };
@@ -348,7 +359,7 @@ fn compare(now: &Value) {
 
 #[tokio::test]
 async fn holds_are_read_and_changed_as_recorded() {
-    let now = answers("sqlite::memory:").await;
+    let now = answers("sqlite::memory:", false).await;
     if std::env::var_os("RECORD_HOLDS").is_some() {
         std::fs::write(FILE, serde_json::to_string_pretty(&now).unwrap() + "\n").unwrap();
         return;
@@ -356,8 +367,31 @@ async fn holds_are_read_and_changed_as_recorded() {
     compare(&now);
 }
 
+/// The same from the ledger. Child agents, workflows and background commands do not
+/// ask it yet, so they get no account that has a control, or none.
+#[tokio::test]
+async fn holds_in_the_ledger_are_read_and_changed_as_recorded() {
+    let mut now = answers("sqlite::memory:", true).await;
+    let before: Value = serde_json::from_str(include_str!("hold_reader_tests.json")).unwrap();
+    for (provider, parts) in before.as_object().unwrap() {
+        for (case, recorded) in parts["readers"].as_object().unwrap() {
+            let answers = &mut now[provider]["readers"][case];
+            assert_eq!(answers["child"], "false", "{provider}, {case}");
+            let refusal = match recorded["command"].as_str().unwrap() {
+                "account_unavailable" => "account_unavailable",
+                _ => "account_suspended",
+            };
+            assert_eq!(answers["command"], refusal, "{provider}, {case}");
+            for closed in ["child", "command"] {
+                answers[closed] = recorded[closed].clone();
+            }
+        }
+    }
+    compare(&now);
+}
+
 #[tokio::test]
 #[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
 async fn postgres_holds_are_read_and_changed_as_recorded() {
-    compare(&answers(&std::env::var("MATRIX_TEST_POSTGRES_URL").unwrap()).await);
+    compare(&answers(&std::env::var("MATRIX_TEST_POSTGRES_URL").unwrap(), false).await);
 }
