@@ -103,44 +103,76 @@ impl References {
     }
 }
 
-// A used proof is a replay guard, not an instruction to apply the change.
-// Keep the selected row on either unique-key collision. No proof is shown.
+// Keep the projection text and delivery history private. Approval identifiers
+// and digests stay in the guarded tables, never in a copy or a preview.
+pub(super) fn portolan_copy(rows: &Rows) -> Result<serde_json::Value> {
+    let mut copy = facts(rows);
+    for table in ["portolan_outbox", "portolan_watermark"] {
+        copy[table] = serde_json::to_value(&rows[table])?;
+    }
+    if let Some(audit) = rows.get("portolan_audit") {
+        let mut history = Vec::new();
+        for row in audit {
+            let mut cells: Vec<serde_json::Value> = serde_json::from_str(row)?;
+            ensure!(cells.len() == 9, "unexpected audit columns");
+            cells[3] = serde_json::Value::Null;
+            cells[8] = serde_json::Value::Null;
+            history.push(cells);
+        }
+        copy["portolan_audit"] = serde_json::to_value(history)?;
+    }
+    Ok(copy)
+}
+
+fn uncertain(rows: &Rows) -> Result<bool> {
+    for row in &rows["portolan_watermark"] {
+        let [_, _, _, _, gap]: [i64; 5] = serde_json::from_str(row)?;
+        if gap != 0 {
+            return Ok(true);
+        }
+    }
+    for row in &rows["portolan_outbox"] {
+        let (_, _, pushed): (i64, Option<String>, i64) = serde_json::from_str(row)?;
+        if pushed == 0 {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub(super) fn join(mut kept: Rows, other: Option<&Rows>) -> Result<Rows> {
     let Some(approvals) = kept.get_mut("portolan_approvals") else {
         return Ok(kept);
     };
-    let mut proofs = BTreeSet::new();
-    let mut operations = BTreeSet::new();
-    let mut remember = |cells: &str| -> Result<bool> {
-        let (proof, owner, operation, _): (String, String, String, String) =
-            serde_json::from_str(cells)?;
-        Ok(proofs.insert(proof) && operations.insert((owner, operation)))
-    };
-    for row in &*approvals {
-        remember(row)?;
-    }
+    // A used proof is a replay guard. Either unique key must identify the
+    // same approval before a choice can be recorded.
     if let Some(other) = other {
-        for row in &other["portolan_approvals"] {
-            if remember(row)? {
-                approvals.push(row.clone());
-            }
-        }
+        let mut proofs = BTreeSet::new();
+        let mut operations = BTreeSet::new();
+        approvals.extend(other["portolan_approvals"].iter().cloned());
         approvals.sort();
+        approvals.dedup();
+        for row in approvals {
+            let (proof, owner, operation, _): (String, String, String, String) =
+                serde_json::from_str(row)?;
+            ensure!(
+                proofs.insert(proof) && operations.insert((owner, operation)),
+                "inconsistent spent approvals"
+            );
+        }
     }
-    // A push can have succeeded without its receipt. Mirror startup checks
-    // capture_gap before starting delivery. Never advance a cursor on a choice.
-    for row in &kept["portolan_outbox"] {
-        let (_, _, pushed): (i64, Option<String>, i64) = serde_json::from_str(row)?;
-        if pushed == 0 {
-            if let Some(mark) = kept
-                .get_mut("portolan_watermark")
-                .and_then(|marks| marks.first_mut())
-            {
-                let (id, accepted, exported, pushed, _): (i64, i64, i64, i64, i64) =
-                    serde_json::from_str(mark)?;
-                *mark = serde_json::to_string(&(id, accepted, exported, pushed, 1))?;
-            }
-            break;
+    // A push may have succeeded without its receipt on either side. Preserve
+    // uncertainty even when the selected history predates the first push.
+    if uncertain(&kept)? || other.map(uncertain).transpose()?.unwrap_or(false) {
+        let marks = kept
+            .get_mut("portolan_watermark")
+            .context("missing watermark table")?;
+        if marks.is_empty() {
+            marks.push("[1,0,0,0,1]".into());
+        } else {
+            let mut mark: [i64; 5] = serde_json::from_str(&marks[0])?;
+            mark[4] = 1;
+            marks[0] = serde_json::to_string(&mark)?;
         }
     }
     Ok(kept)
