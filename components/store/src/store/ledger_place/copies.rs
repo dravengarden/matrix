@@ -338,11 +338,11 @@ mod tests {
         let copy = json!({"at_ms": now_ms(), "main": [["sess-1"], ["sess-2"]]});
         let write = async { write_copy(home, "x", copy) };
         let path = meanwhile_at(POINT, pass(0), write).await.unwrap();
-        assert_eq!(files(home), [path.clone()]);
+        assert_eq!(files(home), std::slice::from_ref(&path));
         let gone = BTreeSet::from(["sess-1".to_owned()]);
         let forget = async { forget_in_copy(&path, &gone) };
         meanwhile_at(POINT, pass(1), forget).await.unwrap();
-        assert_eq!(files(home), [path.clone()]);
+        assert_eq!(files(home), std::slice::from_ref(&path));
         let left = read(&path).unwrap().unwrap();
         assert_eq!(left["main"], json!([["sess-2"]]));
 
@@ -351,7 +351,7 @@ mod tests {
         let forget = async { forget_in_copy(&path, &gone) };
         assert!(failing_at(POINT, forget).await.is_err());
         assert_eq!(read(&path).unwrap().unwrap(), left);
-        assert_eq!(files(home), [path.clone()]);
+        assert_eq!(files(home), std::slice::from_ref(&path));
 
         // What a crash has left goes after a day, whatever is in it.
         let new = path.with_extension(NEW);
