@@ -53,6 +53,11 @@ pub const CATALOG: u32 = 11;
 pub const INCIDENTS: u32 = 12;
 /// Sessions are actors. Its reader runs them, and gives a session back to the Hub.
 pub const SESSIONS: u32 = 13;
+/// The storm guard holds and slows lanes of actors. Until this is in use it only
+/// counts, because an older release would let go what waits. It is put in use by the
+/// first attempt to move a session, also if that one is refused or cut short, and no
+/// session moves without it.
+pub const GUARD: u32 = 14;
 /// Formats from here on have no reader in any release, so their numbers mean
 /// nothing outside this source and may change. A release that reads one of
 /// these kinds completely gives it the number `READER + 1`, and raises `READER`
@@ -67,6 +72,15 @@ pub const ACKNOWLEDGEMENTS: u32 = 1001;
 pub const WORK: u32 = 1002;
 /// Widgets are in the ledger. All of them move at once, after the last session.
 pub const WIDGETS: u32 = 1003;
+/// The enrolled Machines and the tokens to enrol one are in the ledger, no longer in
+/// the main Store.
+pub const MACHINES: u32 = 1014;
+/// Not in the ledger: the sign-ins are in `auth.sqlite3`. It has a number here
+/// because the host's floor has to rule out every release that reads the old rows.
+pub const AUTH: u32 = 1015;
+/// The holds of the accounts are in the ledger, with the fences owed to Machines and
+/// the restores dealt with.
+pub const HOLDS: u32 = 1016;
 /// Everything that writes notices.
 pub const NOTICE_WRITERS: &[u32] = &[WORK];
 
@@ -84,13 +98,17 @@ const KINDS: &[u32] = &[
     CATALOG,
     INCIDENTS,
     SESSIONS,
+    GUARD,
     ACKNOWLEDGEMENTS,
     WORK,
     WIDGETS,
+    MACHINES,
+    AUTH,
+    HOLDS,
 ];
 
 /// The newest format this release reads.
-pub const READER: u32 = SESSIONS;
+pub const READER: u32 = GUARD;
 /// The formats this release puts in use. A newer one does not imply an older.
 pub const WRITES: &[u32] = &[
     PREFERENCES,
@@ -104,6 +122,7 @@ pub const WRITES: &[u32] = &[
     PINS,
     INCIDENTS,
     SESSIONS,
+    GUARD,
 ];
 /// The newest of `WRITES`; 0 while there is none.
 pub const WRITER: u32 = newest(WRITES);

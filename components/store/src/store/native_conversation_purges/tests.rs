@@ -1371,3 +1371,116 @@ async fn stuck_claims_do_not_starve_other_accounts_or_older_rows() {
         ]
     );
 }
+
+/// Set or lift the mark of a moved binding. `put_setting` refuses a key of the Store.
+async fn mark_state(store: &Store, session: &str, value: Option<serde_json::Value>) {
+    let StorageBackend::Sqlite(db) = &store.backend else {
+        unreachable!()
+    };
+    let key = format!("{}{session}", crate::store::session_marks::STATE_MARK);
+    let query = match value {
+        Some(value) => sql::query("INSERT INTO settings (value, key) VALUES ($1, $2)").bind(value),
+        None => sql::query("DELETE FROM settings WHERE key = $1"),
+    };
+    query.bind(key).execute(&db.pool).await.unwrap();
+}
+
+/// A binding that has left the main Store may use a conversation that no row here
+/// names. Nothing of its scope is handed to a Machine, neither a new claim nor one
+/// from before the mark. Other accounts go on.
+#[tokio::test]
+async fn nothing_is_purged_in_the_scope_of_a_moved_binding() {
+    let (_dir, store) = test_sqlite_store().await;
+    let account = || -> ProviderAccountId { uuid::Uuid::new_v4().to_string().try_into().unwrap() };
+    let (ours, other) = (account(), account());
+    let mut rows = std::collections::BTreeMap::new();
+    for (id, account) in [("gone", &ours), ("claimed", &ours), ("other", &other)] {
+        let session = agy_session(id, account);
+        store.insert_session(&session).await.unwrap();
+        let root = uuid::Uuid::new_v4().to_string();
+        store
+            .update_agent_session_id(id, Some(&root))
+            .await
+            .unwrap();
+        store.delete_session(id).await.unwrap();
+        let machine = &session.machine_id;
+        rows.insert(
+            id,
+            purge_operation_id(machine, "antigravity", account.as_str(), id, &root),
+        );
+    }
+    assert_eq!(store.purge_deleted(-1).await.unwrap(), 3);
+    store
+        .insert_session(&agy_session("moved", &ours))
+        .await
+        .unwrap();
+    let start = Utc::now().timestamp_millis() + 1_000;
+    let claim = async |id: &str, now: i64| {
+        let claim = store
+            .claim_native_conversation_purge(&rows[id], now, 1)
+            .await;
+        claim.unwrap()
+    };
+    let claimed = |claim: &NativeConversationPurgeClaim, before: bool| {
+        matches!(claim, NativeConversationPurgeClaim::Claimed { recovered, .. }
+            if *recovered == before)
+    };
+    let refused = |claim: &NativeConversationPurgeClaim| {
+        matches!(
+            claim,
+            NativeConversationPurgeClaim::Deferred {
+                state: NativeConversationReferenceState::BindingMoved,
+                ..
+            }
+        )
+    };
+    assert!(claimed(&claim("claimed", start).await, false));
+
+    // Whatever the mark says, and also when its session is unknown.
+    let mut now = start;
+    for (marked, value) in [
+        (
+            "moved",
+            serde_json::json!({"state": "moving", "generation": 1}),
+        ),
+        ("moved", serde_json::json!("something new")),
+        (
+            "nobody",
+            serde_json::json!({"state": "moved", "generation": 1}),
+        ),
+    ] {
+        mark_state(&store, marked, Some(value)).await;
+        now += DEFERRED_RECHECK_MS + 60_000;
+        for id in ["gone", "claimed"] {
+            let answer = claim(id, now).await;
+            assert!(refused(&answer), "{id} {marked}: {answer:?}");
+        }
+        let due = store
+            .list_due_native_conversation_purges(i64::MAX, 10)
+            .await;
+        let states: std::collections::BTreeMap<_, _> = due
+            .unwrap()
+            .into_iter()
+            .map(|row| (row.source_session_id, (row.state, row.attempts)))
+            .collect();
+        assert_eq!(states["gone"], ("deferred".to_owned(), 0));
+        // New references stay out, and the Machine was asked once.
+        assert_eq!(states["claimed"], ("purging".to_owned(), 1));
+        if marked == "nobody" {
+            // Its scope is unknown, so it may be any.
+            assert!(refused(&claim("other", now).await));
+        }
+        mark_state(&store, marked, None).await;
+    }
+
+    let value = serde_json::json!({"state": "moved", "generation": 1});
+    mark_state(&store, "moved", Some(value)).await;
+    now += DEFERRED_RECHECK_MS + 60_000;
+    assert!(claimed(&claim("other", now).await, false));
+    assert!(refused(&claim("gone", now).await));
+    // Back in the main Store: both go on.
+    mark_state(&store, "moved", None).await;
+    now += DEFERRED_RECHECK_MS + 60_000;
+    assert!(claimed(&claim("gone", now).await, false));
+    assert!(claimed(&claim("claimed", now).await, true));
+}

@@ -142,6 +142,7 @@ mod worker_background;
 pub use code_scope::{CodeReadScope, SessionCodeScope};
 pub use session_trash::{TRASHED_SESSION_REFUSAL, Trashed};
 mod product_permissions;
+mod prompts_held;
 pub use product_permissions::ProductPermissionObservation;
 mod persistence_queue;
 pub use persistence_queue::NORMAL_BYTES as STORE_BATCH_MAX_BYTES;
@@ -1786,8 +1787,9 @@ struct HubInner {
     /// snapshot after the control plane restarts. Broker registry placeholders
     /// do not settle this set; a bounded server-side grace timer finalizes the
     /// remainder as genuine interruptions.
-    runtime_reconciliation: Mutex<HashSet<String>>,
+    runtime_reconciliation: runtime_reconciliation::Restored,
     lost_drafts: lost_handoffs::Drafts,
+    left_handoffs: lost_handoffs::Left,
     /// Sessions marked Interrupted because their restored turn was absent
     /// from the reconnecting worker's snapshot.
     restart_interrupted: Mutex<HashMap<String, u64>>,
@@ -1979,8 +1981,9 @@ impl Hub {
                 purged_sidebar_continuations: Mutex::new(HashMap::new()),
                 admin_cardea_issuer: Default::default(),
                 product_permissions: Mutex::new(product_permissions::Observations::default()),
-                runtime_reconciliation: Mutex::new(HashSet::new()),
+                runtime_reconciliation: runtime_reconciliation::Restored::default(),
                 lost_drafts: Default::default(),
+                left_handoffs: Default::default(),
                 restart_interrupted: Mutex::new(HashMap::new()),
                 config_in_flight: Mutex::new(HashMap::new()),
                 config_option_filter: Mutex::new(None),
@@ -2422,7 +2425,7 @@ impl Hub {
                 worker_background::restore_native_thread(&mut meta, runtime);
                 if was_busy {
                     if defer_missing_busy {
-                        self.inner.runtime_reconciliation.lock().insert(id.clone());
+                        (self.inner.runtime_reconciliation.waiting.lock()).insert(id.clone(), None);
                     } else {
                         interrupted.push(id.clone());
                     }
@@ -3092,6 +3095,7 @@ impl Hub {
             resource_wait: None,
             resource_wait_kind: None,
             resource_wait_action: None,
+            prompts_held_mark: None,
             next_schedule_ms: None,
             owner_user_id,
             owner_username,
@@ -4267,8 +4271,10 @@ mod compaction_usage_tests;
 #[cfg(all(test, feature = "full"))]
 mod session_meta_wire_tests;
 
-pub use runtime_reconciliation::RESTART_DETAIL;
+#[cfg(test)]
+pub(crate) use runtime_reconciliation::BEFORE_THE_ROW;
 pub(crate) use runtime_reconciliation::normal_turn_completion;
+pub use runtime_reconciliation::{REPEAT_LIMIT, RESTART_DETAIL};
 
 #[cfg(test)]
 #[test]

@@ -19,12 +19,13 @@ use super::{
     load, rows, shown,
 };
 use crate::{
-    actor_ledger::Connection,
+    actor_ledger::{Connection, PromptPayer, only_held_before},
     actor_runtime::{ActorPackExecutor, Decision},
     core::ActorFacts,
     matrix_session_rules::{
         session::{
-            Ask, CHANGE, Consumed, Context, Facts, Input, Kind, Load, Message, New, Text as Given,
+            Ask, CHANGE, Consumed, Context, Event, Facts, Input, Kind, Load, Message, New,
+            Text as Given,
         },
         transfer::{Answer as Said, Reason, Record},
     },
@@ -32,7 +33,7 @@ use crate::{
         actor_commands::{Change, Changes, Moves, Way, Words},
         library::transfers::Unreadable,
     },
-    session_rows::{ClientId, Use},
+    session_rows::{ClientId, SessionTables, Use},
 };
 
 /// Until the answer of the other session is certain. That takes more than a minute
@@ -44,6 +45,9 @@ const TRIES: u32 = 60;
 #[serde(deny_unknown_fields)]
 pub struct Brought {
     pub change: String,
+    /// None from an earlier release.
+    #[serde(default)]
+    pub from: Option<String>,
     pub load: Load,
     pub texts: shown::Texts,
     pub open: bool,
@@ -61,8 +65,24 @@ impl Brought {
         self.load.message.as_ref()?.new.cmid.as_ref()
     }
 
-    pub(super) fn look(&self, db: &Connection, session: &str, known: &mut Known) -> Result<()> {
+    /// `payer` says who pays for the prompts of a session.
+    pub(super) fn look(
+        &self,
+        db: &Connection,
+        session: &str,
+        known: &mut Known,
+        payer: impl Fn(&str) -> PromptPayer,
+    ) -> Result<()> {
         known.transfer.record = rows::transfer(db, session, &self.change)?;
+        // A new session has a balance of its own, and would send at once what the owner
+        // has not released.
+        if let Some(from) = self.from.as_deref()
+            && known.transfer.record.is_none()
+            && self.load.has_automatic()
+        {
+            known.brings_hold = only_held_before(db, &payer(from), &payer(session))?;
+            known.prompts_held |= known.brings_hold;
+        }
         if let Some(cmid) = self.message()
             && was_used(db, session, cmid)?
         {
@@ -97,6 +117,7 @@ impl SessionActor {
             supervision: None,
             asked: None,
             by_message: false,
+            unstarted: false,
         };
         let input = Input {
             facts: Facts {
@@ -104,6 +125,7 @@ impl SessionActor {
                 unread: brought.unread,
                 context: brought.context,
                 known: known.messages,
+                prompts_held: known.prompts_held,
             },
             command: Rule::TakeOver {
                 change: brought.change,
@@ -112,7 +134,18 @@ impl SessionActor {
             },
         };
         let mut texts = brought.texts;
-        turn.decide_with(input, |item| texts.remove(item), message, None)
+        let mut decision = turn.decide_with(input, |item| texts.remove(item), message, None)?;
+        let moved = |event: &Event| matches!(event, Event::TransferAnswered { record, .. } if record.answer == Said::Moved);
+        let took =
+            matches!(&decision.reply, Reply::Done { events, .. } if events.iter().any(moved));
+        if known.brings_hold && took {
+            let (payer, rows) = (self.payer(id), decision.rows.take());
+            decision.rows = Some(Box::new(move |home, meta| {
+                home.core::<SessionTables, _>(|tx| tx.keep_prompts_held(&payer))?;
+                rows.map_or(Ok(()), |rows| rows(home, meta))
+            }));
+        }
+        Ok(decision)
     }
 }
 
@@ -178,6 +211,7 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Commands<B, E> {
         } = self.hub.actor_facts(&change.to);
         let command = Command::Change(Box::new(Brought {
             change: change.name.clone(),
+            from: Some(change.from.clone()),
             load,
             texts,
             open,

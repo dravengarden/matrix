@@ -451,7 +451,8 @@ impl Hub {
                 None => false,
             };
             let decided = self.drain_decision(session_id, s, by, revive, by_owner);
-            if decided != queue::Decision::Dispatch {
+            let unasked = !by.requested() && !by_owner;
+            if decided != queue::Decision::Dispatch || unasked && self.waits_for_a_person(s) {
                 refused_notices::undo_pass(s, passed);
                 return;
             }
