@@ -1438,6 +1438,8 @@ mod tests {
                 "store/session_agents.rs",
                 // The agent that a shortlist or a tool grant is for.
                 "store/supply.rs",
+                // Checks that Main has each shortlisted agent revision before a Supply restore choice.
+                "store/supply/home/rows.rs",
                 // Seeds the agent that its rows are for.
                 "store/supply/home/tests.rs",
                 "store/supply/tool_grants.rs",
