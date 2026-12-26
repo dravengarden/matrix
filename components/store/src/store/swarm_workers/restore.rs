@@ -75,7 +75,7 @@ impl Settle for Workers {
             .execute(&mut *db)
             .await?;
         for table in Self::tables(rows)? {
-            crate::store::ledger_place::put_main_rows(db, &table).await?;
+            table.upsert(db).await?;
         }
         Ok(())
     }

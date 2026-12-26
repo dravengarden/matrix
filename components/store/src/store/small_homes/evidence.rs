@@ -185,7 +185,7 @@ macro_rules! evidence {
             async fn change_main(db: &mut sqlx::SqliteConnection, rows: &Self::Rows) -> Result<()> {
                 sql::query(concat!("DELETE FROM ",$main)).execute(&mut *db).await?;
                 for table in Self::tables(rows)? {
-                    table.put_rows(db).await?;
+                    table.upsert(db).await?;
                 }
                 Ok(())
             }

@@ -61,6 +61,8 @@ static DOMAINS: &[Entry] = &[
     one_by_one::<crate::store::small_homes::Assignments>(),
     one_by_one::<crate::store::session_context_home::ContextTables>(),
     entry::<crate::store::swarm_workers::Workers>(),
+    // core_outbox_intents by session, core_outbox_routes by parent or delegated child.
+    entry::<crate::store::task_notifications::outbox::Outbox>(),
     #[cfg(test)]
     entry::<crate::store::ledger_place::model_tests::ModelTables>(),
     #[cfg(test)]
