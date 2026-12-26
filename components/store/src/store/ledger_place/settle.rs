@@ -34,6 +34,40 @@ pub enum Keep {
     Home,
 }
 
+// The final admission proof also spans Main and Home, but lives outside
+// the ordinary domain routing table. Share the review and decision protocol.
+pub(crate) fn present_choice(
+    shown: &mut Value,
+    accept: String,
+    after: &str,
+    main: Value,
+    home: Value,
+) {
+    shown["accept"] = accept.into();
+    shown["after"] = after.into();
+    shown["main"] = main;
+    shown["home"] = home;
+}
+
+pub(crate) fn confirm_choice(
+    domain: &str,
+    keep: Keep,
+    generation: Option<&str>,
+    expected: &str,
+    accept: &str,
+) -> Result<Value> {
+    ensure!(
+        expected == accept,
+        "the {domain} have changed; look at them again"
+    );
+    Ok(json!({
+        "keep": keep,
+        "generation": generation,
+        "accept": accept,
+        "at_ms": chrono::Utc::now().timestamp_millis(),
+    }))
+}
+
 const REPAIR: &str = "The ledger file cannot be read, so nobody can choose yet. Repair or \
      restore it. If it is lost for good, put it aside, restart, and look again.";
 const NO_LEDGER: &str = "The ledger that this Controller finds has no such rows. If they ever \
@@ -224,15 +258,18 @@ impl Store {
                 return Ok(Some(shown));
             }
         };
-        shown["accept"] = both.accept()?.into();
-        shown["after"] = D::AFTER.into();
-        if both.home.is_some() {
-            shown["main"] = both.shown(Keep::Main, TO_MAIN, with);
-            shown["home"] = both.shown(Keep::Home, TO_HOME, with);
+        let (text, home) = if both.home.is_some() {
+            (TO_MAIN, both.shown(Keep::Home, TO_HOME, with))
         } else {
-            shown["main"] = both.shown(Keep::Main, NO_LEDGER, with);
-            shown["home"] = Value::Null;
-        }
+            (NO_LEDGER, Value::Null)
+        };
+        present_choice(
+            &mut shown,
+            both.accept()?,
+            D::AFTER,
+            both.shown(Keep::Main, text, with),
+            home,
+        );
         Ok(Some(shown))
     }
 
@@ -284,11 +321,13 @@ impl Store {
             D::NAME
         );
         let both = self.both_sides::<D>().await?.context(REPAIR)?;
-        ensure!(
-            both.accept()? == accept,
-            "the {} have changed; look at them again",
-            D::NAME
-        );
+        let mut choice = confirm_choice(
+            D::NAME,
+            keep,
+            both.home.as_ref().map(|home| home.generation.as_str()),
+            &both.accept()?,
+            accept,
+        )?;
         let rows = both.joined(keep, with)?;
         let ledger = D::place(self).opened();
         ensure!(
@@ -296,12 +335,6 @@ impl Store {
             "the ledger has these {} and is not open, so they cannot be removed there",
             D::NAME
         );
-        let mut choice = json!({
-            "keep": keep,
-            "generation": both.home.as_ref().map(|home| &home.generation),
-            "accept": accept,
-            "at_ms": chrono::Utc::now().timestamp_millis(),
-        });
         // Without rows in a ledger nothing is dropped.
         if let Some((there, home)) = both.home.as_ref().zip(D::place(self).looked()) {
             let mut copy = choice.clone();

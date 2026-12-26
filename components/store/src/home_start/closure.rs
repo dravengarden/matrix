@@ -49,19 +49,23 @@ impl Home<'_> {
         let pin = writer.core::<Proof, _>(|tx| {
             self.check_writer(tx)?;
             let epoch = epoch(tx)?;
-            ensure!(&generations(tx, self.domains, &Marks::Compare)? == compared, "moves changed after comparison");
+            ensure!(
+                &generations(tx, self.domains, &Marks::Compare)? == compared,
+                "moves changed after comparison"
+            );
             let moves = generations(tx, self.domains, &Marks::Seal)?;
             let files = files(self.dir, self.auth, tx)?;
             let main = database(self.main)?;
             let main = main.unchecked_transaction()?;
             crate::file_origin::start_witness::verify_main(self.dir, &main, &files.main)?;
             let actors = owners(tx)?;
-            let (sessions, remaining) = crate::store::session_marks::closure_sessions(&main, &actors)?;
-            ensure!(remaining == 0, "{remaining} sessions still in Main or without a matching actor");
+            let (sessions, remaining) =
+                crate::store::session_marks::closure_sessions(&main, &actors)?;
             ensure!(
-                actors == sessions,
-                "Main and Home disagree on sessions"
+                remaining == 0,
+                "Sessions still in Main or without a matching actor ({remaining})"
             );
+            ensure!(actors == sessions, "Main and Home disagree on sessions");
             let new = Record {
                 previous_pin: prior
                     .as_ref()
@@ -93,7 +97,7 @@ impl Home<'_> {
                 None => {
                     if let Some(prior) = &prior {
                         ensure!(
-                            prior.withdrawn && retire::permits(tx, &prior.digest, generation)?,
+                            prior.withdrawn && retire::permits(tx, &prior.digest, &new)?,
                             "missing previous closure"
                         );
                     }

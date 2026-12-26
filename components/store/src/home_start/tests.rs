@@ -1,4 +1,10 @@
 use super::*;
+use crate::store::Keep;
+
+fn acceptance(review: &Retirement) -> String {
+    review.shown().unwrap()["accept"].as_str().unwrap().into()
+}
+
 use crate::{
     actor_ledger::{RecoveryEvidence, Startup},
     file_origin::{DataFile, Origins, SNAPSHOT_ID, WITNESS, start_witness::Stamp},
@@ -308,7 +314,13 @@ fn child() -> Result<()> {
     if std::env::var(KILL_AT)?.contains("retirement") {
         let review = home.retirement()?;
         fs::write(home.dir.join("review"), serde_json::to_vec(&review)?)?;
-        return home.retire_as(&mut writer, &review, &[HOME_START]);
+        return home.retire_as(
+            &mut writer,
+            &review,
+            Keep::Home,
+            &acceptance(&review),
+            &[HOME_START],
+        );
     }
     home.withdraw_as(&mut writer, "one", &[HOME_START])
 }
@@ -379,7 +391,13 @@ fn kill_boundaries() -> Result<()> {
                 if !open {
                     assert!(home.close(&mut writer).is_err());
                 }
-                home.retire_as(&mut writer, &review, &[HOME_START])?;
+                home.retire_as(
+                    &mut writer,
+                    &review,
+                    Keep::Home,
+                    &acceptance(&review),
+                    &[HOME_START],
+                )?;
                 assert!(matches!(home.decision(), Decision::Stop(_)));
                 home.seal_as(&mut writer, 1, "two", &compared(), &[HOME_START])?;
                 assert_eq!(home.plan().generation, "two");
@@ -426,9 +444,41 @@ fn lost_witness_and_preclosure_restore_require_review_and_recomparison() -> Resu
         }
         assert!(matches!(home.decision(), Decision::Stop(_)));
         let mut writer = HomeWriter::open_before_start(home.dir, 1024)?;
-        assert!(home.retire_as(&mut writer, &stale, &[HOME_START]).is_err());
+        assert!(
+            home.retire_as(
+                &mut writer,
+                &stale,
+                Keep::Main,
+                &acceptance(&stale),
+                &[HOME_START]
+            )
+            .is_err()
+        );
         let review = home.retirement()?;
-        home.retire_as(&mut writer, &review, &[HOME_START])?;
+        let shown = review.shown()?;
+        assert_eq!(shown["main"]["rows"]["remaining"], 0);
+        assert_eq!(shown["home"]["rows"]["moves"]["sample"], "first");
+        assert_eq!(shown["home"]["refused"].is_string(), !lost);
+        let accept = acceptance(&review);
+        assert!(
+            home.retire_as(
+                &mut writer,
+                &review,
+                Keep::Main,
+                &acceptance(&stale),
+                &[HOME_START]
+            )
+            .is_err()
+        );
+        if !lost {
+            assert!(
+                home.retire_as(&mut writer, &review, Keep::Home, &accept, &[HOME_START])
+                    .is_err()
+            );
+        }
+        let keep = if lost { Keep::Home } else { Keep::Main };
+        home.retire_as(&mut writer, &review, keep, &accept, &[HOME_START])?;
+        home.retire_as(&mut writer, &review, keep, &accept, &[HOME_START])?;
         assert!(matches!(home.decision(), Decision::Stop(_)));
         if lost {
             assert!(
@@ -456,6 +506,21 @@ fn lost_witness_and_preclosure_restore_require_review_and_recomparison() -> Resu
             home.inspect_as(Some(2), false, HOME_START),
             Decision::Stop(_)
         ));
+        if lost {
+            writer.core::<Sample, _>(|tx| {
+                tx.execute("UPDATE core_sample_moved SET generation='other'", [])?;
+                Ok(())
+            })?;
+            let changed = home.move_generations()?;
+            assert!(
+                home.seal_as(&mut writer, 2, "two", &changed, &[HOME_START])
+                    .is_err()
+            );
+            writer.core::<Sample, _>(|tx| {
+                tx.execute("UPDATE core_sample_moved SET generation='first'", [])?;
+                Ok(())
+            })?;
+        }
         home.seal_as(&mut writer, 2, "two", &compared(), &[HOME_START])?;
         let Decision::Open(plan) = home.inspect_as(Some(2), false, HOME_START) else {
             panic!("refused new closure")
@@ -485,12 +550,25 @@ fn single_move_and_every_session_must_be_proven() -> Result<()> {
     assert_eq!(moves["receipts"], "installed:123");
     let main = Connection::open(home.main)?;
     main.execute("INSERT INTO sessions VALUES('test'),('second')", [])?;
-    main.execute("INSERT INTO settings VALUES('session_ledger:session:second','broken')", [])?;
+    main.execute(
+        "INSERT INTO settings VALUES('session_ledger:session:second','broken')",
+        [],
+    )?;
     let seal = |writer: &mut HomeWriter| home.seal_as(writer, 1, "one", &moves, &[HOME_START]);
-    assert!(seal(&mut writer).unwrap_err().to_string().contains("2 sessions still in Main"));
+    assert!(
+        seal(&mut writer)
+            .unwrap_err()
+            .to_string()
+            .contains("matching actor (2)")
+    );
     main.execute("DELETE FROM sessions WHERE id='second'", [])?;
     main.execute("DELETE FROM settings", [])?;
-    assert!(seal(&mut writer).unwrap_err().to_string().contains("1 sessions still in Main"));
+    assert!(
+        seal(&mut writer)
+            .unwrap_err()
+            .to_string()
+            .contains("matching actor (1)")
+    );
     writer.core::<crate::session_rows::SessionTables, _>(|tx| {
         crate::session_rows::take(tx, "test")
     })?;
@@ -510,9 +588,14 @@ fn single_move_and_every_session_must_be_proven() -> Result<()> {
     let ledger = database(&home.dir.join("home.sqlite3"))?;
     let generation: String = ledger.query_row(
         "SELECT generation FROM core_start_legacy WHERE domain='receipts' AND at_ms=123",
-        [], |r| r.get(0))?;
+        [],
+        |r| r.get(0),
+    )?;
     assert_eq!(generation.len(), 32);
-    assert_eq!(record(&ledger)?.unwrap().0.moves["receipts"], format!("123:{generation}"));
+    assert_eq!(
+        record(&ledger)?.unwrap().0.moves["receipts"],
+        format!("123:{generation}")
+    );
     writer.core::<Proof, _>(|tx| {
         tx.execute("UPDATE core_start_legacy SET generation='different'", [])?;
         Ok(())

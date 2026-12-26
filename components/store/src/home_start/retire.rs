@@ -4,6 +4,8 @@
 //! protocols and a new comparison must all succeed before another seal.
 use super::closure::boundary;
 use super::*;
+use crate::store::{Keep, confirm_choice, present_choice};
+use serde_json::{Value, json};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -14,6 +16,50 @@ pub struct Retirement {
     proof: Option<String>,
     witness: Option<String>,
     pin: Option<String>,
+    main: Value,
+    ledger: Value,
+    auth: Value,
+}
+
+impl Retirement {
+    fn accept(&self) -> Result<String> {
+        Ok(crate::digest::hex_sha256(&serde_json::to_vec(&(
+            "start", self,
+        ))?))
+    }
+
+    /// Review closure evidence only. Each domain still needs its own settlement.
+    pub fn shown(&self) -> Result<Value> {
+        let mut shown = json!({
+            "reason": "The external evidence and the Home closure need review.",
+            "files": {"witness": self.witness, "pin": self.pin, "auth": self.auth},
+        });
+        let mut home = json!({
+            "rows": self.ledger,
+            "text": "Retain the Home proof as a required baseline for the next comparison.",
+            "loses": ["permission to start"],
+        });
+        if self.generation.is_none() {
+            home["refused"] = "This ledger has no closure to retain.".into();
+        }
+        present_choice(
+            &mut shown,
+            self.accept()?,
+            "Both files stay intact. Recheck file origins and settle each disputed domain before sealing again.",
+            json!({"rows": self.main,
+                "text": "Withdraw the closure and compare again from Main.",
+                "loses": ["permission to start", "the previous closure as a required baseline"]}),
+            home,
+        );
+        Ok(shown)
+    }
+}
+
+fn origin(db: &Connection) -> Result<Value> {
+    let (count, run, restored): (i64, String, i64) = db.query_row(
+        "SELECT count,run,(SELECT coalesce(max(epoch),0) FROM file_restores) FROM file_start WHERE id=1",
+        [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    Ok(json!({"count": count, "run": run, "restored": restored}))
 }
 
 fn file_digest(path: &Path) -> Result<Option<String>> {
@@ -32,14 +78,40 @@ pub(super) fn recorded(db: &Connection, digest: &str) -> Result<bool> {
     )?)
 }
 
-pub(super) fn permits(db: &Connection, digest: &str, generation: &str) -> Result<bool> {
-    let text: String = db.query_row(
-        "SELECT evidence FROM core_start_retired WHERE digest=?",
+pub(super) fn permits(db: &Connection, digest: &str, new: &Record) -> Result<bool> {
+    let (text, previous): (String, Option<String>) = db.query_row(
+        "SELECT evidence,previous FROM core_start_retired WHERE digest=?",
         [digest],
-        |r| r.get(0),
+        |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    let review: Retirement = serde_json::from_str(&text)?;
-    Ok(review.generation.as_deref() != Some(generation))
+    let evidence: Value = serde_json::from_str(&text)?;
+    let choice = &evidence["choice"];
+    let review: Retirement = serde_json::from_value(evidence["review"].clone())?;
+    ensure!(
+        choice["accept"] == review.accept()?
+            && choice["generation"] == json!(review.generation)
+            && crate::digest::hex_sha256(&serde_json::to_vec(&(
+                &choice["keep"],
+                &choice["accept"]
+            ))?) == digest,
+        "retirement evidence changed"
+    );
+    if choice["generation"] == new.generation {
+        return Ok(false);
+    }
+    match choice["keep"].as_str() {
+        Some("main") => Ok(true),
+        Some("home") => {
+            let old: Record = serde_json::from_str(&previous.context("missing retained closure")?)?;
+            Ok(evidence["review"]["ledger"]["closure"][0] == json!(old)
+                && old.home == new.home
+                && old.epoch <= new.epoch
+                && old.minimum <= new.minimum
+                && old.moves == new.moves
+                && sessions_match(db, &old.sessions)?)
+        }
+        _ => Ok(false),
+    }
 }
 
 impl Home<'_> {
@@ -52,7 +124,16 @@ impl Home<'_> {
         } else {
             None
         };
+        let actors = owners(&tx)?;
+        let main = database(self.main)?;
+        let main = main.unchecked_transaction()?;
+        let (matched, remaining) = crate::store::session_marks::closure_sessions(&main, &actors)?;
+        let moves = generations(&tx, self.domains, &Marks::Compare);
         Ok(Retirement {
+            main: json!({"origin": origin(&main)?, "matched": matched, "remaining": remaining}),
+            ledger: json!({"origin": origin(&tx)?, "epoch": epoch(&tx)?, "owners": actors,
+                "moves": moves.as_ref().ok(), "incomplete": moves.is_err(), "closure": saved}),
+            auth: origin(&database(self.auth)?)?,
             home: self.id.into(),
             epoch: epoch(&tx)?,
             generation: saved.as_ref().map(|(r, _)| r.generation.clone()),
@@ -68,22 +149,42 @@ impl Home<'_> {
 
     /// Explicitly withdraw the reviewed evidence under the Controller lock.
     /// Retain the same review across retries, including after a kill.
-    pub fn retire(&self, writer: &mut HomeWriter, review: &Retirement) -> Result<()> {
-        self.retire_as(writer, review, ledger_format::WRITES)
+    pub fn retire(
+        &self,
+        writer: &mut HomeWriter,
+        review: &Retirement,
+        keep: Keep,
+        accept: &str,
+    ) -> Result<()> {
+        self.retire_as(writer, review, keep, accept, ledger_format::WRITES)
     }
 
     pub(super) fn retire_as(
         &self,
         writer: &mut HomeWriter,
         review: &Retirement,
+        keep: Keep,
+        accept: &str,
         writes: &[u32],
     ) -> Result<()> {
         ensure!(
             writes.contains(&HOME_START) && ledger_format::reader_floor(self.floor) >= HOME_START,
             "reader floor not established"
         );
-        let evidence = serde_json::to_string(review)?;
-        let digest = crate::digest::hex_sha256(evidence.as_bytes());
+        let choice = confirm_choice(
+            "closure records",
+            keep,
+            review.generation.as_deref(),
+            &review.accept()?,
+            accept,
+        )?;
+        ensure!(
+            keep == Keep::Main || review.generation.is_some(),
+            "missing Home closure"
+        );
+        let evidence = json!({"choice":choice, "review": review}).to_string();
+        // Decision time is not part of the idempotency key.
+        let digest = crate::digest::hex_sha256(&serde_json::to_vec(&(keep, accept))?);
         let pin = Pin {
             digest: digest.clone(),
             withdrawn: true,

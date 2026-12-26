@@ -100,6 +100,7 @@ pub use in_flight_prompts::{
     parse_persisted_in_flight_state, persisted_in_flight_key,
 };
 pub use ledger_place::{DomainPlace, Keep, LedgerUnavailable};
+pub(crate) use ledger_place::{confirm_choice, present_choice};
 pub mod colocated_binding;
 pub mod colocated_recovery;
 pub mod managed_calls;

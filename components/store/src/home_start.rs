@@ -54,7 +54,8 @@ impl Pin {
 struct Proof;
 impl CoreTables for Proof {
     const NAME: &'static str = "start";
-    const STEPS: &'static [&'static str] = &["CREATE TABLE core_start_proof(
+    const STEPS: &'static [&'static str] = &[
+        "CREATE TABLE core_start_proof(
         singleton INTEGER PRIMARY KEY CHECK(singleton=1),
         record TEXT NOT NULL CHECK(json_valid(record)),
         handled TEXT NOT NULL CHECK(json_valid(handled)),
@@ -62,9 +63,11 @@ impl CoreTables for Proof {
     ) STRICT;
     CREATE TABLE core_start_retired(
         digest TEXT PRIMARY KEY, evidence TEXT NOT NULL, previous TEXT
-    ) STRICT;", "CREATE TABLE core_start_legacy(
+    ) STRICT;",
+        "CREATE TABLE core_start_legacy(
         domain TEXT PRIMARY KEY, at_ms INTEGER NOT NULL, generation TEXT NOT NULL UNIQUE
-    ) STRICT;"];
+    ) STRICT;",
+    ];
 }
 
 /// The closing migration supplies the complete required set independently
@@ -74,7 +77,7 @@ pub struct Home<'a> {
     pub id: &'a str,
     pub floor: &'a Path,
     pub auth: &'a Path,
-    /// Read only when sealing. Ordinary startup never opens this file.
+    /// Read only when sealing or reviewing a settlement. Ordinary startup never opens this file.
     pub main: &'a Path,
     pub domains: &'a [&'a str],
 }
@@ -133,7 +136,11 @@ fn legacy(db: &Connection, name: &str, at: i64, mode: &Marks) -> Result<String> 
     Ok(format!("{at}:{generation}"))
 }
 
-fn generations(db: &Connection, domains: &[&str], mode: &Marks) -> Result<BTreeMap<String, String>> {
+fn generations(
+    db: &Connection,
+    domains: &[&str],
+    mode: &Marks,
+) -> Result<BTreeMap<String, String>> {
     let mut moves = BTreeMap::new();
     for &name in domains {
         ensure!(
@@ -232,7 +239,9 @@ fn owners(db: &Connection) -> Result<BTreeMap<String, u64>> {
 /// retire a session named by the proof.
 fn sessions_match(db: &Connection, expected: &BTreeMap<String, u64>) -> Result<bool> {
     let current = owners(db)?;
-    if current.values().any(|&g| g == 0) { return Ok(false); }
+    if current.values().any(|&g| g == 0) {
+        return Ok(false);
+    }
     let mut deleted = db.prepare("SELECT EXISTS(SELECT 1 FROM deleted WHERE actor=?)")?;
     for (id, generation) in expected {
         if current.get(id) != Some(generation)
