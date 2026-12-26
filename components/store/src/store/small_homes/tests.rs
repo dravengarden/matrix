@@ -536,3 +536,37 @@ async fn the_proof_copy_keeps_the_original_placement() {
     assert_eq!(copy[0]["execution"], "e");
     assert_eq!(copy[0]["incarnation"], "one");
 }
+
+#[tokio::test]
+async fn assignment_reads_refuse_a_restored_file_of_the_same_generation() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let (store, _ledger) = part::start(dir).await;
+    assigned(&store, "a").await;
+    part::move_there::<Assignments>(&store, dir, "a", true)
+        .await
+        .unwrap();
+
+    let stay = store.sessions_stay().await;
+    let expected = stay.read_part::<Assignments>("a").await.unwrap();
+    assert_eq!(expected.len(), 1);
+
+    // The marks still agree. Only the file in the reader's transaction
+    // says it was restored, before startup has recorded a new epoch.
+    let file = rusqlite::Connection::open(dir.join("home/home.sqlite3")).unwrap();
+    let live: i64 = file
+        .query_row("PRAGMA application_id", [], |row| row.get(0))
+        .unwrap();
+    file.pragma_update(None, "application_id", crate::file_origin::SNAPSHOT_ID)
+        .unwrap();
+    let refused = stay.read_part::<Assignments>("a").await.unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains(crate::store::ledger_place::OLDER_COPY),
+        "{refused:#}"
+    );
+
+    file.pragma_update(None, "application_id", live).unwrap();
+    assert_eq!(stay.read_part::<Assignments>("a").await.unwrap(), expected);
+}

@@ -10,6 +10,10 @@
 //!   freeze floors, `transcript_candidates` and `transcript_head`.
 //! * Record a ledger proof only after the Main DELETE commits. In doubt,
 //!   `worktree_deletion` must return an error or `LiveOrUnsupported`.
+//! * Soft deletion already marks a fork receipt deleted. A restored Main can
+//!   lack the session during uninstall retention even when generations agree.
+//!   After a move, including after return to Main, a receipt alone must never
+//!   authorize cleanup. Require a noted purge or a matching placement proof.
 //! * Give `fence_assignments` a ledger path for halt, `copy_definitions`
 //!   and `restore_definitions`. Updating moved assignments in Main is
 //!   refused and would block the return of experiment definitions.
