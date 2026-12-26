@@ -358,9 +358,7 @@ async fn a_call_that_does_not_fit_keeps_all_in_the_main_store() {
         store.execute_for_test(&change).await.unwrap();
         let hold = settled(&store).await;
         // The checksum is what a release that writes such a row would store.
-        let StorageBackend::Sqlite(db) = &store.backend else {
-            unreachable!()
-        };
+        let db = store.sqlite();
         let document = "SELECT document FROM managed_agent_calls WHERE call_id='c1'";
         let document: String = sql::query_scalar(document)
             .fetch_one(&db.pool)

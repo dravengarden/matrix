@@ -1,5 +1,5 @@
 use super::*;
-use cowboy_plugin_sdk::{
+use plugin_sdk::{
     PLUGIN_RELEASE_SIGNATURE_NAMESPACE, PluginArtifactFormat, PluginArtifactProbe, PluginManifest,
     PluginPackage, PluginPayload, PluginRelease, PluginRuntimeArtifacts, ReleasedPluginComponent,
 };
@@ -58,7 +58,7 @@ pub(super) async fn seed(
         env!("CARGO_MANIFEST_DIR"),
         "/../../plugins/zed/plugin.json"
     )))?;
-    let contract: cowboy_plugin_sdk::CodeIntelligenceContract =
+    let contract: plugin_sdk::CodeIntelligenceContract =
         serde_json::from_str(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../plugins/zed/contract.json"
@@ -123,8 +123,8 @@ pub(super) async fn seed(
         signature: String::new(),
         supported_platforms: contract.supported_platforms.clone(),
         runtime_artifacts: vec![PluginRuntimeArtifacts {
-            os: cowboy_provider_sdk::OperatingSystem::Linux,
-            architecture: cowboy_provider_sdk::Architecture::X86_64,
+            os: provider_sdk::OperatingSystem::Linux,
+            architecture: provider_sdk::Architecture::X86_64,
             components,
         }],
     };

@@ -9,7 +9,7 @@
 //! attempts.
 
 use super::notice_delivery::{NoticeDeliveryState, kind_key, kind_table};
-use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
+use super::{SqliteStorage, Store};
 use crate::agent_model::{APPROVAL_NOTICE_PREFIX, NoticeKind, PEER_NOTICE_PREFIX};
 use crate::model::QueuedMessage;
 use crate::prompt_origin::DeliveryOrigin;
@@ -368,10 +368,7 @@ fn pending_json(snapshot: PendingSnapshot<'_>) -> Result<(serde_json::Value, ser
 
 macro_rules! dispatch {
     ($store:expr, $method:ident($($arg:expr),* $(,)?)) => {
-        match &$store.backend {
-            StorageBackend::Postgres(db) => db.$method($($arg),*).await,
-            StorageBackend::Sqlite(db) => db.$method($($arg),*).await,
-        }
+        $store.sqlite().$method($($arg),*).await
     };
 }
 
@@ -608,321 +605,310 @@ impl Store {
     }
 }
 
-macro_rules! notices_impl {
-    (
-        $backend:ty,
-        $begin:literal,
-        $for_update:literal,
-        $deleted:literal,
-        $max_fn:literal,
-        $update_pending:literal,
-        $bind_now_for_pending:expr
-    ) => {
-        impl $backend {
-            async fn peer_notice(&self, parent: &str, cmid: &str) -> Result<Option<PeerNoticeRecord>> {
-                let sql = format!(
-                    "{} WHERE parent_session_id = $1 AND (completion_id = $2 OR delivery_cmid = $2)",
-                    peer_select()
-                );
-                sql::query_as::<_, PeerRow>(&sql)
-                    .bind(parent)
-                    .bind(cmid)
-                    .fetch_optional(&self.pool)
-                    .await?
-                    .map(PeerRow::decode)
-                    .transpose()
-            }
+impl SqliteStorage {
+    async fn peer_notice(&self, parent: &str, cmid: &str) -> Result<Option<PeerNoticeRecord>> {
+        let sql = format!(
+            "{} WHERE parent_session_id = $1 AND (completion_id = $2 OR delivery_cmid = $2)",
+            peer_select()
+        );
+        sql::query_as::<_, PeerRow>(&sql)
+            .bind(parent)
+            .bind(cmid)
+            .fetch_optional(&self.pool)
+            .await?
+            .map(PeerRow::decode)
+            .transpose()
+    }
 
-            async fn approval_notice(
-                &self,
-                parent: &str,
-                cmid: &str,
-            ) -> Result<Option<ApprovalNoticeRecord>> {
-                let sql = format!(
-                    "{} WHERE parent_session_id = $1 AND (completion_id = $2 OR delivery_cmid = $2)",
-                    approval_select()
-                );
-                sql::query_as::<_, ApprovalRow>(&sql)
-                    .bind(parent)
-                    .bind(cmid)
-                    .fetch_optional(&self.pool)
-                    .await?
-                    .map(ApprovalRow::decode)
-                    .transpose()
-            }
+    async fn approval_notice(
+        &self,
+        parent: &str,
+        cmid: &str,
+    ) -> Result<Option<ApprovalNoticeRecord>> {
+        let sql = format!(
+            "{} WHERE parent_session_id = $1 AND (completion_id = $2 OR delivery_cmid = $2)",
+            approval_select()
+        );
+        sql::query_as::<_, ApprovalRow>(&sql)
+            .bind(parent)
+            .bind(cmid)
+            .fetch_optional(&self.pool)
+            .await?
+            .map(ApprovalRow::decode)
+            .transpose()
+    }
 
-            async fn commit_peer_notice(
-                &self,
-                notice: &NewPeerNotice,
-                watches: &[PeerWatchKey],
-                pending: Option<&(serde_json::Value, serde_json::Value)>,
-                moved: bool,
-            ) -> Result<PeerNoticeCommit> {
-                let mut tx = sql::labeled_begin(&self.pool, $begin, "peer_notices::commit").await?;
-                let live: Option<String> = sql::query_scalar(concat!(
-                    "SELECT id FROM sessions WHERE id = $1 AND ", $deleted, " IS NULL", $for_update
-                ))
+    async fn commit_peer_notice(
+        &self,
+        notice: &NewPeerNotice,
+        watches: &[PeerWatchKey],
+        pending: Option<&(serde_json::Value, serde_json::Value)>,
+        moved: bool,
+    ) -> Result<PeerNoticeCommit> {
+        let mut tx =
+            sql::labeled_begin(&self.pool, "BEGIN IMMEDIATE", "peer_notices::commit").await?;
+        let live: Option<String> =
+            sql::query_scalar("SELECT id FROM sessions WHERE id = $1 AND deleted_at_ms IS NULL")
                 .bind(&notice.parent_session_id)
                 .fetch_optional(&mut *tx)
                 .await?;
-                if !moved && live.is_none() {
-                    sql::rollback(tx).await?;
-                    return Ok(PeerNoticeCommit::RecipientUnavailable);
-                }
-                let inserted = sql::query(
-                    "INSERT INTO peer_notices \
+        if !moved && live.is_none() {
+            sql::rollback(tx).await?;
+            return Ok(PeerNoticeCommit::RecipientUnavailable);
+        }
+        let inserted = sql::query(
+            "INSERT INTO peer_notices \
                      (completion_id, parent_session_id, notice_kind, membership_available, \
                       member_keys_json, startup_failure_json, clear_generation, state, \
                       notice_text, created_at_ms, updated_at_ms) \
                      VALUES ($1, $2, $3, $4, $5, $6, $7, 'enqueued', $8, $9, $9) \
                      ON CONFLICT (completion_id) DO NOTHING",
-                )
-                .bind(&notice.completion_id)
-                .bind(&notice.parent_session_id)
-                .bind(notice.notice_kind.code())
-                .bind(i32::from(notice.membership_available))
-                .bind(serde_json::to_string(&notice.member_keys)?)
-                .bind(notice.startup_failure_json.as_deref())
-                .bind(notice.clear_generation)
-                .bind(&notice.notice_text)
-                .bind(notice.now_ms)
-                .execute(&mut *tx)
-                .await?
-                .rows_affected();
-                if inserted == 0 {
-                    sql::rollback(tx).await?;
-                    return Ok(PeerNoticeCommit::AlreadyExists);
-                }
-                if let Some((queue, drafts)) = pending {
-                    let query = sql::query($update_pending).bind(queue).bind(drafts);
-                    let query = if $bind_now_for_pending {
-                        query.bind(notice.now_ms).bind(&notice.parent_session_id)
-                    } else {
-                        query.bind(&notice.parent_session_id)
-                    };
-                    query.execute(&mut *tx).await?;
-                }
-                for watch in watches {
-                    sql::query(
-                        "DELETE FROM peer_watches \
+        )
+        .bind(&notice.completion_id)
+        .bind(&notice.parent_session_id)
+        .bind(notice.notice_kind.code())
+        .bind(i32::from(notice.membership_available))
+        .bind(serde_json::to_string(&notice.member_keys)?)
+        .bind(notice.startup_failure_json.as_deref())
+        .bind(notice.clear_generation)
+        .bind(&notice.notice_text)
+        .bind(notice.now_ms)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if inserted == 0 {
+            sql::rollback(tx).await?;
+            return Ok(PeerNoticeCommit::AlreadyExists);
+        }
+        if let Some((queue, drafts)) = pending {
+            let query = sql::query(
+                "UPDATE sessions SET queue = ?1, drafts = ?2, updated_at_ms = ?3 WHERE id = ?4",
+            )
+            .bind(queue)
+            .bind(drafts);
+            let query = query.bind(notice.now_ms).bind(&notice.parent_session_id);
+            query.execute(&mut *tx).await?;
+        }
+        for watch in watches {
+            sql::query(
+                "DELETE FROM peer_watches \
                          WHERE sender = $1 AND target = $2 AND prompt = $3 AND generation = $4",
-                    )
-                    .bind(&notice.parent_session_id)
-                    .bind(&watch.target)
-                    .bind(&watch.prompt)
-                    .bind(&watch.generation)
-                    .execute(&mut *tx)
-                    .await?;
-                }
-                sql::commit(tx).await?;
-                Ok(PeerNoticeCommit::Inserted)
-            }
+            )
+            .bind(&notice.parent_session_id)
+            .bind(&watch.target)
+            .bind(&watch.prompt)
+            .bind(&watch.generation)
+            .execute(&mut *tx)
+            .await?;
+        }
+        sql::commit(tx).await?;
+        Ok(PeerNoticeCommit::Inserted)
+    }
 
-            async fn withdraw_unclaimed_peer_reminder(
-                &self,
-                parent: &str,
-                completion_id: &str,
-                pending: &(serde_json::Value, serde_json::Value),
-                now_ms: i64,
-            ) -> Result<bool> {
-                let mut tx =
-                    sql::labeled_begin(&self.pool, $begin, "peer_notices::withdraw_reminder").await?;
-                // Canonical order: the recipient session row before its
-                // ledger row (event persistence locks in the same order).
-                sql::query(concat!("SELECT id FROM sessions WHERE id = $1", $for_update))
-                    .bind(parent)
-                    .fetch_optional(&mut *tx)
-                    .await?;
-                let sql = format!(
-                    "UPDATE peer_notices \
+    async fn withdraw_unclaimed_peer_reminder(
+        &self,
+        parent: &str,
+        completion_id: &str,
+        pending: &(serde_json::Value, serde_json::Value),
+        now_ms: i64,
+    ) -> Result<bool> {
+        let mut tx = sql::labeled_begin(
+            &self.pool,
+            "BEGIN IMMEDIATE",
+            "peer_notices::withdraw_reminder",
+        )
+        .await?;
+        // Canonical order: the recipient session row before its
+        // ledger row (event persistence locks in the same order).
+        sql::query("SELECT id FROM sessions WHERE id = $1")
+            .bind(parent)
+            .fetch_optional(&mut *tx)
+            .await?;
+        let sql = "UPDATE peer_notices \
                      SET state = 'unknown', reason = 'withdrawn', \
-                         updated_at_ms = {}(updated_at_ms + 1, $3) \
+                         updated_at_ms = MAX(updated_at_ms + 1, $3) \
                      WHERE parent_session_id = $1 AND completion_id = $2 \
                        AND notice_kind = 'reminder' AND state = 'enqueued' \
-                       AND dispatch_started_at_ms IS NULL AND echo_seq IS NULL",
-                    $max_fn
-                );
-                let updated = sql::query(&sql)
-                    .bind(parent)
-                    .bind(completion_id)
-                    .bind(now_ms)
-                    .execute(&mut *tx)
-                    .await?
-                    .rows_affected();
-                if updated == 0 {
-                    sql::rollback(tx).await?;
-                    return Ok(false);
-                }
-                let query = sql::query($update_pending).bind(&pending.0).bind(&pending.1);
-                let query = if $bind_now_for_pending {
-                    query.bind(now_ms).bind(parent)
-                } else {
-                    query.bind(parent)
-                };
-                query.execute(&mut *tx).await?;
-                sql::commit(tx).await?;
-                Ok(true)
-            }
+                       AND dispatch_started_at_ms IS NULL AND echo_seq IS NULL";
+        let updated = sql::query(sql)
+            .bind(parent)
+            .bind(completion_id)
+            .bind(now_ms)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        if updated == 0 {
+            sql::rollback(tx).await?;
+            return Ok(false);
+        }
+        let query = sql::query(
+            "UPDATE sessions SET queue = ?1, drafts = ?2, updated_at_ms = ?3 WHERE id = ?4",
+        )
+        .bind(&pending.0)
+        .bind(&pending.1);
+        let query = query.bind(now_ms).bind(parent);
+        query.execute(&mut *tx).await?;
+        sql::commit(tx).await?;
+        Ok(true)
+    }
 
-            async fn rebind_notice_delivery_cmid(
-                &self,
-                table: &str,
-                parent: &str,
-                completion_id: &str,
-                delivery_cmid: &str,
-                now_ms: i64,
-            ) -> Result<Option<String>> {
-                let sql = format!(
-                    "UPDATE {table} \
-                     SET delivery_cmid = $3, updated_at_ms = {}(updated_at_ms + 1, $4) \
+    async fn rebind_notice_delivery_cmid(
+        &self,
+        table: &str,
+        parent: &str,
+        completion_id: &str,
+        delivery_cmid: &str,
+        now_ms: i64,
+    ) -> Result<Option<String>> {
+        let sql = format!(
+            "UPDATE {table} \
+                     SET delivery_cmid = $3, updated_at_ms = MAX(updated_at_ms + 1, $4) \
                      WHERE parent_session_id = $1 AND completion_id = $2 \
                        AND delivery_cmid IS NULL AND state = 'enqueued' \
-                       AND dispatch_started_at_ms IS NULL AND echo_seq IS NULL",
-                    $max_fn
-                );
-                sql::query(&sql)
-                    .bind(parent)
-                    .bind(completion_id)
-                    .bind(delivery_cmid)
-                    .bind(now_ms)
-                    .execute(&self.pool)
-                    .await?;
-                let read = format!(
-                    "SELECT delivery_cmid FROM {table} WHERE parent_session_id = $1 AND completion_id = $2"
-                );
-                let bound: Option<Option<String>> = sql::query_scalar(&read)
-                    .bind(parent)
-                    .bind(completion_id)
-                    .fetch_optional(&self.pool)
-                    .await?;
-                Ok(bound.flatten())
-            }
+                       AND dispatch_started_at_ms IS NULL AND echo_seq IS NULL"
+        );
+        sql::query(&sql)
+            .bind(parent)
+            .bind(completion_id)
+            .bind(delivery_cmid)
+            .bind(now_ms)
+            .execute(&self.pool)
+            .await?;
+        let read = format!(
+            "SELECT delivery_cmid FROM {table} WHERE parent_session_id = $1 AND completion_id = $2"
+        );
+        let bound: Option<Option<String>> = sql::query_scalar(&read)
+            .bind(parent)
+            .bind(completion_id)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(bound.flatten())
+    }
 
-            async fn retire_dispatch_unconfirmed(
-                &self,
-                kind: NoticeKind,
-                parent: &str,
-                cmid: &str,
-                reason: &str,
-                now_ms: i64,
-            ) -> Result<bool> {
-                let table = kind_table(kind);
-                let key = kind_key(kind, None);
-                let sql = format!(
-                    "UPDATE {table} \
+    async fn retire_dispatch_unconfirmed(
+        &self,
+        kind: NoticeKind,
+        parent: &str,
+        cmid: &str,
+        reason: &str,
+        now_ms: i64,
+    ) -> Result<bool> {
+        let table = kind_table(kind);
+        let key = kind_key(kind, None);
+        let sql = format!(
+            "UPDATE {table} \
                      SET reason = $3, dispatch_started_at_ms = NULL, dispatch_command_id = NULL, \
-                         dispatch_worker_epoch = NULL, updated_at_ms = {}(updated_at_ms + 1, $4) \
+                         dispatch_worker_epoch = NULL, updated_at_ms = MAX(updated_at_ms + 1, $4) \
                      WHERE parent_session_id = $1 AND {key} = $2 \
-                       AND state = 'unknown' AND reason = 'dispatch_unconfirmed' AND echo_seq IS NULL",
-                    $max_fn
-                );
-                Ok(sql::query(&sql)
-                    .bind(parent)
-                    .bind(cmid)
-                    .bind(reason)
-                    .bind(now_ms)
-                    .execute(&self.pool)
-                    .await?
-                    .rows_affected()
-                    == 1)
-            }
+                       AND state = 'unknown' AND reason = 'dispatch_unconfirmed' AND echo_seq IS NULL"
+        );
+        Ok(sql::query(&sql)
+            .bind(parent)
+            .bind(cmid)
+            .bind(reason)
+            .bind(now_ms)
+            .execute(&self.pool)
+            .await?
+            .rows_affected()
+            == 1)
+    }
 
-            async fn dispatch_unconfirmed_notices(
-                &self,
-                kind: NoticeKind,
-                after: Option<(i64, &str)>,
-                limit: i64,
-            ) -> Result<Vec<UnconfirmedNotice>> {
-                let table = kind_table(kind);
-                let key = kind_key(kind, None);
-                let select = format!(
-                    "SELECT parent_session_id, completion_id, {key}, dispatch_worker_epoch, created_at_ms \
+    async fn dispatch_unconfirmed_notices(
+        &self,
+        kind: NoticeKind,
+        after: Option<(i64, &str)>,
+        limit: i64,
+    ) -> Result<Vec<UnconfirmedNotice>> {
+        let table = kind_table(kind);
+        let key = kind_key(kind, None);
+        let select = format!(
+            "SELECT parent_session_id, completion_id, {key}, dispatch_worker_epoch, created_at_ms \
                      FROM {table} WHERE state = 'unknown' AND reason = 'dispatch_unconfirmed'"
-                );
-                let rows: Vec<(String, String, String, Option<String>, i64)> =
-                    if let Some((after_ms, after_id)) = after {
-                        let sql = format!(
-                            "{select} AND (created_at_ms > $1 OR (created_at_ms = $1 AND completion_id > $2)) \
+        );
+        let rows: Vec<(String, String, String, Option<String>, i64)> = if let Some((
+            after_ms,
+            after_id,
+        )) = after
+        {
+            let sql = format!(
+                "{select} AND (created_at_ms > $1 OR (created_at_ms = $1 AND completion_id > $2)) \
                              ORDER BY created_at_ms ASC, completion_id ASC LIMIT $3"
-                        );
-                        sql::query_as(&sql)
-                            .bind(after_ms)
-                            .bind(after_id)
-                            .bind(limit)
-                            .fetch_all(&self.pool)
-                            .await?
-                    } else {
-                        let sql = format!(
-                            "{select} ORDER BY created_at_ms ASC, completion_id ASC LIMIT $1"
-                        );
-                        sql::query_as(&sql).bind(limit).fetch_all(&self.pool).await?
-                    };
-                Ok(rows
-                    .into_iter()
-                    .map(|(parent_session_id, completion_id, effective_cmid, dispatch_worker_epoch, created_at_ms)| {
-                        UnconfirmedNotice {
-                            kind,
-                            parent_session_id,
-                            completion_id,
-                            effective_cmid,
-                            dispatch_worker_epoch,
-                            created_at_ms,
-                        }
-                    })
-                    .collect())
-            }
-
-            async fn unsettled_peer_notices_page(
-                &self,
-                after: Option<(i64, &str)>,
-                limit: i64,
-            ) -> Result<Vec<PeerNoticeRecord>> {
-                let sql = page_sql(&peer_select(), after.is_some());
-                let query = sql::query_as::<_, PeerRow>(&sql);
-                let rows = match after {
-                    Some((after_ms, after_id)) => {
-                        query.bind(after_ms).bind(after_id).bind(limit).fetch_all(&self.pool).await?
+            );
+            sql::query_as(&sql)
+                .bind(after_ms)
+                .bind(after_id)
+                .bind(limit)
+                .fetch_all(&self.pool)
+                .await?
+        } else {
+            let sql = format!("{select} ORDER BY created_at_ms ASC, completion_id ASC LIMIT $1");
+            sql::query_as(&sql)
+                .bind(limit)
+                .fetch_all(&self.pool)
+                .await?
+        };
+        Ok(rows
+            .into_iter()
+            .map(
+                |(
+                    parent_session_id,
+                    completion_id,
+                    effective_cmid,
+                    dispatch_worker_epoch,
+                    created_at_ms,
+                )| {
+                    UnconfirmedNotice {
+                        kind,
+                        parent_session_id,
+                        completion_id,
+                        effective_cmid,
+                        dispatch_worker_epoch,
+                        created_at_ms,
                     }
-                    None => query.bind(limit).fetch_all(&self.pool).await?,
-                };
-                rows.into_iter().map(PeerRow::decode).collect()
-            }
+                },
+            )
+            .collect())
+    }
 
-            async fn unsettled_approval_notices_page(
-                &self,
-                after: Option<(i64, &str)>,
-                limit: i64,
-            ) -> Result<Vec<ApprovalNoticeRecord>> {
-                let sql = page_sql(&approval_select(), after.is_some());
-                let query = sql::query_as::<_, ApprovalRow>(&sql);
-                let rows = match after {
-                    Some((after_ms, after_id)) => {
-                        query.bind(after_ms).bind(after_id).bind(limit).fetch_all(&self.pool).await?
-                    }
-                    None => query.bind(limit).fetch_all(&self.pool).await?,
-                };
-                rows.into_iter().map(ApprovalRow::decode).collect()
+    async fn unsettled_peer_notices_page(
+        &self,
+        after: Option<(i64, &str)>,
+        limit: i64,
+    ) -> Result<Vec<PeerNoticeRecord>> {
+        let sql = page_sql(&peer_select(), after.is_some());
+        let query = sql::query_as::<_, PeerRow>(&sql);
+        let rows = match after {
+            Some((after_ms, after_id)) => {
+                query
+                    .bind(after_ms)
+                    .bind(after_id)
+                    .bind(limit)
+                    .fetch_all(&self.pool)
+                    .await?
             }
-        }
-    };
+            None => query.bind(limit).fetch_all(&self.pool).await?,
+        };
+        rows.into_iter().map(PeerRow::decode).collect()
+    }
+
+    async fn unsettled_approval_notices_page(
+        &self,
+        after: Option<(i64, &str)>,
+        limit: i64,
+    ) -> Result<Vec<ApprovalNoticeRecord>> {
+        let sql = page_sql(&approval_select(), after.is_some());
+        let query = sql::query_as::<_, ApprovalRow>(&sql);
+        let rows = match after {
+            Some((after_ms, after_id)) => {
+                query
+                    .bind(after_ms)
+                    .bind(after_id)
+                    .bind(limit)
+                    .fetch_all(&self.pool)
+                    .await?
+            }
+            None => query.bind(limit).fetch_all(&self.pool).await?,
+        };
+        rows.into_iter().map(ApprovalRow::decode).collect()
+    }
 }
-
-notices_impl!(
-    PostgresStorage,
-    "BEGIN",
-    " FOR UPDATE",
-    "deleted_at",
-    "GREATEST",
-    "UPDATE sessions SET queue = $1, drafts = $2, updated_at = now() WHERE id = $3",
-    false
-);
-
-notices_impl!(
-    SqliteStorage,
-    "BEGIN IMMEDIATE",
-    "",
-    "deleted_at_ms",
-    "MAX",
-    "UPDATE sessions SET queue = ?1, drafts = ?2, updated_at_ms = ?3 WHERE id = ?4",
-    true
-);

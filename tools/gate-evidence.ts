@@ -30,9 +30,7 @@ const serial = [
 const lanes = [
   ...serial.map((name) => name + " (serial)"),
   ...["gate-audits", "test-rust-clock"].map((name) => name + " (background, exit 0)"),
-  ...["code-adapter", "idle-sessions", "test-postgres", "logs-conformance"].map(
-    (name) => name + " (post, exit 0)",
-  ),
+  ...["code-adapter", "idle-sessions", "logs-conformance"].map((name) => name + " (post, exit 0)"),
 ].sort();
 const suites = ["zed", "oracle", "sources", "composition", "main", "machine", "clock"] as const;
 

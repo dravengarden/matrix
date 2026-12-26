@@ -1,5 +1,5 @@
 //! The restart record for a peer completion watch.
-use super::{StorageBackend, Store};
+use super::Store;
 use crate::prompt_origin::DeliveryOrigin;
 use crate::store::notices::watches::{self, WatchTables};
 use crate::store::observed_sql as sql;
@@ -131,92 +131,71 @@ impl Store {
         let mut ids = vec![watch.sender.as_str(), watch.target.as_str()];
         ids.sort_unstable();
         ids.dedup();
-        macro_rules! admit {
-            ($storage:ty, $pool:expr, $begin:literal, $for_update:literal, $birth:literal, $deleted:literal) => {{
-                let mut tx = sql::labeled_begin($pool, $begin, "peer_watches::admit").await?;
-                let mut births = std::collections::HashMap::new();
-                for id in &ids {
-                    let row: Option<(i64, i64, i64)> = sql::query_as(concat!(
-                        "SELECT ",
-                        $birth,
-                        ", CAST(CASE WHEN trashed_at_ms IS NULL THEN 0 ELSE 1 END AS BIGINT), ",
-                        "CAST(CASE WHEN ",
-                        $deleted,
-                        " IS NULL THEN 0 ELSE 1 END AS BIGINT) ",
-                        "FROM sessions WHERE id = $1",
-                        $for_update
-                    ))
-                    .bind(*id)
-                    .fetch_optional(&mut *tx)
-                    .await?;
-                    births.insert(*id, row);
-                }
-                let available = |id: &str, allow_trashed: bool| {
-                    births
-                        .get(id)
-                        .copied()
-                        .flatten()
-                        .and_then(|(birth, trashed, deleted)| {
-                            (deleted == 0 && (allow_trashed || trashed == 0)).then_some(birth)
-                        })
-                };
-                let Some(sender_birth) = available(&watch.sender, leased.sender) else {
-                    sql::rollback(tx).await?;
-                    return Ok(PeerWatchAdmission::SenderUnavailable);
-                };
-                let Some(target_birth) = available(
-                    &watch.target,
-                    leased.target || mode == PeerWatchAdmissionMode::Recovery,
-                ) else {
-                    sql::rollback(tx).await?;
-                    return Ok(PeerWatchAdmission::TargetUnavailable);
-                };
-                let mut passes = Vec::new();
-                for (session, leased, refused) in leased.of(watch) {
-                    let pass = <$storage>::pass_fence(&mut tx, session, leased).await?;
-                    if matches!(pass, Pass::Refused) || leased != matches!(pass, Pass::Open(_)) {
-                        sql::rollback(tx).await?;
-                        return Ok(refused);
-                    }
-                    passes.push((session, pass));
-                }
-                sql::query(INSERT_WATCH)
-                    .bind(&watch.sender)
-                    .bind(&watch.target)
-                    .bind(&watch.prompt)
-                    .bind(&watch.owner)
-                    .bind(&watch.kind)
-                    .bind(watch.started_at_ms)
-                    .bind(&watch.generation)
-                    .bind(sender_birth)
-                    .bind(target_birth)
-                    .execute(&mut *tx)
-                    .await?;
-                for (session, pass) in passes {
-                    <$storage>::fence_again(&mut tx, session, pass).await?;
-                }
-                sql::commit(tx).await?;
-                Ok(PeerWatchAdmission::Admitted)
-            }};
+        let mut tx = sql::labeled_begin(
+            &self.sqlite().pool,
+            "BEGIN IMMEDIATE",
+            "peer_watches::admit",
+        )
+        .await?;
+        let mut births = std::collections::HashMap::new();
+        for id in &ids {
+            let row: Option<(i64, i64, i64)> = sql::query_as(
+                "SELECT created_at_ms\
+                , CAST(CASE WHEN trashed_at_ms IS NULL THEN 0 ELSE 1 END AS BIGINT), \
+                CAST(CASE WHEN deleted_at_ms IS NULL THEN 0 ELSE 1 END AS BIGINT) \
+                FROM sessions WHERE id = $1",
+            )
+            .bind(*id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            births.insert(*id, row);
         }
-        match &self.backend {
-            StorageBackend::Postgres(db) => admit!(
-                crate::store::PostgresStorage,
-                &db.pool,
-                "BEGIN",
-                " FOR UPDATE",
-                "round(extract(epoch FROM created_at) * 1000)::bigint",
-                "deleted_at"
-            ),
-            StorageBackend::Sqlite(db) => admit!(
-                crate::store::SqliteStorage,
-                &db.pool,
-                "BEGIN IMMEDIATE",
-                "",
-                "created_at_ms",
-                "deleted_at_ms"
-            ),
+        let available = |id: &str, allow_trashed: bool| {
+            births
+                .get(id)
+                .copied()
+                .flatten()
+                .and_then(|(birth, trashed, deleted)| {
+                    (deleted == 0 && (allow_trashed || trashed == 0)).then_some(birth)
+                })
+        };
+        let Some(sender_birth) = available(&watch.sender, leased.sender) else {
+            sql::rollback(tx).await?;
+            return Ok(PeerWatchAdmission::SenderUnavailable);
+        };
+        let Some(target_birth) = available(
+            &watch.target,
+            leased.target || mode == PeerWatchAdmissionMode::Recovery,
+        ) else {
+            sql::rollback(tx).await?;
+            return Ok(PeerWatchAdmission::TargetUnavailable);
+        };
+        let mut passes = Vec::new();
+        for (session, leased, refused) in leased.of(watch) {
+            let pass = <crate::store::SqliteStorage>::pass_fence(&mut tx, session, leased).await?;
+            if matches!(pass, Pass::Refused) || leased != matches!(pass, Pass::Open(_)) {
+                sql::rollback(tx).await?;
+                return Ok(refused);
+            }
+            passes.push((session, pass));
         }
+        sql::query(INSERT_WATCH)
+            .bind(&watch.sender)
+            .bind(&watch.target)
+            .bind(&watch.prompt)
+            .bind(&watch.owner)
+            .bind(&watch.kind)
+            .bind(watch.started_at_ms)
+            .bind(&watch.generation)
+            .bind(sender_birth)
+            .bind(target_birth)
+            .execute(&mut *tx)
+            .await?;
+        for (session, pass) in passes {
+            <crate::store::SqliteStorage>::fence_again(&mut tx, session, pass).await?;
+        }
+        sql::commit(tx).await?;
+        Ok(PeerWatchAdmission::Admitted)
     }
 
     /// Move an unsettled watch to the session that took over its sender, under
@@ -241,128 +220,92 @@ impl Store {
         let _here = self.change_in_main::<WatchTables>().await?;
         let mut ids = [watch.sender.as_str(), sender];
         ids.sort_unstable();
-        macro_rules! retarget {
-            ($storage:ty, $pool:expr, $begin:literal, $for_update:literal, $birth:literal, $deleted:literal) => {{
-                let mut tx = sql::labeled_begin($pool, $begin, "peer_watches::retarget").await?;
-                let mut birth = None;
-                for id in ids {
-                    let row: Option<(i64, i64)> = sql::query_as(concat!(
-                        "SELECT ",
-                        $birth,
-                        ", CAST(CASE WHEN ",
-                        $deleted,
-                        " IS NULL AND (trashed_at_ms IS NULL OR $2 = 1) THEN 1 ELSE 0 END AS BIGINT) \
+        let mut tx = sql::labeled_begin(
+            &self.sqlite().pool,
+            "BEGIN IMMEDIATE",
+            "peer_watches::retarget",
+        )
+        .await?;
+        let mut birth = None;
+        for id in ids {
+            let row: Option<(i64, i64)> = sql::query_as(
+                "SELECT created_at_ms, CAST(CASE WHEN deleted_at_ms IS NULL AND (trashed_at_ms IS NULL OR $2 = 1) THEN 1 ELSE 0 END AS BIGINT) \
                          FROM sessions WHERE id = $1",
-                        $for_update
-                    ))
-                    .bind(id)
-                    .bind(i32::from(leased))
-                    .fetch_optional(&mut *tx)
-                    .await?;
-                    if id == sender {
-                        birth = row.and_then(|(birth, live)| (live == 1).then_some(birth));
-                    }
-                }
-                let Some(birth) = birth else {
-                    sql::rollback(tx).await?;
-                    return Ok(PeerWatchRetarget::Unavailable);
-                };
-                let pass = <$storage>::pass_fence(&mut tx, sender, leased).await?;
-                if leased != matches!(pass, Pass::Open(_)) || matches!(pass, Pass::Refused) {
-                    sql::rollback(tx).await?;
-                    return Ok(PeerWatchRetarget::Unavailable);
-                }
-                let duplicate: Option<i64> = sql::query_scalar(
-                    "SELECT started_at_ms FROM peer_watches \
+            )
+            .bind(id)
+            .bind(i32::from(leased))
+            .fetch_optional(&mut *tx)
+            .await?;
+            if id == sender {
+                birth = row.and_then(|(birth, live)| (live == 1).then_some(birth));
+            }
+        }
+        let Some(birth) = birth else {
+            sql::rollback(tx).await?;
+            return Ok(PeerWatchRetarget::Unavailable);
+        };
+        let pass = <crate::store::SqliteStorage>::pass_fence(&mut tx, sender, leased).await?;
+        if leased != matches!(pass, Pass::Open(_)) || matches!(pass, Pass::Refused) {
+            sql::rollback(tx).await?;
+            return Ok(PeerWatchRetarget::Unavailable);
+        }
+        let duplicate: Option<i64> = sql::query_scalar(
+            "SELECT started_at_ms FROM peer_watches \
                      WHERE sender=$1 AND target=$2 AND prompt=$3 AND generation=$4",
-                )
-                .bind(sender)
-                .bind(&watch.target)
-                .bind(&watch.prompt)
-                .bind(&watch.generation)
-                .fetch_optional(&mut *tx)
-                .await?;
-                let statement = if duplicate.is_some() {
-                    "DELETE FROM peer_watches WHERE sender=$1 AND target=$2 AND prompt=$3 \
+        )
+        .bind(sender)
+        .bind(&watch.target)
+        .bind(&watch.prompt)
+        .bind(&watch.generation)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let statement = if duplicate.is_some() {
+            "DELETE FROM peer_watches WHERE sender=$1 AND target=$2 AND prompt=$3 \
                      AND generation=$4 AND terminal IS NULL AND sender<>$5 AND $6=$6"
-                } else {
-                    "UPDATE peer_watches SET sender=$5, sender_created_at_ms=$6 \
+        } else {
+            "UPDATE peer_watches SET sender=$5, sender_created_at_ms=$6 \
                      WHERE sender=$1 AND target=$2 AND prompt=$3 AND generation=$4 \
                      AND terminal IS NULL"
-                };
-                let changed = sql::query(statement)
-                    .bind(&watch.sender)
-                    .bind(&watch.target)
-                    .bind(&watch.prompt)
-                    .bind(&watch.generation)
-                    .bind(sender)
-                    .bind(birth)
-                    .execute(&mut *tx)
-                    .await?
-                    .rows_affected();
-                <$storage>::fence_again(&mut tx, sender, pass).await?;
-                sql::commit(tx).await?;
-                Ok(match (changed, duplicate) {
-                    (0, _) => PeerWatchRetarget::Missing,
-                    (_, Some(_)) => PeerWatchRetarget::Duplicate,
-                    _ => PeerWatchRetarget::Moved {
-                        sender_created_at_ms: birth,
-                    },
-                })
-            }};
-        }
-        match &self.backend {
-            StorageBackend::Postgres(db) => retarget!(
-                crate::store::PostgresStorage,
-                &db.pool,
-                "BEGIN",
-                " FOR UPDATE",
-                "round(extract(epoch FROM created_at) * 1000)::bigint",
-                "deleted_at"
-            ),
-            StorageBackend::Sqlite(db) => retarget!(
-                crate::store::SqliteStorage,
-                &db.pool,
-                "BEGIN IMMEDIATE",
-                "",
-                "created_at_ms",
-                "deleted_at_ms"
-            ),
-        }
+        };
+        let changed = sql::query(statement)
+            .bind(&watch.sender)
+            .bind(&watch.target)
+            .bind(&watch.prompt)
+            .bind(&watch.generation)
+            .bind(sender)
+            .bind(birth)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        <crate::store::SqliteStorage>::fence_again(&mut tx, sender, pass).await?;
+        sql::commit(tx).await?;
+        Ok(match (changed, duplicate) {
+            (0, _) => PeerWatchRetarget::Missing,
+            (_, Some(_)) => PeerWatchRetarget::Duplicate,
+            _ => PeerWatchRetarget::Moved {
+                sender_created_at_ms: birth,
+            },
+        })
     }
 
     pub async fn insert_peer_watch(&self, watch: &PeerWatch) -> Result<()> {
         let _here = self.change_in_main::<WatchTables>().await?;
         // Bind both identities in the INSERT itself, before a retry or an
         // independent read could sample a replacement session.
-        macro_rules! insert {
-            ($db:expr, $birth:literal, $deleted:literal) => {
-                sql::query(concat!(
-                    "INSERT INTO peer_watches (sender,target,prompt,owner,kind,started_at_ms,generation,sender_created_at_ms,target_created_at_ms) ",
-                    "VALUES ($1,$2,$3,$4,$5,$6,$7, ",
-                    "(SELECT ", $birth, " FROM sessions WHERE id=$1 AND ", $deleted, " IS NULL), ",
-                    "(SELECT ", $birth, " FROM sessions WHERE id=$2 AND ", $deleted, " IS NULL)) ON CONFLICT DO NOTHING"
-                ))
-                    .bind(&watch.sender)
-                    .bind(&watch.target)
-                    .bind(&watch.prompt)
-                    .bind(&watch.owner)
-                    .bind(&watch.kind)
-                    .bind(watch.started_at_ms)
-                    .bind(&watch.generation)
-                    .execute(&$db.pool)
-                    .await?
-                    .rows_affected()
-            };
-        }
-        match &self.backend {
-            StorageBackend::Postgres(db) => insert!(
-                db,
-                "round(extract(epoch FROM created_at) * 1000)::bigint",
-                "deleted_at"
-            ),
-            StorageBackend::Sqlite(db) => insert!(db, "created_at_ms", "deleted_at_ms"),
-        };
+        sql::query("INSERT INTO peer_watches (sender,target,prompt,owner,kind,started_at_ms,generation,sender_created_at_ms,target_created_at_ms) \
+            VALUES ($1,$2,$3,$4,$5,$6,$7, (SELECT created_at_ms \
+            FROM sessions WHERE id=$1 AND deleted_at_ms IS NULL), (SELECT created_at_ms \
+            FROM sessions WHERE id=$2 AND deleted_at_ms IS NULL)) ON CONFLICT DO NOTHING")
+            .bind(&watch.sender)
+            .bind(&watch.target)
+            .bind(&watch.prompt)
+            .bind(&watch.owner)
+            .bind(&watch.kind)
+            .bind(watch.started_at_ms)
+            .bind(&watch.generation)
+            .execute(&self.sqlite().pool)
+            .await?
+            .rows_affected();
         Ok(())
     }
 
@@ -372,55 +315,27 @@ impl Store {
         &self,
         watch: &PeerWatch,
     ) -> Result<(Option<i64>, Option<i64>)> {
-        macro_rules! read {
-            ($db:expr, $birth:literal, $deleted:literal) => {
-                sql::query_as(concat!(
-                    "SELECT (SELECT ",
-                    $birth,
-                    " FROM sessions WHERE id=$1 AND ",
-                    $deleted,
-                    " IS NULL), ",
-                    "(SELECT ",
-                    $birth,
-                    " FROM sessions WHERE id=$2 AND ",
-                    $deleted,
-                    " IS NULL)"
-                ))
-                .bind(&watch.sender)
-                .bind(&watch.target)
-                .fetch_one(&$db.pool)
-                .await?
-            };
-        }
-        Ok(match &self.backend {
-            StorageBackend::Postgres(db) => read!(
-                db,
-                "round(extract(epoch FROM created_at) * 1000)::bigint",
-                "deleted_at"
-            ),
-            StorageBackend::Sqlite(db) => read!(db, "created_at_ms", "deleted_at_ms"),
-        })
+        Ok(sql::query_as(
+            "SELECT (SELECT created_at_ms FROM sessions WHERE id=$1 AND deleted_at_ms IS NULL), \
+            (SELECT created_at_ms FROM sessions WHERE id=$2 AND deleted_at_ms IS NULL)",
+        )
+        .bind(&watch.sender)
+        .bind(&watch.target)
+        .fetch_one(&self.sqlite().pool)
+        .await?)
     }
 
     pub async fn delete_peer_watch(&self, watch: &PeerWatch) -> Result<()> {
         let _here = self.change_in_main::<WatchTables>().await?;
         let sql = "DELETE FROM peer_watches WHERE sender=$1 AND target=$2 AND prompt=$3 AND generation=$4";
-        macro_rules! remove {
-            ($db:expr) => {
-                sql::query(sql)
-                    .bind(&watch.sender)
-                    .bind(&watch.target)
-                    .bind(&watch.prompt)
-                    .bind(&watch.generation)
-                    .execute(&$db.pool)
-                    .await?
-                    .rows_affected()
-            };
-        }
-        match &self.backend {
-            StorageBackend::Postgres(db) => remove!(db),
-            StorageBackend::Sqlite(db) => remove!(db),
-        };
+        sql::query(sql)
+            .bind(&watch.sender)
+            .bind(&watch.target)
+            .bind(&watch.prompt)
+            .bind(&watch.generation)
+            .execute(&self.sqlite().pool)
+            .await?
+            .rows_affected();
         Ok(())
     }
 
@@ -440,41 +355,24 @@ impl Store {
             return home.read::<WatchTables, _>(read).await;
         }
         let sql = "SELECT 1 FROM peer_watches WHERE sender=$1 AND target=$2 AND prompt=$3 AND generation=$4";
-        macro_rules! exists {
-            ($db:expr) => {
-                sql::query_scalar::<_, i32>(sql)
-                    .bind(sender)
-                    .bind(target)
-                    .bind(prompt)
-                    .bind(generation)
-                    .fetch_optional(&$db.pool)
-                    .await?
-            };
-        }
-        Ok(match &self.backend {
-            StorageBackend::Postgres(db) => exists!(db),
-            StorageBackend::Sqlite(db) => exists!(db),
-        }
-        .is_some())
+        Ok((sql::query_scalar::<_, i32>(sql)
+            .bind(sender)
+            .bind(target)
+            .bind(prompt)
+            .bind(generation)
+            .fetch_optional(&self.sqlite().pool)
+            .await?)
+            .is_some())
     }
 
     /// Whether the session is soft-deleted (or no longer exists): it can never
     /// consume a notice again.
     pub async fn session_soft_deleted(&self, session_id: &str) -> Result<bool> {
-        let live: Option<String> = match &self.backend {
-            StorageBackend::Postgres(db) => {
-                sql::query_scalar("SELECT id FROM sessions WHERE id = $1 AND deleted_at IS NULL")
-                    .bind(session_id)
-                    .fetch_optional(&db.pool)
-                    .await?
-            }
-            StorageBackend::Sqlite(db) => {
-                sql::query_scalar("SELECT id FROM sessions WHERE id = $1 AND deleted_at_ms IS NULL")
-                    .bind(session_id)
-                    .fetch_optional(&db.pool)
-                    .await?
-            }
-        };
+        let live: Option<String> =
+            sql::query_scalar("SELECT id FROM sessions WHERE id = $1 AND deleted_at_ms IS NULL")
+                .bind(session_id)
+                .fetch_optional(&self.sqlite().pool)
+                .await?;
         Ok(live.is_none())
     }
 
@@ -492,22 +390,14 @@ impl Store {
 
     async fn update_peer_watch(&self, watch: &PeerWatch, sql: &str, value: &str) -> Result<()> {
         let _here = self.change_in_main::<WatchTables>().await?;
-        macro_rules! update {
-            ($db:expr) => {{
-                sql::query(sql)
-                    .bind(&watch.sender)
-                    .bind(&watch.target)
-                    .bind(&watch.prompt)
-                    .bind(&watch.generation)
-                    .bind(value)
-                    .execute(&$db.pool)
-                    .await?;
-            }};
-        }
-        match &self.backend {
-            StorageBackend::Postgres(db) => update!(db),
-            StorageBackend::Sqlite(db) => update!(db),
-        }
+        sql::query(sql)
+            .bind(&watch.sender)
+            .bind(&watch.target)
+            .bind(&watch.prompt)
+            .bind(&watch.generation)
+            .bind(value)
+            .execute(&self.sqlite().pool)
+            .await?;
         Ok(())
     }
 
@@ -588,20 +478,12 @@ impl Store {
         let origin = serde_json::to_string(&DeliveryOrigin::cowboy("session_notice"))?;
         let query = "SELECT dispatched_at_ms, CAST(undelivered_retired AS BIGINT) \
                      FROM prompt_dispatches WHERE session_id = $1 AND cmid = $2 AND origin = $3";
-        macro_rules! dispatched {
-            ($db:expr) => {
-                sql::query_as(query)
-                    .bind(session)
-                    .bind(cmid)
-                    .bind(origin)
-                    .fetch_optional(&$db.pool)
-                    .await?
-            };
-        }
-        let found: Option<(i64, i64)> = match &self.backend {
-            StorageBackend::Postgres(db) => dispatched!(db),
-            StorageBackend::Sqlite(db) => dispatched!(db),
-        };
+        let found: Option<(i64, i64)> = sql::query_as(query)
+            .bind(session)
+            .bind(cmid)
+            .bind(origin)
+            .fetch_optional(&self.sqlite().pool)
+            .await?;
         Ok(found.map(|(at_ms, returned)| (at_ms, returned != 0)))
     }
 
@@ -640,19 +522,13 @@ impl Store {
         if self.notices_tell_themselves().await? {
             return Ok(Vec::new());
         }
-        Ok(match &self.backend {
-            StorageBackend::Postgres(db) => sql::query_as(OPEN).fetch_all(&db.pool).await?,
-            StorageBackend::Sqlite(db) => sql::query_as(OPEN).fetch_all(&db.pool).await?,
-        })
+        Ok(sql::query_as(OPEN).fetch_all(&self.sqlite().pool).await?)
     }
 
     /// Those of every Controller, the oldest first.
     pub(in crate::store) async fn peer_watches(&self) -> Result<Vec<PeerWatch>> {
         let sql = "SELECT sender,target,prompt,owner,kind,started_at_ms,generation,sender_created_at_ms,target_created_at_ms,terminal,reminders FROM peer_watches ORDER BY started_at_ms,sender,target,prompt,generation";
-        Ok(match &self.backend {
-            StorageBackend::Postgres(db) => sql::query_as(sql).fetch_all(&db.pool).await?,
-            StorageBackend::Sqlite(db) => sql::query_as(sql).fetch_all(&db.pool).await?,
-        })
+        Ok(sql::query_as(sql).fetch_all(&self.sqlite().pool).await?)
     }
 }
 
