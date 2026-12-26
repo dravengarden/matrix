@@ -1,7 +1,9 @@
 //! What is left of a session in the main Store once its queue is with an actor,
 //! without the binding of its worker (`session_binding`). Every field is listed
-//! once, with the group that has one writer in the ledger later ([`rows`]). Nothing
-//! writes these groups to a ledger yet.
+//! once, with the group that has one writer in the ledger later ([`rows`]). The receipts
+//! of a fork and of a context (`session_fork:`, `session_context:`) are not here: they
+//! move in the same commits as rows of their own. Nothing writes these groups to a
+//! ledger yet.
 
 use std::collections::BTreeMap;
 
@@ -50,6 +52,9 @@ pub const SETTINGS: &[&str] = &[
     keys::SESSION_CREATED_BY_PREFIX,
     keys::SESSION_DELIVERY_POLICY_PREFIX,
     keys::SESSION_HANDOFF_RESUMED_PREFIX,
+    // No prompt is in flight any more. What is left are the receipts of output that was
+    // saved after a crash, so that none of it is stored twice.
+    keys::SESSION_IN_FLIGHT_PROMPTS_PREFIX,
     keys::SESSION_MCP_DEFAULT_PREFIX,
     keys::SESSION_OWNER_TURN_LOST_PREFIX,
     keys::SESSION_PROVIDER_AUTO_UPDATE_PREFIX,

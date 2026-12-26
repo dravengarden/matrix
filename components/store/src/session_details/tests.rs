@@ -41,6 +41,18 @@ const SETTINGS_ELSEWHERE: &[&str] = &[
     "transcript_ledger:restore:",
 ];
 
+/// Settings that the queue takes along only when nothing is open, and that keep a value
+/// afterwards. None of them is one of the details.
+const KEPT_ELSEWHERE: &[&str] = &[
+    // The receipts of a fork and of a context. They move with this part and in its
+    // commits, but as rows of their own (`core::session_continuation::home`).
+    keys::SESSION_FORK_PREFIX,
+    keys::SESSION_CONTEXT_PREFIX,
+    // They say where the transcript and the session are, and stay for the way back.
+    "transcript_ledger:session:",
+    MARK,
+];
+
 fn ledger(directory: &std::path::Path) -> HomeWriter {
     let evidence = RecoveryEvidence {
         deleted: &[],
@@ -98,7 +110,7 @@ fn every_column_that_does_not_move_with_the_queue_is_in_one_list() {
 #[test]
 fn every_setting_that_does_not_move_with_the_queue_is_in_one_list() {
     let all = session_import::SETTINGS.iter();
-    let stays: Vec<_> = all
+    let mut stays: Vec<_> = all
         .filter(|(_, setting)| matches!(setting, Setting::Stays))
         .map(|(name, _)| *name)
         .collect();
@@ -109,9 +121,37 @@ fn every_setting_that_does_not_move_with_the_queue_is_in_one_list() {
         .filter(|name| *name != keys::SESSION_PROVIDER_RELOAD_ROLLBACK_PREFIX)
         .collect();
     assert!(binding.len() < session_binding::SETTINGS.len());
+    // The queue has the prompts of this one, so that only its receipts are left here.
+    let receipts = keys::SESSION_IN_FLIGHT_PROMPTS_PREFIX;
+    assert!(SETTINGS.contains(&receipts));
+    stays.push(receipts);
     let lists = [SETTINGS, &binding, SETTINGS_ELSEWHERE];
     assert_eq!(sorted(&stays), sorted(lists.into_iter().flatten()));
     assert!(!stays.contains(&MARK));
+
+    // One value for each way in which something is over. Nothing else passes with one.
+    let over = [
+        json!({"state": "forked"}),
+        json!({"delivery": {"state": "accepted"}, "revision": 1}),
+        json!({"state": "moving"}),
+        json!("moved"),
+        json!({"prompts": [], "seen_receipts": ["worker:epoch-1:42"]}),
+        json!(["x"]),
+        json!(true),
+        json!(1),
+    ];
+    let all = session_import::SETTINGS.iter();
+    let kept: Vec<_> = all
+        .filter(|(_, setting)| match setting {
+            Setting::Settled(check) => over.iter().any(|value| check(value).is_none()),
+            _ => false,
+        })
+        .map(|(name, _)| *name)
+        .collect();
+    assert_eq!(
+        sorted(&kept),
+        sorted(KEPT_ELSEWHERE.iter().chain(&[receipts]))
+    );
 }
 
 #[tokio::test]
