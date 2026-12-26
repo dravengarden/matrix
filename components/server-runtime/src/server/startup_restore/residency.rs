@@ -33,6 +33,13 @@ fn add_setting_pins(hub: &Hub, pins: &mut HashSet<String>) {
             .iter()
             .find_map(|prefix| key.strip_prefix(prefix))
         {
+            // After a restore every session has one of these, and nothing runs in it.
+            if value
+                .as_str()
+                .is_some_and(crate::store::session_marks::delivery_hold::is_restore_hold)
+            {
+                continue;
+            }
             pins.insert(id.to_owned());
         }
         // A bounded replay receipt is historical evidence, not active work.
