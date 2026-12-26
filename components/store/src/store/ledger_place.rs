@@ -39,11 +39,11 @@ pub(in crate::store) use together_back::{Back, Table, with};
 /// domain. No user has such an ID.
 pub(in crate::store) const MARKS: &str = "matrix.moved";
 /// The owner is always `MARKS`: no receipt of an operation is written here.
-const PUT_MARK: &str = "INSERT INTO agent_api_operations \
+pub(in crate::store) const PUT_MARK: &str = "INSERT INTO agent_api_operations \
     (owner_user_id,parent_session_id,operation_id,request_hash,created_at_ms) \
     VALUES ($1,'',$2,$3,0) ON CONFLICT (owner_user_id,parent_session_id,operation_id) \
     DO UPDATE SET request_hash=excluded.request_hash";
-const DROP_MARK: &str = "DELETE FROM agent_api_operations \
+pub(in crate::store) const DROP_MARK: &str = "DELETE FROM agent_api_operations \
     WHERE owner_user_id=$1 AND parent_session_id='' AND operation_id=$2";
 /// The ledger tells whether the move, or the way back, has happened.
 pub(in crate::store) const MOVING: &str = "moving";
@@ -399,6 +399,8 @@ pub(in crate::store) struct Places {
     /// one, see `account_controls::Deciding`.
     pub(super) hold_changes: tokio::sync::RwLock<()>,
     pub(super) catalog: super::agents::home::place::Catalog,
+    pub(super) supply: Place<super::supply::home::Supply>,
+    pub(super) portolan: Place<super::supply::home::Portolan>,
     pub(super) pins: super::session_pinned_docs::home::PinPlace,
     pub(super) notices: super::notices::start::Notices,
     pub(super) watches: Place<super::notices::watches::WatchTables>,
