@@ -291,6 +291,8 @@ fn restore_before_first_import_requires_a_review_of_absence() -> Result<()> {
         screen::read(&resumed.db, "one", &first)?.as_deref(),
         Some(OLD)
     );
+    let next = update(&mut resumed, &first)?;
+    assert_eq!(screen::inspect(&resumed.db, "one")?.generation, next);
     assert!(
         resumed
             .core(|tx| screen::accept(tx, "one", &shown))
@@ -667,12 +669,7 @@ fn changed_content_conflicts_and_later_changes_do_not_replace_receipts() -> Resu
     Ok(())
 }
 
-// The first successful turn in the unsigned Pack replay, through the host.
-#[test]
-fn first_screen_proposal_and_shape_pin() -> Result<()> {
-    let root = tempdir()?;
-    let mut home = seed(root.path())?;
-    let empty = home.core(|tx| screen::forward(tx, "two", "forward", None))?;
+fn first_put(home: &mut HomeWriter, empty: &str) -> Result<()> {
     let command = PreferenceChange {
         scope: "about".into(),
         expected_revision: 0,
@@ -684,7 +681,7 @@ fn first_screen_proposal_and_shape_pin() -> Result<()> {
             tx,
             "two",
             "update",
-            &empty,
+            empty,
             &command,
             Authority::default(),
             &proposal,
@@ -693,6 +690,54 @@ fn first_screen_proposal_and_shape_pin() -> Result<()> {
     assert_eq!(receipt.revision, Some(1));
     let body = screen::read(&home.db, "two", &receipt.generation)?.unwrap();
     assert_eq!(serde_json::from_str::<Value>(&body)?, proposal);
+    Ok(())
+}
+
+#[test]
+fn a_new_owner_can_import_and_put_after_review_of_the_restored_home() -> Result<()> {
+    let root = tempdir()?;
+    let copy = tempdir()?;
+    let home = seed(root.path())?;
+    home.checkpoints()
+        .backup()?
+        .vacuum_into(&copy.path().join("home.sqlite3"))?;
+    let mut stale = restored(copy.path(), home.epoch()?)?;
+    let epoch = crate::file_origin::recorded_restore(&stale.db)?.unwrap();
+    assert!(
+        rows::facts(&stale.db, "two", "about", None)?
+            .document
+            .is_none()
+    );
+    assert!(
+        stale
+            .core(|tx| screen::forward(tx, "two", "forward", None))
+            .is_err()
+    );
+    let shown = screen::inspect(&stale.db, "two")?;
+    assert!(shown.in_doubt && !shown.active);
+    stale.core(|tx| screen::accept(tx, "two", &shown))?;
+    let empty = stale.core(|tx| screen::forward(tx, "two", "forward", Some(&shown.generation)))?;
+    assert!(screen::read(&stale.db, "two", &empty)?.is_none());
+    first_put(&mut stale, &empty)?;
+    let stored: i64 = stale.db.query_row(
+        "SELECT restored FROM core_records_heads WHERE component='screen-preferences' AND owner='two'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(stored, epoch);
+    let current = screen::inspect(&stale.db, "two")?;
+    assert!(current.active && !current.in_doubt);
+    assert_eq!(current.last_operation.as_deref(), Some("update"));
+    Ok(())
+}
+
+// The first successful turn in the unsigned Pack replay, through the host.
+#[test]
+fn first_screen_proposal_and_shape_pin() -> Result<()> {
+    let root = tempdir()?;
+    let mut home = seed(root.path())?;
+    let empty = home.core(|tx| screen::forward(tx, "two", "forward", None))?;
+    first_put(&mut home, &empty)?;
     let shape: String = home.db.query_row(
         "SELECT shape FROM core_records_rows WHERE owner='two'",
         [],
