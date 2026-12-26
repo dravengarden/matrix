@@ -68,6 +68,8 @@ trait Controller: Sized {
     async fn store_overdue_wakeup(&self, session: &str, text: &str);
     /// A wakeup and a scheduled draft of the session, both due at `at_ms`.
     async fn set_timers(&self, session: &str, at_ms: i64);
+    /// Both fired prompts are parked in the queue, with no dispatch in progress.
+    fn timers_queued(&self, session: &str) -> bool;
     /// Move the session to the Trash, or restore it, and store that.
     async fn trash(&self, session: &str, trashed: bool);
     /// The owner completes a new sign-in to the account.

@@ -596,6 +596,25 @@ impl Controller for HubController {
         );
     }
 
+    fn timers_queued(&self, session: &str) -> bool {
+        // Firing removes the draft before its dispatch has necessarily returned.
+        // The stored rows alone may also lag the live queue.
+        let hub = &self.fixture.state.hub;
+        let info = hub.session_info(session).unwrap();
+        if info.queue_count != 2
+            || info.drafts_count != 0
+            || info.meta.status == Status::Busy
+            || hub.session_has_in_flight_prompt(session)
+        {
+            return false;
+        }
+        let (queue, drafts) = hub.queue_and_drafts(session, |_| true).unwrap();
+        drafts.is_empty()
+            && queue.len() == 2
+            && queue.iter().any(|row| row.text == "wakeup")
+            && queue.iter().any(|row| row.text == "scheduled draft")
+    }
+
     async fn trash(&self, session: &str, trashed: bool) {
         let hub = &self.fixture.state.hub;
         let actor = crate::session_folders::FolderActor::local();
@@ -861,4 +880,53 @@ impl Controller for HubController {
             }
         }
     }
+}
+
+#[tokio::test]
+async fn a_firing_draft_is_not_yet_queued_for_trash() {
+    use super::moved_session::until;
+
+    let directory = tempfile::tempdir().unwrap();
+    let (machine, gate) = (Machine::default(), Gate::default());
+    gate.open(false);
+    let controller = HubController::start_held(directory.path(), &machine, None, &gate).await;
+    let session = "claude";
+    controller.add_session(session).await;
+    machine.drop_connection();
+    let hub = controller.hub();
+    // Force the draft to leave first and hold it before the dispatcher.
+    hub.schedule_draft(
+        session,
+        None,
+        Some("claude-draft-1".into()),
+        "scheduled draft".into(),
+        Vec::new(),
+        1,
+        crate::core::Delivery::Back,
+        &RequestCaller::Person,
+    );
+    until("draft left", async || !gate.all_left().is_empty()).await;
+    controller.store_overdue_wakeup(session, "wakeup").await;
+    hub.rearm_wakeup(session, 1, "wakeup".into());
+    until("wakeup queued", async || {
+        controller.seen(session, "wakeup").0 == 1
+    })
+    .await;
+
+    // The old precondition is true while Trash must still refuse.
+    assert_eq!(controller.drafts(session), 0);
+    assert!(machine.delivered().is_empty());
+    assert!(hub.session_has_in_flight_prompt(session));
+    assert!(!controller.timers_queued(session));
+    let actor = crate::session_folders::FolderActor::local();
+    let error = hub
+        .trash_items(&actor, &[], &[session.into()], 1)
+        .unwrap_err();
+    assert!(error.contains("is working"), "{error}");
+
+    gate.open(true);
+    cases::wait_for_queued_timers(&controller, session).await;
+    assert!(machine.delivered().is_empty());
+    controller.trash(session, true).await;
+    controller.end(End::Crash).await;
 }

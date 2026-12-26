@@ -250,16 +250,7 @@ pub(super) async fn prompts_queued_before_the_trash_are_not_sent_after_the_resto
     machine.drop_connection();
     let due = chrono::Utc::now().timestamp_millis() + 200;
     controller.set_timers("claude", due).await;
-    for _ in 0..500 {
-        let [waits, _, _] = <[usize; 3]>::from(controller.seen("claude", "wakeup"));
-        if waits == 1 && controller.drafts("claude") == 0 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    let [waits, _, _] = <[usize; 3]>::from(controller.seen("claude", "wakeup"));
-    let both = (waits, controller.drafts("claude"));
-    assert_eq!(both, (1, 0), "both have fired and wait in the queue");
+    wait_for_queued_timers(&controller, "claude").await;
     assert_eq!(machine.delivered().len(), 0);
     controller.trash("claude", true).await;
     controller.trash("claude", false).await;
@@ -274,6 +265,16 @@ pub(super) async fn prompts_queued_before_the_trash_are_not_sent_after_the_resto
     reached(&controller, &machine, 1).await;
     assert_eq!(machine.settled().await[0].text, "go on");
     assert_eq!(machine.delivered().len(), 1);
+}
+
+pub(super) async fn wait_for_queued_timers(controller: &impl Controller, session: &str) {
+    super::moved_session::until("both timers queued", async || {
+        controller.timers_queued(session)
+    })
+    .await;
+    let [waits, _, _] = <[usize; 3]>::from(controller.seen(session, "wakeup"));
+    let both = (waits, controller.drafts(session));
+    assert_eq!(both, (1, 0), "both have fired and wait in the queue");
 }
 
 const HELD: [&str; 4] = ["claude-0", "claude-1", "claude-2", "claude-3"];
