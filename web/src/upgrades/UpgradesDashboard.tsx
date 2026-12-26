@@ -281,6 +281,12 @@ export function UpgradesDashboardView({
                     : "No snapshot available"}
             </Text>
           </div>
+          {c.report?.rules && (
+            <Text role="caption" tone="secondary">
+              Rules v{c.report.rules.number} · {c.report.rules.commit} · active for{" "}
+              {Math.floor(c.report.rules.age_ms / 1000)} s at last refresh
+            </Text>
+          )}
         </Stack>
         {c.report && <OverviewNotices report={c.report} handoff={c.handoff} compact={compact} />}
         <UpgradeTabs

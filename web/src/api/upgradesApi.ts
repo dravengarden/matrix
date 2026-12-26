@@ -212,6 +212,13 @@ export interface ServiceOverview {
 export interface UpgradeOverview {
   schema: "cowboy.upgrade-overview/v1";
   generated_at_ms: number;
+  rules?: {
+    number: number;
+    commit: string;
+    generation: number;
+    switched_at_ms: number;
+    age_ms: number;
+  };
   service: ServiceOverview;
   summary: DriftSummary & {
     machines_total: number;
@@ -458,11 +465,28 @@ function service(value: unknown): boolean {
   );
 }
 
+function rules(value: unknown): boolean {
+  return (
+    record(value) &&
+    typeof value.commit === "string" &&
+    /^[a-f0-9]{40}$/.test(value.commit) &&
+    fields(
+      value,
+      "number generation switched_at_ms",
+      (n) => typeof n === "number" && Number.isSafeInteger(n) && n > 0,
+    ) &&
+    typeof value.age_ms === "number" &&
+    Number.isSafeInteger(value.age_ms) &&
+    value.age_ms >= 0
+  );
+}
+
 function fullOverview(value: unknown): value is UpgradeOverview {
   return (
     record(value) &&
     value.schema === "cowboy.upgrade-overview/v1" &&
     number(value.generated_at_ms) &&
+    optional(rules)(value.rules) &&
     service(value.service) &&
     summary(value.summary) &&
     fields(

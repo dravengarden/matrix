@@ -139,3 +139,19 @@ test("busy view keeps the previous snapshot and offers a retry even on first loa
   assert.doesNotMatch(first, /Waiting for fleet evidence|previous snapshot/);
   assert.match(first, /aria-label="Refresh upgrades"/);
 });
+
+test("only signed snapshots show the rule version, full commit and age", () => {
+  const report = upgradeOverviewFixture();
+  report.rules = {
+    number: 7,
+    commit: "a".repeat(40),
+    generation: 9,
+    switched_at_ms: 100,
+    age_ms: 42123,
+  };
+  for (const compact of [false, true]) {
+    assert.doesNotMatch(render("fleet", compact), /Rules v/);
+    const page = render("fleet", compact, { report });
+    assert.match(page, /Rules v7 · a{40} · active for 42 s at last refresh/);
+  }
+});
