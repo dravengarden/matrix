@@ -36,7 +36,7 @@ pub use retention::{
     EVAL_DAY_MS, EVAL_HOUR_MS, EVAL_PRUNE_BATCH, EvalAccountWindow, eval_day_start,
 };
 
-pub(super) use sqlite::{durable_sqlite_path, evals_path, migrate_evals_sqlite};
+pub(super) use sqlite::durable_sqlite_path;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[repr(u8)]

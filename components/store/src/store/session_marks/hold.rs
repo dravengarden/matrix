@@ -112,7 +112,7 @@ impl Store {
     }
 
     async fn store_hold(&self, hold: Option<&Hold>) -> Result<()> {
-        let db = self.marks_in()?;
+        let db = self.sqlite();
         let query = match hold {
             Some(hold) => sql::query(
                 "INSERT INTO settings (key, value) VALUES ($1, $2) \
@@ -170,7 +170,7 @@ impl Store {
     /// # Errors
     /// When the main Store cannot be read.
     pub async fn show_hold(&self) -> Result<Value> {
-        let db = self.marks_in()?;
+        let db = self.sqlite();
         let (sessions, queued): (i64, i64) = sql::query_as(
             "SELECT count(*), coalesce(sum(queue <> '[]'), 0) \
              FROM sessions WHERE deleted_at_ms IS NULL",

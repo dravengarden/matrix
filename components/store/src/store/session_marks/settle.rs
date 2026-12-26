@@ -177,7 +177,7 @@ async fn put(db: &mut sqlx::SqliteConnection, key: &str, value: &str) -> Result<
 
 impl Store {
     async fn in_main_store(&self, session: &str) -> Result<Value> {
-        let db = &self.marks_in()?.pool;
+        let db = &self.sqlite().pool;
         let row: Option<(i64, i64, String)> = sql::query_as(
             "SELECT json_array_length(queue), json_array_length(drafts), status \
              FROM sessions WHERE id=$1 AND deleted_at_ms IS NULL",
@@ -240,7 +240,7 @@ impl Store {
         sql::query("DELETE FROM settings WHERE key = $1 AND value = $2")
             .bind(format!("{PAUSE}{session}"))
             .bind(request)
-            .execute(&self.marks_in()?.pool)
+            .execute(&self.sqlite().pool)
             .await?;
         Ok(())
     }
@@ -354,7 +354,7 @@ impl Store {
         faults::hit("after the settled owner")?;
         let at_ms = now_ms();
         let decision = json!({"at_ms": at_ms, "by": by, "kept": keep, "seen": seen});
-        let mut tx = begin(self.marks_in()?).await?;
+        let mut tx = begin(self.sqlite()).await?;
         write_mark(&mut tx, session, mark.as_ref()).await?;
         let mut settings = vec![(format!("{DECISION}{session}:{at_ms}"), decision.to_string())];
         if keep == Side::Hub {

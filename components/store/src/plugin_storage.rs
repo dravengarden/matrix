@@ -17,7 +17,7 @@ use anyhow::{Context as _, Result, ensure};
 use sha2::{Digest as _, Sha256};
 
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
-use sqlx::{Executor as _, Row as _, SqlitePool};
+use sqlx::{Row as _, SqlitePool};
 
 use crate::plugin_dir::PluginDir;
 use crate::plugin_host::{

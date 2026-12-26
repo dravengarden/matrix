@@ -42,9 +42,6 @@ impl Kinds {
         Ok(if moved { Self::Rest } else { Self::All })
     }
 
-    /// Only a SQLite Store has a ledger beside it.
-    #[allow(clippy::unused_async)] // The macro awaits either.
-
     fn has(self, kind: NoticeKind) -> bool {
         self == Self::All || !moves(kind)
     }

@@ -247,7 +247,7 @@ async fn sqlite_tables(destination: &mut SqliteConnection) -> Result<BTreeSet<St
     )
     .fetch_all(destination)
     .await
-    .context("listing SQLite Cowboy tables")?;
+    .context("listing SQLite tables")?;
     Ok(rows.into_iter().collect())
 }
 fn require_tables(

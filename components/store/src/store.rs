@@ -32,7 +32,6 @@ use std::time::Duration;
 use anyhow::{Context as _, Result};
 use base64::Engine as _;
 use chrono::Utc;
-use sqlx::Row as _;
 
 macro_rules! dispatch_storage {
     ($store:expr, $method:ident($($argument:expr),* $(,)?)) => {

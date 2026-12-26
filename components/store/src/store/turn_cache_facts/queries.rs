@@ -24,7 +24,7 @@ mod window;
 use numeric::{clamp_safe_json_tokens, combine_limbs, ratio, to_u64};
 use transactions::{begin_read_tx_sqlite, begin_write_tx_sqlite};
 
-use turns::{ended, missing};
+use turns::ended;
 use window::Window;
 
 use super::{
