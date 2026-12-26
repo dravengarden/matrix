@@ -1,7 +1,7 @@
 //! The same for a session with an actor: a prompt that a worker accepted and never
 //! showed, and a late echo.
 use super::{
-    evidence::{listen, look, settle, shown, text},
+    evidence::{Told, listen, look, settle, shown, text},
     renamed::take,
     *,
 };
@@ -11,12 +11,18 @@ use crate::{
 };
 
 async fn begun(directory: &Path, machine: &Machine) -> Actors {
-    let (mut actors, told) = shown(directory, machine).await;
+    let (mut actors, told) = begun_unheard(directory, machine).await;
+    listen(&mut actors, told);
+    actors
+}
+
+/// Nobody brings the actor what the Hub reports until somebody listens.
+async fn begun_unheard(directory: &Path, machine: &Machine) -> (Actors, Told) {
+    let (actors, told) = shown(directory, machine).await;
     actors.add_session("s").await;
     (actors.hub.hub()).mark_session("s", crate::core::SessionMark::Moved);
     maintain(&actors);
-    listen(&mut actors, told);
-    actors
+    (actors, told)
 }
 
 pub(super) fn kept(actors: &Actors) -> Vec<(Kind, Option<String>)> {
@@ -72,6 +78,22 @@ async fn a_prompt_whose_worker_is_gone_becomes_one_draft_unless_the_agent_showed
     }
 }
 
+/// Nobody finds the prompt that was sent.
+async fn lose_trace(actors: &Actors) {
+    let epoch = state(&actors.host, "s").sent.unwrap().epoch;
+    let absent = actors.hub.hub().actor_view("s").unwrap().way.unwrap();
+    let absent = absent.sought;
+    let gone = decide(
+        Rule::NoTrace {
+            epoch,
+            own: absent.clone(),
+            absent,
+        },
+        None,
+    );
+    give(&actors.host, "s", "gone", &gone).await;
+}
+
 /// Nobody could tell whether the prompt arrived, and its draft was made too early.
 /// The echo proves that the agent has the prompt, also to a later process.
 #[tokio::test]
@@ -83,26 +105,9 @@ async fn a_late_echo_takes_back_the_draft_that_nobody_changed() {
         give(&actors.host, "s", "work", &submit("a")).await;
         actors.stage("s", Some(Stage::Delivered)).await;
         machine.settled().await;
-        let epoch = state(&actors.host, "s").sent.unwrap().epoch;
-        let absent = actors.hub.hub().actor_view("s").unwrap().way.unwrap();
-        let absent = absent.sought;
-        let gone = decide(
-            Rule::NoTrace {
-                epoch,
-                own: absent.clone(),
-                absent,
-            },
-            None,
-        );
-        give(&actors.host, "s", "gone", &gone).await;
-        let id = state(&actors.host, "s").drafts[0].id.clone();
+        lose_trace(&actors).await;
         if edited {
-            let edit = Rule::EditDraft {
-                id,
-                text: crate::matrix_session_rules::session::Text::Given,
-                by: Origin::Owner,
-            };
-            give(&actors.host, "s", "edit", &decide(edit, Some("better"))).await;
+            edit(&actors).await;
         }
         if restarted {
             let before = kept(&actors);
@@ -170,6 +175,16 @@ pub(super) async fn working(
     machine: &Machine,
     claude: bool,
 ) -> (Actors, Evidence) {
+    let (mut actors, told, evidence) = working_unheard(directory, machine, claude).await;
+    listen(&mut actors, told);
+    (actors, evidence)
+}
+
+async fn working_unheard(
+    directory: &Path,
+    machine: &Machine,
+    claude: bool,
+) -> (Actors, Told, Evidence) {
     let (mut actors, told) = shown(directory, machine).await;
     if claude {
         actors.hub.start_without_gap();
@@ -181,14 +196,118 @@ pub(super) async fn working(
     begin(&actors.host, "s").await;
     (actors.hub.hub()).mark_session("s", crate::core::SessionMark::Moved);
     maintain(&actors);
-    listen(&mut actors, told);
     let mut evidence = Evidence::default();
     while look(&actors, &mut evidence).await {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     give(&actors.host, "s", "work", &submit("a")).await;
     actors.stage("s", Some(Stage::Delivered)).await;
-    (actors, evidence)
+    (actors, told, evidence)
+}
+
+async fn until_echoed(actors: &Actors, machine: &Machine) {
+    for _ in 0..3_000 {
+        if actors.hub.hub().is_cmid_already_echoed("s", "a") && machine.unread("s") == 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("no echo: {}", actors.hub.explain().await);
+}
+
+/// Until the draft is gone, or somebody would have taken it back.
+async fn look_until(actors: &Actors, evidence: &mut Evidence, expected: &[(Kind, Option<String>)]) {
+    for _ in 0..40 {
+        look(actors, evidence).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        if expected.is_empty() && kept(actors).is_empty() {
+            return;
+        }
+    }
+    assert_eq!(kept(actors), expected);
+}
+
+async fn edit(actors: &Actors) {
+    let edit = Rule::EditDraft {
+        id: state(&actors.host, "s").drafts[0].id.clone(),
+        text: crate::matrix_session_rules::session::Text::Given,
+        by: Origin::Owner,
+    };
+    give(&actors.host, "s", "edit", &decide(edit, Some("better"))).await;
+}
+
+/// Storing the draft takes so long that nobody waits for it any more, and the echo
+/// comes meanwhile.
+#[tokio::test]
+async fn an_echo_before_the_draft_is_stored_takes_it_back() {
+    for claude in [true, false] {
+        for edited in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let machine = Machine::default();
+            let (mut actors, told, mut evidence) =
+                working_unheard(directory.path(), &machine, claude).await;
+            actors.hub.disconnect();
+            machine.part_worker("s");
+            actors.hub.reconnect(&machine).await;
+            let gave_up = async {
+                loop {
+                    let began = std::time::Instant::now();
+                    look(&actors, &mut evidence).await;
+                    if began.elapsed() >= Duration::from_secs(10) {
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            };
+            let limit = Duration::from_secs(90);
+            tokio::time::timeout(limit, gave_up).await.unwrap();
+            machine.rejoin_worker("s");
+            machine.echo("s", "a", "a");
+            until_echoed(&actors, &machine).await;
+            assert_eq!(kept(&actors), []);
+            listen(&mut actors, told);
+            until_kept(&actors, &[(Kind::Recovery, Some("a".to_owned()))]).await;
+            if edited {
+                edit(&actors).await;
+            }
+            let better = vec![(Kind::Recovery, Some("better".to_owned()))];
+            let expected = if edited { better } else { Vec::new() };
+            look_until(&actors, &mut evidence, &expected).await;
+            assert_eq!(machine.settled().await.len(), 1, "sent again");
+            actors.end(End::Release).await;
+        }
+    }
+}
+
+/// The Controller ends after the echo is stored and before its actor hears of it.
+#[tokio::test]
+async fn an_echo_that_the_actor_did_not_hear_of_takes_the_draft_back_after_a_restart() {
+    for edited in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let machine = Machine::default();
+        let (actors, told) = begun_unheard(directory.path(), &machine).await;
+        give(&actors.host, "s", "work", &submit("a")).await;
+        actors.stage("s", Some(Stage::Delivered)).await;
+        machine.settled().await;
+        lose_trace(&actors).await;
+        machine.echo("s", "a", "a");
+        until_echoed(&actors, &machine).await;
+        if edited {
+            edit(&actors).await;
+        }
+        let before = kept(&actors);
+        assert_eq!(before.len(), 1);
+        drop(told);
+        actors.end(End::Crash).await;
+        let (mut actors, told) = shown(directory.path(), &machine).await;
+        maintain(&actors);
+        listen(&mut actors, told);
+        assert_eq!(kept(&actors), before, "edited {edited}");
+        let expected = if edited { before } else { Vec::new() };
+        look_until(&actors, &mut Evidence::default(), &expected).await;
+        assert_eq!(machine.settled().await.len(), 1, "sent again");
+        actors.end(End::Release).await;
+    }
 }
 
 /// Somebody has looked at the session before, and the Machine tells nothing of its
@@ -255,7 +374,8 @@ fn forget_dispatches(actors: &Actors) {
 }
 
 async fn until_kept(actors: &Actors, expected: &[(Kind, Option<String>)]) {
-    for _ in 0..250 {
+    // The Machine is asked for events again after up to 30 s.
+    for _ in 0..3_000 {
         if kept(actors) == expected {
             return;
         }
@@ -277,17 +397,7 @@ async fn a_late_echo_under_the_id_of_the_attempt_takes_back_the_draft() {
     let epoch = state(&actors.host, "s").sent.unwrap().epoch;
     let attempt = attempt_cmid("s", 1, epoch);
     assert_eq!(sent[0].id, attempt);
-    let absent = actors.hub.hub().actor_view("s").unwrap().way.unwrap();
-    let absent = absent.sought;
-    let gone = decide(
-        Rule::NoTrace {
-            epoch,
-            own: absent.clone(),
-            absent,
-        },
-        None,
-    );
-    give(&actors.host, "s", "gone", &gone).await;
+    lose_trace(&actors).await;
     assert_eq!(kept(&actors).len(), 1);
     machine.echo("s", &attempt, "a");
     until_kept(&actors, &[]).await;

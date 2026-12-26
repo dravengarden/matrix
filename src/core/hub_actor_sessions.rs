@@ -60,6 +60,8 @@ pub struct ActorView {
     pub wakeup: Option<i64>,
     /// What its recovery drafts that nobody has changed had left under.
     pub untouched: Vec<String>,
+    /// Those of them that the transcript did not have before the draft was made.
+    pub sought: Vec<String>,
 }
 
 /// A prompt that an actor sent.

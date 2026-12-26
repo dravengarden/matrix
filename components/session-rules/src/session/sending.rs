@@ -18,6 +18,10 @@ pub struct Untouched {
     pub id: String,
     /// Message IDs that were certainly its own when it left.
     pub left_as: Vec<String>,
+    /// The transcript did not have it before the draft was made. If it does now,
+    /// the agent showed the prompt later.
+    #[serde(default)]
+    pub sought: bool,
 }
 
 /// What waits in the queue and a new prompt may pass.
@@ -860,14 +864,15 @@ impl Turn<'_> {
             by: None,
             ..sent.item
         });
-        self.parked(id, left_as);
+        self.parked(id, left_as, true);
         Ok(())
     }
 
-    fn parked(&mut self, id: String, left_as: Vec<String>) {
+    fn parked(&mut self, id: String, left_as: Vec<String>, sought: bool) {
         let draft = Untouched {
             id: id.clone(),
             left_as,
+            sought,
         };
         self.s.untouched.push(draft);
         self.events.push(Event::Parked { id });
@@ -933,7 +938,7 @@ impl Turn<'_> {
             let id = item.id.clone();
             let left_as = item.cmid.iter().chain([&id]).cloned().collect();
             self.s.drafts.push(item);
-            self.parked(id, left_as);
+            self.parked(id, left_as, true);
             return Ok(());
         }
         let at = queue::return_position(self.s.queue_facts().head_requested);
@@ -947,7 +952,7 @@ impl Turn<'_> {
     }
 
     /// See [`super::Command::Inherited`].
-    pub(super) fn inherited(&mut self, new: New, origin: Option<Origin>) {
+    pub(super) fn inherited(&mut self, new: New, origin: Option<Origin>, sought: bool) {
         let held = |items: &[Item]| position(items, &new.id).is_some();
         let known = (new.cmid.as_ref()).is_some_and(|cmid| self.accepted(cmid));
         if known || held(&self.s.drafts) || held(&self.s.queue) {
@@ -971,7 +976,7 @@ impl Turn<'_> {
             schedule: None,
             request: None,
         });
-        self.parked(id, left_as);
+        self.parked(id, left_as, sought);
     }
 
     /// The turn is over, so its prompt needs no copy any more.

@@ -35,6 +35,8 @@ const PATIENCE: Duration = Duration::from_secs(10);
 pub struct Evidence {
     /// Sessions whose actor knows what the Hub sees of its worker.
     compared: HashSet<String>,
+    /// The message IDs of drafts that the transcript did not have, by session.
+    absent: HashMap<String, HashSet<String>>,
     unreadable: HashMap<String, Instant>,
 }
 
@@ -56,6 +58,7 @@ impl Evidence {
         let sessions = from.hub.actor_sessions();
         self.compared.retain(|id| sessions.contains(id));
         self.unreadable.retain(|id, _| sessions.contains(id));
+        self.absent.retain(|id, _| sessions.contains(id));
         let mut done = true;
         for id in sessions {
             let Some(info) = from.hub.session_info(&id) else {
@@ -97,6 +100,7 @@ impl Evidence {
         let Some(view) = hub.actor_view(id) else {
             return false;
         };
+        self.withdraw_shown(from, id, &view.sought).await;
         let compared = self.compared.contains(id);
         let open = view.way.filter(|way| match way.stage {
             // The lane still decides about it.
@@ -200,6 +204,33 @@ impl Evidence {
     async fn look_again(&mut self, from: &Sources<'_>, session: &str, left_as: &[String]) {
         if self.found(from, session, left_as).await == Some(true) {
             from.hub.withdraw_echoed_drafts(session, left_as);
+        }
+    }
+
+    /// The agent can show a prompt before its draft is stored, or right before the
+    /// Controller stops. Its draft goes then, unless somebody changed it.
+    async fn withdraw_shown(&mut self, from: &Sources<'_>, session: &str, sought: &[String]) {
+        let known = self.absent.remove(session).unwrap_or_default();
+        let mut absent = HashSet::new();
+        for cmid in sought {
+            // Of an echo that comes later the Hub knows.
+            let shown = if known.contains(cmid) {
+                Some(from.hub.is_cmid_already_echoed(session, cmid))
+            } else {
+                (self.found(from, session, std::slice::from_ref(cmid))).await
+            };
+            match shown {
+                Some(true) => {
+                    (from.hub).withdraw_echoed_drafts(session, std::slice::from_ref(cmid));
+                }
+                Some(false) => {
+                    absent.insert(cmid.clone());
+                }
+                None => {}
+            }
+        }
+        if !absent.is_empty() {
+            self.absent.insert(session.to_owned(), absent);
         }
     }
 

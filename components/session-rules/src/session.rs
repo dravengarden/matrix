@@ -531,6 +531,9 @@ pub enum Command {
     Inherited {
         new: New,
         origin: Option<Origin>,
+        /// See [`Untouched::sought`].
+        #[serde(default)]
+        sought: bool,
     },
     /// The agent shows the prompt that left under this message ID, as one of
     /// `origin` if that is still known. Its recovery draft goes, unless somebody changed it or holds it.
@@ -883,7 +886,11 @@ impl Turn<'_> {
     /// What became of a prompt that left before.
     fn learns(&mut self, command: Command) {
         match command {
-            Command::Inherited { new, origin } => self.inherited(new, origin),
+            Command::Inherited {
+                new,
+                origin,
+                sought,
+            } => self.inherited(new, origin, sought),
             Command::Shown { cmid, origin } => self.shown(&cmid, origin.as_ref()),
             _ => {}
         }

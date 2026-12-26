@@ -262,7 +262,8 @@ draft unless the owner changed it. After a further restart the draft stays, and 
 does one that the browser made first. The actor of a session keeps with the draft
 under which message IDs its prompt left and whether anybody changed it, so such a
 draft goes after a further restart as well: the agent has the prompt then, and the
-timeline shows it.
+timeline shows it. It also goes when the timeline had the prompt before the actor
+had stored the draft. A draft of a prompt that the worker returned stays.
 
 The same holds while the Controller runs. When a worker ends with a prompt that
 it accepted and never showed, the prompt becomes such a recovery draft. A prompt
@@ -389,6 +390,8 @@ Source: `src/core/hub_in_flight.rs`, `src/core/dispatch_wait.rs`,
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/lost_workers.rs::a_late_echo_takes_back_the_draft_that_nobody_changed`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/actor/lost_workers.rs::a_prompt_whose_worker_is_gone_becomes_one_draft_unless_the_agent_showed_it`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/actor/lost_workers.rs::a_late_echo_takes_back_the_draft_that_nobody_changed`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/actor/lost_workers.rs::an_echo_before_the_draft_is_stored_takes_it_back`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/actor/lost_workers.rs::an_echo_that_the_actor_did_not_hear_of_takes_the_draft_back_after_a_restart`
 - Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests/lost_handoffs.rs::an_echoed_prompt_of_a_cold_session_becomes_no_draft`
 - Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests/lost_handoffs.rs::an_echo_before_the_restored_tail_is_found`
 - Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests/lost_handoffs.rs::a_prompt_the_transcript_does_not_have_becomes_one_draft`

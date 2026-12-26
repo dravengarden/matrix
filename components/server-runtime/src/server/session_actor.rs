@@ -350,6 +350,10 @@ pub(crate) fn view(session: &str, generation: Option<u64>, state: &State) -> Act
         untouched: (state.untouched.iter())
             .flat_map(|draft| draft.left_as.iter().cloned())
             .collect(),
+        sought: (state.untouched.iter())
+            .filter(|draft| draft.sought)
+            .flat_map(|draft| draft.left_as.iter().cloned())
+            .collect(),
     }
 }
 

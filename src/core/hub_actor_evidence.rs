@@ -285,13 +285,15 @@ impl Hub {
 
     /// A prompt that the Hub sent before the actor had the session came back, or
     /// left no trace. Its text becomes a draft of the actor and is not sent. The
-    /// receiver hears when the actor has stored it, or has it already.
+    /// receiver hears when the actor has stored it, or has it already. `sought`:
+    /// the transcript did not have it.
     pub(crate) fn leave_to_actor(
         &self,
         session_id: &str,
         command_id: &str,
         prompt: &ActorEvidence,
         epoch: Option<u64>,
+        sought: bool,
     ) -> oneshot::Receiver<()> {
         let (stored, heard) = oneshot::channel();
         let mut late = self.late(session_id, prompt, 0, true);
@@ -300,7 +302,11 @@ impl Hub {
         } = late.rule.clone()
         {
             new.id = format!("hub/{command_id}");
-            late.rule = Command::Inherited { new, origin };
+            late.rule = Command::Inherited {
+                new,
+                origin,
+                sought,
+            };
         }
         let mut sessions = self.inner.sessions.lock();
         if let (Some(s), Some(epoch), Some(cmid)) =

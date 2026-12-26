@@ -215,6 +215,7 @@ fn a_prompt_that_is_shown_takes_back_only_a_draft_that_nobody_changed() {
         origin: Some(origin),
     };
     let left = |state: &State, command| decide(state, command).unwrap().state.drafts.len();
+    assert!(parked.untouched[0].sought);
     assert_eq!(left(&parked, shown("c-a", Origin::Owner)), 0);
     assert_eq!(left(&parked, shown("c-b", Origin::Owner)), 1);
     assert_eq!(left(&parked, shown("c-a", Origin::Automation)), 1);
@@ -1588,6 +1589,7 @@ fn a_prompt_that_the_hub_sent_before_becomes_a_draft_once() {
     let take = |id: &str, kind: Kind| Command::Inherited {
         new: New { kind, ..new(id) },
         origin: Some(Origin::Owner),
+        sought: false,
     };
     let state = after([submit("a"), submit("b")]);
     let out = decide(&state, take("hub/1", Kind::Timer)).unwrap();
@@ -1595,6 +1597,8 @@ fn a_prompt_that_the_hub_sent_before_becomes_a_draft_once() {
     assert_eq!(out.state.sent, state.sent, "the open prompt stays");
     let draft = &out.state.drafts[0];
     assert_eq!((draft.id.as_str(), draft.kind), ("hub/1", Kind::Recovery));
+    // It may have come back after its echo.
+    assert!(!out.state.untouched[0].sought);
     let again = decide(&out.state, take("hub/1", Kind::Timer)).unwrap();
     assert_eq!((again.state, again.effects.len()), (out.state, 0));
     let without_id = |id: &str| Command::Inherited {
@@ -1603,6 +1607,7 @@ fn a_prompt_that_the_hub_sent_before_becomes_a_draft_once() {
             ..new(id)
         },
         origin: None,
+        sought: false,
     };
     let twice = after([without_id("hub/2"), without_id("hub/2")]);
     assert_eq!(twice.drafts.len(), 1);
