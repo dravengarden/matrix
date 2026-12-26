@@ -655,13 +655,13 @@ impl Home {
         .await?
     }
 
-    /// Change rows in one commit.
-    pub(in crate::store) async fn write<D: Domain, T: Send + 'static>(
+    /// Change rows in one commit. Not `async`, because one more layer here
+    /// makes the future of every caller larger.
+    pub(in crate::store) fn write<D: Domain, T: Send + 'static>(
         &self,
         write: impl FnOnce(&CoreTx<'_, D>) -> Result<T> + Send + 'static,
-    ) -> Result<T> {
+    ) -> impl Future<Output = Result<T>> + Send {
         self.write_with_admission::<D, T>(WriteClass::Control, write)
-            .await
     }
 
     /// Streaming writers keep their byte admission class and the generation check.
