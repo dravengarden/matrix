@@ -83,26 +83,50 @@ impl Home {
     }
 
     async fn claim(&self, store: &Store, kind: &Kind, plan: &Plan) -> Result<Claim> {
-        let facts = kind.facts(&registration(kind), plan)?;
+        self.with_registration(store, kind, &registration(kind), plan)
+            .await
+    }
+
+    async fn with_registration(
+        &self,
+        store: &Store,
+        kind: &Kind,
+        registration: &SessionRegistration,
+        plan: &Plan,
+    ) -> Result<Claim> {
+        let request = kind.request(&New {
+            registration,
+            configuration: &BTreeMap::new(),
+            inheritance: None,
+            caller: &RequestCaller::Person,
+            prompt: plan.prompt.as_ref().map(|item| item.text.as_str()),
+            message: String::new(),
+            seed: &Seed {
+                drafts: plan.drafts.clone(),
+                ..Default::default()
+            },
+        })?;
         self.writer
-            .claim(store, ID, "codex", &kind.key()?, facts, plan)
+            .claim(store, ID, "codex", &kind.key()?, request, || {
+                Ok((kind.facts(registration, plan)?, plan.clone()))
+            })
             .await
     }
 
     async fn register(&self, kind: &Kind, plan: &Plan) {
-        assert_eq!(
+        assert!(matches!(
             self.claim(&self.desk.store, kind, plan).await.unwrap(),
-            Claim::Register
-        );
+            Claim::Register(_)
+        ));
         self.desk.hub.await_birth(ID, REASON);
         let mut meta = Hub::prepare_session(registration(kind));
         meta.status = Status::Running;
         self.desk.store.insert_session(&meta).await.unwrap();
         assert!(self.desk.hub.project_persisted_session(meta));
-        assert_eq!(
+        assert!(matches!(
             self.claim(&self.desk.store, kind, plan).await.unwrap(),
             Claim::Open
-        );
+        ));
         assert!(
             self.desk
                 .store
@@ -146,7 +170,7 @@ async fn no_writer_and_no_other_provider_can_reserve_even_an_empty_plan() {
         &Gate::new(home.desk.directory().join("floor")),
     );
     assert!(
-        off.claim(store, ID, "codex", "key", json!({}), &plan())
+        off.claim(store, ID, "codex", "key", json!({}), || unreachable!())
             .await
             .is_err()
     );
@@ -170,7 +194,7 @@ async fn no_writer_and_no_other_provider_can_reserve_even_an_empty_plan() {
         assert!(local().facts(&request, &plan()).is_err());
         assert!(
             home.writer
-                .claim(store, ID, provider, "key", json!({}), &plan())
+                .claim(store, ID, provider, "key", json!({}), || unreachable!())
                 .await
                 .is_err()
         );
@@ -199,11 +223,20 @@ async fn a_creation_key_survives_before_registration_and_cannot_change_either_id
     for (id, op) in [("other", key.as_str()), (ID, "other")] {
         assert!(
             home.writer
-                .claim(store, id, "codex", op, facts.clone(), &plan)
+                .claim(store, id, "codex", op, facts.clone(), || unreachable!())
                 .await
                 .is_err()
         );
     }
+    let lost = faults::failing_at(
+        "before pinning the birth plan",
+        home.claim(store, &kind, &plan),
+    )
+    .await;
+    assert!(lost.is_err());
+    assert!(store.births().await.unwrap().contains_key(ID));
+    home.recover().await;
+    assert!(store.births().await.unwrap().is_empty());
     let (a, b) = tokio::join!(
         home.claim(store, &kind, &plan),
         home.claim(store, &kind, &plan)
@@ -211,7 +244,7 @@ async fn a_creation_key_survives_before_registration_and_cannot_change_either_id
     assert_eq!(
         [a, b]
             .into_iter()
-            .filter(|v| matches!(v, Ok(Claim::Register)))
+            .filter(|v| matches!(v, Ok(Claim::Register(_))))
             .count(),
         1
     );
@@ -239,10 +272,10 @@ async fn crash_before_or_after_the_actor_decision_never_adds_a_second_prompt() {
         assert!(lost.is_err());
         home.recover().await;
         let store = &home.desk.store;
-        assert_eq!(
+        assert!(matches!(
             home.claim(store, &kind, &plan).await.unwrap(),
             Claim::Existing
-        );
+        ));
         let committed: bool = home
             .desk
             .host
@@ -299,10 +332,10 @@ async fn older_main_store_and_a_return_cannot_reissue_a_system_birth() {
             result.unwrap();
         }
         assert_eq!(desk.main_of(ID).await.queue().unwrap().len(), 1);
-        assert_eq!(
+        assert!(matches!(
             home.claim(&desk.store, &kind, &plan).await.unwrap(),
             Claim::Existing
-        );
+        ));
         assert!(home.claim(&old, &kind, &plan).await.is_err());
         home.end().await;
     }
@@ -359,10 +392,10 @@ async fn only_the_matching_child_work_can_accompany_a_birth_and_it_owns_the_prom
         let state = desk.state_of(ID);
         assert_eq!(state.identity.managed, call);
         assert!(state.queue.is_empty() && state.drafts.is_empty());
-        assert_eq!(
+        assert!(matches!(
             home.claim(&desk.store, &kind, &plan).await.unwrap(),
             Claim::Existing
-        );
+        ));
         home.end().await;
     }
 }
@@ -402,10 +435,10 @@ async fn an_experiment_requires_its_registered_assignment_and_never_redraws() {
         arm: "control".into(),
     };
     let plan = plan();
-    assert_eq!(
+    assert!(matches!(
         home.claim(store, &kind, &plan).await.unwrap(),
-        Claim::Register
-    );
+        Claim::Register(_)
+    ));
     home.desk.hub.await_birth(ID, REASON);
     let mut meta = Hub::prepare_session(registration(&kind));
     meta.status = Status::Running;
@@ -435,10 +468,10 @@ async fn an_experiment_requires_its_registered_assignment_and_never_redraws() {
     assert_eq!(before.len(), 1);
     assert!(home.desk.hub.project_persisted_session(meta));
     home.begin(&plan).await.unwrap();
-    assert_eq!(
+    assert!(matches!(
         home.claim(store, &kind, &plan).await.unwrap(),
         Claim::Existing
-    );
+    ));
     home.desk.moves().to_hub(ID).await.unwrap();
     assert_eq!(
         before,
@@ -474,21 +507,10 @@ async fn a_retry_keeps_the_first_plan_across_plugin_and_default_changes() {
     updated.provider_generation_digest = "later".into();
     let mut defaults = original.clone();
     defaults.preferences = json!({"model":"later"});
-    let retry = || async {
-        home.writer
-            .claim(
-                store,
-                ID,
-                "codex",
-                &kind.key()?,
-                kind.facts(&updated, &defaults)?,
-                &defaults,
-            )
-            .await
-    };
-    assert_eq!(retry().await.unwrap(), Claim::Open);
+    let retry = || home.with_registration(store, &kind, &updated, &defaults);
+    assert!(matches!(retry().await.unwrap(), Claim::Open));
     home.begin(&original).await.unwrap();
-    assert_eq!(retry().await.unwrap(), Claim::Existing);
+    assert!(matches!(retry().await.unwrap(), Claim::Existing));
     assert_eq!(home.desk.state_of(ID).queue.len(), 1);
     home.end().await;
 }

@@ -75,7 +75,22 @@ impl Kind {
         Ok(format!("{kind}/{id}"))
     }
 
-    pub(super) fn facts(&self, registration: &SessionRegistration, plan: &Plan) -> Result<Value> {
+    /// Caller inputs survive changes to defaults and installed plugins.
+    /// The resolved binding and plugin digest belong to the pinned plan.
+    pub(super) fn request(&self, new: &super::New<'_>) -> Result<Value> {
+        let r = new.registration;
+        self.validate(r, new.prompt.is_some())?;
+        Ok(serde_json::json!({
+            "kind": self, "owner": r.owner_user_id, "account": r.provider_account_id.as_str(),
+            "machine": r.machine_id, "cwd": r.cwd, "workspace": r.workspace_id,
+            "prompt": new.prompt, "caller": new.caller, "title": new.seed.title,
+            "drafts": new.seed.drafts, "preferences": new.seed.preferences, "by_owner": new.seed.by_owner,
+            "inherit": new.seed.inherit.as_deref().map(|(source, target)|(&source.id,target)),
+            "source": new.inheritance.map(|v|(&v.source_session_id,v.delegated)),
+        }))
+    }
+
+    fn validate(&self, registration: &SessionRegistration, prompt: bool) -> Result<()> {
         ensure!(
             registration.provider == "codex",
             "only Codex may begin at an actor"
@@ -90,14 +105,16 @@ impl Kind {
                 "not a local session"
             );
             ensure!(
-                registration.provider_account_id.is_default() || plan.prompt.is_none(),
+                registration.provider_account_id.is_default() || !prompt,
                 "named_account_requires_enrolled_runtime"
             );
         }
-        ensure!(
-            self.work().is_none() || plan.prompt.is_none(),
-            "WORK owns child prompts"
-        );
+        ensure!(self.work().is_none() || !prompt, "WORK owns child prompts");
+        Ok(())
+    }
+
+    pub(super) fn facts(&self, registration: &SessionRegistration, plan: &Plan) -> Result<Value> {
+        self.validate(registration, plan.prompt.is_some())?;
         Ok(serde_json::to_value(Facts {
             kind: self.clone(),
             owner: registration.owner_user_id.clone(),
@@ -118,70 +135,85 @@ pub(crate) async fn check(
     meta: &SessionMeta,
     facts: Value,
 ) -> Result<bool> {
-    let facts: Facts = serde_json::from_value(facts)?;
-    ensure!(
-        meta.provider == "codex"
-            && stored.providers.iter().all(|v| v == "codex")
-            && stored.columns.get("provider").and_then(Value::as_str) == Some("codex")
-            && meta.id == stored.id
-            && facts.owner == meta.owner_user_id
-            && facts.account == meta.provider_account_id.as_str()
-            && facts.machine == meta.machine_id
-            && facts.cwd == meta.cwd
-            && facts.binding == meta.execution_binding
-            && facts.generation == meta.provider_generation_digest,
-        "registration differs from its birth"
-    );
-    let system = matches!(facts.kind, Kind::System { .. });
-    ensure!(
-        meta.system == system
-            && stored.columns.get("system").and_then(Value::as_i64) == Some(i64::from(system)),
-        "system identity differs"
-    );
-    if let Kind::Experiment {
-        experiment, arm, ..
-    } = &facts.kind
-    {
-        let rows = store
+    let refused = || super::Stays(vec![Refusal::Hub("birth_registration")]);
+    let facts: Facts = serde_json::from_value(facts).with_context(refused)?;
+    // Store errors must reach the retry loop without a permanent Stays.
+    let assignments = if matches!(facts.kind, Kind::Experiment { .. }) {
+        store
             .list_session_experiment_assignments(&stored.id)
-            .await?;
-        ensure!(
-            rows.iter().any(|row| {
-                row.experiment_id == *experiment
-                    && row.arm_id.as_ref() == Some(arm)
-                    && row.agent_no == 1
-                    && Some(row.session_created_at_ms) == meta.created_at_ms
-                    && row.assignment_source == AssignmentSource::DebugPin
-                    && row.exposure_state == ExposureState::AssignedPending
-            }),
-            "missing or fenced experiment assignment"
-        );
-    }
-    if let Kind::Workflow { workflow, agent } = &facts.kind {
-        let identity = stored
-            .settings
-            .get(keys::SESSION_WORKFLOW_AGENT_IDENTITY_PREFIX)
-            .context("missing workflow identity")?;
-        ensure!(
-            identity["workflow_id"] == *workflow && identity["agent_id"] == *agent,
-            "workflow identity differs"
-        );
-    }
-    if let Some((kind, id)) = facts.kind.work() {
+            .await?
+    } else {
+        Vec::new()
+    };
+    let work = if facts.kind.work().is_some() {
         #[cfg(test)]
         crate::store::preferences::faults::hit("read birth work")?;
-        let rows = store.session_work(&stored.id).await?;
+        store.session_work(&stored.id).await?
+    } else {
+        Vec::new()
+    };
+    let verify = || -> Result<bool> {
         ensure!(
-            rows.len() == 1
-                && rows[0].work_kind == kind
-                && rows[0].work_id == id
-                && rows[0].role == "participant"
-                && rows[0].stage == "active",
-            "expected only this child's active work"
+            meta.provider == "codex"
+                && stored.providers.iter().all(|v| v == "codex")
+                && stored.columns.get("provider").and_then(Value::as_str) == Some("codex")
+                && meta.id == stored.id
+                && facts.owner == meta.owner_user_id
+                && facts.account == meta.provider_account_id.as_str()
+                && facts.machine == meta.machine_id
+                && facts.cwd == meta.cwd
+                && facts.binding == meta.execution_binding
+                && facts.generation == meta.provider_generation_digest,
+            "registration differs from its birth"
         );
-        stored
-            .open
-            .retain(|reason| !matches!(reason, Refusal::Work(name) if name == kind));
-    }
-    Ok(matches!(facts.kind, Kind::Call { .. }))
+        let system = matches!(facts.kind, Kind::System { .. });
+        ensure!(
+            meta.system == system
+                && stored.columns.get("system").and_then(Value::as_i64) == Some(i64::from(system)),
+            "system identity differs"
+        );
+        if let Kind::Experiment {
+            experiment, arm, ..
+        } = &facts.kind
+        {
+            let rows = assignments;
+            ensure!(
+                rows.iter().any(|row| {
+                    row.experiment_id == *experiment
+                        && row.arm_id.as_ref() == Some(arm)
+                        && row.agent_no == 1
+                        && Some(row.session_created_at_ms) == meta.created_at_ms
+                        && row.assignment_source == AssignmentSource::DebugPin
+                        && row.exposure_state == ExposureState::AssignedPending
+                }),
+                "missing or fenced experiment assignment"
+            );
+        }
+        if let Kind::Workflow { workflow, agent } = &facts.kind {
+            let identity = stored
+                .settings
+                .get(keys::SESSION_WORKFLOW_AGENT_IDENTITY_PREFIX)
+                .context("missing workflow identity")?;
+            ensure!(
+                identity["workflow_id"] == *workflow && identity["agent_id"] == *agent,
+                "workflow identity differs"
+            );
+        }
+        if let Some((kind, id)) = facts.kind.work() {
+            let rows = work;
+            ensure!(
+                rows.len() == 1
+                    && rows[0].work_kind == kind
+                    && rows[0].work_id == id
+                    && rows[0].role == "participant"
+                    && rows[0].stage == "active",
+                "expected only this child's active work"
+            );
+            stored
+                .open
+                .retain(|reason| !matches!(reason, Refusal::Work(name) if name == kind));
+        }
+        Ok(matches!(facts.kind, Kind::Call { .. }))
+    };
+    verify().with_context(refused)
 }

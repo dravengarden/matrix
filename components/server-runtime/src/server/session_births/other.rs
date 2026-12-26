@@ -52,20 +52,21 @@ pub async fn create(
     let writer = births.actors.birth_writer(&births.sessions);
     let key = kind.key()?;
     new.message = format!("initial:{id}");
-    let mut plan = write_plan(state, &new).map_err(anyhow::Error::msg)?;
-    if let Some(prompt) = &mut plan.prompt {
-        // The scratch Hub allocates a fresh queue row on every invocation.
-        prompt.id = format!("initial-{id}");
-    }
-    let facts = kind.facts(registration, &plan)?;
+    let request = kind.request(&new)?;
     let claim = writer
-        .claim(store, id, &registration.provider, &key, facts, &plan)
+        .claim(store, id, &registration.provider, &key, request, || {
+            let mut plan = write_plan(state, &new).map_err(anyhow::Error::msg)?;
+            if let Some(prompt) = &mut plan.prompt {
+                prompt.id = format!("initial-{id}");
+            }
+            Ok((kind.facts(registration, &plan)?, plan))
+        })
         .await?;
-    match claim {
+    let plan = match claim {
         Claim::Existing => return Ok(Creation::Existing),
         Claim::Open => return Ok(Creation::Open),
-        Claim::Register => {}
-    }
+        Claim::Register(plan) => *plan,
+    };
     state.hub.await_birth(id, REASON);
     let birth = Birth {
         state: Arc::clone(state),
