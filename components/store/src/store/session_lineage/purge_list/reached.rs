@@ -70,18 +70,6 @@ const OTHERS: &[(&str, &str)] = &[
     ("core_transcript_sessions", TRANSCRIPT),
     ("core_transcript_skipped", TRANSCRIPT),
     ("core_watches_rows", WORK),
-    (
-        "core_widgets_clicks",
-        "nothing writes it before its move brings the entry",
-    ),
-    (
-        "core_widgets_documents",
-        "nothing writes it before its move brings the entry",
-    ),
-    (
-        "core_widgets_sessions",
-        "nothing writes it before its move brings the entry",
-    ),
     ("core_workflows_agents", WORK),
     ("core_workflows_runs", WORK),
 ];
