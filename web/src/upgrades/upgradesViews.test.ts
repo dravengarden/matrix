@@ -157,3 +157,13 @@ test("rules attribution stays with the displayed snapshot on desktop and touch",
     assert.doesNotMatch(html, /Built-in Rust rules/);
   }
 });
+
+test("signer review 5 warns on fallback and off keeps the original page", () => {
+  const report = upgradeOverviewFixture();
+  const rules = { source: "rust" as const, fallback: true };
+  for (const compact of [false, true]) {
+    assert.doesNotMatch(render("fleet", compact, { report }), /Built-in Rust rules|Rules release/);
+    const html = render("fleet", compact, { report: { ...report, rules } });
+    assert.ok(html.includes("Signed view unavailable") && html.includes("Built-in Rust rules"));
+  }
+});

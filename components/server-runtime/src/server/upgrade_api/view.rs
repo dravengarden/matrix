@@ -169,6 +169,12 @@ fn unavailable(error: anyhow::Error) -> &'static str {
     "upgrade overview evidence unavailable"
 }
 
+pub(super) fn fallback(value: Value) -> Value {
+    let mut value = super::rust_rules(value);
+    value["rules"]["fallback"] = Value::Bool(true);
+    value
+}
+
 pub(super) async fn project(
     config: Host,
     principal: ProductPrincipal,
@@ -179,7 +185,13 @@ pub(super) async fn project(
         let Ok(_slot) = SLOTS.try_acquire() else {
             return Err("upgrade view busy");
         };
-        return answer(config, principal, fact).await.map_err(unavailable);
+        return match answer(config, principal, fact).await {
+            Ok(answer) => Ok(answer),
+            Err(error) => {
+                unavailable(error);
+                original().map(fallback).map_err(unavailable)
+            }
+        };
     }
     let rust = original().map_err(unavailable)?;
     // Acquire before retaining any request data in a background task.
@@ -257,10 +269,10 @@ mod tests {
         .await;
         assert_eq!(shadow, Ok(super::super::rust_rules(expected)));
         let live = project(config(Mode::Serve), local_product_principal(), None, || {
-            panic!("unexpected fallback")
+            Ok(serde_json::json!({"from":"rust"}))
         })
         .await;
-        assert_eq!(live, Err("upgrade overview evidence unavailable"));
+        assert_eq!(live, Ok(fallback(serde_json::json!({"from":"rust"}))));
         let _occupied = SLOTS.acquire_many(2).await.unwrap();
         let busy = project(
             config(Mode::Serve),
@@ -271,4 +283,19 @@ mod tests {
         .await;
         assert_eq!(busy, Err("upgrade view busy"));
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn signer_review_5_failed_pack_serves_warning() {
+    let result = project(
+        mock_host(),
+        crate::product_auth::local_product_principal(),
+        Some(Value::Null),
+        || Ok(serde_json::json!({"built":true})),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result["built"], true);
+    assert_eq!(result["rules"]["fallback"], true);
 }

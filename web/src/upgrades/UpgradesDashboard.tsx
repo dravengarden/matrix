@@ -294,6 +294,11 @@ export function UpgradesDashboardView({
             </Text>
           )}
         </Stack>
+        {c.report?.rules?.source === "rust" && c.report.rules.fallback && (
+          <Notice tone="warning" title="Signed view unavailable">
+            Showing the built-in upgrade overview. Press Refresh to try again.
+          </Notice>
+        )}
         {c.report && <OverviewNotices report={c.report} handoff={c.handoff} compact={compact} />}
         <UpgradeTabs
           tab={c.tab}

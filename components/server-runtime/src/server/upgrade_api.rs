@@ -331,12 +331,12 @@ async fn overview(
         })?;
     #[cfg(target_os = "linux")]
     let host = if principal.is_some() {
-        view::active().await?
+        view::active().await
     } else {
-        None
+        Ok(None)
     };
     #[cfg(target_os = "linux")]
-    let collect_view = host.is_some();
+    let collect_view = matches!(host, Ok(Some(_)));
     #[cfg(not(target_os = "linux"))]
     let collect_view = false;
     let snapshot = state
@@ -359,7 +359,17 @@ async fn overview(
         })?;
     let fences = lifecycle_observations(&state.plugin_lifecycle_fences);
     #[cfg(target_os = "linux")]
-    if let (Some(principal), Some(host)) = (principal, host) {
+    if host.is_err() {
+        return snapshot
+            .project(&query, unresolved, &fences)
+            .map(view::fallback)
+            .map_err(|error| {
+                tracing::warn!(%error,"projecting upgrade overview failed");
+                "upgrade overview evidence unavailable"
+            });
+    }
+    #[cfg(target_os = "linux")]
+    if let (Some(principal), Ok(Some(host))) = (principal, host) {
         let fact = snapshot.view_input(&query, &unresolved, &fences);
         return view::project(host, principal, fact, || {
             snapshot.project(&query, unresolved, &fences)
@@ -374,6 +384,7 @@ async fn overview(
         })
 }
 
+#[cfg(target_os = "linux")]
 fn rust_rules(mut value: serde_json::Value) -> serde_json::Value {
     value["rules"] = serde_json::json!({"source":"rust"});
     value
