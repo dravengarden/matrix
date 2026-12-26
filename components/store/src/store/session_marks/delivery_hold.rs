@@ -52,6 +52,14 @@ pub fn is_restore_hold(hold: &str) -> bool {
     hold.starts_with(PREFIX)
 }
 
+/// A setting is JSON, so the pause request of a held actor has its hold as a string. The
+/// other requests are the times of decisions.
+#[must_use]
+pub fn hold_of_request(request: &str) -> Option<String> {
+    let hold = serde_json::from_str::<String>(request).ok()?;
+    is_restore_hold(&hold).then_some(hold)
+}
+
 /// The key of [`Work`] in `settings`. `matrix operator` reads it from the file as well.
 pub const WORK: &str = "session_ledger:restored_work";
 
@@ -232,7 +240,7 @@ impl Store {
             ledger,
             ledger_unknown,
             at_ms: same.map_or_else(now_ms, |it| it.at_ms),
-            held: earlier.map(|it| it.held).unwrap_or_default(),
+            held: earlier.map_or_default(|it| it.held),
         }))
     }
 
@@ -282,7 +290,7 @@ impl Store {
             let actor = matches!(mark, Some(Mark::Moved { .. }));
             // Either side can turn out to have one that is on its way or held.
             if mark.is_some() {
-                put(&mut tx, &format!("{PAUSE}{id}"), &name).await?;
+                put(&mut tx, &format!("{PAUSE}{id}"), &json!(name).to_string()).await?;
             }
             if !actor && now != Some(name.as_str()) {
                 put(
@@ -320,8 +328,9 @@ impl Store {
         };
         let known = found.unwrap_or_else(|error| {
             tracing::error!(error = %format_args!("{error:#}"), "restored work could not be held one by one");
+            let why = format!("nobody can read or note which restore was dealt with ({error:#})");
             Known {
-                unclear: Some(unclear(&["nobody can read or note which restore was dealt with"])),
+                unclear: Some(unclear(&[&why])),
                 work: None,
             }
         });
@@ -469,7 +478,7 @@ impl Store {
             work.ledger = ledger.context("this start could not observe the ledger")?;
             work.ledger_unknown = false;
         }
-        let held = work
+        let one = work
             .held
             .remove(session)
             .context("this session is not held")?;
@@ -480,16 +489,16 @@ impl Store {
                 .fetch_optional(&mut *tx)
                 .await?;
         // One that was deleted meanwhile only leaves the list.
-        if there.is_some() && !held.actor {
+        if there.is_some() && !one.actor {
             let key = format!("{SESSION_DELIVERY_HOLD_PREFIX}{session}");
-            put(&mut tx, &key, &json!(held.before).to_string()).await?;
+            put(&mut tx, &key, &json!(one.before).to_string()).await?;
             pause(&mut tx, session, now_ms()).await?;
         }
         let asked: Option<String> = sql::query_scalar("SELECT value FROM settings WHERE key = $1")
             .bind(format!("{PAUSE}{session}"))
             .fetch_optional(&mut *tx)
             .await?;
-        if asked.as_deref() == Some(hold) {
+        if asked.and_then(|it| hold_of_request(&it)).as_deref() == Some(hold) {
             forget_pause(&mut tx, session).await?;
         }
         put(&mut tx, WORK, &serde_json::to_string(&work)?).await?;
@@ -501,7 +510,7 @@ impl Store {
             unclear: None,
             work: Some(work),
         });
-        Ok(held.before)
+        Ok(one.before)
     }
 }
 
@@ -566,16 +575,18 @@ mod tests {
             deleted: &[],
             revoked: &[],
         };
+        let mut last = String::new();
         for _ in 0..200 {
             let (home, origins) = (home(dir), Some(&*store.origins));
             let opened =
                 HomeWriter::open_observed(&home, 10, 1024, Startup::Live, evidence(), origins);
-            if let Ok(writer) = opened {
-                return writer;
+            match opened {
+                Ok(writer) => return writer,
+                Err(error) => last = format!("{error:#}"),
             }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
-        panic!("the ledger is still open");
+        panic!("the ledger does not open: {last}");
     }
 
     async fn ends(store: Store) {
@@ -673,7 +684,8 @@ mod tests {
         let left = json!([{"id": "q1", "text": "sent once", "cmid": "c1"}]);
         assert_eq!(queue(store).await, left);
         let asked = store.actors_to_pause().await.unwrap();
-        assert_eq!(asked, [(ACTOR.to_owned(), hold.to_owned())]);
+        assert_eq!(asked, [(ACTOR.to_owned(), json!(hold).to_string())]);
+        assert_eq!(hold_of_request(&asked[0].1).as_deref(), Some(hold));
     }
 
     /// Backups of both files, taken before the prompt left.
@@ -865,10 +877,10 @@ mod tests {
         let dir = root.path();
         seed(dir).await;
         let store = start(dir).await;
-        store
-            .insert_session(&crate::store::fixtures::session("sess-gone"))
-            .await
-            .unwrap();
+        for id in ["sess-gone", "sess-late"] {
+            let session = crate::store::fixtures::session(id);
+            store.insert_session(&session).await.unwrap();
+        }
         let key = format!("{SESSION_DELIVERY_HOLD_PREFIX}{HUB}");
         let mut db = store.marks_in().unwrap().pool.acquire().await.unwrap();
         put(&mut db, &key, "\"interrupt-1\"").await.unwrap();
@@ -878,11 +890,11 @@ mod tests {
         put_back(&first[0], &main(dir));
         let store = start(dir).await;
         let held = store.delivery_hold().await.unwrap().unwrap();
-        assert_eq!(held.sessions, [ACTOR, "sess-gone", HUB]);
+        assert_eq!(held.sessions, [ACTOR, "sess-gone", HUB, "sess-late"]);
         let old = held.hold.unwrap();
         store.release_restored(ACTOR, &old, &by).await.unwrap();
         ends(store).await;
-        // This copy has the hold of the first restore, with two sessions in its list.
+        // This copy has the hold of the first restore, with three sessions in its list.
         let second = dir.join("second.copy");
         copy(&main(dir), &second);
         let db = rusqlite::Connection::open(&second).unwrap();
@@ -894,7 +906,7 @@ mod tests {
 
         let store = start(dir).await;
         let held = store.delivery_hold().await.unwrap().unwrap();
-        assert_eq!(held.sessions, [ACTOR, HUB]);
+        assert_eq!(held.sessions, [ACTOR, HUB, "sess-late"]);
         let name = held.hold.unwrap();
         assert_ne!(name, old);
         is_held(&store, &name).await;
@@ -902,9 +914,10 @@ mod tests {
         // Never the name of an older restore: nobody could release that one.
         let before = store.release_restored(HUB, &name, &by).await.unwrap();
         assert_eq!(before.as_deref(), Some("interrupt-1"));
+        store.release_restored(ACTOR, &name, &by).await.unwrap();
         // One that a person deletes meanwhile does not stay in the list for ever.
         store
-            .execute_for_test(&format!("DELETE FROM sessions WHERE id='{ACTOR}'"))
+            .execute_for_test("DELETE FROM sessions WHERE id='sess-late'")
             .await
             .unwrap();
         ends(store).await;
@@ -1073,10 +1086,12 @@ mod tests {
         let copies = [dir.join("main.copy"), dir.join("ledger.copy")];
         for (file, to) in [main(dir), ledger(dir)].iter().zip(&copies) {
             copy(file, to);
-            let db = rusqlite::Connection::open(to).unwrap();
-            db.pragma_update(None, "application_id", crate::file_origin::SNAPSHOT_ID)
-                .unwrap();
         }
+        // The Home opens no ledger with this mark.
+        let db = rusqlite::Connection::open(&copies[0]).unwrap();
+        db.pragma_update(None, "application_id", crate::file_origin::SNAPSHOT_ID)
+            .unwrap();
+        drop(db);
         assert_eq!(records(dir), before, "a backup writes nothing there");
         let target = elsewhere.as_path();
         put_back(&copies[0], &main(target));

@@ -147,10 +147,11 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Service<B, E> {
                 continue;
             }
             // Until a person releases it. Said at each start, it changes nothing.
-            if crate::store::session_marks::delivery_hold::is_restore_hold(&request) {
+            let hold = crate::store::session_marks::delivery_hold::hold_of_request(&request);
+            if let Some(hold) = &hold {
                 let command = Command::Decide {
                     rule: Rule::HoldDelivery {
-                        operation: request.clone(),
+                        operation: hold.clone(),
                     },
                     open: false,
                     unread: false,
@@ -159,7 +160,7 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Service<B, E> {
                     request: None,
                     again: false,
                 };
-                let op = format!("after_restore/{request}");
+                let op = format!("after_restore/{hold}");
                 let op = (op.as_str(), now_ms());
                 let held = give(&self.host, &self.scope, &session, op, &command).await;
                 if let Err(error) = held {
@@ -178,7 +179,7 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Service<B, E> {
             if let Err(error) = shown {
                 tracing::error!(session, %error, "clients do not see the queue");
             }
-            if crate::store::session_marks::delivery_hold::is_restore_hold(&request) {
+            if hold.is_some() {
                 // The release ends it.
                 continue;
             }
