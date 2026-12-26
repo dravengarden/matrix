@@ -73,6 +73,15 @@ pub const ACKNOWLEDGEMENTS: u32 = 1001;
 pub const WORK: u32 = 1002;
 /// Widgets are in the ledger. All of them move at once, after the last session.
 pub const WIDGETS: u32 = 1003;
+/// The enrolled Machines and the tokens to enrol one are in the ledger, no longer in
+/// the main Store.
+pub const MACHINES: u32 = 1014;
+/// Not in the ledger: the sign-ins are in `auth.sqlite3`. It has a number here
+/// because the host's floor has to rule out every release that reads the old rows.
+pub const AUTH: u32 = 1015;
+/// The holds of the accounts are in the ledger, with the fences owed to Machines and
+/// the restores dealt with.
+pub const HOLDS: u32 = 1016;
 /// Everything that writes notices.
 pub const NOTICE_WRITERS: &[u32] = &[WORK];
 
@@ -94,6 +103,9 @@ const KINDS: &[u32] = &[
     ACKNOWLEDGEMENTS,
     WORK,
     WIDGETS,
+    MACHINES,
+    AUTH,
+    HOLDS,
     HOME_START,
 ];
 

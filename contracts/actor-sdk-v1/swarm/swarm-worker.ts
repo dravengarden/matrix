@@ -1,4 +1,4 @@
-import type { ActorSnapshot } from "../types.ts";
+import type { HostRequest, ActorSnapshot } from "../types.ts";
 import { proposeSwarm, type SwarmInput, type SwarmState } from "./swarm.ts";
 
 type TransitionRequest = {
@@ -9,13 +9,13 @@ type TransitionRequest = {
 };
 
 export default {
-  async fetch(request: Request): Promise<Response> {
+  async fetch(request: HostRequest<TransitionRequest>): Promise<Response> {
     const { pathname } = new URL(request.url);
     if (pathname === "/healthz") return new Response("ok");
     if (request.method !== "POST" || pathname !== "/transition")
       return new Response(null, { status: 400 });
     try {
-      const { now_ms, snapshot, op_id, input } = (await request.json()) as TransitionRequest;
+      const { now_ms, snapshot, op_id, input } = await request.json();
       return new Response(JSON.stringify(proposeSwarm(snapshot, op_id, input, now_ms)));
     } catch {
       return new Response(null, { status: 422 });
