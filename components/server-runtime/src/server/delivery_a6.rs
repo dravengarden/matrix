@@ -148,10 +148,28 @@ fn delivery_a6_retired_id_keeps_the_body_once() {
     let mut home = Home::pair(0);
     assert!(home.commit(drain(), true));
     let epoch = home.commands[0].epoch;
-    assert!(home.commit(Command::Dropped { epoch }, true));
+    assert!(home.commit(
+        Command::Dropped {
+            epoch,
+            retired: true
+        },
+        true
+    ));
     home.restart();
-    home.commit(Command::Dropped { epoch }, true);
-    home.commit(Command::Dropped { epoch: epoch + 1 }, true);
+    home.commit(
+        Command::Dropped {
+            epoch,
+            retired: true,
+        },
+        true,
+    );
+    home.commit(
+        Command::Dropped {
+            epoch: epoch + 1,
+            retired: true,
+        },
+        true,
+    );
     let mut repeated = intake(0);
     if let Command::Submit { new, .. } = &mut repeated {
         new.id = "replay".into();

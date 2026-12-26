@@ -14,8 +14,8 @@ use crate::{
     core::MANAGED_CALL_CMID_PREFIX,
     matrix_session_rules::{
         session::{
-            Command as Rule, Context, Event, Facts, Input, LeaseAsk, NoticeRow, Refusal, Sent,
-            Stage, State,
+            Command as Rule, Context, Event, Facts, Input, LeaseAsk, NoticeRow, Refusal, Stage,
+            State,
         },
         work::{
             Answer, Command as ToSession, LeaseState, NoticeState, Refusal as NoWork, Role, Work,
