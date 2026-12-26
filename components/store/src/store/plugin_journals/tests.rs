@@ -319,3 +319,5 @@ async fn kill_at_each_step_then_reopen_both_files() {
         }
     }
 }
+
+mod restore_tests;

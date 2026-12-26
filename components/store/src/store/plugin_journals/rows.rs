@@ -123,6 +123,15 @@ impl Rows {
             .collect()
     }
 
+    // Never forget an ID, a receipt, or an open operation when selecting a
+    // restored copy. A disagreement needs reconciliation before selection.
+    pub(super) fn covers(&self, other: &Self) -> bool {
+        self.0
+            .iter()
+            .zip(&other.0)
+            .all(|(kept, old)| old.iter().all(|(id, row)| kept.get(id) == Some(row)))
+    }
+
     pub(super) fn digest(&self) -> Result<String> {
         Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(self)?)))
     }

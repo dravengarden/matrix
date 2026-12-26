@@ -5,6 +5,10 @@
 //! A prepared generation witnesses a crash before import. A returned generation
 //! remains after the last row leaves, so even an empty journal must match its
 //! other half. Only the Home commit decides which copy is authoritative.
+//!
+//! Before enabling the reader, switch native_conversation_purges/queries.rs
+//! to the authoritative uninstall journal. An open uninstall in the frozen
+//! main copy would otherwise block purges even after Home closes it.
 use std::{collections::BTreeMap, path::Path};
 
 use anyhow::{Context as _, Result, bail, ensure};
@@ -27,7 +31,9 @@ use crate::{
     telemetry_binding,
 };
 
+mod restore;
 mod rows;
+pub use restore::{Keep, RestoreState, acknowledge_restore, inspect_restore};
 use rows::{NAMES, Rows};
 
 /// Evidence only. Looking up an ID never issues a permit or resumes an operation.
@@ -279,16 +285,21 @@ async fn export(store: &Store, ledger: &Ledger, writes: &[u32]) -> Result<()> {
             vec![back],
             ledger,
             Box::new(|db| {
-                let mut query = db
-                    .prepare("SELECT id FROM core_plugin_journals_rows WHERE object IS NOT NULL")?;
-                let ids = query.query_map([], |row| row.get::<_, String>(0))?;
-                for id in ids {
-                    CoreTx::<Tables>::release_in(db, &id?)?;
-                }
+                release_objects(db)?;
                 checkpoint("inside the ledger commit")
             }),
         )
         .await
+}
+
+fn release_objects(db: &Connection) -> Result<()> {
+    let mut query =
+        db.prepare("SELECT id FROM core_plugin_journals_rows WHERE object IS NOT NULL")?;
+    let ids = query.query_map([], |row| row.get::<_, String>(0))?;
+    for id in ids {
+        CoreTx::<Tables>::release_in(db, &id?)?;
+    }
+    Ok(())
 }
 
 fn checkpoint(_point: &str) -> Result<()> {
