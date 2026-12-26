@@ -3341,6 +3341,8 @@
     "ordering:sessions": 1
   },
   "components/store/src/store/session_widgets/moving/settle.rs": {
+    "main:update:session_widget_interactions:WidgetTables::change_main:a7c1ae489f70fbaf": 1,
+    "main:delete from:{table}:WidgetTables::clear:d682d1eaf2d7e902": 1,
     "sql:update:session_widget_interactions": 1
   },
   "components/store/src/store/session_widgets/order.rs": {

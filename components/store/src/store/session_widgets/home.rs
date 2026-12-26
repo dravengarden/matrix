@@ -7,6 +7,11 @@
 //! rejects Main's generation writes and locks, and Main reads can be stale.
 //! Readers include background commands, managed calls, conversation notices,
 //! session export, worker tasks and workflows.
+//!
+//! Before 1022 also route recover_pending_decisions through Home and Action::Deliver
+//! so cleared or retired clicks cannot replay. Managed notice delivery must settle
+//! clicks with the owner instead of writing fenced Main rows. Image collection
+//! must include Home's live_documents so it retains new widget images.
 use anyhow::{Context as _, Result, ensure};
 use rusqlite::{OptionalExtension as _, Params, Row, params};
 use serde_json::Value;
