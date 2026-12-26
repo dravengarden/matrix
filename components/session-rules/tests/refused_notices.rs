@@ -271,10 +271,12 @@ fn a_program_that_asks_for_a_refused_notice_changes_nothing() {
 
 /// The end of the turn of the prompt that is on its way.
 fn over(state: &mut State, held: bool) -> Option<String> {
-    let epoch = state.sent.as_ref().unwrap().epoch;
-    let from_seq = None;
+    let sent = state.sent.as_ref().unwrap();
+    let (epoch, from_seq) = (sent.epoch, None);
+    let (cmid, origin) = (sent.item.id.clone(), None);
     let arrived = Command::Delivered { epoch, from_seq };
     assert_eq!(step(state, held, arrived), None);
+    assert_eq!(step(state, held, Command::Shown { cmid, origin }), None);
     step(state, held, Command::Over { epoch: Some(epoch) })
 }
 

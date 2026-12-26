@@ -56,6 +56,14 @@ fn first(id: &str, now: bool) -> Command {
     }
 }
 
+/// The agent shows the item that is on its way.
+fn shown(id: &str) -> Command {
+    Command::Shown {
+        cmid: id.to_owned(),
+        origin: None,
+    }
+}
+
 fn after(commands: impl IntoIterator<Item = Command>) -> State {
     let mut state = State::new(Identity::default(), Status::Running);
     for command in commands {
@@ -508,11 +516,24 @@ fn a_prompt_that_waits_for_its_machine_leaves_by_a_retry_only() {
 
 #[test]
 fn a_prompt_with_nothing_to_say_is_gone_and_the_next_one_can_leave() {
-    let state = after([submit("a"), submit("b"), Command::Dropped { epoch: 1 }]);
+    let state = after([
+        submit("a"),
+        submit("b"),
+        Command::Dropped {
+            epoch: 1,
+            retired: false,
+        },
+    ]);
     assert!(state.sent.is_none());
     assert_eq!(state.queue.len(), 1);
     assert_eq!(
-        decide(&state, Command::Dropped { epoch: 1 }),
+        decide(
+            &state,
+            Command::Dropped {
+                epoch: 1,
+                retired: false
+            }
+        ),
         Err(Refusal::NotCurrent)
     );
     assert_eq!(sends(&decide(&state, RETRY).unwrap()), 1);
@@ -750,7 +771,10 @@ fn command(state: &State, n: usize, what: u8, pick: usize) -> Command {
                 .filter_map(|sent| sent.item.cmid.clone())
                 .collect(),
         },
-        21 if pick == 7 => Command::Dropped { epoch },
+        21 if pick >= 6 => Command::Dropped {
+            epoch,
+            retired: pick == 6,
+        },
         21 => Command::TurnEnded {
             turn: None,
             normal: false,
@@ -765,6 +789,10 @@ fn command(state: &State, n: usize, what: u8, pick: usize) -> Command {
             reason: stop::Reason::Other,
             by_restart: pick >= 4,
         },
+        23 => {
+            let sent = state.sent.as_ref();
+            shown(sent.map_or("c-none", |sent| &sent.item.id))
+        }
         24 => Command::AskStop { by },
         25 => Command::StopOver,
         26 => Command::LiftHold,
@@ -814,6 +842,7 @@ proptest! {
         for (n, (what, pick)) in steps.into_iter().enumerate() {
             let command = command(&state, n, what, pick);
             let proof = matches!(command, Command::Returned { .. } | Command::Dropped { .. });
+            let evidence = proof || matches!(command, Command::NoTrace { .. } | Command::Shown { .. });
             let Ok(outcome) = decide(&state, command) else { continue };
             if proof && let Some(sent) = &state.sent {
                 // The worker proved that it never reached the agent.
@@ -827,7 +856,7 @@ proptest! {
                     }
                     Effect::Drop { id } => prop_assert!(texts.remove(id)),
                     Effect::Send { epoch, cmid, .. } => {
-                        prop_assert!(!state.unconfirmed());
+                        prop_assert!(evidence || !state.unconfirmed() && !state.unshown());
                         prop_assert!(epochs.insert(*epoch));
                         prop_assert!(!uncertain.contains(&cmid.clone().unwrap_or_default()));
                     }
@@ -1128,6 +1157,7 @@ fn a_normal_end_after_a_stop_lets_the_queue_go_on_as_without_a_restart() {
             epoch: 1,
             from_seq: None,
         },
+        shown("a"),
         status(Status::Busy),
         automatic,
         STOP,
@@ -1415,7 +1445,7 @@ fn a_program_that_sends_a_queued_automatic_prompt_now_does_not_pass_the_hold() {
             from_seq: None,
         },
     );
-    let mut state = state.unwrap().state;
+    let mut state = decide(&state.unwrap().state, shown("b")).unwrap().state;
     for to in [Status::Starting, Status::Crashed] {
         let status = Command::StatusChanged {
             to,
@@ -1462,6 +1492,7 @@ fn a_program_that_retries_an_automatic_prompt_does_not_pass_the_hold() {
             from_seq: None,
         },
     );
+    state = decide(&state.unwrap().state, shown("a"));
     for to in [Status::Starting, Status::Crashed] {
         let status = Command::StatusChanged {
             to,
@@ -1540,6 +1571,7 @@ fn a_prompt_that_comes_back_after_its_turn_sends_nothing_by_itself() {
             epoch: 1,
             from_seq: None,
         },
+        shown("a"),
         Command::Over { epoch: Some(1) },
     ]);
     assert_eq!((over.sent.is_none(), over.queue.len()), (true, 0));

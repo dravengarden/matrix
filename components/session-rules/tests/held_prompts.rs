@@ -45,6 +45,14 @@ fn submit(id: &str, by: Origin) -> Command {
     }
 }
 
+/// The agent shows the item that is on its way.
+fn shown(id: &str) -> Command {
+    Command::Shown {
+        cmid: id.to_owned(),
+        origin: None,
+    }
+}
+
 fn sent(outcome: &Outcome<State, Event, Effect>) -> Option<&str> {
     outcome.effects.iter().find_map(|effect| match effect {
         Effect::Send { id, .. } => Some(id.as_str()),
@@ -108,6 +116,7 @@ fn a_prompt_of_a_person_passes_those_that_wait() {
     );
     let from_seq = None;
     let state = decide(&out.state, true, Command::Delivered { epoch: 1, from_seq }).state;
+    let state = decide(&state, true, shown("p")).state;
     let out = decide(&state, true, Command::Over { epoch: Some(1) });
     assert_eq!(
         (sent(&out), queue(&out.state)),
@@ -153,6 +162,7 @@ fn a_hold_changes_no_order_and_no_request() {
     let request = asked.queue[0].request.clone();
     let from_seq = None;
     asked = decide(&asked, true, Command::Delivered { epoch: 1, from_seq }).state;
+    asked = decide(&asked, true, shown("runs")).state;
     let out = decide(&asked, true, Command::Over { epoch: Some(1) });
     assert_eq!((sent(&out), queue(&out.state)), (Some("p"), vec!["a"]));
     assert_eq!(out.state.queue[0].request, request);
@@ -173,11 +183,13 @@ fn a_person_that_cannot_leave_is_not_brought_forward() {
     }
     let from_seq = None;
     state = decide(&state, false, Command::Delivered { epoch: 1, from_seq }).state;
+    state = decide(&state, false, shown("runs")).state;
     let mut steered = state.clone();
     steered.steered = vec![Steered {
         id: "p".to_owned(),
         operation: "steer".to_owned(),
         cancelled: false,
+        shown: false,
     }];
     let over = Command::Over { epoch: Some(1) };
     let out = decide(&steered, true, over.clone());
@@ -218,6 +230,7 @@ fn a_prompt_of_a_person_that_waited_behind_them_leaves_at_the_end_of_the_turn() 
         },
     )
     .state;
+    state = decide(&state, false, shown("runs")).state;
     let over = Command::Over { epoch: Some(1) };
     assert_eq!(sent(&decide(&state, false, over.clone())), Some("a"));
     let out = decide(&state, true, over);
@@ -287,6 +300,7 @@ fn a_refused_notice_stays_refused_until_it_leaves() {
     let epoch = state.sent.as_ref().unwrap().epoch;
     let from_seq = None;
     state = decide(&state, true, Command::Delivered { epoch, from_seq }).state;
+    state = decide(&state, true, shown("p")).state;
     state = decide(&state, true, Command::Over { epoch: Some(epoch) }).state;
     assert!(refused(&state) && state.sent.is_none());
 
@@ -329,6 +343,7 @@ fn the_end_of_a_turn_is_no_try_of_a_refused_notice() {
         let epoch = state.sent.as_ref().unwrap().epoch;
         let from_seq = None;
         state = decide(&state, false, Command::Delivered { epoch, from_seq }).state;
+        state = decide(&state, false, shown("p")).state;
         let out = decide(&state, false, Command::Over { epoch: Some(epoch) });
         if claude {
             // Nothing else tries it there.

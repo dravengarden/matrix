@@ -186,6 +186,7 @@ impl Turn<'_> {
             id: item.id.clone(),
             operation: change.clone(),
             cancelled: false,
+            shown: false,
         });
         self.s.steered = held.collect();
         Ok(())
@@ -292,8 +293,12 @@ impl Turn<'_> {
             return Ok(());
         }
         let held = std::mem::take(&mut self.s.steered);
-        for held in held.iter().filter(|_| moved) {
-            if let Some(at) = position(&self.s.queue, &held.id) {
+        for held in &held {
+            if !moved {
+                if held.shown {
+                    self.park(&held.id);
+                }
+            } else if let Some(at) = position(&self.s.queue, &held.id) {
                 self.take_queued(at);
             } else if let Some(at) = position(&self.s.drafts, &held.id) {
                 let item = self.take_draft(at);
