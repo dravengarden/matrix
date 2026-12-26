@@ -483,6 +483,7 @@ impl Hub {
         &self,
         session_id: &str,
         way: &ActorWay,
+        ids: &[String],
         found: bool,
     ) -> oneshot::Receiver<()> {
         let (stored, heard) = oneshot::channel();
@@ -510,7 +511,14 @@ impl Hub {
             report(over, Some(stored));
         } else {
             let absent = way.sought.clone();
-            report(Command::NoTrace { epoch, absent }, Some(stored));
+            report(
+                Command::NoTrace {
+                    epoch,
+                    absent,
+                    left_as: ids.to_vec(),
+                },
+                Some(stored),
+            );
         }
         heard
     }

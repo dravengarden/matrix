@@ -227,7 +227,7 @@ impl Evidence {
         if waits() {
             return false;
         }
-        let heard = from.hub.settle_actor_prompt(&session.id, way, found);
+        let heard = from.hub.settle_actor_prompt(&session.id, way, &ids, found);
         if !stored(heard).await {
             return false;
         }

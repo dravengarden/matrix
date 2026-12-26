@@ -127,7 +127,14 @@ async fn a_search_for_a_renamed_prompt_needs_both_message_ids() {
         let epoch = sent.epoch;
         for only in &both {
             let absent = vec![only.clone()];
-            let rule = decide(Rule::NoTrace { epoch, absent }, None);
+            let rule = decide(
+                Rule::NoTrace {
+                    epoch,
+                    left_as: absent.clone(),
+                    absent,
+                },
+                None,
+            );
             let op = format!("half/{only}");
             let refused = try_give(&actors.host, "s", &op, &rule).await.unwrap_err();
             assert_eq!(refused.downcast_ref(), Some(&Refused(Refusal::NotSought)));
@@ -138,6 +145,7 @@ async fn a_search_for_a_renamed_prompt_needs_both_message_ids() {
         let absent = decide(
             Rule::NoTrace {
                 epoch,
+                left_as: both.clone(),
                 absent: both,
             },
             None,

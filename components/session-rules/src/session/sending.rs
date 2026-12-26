@@ -14,7 +14,7 @@ type Done = Result<(), Refusal>;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Untouched {
     pub id: String,
-    /// Its own message ID and that of the attempt. It left under one of them.
+    /// Message IDs that were certainly its own when it left.
     pub left_as: Vec<String>,
 }
 
@@ -770,7 +770,7 @@ impl Turn<'_> {
     /// The only way out of "unconfirmed" without evidence of the prompt. It
     /// sends nothing: the text becomes a draft that only a person can send. The
     /// same holds for a prompt that the Machine accepted and no agent showed.
-    pub(super) fn no_trace(&mut self, epoch: u64, absent: &[String]) -> Done {
+    pub(super) fn no_trace(&mut self, epoch: u64, absent: &[String], left_as: Vec<String>) -> Done {
         let sent = self.sent(epoch)?;
         if sent.stage == Stage::Leaving {
             return Err(Refusal::NotUnconfirmed);
@@ -792,7 +792,7 @@ impl Turn<'_> {
             by: None,
             ..sent.item
         });
-        self.parked(id, absent.to_vec());
+        self.parked(id, left_as);
         Ok(())
     }
 
@@ -811,8 +811,9 @@ impl Turn<'_> {
             let left = |draft: &Untouched| {
                 draft.id == item.id && draft.left_as.iter().any(|left| left == cmid)
             };
-            // Another prompt can have used its own message ID before.
-            let own = item.cmid.as_deref() != Some(cmid) || item.origin.as_ref() == origin;
+            // Another prompt can use the message ID as well.
+            let its = origin.is_none_or(|by| item.origin.as_ref() == Some(by));
+            let own = item.cmid.as_deref() != Some(cmid) || its;
             item.kind == Kind::Recovery
                 && own
                 && self.s.untouched.iter().any(left)
