@@ -17,6 +17,11 @@ const INSTANCE: &str = "test-instance";
 // rollback checks cover both the browser row and its receipt.
 struct Fake;
 impl Operations for Fake {
+    fn open_registry(tx: &Tx<'_>, owner: &str) -> Result<()> {
+        tx.execute("INSERT INTO core_account_registry_rows VALUES(?,0,?) ON CONFLICT(owner_user_id) DO NOTHING",
+            params![owner,serde_json::to_string(&Registry::default())?])?;
+        Ok(())
+    }
     fn registry(tx: &Tx<'_>, owner: &str) -> Result<Option<(i64, String)>> {
         Ok(tx
             .query_row(
@@ -92,7 +97,6 @@ fn admission<'a>(
         machine: MACHINE,
         instance: INSTANCE,
         incarnation: 7,
-        held: Some(false),
         current: &|_| true,
     }
 }
@@ -217,15 +221,8 @@ async fn shared_profile_reset_keeps_the_fence_until_confirmation() -> Result<()>
                     share_id: id.clone(),
                 },
             )?;
-            assert!(share_revoked::<Fake>(tx, OWNER, &id, MACHINE, INSTANCE, || false).is_err());
-            assert!(share_revoked::<Fake>(
-                tx,
-                OWNER,
-                &id,
-                MACHINE,
-                INSTANCE,
-                || true
-            )?);
+            assert!(share_revoked::<Fake>(tx, OWNER, &id, MACHINE, || false).is_err());
+            assert!(share_revoked::<Fake>(tx, OWNER, &id, MACHINE, || true)?);
             assert!(shares(tx, OWNER)?.shares.is_empty());
             Ok(())
         })
@@ -253,6 +250,15 @@ async fn navigation_retry_and_stale_incarnation_cannot_change_the_fence() -> Res
                     .unwrap()
                     .profile_revision,
                 9
+            );
+            profile.profile_revision = 2;
+            profile.instance_id = "restarted".into();
+            assert!(observe_profile(tx, OWNER, &profile)?);
+            assert_eq!(
+                placement(tx, OWNER, &key, MACHINE)?
+                    .unwrap()
+                    .profile_revision,
+                2
             );
             let record = request(&key);
             let mut stale = record.clone();
@@ -314,11 +320,6 @@ async fn refusal_and_revocation_evidence_survive_rollback_and_retry() -> Result<
             seed(tx)?;
             let key = account();
             let mut admit = admission(&key, &key, 1);
-            for hold in [None, Some(true)] {
-                admit.held = hold;
-                assert!(admit.admit::<Fake>(tx, 18).is_err());
-            }
-            admit.held = Some(false);
             admit.current = &|_| false;
             assert!(admit.admit::<Fake>(tx, 18).is_err());
             assert!(placement(tx, OWNER, &key, MACHINE)?.is_none());
@@ -331,8 +332,14 @@ async fn refusal_and_revocation_evidence_survive_rollback_and_retry() -> Result<
             assert!(admission(&key, &key, 3).admit::<Fake>(tx, 31).is_err());
             Fake::save_registry(tx, OWNER, 3, &accounts(4, true, false))?;
             let target = placement(tx, OWNER, &key, MACHINE)?.unwrap();
-            assert!(claim_retirement::<Fake>(tx, OWNER, &target, "wipe")?);
-            assert!(!claim_retirement::<Fake>(tx, OWNER, &target, "retry")?);
+            let claim = claim_retirement::<Fake>(tx, OWNER, &target, "wipe")?.unwrap();
+            let mut newer = target.clone();
+            newer.profile_revision += 1;
+            observe_profile(tx,OWNER,&newer)?;
+            let pending = claim_retirement::<Fake>(tx, OWNER, &target, "retry")?.unwrap();
+            assert_eq!(pending.operation_id, "wipe");
+            assert_eq!(pending.before_revision, claim.before_revision);
+            tx.execute("UPDATE core_account_registry_browser_placements SET instance_id='older' WHERE owner_user_id=?", [OWNER])?;
             assert!(admission(&key, &key, 4).admit::<Fake>(tx, 31).is_err());
             Fake::save_registry(tx, OWNER, 4, &accounts(5, false, true))?;
             let plan = json!({"account_id":ID,"future":42,"revocation":{
@@ -417,7 +424,13 @@ async fn legacy_bindings_and_unreadable_reset_text_round_trip_verbatim() -> Resu
     handle
         .write(async { bail!("unexpected Main") }, |tx| {
             seed(tx)?;
-            assert!(shares(tx, OWNER).is_err());
+            assert!(
+                shares(tx, OWNER)?
+                    .share(ID)
+                    .unwrap()
+                    .pending_reset
+                    .is_some()
+            );
             assert_eq!(retire_cards::<Fake>(tx)?, 1);
             assert_eq!(retire_cards::<Fake>(tx)?, 0);
             assert_eq!(registry::<Fake>(tx, OWNER)?.revision, 2);
@@ -453,7 +466,7 @@ fn restore_keeps_the_selected_browser_group_and_names_every_displaced_row() -> R
             ),
             (
                 "browser_pending_navigations",
-                json!(["nav", OWNER, key, MACHINE, instance, v, 1, 2]),
+                json!(["nav", OWNER, key, MACHINE, INSTANCE, 1, 1, 2]),
             ),
             (
                 "provider_browser_shares",
@@ -485,6 +498,9 @@ fn restore_keeps_the_selected_browser_group_and_names_every_displaced_row() -> R
         let copy = Tables::copy(other)?;
         for name in GROUP {
             assert_eq!(copy[name], json!(other[name]));
+            if name == "browser_pending_navigations" {
+                continue;
+            }
             assert!(
                 losses
                     .as_array()
@@ -497,4 +513,179 @@ fn restore_keeps_the_selected_browser_group_and_names_every_displaced_row() -> R
         assert!(reconcile(&mut kept, other).is_err());
     }
     Ok(())
+}
+
+#[tokio::test]
+async fn moving_a_member_invalidates_resets_of_the_previous_share() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (store, ledger) = start::<Tables>(dir.path()).await;
+    move_out::<Tables>(dir.path(), &store, &ledger).await;
+    Handle::acquire(&store)
+        .await?
+        .write(async { bail!("unexpected Main") }, |tx| {
+            seed(tx)?;
+            let a = create(tx)?;
+            let old = shares(tx, OWNER)?.share(&a).unwrap().revision;
+            let result = change(
+                tx,
+                "second",
+                3,
+                Change::CreateBrowserShare {
+                    label: "second".into(),
+                },
+            )?;
+            let b = serde_json::from_str::<Receipt>(&result)?
+                .browser_share_id
+                .unwrap();
+            change(
+                tx,
+                "switch",
+                4,
+                Change::SetBrowserShare {
+                    member: Member::account(account()),
+                    share_id: Some(b.clone()),
+                },
+            )?;
+            let state = shares(tx, OWNER)?;
+            assert_eq!(state.share(&a).unwrap().revision, old + 1);
+            assert_eq!(state.share(&b).unwrap().revision, 2);
+            let error =
+                begin_profile_reset(tx, OWNER, (&a, old), (MACHINE, 0), "reset", 30, |_| false)
+                    .unwrap_err();
+            assert_eq!(error.to_string(), "browser_identity_changed");
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
+async fn first_share_opens_an_empty_registry() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (store, ledger) = start::<Tables>(dir.path()).await;
+    move_out::<Tables>(dir.path(), &store, &ledger).await;
+    Handle::acquire(&store)
+        .await?
+        .write(async { bail!("unexpected Main") }, |tx| {
+            change(
+                tx,
+                "first",
+                0,
+                Change::CreateBrowserShare {
+                    label: "first".into(),
+                },
+            )?;
+            assert_eq!(registry::<Fake>(tx, OWNER)?.revision, 1);
+            assert_eq!(shares(tx, OWNER)?.shares.len(), 1);
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
+async fn unreadable_reset_only_fences_its_share_and_allows_deletion() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (store, ledger) = start::<Tables>(dir.path()).await;
+    move_out::<Tables>(dir.path(), &store, &ledger).await;
+    Handle::acquire(&store).await?.write(async { bail!("unexpected Main") }, |tx| {
+        seed(tx)?;
+        let id = create(tx)?;
+        tx.execute("UPDATE core_account_registry_provider_browser_shares SET pending_reset='broken' WHERE share_id=?",[&id])?;
+        tx.execute("INSERT INTO core_account_registry_provider_browser_share_bindings VALUES(?,?, 'other','unknown')",[OWNER,&id])?;
+        let key = share_key(OWNER,&id);
+        admission(&account(),&key,3).admit::<Fake>(tx,20)?;
+        assert_eq!(finish_reset::<Fake>(tx,OWNER,&id,"",true)?,None);
+        assert!(begin_profile_reset(tx,OWNER,(&id,2),(MACHINE,0),"reset",30, |_|false).is_err());
+        change(tx,"second",3,Change::CreateBrowserShare{label:"second".into()})?;
+        let raw:String = tx.query_row("SELECT pending_reset FROM core_account_registry_provider_browser_shares WHERE share_id=?",[&id],|r|r.get(0))?;
+        assert_eq!(raw,"broken");
+        change(tx,"delete",4,Change::DeleteBrowserShare{share_id:id.clone()})?;
+        assert!(share_revoked::<Fake>(tx,OWNER,&id,MACHINE,||true)?);
+        let after = shares(tx,OWNER)?;
+        assert!(after.share(&id).is_none());
+        assert_eq!(after.shares.len(),1);
+        Ok(())
+    }).await
+}
+
+fn empty_rows() -> Rows {
+    super::super::TABLES
+        .iter()
+        .map(|table| (table.name.to_string(), Vec::new()))
+        .collect()
+}
+
+fn both_choices(table: &str, before: Option<Value>, after: Value) -> Result<()> {
+    let mut main = empty_rows();
+    let mut home = empty_rows();
+    if let Some(before) = before {
+        main.insert(table.into(), vec![serde_json::from_value(before)?]);
+    }
+    home.insert(table.into(), vec![serde_json::from_value(after)?]);
+    for (selected, other) in [(&main, &home), (&home, &main)] {
+        let mut joined = selected.clone();
+        if table == "provider_account_operations" {
+            joined = Tables::join(joined, Some(other), &())?;
+        } else {
+            reconcile(&mut joined, other)?;
+        }
+        assert_eq!(joined[table], home[table]);
+    }
+    Ok(())
+}
+
+#[test]
+fn deletion_survives_either_browser_choice() -> Result<()> {
+    let key = share_key(OWNER, ID);
+    both_choices(
+        "provider_browser_shares",
+        Some(json!([OWNER, ID, key, "label", 1, 1, null, null])),
+        json!([OWNER, ID, key, "label", 1, 1, 23, null]),
+    )
+}
+
+#[test]
+fn reset_text_survives_either_browser_choice() -> Result<()> {
+    let key = share_key(OWNER, ID);
+    both_choices(
+        "provider_browser_shares",
+        Some(json!([OWNER, ID, key, "label", 1, 1, null, null])),
+        json!([OWNER, ID, key, "label", 1, 1, null, r#"{ "future": 123 }"#]),
+    )
+}
+
+#[test]
+fn navigation_survives_either_browser_choice() -> Result<()> {
+    both_choices(
+        "browser_pending_navigations",
+        None,
+        json!(["nav", OWNER, ID, MACHINE, INSTANCE, 7, 21, 22]),
+    )
+}
+
+#[test]
+fn placement_survives_either_browser_choice_for_later_revocation() -> Result<()> {
+    both_choices(
+        "browser_placements",
+        None,
+        json!([OWNER, ID, MACHINE, INSTANCE, 1, 2]),
+    )
+}
+
+#[test]
+fn retirement_slot_survives_either_registry_choice() -> Result<()> {
+    let mut receipt = serde_json::to_value(Receipt {
+        account_id: account(),
+        ..Receipt::default()
+    })?;
+    receipt["retirement"] = json!({"operation_id":"wipe","before_revision":1});
+    both_choices(
+        "provider_account_operations",
+        None,
+        json!([
+            OWNER,
+            retirement_slot(&account(), MACHINE),
+            "wipe",
+            receipt.to_string()
+        ]),
+    )
 }

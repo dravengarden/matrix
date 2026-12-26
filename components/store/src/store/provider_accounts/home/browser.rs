@@ -22,6 +22,7 @@ type Tx<'a> = CoreTx<'a, Tables>;
 /// The operation owner implements this on the same checked transaction.
 /// A missing CAS target, changed hash or revision is an error.
 pub(super) trait Operations {
+    fn open_registry(tx: &Tx<'_>, owner: &str) -> Result<()>;
     fn registry(tx: &Tx<'_>, owner: &str) -> Result<Option<(i64, String)>>;
     fn save_registry(tx: &Tx<'_>, owner: &str, expected: i64, value: &str) -> Result<()>;
     fn operation(tx: &Tx<'_>, owner: &str, id: &str) -> Result<Option<(String, String)>>;
@@ -39,16 +40,60 @@ pub(super) const GROUP: [&str; 6] = [
     "provider_legacy_browsers",
 ];
 
-/// The person chose one complete snapshot. Never upgrade a placement or
-/// share in isolation: that would bind it to the other side's members.
-/// Missing tables do not prove an empty snapshot. The common copy and
-/// loss list retain and identify every unselected row.
+/// Membership and bindings belong to the selected snapshot. Preserve
+/// restrictions from either side and every Machine that may need cleanup.
+/// The common private copy and loss list retain all displaced rows.
 pub(super) fn reconcile(kept: &mut Rows, other: &Rows) -> Result<()> {
     for table in GROUP {
         ensure!(
             kept.contains_key(table) && other.contains_key(table),
             "missing browser table {table}"
         );
+    }
+    for table in super::TABLES.iter().filter(|t| {
+        matches!(
+            t.name,
+            "browser_placements" | "browser_pending_navigations" | "provider_browser_shares"
+        )
+    }) {
+        let rows = kept.get_mut(table.name).context("missing browser rows")?;
+        let mut index = std::collections::BTreeMap::new();
+        for (i, row) in rows.iter().enumerate() {
+            ensure!(
+                index.insert(table.key(row), i).is_none(),
+                "duplicate browser key"
+            );
+        }
+        for (j, row) in other[table.name].iter().enumerate() {
+            let key = table.key(row);
+            let Some(&i) = index.get(&key) else {
+                if table.name != "provider_browser_shares" {
+                    index.insert(key, rows.len());
+                    rows.push(row.clone());
+                }
+                continue;
+            };
+            let selected = &mut rows[i];
+            if table.name == "browser_pending_navigations" {
+                ensure!(
+                    selected == row,
+                    "conflicting navigation in selected row {i} and other row {j}"
+                );
+            } else if table.name == "provider_browser_shares" {
+                // A second reset under a different operation cannot safely
+                // be cleared by confirmation of the first.
+                ensure!(
+                    selected[7].is_null() || row[7].is_null() || selected[7] == row[7],
+                    "conflicting browser resets in selected row {i} and other row {j}"
+                );
+                for field in [6, 7] {
+                    if selected[field].is_null() {
+                        selected[field] = row[field].clone();
+                    }
+                }
+            }
+        }
+        rows.sort_by_cached_key(|row| table.key(row));
     }
     Ok(())
 }
@@ -81,8 +126,8 @@ fn advance<O: Operations>(tx: &Tx<'_>, owner: &str, registry: &mut Registry) -> 
     O::save_registry(tx, owner, before, &serde_json::to_string(registry)?)
 }
 
-/// Reads for use are strict. The transfer never calls this projection:
-/// unknown text, including an unreadable reset fence, moves verbatim.
+/// Mirror `browser_shares::decode`. An unreadable reset fences only its
+/// share. The raw text stays in storage until explicit deletion.
 pub(super) fn shares(db: &Connection, owner: &str) -> Result<Shares> {
     use browser_shares::{Binding, Share, ShareMember, UnreadableBinding};
     let mut result = Shares::default();
@@ -91,11 +136,10 @@ pub(super) fn shares(db: &Connection, owner: &str) -> Result<Shares> {
     let mut rows = query.query([owner])?;
     while let Some(row) = rows.next()? {
         let id: String = row.get(0)?;
+        if !browser_shares::share_id_valid(&id) {
+            continue;
+        }
         let key = share_key(owner, &id);
-        ensure!(
-            browser_shares::share_id_valid(&id) && row.get::<_, String>(1)? == key.as_str(),
-            "browser_share_changed"
-        );
         let pending: Option<String> = row.get(6)?;
         result.shares.push(Share {
             share_id: id,
@@ -104,11 +148,15 @@ pub(super) fn shares(db: &Connection, owner: &str) -> Result<Shares> {
             created_ms: row.get(3)?,
             revision: row.get(4)?,
             deleting_ms: row.get(5)?,
-            pending_reset: pending
-                .as_deref()
-                .map(serde_json::from_str)
-                .transpose()
-                .map_err(|error| invalid_json("browser_share_reset_pending", &error))?,
+            pending_reset: pending.map(|value| {
+                serde_json::from_str(&value).unwrap_or(PendingReset {
+                    operation_id: String::new(),
+                    machine_id: String::new(),
+                    expected_profile_revision: 0,
+                    started_ms: 0,
+                    released: Vec::new(),
+                })
+            }),
         });
     }
     let mut query = db.prepare(
@@ -117,8 +165,11 @@ pub(super) fn shares(db: &Connection, owner: &str) -> Result<Shares> {
     )?;
     let mut rows = query.query([owner])?;
     while let Some(row) = rows.next()? {
+        let Some(member) = Member::decode(&row.get::<_, String>(0)?) else {
+            continue;
+        };
         result.members.push(ShareMember {
-            member: Member::decode(&row.get::<_, String>(0)?).context("unknown browser member")?,
+            member,
             share_id: row.get(1)?,
             family: row.get(2)?,
         });
@@ -148,10 +199,16 @@ pub(super) fn shares(db: &Connection, owner: &str) -> Result<Shares> {
 }
 
 fn membership(tx: &Tx<'_>, owner: &str, shares: &Shares) -> Result<()> {
-    tx.execute(
-        "DELETE FROM core_account_registry_provider_browser_share_members WHERE owner_user_id=?",
-        [owner],
-    )?;
+    // Leave unknown member encodings intact for their own cleanup.
+    let mut query = tx.prepare("SELECT member FROM core_account_registry_provider_browser_share_members WHERE owner_user_id=?")?;
+    let members = query
+        .query_map([owner], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for member in members {
+        if Member::decode(&member).is_some() {
+            tx.execute("DELETE FROM core_account_registry_provider_browser_share_members WHERE owner_user_id=? AND member=?", [owner,&member])?;
+        }
+    }
     tx.execute(
         "DELETE FROM core_account_registry_provider_browser_share_bindings WHERE owner_user_id=?",
         [owner],
@@ -196,6 +253,7 @@ pub(super) fn mutate<O: Operations>(
         ensure!(saved == hash, "operation_reused");
         return Ok(result);
     }
+    O::open_registry(tx, owner)?;
     let mut registry = registry::<O>(tx, owner)?;
     ensure!(
         registry.revision == input.expected_revision,
@@ -226,9 +284,18 @@ pub(super) fn mutate<O: Operations>(
         } else {
             tx.execute("DELETE FROM core_account_registry_provider_browser_shares WHERE owner_user_id=? AND share_id=?",[owner,id])?;
         }
-    } else {
-        for share in &state.shares {
-            tx.execute("UPDATE core_account_registry_provider_browser_shares SET revision=? WHERE owner_user_id=? AND share_id=?",
+        if state
+            .share(id)
+            .is_none_or(|share| share.deleting_ms.is_some())
+        {
+            tx.execute("DELETE FROM core_account_registry_provider_browser_share_members WHERE owner_user_id=? AND share_id=?", [owner,id])?;
+        }
+    }
+    // Joining another share also leaves the old one. Both revisions
+    // invalidate resets prepared against the former membership.
+    for share in &state.shares {
+        if applied.share_id.as_ref() != Some(&share.share_id) {
+            tx.execute("UPDATE core_account_registry_provider_browser_shares SET revision=? WHERE owner_user_id=? AND share_id=? AND revision<>?1",
                 params![share.revision,owner,share.share_id])?;
         }
     }
@@ -275,8 +342,6 @@ pub(super) struct Admission<'a> {
     pub machine: &'a str,
     pub instance: &'a str,
     pub incarnation: u64,
-    /// Only a known clear account under the owner's hold lock may open.
-    pub held: Option<bool>,
     pub current: &'a dyn Fn(&Admission<'_>) -> bool,
 }
 
@@ -293,8 +358,7 @@ impl Admission<'_> {
     fn check<O: Operations>(&self, tx: &Tx<'_>) -> Result<()> {
         let registry = registry::<O>(tx, self.owner)?;
         ensure!(
-            self.held == Some(false)
-                && registry.revision == self.revision
+            registry.revision == self.revision
                 && !self.account.is_default()
                 && registry
                     .accounts
@@ -309,9 +373,7 @@ impl Admission<'_> {
                 .share(&row.share_id)
                 .context("browser_share_changed")?;
             ensure!(
-                &share.browser_key == self.key
-                    && share.deleting_ms.is_none()
-                    && share.pending_reset.is_none(),
+                &share.browser_key == self.key && share.deleting_ms.is_none(),
                 "browser_share_changed"
             );
             let members = state.members_of(&row.share_id);
@@ -321,10 +383,8 @@ impl Admission<'_> {
                     && members
                         .iter()
                         .all(|m| family(&m.member).as_ref() == Some(&m.family))
-                    && state
-                        .unreadable_bindings
-                        .iter()
-                        .all(|b| b.share_id != row.share_id || b.retired_card().is_some())
+                    // browser::shares::resolve_key sets blocked for this
+                    // refusal and browser::authorize_shared rejects Launch.
                     && browser_shares::binding_refusal(
                         &state,
                         &row.share_id,
@@ -432,15 +492,14 @@ pub(super) fn placement(
 
 pub(super) fn observe_profile(tx: &Tx<'_>, owner: &str, placement: &Placement) -> Result<bool> {
     let update = "UPDATE core_account_registry_browser_placements SET profile_revision=?
-        WHERE owner_user_id=? AND account_id=? AND machine_id=? AND instance_id=? AND profile_revision<=?1";
+        WHERE owner_user_id=? AND account_id=? AND machine_id=?";
     let changed = tx.execute(
         update,
         params![
-            i64::try_from(placement.profile_revision)?,
+            i64::try_from(placement.profile_revision).unwrap_or(i64::MAX),
             owner,
             placement.account_id.as_str(),
-            placement.machine_id,
-            placement.instance_id
+            placement.machine_id
         ],
     )?;
     Ok(changed == 1)
@@ -560,7 +619,7 @@ pub(super) fn finish_reset<O: Operations>(
     let Some(reset) = state
         .share(id)
         .and_then(|s| s.pending_reset.clone())
-        .filter(|p| p.operation_id == operation)
+        .filter(|p| !p.operation_id.is_empty() && p.operation_id == operation)
     else {
         return Ok(None);
     };
@@ -588,45 +647,51 @@ pub(super) fn claim_retirement<O: Operations>(
     owner: &str,
     expected: &Placement,
     operation: &str,
-) -> Result<bool> {
+) -> Result<Option<Retirement>> {
     let key = &expected.account_id;
     let machine = &expected.machine_id;
     let slot = retirement_slot(key, machine);
-    if O::operation(tx, owner, &slot)?.is_some() {
-        return Ok(false);
+    let Some(current) = placement(tx, owner, key, machine)? else {
+        return Ok(None);
+    };
+    if let Some((hash, raw)) = O::operation(tx, owner, &slot)? {
+        #[derive(serde::Deserialize)]
+        struct Pending {
+            retirement: Retirement,
+        }
+        let Pending { retirement } = serde_json::from_str(&raw)
+            .map_err(|error| invalid_json("unreadable retirement", &error))?;
+        ensure!(hash == retirement.operation_id, "retirement claim changed");
+        return Ok((expected.profile_revision == current.profile_revision
+            || expected.profile_revision == retirement.before_revision)
+            .then_some(retirement));
     }
-    let current = placement(tx, owner, key, machine)?.context("browser_not_placed")?;
-    ensure!(
-        current.instance_id == expected.instance_id
-            && current.profile_revision == expected.profile_revision,
-        "browser_identity_changed"
-    );
+    if current.profile_revision != expected.profile_revision {
+        return Ok(None);
+    }
     let mut result = serde_json::to_value(Receipt {
         account_id: key.clone(),
         ..Receipt::default()
     })?;
-    result["retirement"] = serde_json::to_value(Retirement {
+    let retirement = Retirement {
         operation_id: operation.to_owned(),
         before_revision: current.profile_revision,
-    })?;
+    };
+    result["retirement"] = serde_json::to_value(&retirement)?;
     O::insert(tx, owner, &slot, operation, &result.to_string())?;
-    Ok(true)
+    Ok(Some(retirement))
 }
 
-/// Confirmed removal clears only this instance. No subsequent observation
-/// can re-create its placement. A stale receipt must not remove a new one.
+/// Confirmed removal covers the closed profile on this Machine, including
+/// a restored placement that still names an earlier instance.
 fn remove_profile<O: Operations>(
     tx: &Tx<'_>,
     owner: &str,
     key: &ProviderAccountId,
     machine: &str,
-    instance: &str,
 ) -> Result<()> {
-    if let Some(old) = placement(tx, owner, key, machine)? {
-        ensure!(old.instance_id == instance, "browser_instance_changed");
-        tx.execute("DELETE FROM core_account_registry_browser_placements WHERE owner_user_id=? AND account_id=? AND machine_id=?",
+    tx.execute("DELETE FROM core_account_registry_browser_placements WHERE owner_user_id=? AND account_id=? AND machine_id=?",
             params![owner,key.as_str(),machine])?;
-    }
     let slot = retirement_slot(key, machine);
     if let Some((hash, _)) = O::operation(tx, owner, &slot)? {
         O::confirm_retirement(tx, owner, &slot, &hash)?;
@@ -697,7 +762,7 @@ pub(super) fn revoked<O: Operations>(
         |row| row.get(0),
     )?;
     O::replace(tx, owner, operation, &raw, &updated)?;
-    remove_profile::<O>(tx, owner, &key, machine, &evidence.instance_id)?;
+    remove_profile::<O>(tx, owner, &key, machine)?;
     ensure!(current(), "machine_connection_changed");
     Ok(())
 }
@@ -707,7 +772,6 @@ pub(super) fn share_revoked<O: Operations>(
     owner: &str,
     id: &str,
     machine: &str,
-    instance: &str,
     current: impl Fn() -> bool,
 ) -> Result<bool> {
     let deleting: Option<Option<i64>> = tx
@@ -724,7 +788,7 @@ pub(super) fn share_revoked<O: Operations>(
     ensure!(deleting.is_some(), "browser_share_not_deleting");
     ensure!(current(), "machine_connection_changed");
     let key = share_key(owner, id);
-    remove_profile::<O>(tx, owner, &key, machine, instance)?;
+    remove_profile::<O>(tx, owner, &key, machine)?;
     let gone = !elsewhere(tx, owner, &key, machine)?;
     if gone {
         tx.execute("DELETE FROM core_account_registry_provider_browser_share_bindings WHERE owner_user_id=? AND share_id=?",[owner,id])?;
