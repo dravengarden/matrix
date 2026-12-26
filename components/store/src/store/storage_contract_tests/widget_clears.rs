@@ -4,7 +4,6 @@ use super::super::Store;
 use super::super::session_widgets::order::OrderedWidgetWrite;
 use super::super::session_widgets::{PublishOutcome, UpdateOutcome, WidgetWrite, WriteExtras};
 use super::{session, test_support};
-use crate::store::observed_sql as sql;
 use serde_json::{Value, json};
 
 fn sample_document(version: i64) -> Value {
@@ -194,24 +193,6 @@ async fn recorded_sends_of_cleared_widgets_are_not_deliverable(store: &Store) {
 async fn sqlite_recorded_sends_of_cleared_widgets_are_not_deliverable() {
     recorded_sends_of_cleared_widgets_are_not_deliverable(&test_support::sqlite().await.store)
         .await;
-}
-
-/// Waits until `count` backends of this database wait on a lock.
-async fn lock_waiters(pool: &sqlx::PgPool, count: i64) {
-    for _ in 0..500 {
-        let (waiting,): (i64,) = sql::query_as(
-            "SELECT COUNT(*) FROM pg_stat_activity \
-             WHERE datname = current_database() AND wait_event_type = 'Lock'",
-        )
-        .fetch_one(pool)
-        .await
-        .unwrap();
-        if waiting >= count {
-            return;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-    panic!("{count} lock waiters never appeared");
 }
 
 /// A live widget's document is a collector root: an image (or HTML poster)

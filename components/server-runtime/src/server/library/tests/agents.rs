@@ -681,3 +681,23 @@ async fn a_kill_leaves_agent_and_folders_in_agreement() {
         home.close().await;
     }
 }
+
+/// The question to Main: nothing before the replacement, its decision after.
+#[tokio::test]
+async fn a_settled_replacement_names_its_digest_and_agent() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::new(dir.path(), false).await;
+    let ask = || {
+        home.store
+            .settled_replacement(OWNER, "op", home.source.as_str())
+    };
+    assert_eq!(ask().await.unwrap(), None);
+    home.replace(&new("agt-new", "op", "digest", &["one"]))
+        .await
+        .unwrap();
+    let decided = ("digest".to_owned(), "agt-new".to_owned());
+    assert_eq!(ask().await.unwrap(), Some(decided));
+    assert_eq!(home.agent_of("one").await, "agt-new");
+    assert_eq!(home.agent_of("two").await, home.source);
+    home.close().await;
+}

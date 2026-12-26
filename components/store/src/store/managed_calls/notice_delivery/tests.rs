@@ -386,6 +386,14 @@ async fn conformance(url: &str) {
     assert_eq!(accepted.echo_seq, Some(1));
     assert_eq!(
         store
+            .begin_call_notice_dispatch("parent-a", "call-notice:call-1", "cmd-2", 304)
+            .await
+            .unwrap(),
+        DispatchClaim::AlreadyHandled(NoticeDeliveryState::Accepted),
+        "the same command must not claim an accepted notice again"
+    );
+    assert_eq!(
+        store
             .call_notice_echo_outcome("parent-a", "call-notice:call-1")
             .await
             .unwrap(),

@@ -115,11 +115,7 @@ pub enum Command {
     /// and creates an explicit key-rotation boundary.
     #[cfg(feature = "full")]
     MachineRevoke(MachineRevokeArgs),
-    /// Copy a complete Matrix `PostgreSQL` store into a new `SQLite` database.
-    ///
-    /// The destination must not exist. The source is read through one
-    /// repeatable-read transaction, and the destination is committed only
-    /// after every table and integrity check succeeds.
+    /// Refused: Matrix no longer copies a `PostgreSQL` store into `SQLite`.
     #[cfg(feature = "full")]
     StoreCopy(StoreCopyArgs),
     /// Restore drill: move the sign-ins of a stopped private copy to auth.sqlite3.
@@ -443,7 +439,7 @@ impl Cli {
                 store.revoke_machine(&args.machine_id).await
             }
             #[cfg(feature = "full")]
-            Command::StoreCopy(args) => run_store_copy(args).await,
+            Command::StoreCopy(_) => Err(store_copy_refused()),
             #[cfg(feature = "full")]
             Command::AuthMoveDrill(args) => run_auth_move_drill(args).await,
             #[cfg(feature = "full")]
@@ -563,15 +559,11 @@ async fn run_auth_move_drill(args: AuthMoveDrillArgs) -> anyhow::Result<()> {
 }
 
 #[cfg(feature = "full")]
-async fn run_store_copy(args: StoreCopyArgs) -> anyhow::Result<()> {
-    let report = crate::store::postgres_to_sqlite(
-        &args.source,
-        &args.destination,
-        args.data_dir.join("artifacts"),
+pub fn store_copy_refused() -> anyhow::Error {
+    anyhow::anyhow!(
+        "store-copy is no longer supported and nothing was copied: Matrix runs on SQLite only; \
+         the last source with this copy and its tests is commit 0c4f3f375"
     )
-    .await?;
-    println!("{}", serde_json::to_string_pretty(&report)?);
-    Ok(())
 }
 
 async fn register_computer(args: RegisterArgs) -> anyhow::Result<()> {
