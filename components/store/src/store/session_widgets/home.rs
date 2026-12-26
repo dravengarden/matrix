@@ -1,10 +1,12 @@
 //! The widgets of a session as rows of the Home ledger. The session's actor
-//! will write them in the commit of its own turn. Nothing outside tests does
-//! yet, and no domain moves them.
+//! writes them in the commit of its own turn after an explicit move.
 //!
-//! The Clear stays a commit of the main Store, which counts it. A widget has the
-//! count from when it was published, and one with a lower count than its session
-//! is cleared. So a Clear is one number here, and saying it again changes nothing.
+//! A widget is cleared when its publication generation falls behind its session's.
+//! Before adding 1022 to WRITES, route /clear, generation locks and all generation
+//! reads to the widget owner. After a move the fence on `session_widget_clears`
+//! rejects Main's generation writes and locks, and Main reads can be stale.
+//! Readers include background commands, managed calls, conversation notices,
+//! session export, worker tasks and workflows.
 use anyhow::{Context as _, Result, ensure};
 use rusqlite::{OptionalExtension as _, Params, Row, params};
 use serde_json::Value;
@@ -23,7 +25,8 @@ pub struct WidgetTables;
 
 impl CoreTables for WidgetTables {
     const NAME: &'static str = "widgets";
-    const STEPS: &'static [&'static str] = &["
+    const STEPS: &'static [&'static str] = &[
+        "
         CREATE TABLE core_widgets_sessions(
             session_id TEXT PRIMARY KEY,
             -- The most Clears that anyone has told of.
@@ -60,12 +63,21 @@ impl CoreTables for WidgetTables {
         ) STRICT;
         CREATE INDEX core_widgets_clicks_widget
             ON core_widgets_clicks(session_id, widget_id, created_at_ms);
-    "];
+    ",
+        "
+        CREATE TABLE core_widgets_moved(
+            singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+            generation TEXT NOT NULL DEFAULT '',
+            at_ms INTEGER NOT NULL,
+            restored INTEGER
+        ) STRICT;
+    ",
+    ];
 }
 
 type Tx<'a> = CoreTx<'a, WidgetTables>;
 
-fn holder(session: &str, widget: &str) -> String {
+pub(super) fn holder(session: &str, widget: &str) -> String {
     format!("{}/{session}/{widget}", session.len())
 }
 
@@ -222,6 +234,19 @@ pub fn widgets(
         ORDER BY d.widget_id LIMIT ?4";
     let rows = query(db, rest, params![session, after, include_closed, limit])?;
     rows.into_iter().map(|kept| kept.read(cas)).collect()
+}
+
+/// Check only this session before accepting a widget command. A bad document
+/// holds the session until repair, without reading any other session's Objects.
+///
+/// # Errors
+/// If any current widget document cannot be read.
+pub fn check_documents(db: &Connection, cas: &LocalCas, session: &str) -> Result<()> {
+    let rest = "WHERE d.session_id=?1 AND d.generation >= coalesce(s.generation,0)";
+    for mut doc in query(db, rest, [session])? {
+        serde_json::from_str::<serde::de::IgnoredAny>(&doc.text(cas)?)?;
+    }
+    Ok(())
 }
 
 /// The documents that are not cleared, for the collector of images.

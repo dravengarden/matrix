@@ -20,7 +20,10 @@ use crate::{
     },
 };
 
-/// A domain with rows of sessions. It has to be in [`DOMAINS`].
+mod reached;
+pub(in crate::store) use reached::{listed, reached};
+
+/// A domain with rows of sessions. It has to be in [`DOMAINS`], or it does not move.
 pub(in crate::store) trait SessionRows: Domain {
     /// Every session that has rows here, each once.
     fn sessions(db: &Connection) -> Result<Vec<String>>;
@@ -47,16 +50,13 @@ struct Entry {
 /// Add a domain with `entry::<ItsTables>()`, and one whose sessions move one by one with
 /// `one_by_one::<ItsTables>()`.
 static DOMAINS: &[Entry] = &[
+    entry::<crate::store::session_widgets::home::WidgetTables>(),
     #[cfg(test)]
     entry::<crate::store::ledger_place::model_tests::ModelTables>(),
     #[cfg(test)]
     one_by_one::<crate::store::by_session::model_tests::NoteTables>(),
 ];
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the first domain comes with its move")
-)]
 const fn entry<D: SessionRows>() -> Entry {
     Entry {
         name: D::NAME,
@@ -142,11 +142,24 @@ impl Store {
     /// # Errors
     /// When either database cannot be read or written. The next call goes on.
     pub async fn forget_purged_session_rows(&self) -> Result<usize> {
+        self.forget_purged_rows(true).await
+    }
+
+    /// Before a domain opens or returns, the ledger must be clean even when
+    /// a saved choice needs a person's attention. The full purge reports it.
+    pub(in crate::store) async fn forget_purged_ledger_rows(&self) -> Result<usize> {
+        self.forget_purged_rows(false).await
+    }
+
+    async fn forget_purged_rows(&self, include_copies: bool) -> Result<usize> {
         if self.every_session_held().is_some() {
             // This main Store is perhaps not the one that belongs to the ledger.
             return Ok(0);
         }
         let forgotten = self.forget_purged_in_domains().await;
+        if !include_copies {
+            return forgotten;
+        }
         // Whatever a person has left between the files keeps no row in the ledger.
         self.forget_purged_in_copies().await.and(forgotten)
     }

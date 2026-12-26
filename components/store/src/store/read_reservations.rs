@@ -78,6 +78,7 @@ impl<'a> ReadView<'a> {
             translations: store.translations.clone(),
             acknowledgements: store.acknowledgements.clone(),
             incidents: store.incidents.clone(),
+            widgets: store.widgets.clone(),
             moved: store.moved.clone(),
             #[cfg(any(test, feature = "test-support"))]
             advance_policy: store.advance_policy.clone(),
