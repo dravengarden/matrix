@@ -1,6 +1,6 @@
 //! Owner-scoped text displaced by restore. There is no delivery state,
 //! claim, completion ID or path from these records to the dispatch queue.
-use super::*;
+use super::{Result, Session, WorkersView, recovery};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 

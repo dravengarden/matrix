@@ -1,5 +1,5 @@
 //! Conservative worker accounting after either shared restore decision.
-use super::*;
+use super::{NoticeDeliveryState, Session, Turn, WorkersView, rules};
 use crate::store::subagents::{
     SubagentCleanupState as Cleanup, SubagentState as State, SubagentTurnState,
 };
@@ -177,9 +177,9 @@ fn turns(kept: &mut WorkersView, other: Option<&WorkersView>) {
             let Some(s) = sessions.get(&t.subagent_id) else {
                 continue;
             };
-            if !other
+            if other
                 .session(&t.subagent_id)
-                .is_some_and(|old| identity(old) == identity(s))
+                .is_none_or(|old| identity(old) != identity(s))
             {
                 continue;
             }

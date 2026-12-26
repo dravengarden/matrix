@@ -1,6 +1,9 @@
 //! Shared restore choice and session purge. Never put prompts, reports,
 //! operation hashes or dispatch credentials into the operator's evidence.
-use super::*;
+use super::{
+    Back, Connection, CoreTx, Result, Session, StorageBackend, Store, Workers, WorkersView,
+    history, recovery, rows, rules, sql,
+};
 use crate::store::{Keep, ledger_place::Settle, session_lineage::purge_list::SessionRows};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -75,7 +78,7 @@ impl Settle for Workers {
             .execute(&mut *db)
             .await?;
         for table in Self::tables(rows)? {
-            crate::store::ledger_place::put_main_rows(db, &table).await?;
+            table.upsert(db).await?;
         }
         Ok(())
     }

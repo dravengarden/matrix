@@ -1,24 +1,79 @@
 #[path = "../../src/portolan/tables.rs"]
 mod manifests;
 use manifests::{TABLES, compare, historical};
-use regex::Regex;
 use std::{collections::BTreeSet, fs};
 
-fn tables(sql: &str) -> BTreeSet<String> {
-    let comments = Regex::new(r"(?s:/\*.*?\*/)|--[^\n]*|'(?:''|[^'])*'").unwrap();
-    let ddl=Regex::new(r#"(?i)\b(?:create\s+table\s+(?:if\s+not\s+exists\s+)?|alter\s+table\s+\S+\s+rename\s+to\s+)(?:"([^"]+)"|\x60([^\x60]+)\x60|\[([^\]]+)\]|(\w+))"#).unwrap();
-    ddl.captures_iter(&comments.replace_all(sql, " "))
-        .map(|c| {
-            c.iter()
-                .skip(1)
-                .flatten()
-                .next()
-                .unwrap()
-                .as_str()
-                .to_owned()
-        })
-        .collect()
+/// Comments and texts say nothing about tables.
+fn code(mut sql: &str) -> String {
+    let mut out = String::new();
+    while let Some(first) = sql.chars().next() {
+        let end = if sql.starts_with("/*") {
+            sql[2..].find("*/").map(|at| at + 4)
+        } else if sql.starts_with("--") {
+            Some(sql.find('\n').unwrap_or(sql.len()))
+        } else if first == '\'' {
+            // A doubled quote reads as two texts next to each other.
+            sql[1..].find('\'').map(|at| at + 2)
+        } else {
+            None
+        };
+        if let Some(end) = end {
+            out.push(' ');
+            sql = &sql[end..];
+        } else {
+            out.push(first);
+            sql = &sql[first.len_utf8()..];
+        }
+    }
+    out
 }
+
+/// What follows these words, in any case and with any space between them.
+fn after<'a>(mut sql: &'a str, words: &[&str]) -> Option<&'a str> {
+    for word in words {
+        let start = sql.get(..word.len())?;
+        let rest = &sql[word.len()..];
+        sql = rest.trim_start();
+        if !start.eq_ignore_ascii_case(word) || sql.len() == rest.len() {
+            return None;
+        }
+    }
+    Some(sql)
+}
+
+fn name(sql: &str) -> Option<&str> {
+    let close = match sql.chars().next()? {
+        '"' => '"',
+        '`' => '`',
+        '[' => ']',
+        _ => {
+            let end = sql.find(|c: char| !c.is_alphanumeric() && c != '_');
+            return Some(&sql[..end.unwrap_or(sql.len())]).filter(|name| !name.is_empty());
+        }
+    };
+    sql[1..].split_once(close).map(|(name, _)| name)
+}
+
+fn tables(sql: &str) -> BTreeSet<String> {
+    let sql = code(sql);
+    let mut before = ' ';
+    let mut found = BTreeSet::new();
+    for (at, now) in sql.char_indices() {
+        let inside = before.is_alphanumeric() || before == '_';
+        before = now;
+        if inside {
+            continue;
+        }
+        let here = &sql[at..];
+        // Only ALTER TABLE has RENAME TO.
+        let named = after(here, &["create", "table"])
+            .map(|rest| after(rest, &["if", "not", "exists"]).unwrap_or(rest))
+            .or_else(|| after(here, &["rename", "to"]));
+        found.extend(named.and_then(name).map(str::to_owned));
+    }
+    found
+}
+
 #[test]
 fn migrations_are_inventoried() {
     assert_eq!(

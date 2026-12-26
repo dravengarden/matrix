@@ -35,7 +35,7 @@ mod together_back;
 pub(in crate::store) use copies::write_copy;
 pub use settle::Keep;
 pub(in crate::store) use settle::Settle;
-pub(in crate::store) use together_back::{Back, Table, put as put_main_rows, with};
+pub(in crate::store) use together_back::{Back, Table, with};
 
 /// The reserved owner of the marks in `agent_api_operations`, one row for each
 /// domain. No user has such an ID.

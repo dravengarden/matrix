@@ -125,7 +125,7 @@ impl SessionDomain for Assignments {
                 .map(serde_json::to_value)
                 .collect::<Result<_, _>>()?,
         }
-        .put_rows(db)
+        .upsert(db)
         .await
     }
 

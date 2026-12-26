@@ -12,4 +12,6 @@ eval_session_cursors
 eval_session_rollup_days
 eval_session_rollup_dirty
 eval_user_text_keys
+experiment_mcp_call_facts
 session_cache_events
+turn_cache_facts

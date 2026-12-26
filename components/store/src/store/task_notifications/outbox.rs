@@ -1,6 +1,6 @@
 //! The startup-only handoff of accepted occurrences and route advice.
 //! No caller requests a move in this release. Event and call transactions
-//! must stop using INSERT_INTENT before enabling it. The fence aborts any
+//! must stop using `INSERT_INTENT` before enabling it. The fence aborts any
 //! such transaction in full, never acknowledging an event without its intent.
 use crate::{
     actor_ledger::{CoreTables, CoreTx, Ledger},
