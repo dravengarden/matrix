@@ -46,6 +46,7 @@ fn ledger(directory: &std::path::Path) -> HomeWriter {
         deleted: &[],
         revoked: &[],
     };
+    std::fs::create_dir_all(directory).unwrap();
     let mut home = HomeWriter::open(directory, 10, 1_000, Startup::Live, evidence).unwrap();
     home.install_core::<SessionTables>().unwrap();
     let step = |tx: &Tx<'_>| Ok(tx.execute_batch(rows::STEP)?);
