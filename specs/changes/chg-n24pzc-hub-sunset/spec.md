@@ -5929,7 +5929,8 @@ Every domain that moves with a generation uses the choice above, also the catalo
   file in `before-choices` beside the ledger gets the rows of both sides. It is in no
   backup of Matrix. The purge of a session removes its rows there too, and the file goes
   after 30 days. For Machines and holds it has only what a person is shown, without a key,
-  a token or a digest of one.
+  a token or a digest of one. A file that nobody can read, or without a time, stays and
+  is reported until a person acts. No purge can then promise what is in it.
 - Once a move has ended, the main Store refuses to change the old rows of a session, but
   the purge of the session takes them along. The ledger removes its rows in the commit
   that decides the purge, if an actor has the session. Otherwise it does so once the main
@@ -5944,6 +5945,9 @@ Every domain that moves with a generation uses the choice above, also the catalo
 - Verified-by: `test:components/store/src/store/ledger_place/model_tests.rs::a_purge_goes_through_after_a_choice`
 - Verified-by: `test:components/store/src/store/ledger_place/model_tests.rs::rows_stay_without_a_purge_and_with_an_actor`
 - Verified-by: `test:components/store/src/store/ledger_place/copies.rs::a_purged_session_leaves_every_file_and_each_file_has_an_end`
+- Verified-by: `test:components/store/src/store/ledger_place/copies.rs::a_copy_of_an_earlier_release_has_the_same_end`
+- Verified-by: `test:components/store/src/store/ledger_place/copies.rs::a_file_without_a_time_or_that_nobody_can_read_stays_and_is_reported`
+- Verified-by: `test:components/store/src/store/ledger_place/copies.rs::no_pass_removes_a_file_that_is_being_written`
 
 ##### The same choice for one session
 
