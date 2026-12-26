@@ -543,9 +543,14 @@ impl Machine {
         state.workers.get_mut(session).unwrap().unread.clear();
     }
 
-    /// The worker of `session` returns a prompt it never ran.
+    /// The worker of `session` returns a prompt it never ran, so it never echoes it.
     pub(super) fn return_prompt(&self, session: &str, command_id: &str, id: &str, text: &str) {
-        self.0.lock().event(
+        let mut state = self.0.lock();
+        let worker = state.workers.get_mut(session).unwrap();
+        worker
+            .unseen
+            .take_if(|(_, unseen)| unseen.as_deref() == Some(id));
+        state.event(
             session,
             RuntimeEvent::UndeliveredPrompt {
                 command_id: command_id.into(),
