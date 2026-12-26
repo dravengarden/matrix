@@ -59,6 +59,7 @@ mod subagent_delivery;
 #[cfg(test)]
 mod undelivered_replay_tests;
 mod worker_end;
+pub use worker_end::StopAnswer;
 mod worker_tasks;
 pub use highwaters::RuntimeHighwaters;
 #[cfg(test)]
@@ -206,8 +207,8 @@ pub struct Shared {
     /// registry claims, not pending commands: absence never authorizes Machine broker
     /// to spawn while surviving workers are still converging.
     declarations: Mutex<HashMap<String, StartSession>>,
-    /// Sessions whose last stop the Machine refused: a missing worker proves no end.
-    refused_stops: Mutex<HashSet<String>>,
+    /// The Machine's answer to the last stop of a session. Each connection begins with none.
+    stop_answers: Mutex<HashMap<String, bool>>,
     /// The worker epoch each session's declaration repair was last sent for:
     /// a Machine acknowledges with the worker's own report, which still lacks
     /// the switches, so a repair goes once per worker.
@@ -393,7 +394,7 @@ impl RemoteRuntime {
                 pending_inventory: Mutex::new(HashMap::new()),
                 pending_tail_reads: Mutex::new(HashSet::new()),
                 pending_worker_events: Mutex::new(HashMap::new()),
-                refused_stops: Mutex::new(HashSet::new()),
+                stop_answers: Mutex::new(HashMap::new()),
                 withheld_events: Mutex::new(HashSet::new()),
                 cleared_workers: Mutex::default(),
                 stored_acks: Mutex::default(),
@@ -493,7 +494,7 @@ impl RemoteRuntime {
                 pending_inventory: Mutex::new(HashMap::new()),
                 pending_tail_reads: Mutex::new(HashSet::new()),
                 pending_worker_events: Mutex::new(HashMap::new()),
-                refused_stops: Mutex::new(HashSet::new()),
+                stop_answers: Mutex::new(HashMap::new()),
                 withheld_events: Mutex::new(HashSet::new()),
                 cleared_workers: Mutex::default(),
                 stored_acks: Mutex::default(),
@@ -630,6 +631,7 @@ impl RemoteRuntime {
         self.shared
             .account_stop_epoch
             .fetch_add(1, Ordering::AcqRel);
+        self.shared.stop_answers.lock().clear();
         self.shared.connected.store(true, Ordering::Release);
     }
 
@@ -1567,6 +1569,7 @@ impl RemoteRuntime {
         );
         self.shared.declarations.lock().remove(session_id);
         self.shared.config_sync_epochs.lock().remove(session_id);
+        self.shared.stop_answers.lock().remove(session_id);
         let command_id = self.next_id("stop");
         self.queue(
             command_id.clone(),
@@ -2048,6 +2051,7 @@ async fn connection_manager(
         shared.protocol.store(protocol, Ordering::Release);
         shared.account_stop_epoch.fetch_add(1, Ordering::AcqRel);
         notice_recovery::set_connected_if_active(&shared);
+        shared.stop_answers.lock().clear();
         shared.sent.lock().clear();
         shared.sent_ensure_versions.lock().clear();
         shared.accepted_reset_ensure_versions.lock().clear();

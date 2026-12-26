@@ -4,6 +4,7 @@ use std::{sync::Arc, time::Duration};
 use super::super::AppState;
 use crate::machine_protocol::execution::{Action, Request, Response};
 use crate::store::Store;
+use cowboy::remote_runtime::StopAnswer;
 
 /// Whether the child has ended and its deletion is stored. Without the answer of each
 /// Machine that it can be on, the cleanup stays unconfirmed: `matrix operator end-subagent`
@@ -88,6 +89,16 @@ async fn end(state: &Arc<AppState>, store: &Store, session: &str) -> Result<(), 
         };
         if runtime.reports_worker_ended(session) {
             break;
+        }
+        match runtime.stop_answer(session) {
+            // The Machine has connected again since: its new inventory answers no stop.
+            StopAnswer::NotAsked => {
+                state.supervisor.delete_session(session);
+            }
+            StopAnswer::Refused => {
+                return Err(format!("{machine} refused the stop of the worker"));
+            }
+            StopAnswer::Waiting | StopAnswer::Accepted => {}
         }
         if tokio::time::Instant::now() >= deadline {
             return Err(format!("{machine} did not confirm the end of the worker"));

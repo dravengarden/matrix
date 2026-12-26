@@ -570,9 +570,34 @@ mod tests {
         let (ended, ()) = tokio::join!(stop(), closed());
         assert!(!ended, "the Machine of its worker is not connected");
         assert!(state.hub.session_info("here").is_some());
-        let near = "near".to_owned();
-        state.runtime_router.install(near, Arc::clone(&runtime));
-        let (ended, ()) = tokio::join!(stop(), closed());
+        // The Machine of its worker connects again before it has answered the stop.
+        let connects = || {
+            let runtime = RemoteRuntime::for_test(state.hub.clone(), Vec::new());
+            runtime.connect_for_test();
+            runtime.await_inventory_for_test(false);
+            let near = "near".to_owned();
+            state.runtime_router.install(near, Arc::clone(&runtime));
+            runtime
+        };
+        let asked = async |runtime: &RemoteRuntime| {
+            for _ in 0..100 {
+                if !runtime.pending_for_test().is_empty() {
+                    return true;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            false
+        };
+        let first = connects();
+        let again = async {
+            closed().await;
+            assert!(asked(&first).await);
+            let second = connects();
+            assert!(asked(&second).await, "its new connection got no stop");
+            assert!(state.hub.session_info("here").is_some());
+            second.answer_stops_for_test(true).await;
+        };
+        let (ended, ()) = tokio::join!(stop(), again);
         assert!(ended);
         answers.abort();
         assert!(state.hub.session_info("here").is_none());

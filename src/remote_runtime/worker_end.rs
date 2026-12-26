@@ -11,12 +11,19 @@ pub(super) fn note_stop_answer(shared: &Shared, session: &str, command_id: &str,
     if !stops {
         return;
     }
-    let mut refused = shared.refused_stops.lock();
-    if accepted {
-        refused.remove(session);
-    } else {
-        refused.insert(session.to_owned());
-    }
+    let mut answers = shared.stop_answers.lock();
+    answers.insert(session.to_owned(), accepted);
+}
+
+/// What the Machine said to the last [`RemoteRuntime::stop`] of a session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StopAnswer {
+    /// Nobody asked on this connection. An answer to an earlier one counts no more, and a
+    /// runtime that replaces another one knows nothing of its stops.
+    NotAsked,
+    Waiting,
+    Refused,
+    Accepted,
 }
 
 impl RemoteRuntime {
@@ -40,22 +47,39 @@ impl RemoteRuntime {
             && !self.has_worker(session_id)
     }
 
-    /// Whether the worker has ended after [`Self::stop`]. The stop has to be accepted: the
-    /// Machine starts nothing for the session after that, also not what was sent before. A
-    /// placeholder of the broker says only that it knows the session, unless it is terminal.
     #[must_use]
-    pub fn reports_worker_ended(&self, session: &str) -> bool {
+    pub fn stop_answer(&self, session: &str) -> StopAnswer {
         let shared = &self.shared;
-        // First the open stops: an answer notes its refusal before it closes its stop.
+        // First the open stops: an answer is noted before it closes its stop.
         let waits = shared.pending.lock().values().any(|command| {
             matches!(command, CoreCommand::StopSession { session_id, .. } if session_id == session)
         });
-        !waits
-            && !shared.refused_stops.lock().contains(session)
+        if waits {
+            return StopAnswer::Waiting;
+        }
+        match shared.stop_answers.lock().get(session) {
+            Some(true) => StopAnswer::Accepted,
+            Some(false) => StopAnswer::Refused,
+            None => StopAnswer::NotAsked,
+        }
+    }
+
+    /// Whether the Machine took the stop on this connection and reports no worker. It starts
+    /// nothing for the session after that, also not what was sent before. Its process can
+    /// still be ending: only [`crate::provider_account::WorkerExitObservation`] proves that.
+    /// A placeholder of the broker says only that it knows the session, unless it is terminal.
+    #[must_use]
+    pub fn reports_worker_ended(&self, session: &str) -> bool {
+        self.stop_answer(session) == StopAnswer::Accepted
             && self.reports_no_worker(session)
-            && shared.workers.lock().get(session).is_none_or(|worker| {
-                matches!(worker.state, WorkerState::Exited | WorkerState::Crashed)
-            })
+            && self
+                .shared
+                .workers
+                .lock()
+                .get(session)
+                .is_none_or(|worker| {
+                    matches!(worker.state, WorkerState::Exited | WorkerState::Crashed)
+                })
     }
 
     /// The Machine answers every stop that waits for it.
@@ -134,6 +158,15 @@ mod tests {
 
         runtime.stop("s");
         assert!(!runtime.reports_worker_ended("s"));
+        runtime.answer_stops_for_test(true).await;
+        assert!(runtime.reports_worker_ended("s"));
+
+        // The Machine connects again: what it said before is no answer of this connection.
+        runtime.connect_for_test();
+        assert!(!runtime.reports_worker_ended("s"), "nobody asked");
+        assert_eq!(runtime.stop_answer("s"), StopAnswer::NotAsked);
+        runtime.stop("s");
+        assert_eq!(runtime.stop_answer("s"), StopAnswer::Waiting);
         runtime.answer_stops_for_test(true).await;
         assert!(runtime.reports_worker_ended("s"));
     }
