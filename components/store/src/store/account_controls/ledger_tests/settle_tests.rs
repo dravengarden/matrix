@@ -3,7 +3,11 @@ use serde_json::Value;
 
 use super::*;
 use crate::{
-    account_controls::{Control, FenceState, claude_hold::RESTORED, fence_revision},
+    account_controls::{
+        Control, FenceState,
+        claude_hold::{self, RESTORED},
+        fence_revision,
+    },
     actor_ledger::{HomeWriter, RecoveryEvidence, Startup},
     file_origin::{Origins, SNAPSHOT_ID},
     provider_account::AccountFenceAction,
@@ -771,4 +775,114 @@ async fn holds_return_orders_the_stop_after_a_newer_admit() {
     assert_eq!(fence.action, AccountFenceAction::Stop);
     assert_eq!(fence.state, FenceState::Pending);
     assert!(fence_revision(fence, control.revision).unwrap() > u64::try_from(admitted).unwrap());
+}
+
+async fn equal_holds(state: AccountState, a: &str, b: &str, expected: &str) {
+    for (main, home) in [(a, b), (b, a)] {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let store = main_store(dir).await;
+        let mut change = StateChange {
+            account_id: OTHER,
+            owner_user_id: "owner",
+            provider_id: "claude-code",
+            state,
+            reason: main,
+            until_ms: (state == AccountState::RateLimited).then_some(90),
+            expected_revision: None,
+            fence: None,
+            now_ms: 10,
+        };
+        store.set_account_state(&change).await.unwrap().unwrap();
+        let ledger = open(dir);
+        move_out(&store, &ledger, dir).await.unwrap();
+        change.reason = home;
+        change.now_ms = 20;
+        change.until_ms = (state == AccountState::RateLimited).then_some(70);
+        let before = store.set_account_state(&change).await.unwrap().unwrap();
+        store.return_holds().await.unwrap();
+        if claude_hold::rejected_login(&before).is_some() {
+            // A newer login was seen before the return, but the release arrives afterwards.
+            change.state = Open;
+            change.reason = claude_hold::SIGNED_IN_AGAIN;
+            change.expected_revision = Some(before.revision);
+            assert!(store.set_account_state(&change).await.unwrap().is_none());
+        }
+        let held = store.account_control(OTHER).await.unwrap().unwrap();
+        assert_eq!(held.state, state);
+        // release_renewed_logins only considers accounts with a matching rejection.
+        assert_eq!(claude_hold::rejected_login(&held), None);
+        assert_eq!(held.reason, expected);
+        assert_eq!(
+            held.until_ms,
+            (state == AccountState::RateLimited).then_some(90)
+        );
+    }
+}
+
+#[tokio::test]
+async fn holds_return_equal_restored() {
+    equal_holds(
+        VerificationRequired,
+        RESTORED,
+        &claude_hold::login_reason("mach-a", 1),
+        RESTORED,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn holds_return_equal_manual() {
+    equal_holds(
+        VerificationRequired,
+        "account_on_hold",
+        &claude_hold::login_reason("mach-a", 1),
+        "account_on_hold",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn holds_return_equal_unknown() {
+    equal_holds(
+        VerificationRequired,
+        claude_hold::UNKNOWN_LOGIN,
+        &claude_hold::login_reason("mach-a", 1),
+        claude_hold::UNKNOWN_LOGIN,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn holds_return_equal_generation() {
+    equal_holds(
+        VerificationRequired,
+        &claude_hold::login_reason("mach-a", 1),
+        &claude_hold::login_reason("mach-a", 2),
+        claude_hold::UNKNOWN_LOGIN,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn holds_return_equal_machine() {
+    equal_holds(
+        VerificationRequired,
+        &claude_hold::login_reason("mach-a", 1),
+        &claude_hold::login_reason("mach-b", 1),
+        claude_hold::UNKNOWN_LOGIN,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn holds_return_equal_groups() {
+    use crate::account_controls::{CLAUDE_GPT_GROUP, GEMINI_GROUP, rate_limit_reason};
+    equal_holds(
+        AccountState::RateLimited,
+        &rate_limit_reason(Some(GEMINI_GROUP)),
+        &rate_limit_reason(Some(CLAUDE_GPT_GROUP)),
+        &rate_limit_reason(None),
+    )
+    .await;
 }

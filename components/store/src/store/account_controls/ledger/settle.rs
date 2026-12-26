@@ -11,7 +11,7 @@ use super::{
     restored_accounts, sql, stored_row,
 };
 use crate::{
-    account_controls::AccountState,
+    account_controls::{AccountState, claude_hold, merge_rate_limit},
     store::ledger_place::{Keep, Settle},
 };
 
@@ -133,6 +133,26 @@ fn joined(kept: Rows, other: Option<&Rows>, with: &With) -> Result<Rows> {
     })
 }
 
+fn verification_reason(home: &ControlRow, main: &ControlRow) -> Result<String> {
+    let held = control(home.clone())?;
+    let other = control(main.clone())?;
+    // A newer sign-in can only discharge one known rejection.
+    if let (Some(a), Some(b)) = (
+        claude_hold::rejected_login(&held),
+        claude_hold::rejected_login(&other),
+    ) && a != b
+    {
+        return Ok(claude_hold::UNKNOWN_LOGIN.to_owned());
+    }
+    Ok(
+        if claude_hold::keeps((held.state, &held.reason), (other.state, &other.reason)) {
+            held.reason
+        } else {
+            other.reason
+        },
+    )
+}
+
 // A return is not a restore. Carry the actual observations and pending
 // operations forward, without raising unrelated accounts or replaying work.
 pub(super) fn returning(main: &Rows, mut home: Rows) -> Result<Rows> {
@@ -148,8 +168,25 @@ pub(super) fn returning(main: &Rows, mut home: Rows) -> Result<Rows> {
         let rank = |s: AccountState, until: Option<i64>| {
             (s.severity(), s.stops_usage(), until.unwrap_or(i64::MAX))
         };
-        let revision = own.7.max(row.7);
-        if rank(next, row.5) > rank(prior, own.5) {
+        let mut revision = own.7.max(row.7);
+        if prior == next && next == AccountState::VerificationRequired && own.4 != row.4 {
+            let reason = verification_reason(own, &row)?;
+            if reason != own.4 {
+                // Invalidate a sign-in release already prepared against Home.
+                revision = revision.checked_add(1).context("hold revision exhausted")?;
+                own.4 = reason;
+            }
+            own.5 = own.5.zip(row.5).map(|(a, b)| a.max(b));
+        } else if prior == next && next == AccountState::RateLimited && own.4 != row.4 {
+            // Replay the later observation over the earlier limit at the time it was made.
+            let (first, last) = if own.6 < row.6 {
+                (&*own, &row)
+            } else {
+                (&row, &*own)
+            };
+            (own.4, own.5) = merge_rate_limit((&first.4, first.5), (&last.4, last.5), last.6);
+            own.6 = own.6.max(row.6);
+        } else if rank(next, row.5) > rank(prior, own.5) {
             *own = row;
         }
         own.7 = revision;
