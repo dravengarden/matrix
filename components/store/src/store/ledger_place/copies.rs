@@ -357,7 +357,10 @@ mod tests {
         let new = path.with_extension(NEW);
         fs::write(&new, "{\"main\":").unwrap();
         let day = i64::try_from(LEFT_AFTER.as_millis()).unwrap();
-        for (now, stays) in [(now_ms() + day - 60_000, true), (now_ms() + day + 60_000, false)] {
+        for (now, stays) in [
+            (now_ms() + day - 60_000, true),
+            (now_ms() + day + 60_000, false),
+        ] {
             let (found, failed) = end_copies(home, now).unwrap();
             assert!(failed.is_none(), "{failed:?}");
             assert_eq!(found.len(), 1);
