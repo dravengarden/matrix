@@ -1854,8 +1854,11 @@ actor gets no new field: what a rule needs comes in with the command as a fact.
 | Derived, or removed | `status`, `next_seq`, `updated_at_ms` come from the actor, the transcript and the last commit. No code uses `auto_resume`, `awaiting_user`, `done` and `judge_runs` | |
 
 The binding of the active agent is in one place only. `session_agents` of a moved
-session is neither mirrored nor reconciled; the way back builds its active row anew in
-the commit of the binding. Agents that are not active keep their own values.
+session is neither mirrored (reload, sign-in, native ID, metadata) nor reconciled at a
+start; the way back builds its active row anew in the commit of the binding. Until then
+that row is old, and nothing reads a native ID from it. Two readers do so today: the scopes
+of a purge (`collect_scopes!`), and the check whether another session uses a conversation.
+Agents that are not active keep their own values.
 
 **Commits**
 
@@ -1866,7 +1869,8 @@ the commit of the binding. Agents that are not active keep their own values.
 | **Binding** | Binding, native IDs, workers, the ID of the operation, and an inbox entry if the status or title follows from it. It names the revision it expects. A repeat of the operation changes nothing |
 
 **Every ledger writer** names place and generation of the part, and they are compared
-inside its commit; ingest also names the owner of the transcript and the epoch. If one
+inside its commit. Each also names the generation of the session's owner; ingest the epoch
+of the worker; and whoever writes the binding its revision. If one
 differs, nothing is written, the position stays and nothing is acknowledged. The event
 stays with the Machine and is asked for again after the switch, as after today's pause.
 
@@ -1892,8 +1896,10 @@ Until the claim reads the ledger, no Provider whose conversations are cleaned up
 the part. That is Antigravity today.
 
 **Purge.** The commit that deletes the ledger rows stores in the "purging" entry what the
-main purge has to clean up: native IDs with their scopes, `execution_binding`, `cwd`, and
-the kind of workspace. The main purge takes them from there and not from its old row. It
+main purge has to clean up: `execution_binding`, `cwd`, the kind of workspace, and for
+**each agent**, also a retired one, its Machine, Provider, account and native IDs. These
+come from four places: the agent, `session_native_conversations`, observed subagents, and
+the children that the transcript names. The main purge takes them from there and not from its old row. It
 may repeat. The entry goes last.
 
 **The worker**
@@ -1922,7 +1928,8 @@ main Store has the direction and the generations before and after.
    They stay closed until step 5. A queue return needs the same lane and is refused while
    the part is in the ledger.
 2. Write the mark `moving in`. Triggers now refuse INSERT, UPDATE and DELETE of what
-   moves, in columns, tables and settings keys. Wait for writes that were accepted.
+   moves, in columns, tables and settings keys. Wait for writes that were accepted, also
+   those in the queue of the ledger's writer.
 3. Look **behind the mark**: the queue is with the actor. No turn, effect, reload, login
    change, context change, start-up clean-up, output pause or unacknowledged output. The
    fork is settled, a pending one too. The worker is absent, or connected, idle and
@@ -1935,7 +1942,9 @@ main Store has the direction and the generations before and after.
 **Back.** Step 1 is the same. A ledger commit sets `leaving` with the same generation, and
 as a writer also names the place, every earlier one is invalid from then on. Then look as in step 3, and read the rows. One commit
 of the main Store writes them and changes the mark to `moving out`, so that mark only
-stands beside complete rows. They are compared. One ledger commit deletes the payload and
+stands beside complete rows. They are compared. If the way back is undone, these rows are
+old again: nobody reads them, and the next way back writes them anew. A writer from before
+may then succeed, which is right, because the ledger had the part all the time. One ledger commit deletes the payload and
 sets `main` with a new generation. **This decides.** Then the mark goes. Another move
 begins from that generation, so rows changed in the meantime are no contradiction.
 
