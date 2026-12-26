@@ -268,3 +268,42 @@ async fn registry_join_keeps_related_rows_and_denials_for_either_choice() -> Res
     }
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn registry_browser_and_identity_share_one_transaction() -> Result<()> {
+    use browser::Operations as Browser;
+    use identity::Operations as Identity;
+    let dir = tempfile::tempdir()?;
+    let (store, ledger) = start::<Tables>(dir.path()).await;
+    move_out::<Tables>(dir.path(), &store, &ledger).await;
+    let handle = handle::Handle::acquire(&store).await?;
+    handle
+        .write(async { bail!("unexpected Main") }, |tx| {
+            let owner = "fake-owner";
+            <Tables as Browser>::open_registry(tx, owner)?;
+            let (revision, text) = <Tables as Identity>::registry(tx, owner)?.unwrap();
+            assert_eq!(revision, 0);
+            assert_eq!(
+                serde_json::from_str::<super::super::Registry>(&text)?,
+                super::super::Registry::default()
+            );
+            let raw = r#"{ "revision":1, "accounts":[], "defaults":{}, "future":true }"#;
+            <Tables as Browser>::save_registry(tx, owner, revision, raw)?;
+            <Tables as Browser>::open_registry(tx, owner)?;
+            assert_eq!(
+                <Tables as Identity>::registry(tx, owner)?,
+                Some((1, raw.into()))
+            );
+            let slot = "browser-retire:fake:machine";
+            <Tables as Browser>::insert(tx, owner, slot, "claim", "pending")?;
+            <Tables as Browser>::replace(tx, owner, slot, "pending", "confirmed")?;
+            assert_eq!(
+                <Tables as Browser>::operation(tx, owner, slot)?,
+                Some(("claim".into(), "confirmed".into()))
+            );
+            <Tables as Browser>::confirm_retirement(tx, owner, slot, "claim")?;
+            assert!(<Tables as Browser>::operation(tx, owner, slot)?.is_none());
+            Ok(())
+        })
+        .await
+}

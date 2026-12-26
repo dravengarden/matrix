@@ -135,7 +135,8 @@ impl Settle for Tables {
         if let Some(other) = other {
             // Select each identity graph against the original registry revisions,
             // before applying denials can advance the chosen revision. Browser
-            // rows stay together on the side selected by the operator.
+            // shares keep their selected members and bindings. The browser
+            // hook also preserves outstanding work and fences.
             identity::reconcile(&mut kept, other)?;
             browser::reconcile(&mut kept, other)?;
             for table in TABLES {

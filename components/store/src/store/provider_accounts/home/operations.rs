@@ -542,6 +542,16 @@ impl super::identity::Operations for Tables {
 }
 
 impl super::browser::Operations for Tables {
+    fn open_registry(tx: &Tx<'_>, owner: &str) -> Result<()> {
+        let empty = serde_json::to_string(&super::super::Registry::default())?;
+        tx.execute(
+            "INSERT INTO core_account_registry_rows(owner_user_id, revision, value)
+             VALUES (?, 0, ?) ON CONFLICT(owner_user_id) DO NOTHING",
+            [owner, &empty],
+        )?;
+        Ok(())
+    }
+
     fn registry(tx: &Tx<'_>, owner: &str) -> Result<Option<(i64, String)>> {
         registry(tx, owner)
     }
