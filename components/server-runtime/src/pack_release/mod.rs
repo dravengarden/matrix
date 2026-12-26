@@ -60,7 +60,8 @@ impl Policy {
             TYPE,
             std::slice::from_ref(self.key.as_ref()),
         )
-        .map_err(|_| anyhow::anyhow!("invalid release signature"))?;
+        .map_err(|reason| anyhow::anyhow!("{reason:?}"))
+        .context("invalid release signature")?;
         let claims: Claims = serde_json::from_slice(&signed)?;
         ensure!(
             (1..=MAX_NUMBER).contains(&claims.number),
