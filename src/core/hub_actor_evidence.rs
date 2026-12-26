@@ -7,10 +7,8 @@ use std::time::Duration;
 
 use tokio::sync::oneshot;
 
-use super::{
-    hub_actor_prompt::{Travelling, attempt_parts},
-    *,
-};
+pub use super::hub_actor_prompt::attempt_parts;
+use super::{hub_actor_prompt::Travelling, *};
 use crate::{
     matrix_session_rules::session::{Command, Kind, New, Origin, Stage, Text},
     prompt_origin::DeliveryOrigin,

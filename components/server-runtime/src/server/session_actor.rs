@@ -651,25 +651,7 @@ impl RustActor for SessionActor {
                     before: self.before(id, state)?,
                 };
                 turn.may_be(&rule)?;
-                // The row says it, and not the caller.
-                match &mut rule {
-                    Rule::CameBack { stored, .. } => *stored = known.work.notice,
-                    // A program's retry after the one automatic start is
-                    // another start, whatever the last prompt was.
-                    Rule::SubmitFirst { new, by, .. }
-                        if again && !by.is_owner() && turn.before.restart.is_some() =>
-                    {
-                        new.kind = Kind::Timer;
-                    }
-                    Rule::Lease { .. }
-                    | Rule::Tell { .. }
-                    | Rule::Untell { .. }
-                    | Rule::Round { .. }
-                    | Rule::Drop { .. } => {
-                        bail!("work is asked for in its own words")
-                    }
-                    _ => {}
-                }
+                turn.completes(&mut rule, known.work.notice, again)?;
                 let old = matches!(rule, Rule::CameBack { .. }) && !known.ended;
                 ensure!(!old, Refused(Refusal::NotCurrent));
                 if let Rule::CameBack { new, .. } = &rule
@@ -685,13 +667,7 @@ impl RustActor for SessionActor {
                     self.may_enter(id, entry::of_rule(&rule, text.as_ref(), again))?;
                 }
                 let mut rule = known.transfer.tell(rule)?;
-                if let Rule::Shown { cmid, origin } = &mut rule
-                    && let Some(item) = known.left
-                    // A draft knows what it left under.
-                    && turn.before.drafts.iter().all(|draft| draft.id != item)
-                {
-                    (*cmid, *origin) = (item, None);
-                }
+                turn.names_its_item(&mut rule, known.left);
                 if let Some(cmid) = turn.kept(&rule, &known.messages) {
                     let events = vec![Event::Duplicate { cmid }];
                     return Ok(Decision::keep(Reply::Done { events, sent: None }));
@@ -1029,6 +1005,39 @@ impl Turn<'_> {
         let free = !plain.is_some_and(|cmid| is_attempt_cmid(cmid) || notice(cmid));
         ensure!(free, Refused(Refusal::IdInUse));
         Ok(())
+    }
+
+    /// What the caller cannot say of its rule.
+    fn completes(&self, rule: &mut Rule, row: Option<NoticeRow>, again: bool) -> Result<()> {
+        match rule {
+            // The row says it, and not the caller.
+            Rule::CameBack { stored, .. } => *stored = row,
+            // A program's retry after the one automatic start is another start,
+            // whatever the last prompt was.
+            Rule::SubmitFirst { new, by, .. }
+                if again && !by.is_owner() && self.before.restart.is_some() =>
+            {
+                new.kind = Kind::Timer;
+            }
+            Rule::Lease { .. }
+            | Rule::Tell { .. }
+            | Rule::Untell { .. }
+            | Rule::Round { .. }
+            | Rule::Drop { .. } => bail!("work is asked for in its own words"),
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// An echo under the ID of an attempt is that of the item that `left` with it.
+    fn names_its_item(&self, rule: &mut Rule, left: Option<String>) {
+        if let Rule::Shown { cmid, origin } = rule
+            && let Some(item) = left
+            // A draft knows what it left under.
+            && self.before.drafts.iter().all(|draft| draft.id != item)
+        {
+            (*cmid, *origin) = (item, None);
+        }
     }
 
     /// The message ID of a saved draft whose prompt the session has or had:
