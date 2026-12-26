@@ -2362,18 +2362,14 @@ async fn can_send_pending_command<W: tokio::io::AsyncWrite + Unpin + Send>(
                 )
                 .await;
             } else {
-                handle_frame(
-                    shared,
-                    Frame::CommandAck {
-                        busy: None,
-                        session_id: session_id.to_owned(),
-                        command_id: key.to_owned(),
-                        accepted: false,
-                        reason: Some(reason.to_owned()),
-                    },
-                    writer,
-                )
-                .await?;
+                let refused = Frame::CommandAck {
+                    busy: None,
+                    session_id: session_id.to_owned(),
+                    command_id: key.to_owned(),
+                    accepted: false,
+                    reason: Some(reason.to_owned()),
+                };
+                Box::pin(handle_frame(shared, refused, writer)).await?;
             }
         }
         return Ok(false);
