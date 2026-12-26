@@ -210,15 +210,24 @@ pub(super) fn independent_targets(
     Ok(())
 }
 
-pub(super) fn finish(record: &Record, text: &str) -> Result<()> {
+pub(super) fn before_terminal(record: &Record, text: &str) -> Result<bool> {
     let commit = record.labels.get(LABEL).context("missing commit")?;
-    let claim = Claim::load(commit, Some(&record.call_id))?;
-    let usable = claim.evidence(record).is_ok();
+    let usable = Claim::load(commit, Some(&record.call_id))
+        .and_then(|claim| claim.evidence(record))
+        .is_ok();
     let account = record
         .provider_account_id
         .as_ref()
         .map_or("", |id| id.as_str());
-    Journal::open(Path::new(ROOT))?.finish(&record.call_id, account, text, usable)
+    Journal::open(Path::new(ROOT))?.before_terminal(&record.call_id, account, text, usable)
+}
+
+pub(super) fn commit_approval(record: &Record, text: &str) -> Result<()> {
+    let account = record
+        .provider_account_id
+        .as_ref()
+        .context("missing reviewer")?;
+    Journal::open(Path::new(ROOT))?.finish(&record.call_id, account.as_str(), text, true)
 }
 
 impl Claim {

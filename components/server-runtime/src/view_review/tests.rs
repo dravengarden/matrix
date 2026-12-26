@@ -151,3 +151,33 @@ fn review_record_release_resets_budget_but_keeps_last_twenty_and_archives_all() 
     assert!(fs::read_to_string(temp.path().join("reviews.json"))?.contains("untrusted finding 2"));
     Ok(())
 }
+
+#[test]
+fn review_record_refusal_precedes_terminal_and_replays_once() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let text = r#"{"verdict":"needs-attention","findings":[{"severity":"High"},{"severity":"blocker"},{"body":"missing severity"},"untyped",{"severity":"medium"},{"severity":"low"}]}"#;
+    let call = {
+        let mut j = Journal::open(dir.path())?;
+        let call = begin(&mut j, 1, "codex")?;
+        assert!(!j.before_terminal(&call, "account", text, true)?);
+        call
+    };
+    // Restart before the call store has committed its terminal transition.
+    let mut j = Journal::open(dir.path())?;
+    assert!(!j.before_terminal(&call, "account", text, true)?);
+    assert_eq!(j.history.refusals.len(), 1);
+    let required = j.required()?;
+    assert_eq!(required, ["0/0", "0/1", "0/2", "0/3"]);
+    assert!(j.document("{}")?.contains("missing severity"));
+    let ok = yes(&j)?;
+    assert!(j.before_terminal(&call, "account", &ok, true).is_err());
+    for n in 0..required.len() {
+        let mut reply: Value = serde_json::from_str(&ok)?;
+        reply["answers"].as_array_mut().unwrap().remove(n);
+        assert!(approved(&reply.to_string(), &required).is_err());
+    }
+    let next = begin(&mut j, 2, "codex")?;
+    assert!(j.before_terminal(&next, "account", &ok, true)?);
+    assert!(j.history.starts[1].decision.is_none());
+    Ok(())
+}
