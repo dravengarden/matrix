@@ -24,6 +24,8 @@ use crate::{
     },
 };
 
+mod settle;
+
 pub(in crate::store) struct HoldTables;
 
 impl CoreTables for HoldTables {
@@ -64,7 +66,9 @@ impl CoreTables for HoldTables {
             entries INTEGER NOT NULL,
             at_ms INTEGER NOT NULL,
             -- Of the move that brought them. The mark in the main Store has the same.
-            generation TEXT NOT NULL DEFAULT ''
+            generation TEXT NOT NULL DEFAULT '',
+            -- The last restore of this file that somebody has dealt with.
+            restored INTEGER
         ) STRICT;
     "];
 }
@@ -74,7 +78,7 @@ const CONTROL: &str =
 const FENCE: &str = "account_id,machine_id,action,operation_id,state,detail,updated_at_ms";
 
 /// As stored. A state that this release does not know fails the move.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub(in crate::store) struct Rows {
     controls: Vec<ControlRow>,
     fences: Vec<FenceRow>,
@@ -214,6 +218,8 @@ impl Domain for HoldTables {
     /// ledger of that move can turn up again.
     const REPEATS: bool = true;
     const GUARDED: &'static [&'static str] = &FENCED;
+    const COMMAND: &'static str = "matrix operator home-domains";
+    const COPY_IN_DOUBT: bool = true;
     type Rows = Rows;
 
     fn place(store: &Store) -> &Place<Self> {
@@ -514,15 +520,6 @@ impl Store {
     /// When the ledger cannot be read or extended.
     pub async fn connect_holds(&self, ledger: &crate::actor_ledger::Ledger) -> Result<()> {
         self.connect_domain::<HoldTables>(ledger).await
-    }
-
-    /// The answer of the owner, see `no_move_took_place`. Nothing asks it yet.
-    ///
-    /// # Errors
-    /// When the ledger in `home` has the holds or cannot be read, and when nothing is in
-    /// doubt.
-    pub async fn holds_never_moved(&self, home: std::path::PathBuf) -> Result<()> {
-        self.no_move_took_place::<HoldTables>(home).await
     }
 
     pub async fn holds_place(&self) -> crate::store::DomainPlace {

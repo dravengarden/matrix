@@ -255,6 +255,8 @@ enum OperatorCommand {
         to: Option<String>,
         /// Only after a restore, for a catalog that shows a `difference`: go on
         /// with the rows of `--to` and lose what it lists. The value is its `accept`.
+        /// `holds` and `machines` are shown only then, also without an open Home. Until
+        /// a person has chosen, no account and no Machine may be used.
         #[arg(long, requires = "domain")]
         accept: Option<String>,
     },

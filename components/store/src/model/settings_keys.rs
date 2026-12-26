@@ -25,6 +25,9 @@ pub fn is_admin_setting_key(key: &str) -> bool {
 /// When this database first ran a Controller that writes Call transcript
 /// anchors (docs/background-tasks.md). Older calls are not anchored.
 pub const TRANSCRIPT_ANCHORS_CALLS_SINCE: &str = "transcript_anchors.calls_since_admission";
+/// `<domain>` -> what the owner was told about its missing store, or null. One short row
+/// each for the holds and the Machines.
+pub const UNAVAILABLE_DOMAIN_PREFIX: &str = "unavailable_domain:";
 /// Session id -> first epoch ms a retention pass saw the session dormant.
 pub const SESSION_DORMANT_SINCE: &str = "session_dormant_since";
 /// `<machine>:<provider>:<digest>` -> epoch ms an unattended update to that
@@ -273,6 +276,7 @@ pub fn is_persisted_setting_key(key: &str) -> bool {
         || key == SESSION_DORMANT_SINCE
         || key == TRANSCRIPT_ANCHORS_CALLS_SINCE
         || [
+            UNAVAILABLE_DOMAIN_PREFIX,
             PROVIDER_UPDATE_FAILURE_PREFIX,
             PROVIDER_ACCOUNT_LOGOUT_PREFIX,
             MACHINE_MAINTENANCE_PREFIX,
@@ -356,6 +360,7 @@ pub fn examples() -> Vec<String> {
         ADMIN_IDENTITIES_SETTING.to_owned(),
         SESSION_DORMANT_SINCE.to_owned(),
         TRANSCRIPT_ANCHORS_CALLS_SINCE.to_owned(),
+        format!("{UNAVAILABLE_DOMAIN_PREFIX}holds"),
         format!("{MACHINE_MAINTENANCE_PREFIX}ovh"),
         format!("{PROVIDER_ACCOUNT_LOGOUT_PREFIX}11111111-1111-4111-8111-111111111111"),
         format!("{SESSION_RESOURCE_WAIT_PREFIX}sess-1"),
