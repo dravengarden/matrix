@@ -120,7 +120,7 @@ impl Trial {
                     &self.step.floor,
                     Formats::<D>::WHOLE,
                 )
-                .await?
+                .await?;
             }
             (DomainPlace::Home, "back") => {
                 let back = s.go_back::<D>().await?;

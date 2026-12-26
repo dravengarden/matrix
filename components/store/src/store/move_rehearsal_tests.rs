@@ -176,7 +176,7 @@ impl Trial {
                 }
                 "acknowledgements" => {
                     s.move_acknowledgements_for_test(home, ledger, floor)
-                        .await?
+                        .await?;
                 }
                 "supply" => Collection::Supply.drill(s, home, ledger, floor).await?,
                 "portolan" => Collection::Portolan.drill(s, home, ledger, floor).await?,
@@ -217,7 +217,7 @@ impl Trial {
             "forward" if s.calls_have_moved().await? => return Ok("already"),
             "forward" => {
                 s.move_notices_for_test(&hold, &self.step.home, &self.ledger, &self.step.floor)
-                    .await?
+                    .await?;
             }
             "back" => s.return_work(&hold, &self.ledger).await?,
             _ => {}
