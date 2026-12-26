@@ -14,7 +14,7 @@ import * as observability from "./observability.ts";
 import { FakeIndexedDb } from "./idbPersistence.fixture.ts";
 import { bindProductSyncPrincipal, productSyncPrincipal } from "./productSyncIdentity.ts";
 import { runSplitReply } from "./streamFold.isolated.ts";
-import { FakeSocket, installVirtualClock, settle, until, virtualNow, withClock } from "./storeConnection.fixture.ts";
+import { FakeSocket, installVirtualClock, lostSidebarOrder, settle, until, virtualNow, withClock } from "./storeConnection.fixture.ts";
 
 const dataset: realDatabase.SyncDataset = {
   schema: "dravengarden.cowboy.product-sync-dataset/v1",
@@ -178,6 +178,8 @@ test("authenticated bootstrap binds one socket; a failed queue scan cannot hide 
     socket!.receive({ type: "sync_patch", state: "title", version: 3, value: { "cached-session": "Cached title", "new-session": "Retry" }, confirmed: [retry.id] });
     await confirmedRename;
     await order.hydrate();
+    await lostSidebarOrder(socket!, store.reorderWorkspaceItems, () =>
+      (factory.data.get(titleKey.replace(/title$/, "workspace-order")) as ClientSnapshot<string[]> | undefined)?.pending ?? []);
   } finally {
     releaseTitle.resolve();
     unsubscribe();

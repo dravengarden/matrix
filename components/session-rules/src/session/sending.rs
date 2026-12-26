@@ -728,7 +728,7 @@ impl Turn<'_> {
         self.s.came_back = Some(CameBack {
             id: item.id.clone(),
             passes,
-            reason: reason.filter(|_| passes),
+            reason: reason.filter(|reason| passes || reason == request::NOT_STORED),
         });
         self.s.queue.insert(at, item);
         Ok(())

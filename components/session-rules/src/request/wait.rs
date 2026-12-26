@@ -8,6 +8,26 @@ use super::super::{Now, Status};
 /// the retry that found that Machine again sends the head.
 pub const TARGET_REASON: &str = "the execution Machine is not ready";
 
+/// Why a prompt stays that the store could not record. It certainly did not leave, and
+/// this does not end by itself: a person sends it.
+pub const NOT_STORED: &str = "the message could not be recorded, so it was not sent; send it again";
+
+/// The prompts of a stored wait that only a person sends, by message ID: those the store
+/// could not record ([`NOT_STORED`]).
+pub const FOR_PERSON_FIELD: &str = "for_person";
+
+/// Whether `wait` tells a person to send such a prompt.
+#[must_use]
+pub fn is_not_stored(wait: Option<&Value>) -> bool {
+    wait.and_then(|wait| wait.get("reason")?.as_str()) == Some(NOT_STORED)
+}
+
+/// The prompts that `wait` keeps for a person.
+pub fn for_person(wait: Option<&Value>) -> impl Iterator<Item = &str> {
+    let rows = wait.and_then(|wait| wait.get(FOR_PERSON_FIELD)?.as_array());
+    rows.into_iter().flatten().filter_map(Value::as_str)
+}
+
 /// Set while another resource blocks a prompt that first waited for its
 /// Machine: the displayed reason changes, the right to that retry does not.
 pub const RETRY_FIELD: &str = "retry_target";

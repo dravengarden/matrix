@@ -45,6 +45,10 @@ pub fn action(reason: &str) -> Option<ResourceWaitAction> {
     refused_start(reason).then_some(ResourceWaitAction::Reload)
 }
 
+/// The store took no record of the prompt, so it never left. The Hub does not send it
+/// again by itself; a person can.
+pub use crate::matrix_session_rules::request::NOT_STORED;
+
 pub const DISPATCH_FULL: &str = "the dispatch queue is full";
 /// A held send whose wait record was lost.
 pub const EXPLICIT_RETRY: &str = "waiting to send";
@@ -71,6 +75,7 @@ const TRANSIENT: &[&str] = &[
     CRASH_LOOP,
     MACHINE_CONNECTION_WAIT,
     TARGET_WAIT_REASON,
+    NOT_STORED,
     DISPATCH_FULL,
     EXPLICIT_RETRY,
     WORKSPACE,

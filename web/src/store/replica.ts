@@ -652,9 +652,21 @@ export function registerSync<T, M extends Mutators<T>>(
         receipts.delete(id);
       }
     },
-    rejectRename: (id, message) => {
-      if (syncState !== "title" && syncState !== "folders") return false;
+    reject: (id, message) => {
       if (rejecting.has(id)) return true;
+      // The server cannot store any order now. The "error" beside this refusal says
+      // so; keeping the mutation would show an order that is gone after a reload.
+      if (syncState === "order" || syncState === "workspace-order") {
+        if (!store.pending().some((mutation) => mutation.id === id && mutation.name === "reorder")) return false;
+        rejecting.add(id);
+        void store.confirmDurably([id]).catch((error: unknown) => {
+          reportSyncStorageFailure("sync_durable_write_failed", syncState, "reorder", error);
+        }).finally(() => {
+          rejecting.delete(id);
+        });
+        return true;
+      }
+      if (syncState !== "title" && syncState !== "folders") return false;
       const receipt = receipts.get(id);
       if (!receipt) return false; // no mounted recovery owner: retain the durable intent
       if (!store.pending().some((mutation) => mutation.id === id && mutation.name === "rename")) return false;

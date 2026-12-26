@@ -109,7 +109,8 @@ pub struct CameBack {
     /// the turn, offers the prompt again. Lasting as well if nobody knows.
     #[serde(default)]
     pub passes: bool,
-    /// What it waits for, if that goes away by itself.
+    /// What it waits for, if that goes away by itself. Of the lasting refusals only
+    /// [`request::NOT_STORED`](crate::request::NOT_STORED) stays here.
     #[serde(default)]
     pub reason: Option<String>,
 }
