@@ -1145,6 +1145,9 @@ claude-boundary-check:
     bun x --no-install biome format tools/check-claude-boundary.ts tools/check-claude-boundary_test.ts tools/claude-boundary-baseline.json
     bun test --timeout 60000 ./tools/check-claude-boundary_test.ts
     bun tools/check-claude-boundary.ts
+    bun x --no-install biome format tools/check-account-protection.ts tools/check-account-protection_test.ts tools/account-names.json
+    bun test --timeout 60000 ./tools/check-account-protection_test.ts
+    bun tools/check-account-protection.ts
 
 # Whatever still lives in the old server has a target and a stage.
 legacy-inventory-check:

@@ -21,6 +21,8 @@ mod anthropic_never_leaves_floor;
 #[cfg(feature = "full")]
 pub use matrix_store::account_controls;
 #[cfg(feature = "full")]
+pub use matrix_store::account_protection;
+#[cfg(feature = "full")]
 pub use matrix_store::actor_ledger;
 #[cfg(feature = "full")]
 pub use matrix_store::file_origin;

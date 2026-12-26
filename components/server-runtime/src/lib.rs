@@ -11,7 +11,7 @@ pub use cowboy::local_operator;
 #[cfg(test)]
 pub use cowboy::test_fifo;
 pub use cowboy::{
-    account_controls, acp, actor_ledger, admin, admission, agent_model, artifacts, auth_plugins,
+    account_controls, account_protection, acp, actor_ledger, admin, admission, agent_model, artifacts, auth_plugins,
     automations, browser_device, client_auth, code_adapter, code_buffer_read, code_cache,
     code_review, composition, config, context_rollover, core, core_passkeys, core_security,
     deepseek_cache, diff_snapshot, digest, durable_state, execution_environment,

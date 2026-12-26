@@ -65,7 +65,7 @@ provider, and every row can have every value.
 | Property | Question | Values, from strict to loose |
 | --- | --- | --- |
 | `holds` | What stops its use? | Refusals, block and limit; block and limit; nothing |
-| `start_spacing` | Do its sessions start one after another while it recovers, and runs always? | 15 s; none |
+| `start_spacing` | Do its sessions start one after another while it recovers, and runs always? | 15 s for both; 15 s for runs; none |
 | `automatic_starts` | May a session start again with nobody asking? | Once after a failure, never in a crash loop; once after a failure; free |
 | `side_questions` | Are they counted? | One at a time, spaced and limited; free |
 | `programs` | May watching agents, the supervisor and repairs act on it by themselves? | Only look and propose; yes, within their limits |

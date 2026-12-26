@@ -264,6 +264,8 @@ export const SOURCES: Record<string, Source> = {
       [`${MACHINE}/machine_floor.rs`]: ["custody_denied", "supported_auth"],
     },
   },
+  // Which accounts have which protection (chg-n94nxc). A release that changes it goes alone.
+  "account-protection": { files: ["components/store/src/account_protection.rs"] },
   egress: {
     files: [
       `${MACHINE}/machine_broker/worker_launch/floor.rs`,

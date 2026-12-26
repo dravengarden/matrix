@@ -1,0 +1,354 @@
+{
+  "components/server-accounts/src/server/provider_accounts.rs": {
+    "count": 3,
+    "why": "table: asks the present list until the rule reads the table"
+  },
+  "components/server-accounts/src/server/provider_accounts/browser/families.rs": {
+    "count": 1,
+    "why": "Fixed Machine and network of the vendor"
+  },
+  "components/server-accounts/src/server/provider_accounts/browser/network.rs": {
+    "count": 3,
+    "why": "Fixed Machine and network of the vendor"
+  },
+  "components/server-accounts/src/server/provider_accounts/controls.rs": {
+    "count": 5,
+    "why": "table: asks the present list until the rule reads the table"
+  },
+  "components/server-accounts/src/server/provider_accounts/controls/claude.rs": {
+    "count": 2,
+    "why": "table: asks the present list until the rule reads the table"
+  },
+  "components/server-accounts/src/server/provider_accounts/controls/claude_restore.rs": {
+    "count": 1,
+    "why": "table: asks the present list until the rule reads the table"
+  },
+  "components/server-accounts/src/server/provider_accounts/controls/http.rs": {
+    "count": 1,
+    "why": "table: asks the present list until the rule reads the table"
+  },
+  "components/server-accounts/src/server/provider_accounts/controls/reconcile.rs": {
+    "count": 1,
+    "why": "Admission of the Provider with named accounts only"
+  },
+  "components/server-accounts/src/server/provider_accounts/controls/side_question.rs": {
+    "count": 1,
+    "why": "table: asks the present list until the rule reads the table"
+  },
+  "components/server-accounts/src/server/provider_accounts/login.rs": {
+    "count": 1,
+    "why": "Which client, credential and custody belong together"
+  },
+  "components/server-accounts/src/server/provider_accounts/login/options.rs": {
+    "count": 1,
+    "why": "Which client, credential and custody belong together"
+  },
+  "components/server-accounts/src/server/provider_accounts/metadata.rs": {
+    "count": 3,
+    "why": "Which client, credential and custody belong together"
+  },
+  "components/server-accounts/src/server/provider_accounts/registration.rs": {
+    "count": 1,
+    "why": "Which client, credential and custody belong together"
+  },
+  "components/server-accounts/src/server/provider_accounts/revocation/native.rs": {
+    "count": 2,
+    "why": "Which client, credential and custody belong together"
+  },
+  "components/server-accounts/src/server/provider_accounts/usage.rs": {
+    "count": 1,
+    "why": "Usage, limits and prices of a Provider"
+  },
+  "components/server-accounts/src/server/provider_accounts/usage/passive.rs": {
+    "count": 1,
+    "why": "Usage, limits and prices of a Provider"
+  },
+  "components/server-agent-api/src/server/agent_api/control/delegate.rs": {
+    "count": 1,
+    "why": "Name that a program, call, setting or default can contain"
+  },
+  "components/server-runtime/src/actor_runtime/session_lane.rs": {
+    "count": 1,
+    "why": "Fixed Machine and network of the vendor"
+  },
+  "components/server-runtime/src/server/agent_tools.rs": {
+    "count": 2,
+    "why": "Name that a program, call, setting or default can contain"
+  },
+  "components/server-runtime/src/server/agents/catalog.rs": {
+    "count": 2,
+    "why": "Fixed Machine and network of the vendor"
+  },
+  "components/server-runtime/src/server/agents/migration.rs": {
+    "count": 1,
+    "why": "Name that a program, call, setting or default can contain"
+  },
+  "components/server-runtime/src/server/agents/tests_support.rs": {
+    "count": 2,
+    "why": "Test data"
+  },
+  "components/server-runtime/src/server/agents_conformance.rs": {
+    "count": 2,
+    "why": "Fixed Machine and network of the vendor"
+  },
+  "components/server-runtime/src/server/automations/engine/quota.rs": {
+    "count": 1,
+    "why": "Usage, limits and prices of a Provider"
+  },
+  "components/server-runtime/src/server/automations/placement.rs": {
+    "count": 2,
+    "why": "Name that a program, call, setting or default can contain"
+  },
+  "components/server-runtime/src/server/capability_exposure.rs": {
+    "count": 1,
+    "why": "Function of the client: directory, messages, memory, fork, commands"
+  },
+  "components/server-runtime/src/server/execution/sessions.rs": {
+    "count": 1,
+    "why": "Name that a program, call, setting or default can contain"
+  },
+  "components/server-runtime/src/server/folder_defaults.rs": {
+    "count": 1,
+    "why": "Name that a program, call, setting or default can contain"
+  },
+  "components/server-runtime/src/server/managed_calls.rs": {
+    "count": 1,
+    "why": "Name that a program, call, setting or default can contain"
+  },
+  "components/server-runtime/src/server/managed_calls/coordinator.rs": {
+    "count": 1,
+    "why": "Name that a program, call, setting or default can contain"
+  },
+  "components/server-runtime/src/server/managed_calls/notice_delivery.rs": {
+    "count": 1,
+    "why": "Function of the client: directory, messages, memory, fork, commands"
+  },
+  "components/server-runtime/src/server/managed_calls/p10_gate.rs": {
+    "count": 1,
+    "why": "Fixed Machine and network of the vendor"
+  },
+  "components/server-runtime/src/server/provider_api.rs": {
+    "count": 2,
+    "why": "Which client, credential and custody belong together"
+  },
+  "components/server-runtime/src/server/send_delivery.rs": {
+    "count": 1,
+    "why": "Fixed Machine and network of the vendor"
+  },
+  "components/server-runtime/src/server/session_actor/import/build.rs": {
+    "count": 1,
+    "why": "table: asks the present list until the rule reads the table"
+  },
+  "components/server-runtime/src/server/session_api/delegation_creation.rs": {
+    "count": 1,
+    "why": "Name that a program, call, setting or default can contain"
+  },
+  "components/server-runtime/src/server/session_api/resolve_creation.rs": {
+    "count": 1,
+    "why": "Name that a program, call, setting or default can contain"
+  },
+  "components/server-runtime/src/server/session_context/fork.rs": {
+    "count": 1,
+    "why": "Function of the client: directory, messages, memory, fork, commands"
+  },
+  "components/server-runtime/src/server/session_maintenance/actor_queues.rs": {
+    "count": 1,
+    "why": "table: asks the present list until the rule reads the table"
+  },
+  "components/server-runtime/src/server/session_supervisor/snapshot.rs": {
+    "count": 3,
+    "why": "Name that a program, call, setting or default can contain"
+  },
+  "components/server-runtime/src/server/superagent.rs": {
+    "count": 1,
+    "why": "Name that a program, call, setting or default can contain"
+  },
+  "components/store/src/account_controls.rs": {
+    "count": 3,
+    "why": "Usage, limits and prices of a Provider"
+  },
+  "components/store/src/actor_ledger/guard/prompts.rs": {
+    "count": 2,
+    "why": "Usage, limits and prices of a Provider"
+  },
+  "components/store/src/context_rollover.rs": {
+    "count": 2,
+    "why": "Usage, limits and prices of a Provider"
+  },
+  "components/store/src/managed_calls/cli.rs": {
+    "count": 2,
+    "why": "Name that a program, call, setting or default can contain"
+  },
+  "components/store/src/provider_service/portable_accounts.rs": {
+    "count": 3,
+    "why": "Which client, credential and custody belong together"
+  },
+  "components/store/src/store/account_controls.rs": {
+    "count": 2,
+    "why": "table: asks the present list until the rule reads the table"
+  },
+  "components/store/src/store/agents/sequence.rs": {
+    "count": 3,
+    "why": "Name that a program, call, setting or default can contain"
+  },
+  "components/store/src/store/agents/stable.rs": {
+    "count": 1,
+    "why": "Name that a program, call, setting or default can contain"
+  },
+  "components/store/src/store/automations.rs": {
+    "count": 4,
+    "why": "Fixed Machine and network of the vendor"
+  },
+  "components/store/src/store/cache_events/collector/passive.rs": {
+    "count": 1,
+    "why": "Usage, limits and prices of a Provider"
+  },
+  "components/store/src/store/cache_events/collector/passive/limits.rs": {
+    "count": 1,
+    "why": "Usage, limits and prices of a Provider"
+  },
+  "components/store/src/store/cache_events/collector/passive/pricing.rs": {
+    "count": 2,
+    "why": "Usage, limits and prices of a Provider"
+  },
+  "components/store/src/store/eval_sources/requests.rs": {
+    "count": 1,
+    "why": "Usage, limits and prices of a Provider"
+  },
+  "components/store/src/store/experiments/telemetry_types.rs": {
+    "count": 2,
+    "why": "Usage, limits and prices of a Provider"
+  },
+  "components/store/src/store/preferences.rs": {
+    "count": 2,
+    "why": "Name that a program, call, setting or default can contain"
+  },
+  "components/store/src/store/preferences/sequence.rs": {
+    "count": 2,
+    "why": "Name that a program, call, setting or default can contain"
+  },
+  "components/store/src/store/preferences/skills.rs": {
+    "count": 10,
+    "why": "Name that a program, call, setting or default can contain"
+  },
+  "components/store/src/store/provider_accounts/browser_families.rs": {
+    "count": 1,
+    "why": "Name that a program, call, setting or default can contain"
+  },
+  "components/store/src/store/provider_accounts/logins.rs": {
+    "count": 1,
+    "why": "Which client, credential and custody belong together"
+  },
+  "components/store/src/store/provider_accounts/logins/native_admission.rs": {
+    "count": 1,
+    "why": "Which client, credential and custody belong together"
+  },
+  "components/store/src/store/provider_accounts/portable.rs": {
+    "count": 1,
+    "why": "Usage, limits and prices of a Provider"
+  },
+  "components/store/src/store/provider_accounts/revocation/account_removals.rs": {
+    "count": 1,
+    "why": "Which client, credential and custody belong together"
+  },
+  "components/store/src/store/transcript_source.rs": {
+    "count": 2,
+    "why": "Sessions that stay in the old store until their release"
+  },
+  "components/store/src/supply_descriptor/mod.rs": {
+    "count": 1,
+    "why": "Which client, credential and custody belong together"
+  },
+  "contracts/actor-sdk-v1/session-supervisor-pack/replay-scenarios.ts": {
+    "count": 4,
+    "why": "Test data"
+  },
+  "src/acp_memory.rs": {
+    "count": 1,
+    "why": "Function of the client: directory, messages, memory, fork, commands"
+  },
+  "src/acp_v2.rs": {
+    "count": 2,
+    "why": "Function of the client: directory, messages, memory, fork, commands"
+  },
+  "src/acp_v2/keeper_tasks.rs": {
+    "count": 1,
+    "why": "Function of the client: directory, messages, memory, fork, commands"
+  },
+  "src/admission/enforcement/egress_tracker.rs": {
+    "count": 3,
+    "why": "Fixed Machine and network of the vendor"
+  },
+  "src/admission/enforcement/wiring.rs": {
+    "count": 2,
+    "why": "Fixed Machine and network of the vendor"
+  },
+  "src/admission/shadow/translate.rs": {
+    "count": 6,
+    "why": "Name that a program, call, setting or default can contain"
+  },
+  "src/core/hub_queue/automatic_restart.rs": {
+    "count": 3,
+    "why": "table: asks the present list until the rule reads the table"
+  },
+  "src/logs/wait_cache.rs": {
+    "count": 4,
+    "why": "Usage, limits and prices of a Provider"
+  },
+  "src/metrics_egress.rs": {
+    "count": 1,
+    "why": "Usage, limits and prices of a Provider"
+  },
+  "src/project_placement.rs": {
+    "count": 13,
+    "why": "Fixed Machine and network of the vendor"
+  },
+  "src/project_placement/floor.rs": {
+    "count": 1,
+    "why": "Fixed Machine and network of the vendor"
+  },
+  "src/provider/mod.rs": {
+    "count": 2,
+    "why": "Function of the client: directory, messages, memory, fork, commands"
+  },
+  "src/provider_catalog.rs": {
+    "count": 3,
+    "why": "Which client, credential and custody belong together"
+  },
+  "src/remote_runtime/account_gate.rs": {
+    "count": 1,
+    "why": "table: asks the present list until the rule reads the table"
+  },
+  "src/remote_runtime/btw.rs": {
+    "count": 1,
+    "why": "Function of the client: directory, messages, memory, fork, commands"
+  },
+  "src/remote_runtime/cache_events.rs": {
+    "count": 1,
+    "why": "Usage, limits and prices of a Provider"
+  },
+  "src/remote_runtime/hibernation.rs": {
+    "count": 1,
+    "why": "Which client, credential and custody belong together"
+  },
+  "src/remote_runtime/highwaters.rs": {
+    "count": 1,
+    "why": "Usage, limits and prices of a Provider"
+  },
+  "src/remote_runtime/native_donor.rs": {
+    "count": 3,
+    "why": "Which client, credential and custody belong together"
+  },
+  "src/supervisor/runtime_policy.rs": {
+    "count": 2,
+    "why": "Fixed Machine and network of the vendor"
+  },
+  "src/supply.rs": {
+    "count": 7,
+    "why": "Which client, credential and custody belong together"
+  },
+  "src/worker/request_observation.rs": {
+    "count": 2,
+    "why": "Usage, limits and prices of a Provider"
+  }
+}

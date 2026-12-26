@@ -16,6 +16,8 @@ const UNATTESTED_WEB_WORKTREE: &str = "@unattested-web";
 #[cfg(feature = "full")]
 pub mod account_controls;
 #[cfg(feature = "full")]
+pub mod account_protection;
+#[cfg(feature = "full")]
 pub mod actor_ledger;
 #[cfg(feature = "full")]
 pub mod admin;

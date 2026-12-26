@@ -270,6 +270,12 @@
         "src/usage/limiter.rs#start_with": "6d0ddfdfe5d36278934f9c249deddec5557e87cc61da45f162e4a0e4ffc09897",
         "src/usage/native.rs#due": "e94a4a8e7fb41aa1655f0e16db481c9ecfef255f229d18bfcb31ff83aa7eaf2a"
       }
+    },
+    "account-protection": {
+      "reason": "chg-n94nxc: the table of protected accounts, as the present lists have them; nothing reads it yet",
+      "entries": {
+        "components/store/src/account_protection.rs": "952d71d0ba2703a2d942c325975dea7c6fb11fe9fafcf93c0c18e1f11cd84177"
+      }
     }
   }
 }
