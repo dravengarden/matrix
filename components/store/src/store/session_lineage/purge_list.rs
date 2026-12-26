@@ -47,16 +47,13 @@ struct Entry {
 /// Add a domain with `entry::<ItsTables>()`, and one whose sessions move one by one with
 /// `one_by_one::<ItsTables>()`.
 static DOMAINS: &[Entry] = &[
+    entry::<crate::store::retained_settings::Tables>(),
     #[cfg(test)]
     entry::<crate::store::ledger_place::model_tests::ModelTables>(),
     #[cfg(test)]
     one_by_one::<crate::store::by_session::model_tests::NoteTables>(),
 ];
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the first domain comes with its move")
-)]
 const fn entry<D: SessionRows>() -> Entry {
     Entry {
         name: D::NAME,

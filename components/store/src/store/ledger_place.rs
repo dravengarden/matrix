@@ -369,7 +369,7 @@ impl<D: Domain> Place<D> {
         *self.looked.lock().unwrap_or_else(PoisonError::into_inner) = home;
     }
 
-    fn looked(&self) -> Option<PathBuf> {
+    pub(in crate::store) fn looked(&self) -> Option<PathBuf> {
         let looked = self.looked.lock();
         looked.unwrap_or_else(PoisonError::into_inner).clone()
     }
@@ -398,6 +398,7 @@ impl<D: Domain> Place<D> {
 
 #[derive(Default)]
 pub(in crate::store) struct Places {
+    pub(super) retained: Place<super::retained_settings::Tables>,
     pub(super) creations: Place<super::session_marks::births::keyed::Keys>,
     pub(super) dispatch_holds: Place<super::supply::dispatch::Holds>,
     pub(super) receipts: Place<ReceiptTables>,
@@ -446,6 +447,11 @@ impl Places {
     #[expect(clippy::unused_self, reason = "a test asks a later release")]
     pub(in crate::store) const fn writes(&self) -> &'static [u32] {
         ledger_format::WRITES
+    }
+
+    #[cfg(test)]
+    pub(super) fn write_retained(&self) {
+        self.later.set(&[ledger_format::RETAINED_SETTINGS]).unwrap();
     }
 
     #[cfg(test)]
