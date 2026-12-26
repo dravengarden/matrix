@@ -4,12 +4,12 @@
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension as _, params};
 
+use super::POLICY;
 use super::{
     Balance, GuardRefused, Hold, HoldReason, Limit, WAITS, Zero, end_alarms, enforced, give_back,
     now_ms, select_with, time,
 };
 use crate::actor_ledger::{CoreTables, CoreTx, HomeWriter};
-use super::POLICY;
 
 pub(super) const SOURCE: &str = "prompts";
 /// Marks for an hour that the owner let the automatic prompts of a key go on.

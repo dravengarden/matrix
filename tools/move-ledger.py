@@ -10,7 +10,6 @@ can merge the move commit with Git rename detection enabled (merge -Xfind-rename
 """
 import argparse
 import hashlib
-import re
 import subprocess
 import tomllib
 from pathlib import Path
@@ -124,13 +123,13 @@ def registration():
     snapshot = extract(origin, "pub const SNAPSHOT_ID:", "\n")
     floor = extract(version, "pub const GUARD:", "\n")
     marker = extract(version, "pub(crate) fn has_table(", "/// Record that this ledger")
-    config = engine / "guard/host.rs"
+    config = SRC / "ledger_registration.rs"
     data = config.read_text().replace("use super::Policy;", "use crate::actor_ledger::Policy;")
     data = data.replace("crate::ledger_format::GUARD", "GUARD").replace(
         "crate::ledger_format::required_reader", "crate::required_reader")
     (DEST / "host.rs").write_text(data + "\n" + snapshot + "\n" + floor + "\n")
     config.unlink()
-    replace(engine / "guard.rs", "mod host;\npub(super) use host::POLICY;", "pub(super) use crate::host::POLICY;")
+    replace(engine / "guard.rs", '#[path = "../ledger_registration.rs"]' + "\nmod host;\npub(super) use host::POLICY;", "pub(super) use crate::host::POLICY;")
     replace(engine / "mod.rs", "mod guard;", "mod guard;\npub(crate) use guard::Policy;")
     # Move the marker reader as a unit, sharing the original query.
     replace(SRC / "ledger_format.rs", marker, "pub use matrix_ledger::required_reader;\n"
@@ -172,16 +171,16 @@ def observer():
     # COMMIT. The observation and its owner never need to cross into the crate.
     ledger = OUT / OLD / "ledger.rs"
     replace(ledger, 'impl HomeWriter {', '''pub trait Observer {
-    fn observe(&self, db: &Connection, marked: bool, empty: bool) -> Option<impl FnOnce() + '_>;
+    fn observe<'a>(&'a self, db: &Connection, marked: bool, empty: bool) -> Option<Box<dyn FnOnce() + 'a>>;
 }
 
 impl Observer for () {
-    fn observe(&self, _: &Connection, _: bool, _: bool) -> Option<fn()> {
+    fn observe<'a>(&'a self, _: &Connection, _: bool, _: bool) -> Option<Box<dyn FnOnce() + 'a>> {
         None
     }
 }
 
-impl HomeWriter {'''.replace("-> Option<fn()> {\n        None", "-> Option<impl FnOnce() + '_> {\n        None::<fn()>"))
+impl HomeWriter {''')
     replace(ledger, "startup, evidence, None)", "startup, evidence, None::<&()>)")
     replace(ledger, "origins: Option<&Origins>", "origins: Option<&impl Observer>")
     replace(ledger, "origins.and_then(|it| Some((it, it.observe_ledger(&tx, marked, empty)?)))",
@@ -190,9 +189,9 @@ impl HomeWriter {'''.replace("-> Option<fn()> {\n        None", "-> Option<impl 
             "if let Some(committed) = observed {\n            committed();")
     replace(OUT / OLD / "mod.rs", "LedgerOrigin, Message,", "LedgerOrigin, Message, Observer,")
     return """impl crate::actor_ledger::Observer for crate::file_origin::Origins {
-    fn observe(&self, db: &rusqlite::Connection, marked: bool, empty: bool) -> Option<impl FnOnce() + '_> {
+    fn observe<'a>(&'a self, db: &rusqlite::Connection, marked: bool, empty: bool) -> Option<Box<dyn FnOnce() + 'a>> {
         let observed = self.observe_ledger(db, marked, empty)?;
-        Some(move || self.committed(crate::file_origin::DataFile::Ledger, observed))
+        Some(Box::new(move || self.committed(crate::file_origin::DataFile::Ledger, observed)))
     }
 }
 """
@@ -259,7 +258,7 @@ def main():
         check()
         return
     require(not git("status", "--porcelain"), "use a clean, disposable worktree")
-    require(any(line.startswith("gitdir:") for line in Path(".git").read_text().splitlines()),
+    require(Path(".git").is_file() and Path(".git").read_text().startswith("gitdir:"),
             "use a linked worktree")
     require(git("branch", "--show-current") not in ("main", "master"), "use a trial branch")
     before = hashes(SRC / OLD)
@@ -269,6 +268,13 @@ def main():
     manifests()
     inventories()
     separate()
+    replace(OUT / "ledger/README.md", "components/store/src/ledger/", "components/ledger/src/ledger/")
+    subprocess.run(["rustfmt", "--edition", "2024", str(OUT / "lib.rs")], check=True)
+    subprocess.run(["rustfmt", "--edition", "2024", "--config", "skip_children=true",
+                    str(SRC / "lib.rs"), str(SRC / "ledger/mod.rs"), str(SRC / "ledger_format.rs"),
+                    *(str(SRC / "store" / name) for name in (
+                        "ledger_place.rs", "ledger_place/together_back.rs", "runtime_incidents/with_rows.rs",
+                        "transcripts.rs"))], check=True)
     require(hashes(OUT / OLD) == before, "SQL changed")
     check()
 

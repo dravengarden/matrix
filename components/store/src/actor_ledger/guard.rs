@@ -6,6 +6,8 @@ use anyhow::{Context as _, Result, ensure};
 use rusqlite::{Connection, OptionalExtension as _, Params, params};
 
 use super::{HomeWriter, Transition, TurnMeta, core_rows, ledger::now_ms};
+// The embedding host supplies immutable registration data.
+#[path = "../ledger_registration.rs"]
 mod host;
 pub(super) use host::POLICY;
 
