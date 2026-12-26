@@ -971,7 +971,7 @@ one session.
 | `core_session_prompts` | One row per dispatch: `cmid`, origin, effect, turn, outcome. It replaces `prompt_dispatches`. Named by the epoch and by the count of moves to the actor, because the Hub's epoch starts again with each process |
 | `core_session_commands` | A client's `cmid` or request ID and its result, for the life of the session |
 | `core_session_leases`, `core_session_notices` | Leases, and the state of each notice and round |
-| `core_session_details` | Option lists of the agent, usage and other values that no rule reads |
+| `core_session_details` and others | What no rule reads: [The rest of a session's state](#the-rest-of-a-sessions-state) |
 
 Not in the actor: the worker's live state, background work, last activity and
 memory pressure. The Controller observes them and passes them in with a command.
@@ -1829,6 +1829,114 @@ every place of the two sessions, also from the Trash. The session rules have the
 
 Not tested on the real start: a purge of the destination in the middle of a change, and
 a ledger that stays silent for more than a minute.
+
+#### The rest of a session's state
+
+Proposed on 2026-12-26. Nothing of it is built. The queue, drafts, title and
+options of a moved session are with its actor. The rest is still written to the
+main Store, by the Hub and by the Controller. It moves in two parts, after the
+queue: **details**, then **binding**. The binding half is a proposal until whoever
+builds the worker lane agrees.
+
+**Fields and their home.** All rows belong to the domain `session`. The state of the
+actor gets no new field: what a rule needs comes in with the command as a fact.
+
+| Home | Fields of today | One writer |
+| --- | --- | --- |
+| Frozen in the main row until Stage 11, copied to `core_session_records` | `id`, `owner_user_id`, `provider`, `provider_account_id`, `machine_id`, `created_at_ms`, `system`, `origin` | Nobody after the move. Changing the agent of a moved session is refused already. So joins of other domains stay correct |
+| **Details**: `core_session_details` | `workspace_*`, `cwd`, `mobile_review_state`, `required_policy_schema`, the policy intent, the active spec | Actor turn |
+| **Details**: `core_session_settings`, one row per name with value and revision | The settings that the import lists as `Stays`, except those in the rows below. Names are a closed enum | Actor turn |
+| **Details**: `core_session_agents`, `_segments`, `_lineage`, `_completions` | `session_agents` without its copy of the binding, `session_agent_segments`, `session_lineage_edges`, `session_turn_completions` | Actor turn |
+| **Details**: `core_session_observed` | `config_options`, `last_usage` | Ingest |
+| **Binding**: `core_session_bindings`, one row with a revision | `execution_binding`, `provider_version`, `provider_generation_digest`, `provider_auth_generation`, `provider_behavior`, `agent_session_id`, `colocated_*`; settings for Provider update, reload rollback, login recovery, MCP bindings, cleared native context and cleared worker | One function, compare-and-set on the revision |
+| **Binding**: `core_session_natives` | `session_native_conversations` | The same function, in the same commit as `agent_session_id` |
+| Library and Trash | `folder_id`, `position` (moved already); `trashed_at_ms`, `purge_after_at_ms`, `deleted_at_ms`, `trashed_with`, `trash_kept` | Unchanged here. Purge in the ledger takes them |
+| Derived | `status`, `next_seq`, `updated_at_ms` | Read from the actor, the transcript and the last commit |
+| Removed | `auto_resume`, `awaiting_user`, `done`, `judge_runs`. No code reads or writes them | |
+
+The binding type is a struct with these fields and a revision. `execution_binding`
+stays the opaque JSON of the wire. Archived lineage goes with the context work,
+experiment assignments and duplicate receipts with purge, account requirements with
+the registry.
+
+**Who writes what in which transaction**
+
+| Commit | Holds | Condition |
+| --- | --- | --- |
+| **Actor turn** | State, details, settings, agents, completions | The lane of the session, as today |
+| **Ingest** (`Stream`) | Transcript rows, position of the source, inbox entry, observed values, and a new native ID with its binding revision | Owner generation, and the epoch of the worker. The worker gets its acknowledgement only after it |
+| **Binding** | Binding, native IDs, and the ID of the operation that caused it | Owner generation and expected revision. A repeat with the same operation ID changes nothing |
+
+Status stays an observation that reaches the actor through the inbox.
+
+Accounts and Machines may still be in the main Store. The order is then always the
+same: open the main transaction, check and lock account and Machine, commit the
+ledger, finish the main transaction, and only where today's code writes a frame, write
+it at the point where it is written today. Nobody opens a main transaction
+while holding a ledger commit. **The ledger commit decides.** Changing a login writes
+a receipt in the main Store too. If the process dies between the two commits, the
+binding names the operation, and the repeat writes only the missing receipt. It asks
+the worker nothing and sends nothing.
+
+**Switching one session**
+
+1. The queue is with the actor. Without that, a part is refused.
+2. Nothing is open: no turn, reload, login change, context change or unacknowledged
+   output. Otherwise the session is skipped. Nothing is cancelled or held back.
+3. A mark of the part, `moving` with a new generation, goes into the main Store. From
+   then on triggers refuse INSERT, UPDATE and DELETE of the part's columns, rows and
+   settings keys, whoever writes. The triggers are created with the first mark.
+4. The rows are read behind the mark and written in one ledger commit together with
+   `core_session_parts(session, part, place, generation)`. A row that is there already
+   is compared, and a difference stops the move. **This commit decides.**
+5. The rows are read back and compared field by field. The mark becomes `moved`.
+
+A crash before step 4 takes the mark away. A crash after it finishes step 5. If the
+generation of mark and ledger differ, or the comparison fails, the session is held
+with the reason and sends nothing.
+
+Details go first, then the binding. The way back is the reverse: binding, details,
+queue. Each step raises the generation, writes the main rows and compares them under
+the mark, and one ledger commit gives the part back. The queue cannot go back while a
+part is in the ledger. New sessions get all parts in the commit that creates them,
+once both parts can be written.
+
+Only an operator command moves a part. A start finishes a begun move and begins none.
+
+**What a rollback target must read.** Two formats, `SESSION_DETAILS` and
+`SESSION_BINDING`, provisional until their readers ship. For each: first a release
+that reads it, then the host floor, then the release that writes it. The target must
+
+- open the ledger with both parts, and list, show and run such a session from them;
+- finish or take back a begun move, and bring both parts back to the main Store;
+- keep the triggers and never read the old rows behind a mark;
+- hold the session if a part is unreadable.
+
+A release that knows only `SESSIONS` would show old values and start the worker with
+an old binding. So the floor has to exclude it before the first part moves.
+
+**Claude sessions.** A part needs a session that its actor owns, checked in the
+deciding commit, and `PROVIDERS` lets no Claude session have one. This is the
+Provider list, not the account: the sessions of other Providers on Claude accounts are
+not in it either. Without a mark, every read and write keeps the statement, the
+transaction and the order of today. Proof for each step:
+
+- recorded answers of old and new code for the same rows are equal;
+- the SQL of a session without a mark is the same, and no commit is added before a
+  send or a start;
+- `claude-boundary-check` passes without an update. If moving code changes its
+  baseline, the work stops and the change is asked for.
+
+**Before the first switch**, every reader outside this domain that needs a moved field
+reads it through one function that knows the place. Frozen fields may stay in joins. The
+cleanup of native conversations is the dangerous one: with old rows it could delete a
+conversation in use. It refuses a session whose binding has moved until it reads the
+ledger.
+
+**Order of the code.** (1) One list of the fields and one function per part, still on
+the main Store. (2) Tables and types in the ledger, unused. (3) Readers that know the
+place. (4) Copy, fence, way back and kill tests at each step. (5) The command. (6)
+Births. Each is dark until the command runs. New code has SQLite only.
 
 #### Clear, fork, Trash and purge
 
