@@ -1033,3 +1033,36 @@ async fn a_session_with_a_pending_approval_stays_on_either_side() {
     desk.nothing_left();
     desk.end().await;
 }
+
+#[tokio::test]
+async fn trigger_actor_handoff_preserves_explicit_intent_and_fences_old_copies() {
+    use crate::server::superagent::sessions::{Member, Sessions};
+
+    let desk = Desk::new(full()).await;
+    let sessions = Sessions {
+        host: desk.host.as_ref(),
+        scope: SCOPE,
+    };
+    let meta = desk.hub.session_info(S).unwrap().meta;
+    let read = |snapshot: &StoredSession| {
+        let member = Member::from_store(&meta, snapshot, desk.hub.actor_facts(S))?;
+        sessions.read(member)
+    };
+    let copy = || desk.store.stored_session(S);
+    let before = copy().await.unwrap().unwrap();
+    assert!(read(&before).is_err());
+    desk.moves().to_actor(S).await.unwrap();
+    let first = copy().await.unwrap().unwrap();
+    assert!(read(&before).is_err());
+    let head = read(&first).unwrap().head().unwrap();
+    assert!(head.requested);
+    assert_eq!(head.row, "q1");
+    desk.moves().to_hub(S).await.unwrap();
+    assert!(read(&first).is_err());
+    assert!(desk.main().await.queue().unwrap()[0].explicit.is_some());
+    desk.moves().to_actor(S).await.unwrap();
+    assert!(read(&first).is_err());
+    let second = copy().await.unwrap().unwrap();
+    assert_eq!(read(&second).unwrap().head().unwrap(), head);
+    desk.end().await;
+}
