@@ -418,6 +418,7 @@ pub(in crate::store) struct Places {
     pub(super) notices: super::notices::start::Notices,
     pub(super) watches: Place<super::notices::watches::WatchTables>,
     pub(super) tasks: Place<super::tasks::TaskTables>,
+    pub(super) outbox: Place<super::task_notifications::outbox::Outbox>,
     pub(super) new_work: Commands<dyn super::notices::new_work::NewWork>,
     pub(super) task_commands: Commands<dyn super::tasks::TaskCommands>,
     pub(super) workflows: Place<super::workflows::ledger::WorkflowTables>,

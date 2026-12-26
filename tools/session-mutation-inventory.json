@@ -2215,7 +2215,7 @@
     "sql:delete_from:settings": 1,
     "sql:insert_into:settings": 1,
     "main:delete from:{}:remove:0dfeb9fbf70439c7": 1,
-    "main:insert into:{}:put:4f01ba689590cd43": 1,
+    "main:insert into:{}:put:e08bc0c7aca8de0e": 1,
     "main:delete from:settings:Store::write_back:dcea233106711d0f": 1,
     "main:insert into:settings:Store::write_back:fa60fb58d2e954a8": 1
   },
@@ -3050,6 +3050,7 @@
     "main:insert into:archived_lineage_events:seal_session_prefix_sqlite:d7162561ec31099f": 1,
     "main:update:session_lineage_edges:seal_session_prefix_sqlite:5bbea5d917cdcbb9": 1,
     "main:delete from:archived_lineage_segments:gc_unreferenced_segments_sqlite:e40d91c49578e224": 1,
+    "main:delete from:route_receipts:after_delete_sqlite:13652d57f13cef3e": 1,
     "main:delete from:prompt_dispatches:after_delete_sqlite:1fbb0ee20a4a889d": 1,
     "main:update:session_duplicate_receipts:after_delete_sqlite:729310de83231192": 1,
     "main:delete from:sessions:delete_decided_sqlite:8cba5dea89c17f03": 1,
@@ -3452,6 +3453,8 @@
     "call:move_domain": 1
   },
   "components/store/src/store/swarm_workers/restore.rs": {
+    "main:delete from:{table}:Workers::clear:d682d1eaf2d7e902": 1,
+    "main:delete from:{table}:Workers::forget:7fe9d63d1fc513b6": 1,
     "ordering:sessions": 1
   },
   "components/store/src/store/swarm_workers/rules.rs": {
@@ -3465,7 +3468,7 @@
     "main:update:notification_intents:SqliteStorage::freeze_audience:2459817769fc08f6": 1,
     "main:update:notification_deliveries:SqliteStorage::finish_delivery:5de71d2a816daccd": 1,
     "main:update:notification_deliveries:SqliteStorage::retry_delivery:3f5419471cf5e4e1": 1,
-    "main:delete from:notification_intents:SqliteStorage::prune_notifications:d8afcca6586dd3e7": 1,
+    "main:delete from:notification_intents:SqliteStorage::prune_notifications:69501b069c50cb0d": 1,
     "main:insert into:task_acknowledgements:SqliteStorage::acknowledge_task:74378a982c62892f": 1,
     "main:insert into:notification_intents:SqliteStorage::record_occurrence_inserted:6ecb18a72fb488b7": 1
   },
@@ -3482,6 +3485,17 @@
     "main:insert into:settings:Store::note_notifications_moving:412bddf918b1e8fd": 1,
     "main:insert into:settings:Store::note_notifications_moved:4c4c807e06c7b4d8": 1,
     "main:delete from:settings:Store::note_notifications_moved:96ada9da35d0665e": 1
+  },
+  "components/store/src/store/task_notifications/outbox.rs": {
+    "call:close_domain": 1,
+    "call:move_domain": 1,
+    "call:move_outbox_as": 1
+  },
+  "components/store/src/store/task_notifications/outbox/settle.rs": {
+    "call:insert_missing": 1,
+    "ordering:sessions": 1,
+    "main:update:notification_intents:Outbox::change_main:aa3f935787d5988a": 1,
+    "main:delete from:{table}:Outbox::clear:d682d1eaf2d7e902": 1
   },
   "components/store/src/store/transcript_anchors.rs": {
     "sql:update:events": 1,

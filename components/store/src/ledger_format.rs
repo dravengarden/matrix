@@ -78,6 +78,8 @@ pub const WORK: u32 = 1002;
 pub const SESSION_BIRTHS: u32 = 1028;
 /// Swarm worker sessions, turns and delivery evidence. Provisional only.
 pub const SWARM_WORKERS: u32 = 1032;
+/// Notification occurrences and immutable route advice. Reader only.
+pub const OUTBOX: u32 = 1037;
 /// Widgets are in the ledger. All of them move at once, after the last session.
 pub const WIDGETS: u32 = 1022;
 /// Plugin operation evidence and the telemetry binding journal.
@@ -141,6 +143,7 @@ const KINDS: &[u32] = &[
     SESSION_BIRTHS,
     DISPATCH_HOLDS,
     SWARM_WORKERS,
+    OUTBOX,
     WIDGETS,
     PLUGIN_JOURNALS,
     CATALOG_MOVE,
