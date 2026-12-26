@@ -1,8 +1,8 @@
 //! Welcome inventory admission and terminal placeholder reconciliation.
 use super::{
     Arc, Duration, Frame, HashSet, Ordering, Shared, WorkerSnapshot, WorkerState, foreign_session,
-    highwaters, native_admission, notice_recovery, reject_foreign_frame, snapshot, worker_status,
-    worker_tasks,
+    highwaters, interrupted_reload, native_admission, notice_recovery, reject_foreign_frame,
+    snapshot, worker_status, worker_tasks,
 };
 use snapshot::{project_snapshot, project_snapshot_with_protocol};
 
@@ -14,6 +14,7 @@ pub(super) async fn update_worker_snapshots(
     let workers: Vec<_> = workers
         .into_iter()
         .filter(|worker| {
+            interrupted_reload::named(shared, worker);
             shared
                 .hub
                 .matches_runtime_agent(&worker.session_id, worker.agent_no)
@@ -62,6 +63,7 @@ pub(super) fn defer_or_skip_snapshot(
     protocol: u16,
     welcome: bool,
 ) -> bool {
+    interrupted_reload::named(shared, worker);
     let _projection = shared.hub.runtime_projection_guard();
     if !shared
         .hub

@@ -133,7 +133,9 @@ export function StatusDot({
   const extra = Array.isArray(sx) ? sx : sx ? [sx] : [];
   const delegated =
     (status === "running" || status === "exited") && (awaiting?.delegations ?? 0) > 0;
-  if (!delegated && resourceWait && status !== "busy" && status !== "starting") {
+  // A start that waits for a person is not progress.
+  const starting = status === "starting" && !resourceWaitAction;
+  if (!delegated && resourceWait && status !== "busy" && !starting) {
     const label = resourceWaitLabel({
       resource_wait: resourceWait,
       ...(resourceWaitKind ? { resource_wait_kind: resourceWaitKind } : {}),

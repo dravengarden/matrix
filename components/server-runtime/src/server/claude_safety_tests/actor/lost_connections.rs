@@ -226,6 +226,9 @@ async fn a_refused_notice_goes_once_when_the_next_process_finds_its_worker() {
         } else {
             Actors::start(directory.path(), &machine).await
         };
+        let (hub, store) = (side.actors.hub.hub(), side.actors.hub.store());
+        // As the real connection does it.
+        wake_notices_for_machine(&hub, Some(&store), MACHINE).await;
         let left = || !machine.delivered().is_empty();
         side.until("it leaves", left).await;
         assert_eq!(machine.settled().await.len(), 1, "of an actor: {of_actor}");

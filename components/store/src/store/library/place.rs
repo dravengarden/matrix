@@ -315,6 +315,14 @@ impl Store {
         }
     }
 
+    /// Why the orders cannot be read or stored, if they cannot.
+    pub async fn orders_lost(&self) -> Option<Arc<str>> {
+        match &*self.library.source.read().await {
+            Source::Lost(reason) => Some(Arc::clone(reason)),
+            Source::Main | Source::Home(_) => None,
+        }
+    }
+
     /// Whether the orders are in the Home ledger.
     pub async fn library_is_home(&self) -> bool {
         matches!(&*self.library.source.read().await, Source::Home(_))

@@ -6,12 +6,13 @@ use std::path::Path;
 use anyhow::{Context as _, Result, ensure};
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
+use tokio::task::spawn_blocking;
 
 use super::{Delivery, Intent};
 use crate::{
     actor_ledger::{Connection, CoreTables, CoreTx, Ledger, WriteClass},
     ledger_format,
-    store::{StorageBackend, Store, observed_sql as sql},
+    store::{StorageBackend, Store, ledger_place::says, observed_sql as sql},
     task_notifications::Category,
 };
 
@@ -371,15 +372,76 @@ impl Store {
         })
     }
 
-    /// Note what the ledger says, or before the move that it may soon have them.
+    /// Whether a ledger had them. Then no other one can say that they did not move.
+    async fn notifications_have_moved(&self) -> Result<bool> {
+        const QUERY: &str =
+            "SELECT EXISTS(SELECT 1 FROM settings WHERE key=$1 AND value='\"moved\"')";
+        Ok(match &self.backend {
+            StorageBackend::Postgres(db) => {
+                let query = sql::query_scalar(QUERY).bind(IN_USE);
+                query.fetch_one(&db.pool).await?
+            }
+            StorageBackend::Sqlite(db) => {
+                let query = sql::query_scalar(QUERY).bind(IN_USE);
+                query.fetch_one(&db.pool).await?
+            }
+        })
+    }
+
+    /// Whether this open ledger has the deliveries. Its tables are there afterwards,
+    /// and the note says what was found.
+    ///
+    /// # Errors
+    /// When this is not the ledger that they moved to, or may have moved to: then the
+    /// rows here were perhaps sent, and must not be sent again. The ledger and the note
+    /// stay as they are, so a later start finds the same.
+    pub async fn notifications_are_in(&self, ledger: &Ledger) -> Result<bool> {
+        let look = ledger.clone();
+        let look = move || look.read(|db| says(db, "core_notifications_moved"));
+        let found = spawn_blocking(look).await??;
+        let missed = match found {
+            Some(true) => false,
+            // A move installs the tables before it writes its note.
+            Some(false) => self.notifications_have_moved().await?,
+            None => self.notifications_may_have_moved().await?,
+        };
+        ensure!(
+            !missed,
+            "the deliveries moved to a Home ledger that is not this one"
+        );
+        let tables = ledger.clone();
+        spawn_blocking(move || tables.install_core::<NotificationTables>()).await??;
+        let moved = found == Some(true);
+        self.note_notifications_moved(moved).await?;
+        Ok(moved)
+    }
+
+    /// Before the move: a ledger may soon have them.
+    ///
+    /// # Errors
+    /// When the main Store cannot be written.
+    pub async fn note_notifications_moving(&self) -> Result<()> {
+        self.write_notifications_note(
+            "INSERT INTO settings(key,value) VALUES($1,'true') ON CONFLICT(key) DO NOTHING",
+        )
+        .await
+    }
+
+    /// Note what the ledger says.
     ///
     /// # Errors
     /// When the main Store cannot be written.
     pub async fn note_notifications_moved(&self, moved: bool) -> Result<()> {
-        const FORGET: &str = "DELETE FROM settings WHERE key=$1";
-        const NOTE: &str =
-            "INSERT INTO settings(key,value) VALUES($1,'true') ON CONFLICT(key) DO NOTHING";
-        let query = if moved { NOTE } else { FORGET };
+        self.write_notifications_note(if moved {
+            "INSERT INTO settings(key,value) VALUES($1,'\"moved\"') \
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value"
+        } else {
+            "DELETE FROM settings WHERE key=$1"
+        })
+        .await
+    }
+
+    async fn write_notifications_note(&self, query: &'static str) -> Result<()> {
         match &self.backend {
             StorageBackend::Postgres(db) => {
                 sql::query(query).bind(IN_USE).execute(&db.pool).await?;
@@ -442,6 +504,10 @@ impl Store {
             writes.contains(&FORMAT) && ledger_format::reader_floor(floor) >= FORMAT,
             "rollback_release_unverified"
         );
+        // Else rows that were perhaps sent would come into another ledger.
+        if self.notifications_are_in(ledger).await? {
+            return Ok(());
+        }
         let rows: Vec<Row> = match &self.backend {
             StorageBackend::Postgres(db) => sql::query_as(PENDING).fetch_all(&db.pool).await?,
             StorageBackend::Sqlite(db) => sql::query_as(PENDING).fetch_all(&db.pool).await?,
@@ -450,7 +516,7 @@ impl Store {
             .into_iter()
             .map(|(a, b, c, d, e, f, g, h, i, j, k)| ((a, b, c, d, e, f, g, h), (i, j, k)))
             .collect();
-        self.note_notifications_moved(true).await?;
+        self.note_notifications_moving().await?;
         let (floor, now) = (floor.to_owned(), chrono::Utc::now().timestamp_millis());
         ledger
             .core::<NotificationTables, _>(WriteClass::Control, move |tx| {

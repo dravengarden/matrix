@@ -11,6 +11,10 @@ Frontend specifics live in `web/AGENTS.md`; this is the cross-cutting layer.
 
 - [Living Specs](specs/README.md) in `specs/` are the normative contracts.
 - New work flows through `specs/changes/` using the `spec` skill.
+- [Core principles](specs/architecture/core-principles.md) decide where code goes:
+  a small Rust core with stable APIs, business logic in strict TypeScript, one
+  directory per actor, and speed without loss of quality. Read them before you
+  add a crate, an actor or new Rust logic.
 - `docs/` holds guides, runbooks, explanations and evidence. Do not add new
   dated plan or design files there.
 

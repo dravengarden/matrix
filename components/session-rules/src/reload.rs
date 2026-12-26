@@ -249,6 +249,14 @@ pub fn recovers_after_restart(phase: Phase, undo: Undo, restored: bool) -> bool 
     restored && !fences_pin(phase, undo)
 }
 
+/// Whether no stop of this reload can reach the old worker any more, once the
+/// connection that would bring it is gone. One that left may have arrived, so
+/// that takes until the Machine must be done with it (`waited`).
+#[must_use]
+pub fn stop_is_lost(phase: Phase, undo: Undo, waited: bool) -> bool {
+    undo == Undo::Idle && (phase == Phase::BeforeStopAttempt || waited)
+}
+
 /// How an undo without an answer ends once storage was read back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Uncertain {

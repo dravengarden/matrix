@@ -1,10 +1,11 @@
 //! The wakeup that the agent asked for. That it behaves like that of the Hub is
 //! what `session_actor_tests` compares; here is what that comparison leaves out.
 
+use matrix_session_rules::request::NOT_STORED;
 use matrix_session_rules::schedule::MAX_UNATTENDED;
 use matrix_session_rules::session::{
-    Command, Context, Effect, Event, Facts, Identity, Input, Item, Kind, New, Origin, Refusal,
-    Release, Session, State, Text,
+    Asked, Command, Context, Effect, Event, Facts, Identity, Input, Item, Kind, New, Origin,
+    Refusal, Release, Session, State, Text,
 };
 use matrix_session_rules::{Now, Outcome, Rules, Status, trash};
 
@@ -14,6 +15,7 @@ type Decided = Result<Outcome<State, Event, Effect>, Refusal>;
 
 fn decide_in(state: &State, context: Context, known: &[&str], command: Command) -> Decided {
     let facts = Facts {
+        prompts_held: false,
         open: true,
         context,
         unread: false,
@@ -28,7 +30,19 @@ fn decide(state: &State, command: Command) -> Outcome<State, Event, Effect> {
 
 fn arm(id: &str, at_ms: i64) -> Command {
     let id = id.to_owned();
-    Command::ArmWakeup { id, at_ms }
+    let asked = None;
+    Command::ArmWakeup { id, at_ms, asked }
+}
+
+fn asked(id: &str, epoch: &str, seq: u64) -> Command {
+    Command::ArmWakeup {
+        id: id.to_owned(),
+        at_ms: AT,
+        asked: Some(Asked {
+            epoch: epoch.to_owned(),
+            seq,
+        }),
+    }
 }
 
 fn due(id: &str, at_ms: i64) -> Command {
@@ -105,6 +119,26 @@ fn a_conversation_that_another_controller_owns_is_not_woken() {
             ..Identity::default()
         };
         assert!(drops(&decide(&session(identity), due("w", AT))));
+    }
+}
+
+#[test]
+fn a_wakeup_of_an_agent_that_wakes_itself_ends_without_a_prompt() {
+    let retire = |id: &str| Command::RetireWakeup {
+        id: id.to_owned(),
+        at_ms: AT,
+    };
+    let held = session(Identity::default());
+    let out = decide(&held, retire("w"));
+    assert!(drops(&out));
+    assert_eq!(out.events, [Event::WakeupRetired]);
+    assert_eq!((out.state.wakeup, out.state.unattended), (None, 0));
+    assert!(out.state.queue.is_empty() && out.state.drafts.is_empty());
+    // It is another one, or the other session's to settle.
+    let other = decide(&held, retire("x"));
+    let taken = decide_in(&held, Context::TakenOver, &[], retire("w")).unwrap();
+    for out in [other, taken] {
+        assert_eq!((&out.state, out.events.len()), (&held, 0));
     }
 }
 
@@ -220,6 +254,45 @@ fn an_edited_wakeup_keeps_its_message_id() {
         (Some("wake-2000"), Kind::Timer)
     );
     assert_eq!(row.origin, Some(Origin::Owner));
+}
+
+/// Of the lasting refusals only this one says why the prompt stays. It sends nothing.
+#[test]
+fn a_prompt_that_was_not_recorded_keeps_its_reason() {
+    let fired = decide(&session(Identity::default()), due("w", AT)).state;
+    for (reason, kept) in [(NOT_STORED, Some(NOT_STORED)), ("no such model", None)] {
+        let returned = Command::Returned {
+            epoch: 1,
+            keeps_request: true,
+            passes: false,
+            reason: Some(reason.into()),
+        };
+        let back = decide(&fired, returned);
+        let head = back.state.returned_head().unwrap();
+        assert_eq!((head.passes, head.reason.as_deref()), (false, kept));
+        assert!(back.effects.is_empty());
+    }
+}
+
+/// A worker repeats a request that nobody acknowledged, also after the wakeup
+/// that it asked for has been sent.
+#[test]
+fn a_repeated_request_arms_no_second_wakeup() {
+    let new = State::new(Identity::default(), Status::Running);
+    let armed = decide(&new, asked("w", "one", 7)).state;
+    let again = decide(&armed, asked("x", "one", 7));
+    assert_eq!((again.state, again.effects.len()), (armed.clone(), 0));
+
+    let sent = decide(&armed, due("w", AT)).state;
+    assert_eq!(sent.wakeup, None);
+    let again = decide(&sent, asked("x", "one", 7));
+    assert_eq!((again.state, again.effects.len()), (sent.clone(), 0));
+
+    // A later request of this worker counts, and so does one of the next worker.
+    for next in [asked("x", "one", 8), asked("x", "two", 1)] {
+        let wakeup = decide(&sent, next).state.wakeup.unwrap();
+        assert_eq!(wakeup.id, "x");
+    }
 }
 
 fn submit(id: &str, kind: Kind, by: Origin) -> Command {

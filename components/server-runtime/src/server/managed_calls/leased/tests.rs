@@ -211,6 +211,13 @@ impl Case {
             .collect()
     }
 
+    /// The notice of an end comes with the commit that ends the lease, and clients see
+    /// it just after that.
+    pub(in crate::server) async fn told(&self) -> Vec<String> {
+        until("the notice is shown", async || !self.queued().is_empty()).await;
+        self.queued()
+    }
+
     async fn notice(&self) -> Option<(NoticeDeliveryState, Option<String>)> {
         let notice = self.store().call_notice_delivery(ACTOR, "call-1").await;
         notice.unwrap().map(|notice| (notice.state, notice.reason))
@@ -232,7 +239,7 @@ async fn a_call_starts_with_a_lease_and_its_end_is_told_once() {
     case.ends(ACTOR, "call-1").await;
     case.no_lease().await;
     case.next_process().await;
-    assert_eq!(case.queued(), [completion_id_for_call("call-1")]);
+    assert_eq!(case.told().await, [completion_id_for_call("call-1")]);
     let waits = Some((NoticeDeliveryState::Enqueued, None));
     assert_eq!(case.notice().await, waits);
 }
@@ -263,7 +270,7 @@ async fn a_crash_at_any_step_of_an_admission_starts_a_call_at_most_once() {
         if recorded {
             case.ends(ACTOR, "call-1").await;
             case.no_lease().await;
-            assert_eq!(case.queued().len(), 1);
+            assert_eq!(case.told().await.len(), 1);
         }
     }
 }
@@ -287,7 +294,7 @@ async fn a_crash_while_the_end_of_a_call_is_told_tells_it_once() {
         assert_eq!(case.next_process().await, 0);
         case.no_lease().await;
         let told = [completion_id_for_call("call-1")];
-        assert_eq!(case.queued(), told, "{fault:?}");
+        assert_eq!(case.told().await, told, "{fault:?}");
     }
 }
 
@@ -319,7 +326,7 @@ async fn a_call_waits_while_its_session_is_held_or_moves() {
         hub.mark_session(ACTOR, SessionMark::Moved);
         case.next_process().await;
         case.no_lease().await;
-        assert_eq!((case.queued().len(), case.notice().await), (1, kept));
+        assert_eq!((case.told().await.len(), case.notice().await), (1, kept));
     }
 }
 
@@ -354,7 +361,7 @@ async fn a_queued_call_without_its_lease_fails_and_does_not_start() {
     let row = case.call(ACTOR, "call-1").await.unwrap();
     assert_eq!(row.state, State::Failed);
     case.no_lease().await;
-    assert_eq!(case.queued().len(), 1);
+    assert_eq!(case.told().await.len(), 1);
 }
 
 #[tokio::test]
@@ -452,7 +459,7 @@ async fn a_notice_given_back_before_its_row_ends_is_settled_once_and_not_sent() 
     case.ends(ACTOR, "call-1").await;
     case.next_process().await;
     let notice = completion_id_for_call("call-1");
-    assert_eq!(case.queued(), std::slice::from_ref(&notice));
+    assert_eq!(case.told().await, std::slice::from_ref(&notice));
 
     let back = Command::Untell { notice };
     let answer = moved_session::Desk::give(&desk(case.state()), ACTOR, back).await;

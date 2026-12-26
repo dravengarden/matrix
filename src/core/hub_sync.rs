@@ -451,6 +451,7 @@ impl Hub {
                 )
             }
             "folders" => self.inner.folders.lock().value(),
+            "sidebar-unavailable" => self.sidebar_unavailable(),
             "workspace-order" => serde_json::to_value(&*self.inner.workspace_orders.lock())
                 .expect("workspace orders serialize"),
             "drafts" => serde_json::to_value(&*self.inner.draft_announcements.lock())
@@ -578,6 +579,11 @@ impl Hub {
         name: &str,
         args: &serde_json::Value,
     ) -> Result<(), String> {
+        // Only what a person or an agent asks for. The place of a continued session
+        // is chosen by the Hub itself, and must not make its start fail.
+        if matches!(state, "order" | "workspace-order") {
+            self.ensure_orders_known()?;
+        }
         let _guard = self.inner.sync_apply_gate.lock();
         self.sync_apply_as_locked(actor, state, id, name, args)
     }
@@ -772,8 +778,14 @@ impl Hub {
                 .map(|(s, e)| (s.clone(), e.version, e.seen.iter().cloned().collect()))
                 .collect();
             // Guarantee title + order + folders are present even when untouched
-            // this lifetime.
-            for state in ["title", "order", "folders", "workspace-order"] {
+            // this lifetime, and whether the last two could be read at all.
+            for state in [
+                "title",
+                "order",
+                "folders",
+                "workspace-order",
+                "sidebar-unavailable",
+            ] {
                 if !out.iter().any(|(s, _, _)| s == state) {
                     let version = reg.get(state).map_or(0, |e| e.version);
                     out.push((state.to_owned(), version, Vec::new()));

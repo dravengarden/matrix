@@ -130,21 +130,11 @@ pub(super) async fn run_starts(host: &Arc<Host>, handler: impl EffectHandler) ->
     Ok(())
 }
 
-/// Everything arrives, also the wake after a refused start.
+/// Everything arrives, also the wake after a refused start. Each comes early once.
 async fn arrive(host: &Host) -> Result<()> {
-    loop {
-        due_now(host)?;
-        host.ledger().write(WriteClass::Control, |home| {
-            home.db().execute(
-                "UPDATE deliveries SET due_at_ms=0 WHERE CAST(payload AS TEXT) LIKE '%\"unheard\"%'",
-                [],
-            )?;
-            Ok(())
-        })?;
-        if host.deliver_due().await? == 0 {
-            return Ok(());
-        }
-    }
+    let which = format!("{COMES_AGAIN} OR CAST(payload AS TEXT) LIKE '%\"unheard\"%'");
+    let mut forward = Forward::default();
+    host.until_empty(|| forward.bring(host, &which)).await
 }
 
 /// Times of the clock differ between both sides.
@@ -598,6 +588,20 @@ fn a_task_speaks_for_itself() {
     assert!(!may("task:bg-1", &untell("bg-1", "bg-2")));
     assert!(!may("session:bg-1", &untell("bg-1", "bg-1")));
     assert!(!may("task:bg-1", &Command::Forget));
+    let ending = |kind, id: &str| Command::Tell {
+        notice: completion_id_for_bg_command("bg-1"),
+        subject: "bg-1".into(),
+        text: "x".into(),
+        source: NoticeSource::BackgroundCommand,
+        clear_generation: 0,
+        ends: Some(Work {
+            kind,
+            id: id.into(),
+        }),
+    };
+    assert!(may("task:bg-1", &ending(WorkKind::Command, "bg-1")));
+    assert!(!may("task:bg-1", &ending(WorkKind::Command, "other")));
+    assert!(!may("task:bg-1", &ending(WorkKind::Call, "bg-1")));
 }
 
 #[test]

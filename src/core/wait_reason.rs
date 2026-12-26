@@ -30,13 +30,17 @@ pub const OTHER_RELEASE: &str =
 /// The Machine refused the start, and this Controller has not seen what differs.
 pub const OTHER_WORKER: &str =
     "the Machine cannot match this session's Provider release or account with its earlier worker";
+/// A reload was cut off, and its worker or its undo cannot be judged.
+pub const UNCLEAR_RELOAD: &str =
+    "the connection ended during a reload, and what it left cannot be told";
 
-/// Whether `reason` says that the Machine refused a start for an earlier worker.
+/// Whether `reason` says that a start waits for a person because of a worker the
+/// Machine has.
 /// It has no [`kind`]: each of them would say something else to a client that
 /// does not know [`action`], and without one it shows the reason itself.
 #[must_use]
 pub fn refused_start(reason: &str) -> bool {
-    [OTHER_RELEASE, OTHER_WORKER].contains(&reason)
+    [OTHER_RELEASE, OTHER_WORKER, UNCLEAR_RELOAD].contains(&reason)
 }
 
 /// What a person can do about `reason`.
@@ -44,6 +48,10 @@ pub fn refused_start(reason: &str) -> bool {
 pub fn action(reason: &str) -> Option<ResourceWaitAction> {
     refused_start(reason).then_some(ResourceWaitAction::Reload)
 }
+
+/// The store took no record of the prompt, so it never left. The Hub does not send it
+/// again by itself; a person can.
+pub use crate::matrix_session_rules::request::NOT_STORED;
 
 pub const DISPATCH_FULL: &str = "the dispatch queue is full";
 /// A held send whose wait record was lost.
@@ -71,6 +79,7 @@ const TRANSIENT: &[&str] = &[
     CRASH_LOOP,
     MACHINE_CONNECTION_WAIT,
     TARGET_WAIT_REASON,
+    NOT_STORED,
     DISPATCH_FULL,
     EXPLICIT_RETRY,
     WORKSPACE,

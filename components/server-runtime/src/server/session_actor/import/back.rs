@@ -6,7 +6,7 @@ use super::{Refusal, build};
 use crate::{
     matrix_session_rules::{
         Now, Rules as _, Status,
-        request::TARGET_REASON,
+        request::{FOR_PERSON_FIELD, NOT_STORED, TARGET_REASON},
         session::{Command as Rule, Context, Facts, Input, PauseReason, Session, Stage, State},
         trash,
     },
@@ -54,6 +54,11 @@ pub fn refusals(state: &State) -> Vec<Refusal> {
     open.map(|(_, name)| Refusal::Hub(name)).collect()
 }
 
+/// The Hub knows no hold of the storm guard. What waits here would leave there.
+pub fn holds_prompts(held: bool) -> Option<Refusal> {
+    held.then_some(Refusal::Hub("automatic_prompts_held"))
+}
+
 /// An unconfirmed prompt becomes a draft that only a person can send. The rules
 /// do it, as if a search had found nothing.
 fn park(session: &str, generation: u64, state: &State, now_ms: i64) -> Result<State> {
@@ -72,6 +77,7 @@ fn park(session: &str, generation: u64, state: &State, now_ms: i64) -> Result<St
 /// What the rules make of the state, while nothing can leave.
 fn decided(state: &State, command: Rule, now_ms: i64) -> Result<State> {
     let facts = Facts {
+        prompts_held: false,
         open: false,
         unread: true,
         context: Context::Held { except: None },
@@ -113,17 +119,27 @@ fn wait(state: &State, old: Option<&Value>, now_ms: i64) -> Value {
     let head = state.queue.first();
     let before = build::waits(old, head);
     // Nobody but a person sends one again that was refused for good.
-    let passing = state.returned_head().filter(|back| back.passes);
+    let returned = state.returned_head();
+    let passing = returned.filter(|back| back.passes);
+    // The Hub shows why this one stays, and does not send it either.
+    let not_stored = returned.filter(|back| back.reason.as_deref() == Some(NOT_STORED));
     let target = state.requests.awaits_target;
     // It may name a prompt that is not the head any more.
     let of_head = head.is_some_and(|head| {
         let named = old.and_then(|old| old.get("retry_dispatch")?.as_str());
         named.is_none() || named == head.cmid.as_deref()
     });
-    if of_head && before.came_back.as_ref() == passing && before.awaits_target == target {
+    if of_head
+        && before.came_back.as_ref() == passing.or(not_stored)
+        && before.awaits_target == target
+    {
         return old.cloned().unwrap_or_default();
     }
     let named = passing.and_then(|_| head?.cmid.as_ref());
+    if not_stored.is_some() && !target {
+        let cmid = head.and_then(|head| head.cmid.as_ref());
+        return json!({"reason": NOT_STORED, "since_ms": now_ms, FOR_PERSON_FIELD: [cmid]});
+    }
     if named.is_none() && !target {
         return Value::Null;
     }

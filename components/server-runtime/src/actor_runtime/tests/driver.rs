@@ -87,6 +87,11 @@ pub(super) fn state(host: &Actors, actor: &str) -> Value {
         .unwrap_or_default()
 }
 
+fn number(host: &Actors, sql: &str) -> Result<i64> {
+    host.ledger
+        .read(|db| Ok(db.query_row(sql, [], |row| row.get(0))?))
+}
+
 /// The first queued entry has failed `attempts` times and is due again.
 fn fail(host: &Actors, attempts: i64) -> Result<()> {
     host.ledger.write(WriteClass::Control, move |home| {
@@ -170,7 +175,24 @@ async fn a_failing_message_backs_off_parks_and_blocks_nobody() -> Result<()> {
     fail(&host, attempts)?;
     assert_eq!(host.deliver_due().await?, 1);
     assert_eq!(next()?[0].attempts, attempts);
+    let tries = number(
+        &host,
+        "SELECT coalesce(sum(unavailable),0) FROM guard_tries",
+    )?;
+    assert_eq!(tries, 1, "but it is counted");
     Ok(())
+}
+
+/// A backup or a full disk may last long, and says nothing about the entry.
+#[test]
+fn a_pause_of_the_whole_home_is_no_attempt() {
+    use super::super::driver::{paused, unavailable};
+    use crate::actor_ledger::{BackgroundWritesPaused, LedgerBusy};
+    for error in [BackgroundWritesPaused.into(), LedgerBusy.into()] {
+        assert!(paused(&error) && unavailable(&error).is_none(), "{error}");
+    }
+    let away = PoolError::NoActiveGeneration.into();
+    assert!(!paused(&away) && unavailable(&away).is_some());
 }
 
 #[derive(Default)]
@@ -441,6 +463,13 @@ async fn run_prompts(class: &str, fail: bool) -> Result<(String, Vec<Duration>, 
     effects.await?;
     driver.await?;
     let reports = state(&host, "actor").as_array().unwrap()[1..].to_vec();
+    if !fail {
+        let tries = number(
+            &host,
+            "SELECT coalesce(sum(attempts),0) FROM effect_schedule",
+        )?;
+        assert_eq!(tries, 0, "a prompt that is not ready was not tried");
+    }
     host.shutdown().await?;
     let first = sent.lock().first().map(|(id, _)| id.clone());
     let times: Vec<_> = sent.lock().iter().map(|(_, at)| *at - started).collect();
@@ -542,7 +571,8 @@ async fn core_adds_rows_to_a_turn_and_reaches_an_actor_with_its_own() -> Result<
                 payload: b"\"ended\"",
             })
         })
-        .await?;
+        .await
+        .map(|sent| assert_eq!(sent, crate::actor_ledger::CoreSent::Queued))?;
     // The writer answers first and tells the driver right after it.
     let told = tokio::time::timeout(Duration::from_secs(10), committed.changed());
     told.await.expect("the driver is told")?;

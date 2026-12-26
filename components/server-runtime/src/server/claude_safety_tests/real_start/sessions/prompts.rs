@@ -4,9 +4,12 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
+use tokio::sync::mpsc::UnboundedReceiver;
+
 use super::*;
 use crate::agent_model::Status;
 use crate::core::{SessionMeta, StoreWrite, settings_keys};
+use crate::machine_protocol::{MACHINE_PROTOCOL_VERSION, MachineCommand};
 use crate::matrix_session_rules::session::Stage;
 use crate::server::background_jobs::retry_store_write;
 use crate::server::claude_safety_tests::login;
@@ -69,7 +72,7 @@ pub(super) fn signed_in(dir: &Path, machine: &Machine, queued: bool) {
 
 /// The worker went to sleep before the last Controller ended, so queued work may
 /// start it again.
-fn asleep(dir: &Path) {
+pub(super) fn asleep(dir: &Path) {
     let db = Connection::open(dir.join("matrix.sqlite")).unwrap();
     let key = format!("{}{MOVED}", settings_keys::SESSION_HIBERNATED_PREFIX);
     let stored = "INSERT INTO settings (key,value,updated_at_ms) VALUES (?,'true',1)
@@ -302,6 +305,8 @@ struct InLedger {
     outcome: String,
     may_have_sent: bool,
     step: Option<String>,
+    /// Of the session, as its actor has it.
+    status: Value,
 }
 
 pub(super) fn state_file(dir: &Path) -> PathBuf {
@@ -320,6 +325,7 @@ fn in_ledger(dir: &Path) -> InLedger {
             outcome: row.get(1)?,
             may_have_sent: row.get(2)?,
             step: sent_of(&state).and_then(|sent| Some(sent["stage"].as_str()?.to_lowercase())),
+            status: state["state"]["state"]["status"].clone(),
         })
     });
     read.unwrap()
@@ -360,6 +366,17 @@ fn child() {
         shifts(&controller, &dir, "home").await;
         record_without_a_worker(&controller, &machine).await;
         hit("after the record").unwrap();
+        // The report that the start ended comes from another task, and may be stored
+        // before the process ends. From here on it stays in this channel.
+        let _unheard = if std::env::var("MATRIX_ACTOR_TEST_POINT").as_deref() == Ok("AfterSettle") {
+            until("the actor has the start", async || {
+                in_ledger(&dir).status == json!("starting")
+            })
+            .await;
+            Some(controller.hub().listen_for_actors())
+        } else {
+            None
+        };
         controller.disconnect();
         tokio::time::sleep(Duration::from_secs(60)).await;
         unreachable!("the process ends first");
@@ -477,6 +494,16 @@ fn becomes_a_draft(dir: &Path, machine: &Machine) {
     gone(dir);
 }
 
+/// The Controller sees the Machine as connected, as in `serve`. Without that it does not
+/// compare what the actors have with its workers in the first ten minutes.
+fn sees_the_machine(controller: &HubController) -> UnboundedReceiver<MachineCommand> {
+    let (commands, sent) = tokio::sync::mpsc::unbounded_channel();
+    let (id, epoch) = (login::MACHINE.to_owned(), "epoch".to_owned());
+    let control = &controller.state().machine_control;
+    control.install(id, epoch, false, MACHINE_PROTOCOL_VERSION, commands);
+    sent
+}
+
 /// The main Store has why the session waits.
 fn waits_in_store(dir: &Path) -> bool {
     let db = Connection::open(dir.join("matrix.sqlite")).unwrap();
@@ -519,6 +546,8 @@ fn a_prompt_that_no_frame_had_leaves_once_after_a_lost_connection_alike_in_the_h
         machine.lose_launches(false);
         process(async {
             let controller = runs(dir, &machine).await;
+            // The actor may not have heard that the start of the worker ended.
+            let _commands = sees_the_machine(&controller);
             let left = machine.wait_for(1).await;
             assert!(left, "{case}: {}", controller.explain().await);
             assert_eq!(machine.settled().await.len(), 1, "{case}");
@@ -527,6 +556,37 @@ fn a_prompt_that_no_frame_had_leaves_once_after_a_lost_connection_alike_in_the_h
         });
         gone(dir);
     }
+}
+
+/// The process ends after the ledger has that the prompt did not leave, and before the
+/// actor hears that the start of its worker ended. Nothing repeats that report. The next
+/// process compares the two once the Machine is there, and the prompt leaves, once.
+#[test]
+fn a_prompt_leaves_once_when_its_actor_never_heard_that_the_start_ended() {
+    let directory = tempfile::tempdir().unwrap();
+    let (dir, machine) = (directory.path(), Machine::default());
+    signed_in(dir, &machine, false);
+    let status = ends_at(dir, "MATRIX_ACTOR_TEST_POINT", "AfterSettle");
+    assert_eq!(status.code(), Some(73), "{status}");
+    let ended = in_ledger(dir);
+    assert_eq!(
+        (ended.outcome.as_str(), ended.status),
+        ("NotApplied", json!("starting"))
+    );
+    process(async {
+        let controller = runs(dir, &machine).await;
+        // Until then it waits: for the actor a worker still starts.
+        nothing_leaves(&machine, 0).await;
+        let _commands = sees_the_machine(&controller);
+        let left = machine.wait_for(1).await;
+        assert!(left, "{}", controller.explain().await);
+        // Some more rounds of maintenance.
+        tokio::time::sleep(Duration::from_secs(8)).await;
+        assert_eq!(machine.settled().await.len(), 1);
+        assert!(items(&controller)[0].is_empty());
+        controller.end(End::Release).await;
+    });
+    gone(dir);
 }
 
 /// The same loss while the Controller goes on, and then a stop. A worker runs when the

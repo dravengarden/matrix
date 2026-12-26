@@ -148,7 +148,11 @@ impl RustActor for ApprovalActor {
 /// a question.
 pub fn may_say(from: &str, command: &notice_actor::Command) -> bool {
     let notice_actor::Command::Tell {
-        notice, subject, ..
+        notice,
+        subject,
+        // A question holds no lease.
+        ends: None,
+        ..
     } = command
     else {
         return false;

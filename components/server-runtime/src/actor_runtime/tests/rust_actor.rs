@@ -1,6 +1,8 @@
 //! Rust actors beside a Pack, over a real ledger.
 use super::*;
-use crate::actor_ledger::{Connection, CoreMessage, CoreTables, DeliveryCounts, EffectClass};
+use crate::actor_ledger::{
+    Connection, CoreMessage, CoreSent, CoreTables, DeliveryCounts, EffectClass,
+};
 use futures::future::BoxFuture;
 use serde::Deserialize;
 use tokio::sync::watch;
@@ -22,6 +24,9 @@ enum Command {
     Look,
     Tell(String),
     Send(String),
+    /// Whoever hears this says it back.
+    Echo(String),
+    SendAs(String),
     Remind(i64),
     Panic,
 }
@@ -80,12 +85,31 @@ impl RustActor for Tally {
                 decision.messages.push((recipient, json!("hello")));
                 decision
             }
+            ActorInput::Command(Command::Echo(recipient)) => {
+                let mut decision = Decision::keep(0);
+                decision.messages.push((recipient, json!("echo")));
+                decision
+            }
+            ActorInput::Delivered(Delivered::Message { from, payload }) if payload == "echo" => {
+                let mut decision = Decision::keep(0);
+                decision.messages.push((from, payload));
+                decision
+            }
             ActorInput::Command(Command::Send(kind)) => {
                 let mut decision = Decision::keep(0);
                 decision.effects.push(NewEffect {
                     effect_id: format!("tally/{}/send", call.op_id),
                     class: EffectClass::Unverifiable,
                     payload: json!({"kind": kind}),
+                });
+                decision
+            }
+            ActorInput::Command(Command::SendAs(effect_id)) => {
+                let mut decision = add(total, 1);
+                decision.effects.push(NewEffect {
+                    effect_id,
+                    class: EffectClass::Unverifiable,
+                    payload: json!({}),
                 });
                 decision
             }
@@ -111,7 +135,7 @@ impl RustActor for Tally {
     }
 }
 
-async fn tally(path: &Path) -> Result<Arc<Host>> {
+pub(super) async fn tally(path: &Path) -> Result<Arc<Host>> {
     let host = open(path).await?.with_rust_actor(Tally);
     host.ledger().install_core::<Rows>()?;
     Ok(Arc::new(host))
@@ -128,6 +152,12 @@ fn command<'a>(host: &Host, actor: &'a str, op_id: &'a str, input: Value) -> Tur
 async fn ask(host: &Host, actor: &str, op: &str, input: Value) -> Result<TurnOutcome> {
     host.turn_reply(&command(host, actor, op, input), None)
         .await
+}
+
+/// The two answer each other from now on, without an end.
+pub(super) async fn echoes(host: &Host, one: &str, other: &str) -> Result<()> {
+    ask(host, one, "echo", json!({"echo": other})).await?;
+    Ok(())
 }
 
 fn heard(host: &Host, actor: &str) -> Value {
@@ -264,7 +294,7 @@ async fn say(host: &Host, recipient: &'static str, text: &'static str) -> Result
             payload: json!(text).to_string().as_bytes(),
         })
     });
-    assert!(send.await?);
+    assert_eq!(send.await?, CoreSent::Queued);
     Ok(())
 }
 
@@ -313,7 +343,7 @@ async fn messages_wakes_and_undelivered_mail_reach_a_rust_actor() -> Result<()> 
     ask(&host, "tally:a", "1", json!({"tell":"tally:b"})).await?;
     ask(&host, "tally:a", "2", json!({"tell":"tally:gone"})).await?;
     ask(&host, "tally:a", "3", json!({"remind":0})).await?;
-    while host.deliver_due().await? > 0 {}
+    host.deliver_all().await?;
     assert_eq!(heard(&host, "tally:b"), json!(["tally:a: \"hello\""]));
     assert_eq!(
         heard(&host, "tally:a"),
@@ -461,6 +491,31 @@ async fn a_rust_actor_needs_no_pack() -> Result<()> {
         ask(&host, "tally:a", "1", json!({"add":1})).await?.reply,
         Some(json!(1))
     );
+    host.shutdown().await?;
+    Ok(())
+}
+
+/// Packs may use every effect ID that `names` does not list.
+#[tokio::test]
+async fn a_rust_actor_uses_listed_effect_ids_only() -> Result<()> {
+    let dir = tempdir()?;
+    let host = tally(dir.path()).await?;
+    let send = |id: &str| json!({"sendAs": id});
+    for (n, id) in ["other/1", "tally", "swarm-1:start", " tally/1", ""]
+        .into_iter()
+        .enumerate()
+    {
+        let said = ask(&host, "tally:a", &format!("no-{n}"), send(id)).await;
+        let error = said.err().expect(id).to_string();
+        assert_eq!(error, "`names` does not list this effect ID", "{id}");
+    }
+    // Nothing of such a turn stays.
+    for table in ["effects", "core_tally_rows", "log"] {
+        let rows = host.scalar(&format!("SELECT count(*) FROM {table}"));
+        assert_eq!(rows, 0, "{table}");
+    }
+    ask(&host, "tally:a", "yes", send("tally/1")).await?;
+    assert_eq!(host.scalar("SELECT count(*) FROM effects"), 1);
     host.shutdown().await?;
     Ok(())
 }
