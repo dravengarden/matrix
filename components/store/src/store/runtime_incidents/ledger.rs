@@ -5,7 +5,7 @@ use std::{
     sync::Arc,
 };
 
-use anyhow::{Context as _, Result, bail, ensure};
+use anyhow::{Context as _, Result, ensure};
 use rusqlite::{OptionalExtension as _, params};
 
 use super::{ReceivedIncident, merge_jsonb_values, with_rows};
@@ -13,7 +13,7 @@ use crate::{
     actor_ledger::{Connection, CoreTables, CoreTx, Ledger},
     ledger_format,
     store::{
-        DomainPlace, RuntimeIncident, RuntimeIncidentWrite, StorageBackend, Store,
+        DomainPlace, RuntimeIncident, RuntimeIncidentWrite, Store,
         ledger_place::{Condition, Domain, Home, Place, Return},
         observed_sql as sql, strip_nul, strip_nul_str,
     },
@@ -153,13 +153,6 @@ fn put(tx: &CoreTx<'_, SignalTables>, row: &Row) -> Result<()> {
     Ok(())
 }
 
-fn sqlite(store: &Store) -> Result<&sqlx::SqlitePool> {
-    match &store.backend {
-        StorageBackend::Sqlite(db) => Ok(&db.pool),
-        StorageBackend::Postgres(_) => bail!("the ledger takes incidents only from SQLite"),
-    }
-}
-
 fn main_rows() -> String {
     format!("SELECT {COLUMNS} FROM runtime_incidents ORDER BY id")
 }
@@ -174,7 +167,7 @@ impl Domain for SignalTables {
 
     async fn read_main(store: &Store) -> Result<Vec<Row>> {
         Ok(sql::query_as(&main_rows())
-            .fetch_all(sqlite(store)?)
+            .fetch_all(&store.sqlite().pool)
             .await?)
     }
 
@@ -204,7 +197,7 @@ impl Return for SignalTables {
             "INSERT INTO runtime_incidents ({COLUMNS})
              VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)"
         );
-        let mut tx = sql::immediate(sqlite(store)?, "runtime_incidents::return").await?;
+        let mut tx = sql::immediate(&store.sqlite().pool, "runtime_incidents::return").await?;
         // The rows from before the move are older states of these.
         sql::query("DELETE FROM runtime_incidents")
             .execute(&mut *tx)

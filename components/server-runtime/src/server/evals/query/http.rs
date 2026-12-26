@@ -84,6 +84,8 @@ macro_rules! route {
 pub(in crate::server::evals) use route;
 
 pub(in crate::server::evals) struct Context {
+    #[cfg(target_os = "linux")]
+    pub observation: Option<super::observation::Observation>,
     pub registry: Arc<MetricRegistry>,
     pub scope: u64,
     pub budget: Budget,
@@ -91,6 +93,19 @@ pub(in crate::server::evals) struct Context {
     pub complete_through_ms: i64,
     /// When each projector last ran.
     pub projectors: BTreeMap<String, i64>,
+}
+
+#[cfg(target_os = "linux")]
+impl Context {
+    pub fn take_comparison(&mut self) -> Option<super::observation::Observation> {
+        let obs = self.observation.take()?;
+        // The worker can reproduce the point limit, but has no query clock.
+        if self.budget.timed_out() {
+            obs.unavailable("rust_timeout");
+            return None;
+        }
+        Some(obs)
+    }
 }
 
 /// A read has two parts: what it needs from Vela, and the response from that.
@@ -158,6 +173,12 @@ async fn read<Q: ReadQuery>(state: &AppState, scope: &Scope, uri: &Uri) -> Resul
             let result = async {
                 let _permit = EVALS_READ.admit(scope_key).await?;
                 let ctx = Context {
+                    #[cfg(target_os = "linux")]
+                    observation: state.evals.observe(
+                        scope,
+                        now,
+                        Q::NAME.strip_prefix("evals.").unwrap_or(Q::NAME),
+                    ),
                     registry,
                     scope: scope.fingerprint(),
                     budget: Budget::new(deadline),

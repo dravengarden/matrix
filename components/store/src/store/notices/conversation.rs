@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{ledger::NoticeTables, watches::WatchTables};
 use crate::store::{
-    StorageBackend, Store,
+    Store,
     ledger_place::{Domain, MARKS},
     managed_calls::ledger::{self as calls, CallTables},
     observed_sql as sql,
@@ -103,9 +103,7 @@ impl Store {
     /// When one of them could not be told. Its note stays, and so does the note of
     /// each one after it.
     pub async fn finish_work_clears(&self, session: Option<&str>) -> Result<()> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            return Ok(());
-        };
+        let db = self.sqlite();
         let _one = self.moved.clears.lock().await;
         let noted: Vec<(String, String, bool)> = sql::query_as(
             "SELECT substr(key, length(?1) + 1), value, \

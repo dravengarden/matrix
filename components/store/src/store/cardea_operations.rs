@@ -1,5 +1,5 @@
-//! The same immutable reservation contract for both supported databases.
-use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
+//! Immutable reservations for Cardea operations.
+use super::{SqliteStorage, Store};
 use crate::store::observed_sql as sql;
 use anyhow::{Result, ensure};
 use cardea_core::authorization::{Plan, Receipt};
@@ -24,23 +24,17 @@ impl CardeaOperation {
         Ok(plan)
     }
 }
-macro_rules! dispatch {
-    ($store:expr, $method:ident($($arg:expr),* $(,)?)) => {
-        match $store.auth_rows()? {
-            StorageBackend::Postgres(db) => db.$method($($arg),*).await,
-            StorageBackend::Sqlite(db) => db.$method($($arg),*).await,
-        }
-    };
-}
 impl Store {
     pub async fn cardea_device_allowed(&self, user: &str, device: &str) -> Result<bool> {
-        dispatch!(self, cardea_device_allowed(user, device))
+        let db = self.sqlite_auth()?;
+        Ok(sql::query_scalar("SELECT NOT EXISTS (SELECT 1 FROM user_devices WHERE id = $1 AND (user_id <> $2 OR revoked_at_ms IS NOT NULL))").bind(device).bind(user).fetch_one(&db.pool).await?)
     }
     pub async fn cardea_operation(&self, id: &str) -> Result<Option<CardeaOperation>> {
-        dispatch!(self, cardea_operation(id))
+        self.sqlite_auth()?.cardea_operation(id).await
     }
     pub async fn cardea_request(&self, key: &str) -> Result<Option<CardeaOperation>> {
-        dispatch!(self, cardea_request(key))
+        let db = self.sqlite_auth()?;
+        Ok(sql::query_as("SELECT operation_id, request_digest, plan, claim_id, state, receipt FROM cardea_operations WHERE request_key = $1").bind(key).fetch_optional(&db.pool).await?)
     }
     pub async fn prepare_cardea_operation(
         &self,
@@ -53,66 +47,52 @@ impl Store {
             document.len() <= cardea_core::authorization::MAX_DOCUMENT_BYTES,
             "saved plan too large"
         );
-        dispatch!(
-            self,
-            prepare_cardea_operation(key, binding, &plan.operation_id, &document)
-        )
+        let db = self.sqlite_auth()?;
+        let mut transaction = sql::begin(&db.pool).await?;
+        let admitted = sql::query("UPDATE cardea_operation_capacity SET retained = retained + 1 WHERE singleton = 1 AND retained < 4096").execute(&mut *transaction).await?.rows_affected();
+        ensure!(admitted == 1, "operation capacity exhausted");
+        sql::query("INSERT INTO cardea_operations(operation_id, request_key, request_digest, plan, state) VALUES ($1, $2, $3, $4, 'prepared')").bind(&plan.operation_id).bind(key).bind(binding).bind(&document).execute(&mut *transaction).await?;
+        sql::commit(transaction).await?;
+        Ok(())
     }
     pub async fn claim_cardea_operation(&self, id: &str, claim: &str) -> Result<CardeaOperation> {
-        dispatch!(self, claim_cardea_operation(id, claim))
+        let db = self.sqlite_auth()?;
+        sql::query("UPDATE cardea_operations SET claim_id = $1 WHERE operation_id = $2 AND claim_id IS NULL AND state = 'prepared'").bind(claim).bind(id).execute(&db.pool).await?;
+        let op = db
+            .cardea_operation(id)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("operation missing"))?;
+        ensure!(
+            op.claim_id.as_deref() == Some(claim),
+            "different claim owns operation"
+        );
+        Ok(op)
     }
     pub async fn start_cardea_operation(&self, id: &str, claim: &str) -> Result<bool> {
-        dispatch!(self, start_cardea_operation(id, claim))
+        let db = self.sqlite_auth()?;
+        Ok(sql::query("UPDATE cardea_operations SET state = 'executing' WHERE operation_id = $1 AND claim_id = $2 AND state = 'prepared'").bind(id).bind(claim).execute(&db.pool).await?.rows_affected() == 1)
     }
     pub async fn record_cardea_operation(&self, receipt: &Receipt) -> Result<()> {
         let document = serde_json::to_string(receipt)?;
         ensure!(document.len() <= 4096, "receipt too large");
-        dispatch!(
-            self,
-            record_cardea_operation(&receipt.operation_id, &receipt.claim_id, &document)
-        )
+        let db = self.sqlite_auth()?;
+        sql::query("UPDATE cardea_operations SET receipt = $1, state = 'completed' WHERE operation_id = $2 AND claim_id = $3 AND state = 'executing' AND receipt IS NULL").bind(&document).bind(&receipt.operation_id).bind(&receipt.claim_id).execute(&db.pool).await?;
+        let saved = db
+            .cardea_operation(&receipt.operation_id)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("operation missing"))?;
+        ensure!(
+            saved.receipt.as_deref() == Some(document.as_str()),
+            "receipt conflict"
+        );
+        Ok(())
     }
 }
-macro_rules! implementation {
-    ($db:ty, $revoked:literal) => {
-        impl $db {
-            async fn cardea_device_allowed(&self, user: &str, device: &str) -> Result<bool> {
-                Ok(sql::query_scalar(concat!("SELECT NOT EXISTS (SELECT 1 FROM user_devices WHERE id = $1 AND (user_id <> $2 OR ", $revoked, " IS NOT NULL))")).bind(device).bind(user).fetch_one(&self.pool).await?)
-            }
-            async fn cardea_operation(&self, id: &str) -> Result<Option<CardeaOperation>> {
-                Ok(sql::query_as("SELECT operation_id, request_digest, plan, claim_id, state, receipt FROM cardea_operations WHERE operation_id = $1").bind(id).fetch_optional(&self.pool).await?)
-            }
-            async fn cardea_request(&self, key: &str) -> Result<Option<CardeaOperation>> {
-                Ok(sql::query_as("SELECT operation_id, request_digest, plan, claim_id, state, receipt FROM cardea_operations WHERE request_key = $1").bind(key).fetch_optional(&self.pool).await?)
-            }
-            async fn prepare_cardea_operation(&self, key: &str, binding: &str, id: &str, plan: &str) -> Result<()> {
-                let mut transaction = sql::begin(&self.pool).await?;
-                let admitted = sql::query("UPDATE cardea_operation_capacity SET retained = retained + 1 WHERE singleton = 1 AND retained < 4096").execute(&mut *transaction).await?.rows_affected();
-                ensure!(admitted == 1, "operation capacity exhausted");
-                sql::query("INSERT INTO cardea_operations(operation_id, request_key, request_digest, plan, state) VALUES ($1, $2, $3, $4, 'prepared')").bind(id).bind(key).bind(binding).bind(plan).execute(&mut *transaction).await?;
-                sql::commit(transaction).await?;
-                Ok(())
-            }
-            async fn claim_cardea_operation(&self, id: &str, claim: &str) -> Result<CardeaOperation> {
-                sql::query("UPDATE cardea_operations SET claim_id = $1 WHERE operation_id = $2 AND claim_id IS NULL AND state = 'prepared'").bind(claim).bind(id).execute(&self.pool).await?;
-                let op = self.cardea_operation(id).await?.ok_or_else(|| anyhow::anyhow!("operation missing"))?;
-                ensure!(op.claim_id.as_deref() == Some(claim), "different claim owns operation");
-                Ok(op)
-            }
-            async fn start_cardea_operation(&self, id: &str, claim: &str) -> Result<bool> {
-                Ok(sql::query("UPDATE cardea_operations SET state = 'executing' WHERE operation_id = $1 AND claim_id = $2 AND state = 'prepared'").bind(id).bind(claim).execute(&self.pool).await?.rows_affected() == 1)
-            }
-            async fn record_cardea_operation(&self, id: &str, claim: &str, document: &str) -> Result<()> {
-                sql::query("UPDATE cardea_operations SET receipt = $1, state = 'completed' WHERE operation_id = $2 AND claim_id = $3 AND state = 'executing' AND receipt IS NULL").bind(document).bind(id).bind(claim).execute(&self.pool).await?;
-                let saved = self.cardea_operation(id).await?.ok_or_else(|| anyhow::anyhow!("operation missing"))?;
-                ensure!(saved.receipt.as_deref() == Some(document), "receipt conflict");
-                Ok(())
-            }
-        }
-    };
+impl SqliteStorage {
+    async fn cardea_operation(&self, id: &str) -> Result<Option<CardeaOperation>> {
+        Ok(sql::query_as("SELECT operation_id, request_digest, plan, claim_id, state, receipt FROM cardea_operations WHERE operation_id = $1").bind(id).fetch_optional(&self.pool).await?)
+    }
 }
-implementation!(PostgresStorage, "revoked_at");
-implementation!(SqliteStorage, "revoked_at_ms");
 
 #[cfg(test)]
 mod tests {
@@ -253,38 +233,19 @@ mod tests {
         );
     }
     async fn fill_capacity(store: &Store) {
-        let retained = match &store.backend {
-            StorageBackend::Postgres(db) => {
-                sql::query_scalar::<_, i32>("SELECT retained FROM cardea_operation_capacity")
-                    .fetch_one(&db.pool)
-                    .await
-                    .unwrap()
-            }
-            StorageBackend::Sqlite(db) => {
-                sql::query_scalar::<_, i32>("SELECT retained FROM cardea_operation_capacity")
-                    .fetch_one(&db.pool)
-                    .await
-                    .unwrap()
-            }
-        };
+        let retained =
+            sql::query_scalar::<_, i32>("SELECT retained FROM cardea_operation_capacity")
+                .fetch_one(&store.sqlite().pool)
+                .await
+                .unwrap();
         assert_eq!(
             retained, 1,
             "losing duplicate transactions must roll back capacity"
         );
-        match &store.backend {
-            StorageBackend::Postgres(db) => {
-                sql::query("UPDATE cardea_operation_capacity SET retained=4096")
-                    .execute(&db.pool)
-                    .await
-                    .unwrap();
-            }
-            StorageBackend::Sqlite(db) => {
-                sql::query("UPDATE cardea_operation_capacity SET retained=4096")
-                    .execute(&db.pool)
-                    .await
-                    .unwrap();
-            }
-        }
+        sql::query("UPDATE cardea_operation_capacity SET retained=4096")
+            .execute(&store.sqlite().pool)
+            .await
+            .unwrap();
     }
     #[tokio::test]
     async fn sqlite_cardea_reservations_survive_restart_and_cannot_replay() {
