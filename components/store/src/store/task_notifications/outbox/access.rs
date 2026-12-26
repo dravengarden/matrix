@@ -9,7 +9,7 @@ use rusqlite::params;
 use std::sync::Arc;
 
 pub(in crate::store) async fn record(
-    store: &Store,
+    pool: &sqlx::SqlitePool,
     home: &Home,
     occurrence: &Occurrence,
     now: i64,
@@ -17,7 +17,7 @@ pub(in crate::store) async fn record(
     let session = occurrence.session_id.clone();
     let owner: Option<String> = sql::query_scalar(
         "SELECT owner_user_id FROM sessions WHERE id=$1 AND owner_user_id IS NOT NULL AND system=FALSE")
-        .bind(&session).fetch_optional(&store.sqlite().pool).await?;
+        .bind(&session).fetch_optional(pool).await?;
     let Some(owner) = owner else { return Ok(false) };
     let key = occurrence.dedupe_key.clone();
     let destination = occurrence.destination.clone();
@@ -25,10 +25,7 @@ pub(in crate::store) async fn record(
     let category = occurrence.category;
     home.write::<Outbox, _>(move |tx| {
         let inserted = tx.execute(
-            "INSERT INTO core_outbox_intents
-            SELECT ?1,?2,?3,?4,?5,?6,?7,?8,'pending',NULL,?9
-            WHERE NOT EXISTS(SELECT 1 FROM core_notifications_intents WHERE dedupe_key=?1)
-            ON CONFLICT(dedupe_key) DO NOTHING",
+            super::handover::ACCEPT,
             params![
                 key,
                 owner,

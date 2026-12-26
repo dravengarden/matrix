@@ -1346,10 +1346,13 @@ impl Store {
         occurrences: &[crate::task_notifications::Occurrence],
     ) -> Result<()> {
         let _changing = self.changing(events);
-        let ready = dispatch_storage!(
-            self,
-            upsert_event_batch(events, highwaters, anchors, occurrences)
-        )?;
+        let ready = {
+            let outbox = self.outbox_for(!occurrences.is_empty()).await?;
+            dispatch_storage!(
+                self,
+                upsert_event_batch(events, highwaters, anchors, occurrences, outbox.home())
+            )?
+        };
         self.write_ready_facts(&ready).await;
         eval_sources::mark_session_dirty(self, events);
         self.note_rows_for_notices(events);
@@ -1847,7 +1850,9 @@ impl PostgresStorage {
         highwaters: &HashMap<String, u64>,
         anchors: &[crate::transcript_anchors::AnchorWrite],
         occurrences: &[crate::task_notifications::Occurrence],
+        home: Option<&ledger_place::Home>,
     ) -> Result<Vec<turn_cache_facts::ReadyFact>> {
+        anyhow::ensure!(home.is_none(), "the outbox requires SQLite");
         let mut prepared = Vec::with_capacity(events.len());
         for env in events {
             let mut payload =

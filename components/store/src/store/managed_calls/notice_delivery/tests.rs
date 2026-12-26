@@ -11,7 +11,7 @@ async fn sqlite_notice_delivery_contract_is_atomic_and_consistent() {
     Box::pin(conformance("sqlite::memory:")).await;
 }
 
-pub(super) fn make_notify_call(
+pub(in crate::store) fn make_notify_call(
     parent: &str,
     call_id: &str,
     request_id: &str,
@@ -68,7 +68,7 @@ pub(super) fn make_notify_call(
     (record, request)
 }
 
-pub(super) fn complete_steps(base: &Record, finished_at_ms: i64) -> Vec<Record> {
+pub(in crate::store) fn complete_steps(base: &Record, finished_at_ms: i64) -> Vec<Record> {
     let mut starting = base.clone();
     starting.state = State::Starting;
     starting.revision = base.revision + 1;
