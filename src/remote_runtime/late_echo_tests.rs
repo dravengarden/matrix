@@ -1,9 +1,13 @@
 //! The echo of a prompt that nobody expected any more, and the draft of its text.
 use serde_json::json;
 
-use super::{RemoteRuntime, RuntimeEvent, notice_recovery::project_worker_outcome};
+use super::notice_recovery::{handle_rejected_ack, project_worker_outcome};
+use super::{RemoteRuntime, RuntimeEvent};
 use crate::core::{Hub, LostHandoff, SessionOrigin};
-use crate::{prompt_origin::DeliveryOrigin, store::InFlightPromptOp};
+use crate::{
+    prompt_origin::DeliveryOrigin,
+    store::{InFlightPromptOp, parse_persisted_in_flight_state, persisted_in_flight_key},
+};
 
 const S: &str = "s";
 const TEXT: &str = "do it";
@@ -105,4 +109,28 @@ async fn a_draft_that_is_made_during_the_echo_does_not_stay() {
         });
         assert_eq!(drafts(&hub), [""; 0], "round {round}");
     }
+}
+
+/// The Machine refuses what an earlier process wrote. The record goes when a ledger has
+/// the prompt, and stays when it is the only place that has the text.
+#[test]
+fn a_refused_command_of_an_earlier_process_keeps_only_the_text_that_nobody_else_has() {
+    let hub = hub();
+    let runtime = RemoteRuntime::for_test(hub.clone(), vec![]);
+    let peer = format!("{}x", crate::agent_model::PEER_NOTICE_PREFIX);
+    let of_ledgers = ["call-notice:x", &peer];
+    for cmid in of_ledgers.into_iter().chain(["a"]) {
+        hand_over(&hub, cmid);
+        let (command, reason) = (format!("command-{cmid}"), "unhanded: no worker");
+        for _ in 0..2 {
+            let reason = Some(reason.to_owned());
+            handle_rejected_ack(&runtime.shared, S, &command, None, false, reason);
+        }
+        let stored = hub.setting(&persisted_in_flight_key(S));
+        let left = parse_persisted_in_flight_state(stored.as_ref()).prompts;
+        assert_eq!(left.len(), usize::from(cmid == "a"), "{cmid}");
+    }
+    assert_eq!(drafts(&hub), Vec::<String>::new());
+    hub.park_lost_handoff(lost(&hub, "a"));
+    assert_eq!(drafts(&hub).len(), 1);
 }

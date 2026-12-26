@@ -555,9 +555,12 @@ pub(in crate::remote_runtime) fn revive_and_try_prompt(
 
 /// Classify whether a negative `CommandAck` for `command` represents an
 /// ambiguous prompt delivery (must park as draft rather than auto-requeue).
+/// `written_before`: this is not the answer to its first and only write on this
+/// connection. The Machine may have begun anew since, so whatever it says is only
+/// about the last write.
 pub(in crate::remote_runtime) fn is_ambiguous_prompt_rejection(
     command: Option<&CoreCommand>,
-    was_retransmitted: bool,
+    written_before: bool,
     reason: Option<&str>,
 ) -> bool {
     if !matches!(command, Some(CoreCommand::Prompt { .. })) {
@@ -567,9 +570,7 @@ pub(in crate::remote_runtime) fn is_ambiguous_prompt_rejection(
         message.starts_with("delivery_ambiguous:")
             || message.starts_with("worker epoch changed before prompt admission")
     });
-    let unproven_retry_refusal =
-        was_retransmitted && !reason.is_some_and(|message| message.starts_with("unhanded:"));
-    explicit_ambiguous || unproven_retry_refusal
+    explicit_ambiguous || written_before
 }
 
 /// True ONLY when a connected, non-terminal replacement worker epoch has
@@ -630,6 +631,13 @@ pub(in crate::remote_runtime) fn park_ambiguous_prompt_command(
     } = command
     {
         let notice = cmid.as_deref().is_some_and(is_runtime_ledger_notice_cmid);
+        if notice {
+            super::super::prompt_tracking::retire_command(shared, session_id, &command_id);
+        } else {
+            // Its record is the only stored copy of the text until the draft is stored.
+            let tracked = &shared.in_flight_prompts;
+            tracked.lock().retire_command(&command_id);
+        }
         let end = || ActorPromptEnd::Unconfirmed {
             reason: reason.to_owned(),
         };
@@ -859,8 +867,14 @@ fn note_superseded_notices(shared: &Shared, worker: &WorkerSnapshot) {
     });
 }
 
-/// What became of the notice of this command is stored: nothing waits for it any more.
-pub(super) fn retire_settled_notice(shared: &Shared, session: &str, cmid: &str, key: &str) {
+/// What became of the prompt of this command is stored: nothing waits for it any more, and
+/// a later refusal says nothing new about it.
+pub(in crate::remote_runtime) fn retire_settled_prompt(
+    shared: &Shared,
+    session: &str,
+    cmid: &str,
+    key: &str,
+) {
     let mut pending = shared.pending.lock();
     let same = matches!(pending.get(key), Some(CoreCommand::Prompt { session_id, cmid: Some(id), .. })
         if session_id == session && id == cmid);

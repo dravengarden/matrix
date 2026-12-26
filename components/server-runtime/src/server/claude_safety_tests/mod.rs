@@ -38,6 +38,7 @@ mod released_hold;
 mod renewed;
 mod restored;
 mod returned_draft;
+mod rewritten;
 mod settled_pause;
 mod trashed_move;
 mod turn;

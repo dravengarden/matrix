@@ -44,6 +44,27 @@ fn keeps_refused_notice(shared: &Shared, key: &str, reason: Option<&str>) -> Opt
     })
 }
 
+/// Whether the command was written more than once, or last on an earlier connection.
+/// A new connection clears `sent`, and keeps `attempted_sends`.
+fn was_written_before(shared: &Shared, command_id: &str) -> bool {
+    let sent = shared.sent.lock().contains(command_id);
+    let attempted = shared.attempted_sends.lock().contains(command_id);
+    (attempted && !sent) || shared.retransmitted_sends.lock().contains(command_id)
+}
+
+/// What a person reads about a prompt that was refused after it had been written before.
+/// Any other command is only refused.
+fn refused_after_a_repeat(shared: &Shared, key: &str, reason: Option<&str>) -> Option<String> {
+    let pending = shared.pending.lock();
+    if !matches!(pending.get(key), Some(CoreCommand::Prompt { .. })) {
+        return None;
+    }
+    let reason = reason.filter(|reason| reason.starts_with("unhanded:"))?;
+    Some(format!(
+        "the agent may already have this prompt, which was sent before; retained as draft ({reason})"
+    ))
+}
+
 /// Validate session ownership, park-if-ambiguous, remove from `pending`, clear
 /// steering waiters + tracking sets, and reconcile idle guard ONLY if a live
 /// replacement worker epoch superseded the prompt's bound epoch.
@@ -55,10 +76,14 @@ pub(in crate::remote_runtime) fn take_acked_command(
     accepted: bool,
     reason: Option<&str>,
 ) -> Option<(Option<CoreCommand>, bool)> {
-    let was_retransmitted = shared.retransmitted_sends.lock().contains(command_id);
+    let written_before = was_written_before(shared, command_id);
     let kept = (!accepted)
         .then(|| keeps_refused_notice(shared, command_id, reason))
         .flatten();
+    let kept = kept.or_else(|| {
+        let repeated = written_before.then(|| refused_after_a_repeat(shared, command_id, reason));
+        repeated.flatten()
+    });
     let ambiguous_entry = {
         let pending = shared.pending.lock();
         if pending.get(command_id).is_some_and(|command| {
@@ -72,7 +97,7 @@ pub(in crate::remote_runtime) fn take_acked_command(
         let cmd = pending.get(command_id);
         let version = pending.version(command_id);
         if !accepted
-            && (kept.is_some() || is_ambiguous_prompt_rejection(cmd, was_retransmitted, reason))
+            && (kept.is_some() || is_ambiguous_prompt_rejection(cmd, written_before, reason))
         {
             version.and_then(|v| cmd.cloned().map(|c| (v, c)))
         } else {
@@ -104,13 +129,7 @@ pub(in crate::remote_runtime) fn take_acked_command(
         // A first handoff's negative ACK (or a never-attempted pre-write
         // denial) proves no delivery. Reconnect clears sent but preserves
         // attempted_sends: a new refusal cannot settle an older attempt.
-        let refused = if matches!(&command, Some(CoreCommand::Steer { .. })) && !was_retransmitted {
-            let sent = shared.sent.lock().contains(command_id);
-            let attempted = shared.attempted_sends.lock().contains(command_id);
-            !attempted || sent
-        } else {
-            false
-        };
+        let refused = matches!(&command, Some(CoreCommand::Steer { .. })) && !written_before;
         settle_rejected_steer(shared, session_id, cmid, refused);
     }
     if (!accepted || reason == Some("duplicate"))

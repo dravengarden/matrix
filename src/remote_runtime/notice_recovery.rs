@@ -33,9 +33,9 @@ pub(super) use teardown::{
     is_ambiguous_prompt_rejection, park_ambiguous_prompt_command,
     park_and_retire_ambiguous_pending, recover_pending_prompts_on_disconnect,
     replacement_worker_superseded_epoch, requeue_rejected_command,
-    requeue_unsent_notices_on_disconnect, retire_superseded_prompts_for_snapshot,
-    retire_unbound_prompts_after_reset, revive_and_try_prompt, set_connected,
-    set_connected_if_active,
+    requeue_unsent_notices_on_disconnect, retire_settled_prompt,
+    retire_superseded_prompts_for_snapshot, retire_unbound_prompts_after_reset,
+    revive_and_try_prompt, set_connected, set_connected_if_active,
 };
 pub use unanswered::{Left, Look, recover_notices_of_connection};
 
@@ -219,6 +219,7 @@ pub(super) fn handle_rejected_ack(
     reset_stop: bool,
     reason: Option<String>,
 ) {
+    let known = command.is_some();
     if matches!(&command, Some(CoreCommand::Steer { .. })) {
         // The addressed delivery receipt owns this outcome. A turn boundary
         // is a normal refusal, not a session failure or a prompt requeue.
@@ -270,16 +271,20 @@ pub(super) fn handle_rejected_ack(
             "prompt delivery across worker change is unresolved; retained as draft".to_owned()
         });
         if let Some(cmd) = command {
-            park_ambiguous_prompt_command(shared, session_id, cmd, &message);
-        } else {
-            shared
-                .hub
-                .broadcast_error(Some(session_id.to_owned()), message);
+            return park_ambiguous_prompt_command(shared, session_id, cmd, &message);
         }
+        shared
+            .hub
+            .broadcast_error(Some(session_id.to_owned()), message);
     } else {
         requeue_rejected_command(shared, session_id, command, reason);
     }
-    super::prompt_tracking::retire_command(shared, session_id, command_id);
+    if known {
+        super::prompt_tracking::retire_command(shared, session_id, command_id);
+    } else {
+        // What an earlier process wrote: its text may be only there.
+        shared.hub.unknown_refused(session_id, command_id);
+    }
 }
 
 /// A former worker, or one that is being reset, gives back a notice of an actor. The
@@ -761,7 +766,7 @@ async fn keep_nameless_notice(
     if content.is_empty() {
         return Ok(());
     }
-    teardown::retire_settled_notice(shared, session, cmid, &command);
+    teardown::retire_settled_prompt(shared, session, cmid, &command);
     let notice = (command, text, content, cmid.clone());
     teardown::park_notice(shared, session.clone(), notice, pending.error.clone());
     Ok(())
@@ -887,7 +892,7 @@ pub(super) async fn settle_undelivered_notice(
     )
     .await?;
     if let Some(command) = command {
-        teardown::retire_settled_notice(shared, &session, &cmid, &command);
+        retire_settled_prompt(shared, &session, &cmid, &command);
     }
     Ok(())
 }
@@ -1482,11 +1487,15 @@ pub(super) mod tests {
         // refusal used by the Controller's admission gate. On reconnect
         // sent is cleared while attempted_sends survives: a new admission
         // failure must not prove the earlier attempt was undelivered.
-        for (attempted, sent, retransmitted, expected) in [
-            (false, false, false, "not_delivered"),
-            (true, true, false, "not_delivered"),
-            (true, false, false, "unknown"),
-            (true, true, true, "unknown"),
+        let plain = "current turn is unavailable";
+        let unhanded = "unhanded: crashed worker drained; retry on replacement";
+        for (attempted, sent, retransmitted, reason, expected) in [
+            (false, false, false, plain, "not_delivered"),
+            (true, true, false, plain, "not_delivered"),
+            (true, false, false, plain, "unknown"),
+            (true, true, true, plain, "unknown"),
+            (true, false, false, unhanded, "unknown"),
+            (true, true, true, unhanded, "unknown"),
         ] {
             let hub = crate::core::Hub::new();
             hub.create_local_session(
@@ -1520,14 +1529,9 @@ pub(super) mod tests {
             if retransmitted {
                 shared.retransmitted_sends.lock().insert(command_id.clone());
             }
-            take_acked_command(
-                shared,
-                "s",
-                &command_id,
-                false,
-                Some("current turn is unavailable"),
-            )
-            .unwrap();
+            let (_, parked) =
+                take_acked_command(shared, "s", &command_id, false, Some(reason)).unwrap();
+            assert!(!parked, "only a prompt becomes a draft");
             assert_eq!(
                 effect.outcome().await,
                 expected,

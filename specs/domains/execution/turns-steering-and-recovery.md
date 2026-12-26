@@ -305,6 +305,13 @@ one that nobody can confirm goes back as a draft. The Hub makes no second draft 
 Known gaps: the record of such a notice stays after the return, and the log names it
 once. While any notice still waits for an answer, no list shows its text.
 
+A prompt that was written to its Machine again after a lost connection, and is then
+refused, becomes such a recovery draft whatever the reason of the refusal, also when the
+Controller itself refuses the repeat. Only the refusal of its first and only write gives
+it back to the queue. The record of a handed-over prompt goes once its draft is stored.
+A prompt that its worker gave back waits in the queue alone: a later refusal of the same
+command changes nothing.
+
 A fired wakeup is deleted in the transaction that stores its prompt. The
 prompt's id names the scheduled time, so a replay finds the first prompt.
 A superseded generation neither fires nor deletes the newer wakeup.
@@ -420,6 +427,12 @@ Source: `src/core/hub_in_flight.rs`, `src/core/dispatch_wait.rs`,
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_crash_without_a_worker_leaves_one_draft_of_another_provider`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_crash_and_an_absent_machine_leave_one_draft`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_late_echo_takes_an_unchanged_draft_away`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/rewritten.rs::a_prompt_that_is_refused_after_a_repeat_waits_for_a_person`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/rewritten.rs::a_prompt_that_is_refused_at_once_goes_back_and_leaves_once`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/rewritten.rs::a_prompt_that_the_controller_refuses_to_repeat_waits_for_a_person`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/rewritten.rs::a_crash_beside_the_draft_neither_loses_nor_doubles_it`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/rewritten.rs::a_returned_prompt_leaves_once_and_makes_no_draft`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/actor/rewritten.rs::a_prompt_that_is_refused_after_a_repeat_becomes_a_draft_of_its_actor`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/lost_workers.rs::a_prompt_whose_worker_is_gone_is_a_draft_or_in_the_transcript`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/lost_workers.rs::a_late_echo_takes_back_the_draft_that_nobody_changed`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/refused_notice/reconnected.rs::a_notice_that_was_lost_with_its_connection_is_one_draft`

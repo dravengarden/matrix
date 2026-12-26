@@ -585,6 +585,14 @@ fn join_content_text(content: &[serde_json::Value]) -> String {
         .join("\n")
 }
 
+/// The worker gave the prompt of this command back, and that is stored. The command can
+/// still wait for an answer that was lost with a connection.
+fn retire_returned(shared: &Shared, session: &str, cmid: Option<&str>, command: &str) {
+    if let Some(cmid) = cmid {
+        super::notice_recovery::retire_settled_prompt(shared, session, cmid, command);
+    }
+}
+
 async fn run_durable_prompt_salvage(
     shared: &Shared,
     req: PromptSalvageRequest,
@@ -592,10 +600,12 @@ async fn run_durable_prompt_salvage(
     error: String,
 ) -> Result<()> {
     let session_id = req.session_id.clone();
+    let cmid = req.cmid.clone();
     match shared.hub.preview_and_send_undelivered_prompt_salvage(req) {
         UndeliveredPromptSalvage::NoStore { applied } => {
             shared.in_flight_prompts.lock().retire_command(command_id);
             if applied {
+                retire_returned(shared, &session_id, cmid.as_deref(), command_id);
                 shared.hub.broadcast_error(Some(session_id), error);
             }
             Ok(())
@@ -605,6 +615,8 @@ async fn run_durable_prompt_salvage(
         }
         UndeliveredPromptSalvage::Pending(mut preview, rx) => match rx.await {
             Ok(Ok(true)) => {
+                // Before the queue row can leave.
+                retire_returned(shared, &session_id, cmid.as_deref(), command_id);
                 shared.hub.commit_undelivered_prompt_salvage(&mut preview);
                 shared.in_flight_prompts.lock().retire_command(command_id);
                 shared.hub.broadcast_error(Some(session_id), error);
@@ -679,18 +691,25 @@ pub(super) async fn settle_undelivered_prompt(
             )
         });
     if let Some(tracked) = tracked {
+        let is = |known: fn(&crate::core::Hub, &str, &str) -> bool| {
+            let id = tracked.cmid.as_deref();
+            id.is_some_and(|id| known(&shared.hub, &pending.session_id, id))
+        };
         if stale_peer_reminder(&shared.hub, &tracked)
-            || tracked.cmid.as_deref().is_some_and(|id| {
-                shared.hub.is_cmid_already_echoed(&pending.session_id, id)
-                    || shared.hub.is_cmid_parked_or_fenced(&pending.session_id, id)
-            })
+            || is(crate::core::Hub::is_cmid_already_echoed)
+            || is(crate::core::Hub::is_cmid_parked_or_fenced)
         {
             tracing::warn!(
                 session = %pending.session_id,
                 command_id = %pending.command_id,
                 "dropping UndeliveredPrompt for already-echoed or parked-draft dispatch"
             );
-            retire_command(shared, &pending.session_id, &pending.command_id);
+            if is(crate::core::Hub::is_draft_on_its_way) {
+                // The draft takes the record with it.
+                (shared.in_flight_prompts.lock()).retire_command(&pending.command_id);
+            } else {
+                retire_command(shared, &pending.session_id, &pending.command_id);
+            }
             return Ok(());
         }
         let expected_in_flight_epoch = tracked.matching_dispatch_epoch(shared.hub.boot_id());
@@ -738,6 +757,7 @@ async fn settle_return_of_actor(
         origin: tracked.origin,
         initiator: tracked.initiator,
     };
+    let cmid = returned.cmid.clone();
     let give = || {
         if sent_by_hub {
             hub.leave_to_actor(&session, command, &returned, epoch, false)
@@ -750,6 +770,7 @@ async fn settle_return_of_actor(
         "the actor of {session} has not stored a returned prompt"
     );
     retire_command(shared, &session, &pending.command_id);
+    retire_returned(shared, &session, cmid.as_deref(), &pending.command_id);
     shared.hub.broadcast_error(Some(session), pending.error);
     Ok(())
 }

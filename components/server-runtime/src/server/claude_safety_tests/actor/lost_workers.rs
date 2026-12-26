@@ -200,6 +200,18 @@ async fn working_unheard(
     machine: &Machine,
     claude: bool,
 ) -> (Actors, Told, Evidence) {
+    let begun = asleep_unheard(directory, machine, claude).await;
+    give(&begun.0.host, "s", "work", &submit("a")).await;
+    begun.0.stage("s", Some(Stage::Delivered)).await;
+    begun
+}
+
+/// A session that has had no prompt, and somebody has looked at it.
+pub(super) async fn asleep_unheard(
+    directory: &Path,
+    machine: &Machine,
+    claude: bool,
+) -> (Actors, Told, Evidence) {
     let (mut actors, told) = shown(directory, machine).await;
     if claude {
         actors.hub.start_without_gap();
@@ -215,8 +227,6 @@ async fn working_unheard(
     while look(&actors, &mut evidence).await {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    give(&actors.host, "s", "work", &submit("a")).await;
-    actors.stage("s", Some(Stage::Delivered)).await;
     (actors, told, evidence)
 }
 
