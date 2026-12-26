@@ -103,6 +103,16 @@ impl Home {
             .unwrap()
     }
 
+    /// The writer answers first and notes after that that it has written.
+    async fn noted(&self) {
+        let noted = async {
+            while !self.ledger.has_written() {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        };
+        tokio::time::timeout(LIMIT, noted).await.unwrap();
+    }
+
     fn owed(&self) -> Vec<i64> {
         let owed = self.ledger.read(|db| owed_alarms(db, OWED)).unwrap();
         owed.iter().map(|alarm| alarm.id).collect()
@@ -611,6 +621,7 @@ async fn an_alarm_about_the_writer_outlives_its_process() {
     assert_eq!(told.len(), 1);
     drop(go);
     home.raise(&row());
+    home.noted().await;
     // Twice: nobody took it from the second process either.
     for _ in 0..2 {
         list::List::new(files.directory.path()).looked(Look::Ledger);
