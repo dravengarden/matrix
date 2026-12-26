@@ -15,7 +15,7 @@ class Swarm {
   run(input: SwarmInput): SwarmState {
     const { version, state } = this;
     const next = proposeSwarm({ actorId: "swarm:s", version, state }, `op${version}`, input, 1);
-    if (!next.state) throw new Error("no state");
+    if (next.state === undefined) throw new Error("no state");
     this.version += 1;
     this.effects = next.effects;
     this.state = next.state;
@@ -35,7 +35,8 @@ class Swarm {
   }
 
   report(outcome: string, result: { worker_id: string; session_id: string } | null): SwarmState {
-    const effectId = this.state?.members.find((member) => member.pending)?.pending?.effect_id;
+    const effectId = this.state?.members.find((member) => member.pending !== null)?.pending
+      ?.effect_id;
     const payload = { effectId: effectId ?? "none", kind: "any", outcome, result };
     return this.run({ type: "matrix.effect", payload });
   }

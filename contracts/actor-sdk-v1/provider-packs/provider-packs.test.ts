@@ -65,7 +65,7 @@ test("req-a8k4mg separate deadlines admit C immediately, A at T1 and unknown mod
   });
   const a = { accountId, quotaGroup: "A", resetAtMs: t1 };
   const b = { accountId, quotaGroup: "B", resetAtMs: t2 };
-  assertEquals(home.log[0].events, [{ event: "rate_limited", ...a }]);
+  assertEquals(home.log[0]?.events, [{ event: "rate_limited", ...a }]);
   parked(home, "A", 0, t1);
   parked(home, "B", 0, t2);
   parked(home, null, 0, t2);
@@ -254,9 +254,47 @@ type VectorStep = { readonly group: string | null; readonly nowMs: number } & (
   | { readonly op: "dispatch"; readonly heldUntilMs: number | null }
 );
 
+function isVector(
+  value: unknown,
+): value is { readonly name: string; readonly steps: readonly VectorStep[] } {
+  if (
+    value === null ||
+    typeof value !== "object" ||
+    !("name" in value) ||
+    typeof value.name !== "string" ||
+    !("steps" in value) ||
+    !Array.isArray(value.steps)
+  )
+    return false;
+  return value.steps.every((step: unknown) => {
+    if (
+      step === null ||
+      typeof step !== "object" ||
+      !("group" in step) ||
+      !(step.group === null || typeof step.group === "string") ||
+      !("nowMs" in step) ||
+      typeof step.nowMs !== "number" ||
+      !("op" in step)
+    )
+      return false;
+    if (step.op === "dispatch")
+      return (
+        "heldUntilMs" in step && (step.heldUntilMs === null || typeof step.heldUntilMs === "number")
+      );
+    return (
+      "resetMs" in step &&
+      (step.resetMs === null || typeof step.resetMs === "number") &&
+      (step.op === "refuse" ||
+        (step.op === "settle" && "exhausted" in step && typeof step.exhausted === "boolean"))
+    );
+  });
+}
+
 test("quota holds match the vectors the Controller's holds are held to", () => {
-  const vectors: readonly { readonly name: string; readonly steps: readonly VectorStep[] }[] =
-    JSON.parse(readFileSync(new URL("./quota-hold-vectors.json", import.meta.url), "utf8"));
+  const vectors: unknown = JSON.parse(
+    readFileSync(new URL("./quota-hold-vectors.json", import.meta.url), "utf8"),
+  );
+  assert(Array.isArray(vectors) && vectors.every(isVector));
   assert(vectors.length > 0);
   for (const { name, steps } of vectors) {
     let state = initialQuotaState(accountId);

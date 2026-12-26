@@ -5,7 +5,7 @@ import { writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const directory = new URL("../contracts/actor-sdk-v1/session-supervisor-pack/", import.meta.url);
-export const packPath = fileURLToPath(new URL("session-supervisor.pack.json", directory));
+export const packPath: string = fileURLToPath(new URL("session-supervisor.pack.json", directory));
 
 export async function buildSessionSupervisorPack(): Promise<string> {
   const built = await Bun.build({
@@ -17,7 +17,9 @@ export async function buildSessionSupervisorPack(): Promise<string> {
   if (!built.success) {
     throw new AggregateError(built.logs, "session-supervisor Pack build failed");
   }
-  const source = await built.outputs[0].text();
+  const [output] = built.outputs;
+  if (output === undefined) throw new Error("Pack build produced no output");
+  const source = await output.text();
   const pack = {
     schema: "dravengarden.matrix.actor-pack/v1",
     host_id: "hawk",
