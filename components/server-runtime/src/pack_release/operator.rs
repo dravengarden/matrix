@@ -88,12 +88,13 @@ impl Profile {
         Ok((release, commit.into()))
     }
 
-    pub(crate) fn build(&self, script: &str, number: u64) -> Result<()> {
+    pub(crate) fn build(&self, script: &str, number: u64, approved: &str) -> Result<()> {
+        ensure!(approved.len() == 40 && approved.bytes().all(|b| b.is_ascii_hexdigit()), "expected a full approved commit");
         let start = Instant::now();
         // No secret on the command line, environment or build worker. Read the
         // dedicated signer's binary credential stream only after the workers exit.
         let output = Command::new("bash")
-            .args(["-ec", script])
+            .args(["-ec", script, "view-release", approved])
             .stdin(Stdio::null())
             .stderr(Stdio::inherit())
             .output()?;

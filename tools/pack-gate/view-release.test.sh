@@ -23,14 +23,16 @@ candidate(){
 }
 for path in src/lib.rs actors/upgrade-overview/{worker.ts,actor.toml,contract.tsp,tests/view.test.ts} actors/pack-example/rules.ts; do
   candidate "$path"
-  if bash "$runner" >"$dir/out" 2>"$dir/log"; then echo "accepted $path"; exit 1; fi
+  if bash "$runner" "$(git rev-parse main)" >"$dir/out" 2>"$dir/log"; then echo "accepted $path"; exit 1; fi
   grep -q 'outside the view' "$dir/log" || { tail -5 "$dir/log"; exit 1; }
 done
 candidate actors/upgrade-overview/rules.ts 120000
-if bash "$runner" >"$dir/out" 2>"$dir/log"; then exit 1; fi
+if bash "$runner" "$(git rev-parse main)" >"$dir/out" 2>"$dir/log"; then exit 1; fi
 grep -q 'outside the view' "$dir/log"
 candidate actors/upgrade-overview/rules.ts
-time bash "$runner" >"$dir/out" 2>"$dir/log" || { head -14 "$dir/log"; exit 1; }
+if bash "$runner" "$base" >"$dir/out" 2>"$dir/log"; then echo "accepted unreviewed main"; exit 1; fi
+grep -q 'approved commit' "$dir/log"
+time bash "$runner" "$(git rev-parse main)" >"$dir/out" 2>"$dir/log" || { head -14 "$dir/log"; exit 1; }
 grep -q 'choose fewer machines' "$dir/out"
 grep -q "$(git rev-parse main)" "$dir/out"
 tail -3 "$dir/log"

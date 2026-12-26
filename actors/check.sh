@@ -31,6 +31,7 @@ mapfile -d '' files < <(find "${roots[@]}" -name node_modules -prune -o -type f 
 tsc -p actors/tsconfig.json
 oxlint --disable-nested-config --type-aware --tsconfig actors/tsconfig.json -c actors/oxlint.json "${files[@]}"
 if [[ -z ${1:-} ]]; then
+  bash tools/pack-gate/view-release.test.sh
   fixture=components/server-runtime/src/pack_views
   bun contract/build.ts "$fixture" --check
   bun test ./contract ./tools/pack-gate "./$fixture/contract.test.ts" ./contracts/actor-sdk-v1 ./tools/replay-supervisor-strategy_test.ts ./actors

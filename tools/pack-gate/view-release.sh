@@ -7,6 +7,10 @@ export GIT_NO_REPLACE_OBJECTS=1 GIT_TERMINAL_PROMPT=0
 base=$(git rev-parse --verify 'refs/matrix/view-host^{commit}')
 git fetch -q --no-tags origin refs/heads/main
 tip=$(git rev-parse --verify 'FETCH_HEAD^{commit}')
+if [[ $# != 1 || $1 != "$tip" ]]; then
+  echo "main does not match the approved commit" >&2
+  exit 1
+fi
 git merge-base --is-ancestor "$base" "$tip"
 work=$(mktemp -d -p "${TMPDIR:?}")
 trap 'rm -rf "$work"' EXIT

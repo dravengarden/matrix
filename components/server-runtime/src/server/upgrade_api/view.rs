@@ -30,8 +30,8 @@ fn profile(config: &Config) -> Profile {
 
 pub fn view_release(args: &[String]) -> Result<()> {
     match args {
-        [action, number] if action == "build" => {
-            profile(&Config::defaults(config::Scope::Service)).build(BUILD, number.parse()?)
+        [action, number, approved] if action == "build" => {
+            profile(&Config::defaults(config::Scope::Service)).build(BUILD, number.parse()?, approved)
         }
         [action, file, rest @ ..]
             if matches!(
@@ -49,7 +49,7 @@ pub fn view_release(args: &[String]) -> Result<()> {
             Ok(())
         }
         _ => anyhow::bail!(
-            "view-release build NUMBER | status SERVICE | init|switch|rollback|baseline SERVICE GENERATION"
+            "view-release build NUMBER APPROVED_COMMIT | status SERVICE | init|switch|rollback|baseline SERVICE GENERATION"
         ),
     }
 }
