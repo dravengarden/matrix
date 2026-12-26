@@ -22,10 +22,16 @@ native thread and folder placement are kept.
 
 - A trashed session never launches, resumes or reloads a worker, and never
   drains its queue. Prompt submission is refused with 409.
-- Moving to Trash hibernates its idle worker.
+- Moving to Trash hibernates its idle worker. A known busy turn refuses the
+  move. If the Machine was away and reports a busy worker after the move,
+  cancel only the reported turn and wait for idle before hibernating. Send
+  each action at most once per connection and worker epoch. A permission
+  wait counts as busy. Restore or a restore hold prevents either action.
+  Keep the text and show any unconfirmed stop in Trash.
 - Only items already in Trash can be deleted permanently through purge. A
   live session can be deleted directly only as a single row.
 
+- Verified-by: `test:components/server-runtime/src/server/session_trash/tests/returning_worker_tests.rs::trash_while_away_stops_the_returning_worker`
 - Verified-by: `test:src/core/session_trash.rs::purge_waits_for_sessions_still_in_a_folder`
 - Verified-by: `test:components/server-runtime/src/server/session_trash.rs::all_session_purge_paths_delete_only_the_remaining_original_batch`
 
@@ -106,6 +112,7 @@ A Replace leaves one session that owns the conversation's outstanding work.
 
 - Verified-by: `test:src/core/session_trash.rs::a_folder_takes_its_subtree_and_restores_in_place`
 - Verified-by: `test:src/core/session_trash.rs::a_session_restores_to_the_nearest_live_folder`
+- Verified-by: `test:components/server-runtime/src/server/session_trash/tests/returning_worker_tests.rs::only_a_person_can_use_a_revocation_in_place_of_an_exit`
 - Verified-by: `test:src/core/session_trash.rs::a_claimed_deletion_refuses_restore_and_a_stale_claim_is_skipped`
 - Verified-by: `test:src/core/session_trash.rs::folder_only_trash_fence_and_exact_undo_preserve_unrelated_items`
 
@@ -119,7 +126,9 @@ purge, `delete_session`, retention and a trashed root's cascade.
   at the exact `trashed_at_ms` it was judged by.
 - The agent is stopped before Hub state is dropped. A remote session is
   deleted only after its execution environment confirms the stop; a failed
-  stop keeps the session for retry.
+  stop keeps the session for retry. A Machine that is offline cannot confirm
+  the end. Only explicit deletion by a person may use permanent Machine
+  revocation in place of confirmation for a trashed local worker.
 - Deletion is refused while a cancellable handoff still points back to the
   source. This is rechecked after claiming.
 - The deletion writes the final status in the same update: a session that was
@@ -127,6 +136,7 @@ purge, `delete_session`, retention and a trashed root's cascade.
   still say otherwise. Neither starts or stops a process.
 
 - Verified-by: `test:components/server-runtime/src/server/session_trash.rs::all_session_purge_paths_delete_only_the_remaining_original_batch`
+- Verified-by: `test:components/server-runtime/src/server/session_trash/tests/returning_worker_tests.rs::only_a_person_can_use_a_revocation_in_place_of_an_exit`
 - Verified-by: `test:src/core/session_trash.rs::a_claimed_deletion_refuses_restore_and_a_stale_claim_is_skipped`
 - Verified-by: `test:components/store/src/store/eval_sources/pre_delete.rs::a_deleted_session_has_ended`
 
