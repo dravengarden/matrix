@@ -919,8 +919,16 @@ pub async fn run(args: OperatorArgs) -> Result<()> {
         | OperatorCommand::SessionUpdate { .. }
         | OperatorCommand::UnshownPrompts { .. } => unreachable!(),
     };
+    answered(&client, (method, segments, body, operation)).await
+}
+
+/// Ask the running Controller, and print what it says.
+async fn answered(
+    client: &reqwest::Client,
+    (method, segments, body, operation): Request,
+) -> Result<()> {
     let segments = segments.iter().map(String::as_str).collect::<Vec<_>>();
-    let (status, data) = converge::read_json(&client, method, &segments, body).await?;
+    let (status, data) = converge::read_json(client, method, &segments, body).await?;
     let status = reqwest::StatusCode::from_u16(status)?;
     println!(
         "{}",
