@@ -1025,6 +1025,10 @@ async fn start(
             return error(code, "not_submitted");
         }
     };
+    if let Err(cause) = super::release::independent_targets(&request, &mut targets) {
+        tracing::warn!(%cause,session=%meta.id,"release review routing refused");
+        return error("release_review_unavailable", "not_submitted");
+    }
     if continued.is_some() {
         targets.truncate(1);
     }
