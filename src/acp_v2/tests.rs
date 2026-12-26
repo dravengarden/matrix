@@ -1063,3 +1063,6 @@ fn required_v2_fails_on_a_v1_answer_and_on_a_v1_only_error() {
         assert_eq!(serde_json::from_str::<Value>(&log).unwrap()["version"], 2);
     }
 }
+
+#[path = "tests/cloud.rs"]
+mod cloud;
