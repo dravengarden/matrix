@@ -59,6 +59,7 @@ impl Book<'_> {
     }
 }
 
+#[allow(clippy::too_many_lines)] // One recorded story, whose requests stay in order.
 pub(super) async fn journal(book: &mut Book<'_>) {
     // Emma
     const OWNER: &str = "656d6d61000000000000000000000000";

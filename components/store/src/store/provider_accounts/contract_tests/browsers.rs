@@ -112,6 +112,7 @@ impl Book<'_> {
     }
 }
 
+#[allow(clippy::too_many_lines)] // One recorded story, whose requests stay in order.
 pub(super) async fn placements(book: &mut Book<'_>) {
     // Fiona
     const OWNER: &str = "66696f6e610000000000000000000000";
@@ -228,6 +229,7 @@ pub(super) async fn placements(book: &mut Book<'_>) {
     book.placed(OWNER, &account).await;
 }
 
+#[allow(clippy::too_many_lines)] // One recorded story, whose requests stay in order.
 pub(super) async fn shares(book: &mut Book<'_>) {
     // Greta
     const OWNER: &str = "67726574610000000000000000000000";

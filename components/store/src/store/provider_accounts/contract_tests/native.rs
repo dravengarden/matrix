@@ -139,6 +139,7 @@ pub(super) fn session(id: &str, owner: &str, done: &NativeCompletion) -> crate::
     .unwrap()
 }
 
+#[allow(clippy::too_many_lines)] // One recorded story, whose requests stay in order.
 pub(super) async fn vault(book: &mut Book<'_>) {
     // Clara
     const OWNER: &str = "636c6172610000000000000000000000";
@@ -563,6 +564,7 @@ async fn renewals(
     book.note("finalize", kept).await;
 }
 
+#[allow(clippy::too_many_lines)] // One recorded story, whose requests stay in order.
 async fn transition(
     book: &mut Book<'_>,
     owner: &str,

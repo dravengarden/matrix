@@ -316,12 +316,15 @@ impl Store {
     /// When nobody can say where the holds are. Then every account is held.
     pub(super) async fn decide_by_holds(&self) -> Result<Deciding<'_>> {
         let stay = self.stay::<HoldTables>().await?;
-        let _unchanged = match stay.home() {
+        let unchanged = match stay.home() {
             Some(_) => Some(self.moved.hold_changes.read().await),
             // The lock of the main Store covers both.
             None => None,
         };
-        Ok(Deciding { _unchanged, stay })
+        Ok(Deciding {
+            _unchanged: unchanged,
+            stay,
+        })
     }
 
     pub async fn account_controls(&self) -> Result<Vec<Control>> {

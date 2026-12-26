@@ -34,6 +34,7 @@ fn method(provider: &str) -> Option<Method> {
     })
 }
 
+#[allow(clippy::too_many_lines)] // One recorded story, whose requests stay in order.
 pub(super) async fn accounts(book: &mut Book<'_>) {
     // Anna
     const OWNER: &str = "616e6e61000000000000000000000000";
@@ -207,6 +208,7 @@ pub(super) async fn accounts(book: &mut Book<'_>) {
         .await;
 }
 
+#[allow(clippy::too_many_lines)] // One recorded story, whose requests stay in order.
 pub(super) async fn identities(book: &mut Book<'_>) {
     // Bella
     const OWNER: &str = "62656c6c610000000000000000000000";

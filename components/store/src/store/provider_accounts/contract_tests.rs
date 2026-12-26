@@ -352,7 +352,7 @@ impl<'a> Book<'a> {
         for (key, row) in &mut rows {
             // An operation keeps the registry it left. Say it once.
             let owner = key.split(' ').nth(1).unwrap_or_default().to_owned();
-            if key.starts_with("provider_account_operations ") && self.rows.get(key).is_none() {
+            if key.starts_with("provider_account_operations ") && !self.rows.contains_key(key) {
                 let kept = row["result"]["registry"].clone();
                 let now = self.store.provider_accounts(&owner).await.unwrap();
                 if kept == serde_json::to_value(&now).unwrap() {
@@ -395,13 +395,13 @@ impl<'a> Book<'a> {
             })
             .collect();
         changes.sort_by(|a, b| a.0.cmp(&b.0));
-        let changed = changes.into_iter().map(|(_, key, change)| {
+        let shown = changes.into_iter().map(|(_, key, change)| {
             let key = self.clean(&key, false);
             json!([key, self.cleaned(&change)])
         });
-        let changed: Vec<_> = changed.collect();
+        let shown: Vec<_> = shown.collect();
         self.log
-            .push(json!({"request": request, "answer": answered, "changed": changed}));
+            .push(json!({"request": request, "answer": answered, "changed": shown}));
         answer
     }
 

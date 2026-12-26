@@ -38,6 +38,7 @@ impl Book<'_> {
 }
 
 /// An account of the vault: its key is wiped here and on each Machine.
+#[allow(clippy::too_many_lines)] // One recorded story, whose requests stay in order.
 pub(super) async fn portable(book: &mut Book<'_>) {
     // Helen
     const OWNER: &str = "68656c656e0000000000000000000000";
@@ -165,6 +166,7 @@ pub(super) async fn portable(book: &mut Book<'_>) {
 }
 
 /// A native account with a session, a browser and a sign-in.
+#[allow(clippy::too_many_lines)] // One recorded story, whose requests stay in order.
 pub(super) async fn native(book: &mut Book<'_>) {
     // Irene
     const OWNER: &str = "6972656e650000000000000000000000";
@@ -366,9 +368,12 @@ async fn native_logout_steps(
 }
 
 /// An account with grants, and one whose Machine has a system user for it.
+#[allow(clippy::too_many_lines)] // One recorded story, whose requests stay in order.
 pub(super) async fn granted(book: &mut Book<'_>) {
     // Julia
     const OWNER: &str = "6a756c69610000000000000000000000";
+    // Karin
+    const SECOND: &str = "6b6172696e0000000000000000000000";
     let store = book.store;
     let account = book.owner(OWNER, "codex").await;
     let committed = book
@@ -456,8 +461,6 @@ pub(super) async fn granted(book: &mut Book<'_>) {
     }
     book.readiness(OWNER).await;
 
-    // Karin
-    const SECOND: &str = "6b6172696e0000000000000000000000";
     let account = book.owner(SECOND, "antigravity").await;
     let input = crate::store::provider_accounts::logins::Request {
         method: "google-account".into(),
