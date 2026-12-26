@@ -28,6 +28,8 @@ use crate::{
 };
 
 pub(in crate::store) mod copies;
+mod connected_return;
+pub(in crate::store) use connected_return::ConnectedReturn;
 mod fences;
 mod fits;
 mod settle;

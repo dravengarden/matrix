@@ -2196,6 +2196,9 @@
     "main:insert into:agent_api_operations:Store::set_marks:f5963625c5d06bbc": 1,
     "main:delete from:agent_api_operations:Store::set_marks:5e7e3bc95cd49822": 1
   },
+  "components/store/src/store/ledger_place/connected_return.rs": {
+    "call:note_end": 1
+  },
   "components/store/src/store/ledger_place/fences.rs": {
     "call:set_moved_mark": 2,
     "main:create trigger if not exists:{prefix}:guards:ebc07ed53c1c17c2": 1,
