@@ -6,7 +6,7 @@ use anyhow::{Result, ensure};
 use rusqlite::{OptionalExtension as _, params};
 use serde::{Deserialize, Serialize};
 
-use super::{StorageBackend, Store, documents, rows::LibraryTables, sql};
+use super::{Store, documents, rows::LibraryTables, sql};
 use crate::{
     actor_ledger::{Connection, CoreTx},
     session_folders::{FolderActor, FolderEffects, SessionFolder, SessionFolders, defaults},
@@ -412,39 +412,15 @@ impl Store {
     /// # Errors
     /// When the Store cannot be read.
     pub async fn main_folders(&self) -> Result<Contents> {
-        macro_rules! read {
-            ($db:expr, $created:literal, $updated:literal, $deleted:literal) => {
-                Contents {
-                    folders: sql::query_as(concat!(
-                        "SELECT id,owner_user_id,name,parent_id,project,position,defaults_json,\
-                         trashed_at_ms,folder_revision,",
-                        $created,
-                        " AS created_at_ms,",
-                        $updated,
-                        " AS updated_at_ms FROM session_folders"
-                    ))
-                    .fetch_all(&$db.pool)
-                    .await?,
-                    places: sql::query_as(concat!(
-                        "SELECT id,folder_id FROM sessions WHERE folder_id IS NOT NULL AND ",
-                        $deleted,
-                        " IS NULL"
-                    ))
-                    .fetch_all(&$db.pool)
-                    .await?,
-                }
-            };
-        }
-        let mut contents = match &self.backend {
-            StorageBackend::Postgres(db) => read!(
-                db,
-                "(EXTRACT(EPOCH FROM created_at)*1000)::BIGINT",
-                "(EXTRACT(EPOCH FROM updated_at)*1000)::BIGINT",
-                "deleted_at"
-            ),
-            StorageBackend::Sqlite(db) => {
-                read!(db, "created_at_ms", "updated_at_ms", "deleted_at_ms")
-            }
+        let mut contents = Contents {
+            folders: sql::query_as("SELECT id,owner_user_id,name,parent_id,project,position,defaults_json,\
+                         trashed_at_ms,folder_revision,created_at_ms AS created_at_ms,\
+                updated_at_ms AS updated_at_ms FROM session_folders")
+            .fetch_all(&self.sqlite().pool)
+            .await?,
+            places: sql::query_as("SELECT id,folder_id FROM sessions WHERE folder_id IS NOT NULL AND deleted_at_ms IS NULL")
+            .fetch_all(&self.sqlite().pool)
+            .await?,
         };
         // The order of a database can depend on its locale.
         contents.folders.sort_by(|a, b| a.id.cmp(&b.id));

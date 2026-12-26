@@ -154,10 +154,7 @@ pub(super) fn to_i64_seq(seq: u64) -> Result<i64> {
 
 macro_rules! dispatch {
     ($store:expr, $method:ident($($arg:expr),* $(,)?)) => {
-        match &$store.backend {
-            StorageBackend::Postgres(db) => db.$method($($arg),*).await,
-            StorageBackend::Sqlite(db) => db.$method($($arg),*).await,
-        }
+        $store.sqlite().$method($($arg),*).await
     };
 }
 

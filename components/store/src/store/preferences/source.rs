@@ -6,7 +6,7 @@ use super::rows::{Command, Owed, PreferenceTables, Reply};
 use crate::{
     actor_ledger::Ledger,
     store::{
-        StorageBackend, Store,
+        Store,
         ledger_place::{NO_WITNESS, open_read_only, says},
         observed_sql as sql,
     },
@@ -79,14 +79,6 @@ impl Part {
         match self {
             Self::Value => "p.value",
             Self::SuperagentProjects => "json_extract(p.value, '$.values.configuration.projects')",
-        }
-    }
-    const fn postgres(self) -> &'static str {
-        match self {
-            Self::Value => "p.value",
-            Self::SuperagentProjects => {
-                "(p.value::jsonb #> '{values,configuration,projects}')::text"
-            }
         }
     }
 }
@@ -202,12 +194,10 @@ impl Place {
 
 /// Run one query on either kind of main Store.
 macro_rules! main {
-    ($store:expr, $db:ident, $body:expr) => {
-        match &$store.backend {
-            StorageBackend::Postgres($db) => $body,
-            StorageBackend::Sqlite($db) => $body,
-        }
-    };
+    ($store:expr, $db:ident, $body:expr) => {{
+        let $db = $store.sqlite();
+        $body
+    }};
 }
 pub(super) use main;
 
@@ -228,10 +218,7 @@ impl Store {
         // Held while reading, so a move waits for this answer.
         match &*self.place().stay().await {
             Source::Main => {
-                let column = match &self.backend {
-                    StorageBackend::Postgres(_) => part.postgres(),
-                    StorageBackend::Sqlite(_) => part.sqlite(),
-                };
+                let column = part.sqlite();
                 let query = format!(
                     "SELECT p.scope, {column}, m.revision FROM (SELECT 1 AS one) o \
                      LEFT JOIN user_preferences p ON p.owner_user_id=$1 AND p.scope=$2 \
@@ -467,49 +454,5 @@ impl Store {
             }
             _ => Ok(()),
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::path::Path;
-
-    /// A statement elsewhere would use the rows a move leaves behind.
-    #[test]
-    fn only_these_files_name_the_preference_tables() {
-        fn scan(dir: &Path, root: &Path, found: &mut Vec<String>) {
-            for entry in std::fs::read_dir(dir).unwrap() {
-                let path = entry.unwrap().path();
-                if path.is_dir() {
-                    scan(&path, root, found);
-                } else if path.extension().is_some_and(|kind| kind == "rs")
-                    && std::fs::read_to_string(&path)
-                        .unwrap()
-                        .contains("user_preference")
-                {
-                    let name = path.strip_prefix(root).unwrap().to_string_lossy();
-                    found.push(name.into_owned());
-                }
-            }
-        }
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/store");
-        let mut found = Vec::new();
-        scan(&root, &root, &mut found);
-        found.sort();
-        assert_eq!(
-            found,
-            [
-                "copy.rs",
-                // Its test damages a document.
-                "p10_management/tests.rs",
-                "preferences.rs",
-                "preferences/home_write.rs",
-                "preferences/sequence.rs",
-                "preferences/session_supervisor.rs",
-                "preferences/skills.rs",
-                "preferences/source.rs",
-                "preferences/superagent_tests.rs",
-            ]
-        );
     }
 }

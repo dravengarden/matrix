@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use super::*;
 use crate::store::{
-    ApprovalScopeKind, NewApproval, RecordApprovalOutcome, StorageBackend, Store,
+    ApprovalScopeKind, NewApproval, RecordApprovalOutcome, Store,
     agent_api_operations::peer_watches::{
         Leased, PeerWatch, PeerWatchAdmission, PeerWatchAdmissionMode, PeerWatchRetarget,
     },
@@ -24,10 +24,7 @@ async fn with_sessions() -> (Store, tempfile::TempDir) {
 }
 
 fn pool(store: &Store) -> &sqlx::SqlitePool {
-    match &store.backend {
-        StorageBackend::Sqlite(db) => &db.pool,
-        StorageBackend::Postgres(_) => unreachable!(),
-    }
+    &store.sqlite().pool
 }
 
 /// Whether the fence refuses this statement. Another error does not count.

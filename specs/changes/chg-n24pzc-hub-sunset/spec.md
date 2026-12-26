@@ -2753,7 +2753,7 @@ A direct write after the move would only reach the rows left behind. A test name
 the files that may contain such SQL.
 
 - Verified-by: `test:components/store/src/store/preferences/sequence.rs::the_answers_of_the_sql_tables_are_unchanged`
-- Verified-by: `test:components/store/src/store/preferences/source.rs::only_these_files_name_the_preference_tables`
+- Verified-by: `test:tools/source-scans/preferences.rs::only_these_files_name_the_preference_tables`
 - Verified-by: `test:components/server-runtime/src/server/principal/tests.rs::the_actor_answers_like_the_tables_over_random_changes`
 - Verified-by: `test:components/server-runtime/src/server/principal/tests.rs::each_preference_decides_the_same_and_closes_when_unreadable`
 - Verified-by: `test:components/server-runtime/src/server/principal/tests.rs::supervisor_choices_are_the_same_in_both_places`
@@ -3306,7 +3306,7 @@ moves at once. Nothing of the session itself moves: no transcript, prompt,
 queue, launch or account. Neither move sends anything to a Machine. Trash of a
 Claude session sends the same single stop to its idle worker as today.
 
-- Verified-by: `test:components/store/src/store/library.rs::only_these_files_name_the_stored_orders`
+- Verified-by: `test:tools/source-scans/library.rs::only_these_files_name_the_stored_orders`
 - Verified-by: `test:components/server-runtime/src/server/library/tests.rs::both_places_give_the_same_sidebar_over_random_changes_and_restarts`
 - Verified-by: `test:components/server-runtime/src/server/library/tests.rs::nothing_moves_before_older_releases_are_refused`
 - Verified-by: `test:components/server-runtime/src/server/library/tests.rs::a_killed_move_leaves_the_orders_in_exactly_one_place`
@@ -3710,7 +3710,7 @@ as unavailable. Without the ledger every method is refused: the rows that a move
 leaves behind never answer.
 
 - Verified-by: `test:components/store/src/store/session_pinned_docs/sequence.rs::the_answers_of_the_pinned_documents_are_unchanged`
-- Verified-by: `test:components/store/src/store/session_pinned_docs/sequence.rs::only_these_files_name_the_tables_of_the_pinned_documents`
+- Verified-by: `test:tools/source-scans/session_pinned_docs.rs::only_these_files_name_the_tables_of_the_pinned_documents`
 - Verified-by: `test:components/server-runtime/src/server/principal/tests/pins.rs::the_recorded_answers_of_the_pinned_documents_come_from_the_ledger_too`
 - Verified-by: `test:components/server-runtime/src/server/principal/tests/pins.rs::a_move_and_the_way_back_change_no_answer_about_pinned_documents`
 - Verified-by: `test:components/server-runtime/src/server/principal/tests/pins.rs::pins_at_the_same_time_do_not_pass_the_limit`

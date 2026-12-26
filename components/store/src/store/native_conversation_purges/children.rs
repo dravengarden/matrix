@@ -8,12 +8,12 @@ use tokio::task::spawn_blocking;
 
 use crate::actor_ledger::Connection;
 use crate::file_origin::has_table;
+use crate::store::Store;
 use crate::store::managed_calls::ledger::{CallTables, reads};
 use crate::store::observed_sql as sql;
 use crate::store::session_fence::MARK;
 use crate::store::transcript_steps::Segments;
 use crate::store::transcripts::{Find, Kind, Transcript};
-use crate::store::{StorageBackend, Store};
 use crate::transcript_anchors::{SUBAGENT_PREFIX, SUBAGENT_UPDATE};
 
 const ROWS: Find<'static> = Find {
@@ -129,9 +129,7 @@ fn in_ledger(db: &Connection, conversation: &str, provider: &str) -> Result<InLe
 impl Store {
     /// Without the ledger nobody knows what the sessions use that have moved to it.
     async fn ledger_references(&self, target: &Target) -> Result<InLedger> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            return Ok(InLedger::default());
-        };
+        let db = self.sqlite();
         let Some(ledger) = self.moved.sessions.ledger().cloned() else {
             let left: bool = sql::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM settings WHERE substr(key,1,length($1))=$1)",
@@ -153,9 +151,7 @@ impl Store {
     }
 
     pub(super) async fn moved_references(&self, target: &Target, source: &str) -> Result<Moved> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            return Ok(Moved::default());
-        };
+        let db = self.sqlite();
         let sessions = sql::query_scalar(
             "SELECT DISTINCT s.id FROM sessions s JOIN session_agents a ON a.session_id = s.id \
              WHERE s.machine_id = $1 AND a.provider = $2 AND a.provider_account_id = $3",
