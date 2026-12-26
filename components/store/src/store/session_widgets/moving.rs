@@ -25,6 +25,8 @@ use crate::{
 };
 
 mod settle;
+mod snapshot;
+use snapshot::{Builder, Row, Rows};
 
 const SESSION_TABLES: [&str; 3] = [
     "session_widget_clears",
@@ -32,13 +34,13 @@ const SESSION_TABLES: [&str; 3] = [
     "session_widget_interactions",
 ];
 
-#[derive(Clone, PartialEq, Serialize, sqlx::FromRow)]
+#[derive(Clone, PartialEq, Serialize, serde::Deserialize, sqlx::FromRow)]
 struct Clear {
     session_id: String,
     generation: i64,
 }
 
-#[derive(Clone, PartialEq, Serialize, sqlx::FromRow)]
+#[derive(Clone, PartialEq, Serialize, serde::Deserialize, sqlx::FromRow)]
 struct WidgetRow {
     session_id: String,
     widget_id: String,
@@ -56,7 +58,7 @@ struct WidgetRow {
     updated_at_ms: i64,
 }
 
-#[derive(Clone, PartialEq, Serialize, sqlx::FromRow)]
+#[derive(Clone, PartialEq, Serialize, serde::Deserialize, sqlx::FromRow)]
 struct Interaction {
     session_id: String,
     widget_id: String,
@@ -88,51 +90,6 @@ impl Interaction {
     }
 }
 
-#[derive(Clone, Default, PartialEq, Serialize)]
-struct Data {
-    clears: Vec<Clear>,
-    documents: Vec<WidgetRow>,
-    clicks: Vec<Interaction>,
-}
-
-#[derive(Clone, Serialize)]
-pub(in crate::store) struct Rows {
-    data: Data,
-    // The bytes are in data. During import the pins protect newly staged Objects.
-    // During settlement the original ledger rows already hold their Objects.
-    #[serde(skip)]
-    objects: Vec<Option<DocumentObject>>,
-}
-
-#[derive(Clone)]
-enum DocumentObject {
-    Staged(Arc<ObjectRef>),
-    Held(String),
-}
-
-impl Rows {
-    // Keep the handle and click history. A closed, inline notice cannot be clicked.
-    fn close_lost(&mut self) {
-        for doc in &mut self.data.documents {
-            if doc.lost_object.take().is_some() {
-                doc.closed = true;
-                doc.document = serde_json::json!({
-                    "schema": super::interactions::DOCUMENT_SCHEMA,
-                    "title": "Widget document lost",
-                    "root": {"type": "text", "text": "The stored document is missing or damaged."}
-                })
-                .to_string();
-            }
-        }
-    }
-}
-
-impl PartialEq for Rows {
-    fn eq(&self, other: &Self) -> bool {
-        self.data == other.data
-    }
-}
-
 pub(super) fn cas(db: &Connection) -> Result<LocalCas> {
     let directory = db
         .path()
@@ -158,49 +115,53 @@ impl Domain for WidgetTables {
         let StorageBackend::Sqlite(db) = &store.backend else {
             bail!("only SQLite widgets move")
         };
-        let clears: Vec<Clear> =
-            sql::query_as("SELECT * FROM session_widget_clears ORDER BY session_id")
-                .fetch_all(&db.pool)
-                .await?;
-        let documents: Vec<WidgetRow> =
-            sql::query_as("SELECT * FROM session_widgets ORDER BY session_id,widget_id")
-                .fetch_all(&db.pool)
-                .await?;
-        let clicks: Vec<Interaction> =
-            sql::query_as("SELECT * FROM session_widget_interactions ORDER BY session_id,cmid")
-                .fetch_all(&db.pool)
-                .await?;
-        // A person may inspect Main without an open ledger.
-        let ledger = Self::place(store).opened();
-        tokio::task::spawn_blocking(move || {
-            // Staging Main during a choice could recreate a lost Home Object
-            // or fail on damaged bytes before a person can inspect either side.
-            let ledger = match ledger {
-                Some(open) if open.read(has::<Self>)? => None,
-                other => other,
-            };
-            let mut objects = Vec::new();
-            for doc in &documents {
-                serde_json::from_str::<Value>(&doc.document)?;
-                let object = match &ledger {
-                    Some(ledger) => match Body::stage(ledger.cas(), doc.document.clone())? {
-                        Body::Inline(_) => None,
-                        Body::Object(object) => Some(DocumentObject::Staged(Arc::new(object))),
-                    },
-                    None => None,
-                };
-                objects.push(object);
+        use futures::TryStreamExt as _;
+        let mut builder = Builder::new()?;
+        let mut clears =
+            sql::query_as::<_, Clear>("SELECT * FROM session_widget_clears ORDER BY session_id")
+                .fetch(&db.pool);
+        while let Some(clear) = clears.try_next().await? {
+            builder.push(&Row::Clear(clear), None)?;
+        }
+        // A restore review must not stage Main bytes over a missing Home Object.
+        drop(clears);
+        let ledger = match Self::place(store).opened() {
+            Some(ledger)
+                if !ledger.read(has::<Self>)?
+                    && store
+                        .moved_mark::<Self>()
+                        .await?
+                        .is_some_and(|mark| mark.starts_with("moving:")) =>
+            {
+                Some(ledger)
             }
-            Ok(Rows {
-                data: Data {
-                    clears,
-                    documents,
-                    clicks,
-                },
-                objects,
-            })
-        })
-        .await?
+            _ => None,
+        };
+        let mut docs = sql::query_as::<_, WidgetRow>(
+            "SELECT * FROM session_widgets ORDER BY session_id,widget_id",
+        )
+        .fetch(&db.pool);
+        while let Some(doc) = docs.try_next().await? {
+            serde_json::from_str::<serde::de::IgnoredAny>(&doc.document)?;
+            let object = if let Some(ledger) = &ledger {
+                match Body::stage(ledger.cas(), doc.document.clone())? {
+                    Body::Inline(_) => None,
+                    Body::Object(pin) => Some(builder.pin(pin)),
+                }
+            } else {
+                None
+            };
+            builder.push(&Row::Document(doc), object.as_deref())?;
+        }
+        drop(docs);
+        let mut clicks = sql::query_as::<_, Interaction>(
+            "SELECT * FROM session_widget_interactions ORDER BY session_id,cmid",
+        )
+        .fetch(&db.pool);
+        while let Some(click) = clicks.try_next().await? {
+            builder.push(&Row::Click(click), None)?;
+        }
+        builder.finish()
     }
 
     fn read(db: &Connection) -> Result<Rows> {
@@ -208,14 +169,15 @@ impl Domain for WidgetTables {
         let mut query = db.prepare(
             "SELECT session_id,generation FROM core_widgets_sessions ORDER BY session_id",
         )?;
-        let clears = query
-            .query_map([], |r| {
-                Ok(Clear {
-                    session_id: r.get(0)?,
-                    generation: r.get(1)?,
-                })
-            })?
-            .collect::<Result<_, _>>()?;
+        let mut builder = Builder::new()?;
+        for clear in query.query_map([], |r| {
+            Ok(Clear {
+                session_id: r.get(0)?,
+                generation: r.get(1)?,
+            })
+        })? {
+            builder.push(&Row::Clear(clear?), None)?;
+        }
         let mut query = db.prepare(
             "SELECT d.session_id,widget_id,number,revision,state_version,closed,
             d.generation<coalesce(s.generation,0),body,object,created_at_ms,updated_at_ms
@@ -223,42 +185,39 @@ impl Domain for WidgetTables {
             ORDER BY d.session_id,widget_id",
         )?;
         let mut rows = query.query([])?;
-        let mut documents = Vec::new();
-        let mut objects = Vec::new();
+
         while let Some(r) = rows.next()? {
             let object = r.get::<_, Option<String>>(8)?;
             let (document, held, lost_object) = match object {
                 Some(digest) => match cas.read_for_restore(&digest)? {
-                    Some(bytes) => (
-                        String::from_utf8(bytes)?,
-                        Some(DocumentObject::Held(digest)),
-                        None,
-                    ),
+                    Some(bytes) => (String::from_utf8(bytes)?, Some(digest), None),
                     None => (String::new(), None, Some(digest)),
                 },
                 None => (r.get(7)?, None, None),
             };
-            objects.push(held);
-            documents.push(WidgetRow {
-                session_id: r.get(0)?,
-                widget_id: r.get(1)?,
-                handle: format!("w{}", r.get::<_, i64>(2)?),
-                revision: r.get(3)?,
-                state_version: r.get(4)?,
-                closed: r.get(5)?,
-                cleared: r.get(6)?,
-                document,
-                lost_object,
-                created_at_ms: r.get(9)?,
-                updated_at_ms: r.get(10)?,
-            });
+            builder.push(
+                &Row::Document(WidgetRow {
+                    session_id: r.get(0)?,
+                    widget_id: r.get(1)?,
+                    handle: format!("w{}", r.get::<_, i64>(2)?),
+                    revision: r.get(3)?,
+                    state_version: r.get(4)?,
+                    closed: r.get(5)?,
+                    cleared: r.get(6)?,
+                    document,
+                    lost_object,
+                    created_at_ms: r.get(9)?,
+                    updated_at_ms: r.get(10)?,
+                }),
+                held.as_deref(),
+            )?;
         }
         let mut query = db.prepare(
             "SELECT session_id,widget_id,record,retired,generation,settled,cmid,created_at_ms
             FROM core_widgets_clicks ORDER BY session_id,cmid",
         )?;
         let mut rows = query.query([])?;
-        let mut clicks = Vec::new();
+
         while let Some(r) = rows.next()? {
             let mut value: Value = serde_json::from_str(&r.get::<_, String>(2)?)?;
             let original = value.get_mut("original_labels").map(Value::take);
@@ -277,95 +236,90 @@ impl Domain for WidgetTables {
                     && record.created_at_ms == r.get::<_, i64>(7)?,
                 "inconsistent widget click"
             );
-            clicks.push(Interaction {
-                session_id: r.get(0)?,
-                widget_id: r.get(1)?,
-                cmid: record.cmid,
-                revision: record.revision,
-                node_id: record.node_id,
-                group_key: record.group_key,
-                signature: record.signature,
-                labels,
-                message: record.message,
-                retired: r.get(3)?,
-                created_at_ms: record.created_at_ms,
-                generation: r.get(4)?,
-                delivery_settled: r.get(5)?,
-            });
+            builder.push(
+                &Row::Click(Interaction {
+                    session_id: r.get(0)?,
+                    widget_id: r.get(1)?,
+                    cmid: record.cmid,
+                    revision: record.revision,
+                    node_id: record.node_id,
+                    group_key: record.group_key,
+                    signature: record.signature,
+                    labels,
+                    message: record.message,
+                    retired: r.get(3)?,
+                    created_at_ms: record.created_at_ms,
+                    generation: r.get(4)?,
+                    delivery_settled: r.get(5)?,
+                }),
+                None,
+            )?;
         }
-        Ok(Rows {
-            data: Data {
-                clears,
-                documents,
-                clicks,
-            },
-            objects,
-        })
+        builder.finish()
     }
 
     fn write(tx: &CoreTx<'_, Self>, rows: &Rows, at_ms: i64) -> Result<()> {
-        for clear in &rows.data.clears {
-            ensure!(clear.generation >= 0, "invalid widget clear count");
-            tx.execute(
-                "INSERT INTO core_widgets_sessions VALUES(?,?)",
-                params![clear.session_id, clear.generation],
-            )?;
-        }
-        ensure!(
-            rows.data.documents.len() == rows.objects.len(),
-            "missing widget object references"
-        );
-        for (doc, object) in rows.data.documents.iter().zip(&rows.objects) {
-            let number = doc
-                .handle
-                .strip_prefix('w')
-                .context("invalid widget handle")?
-                .parse::<i64>()?;
-            ensure!(number > 0, "invalid widget number");
-            // A tombstone may predate the first generation counter.
-            let generation = home::generation(tx, &doc.session_id)? - i64::from(doc.cleared);
-            let digest = object.as_ref().map(|o| match o {
-                DocumentObject::Staged(object) => object.digest(),
-                DocumentObject::Held(digest) => digest.as_str(),
-            });
-            if let Some(digest) = digest {
-                tx.hold_staged(&home::holder(&doc.session_id, &doc.widget_id), digest)?;
+        rows.visit(|row, object| {
+            match row {
+                Row::Clear(clear) => {
+                    ensure!(clear.generation >= 0, "invalid widget clear count");
+                    tx.execute(
+                        "INSERT INTO core_widgets_sessions VALUES(?,?)",
+                        params![clear.session_id, clear.generation],
+                    )?;
+                }
+                Row::Document(doc) => {
+                    let number = doc
+                        .handle
+                        .strip_prefix('w')
+                        .context("invalid widget handle")?
+                        .parse::<i64>()?;
+                    ensure!(number > 0, "invalid widget number");
+                    // A tombstone may predate the first generation counter.
+                    let generation =
+                        home::generation(tx, &doc.session_id)? - i64::from(doc.cleared);
+                    let digest = object.as_deref();
+                    if let Some(digest) = digest {
+                        tx.hold_staged(&home::holder(&doc.session_id, &doc.widget_id), digest)?;
+                    }
+                    tx.execute(
+                        "INSERT INTO core_widgets_documents VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                        params![
+                            doc.session_id,
+                            doc.widget_id,
+                            number,
+                            generation,
+                            doc.revision,
+                            doc.state_version,
+                            doc.closed,
+                            digest.is_none().then_some(&doc.document),
+                            digest,
+                            doc.created_at_ms,
+                            doc.updated_at_ms
+                        ],
+                    )?;
+                }
+                Row::Click(click) => {
+                    // Keep the original spelling of a legacy JSON array for the way back.
+                    let mut record = serde_json::to_value(click.record()?)?;
+                    record["original_labels"] = Value::String(click.labels.clone());
+                    tx.execute(
+                        "INSERT INTO core_widgets_clicks VALUES(?,?,?,?,?,?,?,?)",
+                        params![
+                            click.session_id,
+                            click.cmid,
+                            click.widget_id,
+                            click.generation,
+                            click.retired,
+                            click.delivery_settled,
+                            click.created_at_ms,
+                            serde_json::to_string(&record)?
+                        ],
+                    )?;
+                }
             }
-            tx.execute(
-                "INSERT INTO core_widgets_documents VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                params![
-                    doc.session_id,
-                    doc.widget_id,
-                    number,
-                    generation,
-                    doc.revision,
-                    doc.state_version,
-                    doc.closed,
-                    digest.is_none().then_some(&doc.document),
-                    digest,
-                    doc.created_at_ms,
-                    doc.updated_at_ms
-                ],
-            )?;
-        }
-        for click in &rows.data.clicks {
-            // Keep the original spelling of a legacy JSON array for the way back.
-            let mut record = serde_json::to_value(click.record()?)?;
-            record["original_labels"] = Value::String(click.labels.clone());
-            tx.execute(
-                "INSERT INTO core_widgets_clicks VALUES(?,?,?,?,?,?,?,?)",
-                params![
-                    click.session_id,
-                    click.cmid,
-                    click.widget_id,
-                    click.generation,
-                    click.retired,
-                    click.delivery_settled,
-                    click.created_at_ms,
-                    serde_json::to_string(&record)?
-                ],
-            )?;
-        }
+            Ok(())
+        })?;
         tx.execute(
             "INSERT INTO core_widgets_moved(singleton,at_ms) VALUES(1,?)",
             [at_ms],
@@ -383,9 +337,7 @@ impl Back for WidgetTables {
     ];
 
     fn for_main(db: &Connection) -> Result<Rows> {
-        let mut rows = Self::read(db)?;
-        rows.close_lost();
-        Ok(rows)
+        Self::read(db)?.transformed(false)
     }
 
     fn release(tx: &CoreTx<'_, Self>) -> Result<()> {
@@ -405,34 +357,35 @@ impl Back for WidgetTables {
     }
 
     fn tables(rows: &Rows) -> Result<Vec<Table>> {
-        fn table(
-            name: &'static str,
-            key: &'static [&'static str],
-            rows: &[impl Serialize],
-        ) -> Result<Table> {
-            Ok(Table {
-                name,
-                key,
+        let mut tables = vec![
+            Table {
+                name: SESSION_TABLES[0],
+                key: &["session_id"],
                 kept: &[],
-                rows: rows
-                    .iter()
-                    .map(serde_json::to_value)
-                    .collect::<Result<_, _>>()?,
-            })
-        }
-        Ok(vec![
-            table(SESSION_TABLES[0], &["session_id"], &rows.data.clears)?,
-            table(
-                SESSION_TABLES[1],
-                &["session_id", "widget_id"],
-                &rows.data.documents,
-            )?,
-            table(
-                SESSION_TABLES[2],
-                &["session_id", "cmid"],
-                &rows.data.clicks,
-            )?,
-        ])
+                rows: Vec::new(),
+            },
+            Table {
+                name: SESSION_TABLES[1],
+                key: &["session_id", "widget_id"],
+                kept: &[],
+                rows: Vec::new(),
+            },
+            Table {
+                name: SESSION_TABLES[2],
+                key: &["session_id", "cmid"],
+                kept: &[],
+                rows: Vec::new(),
+            },
+        ];
+        rows.visit(|row, _| {
+            match row {
+                Row::Clear(clear) => tables[0].rows.push(serde_json::to_value(clear)?),
+                Row::Document(doc) => tables[1].rows.push(serde_json::to_value(doc)?),
+                Row::Click(click) => tables[2].rows.push(serde_json::to_value(click)?),
+            }
+            Ok(())
+        })?;
+        Ok(tables)
     }
 }
 
