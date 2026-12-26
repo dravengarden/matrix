@@ -1,6 +1,8 @@
 //! Unwired client reader. One view belongs to one authorized subscription.
 //! Subscribe before reading. Wakeups may be repeated, lost to lag or merged:
 //! each read captures current state and only publishes complete batches.
+#![allow(dead_code)] // Dark until the migration selects this reader.
+
 use std::collections::VecDeque;
 use std::sync::Arc;
 
