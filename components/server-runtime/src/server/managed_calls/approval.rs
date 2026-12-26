@@ -177,9 +177,6 @@ struct DecidedEntry {
     at: Instant,
     approval_id: String,
     fingerprint: String,
-    /// An approved pre-admission deferred launch: exempt from `DECIDED_TTL`
-    /// until its launch settles.
-    pinned: bool,
 }
 
 #[derive(Default)]
@@ -201,7 +198,7 @@ impl Parent {
         }
         self.order.retain(|key| self.waiting.contains_key(key));
         self.decided
-            .retain(|_, entry| entry.pinned || now.duration_since(entry.at) < DECIDED_TTL);
+            .retain(|_, entry| now.duration_since(entry.at) < DECIDED_TTL);
     }
 
     fn is_empty(&self) -> bool {
@@ -566,23 +563,22 @@ impl Approvals {
         decision: Decision,
         presented: Option<&[String]>,
     ) -> Option<DecidedBatch> {
-        let decided: Vec<(String, Decision, bool)> = self
+        let decided: Vec<(String, Decision)> = self
             .targets(parent, presented)
             .into_iter()
-            .map(|target| (target.approval_id, decision, false))
+            .map(|target| (target.approval_id, decision))
             .collect();
         (!decided.is_empty()).then(|| self.apply_decided(parent, &decided))
     }
 
-    /// Move the given waiting instances to decided (`pinned` for an approved
-    /// deferred launch).
-    fn apply_decided(&self, parent: &str, decided: &[(String, Decision, bool)]) -> DecidedBatch {
+    /// Move the given waiting instances to decided.
+    fn apply_decided(&self, parent: &str, decided: &[(String, Decision)]) -> DecidedBatch {
         let now = Instant::now();
         let mut parents = self.parents.lock();
         let entry = parents.entry(parent.to_owned()).or_default();
         let mut policy_agents = BTreeSet::new();
         let mut deferred = Vec::new();
-        for (id, decision, pinned) in decided {
+        for (id, decision) in decided {
             let key = entry
                 .waiting
                 .iter()
@@ -604,7 +600,6 @@ impl Approvals {
                     at: now,
                     approval_id: id.clone(),
                     fingerprint: waiting.asked.fingerprint,
-                    pinned: *pinned,
                 },
             );
         }
@@ -1418,7 +1413,53 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pre_admission_deferred_call_recovers_idempotently_beyond_ttl() {
+    async fn pause_auto_delete_expired_launch_and_seven_day_history() {
+        let fixture = durable_fixture().await;
+        let state = &fixture.state;
+        let store = store(state);
+        let request = request("expired");
+        let id = ask_preset(state, &request).await;
+        decide_then_crash(state, &id, Durable::Once).await;
+        store.execute_for_test("UPDATE managed_call_approvals SET expires_at_ms=1, decided_at_ms=1, created_at_ms=1, updated_at_ms=1").await.unwrap();
+        forget_projection(state);
+        assert_eq!(
+            recovery::recover(state, store, never_dispatch).await,
+            [(id.clone(), launch::Launch::Discarded)]
+        );
+        let saved = row(state, &id).await;
+        assert_eq!(saved.state, ApprovalState::Discarded);
+        assert!(saved.deferred_call_json.is_some());
+        let before = durable::now_ms() - 7 * 86_400_000;
+        store
+            .execute_for_test(&format!(
+                "UPDATE managed_call_approvals SET updated_at_ms={}",
+                before - 1
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            store.retained_terminal_approvals(before - 1).await.unwrap(),
+            0
+        );
+        assert_eq!(store.retained_terminal_approvals(before).await.unwrap(), 1);
+        let saved = row(state, &id).await;
+        forget_projection(state);
+        assert!(
+            recovery::recover(state, store, never_dispatch)
+                .await
+                .is_empty()
+        );
+        assert!(
+            recovery::sweep(state, store, never_dispatch)
+                .await
+                .is_empty()
+        );
+        assert_eq!(row(state, &id).await, saved);
+        assert!(store.managed_calls(PARENT, None).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn pre_admission_deferred_call_recovers_idempotently_before_ttl() {
         let fixture = durable_fixture().await;
         let state = &fixture.state;
         let store = store(state).clone();
@@ -1428,14 +1469,6 @@ mod tests {
         let second_id = ask_preset(state, &second).await;
         decide_then_crash(state, &first_id, Durable::Once).await;
         decide_then_crash(state, &second_id, Durable::Once).await;
-        // The Controller stays down far beyond the 30 minute decided TTL.
-        store
-            .execute_for_test(
-                "UPDATE managed_call_approvals SET expires_at_ms = 1, decided_at_ms = 1, \
-                 created_at_ms = 1, updated_at_ms = 1",
-            )
-            .await
-            .unwrap();
         store.expire_approvals(durable::now_ms()).await.unwrap();
         for id in [&first_id, &second_id] {
             let pending = row(state, id).await;
@@ -1512,7 +1545,7 @@ mod tests {
             Some(DeferredDispatchState::Pending)
         );
         // The next sweep (or restart) replays the admitted call idempotently.
-        let swept = recovery::sweep(state, &store, true, &dispatch).await;
+        let swept = recovery::sweep(state, &store, &dispatch).await;
         assert_eq!(
             swept,
             [(

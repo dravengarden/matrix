@@ -56,7 +56,38 @@ pub fn any_open(db: &Connection, parent: &str) -> Result<bool> {
 /// See [`one`].
 pub fn allows(db: &Connection, parent: &str, approval: &str, request: &str) -> Result<bool> {
     let found = one(db, parent, approval)?;
-    Ok(found.is_some_and(|found| found.request_id == request && launches(&found)))
+    Ok(found.is_some_and(|found| {
+        found.request_id == request
+            && launches(&found)
+            && found.expires_at_ms > chrono::Utc::now().timestamp_millis()
+    }))
+}
+
+/// Count terminal decisions with no outstanding outcome notice.
+///
+/// # Errors
+/// If either projection cannot be read.
+pub fn retained(db: &Connection, before: i64) -> Result<u64> {
+    use crate::store::{ApprovalNoticeOutcome, approval_notice_completion_id, notices::ledger};
+    let mut count = 0;
+    for one in entries(db, "NOT live", [])?
+        .into_iter()
+        .filter(|one| over(one, before))
+    {
+        let mut pending = false;
+        for outcome in [
+            ApprovalNoticeOutcome::Declined,
+            ApprovalNoticeOutcome::Failed,
+        ] {
+            let id = approval_notice_completion_id(&one.approval_id, outcome);
+            pending |= ledger::one(db, &one.parent_session_id, &id)?
+                .is_some_and(|row| row.notice.unsettled());
+        }
+        if !pending {
+            count += 1;
+        }
+    }
+    Ok(count)
 }
 
 /// How often the list of questions for this parent has changed.

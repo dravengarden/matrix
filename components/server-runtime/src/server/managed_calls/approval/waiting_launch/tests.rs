@@ -103,7 +103,8 @@ async fn dispatch(state: Arc<AppState>, meta: SessionMeta, call: DeferredCall) -
     if store.managed_call(&meta.id, &id).await.unwrap().is_some() {
         id += "-again";
     }
-    let new = record(&id, &meta.id, &format!("child-{id}"), &call.request);
+    let mut new = record(&id, &meta.id, &format!("child-{id}"), &call.request);
+    new.preset = call.preset.clone();
     let recorded: Result<_> = async {
         if let Some(record) = admit(&state, &new, &call.request, None).await? {
             return Ok(record);
@@ -120,13 +121,13 @@ async fn dispatch(state: Arc<AppState>, meta: SessionMeta, call: DeferredCall) -
 
 /// One look of the sweep at everything that waits.
 async fn sweep(case: &Case) -> Vec<(String, launch::Launch)> {
-    recovery::sweep(case.state(), case.store(), false, dispatch).await
+    recovery::sweep(case.state(), case.store(), dispatch).await
 }
 
 /// The same for other tests. The calls that it recorded.
 pub(in crate::server) async fn launches(state: &Arc<AppState>) -> Vec<String> {
     let store = state.store.as_ref().unwrap();
-    let launched = recovery::sweep(state, store, false, dispatch).await;
+    let launched = recovery::sweep(state, store, dispatch).await;
     let call = |(_, launch)| match launch {
         launch::Launch::Dispatched(call) => Some(call),
         _ => None,
@@ -189,10 +190,18 @@ async fn a_launch_that_was_recorded_is_not_repeated() {
     let case = Case::new().await;
     let id = asks(&case, "a").await;
     approved(&case, &id).await;
-    let call = deferred(&request("a", None));
+    let mut call = deferred(&request("a", None));
+    launch::ensure_approval_notice(&mut call.request);
     let launched = dispatch(Arc::clone(case.state()), meta(&case), call);
     let launched = leased::LAUNCH.scope(id.clone(), launched).await;
     assert_eq!(launched["call_id"], "call-a");
+    // Even after expiry, the receipt still settles the approved launch.
+    case.store()
+        .execute_for_test(
+            "UPDATE managed_call_approvals SET expires_at_ms=1, decided_at_ms=1, created_at_ms=1",
+        )
+        .await
+        .unwrap();
     let done = [(id, launch::Launch::Dispatched("call-a".into()))];
     assert_eq!(sweep(&case).await, done);
     assert_eq!((calls(&case).await, case.leases()), (1, 1));

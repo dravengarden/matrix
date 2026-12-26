@@ -372,9 +372,9 @@ pub async fn decide(
             approvals.forget(parent, &target.approval_id);
         }
     }
-    let projected: Vec<(String, Decision, bool)> = decided
+    let projected: Vec<(String, Decision)> = decided
         .iter()
-        .map(|row| (row.approval_id.clone(), decision, pending_launch(row)))
+        .map(|row| (row.approval_id.clone(), decision))
         .collect();
     approvals.apply_decided(parent, &projected);
     if let Some(revision) = revision {
@@ -420,9 +420,9 @@ fn decide_in_memory(
     if targets.is_empty() {
         return Decided::Stale;
     }
-    let decided: Vec<(String, Decision, bool)> = targets
+    let decided: Vec<(String, Decision)> = targets
         .iter()
-        .map(|target| (target.approval_id.clone(), decision, false))
+        .map(|target| (target.approval_id.clone(), decision))
         .collect();
     let batch = state
         .managed_calls
@@ -527,8 +527,12 @@ impl Approvals {
         (Gate::Pending, Some(row.approval_id.clone()))
     }
 
-    /// Mirror a decided durable row; a pending deferred launch stays pinned.
+    /// A pending settlement does not extend the authorization deadline.
     pub(super) fn project_decided(&self, row: &ManagedCallApproval) -> Gate {
+        if row.expires_at_ms <= now_ms() {
+            self.forget(&row.parent_session_id, &row.approval_id);
+            return Gate::Declined;
+        }
         let decision = row
             .decision
             .map_or(Decision::Decline, Decision::from_durable);
@@ -556,7 +560,6 @@ impl Approvals {
                 at,
                 approval_id: row.approval_id.clone(),
                 fingerprint: row.request_fingerprint.clone(),
-                pinned: pending_launch(row),
             },
         );
         match decision {

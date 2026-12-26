@@ -1,5 +1,5 @@
 //! An approved call that is not admitted yet, and approvals of sessions that have moved.
-use super::tests::{decide, decided, new, open, record};
+use super::tests::{decide, new, open, record};
 use super::*;
 use crate::{
     managed_calls::{Request, lifecycle::Record},
@@ -48,7 +48,15 @@ fn launch(approval: &str) -> Leased<'_> {
 
 async fn approved(store: &Store, parent: &str, id: &str) {
     record(store, &new(id, parent, id, "fp", true)).await;
-    decided(store, parent, &[decide(id, ApprovalDecision::Once)]).await;
+    store
+        .decide_approval_batch(
+            parent,
+            &[decide(id, ApprovalDecision::Once)],
+            chrono::Utc::now().timestamp_millis() + 60_000,
+            2_000,
+        )
+        .await
+        .unwrap();
 }
 
 async fn withdraw(store: &Store, parent: &str, id: &str) -> DeferredSettlement {
@@ -97,6 +105,18 @@ pub(super) async fn launches(url: &str) {
         .iter()
         .filter(|notice| notice.approval_id == "apr-a");
     assert_eq!(told.count(), 1);
+
+    // A decision may expire between the outer check and admission.
+    record(&store, &new("late", "p", "late", "fp", true)).await;
+    super::tests::decided(&store, "p", &[decide("late", ApprovalDecision::Once)]).await;
+    let expired = admit(
+        &store,
+        &call("expired", "p", "k", "late"),
+        launch("apr-late"),
+    )
+    .await;
+    assert_eq!(expired.unwrap_err().to_string(), WITHDRAWN);
+    withdraw(&store, "p", "apr-late").await;
 
     // The call first: then it is too late.
     let new = call("c", "p", "k", "b");

@@ -2,11 +2,10 @@
 //! (`chg-0hf36e` §3), started by `managed_calls::Coordinator::start`.
 //!
 //! At start, pending `Decision::Session` policy widenings are replayed first,
-//! then every live `waiting`/`decided` row and every pending pre-admission
-//! deferred launch (regardless of `DECIDED_TTL`) is rehydrated into the
-//! projection, active prompts are re-broadcast, and the pending launches are
+//! then live rows are rehydrated into the projection, active prompts
+//! are re-broadcast, and outstanding launches (including elapsed ones) are
 //! driven to a durable settlement. The sweep expires elapsed rows, retries
-//! unsettled launches and policy widenings, and prunes old terminal rows.
+//! unsettled launches and policy widenings, and retains terminal rows.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -25,8 +24,7 @@ use crate::server::AppState;
 use crate::store::{ApprovalState, ManagedCallApproval, PolicyApplyState, Store};
 
 const SWEEP_INTERVAL: Duration = Duration::from_secs(30);
-/// Prune terminal rows once an hour, keeping a week of history.
-const PRUNE_EVERY_SWEEPS: u32 = 120;
+/// The old cutoff is used only for the startup count.
 const PRUNE_AFTER: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// Recover durable approvals, then sweep them until shutdown.
@@ -42,27 +40,27 @@ pub fn spawn(state: &Arc<AppState>) {
         } else {
             return;
         };
-        let mut sweeps: u32 = 0;
+        let before = now_ms().saturating_sub(i64::try_from(PRUNE_AFTER.as_millis()).unwrap_or(0));
+        match store.retained_terminal_approvals(before).await {
+            Ok(approvals) => tracing::info!(
+                approvals,
+                "automatic deletion paused: terminal approvals kept at startup"
+            ),
+            Err(error) => tracing::warn!(%error, "could not count retained terminal approvals"),
+        }
         loop {
             tokio::select! {
                 _ = shutdown.wait_for(|stopping| *stopping) => return,
                 () = tokio::time::sleep(SWEEP_INTERVAL) => {}
             }
             let Some(state) = weak.upgrade() else { return };
-            sweeps = sweeps.wrapping_add(1);
             if !recovered {
                 recovered = recover_result(&state, &store, live_dispatch).await.is_ok();
                 if recovered {
                     continue;
                 }
             }
-            sweep(
-                &state,
-                &store,
-                sweeps.is_multiple_of(PRUNE_EVERY_SWEEPS),
-                live_dispatch,
-            )
-            .await;
+            sweep(&state, &store, live_dispatch).await;
         }
     });
 }
@@ -132,11 +130,10 @@ where
     Ok(launch_pending(state, store, rows, &dispatch).await)
 }
 
-/// One sweep: expire elapsed rows, retry unsettled work, maybe prune.
+/// One sweep: expire elapsed rows, retry unsettled work, retain history.
 pub(super) async fn sweep<F, Fut>(
     state: &Arc<AppState>,
     store: &Store,
-    prune: bool,
     dispatch: F,
 ) -> Vec<(String, Launch)>
 where
@@ -152,12 +149,6 @@ where
             }
         }
         Err(error) => tracing::warn!(%error, "approval expiry sweep failed"),
-    }
-    if prune {
-        let before = now.saturating_sub(i64::try_from(PRUNE_AFTER.as_millis()).unwrap_or(0));
-        if let Err(error) = store.prune_terminal_approvals(before).await {
-            tracing::warn!(%error, "approval prune failed");
-        }
     }
     let Ok(rows) = store.load_recoverable_approvals(now).await else {
         return Vec::new();
@@ -263,7 +254,7 @@ impl Approvals {
                 entry.ask(key, asked, Instant::now());
                 true
             }
-            ApprovalState::Decided if live || pending_launch(row) => {
+            ApprovalState::Decided if live => {
                 self.project_decided(row);
                 true
             }

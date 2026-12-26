@@ -410,6 +410,7 @@ impl SqliteStorage {
                 .bind(approval)
                 .bind(&record.placement.parent_session_id)
                 .bind(&record.request_id)
+                .bind(chrono::Utc::now().timestamp_millis())
                 .fetch_one(&mut *tx)
                 .await?;
             ensure!(stands, approvals::WITHDRAWN);
