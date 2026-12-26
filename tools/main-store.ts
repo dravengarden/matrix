@@ -330,6 +330,39 @@ function locator(path: string, source: string, code: string, ts = false) {
   };
 }
 
+// Only the ledger transaction updates core_<domain>_moved. A dynamic
+// UPDATE on a different table or connection still needs Main review.
+function ledgerMoveUpdate(site: Site, code: string, start: number, end: number): boolean {
+  const root = "components/store/src/store/ledger_place";
+  const restore =
+    site.path === root + ".rs" &&
+    site.fn === "deal_with_restores" &&
+    site.sql === "UPDATE {} SET restored=?";
+  const generation =
+    site.path === root + "/settle.rs" &&
+    site.fn === "Store::settle_on_home" &&
+    site.sql === "UPDATE {} SET generation=?";
+  if (!restore && !generation) return false;
+  const before = code.slice(code.lastIndexOf("fn ", start), start).replace(/\s+/g, " ");
+  const after = code.slice(end, end + 160).replace(/\s+/g, " ");
+  if (restore) {
+    return (
+      before.endsWith(
+        "fn deal_with_restores<D: Domain>(tx: &CoreTx<'_, D>) -> Result<()> { if D::COPY_IN_DOUBT { let query = format!(",
+      ) &&
+      after.startsWith(
+        ", moved_table(D::NAME)); tx.execute(&query, [file_origin::recorded_restore(tx)?])?;",
+      )
+    );
+  }
+  return (
+    before.endsWith(
+      "ledger .core::<D, _>(WriteClass::Control, move |tx| { still(tx, &home, &last)?; " +
+        "if rows != last.rows { D::clear(tx)?; D::write(tx, &rows, now)?; let moved = format!(",
+    ) && after.startsWith(", moved_table(D::NAME)); tx.execute(&moved, [&known])?;")
+  );
+}
+
 // rustCode leaves the delimiters of raw and ordinary strings at their original
 // offsets, with the contents and all comments blank. Test items are blank too.
 export function mainAccess(path: string, source: string, code: string): Access[] {
@@ -369,6 +402,7 @@ export function mainAccess(path: string, source: string, code: string): Access[]
       .replace(/\\"/g, '"')
       .replace(/\\[nrt]/g, " ");
     const here = site(m.index, text);
+    if (ledgerMoveUpdate(here, code, m.index, m.index + m[0].length)) continue;
     if (/\b(?:PostgresStorage|PgConnection)\b|_(?:pg|postgres)$/.test(here.fn)) continue;
     if (
       path.endsWith("/ledger_place.rs") &&

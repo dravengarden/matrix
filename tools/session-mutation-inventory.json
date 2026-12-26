@@ -34,6 +34,7 @@
     "ordering:sessions": 1
   },
   "components/server-accounts/src/server/provider_accounts/controls/claude_restore.rs": {
+    "call:settle_holds": 2,
     "ordering:sessions": 1
   },
   "components/server-accounts/src/server/provider_accounts/controls/logout.rs": {
@@ -293,6 +294,9 @@
   "components/server-runtime/src/actor_runtime/guard.rs": {
     "call:note_runtime_incident": 1
   },
+  "components/server-runtime/src/actor_runtime/guard/doubts.rs": {
+    "call:put_setting": 1
+  },
   "components/server-runtime/src/server.rs": {
     "call:begin_turn_cache_reconcile": 1,
     "call:purge_deleted": 1,
@@ -464,8 +468,9 @@
   },
   "components/server-runtime/src/server/background_jobs/dispatch.rs": {
     "call:clear_in_flight": 2,
-    "call:clear_resource_wait_unless_held": 2,
+    "call:clear_resource_wait_unless_held": 1,
     "call:drop_dispatch": 1,
+    "call:finish_sent_dispatch": 1,
     "call:record_prompt_dispatch": 2,
     "call:record_prompt_dispatch_if_compatible": 1,
     "call:reserve_in_flight_dispatch_cmid": 1,
@@ -704,6 +709,10 @@
     "call:move_receipts": 1,
     "call:settle_catalog": 1,
     "call:settle_pins": 1
+  },
+  "components/server-runtime/src/server/home_domains/doubts.rs": {
+    "call:settle_holds": 1,
+    "call:settle_machines": 1
   },
   "components/server-runtime/src/server/library.rs": {
     "call:begin_archive": 1,
@@ -1644,6 +1653,12 @@
   "components/store/src/store/account_controls/ledger.rs": {
     "call:move_domain": 1
   },
+  "components/store/src/store/account_controls/ledger/settle.rs": {
+    "sql:insert_into:provider_account_controls": 1,
+    "sql:insert_into:provider_account_fences": 1,
+    "main:insert into:provider_account_controls:HoldTables::change_main:70586502d0cbf02a": 1,
+    "main:insert into:provider_account_fences:HoldTables::change_main:47e94a9ec840a3c3": 1
+  },
   "components/store/src/store/account_reset_schedules.rs": {
     "sql:delete_from:provider_account_reset_schedules": 2,
     "sql:insert_into:provider_account_reset_schedules": 1,
@@ -1706,14 +1721,11 @@
     "main:update:session_folders:$storage::repair_catalog:0fa7bfdfa4825d45": 1
   },
   "components/store/src/store/agents/home/place.rs": {
+    "call:close_home": 1,
     "call:move_domain": 2,
     "call:put_main_catalog": 1,
     "call:repair_catalog": 1,
     "call:repair_main_catalog": 1
-  },
-  "components/store/src/store/agents/home/restored.rs": {
-    "call:repair_catalog": 1,
-    "call:take_generation": 1
   },
   "components/store/src/store/agents/replacement.rs": {
     "call:commit_catalog_owing": 1,
@@ -2118,27 +2130,37 @@
     "main:insert into:settings:Store::expect_ledger_images:f167edd1c4e303ca": 1
   },
   "components/store/src/store/ledger_place.rs": {
-    "call:clear_refused": 1,
-    "call:close_domain": 1,
+    "call:close_domain": 2,
     "call:move_together": 1,
     "call:note_end": 2,
     "call:note_found": 2,
     "call:set_mark": 4,
     "call:set_marks": 3,
-    "call:set_moved_mark": 9,
+    "call:set_moved_mark": 4,
     "call:write_main": 1,
     "main:insert into:agent_api_operations:PUT_MARK:ab8d82bad708b663": 1,
     "main:delete from:agent_api_operations:DROP_MARK:d903f13752b73a19": 1,
-    "main:create trigger if not exists:{table}:guards:6fb1cab9be376cfc": 1,
-    "main:create trigger if not exists:{table}:Store::fence_moving:e61f4478807dca3f": 1,
     "main:insert into:agent_api_operations:Store::set_mark:f5963625c5d06bbc": 1,
     "main:delete from:agent_api_operations:Store::set_mark:5e7e3bc95cd49822": 1,
     "main:insert into:agent_api_operations:Store::set_marks:f5963625c5d06bbc": 1,
-    "main:delete from:agent_api_operations:Store::set_marks:5e7e3bc95cd49822": 1,
-    "main:insert into:agent_api_operations:Store::note_found:f5963625c5d06bbc": 1
+    "main:delete from:agent_api_operations:Store::set_marks:5e7e3bc95cd49822": 1
+  },
+  "components/store/src/store/ledger_place/fences.rs": {
+    "call:set_moved_mark": 2,
+    "main:create trigger if not exists:{table}:guards:6fb1cab9be376cfc": 1,
+    "main:create trigger if not exists:{table}:moving:e61f4478807dca3f": 1
   },
   "components/store/src/store/ledger_place/fits.rs": {
     "call:set_marks": 1
+  },
+  "components/store/src/store/ledger_place/settle.rs": {
+    "call:note_choice": 1,
+    "call:note_found": 2,
+    "call:set_moved_mark": 1,
+    "call:settle_on_home": 1,
+    "call:settle_on_main": 1,
+    "sql:insert_into:settings": 1,
+    "main:insert into:settings:Store::note_choice:40344ea10a043630": 1
   },
   "components/store/src/store/ledger_place/together_back.rs": {
     "call:note_end": 1,
@@ -3036,6 +3058,9 @@
     "sql:update:session_duplicate_receipts": 3,
     "sql:update:session_lineage_edges": 3
   },
+  "components/store/src/store/session_lineage/purge_list.rs": {
+    "ordering:sessions": 2
+  },
   "components/store/src/store/session_lineage/sqlite.rs": {
     "call:enqueue_purged_session_scope_sqlite": 1,
     "call:purge_session_pins_sqlite": 1,
@@ -3754,8 +3779,9 @@
     "store_write:UpdateSessionUsage": 1
   },
   "src/core/dispatch_wait.rs": {
-    "call:edit_resource_wait": 1,
+    "call:edit_resource_wait_locked": 1,
     "call:set_resource_wait": 1,
+    "ordering:sessions": 4,
     "setting:SESSION_RESOURCE_WAIT_PREFIX": 1
   },
   "src/core/experiments.rs": {
@@ -3990,6 +4016,7 @@
     "ordering:sessions": 19
   },
   "src/core/hub_queue/explicit_intent.rs": {
+    "call:clear_wait_unless": 2,
     "call:edit_resource_wait_locked": 7,
     "call:emit_pending": 2,
     "call:set_resource_wait": 7,
@@ -4792,6 +4819,11 @@
     "main:update:experiments:SqliteStorage::impl_experiment_proposals_backend!:14134553240ea4d4": 1,
     "main:update:experiments:SqliteStorage::impl_experiment_proposals_backend!:ccacc2338bf54391": 1,
     "main:update:experiments:SqliteStorage::impl_experiment_proposals_backend!:c2cbe9584fea0b2f": 1
+  },
+  "components/store/src/store/machines/ledger/settle.rs": {
+    "main:insert into:machines:MachineTables::change_main:31735f210fdee92e": 1,
+    "main:delete from:machine_enrollment_tokens:MachineTables::change_main:02abd81963f29879": 1,
+    "main:update:machine_enrollment_tokens:MachineTables::change_main:d78f1f4da185c733": 1
   },
   "components/store/src/store/machines/sqlite.rs": {
     "main:update:machines:SqliteStorage::machine_connected:e87477a5d12e1e4b": 1,
