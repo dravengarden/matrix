@@ -44,6 +44,9 @@ pub(in crate::store) trait SessionDomain: CoreTables {
     /// row, where `{}` stands for the row. It is NULL for a row that is not of this part.
     /// Nobody changes such a row while the ledger has the session.
     const MAIN: &'static [(&'static str, &'static str)];
+    /// The tables cascade on session deletion. Refuse standalone deletes
+    /// after the move too, while still allowing that cascade.
+    const CASCADE_ONLY: bool = false;
     /// All rows of one session that move.
     type Rows: Clone + PartialEq + serde::Serialize + Send + 'static;
     /// What `join` has to know besides the rows.
@@ -299,6 +302,24 @@ async fn put_mark(db: &mut sqlx::SqliteConnection, name: &str, mark: Option<&str
 /// Call it in the transaction that writes the first mark.
 async fn fence<D: SessionDomain>(db: &mut sqlx::SqliteConnection) -> Result<()> {
     ensure!(!D::MAIN.is_empty(), "{} name no table to fence", D::NAME);
+    if D::CASCADE_ONLY {
+        // With no child rows a cascade alone cannot protect a moving parent.
+        let name = D::NAME;
+        let trigger = format!("sessions_{name}_by_session_delete");
+        sql::query(&format!("DROP TRIGGER IF EXISTS {trigger}"))
+            .execute(&mut *db)
+            .await?;
+        sql::query(&format!(
+            "CREATE TRIGGER {trigger} BEFORE DELETE ON sessions \
+             WHEN EXISTS(SELECT 1 FROM agent_api_operations \
+             WHERE owner_user_id='{MARKS}' AND parent_session_id='' \
+             AND operation_id='{name}:'||OLD.id \
+             AND (request_hash LIKE 'moving:%' OR request_hash LIKE 'returning:%')) \
+             BEGIN SELECT RAISE(ABORT,'{name} of this session are moving'); END"
+        ))
+        .execute(&mut *db)
+        .await?;
+    }
     for (table, session) in D::MAIN {
         for (change, rows, when) in [
             ("INSERT", &["NEW"][..], ""),
@@ -311,6 +332,17 @@ async fn fence<D: SessionDomain>(db: &mut sqlx::SqliteConnection) -> Result<()> 
         ] {
             let own = |row: &&str| format!("'{}:'||({})", D::NAME, session.replace("{}", row));
             let own: Vec<_> = rows.iter().map(own).collect();
+            // SQLite removes the parent before cascading to its rows.
+            let cascade;
+            let when = if D::CASCADE_ONLY && change == "DELETE" {
+                cascade = format!(
+                    "AND EXISTS(SELECT 1 FROM sessions WHERE id=({}))",
+                    session.replace("{}", "OLD")
+                );
+                &cascade
+            } else {
+                when
+            };
             let named = format!("{table}_{}_by_session_{}", D::NAME, change.to_lowercase());
             let text = format!(
                 "{named} BEFORE {change} ON {table} \
@@ -350,7 +382,9 @@ impl Store {
         let _ = self.moved.directory.set(home.to_owned());
     }
 
-    fn by_session<D: SessionDomain>(&self) -> Result<(&Ledger, &sqlx::SqlitePool)> {
+    pub(in crate::store) fn by_session<D: SessionDomain>(
+        &self,
+    ) -> Result<(&Ledger, &sqlx::SqlitePool)> {
         let StorageBackend::Sqlite(db) = &self.backend else {
             bail!("only a SQLite Store has a ledger")
         };
