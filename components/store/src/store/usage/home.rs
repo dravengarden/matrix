@@ -1,5 +1,5 @@
 //! Usage moves only at a stopped boundary, with Machine changes excluded.
-//! Keep SQLite integers as integers (including flags) and SQL NULL as JSON null.
+//! Keep `SQLite` integers as integers (including flags) and SQL NULL as JSON null.
 use std::path::Path;
 
 use anyhow::{Context as _, Result, bail, ensure};
@@ -28,7 +28,7 @@ const EVENTS: &str = "provider_usage_events";
 const PRODUCERS: &str = "provider_usage_producers";
 const EXECUTION: &str = "usage_execution_machines";
 const TABLES: [&str; 3] = [EVENTS, PRODUCERS, EXECUTION];
-const PRODUCER_COLUMNS: &str = "machine_id, producer_id, provider, account_fingerprint, agent,     last_sequence, last_occurred_at_ms, last_received_at_ms";
+const PRODUCER_COLUMNS: &str = "machine_id, producer_id, provider, account_fingerprint, agent, last_sequence, last_occurred_at_ms, last_received_at_ms";
 
 impl CoreTables for Usage {
     const NAME: &'static str = "usage";

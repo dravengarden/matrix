@@ -1757,15 +1757,15 @@ impl SqliteStorage {
         else {
             return Ok(None);
         };
+        let pool = self.usage_pool()?;
         let Some(record) =
-            usage_rows::load_event(&self.usage_pool()?, (machine_id, producer_id, sequence))
-                .await?
+            usage_rows::load_event(&pool, (machine_id, producer_id, sequence)).await?
         else {
             return Ok(None);
         };
-        let previous = usage_rows::load_previous_event(&self.usage_pool()?, &record).await?;
+        let previous = usage_rows::load_previous_event(&pool, &record).await?;
         let intervening_provider_errors = if let Some(previous) = &previous {
-            usage_rows::count_errors_between(&self.usage_pool()?, previous, &record).await?
+            usage_rows::count_errors_between(&pool, previous, &record).await?
         } else {
             0
         };

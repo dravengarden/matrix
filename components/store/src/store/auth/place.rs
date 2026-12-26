@@ -97,6 +97,7 @@ impl SqliteStorage {
             seeded: false,
             database_path: None,
             _observe_lifeline: None,
+            usage: std::sync::Arc::default(),
             auth: std::sync::Arc::default(),
         })
     }
