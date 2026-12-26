@@ -336,43 +336,10 @@ where
     F: FnOnce(Arc<AppState>, crate::core::SessionMeta, DeferredCall) -> Fut,
     Fut: Future<Output = Value>,
 {
-    if !super::durable::pending_launch(row) {
-        return Launch::Settled;
-    }
     let parent = &row.parent_session_id;
     // It is on its way, or somebody has to look at it first.
     if state.hub.work_owner(parent) == WorkOwner::Nobody {
         return Launch::Retry;
-    }
-    let call = row
-        .deferred_call_json
-        .as_deref()
-        .and_then(|raw| decode(&row.approval_id, raw));
-    let Some(mut call) = call else {
-        return fail(state, store, row, "the approved call could not be restored").await;
-    };
-    ensure_approval_notice(&mut call.request);
-    let check_preset = match call.request.conversation {
-        crate::managed_calls::Conversation::Continue { .. } => None,
-        crate::managed_calls::Conversation::Fresh {} => call.preset.clone(),
-    };
-    // Expiry closes admission, even for a deferred decision. A call that
-    // already committed still needs its original settlement after a crash.
-    if row.expires_at_ms <= now_ms() {
-        return match store.managed_call_request(parent, &row.request_id).await {
-            Ok(Some(existing))
-                if super::super::coordinator::replay::matches_replay(
-                    &existing,
-                    &call.requested,
-                    check_preset.as_deref(),
-                    &call.request,
-                ) =>
-            {
-                settle_dispatched(store, row, &existing.call_id).await
-            }
-            Ok(_) => fail(state, store, row, "the approval expired").await,
-            Err(error) => retry(&error, row),
-        };
     }
     let meta = state
         .hub
@@ -382,7 +349,19 @@ where
     let Some(meta) = meta else {
         return discard(store, row).await;
     };
+    let call = row
+        .deferred_call_json
+        .as_deref()
+        .and_then(|raw| decode(&row.approval_id, raw));
+    let Some(mut call) = call else {
+        return fail(state, store, row, "the approved call could not be restored").await;
+    };
+    ensure_approval_notice(&mut call.request);
     let check_requested = call.requested.clone();
+    let check_preset = match call.request.conversation {
+        crate::managed_calls::Conversation::Continue { .. } => None,
+        crate::managed_calls::Conversation::Fresh {} => call.preset.clone(),
+    };
     let check_request = call.request.clone();
     let dispatched = dispatch(Arc::clone(state), meta.clone(), call);
     let outcome = leased::LAUNCH.scope(row.approval_id.clone(), dispatched);

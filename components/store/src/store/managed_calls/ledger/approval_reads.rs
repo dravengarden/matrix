@@ -56,11 +56,7 @@ pub fn any_open(db: &Connection, parent: &str) -> Result<bool> {
 /// See [`one`].
 pub fn allows(db: &Connection, parent: &str, approval: &str, request: &str) -> Result<bool> {
     let found = one(db, parent, approval)?;
-    Ok(found.is_some_and(|found| {
-        found.request_id == request
-            && launches(&found)
-            && found.expires_at_ms > chrono::Utc::now().timestamp_millis()
-    }))
+    Ok(found.is_some_and(|found| found.request_id == request && launches(&found)))
 }
 
 /// Count terminal decisions with no outstanding outcome notice.

@@ -410,12 +410,10 @@ impl SqliteStorage {
                 .bind(approval)
                 .bind(&record.placement.parent_session_id)
                 .bind(&record.request_id)
-                .bind(chrono::Utc::now().timestamp_millis())
                 .fetch_one(&mut *tx)
                 .await?;
             ensure!(stands, approvals::WITHDRAWN);
         }
-        approvals::check_deadline(approvals::deadline())?;
         sql::query("INSERT INTO managed_agent_calls (call_id, parent_session_id, request_id, revision, document, document_sha256, request_document, child_session_id, state, owner_turn, request_notify_parent) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) ON CONFLICT DO NOTHING")
             .bind(&record.call_id).bind(&record.placement.parent_session_id).bind(&record.request_id)
             .bind(i64::try_from(record.revision)?).bind(&document).bind(checksum(&document))

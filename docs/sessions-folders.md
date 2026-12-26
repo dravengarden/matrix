@@ -603,11 +603,13 @@ stops the execution environment before the 3-day storage purge.
 
 During the pause, alert deadlines and failed starts with a first prompt
 leave the session in place. Startup reports kept items and finished
-approvals past seven days. Expiry still prevents new calls.
+approvals past seven days. Retained history cannot authorize a new call.
+A deferred call approved in time remains pending until it starts or
+reports why it could not start.
 
 **Rollback.** Keep the pause when rolling back. Older readers can read the
 existing rows without the new settings. An unpatched Controller can still
-sweep them and launch expired decisions. Backport these guards before
+sweep them. Backport these guards before
 starting an older Controller on this data.
 
 ### Model

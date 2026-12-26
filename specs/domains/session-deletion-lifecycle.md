@@ -160,6 +160,14 @@ including older entries. Explicit delete, Clear and purge remain available.
 An alert deadline or a failed start with a first prompt never triggers
 automatic Trash. Report items retained by the pause at startup.
 
+Keep finished approval rows beyond seven days as history. Neither a
+question that expired unanswered nor a retained decision authorizes a
+new call. A deferred call approved in time keeps its original authorization
+until it starts or reports that it could not start.
+
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/approval.rs::pause_auto_delete_retained_approvals_are_history_only`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/approval.rs::pre_admission_deferred_call_recovers_idempotently_beyond_ttl`
+
 - Verified-by: `test:components/server-runtime/src/server/peer_notices/startup_failure_tests.rs::pause_auto_delete_survives_restart_and_keeps_unknown_trash_and_alerts`
 - Verified-by: `test:components/server-runtime/src/server/peer_notices/startup_failure_tests.rs::startup_failure_notice_waits_for_recipient_turn_and_survives_restart`
 - Verified-by: `test:src/core/startup_failure.rs::a_failed_start_keeps_the_first_prompt_after_its_queue_moves`

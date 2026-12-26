@@ -177,6 +177,9 @@ struct DecidedEntry {
     at: Instant,
     approval_id: String,
     fingerprint: String,
+    /// An approved pre-admission deferred launch: exempt from `DECIDED_TTL`
+    /// until its launch settles.
+    pinned: bool,
 }
 
 #[derive(Default)]
@@ -198,7 +201,7 @@ impl Parent {
         }
         self.order.retain(|key| self.waiting.contains_key(key));
         self.decided
-            .retain(|_, entry| now.duration_since(entry.at) < DECIDED_TTL);
+            .retain(|_, entry| entry.pinned || now.duration_since(entry.at) < DECIDED_TTL);
     }
 
     fn is_empty(&self) -> bool {
@@ -563,22 +566,23 @@ impl Approvals {
         decision: Decision,
         presented: Option<&[String]>,
     ) -> Option<DecidedBatch> {
-        let decided: Vec<(String, Decision)> = self
+        let decided: Vec<(String, Decision, bool)> = self
             .targets(parent, presented)
             .into_iter()
-            .map(|target| (target.approval_id, decision))
+            .map(|target| (target.approval_id, decision, false))
             .collect();
         (!decided.is_empty()).then(|| self.apply_decided(parent, &decided))
     }
 
-    /// Move the given waiting instances to decided.
-    fn apply_decided(&self, parent: &str, decided: &[(String, Decision)]) -> DecidedBatch {
+    /// Move the given waiting instances to decided (`pinned` for an approved
+    /// deferred launch).
+    fn apply_decided(&self, parent: &str, decided: &[(String, Decision, bool)]) -> DecidedBatch {
         let now = Instant::now();
         let mut parents = self.parents.lock();
         let entry = parents.entry(parent.to_owned()).or_default();
         let mut policy_agents = BTreeSet::new();
         let mut deferred = Vec::new();
-        for (id, decision) in decided {
+        for (id, decision, pinned) in decided {
             let key = entry
                 .waiting
                 .iter()
@@ -600,6 +604,7 @@ impl Approvals {
                     at: now,
                     approval_id: id.clone(),
                     fingerprint: waiting.asked.fingerprint,
+                    pinned: *pinned,
                 },
             );
         }
@@ -1413,73 +1418,41 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pause_auto_delete_expired_launch_and_seven_day_history() {
+    async fn pause_auto_delete_retained_approvals_are_history_only() {
         let fixture = durable_fixture().await;
         let state = &fixture.state;
         let store = store(state);
-        let request = request("expired");
-        let id = ask_preset(state, &request).await;
-        // A deferred launch must still take the Store fence when both ends
-        // are on the Hub. It could expire while awaiting preflight.
-        use crate::server::managed_calls::leased;
-        assert!(!leased::concerns(state, PARENT, &request));
-        leased::LAUNCH
-            .scope(id.clone(), async {
-                assert!(leased::concerns(state, PARENT, &request));
-            })
-            .await;
-        decide_then_crash(state, &id, Durable::Once).await;
-        crate::store::managed_calls::approvals::during_start(async {
-            let decision =
-                durable::check_preset_durable(state, PARENT, &request, "codex", "astra-max")
-                    .await
-                    .unwrap();
-            assert_eq!(decision, Some(Gate::Approved));
-            assert_eq!(
-                crate::store::managed_calls::approvals::deadline(),
-                Some(row(state, &id).await.expires_at_ms)
-            );
-        })
-        .await;
-        store.execute_for_test("UPDATE managed_call_approvals SET expires_at_ms=1, decided_at_ms=1, created_at_ms=1, updated_at_ms=1").await.unwrap();
-        forget_projection(state);
+        let mut ids = Vec::new();
+        for name in ["undecided", "decided"] {
+            let (gate, id) = gate_preset(
+                state,
+                PARENT,
+                &request(name),
+                ("codex", "codex"),
+                "astra-max",
+                None,
+            )
+            .await
+            .unwrap();
+            assert_eq!(gate, Gate::Pending);
+            ids.push(id.unwrap());
+        }
+        decide_then_crash(state, &ids[1], Durable::Once).await;
+        store.execute_for_test("UPDATE managed_call_approvals SET created_at_ms=1, decided_at_ms=CASE WHEN state='decided' THEN 1 END, expires_at_ms=2, updated_at_ms=1").await.unwrap();
+        let approvals = &state.managed_calls.approvals;
         assert_eq!(
-            recovery::recover(state, store, never_dispatch).await,
-            [(id.clone(), launch::Launch::Failed)]
+            approvals.project_decided(&row(state, &ids[1]).await),
+            Gate::Declined
         );
-        let cmid = format!("approval-notice:{id}:failed");
-        let notice = store.approval_notice(PARENT, &cmid).await.unwrap().unwrap();
-        let text = "[Matrix] Owner approved astra-max for operation expired, but the call could not start (the approval expired).";
-        assert_eq!(notice.ledger.notice_text, text);
-        assert_eq!(notice.ledger.state, NoticeDeliveryState::Enqueued);
-        let saved = row(state, &id).await;
-        assert_eq!(saved.state, ApprovalState::Admitted);
-        assert_eq!(
-            saved.deferred_dispatch_state,
-            Some(DeferredDispatchState::Notified)
-        );
-        assert!(saved.deferred_call_json.is_some());
-        let before = durable::now_ms() - 7 * 86_400_000;
+        store.expire_approvals(durable::now_ms()).await.unwrap();
+        let cutoff = durable::now_ms() - 7 * 86_400_000;
         store
             .execute_for_test(&format!(
                 "UPDATE managed_call_approvals SET updated_at_ms={}",
-                before - 1
+                cutoff - 1
             ))
             .await
             .unwrap();
-        assert_eq!(
-            store.retained_terminal_approvals(before - 1).await.unwrap(),
-            0
-        );
-        // Even the earlier prune spared outstanding notices. Prove that
-        // the decision stays after the parent has consumed this one too.
-        assert_eq!(store.retained_terminal_approvals(before).await.unwrap(), 0);
-        store
-            .execute_for_test("UPDATE approval_notices SET state='consumed'")
-            .await
-            .unwrap();
-        assert_eq!(store.retained_terminal_approvals(before).await.unwrap(), 1);
-        let saved = row(state, &id).await;
         forget_projection(state);
         assert!(
             recovery::recover(state, store, never_dispatch)
@@ -1491,19 +1464,28 @@ mod tests {
                 .await
                 .is_empty()
         );
-        assert_eq!(row(state, &id).await, saved);
-        let (queue, _) = state.hub.queue_and_drafts(PARENT, |_| true).unwrap();
-        let notices: Vec<_> = queue
-            .iter()
-            .filter(|item| item.cmid.as_deref() == Some(cmid.as_str()))
-            .collect();
-        assert_eq!(notices.len(), 1);
-        assert_eq!(notices[0].text, text);
-        assert!(store.managed_calls(PARENT, None).await.unwrap().is_empty());
+        assert_eq!(store.retained_terminal_approvals(cutoff).await.unwrap(), 2);
+        for (name, id) in ["undecided", "decided"].into_iter().zip(ids) {
+            let saved = row(state, &id).await;
+            assert_eq!(saved.state, ApprovalState::Expired);
+            assert_eq!(approvals.project_decided(&saved), Gate::Declined);
+            let (gate, next) = gate_preset(
+                state,
+                PARENT,
+                &request(name),
+                ("codex", "codex"),
+                "astra-max",
+                None,
+            )
+            .await
+            .unwrap();
+            assert_eq!(gate, Gate::Pending);
+            assert_ne!(next.unwrap(), id);
+        }
     }
 
     #[tokio::test]
-    async fn pre_admission_deferred_call_recovers_idempotently_before_ttl() {
+    async fn pre_admission_deferred_call_recovers_idempotently_beyond_ttl() {
         let fixture = durable_fixture().await;
         let state = &fixture.state;
         let store = store(state).clone();
@@ -1513,6 +1495,14 @@ mod tests {
         let second_id = ask_preset(state, &second).await;
         decide_then_crash(state, &first_id, Durable::Once).await;
         decide_then_crash(state, &second_id, Durable::Once).await;
+        // The Controller stays down far beyond the 30 minute decided TTL.
+        store
+            .execute_for_test(
+                "UPDATE managed_call_approvals SET expires_at_ms = 1, decided_at_ms = 1, \
+                 created_at_ms = 1, updated_at_ms = 1",
+            )
+            .await
+            .unwrap();
         store.expire_approvals(durable::now_ms()).await.unwrap();
         for id in [&first_id, &second_id] {
             let pending = row(state, id).await;

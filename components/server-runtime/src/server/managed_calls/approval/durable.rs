@@ -372,9 +372,9 @@ pub async fn decide(
             approvals.forget(parent, &target.approval_id);
         }
     }
-    let projected: Vec<(String, Decision)> = decided
+    let projected: Vec<(String, Decision, bool)> = decided
         .iter()
-        .map(|row| (row.approval_id.clone(), decision))
+        .map(|row| (row.approval_id.clone(), decision, pending_launch(row)))
         .collect();
     approvals.apply_decided(parent, &projected);
     if let Some(revision) = revision {
@@ -420,9 +420,9 @@ fn decide_in_memory(
     if targets.is_empty() {
         return Decided::Stale;
     }
-    let decided: Vec<(String, Decision)> = targets
+    let decided: Vec<(String, Decision, bool)> = targets
         .iter()
-        .map(|target| (target.approval_id.clone(), decision))
+        .map(|target| (target.approval_id.clone(), decision, false))
         .collect();
     let batch = state
         .managed_calls
@@ -527,10 +527,12 @@ impl Approvals {
         (Gate::Pending, Some(row.approval_id.clone()))
     }
 
-    /// A pending settlement does not extend the authorization deadline.
+    /// Mirror a decided durable row; a pending deferred launch stays pinned.
     pub(super) fn project_decided(&self, row: &ManagedCallApproval) -> Gate {
-        if row.expires_at_ms <= now_ms() {
-            self.forget(&row.parent_session_id, &row.approval_id);
+        // History is readable, but only the original pending launch outlives its TTL.
+        if row.state != ApprovalState::Decided
+            || (row.expires_at_ms <= now_ms() && !pending_launch(row))
+        {
             return Gate::Declined;
         }
         let decision = row
@@ -560,14 +562,12 @@ impl Approvals {
                 at,
                 approval_id: row.approval_id.clone(),
                 fingerprint: row.request_fingerprint.clone(),
+                pinned: pending_launch(row),
             },
         );
         match decision {
             Decision::Decline => Gate::Declined,
-            Decision::Once | Decision::Session => {
-                crate::store::managed_calls::approvals::rely_on(row.expires_at_ms);
-                Gate::Approved
-            }
+            Decision::Once | Decision::Session => Gate::Approved,
         }
     }
 

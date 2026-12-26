@@ -114,12 +114,11 @@ fn continued(request: &Request) -> Option<&str> {
     }
 }
 
-/// Deferred launches need the same transactional approval check even
-/// when both ends still belong to the Hub.
+/// Whether the Hub does not have every end of a new call.
 pub(super) fn concerns(state: &AppState, parent: &str, request: &Request) -> bool {
     let owner = |session| state.hub.work_owner(session);
     let child = continued(request).map_or(WorkOwner::Hub, owner);
-    LAUNCH.try_with(|_| ()).is_ok() || owner(parent) != WorkOwner::Hub || child != WorkOwner::Hub
+    owner(parent) != WorkOwner::Hub || child != WorkOwner::Hub
 }
 
 /// Record a new call that its sessions have agreed to. `None`: the Hub has all of
@@ -145,16 +144,6 @@ pub(super) async fn admit(
     let parent = new.placement.parent_session_id.as_str();
     let holders = holders(state, parent, continued(request))?;
     if holders.is_empty() {
-        if let Ok(approval) = LAUNCH.try_with(String::clone) {
-            let guard = Leased {
-                approval: Some(&approval),
-                ..Leased::default()
-            };
-            return store
-                .admit_leased_managed_call(new, request, owner_turn, guard)
-                .await
-                .map(Some);
-        }
         return Ok(None);
     }
     let admitting = Admitting::begin(state, &new.call_id);
@@ -181,7 +170,7 @@ async fn lease_and_record(
     let leased = Leased {
         parent: has(Role::Owner),
         child: has(Role::Participant),
-        approval: launch.as_deref(),
+        approval: launch.as_deref().filter(|_| has(Role::Owner)),
     };
     let mut recorded = None;
     let (desk, work) = (desk(state), work(&new.call_id));

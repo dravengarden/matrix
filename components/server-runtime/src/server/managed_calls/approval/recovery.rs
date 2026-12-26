@@ -2,10 +2,11 @@
 //! (`chg-0hf36e` §3), started by `managed_calls::Coordinator::start`.
 //!
 //! At start, pending `Decision::Session` policy widenings are replayed first,
-//! then live rows are rehydrated into the projection, active prompts
-//! are re-broadcast, and outstanding launches (including elapsed ones) are
+//! then every live `waiting`/`decided` row and every pending pre-admission
+//! deferred launch (regardless of `DECIDED_TTL`) is rehydrated into the
+//! projection, active prompts are re-broadcast, and the pending launches are
 //! driven to a durable settlement. The sweep expires elapsed rows, retries
-//! unsettled launches and policy widenings, and retains terminal rows.
+//! unsettled launches and policy widenings, and retains old terminal rows.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -254,7 +255,7 @@ impl Approvals {
                 entry.ask(key, asked, Instant::now());
                 true
             }
-            ApprovalState::Decided if live => {
+            ApprovalState::Decided if live || pending_launch(row) => {
                 self.project_decided(row);
                 true
             }

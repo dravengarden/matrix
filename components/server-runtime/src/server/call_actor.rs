@@ -68,9 +68,6 @@ pub struct Admit {
     pub clear_generation: u64,
     /// The approval that allows it, if a person was asked.
     pub approval: Option<String>,
-    /// Request-local deadline, never written into the call record.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub approval_until_ms: Option<i64>,
 }
 
 /// Only IDs: the caller reads the call itself from its row.
@@ -288,7 +285,6 @@ fn admit(id: &str, new: Admit, same: Option<&Entry>, busy: bool) -> Result<Decid
             if let Some(approval) = &new.approval {
                 rows::check_launch(tx, &entry.record, approval)?;
             }
-            crate::store::managed_calls::approvals::check_deadline(new.approval_until_ms)?;
             rows::admit(tx, &entry)
         })
     }));

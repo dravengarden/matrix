@@ -797,7 +797,7 @@
   },
   "components/server-runtime/src/server/managed_calls/leased.rs": {
     "call:admit_launched_managed_call": 1,
-    "call:admit_leased_managed_call": 2
+    "call:admit_leased_managed_call": 1
   },
   "components/server-runtime/src/server/managed_calls/moved_session.rs": {
     "call:settle_after_turn": 1,

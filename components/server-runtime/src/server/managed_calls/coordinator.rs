@@ -585,7 +585,7 @@ pub async fn dispatch_calls_with_options(
             wait_ms,
             preset,
         } => {
-            crate::store::managed_calls::approvals::during_start(start(
+            start(
                 state,
                 meta,
                 ledger,
@@ -594,7 +594,7 @@ pub async fn dispatch_calls_with_options(
                 wait_ms,
                 preset.as_deref(),
                 (origin, ask),
-            ))
+            )
             .await
         }
         Action::Inspect { call_id } => match ledger.inspect(&call_id).await {

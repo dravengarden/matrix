@@ -292,12 +292,7 @@ async fn allowed(store: &Store, id: &str) -> Result<()> {
         decline_notice: None,
     };
     store
-        .decide_approval_batch(
-            "a",
-            &[yes],
-            chrono::Utc::now().timestamp_millis() + 60_000,
-            1_001,
-        )
+        .decide_approval_batch("a", &[yes], 60_000, 1_001)
         .await?;
     Ok(())
 }
@@ -313,7 +308,6 @@ fn launched(id: &str, asked: &str, by: &str) -> Call {
         owner: None,
         clear_generation: 0,
         approval: Some(format!("apr-{by}")),
-        approval_until_ms: None,
     }))
 }
 
@@ -346,15 +340,6 @@ async fn a_launch_in_the_ledger_and_its_withdrawal_exclude_each_other() -> Resul
     // Taken back first, then the launch, also with the approval of a deleted parent.
     assert_eq!(taken("early").await?, yes);
     assert_eq!(taken("early").await?, no);
-    // The preset is still live, but the policy decision expired during preflight.
-    let mut expired = launched("c-expired", "late", "late");
-    let Call::Admit(new) = &mut expired else {
-        unreachable!()
-    };
-    new.approval_until_ms = Some(1);
-    let result = super::say(&host, "expired", "c-expired", &expired).await;
-    assert!(format!("{:#}", result.unwrap_err()).contains(WITHDRAWN));
-    assert!(row(&host, "c-expired").is_none());
     let first = launched("c-late", "late", "late");
     super::say(&host, "late", "c-late", &first).await?;
     assert_eq!(taken("late").await?, no);
