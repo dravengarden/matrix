@@ -980,21 +980,26 @@ async fn check_failure_notice(confirmed: bool, in_flight: bool) {
     if !in_flight {
         echo_parent_notice(&store, parent, &cid, &notices[0].notice_text).await;
         drop(store);
-        let reopened = open_store(&url).await;
-        let delivered = reopened
-            .subagent_notice(parent, &cid)
+        check_notice_consumed(&url, parent, &cid, text).await;
+    }
+}
+
+/// After a restart the echoed notice is settled and still has its text.
+async fn check_notice_consumed(url: &str, parent: &str, cid: &str, text: &str) {
+    let reopened = open_store(url).await;
+    let delivered = reopened
+        .subagent_notice(parent, cid)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(delivered.state, NoticeDeliveryState::Consumed);
+    assert_eq!(delivered.echo_seq, Some(10));
+    assert_eq!(delivered.notice_text, text);
+    assert!(
+        reopened
+            .unsettled_subagent_notices_page(None, 10)
             .await
             .unwrap()
-            .unwrap();
-        assert_eq!(delivered.state, NoticeDeliveryState::Consumed);
-        assert_eq!(delivered.echo_seq, Some(10));
-        assert_eq!(delivered.notice_text, text);
-        assert!(
-            reopened
-                .unsettled_subagent_notices_page(None, 10)
-                .await
-                .unwrap()
-                .is_empty()
-        );
-    }
+            .is_empty()
+    );
 }
