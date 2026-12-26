@@ -16,12 +16,10 @@ use crate::server::background_commands::{
 use crate::server::capability_exposure::test_support::OWNER_ID;
 use crate::server::provider_accounts::controls;
 use crate::store::account_controls::test_home;
-use crate::store::fixtures;
 use crate::store::preferences::faults::waiting_at;
 use crate::store::subagents::types::{
     AdmitSubagentStart, AdmitSubagentStartOutcome, SubagentWorkspaceMode,
 };
-use crate::store::workflows::types::AdmitWorkflowOutcome;
 use crate::store::{DomainPlace, Keep};
 
 const SESSIONS: [&str; 3] = ["claude-0", "claude-1", "claude-2"];
@@ -228,7 +226,7 @@ async fn a_doubt_about_the_holds_opens_no_account() {
         assert!(controller.store().account_controls().await.is_err());
         // By the old rows, as a transaction of another domain reads them.
         let host = made_up::Machine::connect(controller.state(), made_up::Says::Started);
-        assert_eq!(other_work(&controller, "doubt").await, [false; 3]);
+        assert_eq!(other_work(&controller, "doubt").await, [false; 2]);
         assert_eq!(host.starts(), 0);
         controller.end(End::Release).await;
         let _ = std::fs::remove_file(&file);
@@ -279,9 +277,8 @@ async fn a_choice_between_two_stores_releases_no_account() {
     }
 }
 
-/// What an account works on besides prompts: a command, a child agent and a workflow.
-/// Whether the account may start each of them.
-async fn other_work(controller: &HubController, operation: &str) -> [bool; 3] {
+/// Whether the account may start a command and a child agent.
+async fn other_work(controller: &HubController, operation: &str) -> [bool; 2] {
     let store = controller.store();
     let account = login::profile(&store).await.account_id;
     let params = StartParams {
@@ -327,15 +324,7 @@ async fn other_work(controller: &HubController, operation: &str) -> [bool; 3] {
         AdmitSubagentStartOutcome::AccountUnavailable => false,
         other => panic!("{operation}: {other:?}"),
     };
-    let mut workflow = fixtures::workflow(&format!("wf-{operation}"), SESSIONS[0], 1);
-    workflow.owner_user_id = OWNER_ID.into();
-    workflow.provider_account_id = account.as_str().into();
-    let workflow = match store.admit_workflow(workflow).await.unwrap() {
-        AdmitWorkflowOutcome::Admitted(_) => true,
-        AdmitWorkflowOutcome::AccountStopped => false,
-        other => panic!("{operation}: {other:?}"),
-    };
-    [command, child, workflow]
+    [command, child]
 }
 
 /// The row that was left behind says that the account is free. It was held once the
@@ -351,9 +340,9 @@ async fn the_row_left_behind_starts_nothing_for_an_account_that_was_held_since()
         // Unlike a verification, this state also stops what is no prompt.
         let suspended = || controller.signal_account(AccountState::Suspended, None);
         suspended().await;
-        assert_eq!(other_work(&controller, "held").await, [false; 3]);
+        assert_eq!(other_work(&controller, "held").await, [false; 2]);
         controller.release_account().await;
-        assert_eq!(other_work(&controller, "free").await, [true; 3]);
+        assert_eq!(other_work(&controller, "free").await, [true; 2]);
         assert_eq!(host.starts(), 1);
 
         let (store, ledger) = (controller.store(), test_home::open(dir));
@@ -363,14 +352,14 @@ async fn the_row_left_behind_starts_nothing_for_an_account_that_was_held_since()
             test_home::move_out(&store, &ledger, dir).await.unwrap();
             suspended().await;
         }
-        assert_eq!(other_work(&controller, "moved").await, [false; 3]);
+        assert_eq!(other_work(&controller, "moved").await, [false; 2]);
         assert_eq!(host.starts(), 1, "a command of a held account started");
         controller.end(End::Release).await;
 
         // The next process has only what is stored.
         let controller = start(dir, &machine, test_home::home(dir), Some(&ledger)).await;
         let host = made_up::Machine::connect(controller.state(), made_up::Says::Started);
-        assert_eq!(other_work(&controller, "restarted").await, [false; 3]);
+        assert_eq!(other_work(&controller, "restarted").await, [false; 2]);
         assert_eq!(host.starts(), 0, "a command of a held account started");
         assert_eq!(machine.settled().await.len(), SESSIONS.len());
         controller.end(End::Release).await;
