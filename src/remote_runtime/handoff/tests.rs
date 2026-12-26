@@ -462,7 +462,7 @@ async fn a_write_ends_with_the_time_of_its_prompt() {
     let start = Instant::now();
     let awaiting = runtime.hand_off(prompt("s", "late"), open_gate());
     let taken = line.next().await.unwrap();
-    tokio::time::advance(LIMIT - Duration::from_secs(5)).await;
+    tokio::time::advance(LIMIT.checked_sub(Duration::from_secs(5)).unwrap()).await;
     let (mut writer, _machine) = tokio::io::duplex(16);
     let wrote = write(&runtime.shared, &mut writer, taken).await;
     assert!(wrote.is_err());
