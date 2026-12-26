@@ -17,6 +17,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::{sync::Mutex, task::spawn_blocking};
 
+pub mod doubts;
+
 use super::{
     actor_commands::Source, catalog, home_admission_http::HomeAdmissionHttpService,
     notifications::Deliveries, principal, work_commands,
@@ -27,9 +29,7 @@ use crate::{
     project_placement::{self, Places},
     serve_args::ServeArgs,
     store::{
-        DomainPlace, Store,
-        agents::home::{place::CatalogCommands, restored::Keep},
-        notices::start::NoticeHold,
+        DomainPlace, Keep, Store, agents::home::place::CatalogCommands, notices::start::NoticeHold,
         session_pinned_docs::home::PinCommands,
     },
 };
@@ -76,7 +76,7 @@ impl Domain {
             Self::Placement => ledger_format::PLACEMENT,
             Self::Receipts => ledger_format::RECEIPTS,
             Self::Experiments => ledger_format::EXPERIMENTS,
-            Self::Catalog => ledger_format::CATALOG,
+            Self::Catalog => ledger_format::CATALOG_MOVE,
             Self::PinnedDocuments => ledger_format::PINS,
             Self::Incidents => ledger_format::INCIDENTS,
             Self::Notifications => ledger_format::NOTIFICATIONS,
@@ -335,7 +335,7 @@ impl Parts {
                         Target::Main => Keep::Main,
                         Target::Home => Keep::Home,
                     };
-                    self.store.settle_catalog(&self.ledger, keep, &accept).await
+                    self.store.settle_catalog(keep, &accept).await
                 }
                 Domain::PinnedDocuments if target == Target::Home => {
                     self.store.settle_pins(&accept).await
@@ -489,6 +489,7 @@ impl HomeDomains {
             let name = serde_json::to_value(domain)?;
             domains.insert(name.as_str().unwrap_or_default().to_owned(), shown);
         }
+        domains.extend(doubts::shown(&self.parts.store).await?);
         // The parts of `work`, which move together.
         let at_start: serde_json::Map<_, _> = (self.parts.store.notice_places().await)
             .into_iter()

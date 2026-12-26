@@ -117,11 +117,7 @@ pub enum Command {
     /// and creates an explicit key-rotation boundary.
     #[cfg(feature = "full")]
     MachineRevoke(MachineRevokeArgs),
-    /// Copy a complete Matrix `PostgreSQL` store into a new `SQLite` database.
-    ///
-    /// The destination must not exist. The source is read through one
-    /// repeatable-read transaction, and the destination is committed only
-    /// after every table and integrity check succeeds.
+    /// Refused: Matrix no longer copies a `PostgreSQL` store into `SQLite`.
     #[cfg(feature = "full")]
     StoreCopy(StoreCopyArgs),
     /// Restore drill: move the sign-ins of a stopped private copy to auth.sqlite3.
@@ -293,10 +289,6 @@ pub struct MachineEnrollArgs {
     owner: machine_owner::Target,
     #[arg(long, env = crate::config::compat::env_name("MATRIX_DATABASE_URL", "COWBOY_DATABASE_URL"))]
     database_url: Option<String>,
-    /// Legacy PostgreSQL-only spelling. Kept for deployed callers while the
-    /// backend-neutral flag becomes canonical.
-    #[arg(long, env = crate::config::compat::env_name("MATRIX_POSTGRES_URL", "COWBOY_POSTGRES_URL"), hide = true)]
-    postgres_url: Option<String>,
     #[arg(long, env = crate::config::compat::env_name("MATRIX_DATA_DIR", "COWBOY_DATA_DIR"), default_value_os_t = crate::config::compat::service_data_dir())]
     data_dir: PathBuf,
     #[arg(long)]
@@ -314,10 +306,6 @@ pub struct MachineRevokeArgs {
     owner: machine_owner::Target,
     #[arg(long, env = crate::config::compat::env_name("MATRIX_DATABASE_URL", "COWBOY_DATABASE_URL"))]
     database_url: Option<String>,
-    /// Legacy PostgreSQL-only spelling. Kept for deployed callers while the
-    /// backend-neutral flag becomes canonical.
-    #[arg(long, env = crate::config::compat::env_name("MATRIX_POSTGRES_URL", "COWBOY_POSTGRES_URL"), hide = true)]
-    postgres_url: Option<String>,
     #[arg(long, env = crate::config::compat::env_name("MATRIX_DATA_DIR", "COWBOY_DATA_DIR"), default_value_os_t = crate::config::compat::service_data_dir())]
     data_dir: PathBuf,
     #[arg(long)]
@@ -461,7 +449,7 @@ impl Cli {
                         .await;
                 }
                 let database_url =
-                    machine_database_url(args.database_url, args.postgres_url, &args.data_dir)?;
+                    machine_database_url(args.database_url, &args.data_dir)?;
                 let store =
                     crate::store::Store::connect(&database_url, args.data_dir.join("artifacts"))
                         .await?;
@@ -469,7 +457,7 @@ impl Cli {
                 store.revoke_machine(&args.machine_id).await
             }
             #[cfg(feature = "full")]
-            Command::StoreCopy(args) => run_store_copy(args).await,
+            Command::StoreCopy(_) => Err(store_copy_refused()),
             #[cfg(feature = "full")]
             Command::AuthMoveDrill(args) => run_auth_move_drill(args).await,
             #[cfg(feature = "full")]
@@ -518,16 +506,18 @@ fn show_machine_identity(args: IdentityArgs) -> anyhow::Result<()> {
 }
 
 #[cfg(feature = "full")]
-fn machine_database_url(
-    database: Option<String>,
-    postgres: Option<String>,
-    root: &Path,
-) -> anyhow::Result<String> {
-    match database.or(postgres) {
-        Some(url) => Ok(url),
-        None => crate::config::compat::existing_sqlite_url(root)?
-            .context("--database-url is required when no existing SQLite database is selected"),
+fn machine_database_url(database: Option<String>, root: &Path) -> anyhow::Result<String> {
+    if let Some(url) = database {
+        return Ok(url);
     }
+    // Never choose another database than the one this host still names.
+    let postgres = crate::config::compat::env_name("MATRIX_POSTGRES_URL", "COWBOY_POSTGRES_URL");
+    anyhow::ensure!(
+        std::env::var_os(postgres).is_none(),
+        "{postgres} is no longer supported: Matrix runs on SQLite only, use --database-url"
+    );
+    crate::config::compat::existing_sqlite_url(root)?
+        .context("--database-url is required when no existing SQLite database is selected")
 }
 
 #[cfg(feature = "full")]
@@ -545,7 +535,7 @@ async fn enroll_machine(args: MachineEnrollArgs) -> anyhow::Result<()> {
             )
             .await;
     }
-    let database_url = machine_database_url(args.database_url, args.postgres_url, &args.data_dir)?;
+    let database_url = machine_database_url(args.database_url, &args.data_dir)?;
     let store =
         crate::store::Store::connect(&database_url, args.data_dir.join("artifacts")).await?;
     store.migrate().await?;
@@ -600,15 +590,11 @@ async fn run_auth_move_drill(args: AuthMoveDrillArgs) -> anyhow::Result<()> {
 }
 
 #[cfg(feature = "full")]
-async fn run_store_copy(args: StoreCopyArgs) -> anyhow::Result<()> {
-    let report = crate::store::postgres_to_sqlite(
-        &args.source,
-        &args.destination,
-        args.data_dir.join("artifacts"),
+pub fn store_copy_refused() -> anyhow::Error {
+    anyhow::anyhow!(
+        "store-copy is no longer supported and nothing was copied: Matrix runs on SQLite only; \
+         the last source with this copy and its tests is commit 0c4f3f375"
     )
-    .await?;
-    println!("{}", serde_json::to_string_pretty(&report)?);
-    Ok(())
 }
 
 async fn register_computer(args: RegisterArgs) -> anyhow::Result<()> {

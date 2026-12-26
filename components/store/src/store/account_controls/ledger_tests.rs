@@ -28,6 +28,8 @@ use crate::{
     },
 };
 
+mod settle_tests;
+
 const FREE: &str = "free";
 const HELD: &str = "held";
 
@@ -713,24 +715,8 @@ async fn after_a_ledger_that_could_not_be_read_only_a_person_opens_the_accounts(
     }
     let next = main_store(dir).await;
     next.locate_holds(Some(home(dir))).await.unwrap();
-    let person = || next.holds_never_moved(home(dir));
-    person().await.unwrap();
-    assert_eq!(next.holds_place().await, DomainPlace::Main);
-    assert!(free_in_main(&next, FREE).await);
-    assert!(signal(&next, FREE).await.unwrap());
-    // Nothing is in doubt now, and a person cannot undo a move with it.
-    person().await.unwrap_err();
-    let ledger = open(dir);
-    next.connect_holds(&ledger).await.unwrap();
-    move_out(&next, &ledger, dir).await.unwrap();
-    person().await.unwrap_err();
-    let mark = Some("unreadable");
-    next.set_moved_mark::<HoldTables>(mark).await.unwrap();
-    let refused = person().await.unwrap_err().to_string();
-    assert!(
-        refused.contains("the Home ledger has the holds"),
-        "{refused}"
-    );
+    // Nobody but a person ends the doubt. See `settle_tests`.
+    assert!(next.holds_doubt().await.unwrap().is_some());
 }
 
 /// In the same process: the ledger can be read again, and it has no holds.

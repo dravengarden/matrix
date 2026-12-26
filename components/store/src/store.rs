@@ -94,7 +94,7 @@ pub use in_flight_prompts::{
     apply_mutation_to_state, apply_op_to_state, encode_persisted_in_flight_state,
     parse_persisted_in_flight_state, persisted_in_flight_key,
 };
-pub use ledger_place::{DomainPlace, LedgerUnavailable};
+pub use ledger_place::{DomainPlace, Keep, LedgerUnavailable};
 pub mod colocated_binding;
 pub mod colocated_recovery;
 pub mod managed_calls;
@@ -176,7 +176,7 @@ pub use restored_resets::ResetNotice;
 mod retired_ci;
 pub use restore::{
     AutomationTurnEvidence, RestoreHistory, RestoreIndexRow, RestoreTail, StartupSession,
-    TranscriptUnavailable,
+    TranscriptUnavailable, holds_session,
 };
 mod sqlite;
 pub mod task_notifications;

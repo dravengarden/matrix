@@ -1,6 +1,9 @@
 //! Private host transport. This router is never merged into the TCP router.
 
-use super::home_domains::{Domain, HomeDomains, Target};
+use super::home_domains::{
+    Domain, HomeDomains, Target,
+    doubts::{self, Doubt},
+};
 use super::session_actor::service::runs::{Begin, Request as SessionRequest, SessionMoves};
 use super::transcript_moves::{Request as TranscriptRequest, TranscriptMoves};
 use super::*;
@@ -278,14 +281,67 @@ type Domains = Option<Arc<HomeDomains>>;
 
 const NO_HOME: (StatusCode, &str) = (StatusCode::CONFLICT, "no Home is open");
 
-async fn home_domains(Extension(domains): Extension<Domains>) -> Response {
+async fn home_domains(
+    State(state): State<Arc<AppState>>,
+    Extension(domains): Extension<Domains>,
+) -> Response {
     let Some(domains) = domains else {
-        return NO_HOME.into_response();
+        return without_home(&state).await;
     };
     match domains.status().await {
         Ok(status) => no_store_json(StatusCode::OK, status),
         Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, format!("{error:#}")).into_response(),
     }
+}
+
+/// What a person has to settle also while no Home is open.
+async fn without_home(state: &AppState) -> Response {
+    let doubts = match &state.store {
+        Some(store) => doubts::shown(store).await,
+        None => Ok(serde_json::Map::new()),
+    };
+    match doubts {
+        Ok(doubts) if doubts.is_empty() => NO_HOME.into_response(),
+        Ok(doubts) => {
+            let shown = serde_json::json!({"schema": 1, "home": "closed", "domains": doubts});
+            no_store_json(StatusCode::OK, shown)
+        }
+        Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, format!("{error:#}")).into_response(),
+    }
+}
+
+/// Say which store is right about the holds or the Machines. Both are unavailable until
+/// then, and this works without an open Home.
+async fn settle_doubt(
+    state: Arc<AppState>,
+    grant: Arc<Grant>,
+    doubt: Doubt,
+    request: DomainMove,
+) -> Response {
+    if !grant.current() {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    tracing::info!(actor = ?grant.actor(), ?doubt, to = ?request.to, "local Operator settles a doubt");
+    match doubts::settle(state, doubt, request.to, request.accept).await {
+        Ok(()) => no_store_json(StatusCode::OK, serde_json::json!({"settled": true})),
+        Err(error) => (StatusCode::CONFLICT, format!("{error:#}")).into_response(),
+    }
+}
+
+async fn settle_holds(
+    State(state): State<Arc<AppState>>,
+    Extension(grant): Extension<Arc<Grant>>,
+    Json(request): Json<DomainMove>,
+) -> Response {
+    settle_doubt(state, grant, Doubt::Holds, request).await
+}
+
+async fn settle_machines(
+    State(state): State<Arc<AppState>>,
+    Extension(grant): Extension<Arc<Grant>>,
+    Json(request): Json<DomainMove>,
+) -> Response {
+    settle_doubt(state, grant, Doubt::Machines, request).await
 }
 
 #[derive(Deserialize)]
@@ -299,6 +355,7 @@ struct DomainMove {
 /// Move one domain into the Home ledger, or back to its first place. Nothing
 /// else moves one. A repeat after a lost answer is safe.
 async fn move_domain(
+    state: State<Arc<AppState>>,
     Extension(domains): Extension<Domains>,
     Extension(grant): Extension<Arc<Grant>>,
     Path(domain): Path<Domain>,
@@ -318,7 +375,7 @@ async fn move_domain(
     match moved {
         Err(_) => (StatusCode::CONFLICT, "another move is running").into_response(),
         Ok(Err(error)) => (StatusCode::CONFLICT, format!("{error:#}")).into_response(),
-        Ok(Ok(())) => home_domains(Extension(Some(domains))).await,
+        Ok(Ok(())) => home_domains(state, Extension(Some(domains))).await,
     }
 }
 
@@ -796,6 +853,8 @@ fn router(
         )
         .route("/v1/home-domains", get(home_domains))
         .route("/v1/home-domains/{domain}/move", post(move_domain))
+        .route("/v1/home-domains/holds/move", post(settle_holds))
+        .route("/v1/home-domains/machines/move", post(settle_machines))
         .route("/v1/deleted-drafts", get(deleted_drafts))
         .route("/v1/deleted-drafts/erase", post(erase_deleted_drafts))
         .route("/v1/transcript-moves", get(transcript_moves))

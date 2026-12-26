@@ -1,7 +1,7 @@
 //! Off-loop Machine liveness, inventory persistence, and independent monotonic
 //! revocation fencing.
 //!
-//! Keeps SQLite/PostgreSQL writes and revocation polls off the WebSocket read
+//! Keeps SQLite writes and revocation polls off the WebSocket read
 //! loop so transient database contention (for example `SQLITE_BUSY` during a
 //! reconnect replay burst) never freezes frame intake or drops a healthy
 //! Machine connection.

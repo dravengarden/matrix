@@ -14,7 +14,7 @@ use crate::server::background_commands::{
     CommandError, StartOutcome, StartParams, leased::tests as made_up, start_command,
 };
 use crate::server::capability_exposure::test_support::OWNER_ID;
-use crate::store::DomainPlace;
+use crate::server::provider_accounts::controls;
 use crate::store::account_controls::test_home;
 use crate::store::fixtures;
 use crate::store::preferences::faults::waiting_at;
@@ -22,6 +22,7 @@ use crate::store::subagents::types::{
     AdmitSubagentStart, AdmitSubagentStartOutcome, SubagentWorkspaceMode,
 };
 use crate::store::workflows::types::AdmitWorkflowOutcome;
+use crate::store::{DomainPlace, Keep};
 
 const SESSIONS: [&str; 3] = ["claude-0", "claude-1", "claude-2"];
 /// Longer than the time between two released sessions.
@@ -232,6 +233,49 @@ async fn a_doubt_about_the_holds_opens_no_account() {
         controller.end(End::Release).await;
         let _ = std::fs::remove_file(&file);
         test_home::empty_ledger(&other);
+    }
+}
+
+/// A person ends the doubt with the side that does not know of the hold, and then with the
+/// other one. Neither lets anything go out, now or after the next start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_choice_between_two_stores_releases_no_account() {
+    for keep in [Keep::Main, Keep::Home] {
+        let directory = tempfile::tempdir().unwrap();
+        let dir = directory.path();
+        let machine = Machine::default();
+        let controller = in_use(dir, &machine).await;
+        let (store, ledger) = (controller.store(), test_home::open(dir));
+        test_home::move_out(&store, &ledger, dir).await.unwrap();
+        hold_account(controller.state(), SESSIONS[0]).await;
+        for session in SESSIONS {
+            controller.submit(session, "second", "second").await;
+        }
+        controller.end(End::Release).await;
+        test_home::forget_the_move(dir);
+
+        let home = test_home::home(dir);
+        let controller = start(dir, &machine, home.clone(), Some(&ledger)).await;
+        let store = controller.store();
+        assert_eq!(store.holds_place().await, DomainPlace::Lost);
+        let shown = store.holds_doubt().await.unwrap().unwrap();
+        let accept = shown["accept"].as_str().unwrap();
+        let accounts = &controller.state().accounts;
+        controls::settle_holds(accounts, keep, accept)
+            .await
+            .unwrap();
+        let launches = machine.launches();
+        quiet(&machine, launches, "sent after the choice").await;
+        controller.end(End::Release).await;
+
+        let controller = start(dir, &machine, home, Some(&ledger)).await;
+        let all = controller.store().account_controls().await.unwrap();
+        assert!(
+            all.iter().all(|one| one.state != AccountState::Ok),
+            "{all:?}"
+        );
+        quiet(&machine, machine.launches(), "sent after the next start").await;
+        controller.end(End::Release).await;
     }
 }
 

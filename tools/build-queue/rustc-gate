@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+# RUSTC_WRAPPER for agent builds. All builds on this host share one memory limit,
+# so the compiles that need more than 2 GB book their memory first: together
+# they stay below locks/budget (in GB). After 45s the oldest waiter reserves
+# its full request against later tickets. Earlier compiles drain normally. A
+# compile larger than the whole budget runs alone. Other crates run as usual. A
+# release build (its own slice, up to 12 GB) books in locks/release: "<GB> <pid>".
+# One compile at a time may always run beside it, so nobody waits for its end.
+# Each compile adds a line to log/rustc.tsv:
+# end, tree, directory, crate, lib|test|bin.., emit, waited ms, ran ms, exit code.
+base=$HOME/worktrees/matrix-agents
+prev= name= out= kind= emit=link unit_key=
+for a in "$@"; do
+  case "$prev" in
+    --crate-name) name=$a ;;
+    --out-dir) out=$a ;;
+    --crate-type) kind=$a ;;
+  esac
+  case "$a" in --test) kind=test ;; --emit=*) emit=${a#--emit=} ;; */main.rs|*/bin/*.rs) name="$name-main" ;; esac
+  # Cargo passes the workspace root library as src/lib.rs. Keep the
+  # actual crate name for incremental directories and measurement logs.
+  case "$a" in src/lib.rs|"$PWD/src/lib.rs") unit_key=@root ;; esac
+  prev=$a
+done
+[ -n "$out" ] || exec "$@"
+case "$emit" in *link*) emit=link ;; *) emit=check ;; esac
+
+# Peak memory in GB, from peaks.tsv. A changed crate can need as much with the results
+# of an earlier compile (runtime: 16), so only two units book less when "warm".
+need=0
+unit_key=${unit_key:-$name}
+case "$unit_key:$kind:$emit" in
+  *:bin:*) ;;
+  matrix_server_runtime:test:link) need=16 ;;
+  matrix_server_runtime:test:check) need=9 ;;
+  matrix_server_runtime:*:link) need=10 ;;
+  matrix_server_runtime:*) need=6 ;;
+  matrix_store:test:link) need=10 ;;
+  @root:test:link) need=8 ;;
+  matrix_store:test:check|matrix_store:*:link|matrix_machine:test:link) need=6 ;;
+  matrix_store:*|@root:*:link|@root:test:check) need=5 ;;
+  @root:*|matrix_machine:*:link|matrix_machine:test:check|matrix_server_agent_api:*:link) need=4 ;;
+  matrix_machine:*|matrix_server_agent_api:*|matrix_server_routes:*|matrix_server_accounts:test:link) need=3 ;;
+esac
+
+if [ "$need" -gt 0 ]; then
+  was=cold last=- inc=
+  for a in "$@"; do case $a in incremental=*|-Cincremental=*) inc=${a#*=} ;; esac; done
+  unit="$base/units/${out//\//_}"
+  mkdir -p "$base/units"
+  if [ -n "$inc" ] && [ -e "$unit.ok" ] && ls -d "$inc/$name"-* >/dev/null 2>&1; then
+    was=warm; read -r last 2>/dev/null <"$unit" || last=-
+  fi
+  case "$was:$unit_key:$kind:$emit" in
+    warm:@root:test:link) need=6 ;;
+    warm:matrix_machine:test:link) need=4 ;;
+  esac
+fi
+
+book="$base/locks/booked"  # one file per compile: <epoch microseconds>-<pid>, holds need and state
+t0=${EPOCHREALTIME/./} me=
+if [ "$need" -gt 0 ]; then
+  mkdir -p "$book" || exit 1
+  me="$book/$t0-$$"
+  trap 'rm -f -- "$me"' EXIT
+  echo "$need wait" >"$book/.$$" && mv -- "$book/.$$" "$me" || exit 1
+  while :; do
+    exec {l}>"$base/locks/booked.lock" || exit 1
+    flock "$l" || exit 1
+    budget=$(<"$base/locks/budget") sum=0 reserve=0 younger=0
+    [[ $budget =~ ^[1-9][0-9]*$ ]] || { echo "invalid or missing memory budget" >&2; exit 1; }
+    if read -r n pid 2>/dev/null <"$base/locks/release" && grep -qa controller-release "/proc/$pid/cmdline" 2>/dev/null; then
+      budget=$((budget - n))
+    fi
+    for f in "$book"/*; do
+      if ! grep -qa rustc-gate "/proc/${f##*-}/cmdline" 2>/dev/null; then rm -f -- "$f"; continue; fi
+      read -r n state 2>/dev/null <"$f" || continue
+      if [[ $state == run ]]; then
+        sum=$((sum + n))
+        # Files sort by arrival. Even a continuous stream of newer jobs
+        # cannot take the head's space once older running tickets drain.
+        (( reserve == 0 )) || younger=$((younger + n))
+      elif [[ $f < $me && $reserve == 0 ]]; then
+        w=${f##*/}
+        [ $((${EPOCHREALTIME/./} - ${w%-*})) -lt 45000000 ] || reserve=$n
+      fi
+    done
+    if (( reserve == 0 || younger + need + reserve <= budget )) && { [ "$sum" = 0 ] || [ $((sum + need)) -le "$budget" ]; }; then
+      echo "$need run" >"$me" || exit 1
+      exec {l}>&-
+      break
+    fi
+    exec {l}>&-
+    sleep 0.5
+  done
+fi
+t1=${EPOCHREALTIME/./}
+# A compile that waits here keeps the job Cargo gave it, which would leave the
+# running one a single thread. So a booked compile does not ask Cargo for more.
+[ "$need" = 0 ] || unset CARGO_MAKEFLAGS MAKEFLAGS MFLAGS
+# Beside a booked compile: its real peak memory, one line per compile in peaks.tsv:
+# end, tree, crate, kind, emit, booked GB, warm|cold, peak MB, seconds, peak MB of
+# the last good compile of this unit (or -). "warm": there was one since this is
+# logged, and its incremental state is there. Changes no booking.
+if [ "$need" -gt 0 ]; then
+  start=${t1%??????}
+  (
+    pid= max=0 s0=$SECONDS t=${PWD#$base/trees/}
+    for i in 1 2 3 4 5 6; do
+      read -r kids <"/proc/$$/task/$$/children" || true
+      for k in $kids; do
+        read -r c 2>/dev/null <"/proc/$k/comm" && case $c in rustc|clippy-driver) pid=$k ;; esac
+      done
+      [ -z "$pid" ] || break
+      sleep 0.2
+    done
+    [ -n "$pid" ] || exit 0
+    while [ -r "/proc/$pid/status" ]; do
+      v=
+      while read -r key val _; do [ "$key" != VmHWM: ] || { v=$val; break; }; done 2>/dev/null <"/proc/$pid/status"
+      [ -n "$v" ] || break
+      [ "$v" -le "$max" ] || max=$v
+      sleep 0.5
+    done
+    end=${EPOCHREALTIME%.*}
+    sleep 1
+    [ "$(stat -c %Y "$unit.ok" 2>/dev/null || echo 0)" -lt "$start" ] || echo "$((max / 1024))" >"$unit"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$end" "${t%%/*}" "$name" "$kind" "$emit" \
+      "$need" "$was" "$((max / 1024))" "$((SECONDS - s0 - 1))" "$last" >>"$base/log/peaks.tsv"
+  ) </dev/null >/dev/null 2>&1 &
+fi
+"$@"
+rc=$?
+[ "$need" = 0 ] || [ "$rc" != 0 ] || : >"$unit.ok"
+t2=${EPOCHREALTIME/./}
+tree=${PWD#"$base/trees/"}
+out=${out##*/target/}
+printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$((t2 / 1000000))" "${tree%%/*}" "$out" "$name" \
+  "$kind" "$emit" "$(((t1 - t0) / 1000))" "$(((t2 - t1) / 1000))" "$rc" 2>/dev/null >>"$base/log/rustc.tsv" || true
+exit "$rc"

@@ -58,7 +58,7 @@ export class ActorTestHarness<TState> {
       state: structuredClone(options.initialState),
     };
   }
-  get snapshot() {
+  get snapshot(): ActorSnapshot<TState> {
     return structuredClone(this.current);
   }
   get log(): readonly LogEntry[] {
@@ -76,7 +76,11 @@ export class ActorTestHarness<TState> {
   get resources(): readonly ResourceBinding[] {
     return structuredClone([...this.bindings.values()]);
   }
-  get budget() {
+  get budget(): {
+    readonly dailyCapMinor: number;
+    readonly reservedMinor: number;
+    readonly settledMinor: number;
+  } {
     return {
       dailyCapMinor: this.cap,
       reservedMinor: this.held,
@@ -89,7 +93,7 @@ export class ActorTestHarness<TState> {
     for (const change of changes) {
       if (change.type === "release") {
         const old = staged.get(change.resourceId);
-        if (!old || old.released)
+        if (old === undefined || old.released)
           throw new ActorSdkValidationError(
             "resourceId",
             "identify an unreleased binding",
@@ -112,7 +116,7 @@ export class ActorTestHarness<TState> {
       }
       const b = change.binding;
       const old = staged.get(b.resourceId);
-      if (old && !old.released && old.expiresAtMs > this.now)
+      if (old !== undefined && !old.released && old.expiresAtMs > this.now)
         throw new ActorSdkValidationError(
           "resourceId",
           "be released or expired before replacement",
@@ -138,7 +142,7 @@ export class ActorTestHarness<TState> {
     if (actorId !== this.current.actorId)
       throw new ActorSdkValidationError("actorId", "match the harness actor", actorId);
     const prior = this.seen.get(opId);
-    if (prior) {
+    if (prior !== undefined) {
       if (request !== prior.request)
         throw new ActorSdkValidationError("opId", "replay the identical payload", opId);
       return { opId, version: prior.version, replay: true };
@@ -205,13 +209,13 @@ export class ActorTestHarness<TState> {
     return due.sort((a, b) => a.atMs - b.atMs);
   }
   /** Expired bindings remain visible for cleanup until released or replaced. */
-  listUnreleasedResources() {
+  listUnreleasedResources(): ResourceBinding[] {
     return this.resources.filter((b) => !b.released);
   }
 
   private active(effectId: string, generation: number) {
     const record = this.records.get(effectId);
-    if (!record || record.settlement)
+    if (record === undefined || record.settlement !== null)
       throw new ActorSdkValidationError("effectId", "identify an unsettled effect", effectId);
     if (record.attemptGeneration !== generation)
       throw new ActorSdkValidationError(
@@ -238,7 +242,7 @@ export class ActorTestHarness<TState> {
     });
     return generation;
   }
-  workerLost(effectId: string, generation: number) {
+  workerLost(effectId: string, generation: number): void {
     const effect = this.active(effectId, generation);
     if (effect.execution !== "running")
       throw new ActorSdkValidationError("execution", "be running", effect.execution);
@@ -249,7 +253,7 @@ export class ActorTestHarness<TState> {
   }
 
   /** Simulate a Provider proof. Retain the original hold and possible-send history. */
-  reconcileRetry(effectId: string, generation: number, proof: "idempotent" | "not_applied") {
+  reconcileRetry(effectId: string, generation: number, proof: "idempotent" | "not_applied"): void {
     const effect = this.active(effectId, generation);
     if (
       effect.execution !== "worker_lost" ||
@@ -282,7 +286,9 @@ export class ActorTestHarness<TState> {
     else if (effect.execution !== "running" && effect.execution !== "worker_lost")
       throw new ActorSdkValidationError("execution", "have a dispatched attempt", effect.execution);
     const settlement = computeBudgetSettlement(effect.reservedMinor, actualMinor);
-    const reservedDay = this.reservationDays.get(effectId)!;
+    const reservedDay = this.reservationDays.get(effectId);
+    if (reservedDay === undefined)
+      throw new ActorSdkValidationError("effectId", "have a reservation day", effectId);
     const total = (this.spend.get(reservedDay) ?? 0) + actualMinor;
     validateNonnegativeInteger("settledMinor", total);
     this.spend.set(reservedDay, total);
