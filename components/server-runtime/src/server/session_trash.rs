@@ -725,7 +725,9 @@ pub(super) async fn retention_days(
 /// trashed again) meanwhile is never deleted.
 pub async fn retention_pass(state: &Arc<AppState>, now_ms: i64) {
     const DAY_MS: i64 = 86_400_000;
-    if state.hub.every_session_held().is_some() {
+    if state.hub.every_session_held().is_some()
+        || (state.store.as_ref()).is_some_and(|store| store.restored_work_waits())
+    {
         return;
     }
     reap_startup_failures(state, None).await;
