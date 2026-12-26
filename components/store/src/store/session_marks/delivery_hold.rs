@@ -1155,6 +1155,10 @@ mod tests {
                 let url = format!("sqlite://{}?mode=rwc", main(dir).display());
                 let store = Store::connect(&url, dir.join("artifacts")).await.unwrap();
                 store.migrate().await.unwrap();
+                for id in [HUB, ACTOR] {
+                    let session = crate::store::fixtures::session(id);
+                    store.insert_session(&session).await.unwrap();
+                }
                 ends(store).await;
             }
             if ended == "directory" {
@@ -1217,6 +1221,7 @@ mod tests {
                 assert!(reason.contains(main(dir).to_str().unwrap()), "{reason}");
                 assert!(reason.contains("matrix operator session-hold"), "{reason}");
                 assert!(store.restored_work_waits());
+                assert!(!home(dir).exists(), "the next start has to see it as well");
                 ends(store).await;
             }
         }

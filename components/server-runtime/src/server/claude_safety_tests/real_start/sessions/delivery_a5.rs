@@ -368,3 +368,34 @@ fn delivery_a5_after_a_restore_without_a_session_to_hold_the_start_works() {
         }
     });
 }
+
+/// Nothing was restored: the first start with a Home, the ones after it and the one after
+/// a crash hold nothing, and the work of the session waits as before.
+#[test]
+fn delivery_a5_ordinary_starts_in_a_row_hold_nothing() {
+    in_pairs([false, true], |home| {
+        let directory = tempfile::tempdir().unwrap();
+        let (dir, machine) = (directory.path(), Machine::default());
+        signed_in(dir, &machine, true);
+        asleep(dir);
+        let ends = [End::Release, End::Crash, End::Release, End::Release];
+        for (start, end) in ends.into_iter().enumerate() {
+            let case = format!("actor={home} start={start}");
+            process(async {
+                let controller = runs(dir, &machine).await;
+                if home && start == 0 {
+                    shifts(&controller, dir, "home").await;
+                }
+                let store = controller.store();
+                assert!(store.was_never_restored(), "{case}");
+                assert_eq!(store.delivery_hold().await.unwrap(), None, "{case}");
+                assert_eq!(store.every_session_held(), None, "{case}");
+                assert_eq!(controller.hub().delivery_hold(MOVED), None, "{case}");
+                assert_eq!(items(&controller), waiting(), "{case}");
+                nothing_leaves(&machine, 0).await;
+                controller.end(end).await;
+            });
+            gone(dir);
+        }
+    });
+}
