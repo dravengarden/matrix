@@ -1,0 +1,133 @@
+{
+  "actorId": "catalog-views:sample",
+  "initialState": null,
+  "turns": [
+    {
+      "nowMs": 1,
+      "opId": "case-1",
+      "input": {
+        "facts": [
+          {
+            "tag": "compile",
+            "mode": "preview",
+            "files": [
+              {
+                "path": "preferences/about/preference.json",
+                "text": "{\"fields\":{\"usage_order\":[\"a\"]},\"id\":\"about\",\"kind\":\"preferences\",\"version\":1}"
+              }
+            ],
+            "current": [],
+            "originals": [
+              {
+                "key": "preferences/about",
+                "fields": "{\"usage_order\":[\"b\"],\"machine_order\":[\"one\"]}",
+                "dependencies": []
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "compile",
+            "revisions": [
+              {
+                "key": "preferences/about",
+                "revision": "4a98f180a59da6af8d876b9ea33735e4b607eb97e0bc43d3a04aa8dbdad3df67"
+              }
+            ],
+            "impact": [
+              {
+                "key": "preferences/about",
+                "action": "edit",
+                "changes": [
+                  {
+                    "field": "usage_order",
+                    "before": "[\"b\"]",
+                    "after": "[\"a\"]"
+                  }
+                ],
+                "affected": [],
+                "dependencies": null,
+                "effective_revision": "2aa2bd2150be7069ff84f20470c9bcc8d1ce349df7f9f5b1de888b9b5ae8515d"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 2,
+      "opId": "case-2",
+      "input": {
+        "facts": [
+          {
+            "tag": "cards",
+            "rows": [
+              {
+                "kind": "agent",
+                "id": "alpha",
+                "name": "Alpha",
+                "state": "ok",
+                "facts": {
+                  "runtime": "pi",
+                  "backend": "local",
+                  "revision": 1,
+                  "usable": true,
+                  "active": true
+                },
+                "links": [
+                  "runtime:pi"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "cards",
+            "cards": [
+              {
+                "ref": "agent:alpha",
+                "kind": "agent",
+                "name": "Alpha",
+                "state": "ok",
+                "summary": "agent ok",
+                "api_rev": "matrix.card.v1",
+                "facts": {
+                  "runtime": "pi",
+                  "backend": "local",
+                  "revision": 1,
+                  "usable": true
+                },
+                "links": [
+                  "runtime:pi"
+                ],
+                "rev": "9d6325912c4056f2",
+                "view_rev": "f0d3f46d4a8e3a0a",
+                "live_rev": "9e74679fd4e20b5e",
+                "actions": [],
+                "facets": {}
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 3,
+      "opId": "case-3",
+      "input": {
+        "facts": [
+          {}
+        ]
+      },
+      "expect": "refuse"
+    }
+  ]
+}
