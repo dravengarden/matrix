@@ -310,7 +310,7 @@ MCP binding policies decode an agent-scoped placement. The Web shows the
 marker as a boundary.
 
 - Verified-by: test:components/store/src/context_rollover.rs::agent_switched_is_a_context_boundary
-- Verified-by: test:components/store/src/context_rollover.rs::no_marker_literal_outside_the_clear_and_boundary_owners
+- Verified-by: test:tools/source-scans/context_rollover.rs::no_marker_literal_outside_the_clear_and_boundary_owners
 - Verified-by: test:src/core/runtime_reconciliation.rs::agent_switch_after_a_completed_turn_is_not_an_interruption
 - Verified-by: test:components/store/src/store/turn_cache_facts/tests.rs::resume_attribution_compares_turns_of_the_same_agent
 - Verified-by: test:web/src/canonicalTimeline.test.ts::agent_switch_does_not_drop_earlier_history

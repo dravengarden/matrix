@@ -123,6 +123,35 @@ Command-line flags and environment variables are wiring inputs. Where a legacy
 flag overlaps a setting during migration (for example `--max-sessions`), the
 explicit flag still wins and the setting's documentation says so.
 
+### Retired workflows
+
+Startup reports unfinished workflow IDs and unconfirmed children in the
+Controller log. It leaves them alone. Account removal waits for confirmed
+cleanup. Drain these runs on the last workflow-capable release before upgrading.
+If a restore brings one back, check the rollback constraints above first.
+
+1. For a run in the main SQLite Store, open the database read-only with
+   `?mode=ro`. Bind the reported ID in
+   `SELECT parent_session_id FROM workflows WHERE workflow_id = ?`.
+   If WORK moved, the main copy cannot establish ownership. Stop here and
+   reconcile the ledger with the operator responsible for the restore.
+2. With a compatible workflow-capable Controller and Machines, the owner can
+   use `workflows.stop` from that parent session or send
+   `POST /api/sessions/{parent_session_id}/workflows/{workflow_id}/stop`
+   through the authenticated owner API. The retired Controller refuses this
+   action. A `cancelling` response only acknowledges the request.
+3. Read `GET /api/sessions/{parent_session_id}/workflows/{workflow_id}` on the
+   same release. Wait for a terminal workflow and for every child to be
+   `killed` or `failed`. Verify that `workflow.cleanup_state` and every
+   `agents[].cleanup_state` are `confirmed`. If the workflow is already
+   terminal, let the old release reconcile outstanding cleanup.
+4. Check that the next startup no longer reports the ID. WORK still requires
+   empty legacy tables. Closing a run preserves its history.
+
+If rollback is unsafe, the parent is unknown, or cleanup cannot be confirmed,
+leave the hold in place and escalate to the responsible operator. Never infer
+cleanup from a timeout or edit rows by hand.
+
 ## Where a setting belongs
 
 Decide in this order; the first match wins.
@@ -253,9 +282,7 @@ remains available to remove an admission. See the
 | Service | `notifications.delivery` | `true` | live |
 | Service | `projects.picker_hidden` | `[]` | live |
 | Service | `capabilities.commands` | `["antigravity:remote"]` | live |
-| Service | `capabilities.subagents` | `["antigravity:remote"]` | live |
 | Service | `capabilities.swarm` | `[]` | live |
-| Service | `capabilities.workflows` | `[]` | live |
 | Service | `capabilities.code_reads` | `[]` | live |
 | Service | `capabilities.code_extras` | `[]` | live |
 | Service | `capabilities.post_edit_observe` | `[]` | live |
@@ -313,9 +340,8 @@ position to match both. An empty list matches no sessions.
 The operator edits these fleet-wide defaults in the Service configuration.
 The Agent API cannot change the selectors through `configuration.service_set`.
 
-For example, `commands = ["antigravity:remote", "codex:remote"]` also enables
-Matrix background commands for remote Codex sessions when the Machine and
-session permissions support them. Commands, subagents, Swarm and Workflows
+The Service warns and ignores legacy `capabilities.workflows` and
+`capabilities.subagents` settings. Commands and Swarm
 remain unavailable for system, closing, trashed, orchestrated child and
 managed child sessions.
 
@@ -335,9 +361,8 @@ narrow the target's effective policy. It returns `tools_widening_denied`
 for a wider policy.
 
 Continuations and duplicates that inherit settings copy explicit overrides
-and start at revision 0. Existing background commands, subagents, Swarm
-and Workflow records remain readable and stoppable when their capability
-is turned off. Before rolling back to a Controller that predates these keys,
+and start at revision 0. Existing background commands and Swarm records
+remain readable and stoppable when their capability is turned off. Before rolling back to a Controller that predates these keys,
 remove any explicit `[capabilities]` settings and validate the configuration
 with the predecessor's `matrix config check`.
 

@@ -15,18 +15,18 @@
 
 use super::{
     Store,
-    ledger_place::{Stay, main},
+    ledger_place::Stay,
     observed_sql as sql,
     workflows::{
+        Load,
         ledger::{WorkflowTables, load},
-        rules::Load,
     },
 };
-use anyhow::{Context as _, Result};
+use anyhow::Result;
 use tokio::sync::MutexGuard;
 
 use crate::store::account_controls::ReadHold as _;
-use crate::store::provider_accounts::Registry;
+use crate::store::provider_accounts::registry_rows::{RegistryRow, RegistryRows as _};
 
 /// Maximum active durable children (`subagent_sessions` starting/running +
 /// `swarm_members` starting/working) per runtime Machine.
@@ -41,45 +41,6 @@ pub const MAX_TOTAL_DURABLE_CHILDREN_PER_MACHINE: i64 = 32;
 pub enum MachineChildCapRejection {
     ActiveLimit,
     TotalLimit,
-}
-
-/// No-op on SQLite (`BEGIN IMMEDIATE` already serializes write transactions).
-pub async fn lock_target_workflow_cap_sqlite(
-    _tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    _target_machine_id: &str,
-) -> Result<()> {
-    Ok(())
-}
-
-/// SQLite counterpart to [`has_progressing_children_pg`].
-pub async fn has_progressing_children_sqlite(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    runtime_machine_id: &str,
-) -> Result<bool> {
-    let progressing: i64 = sql::query_scalar(
-        "SELECT ( \
-             EXISTS ( \
-                 SELECT 1 FROM subagent_sessions \
-                 WHERE runtime_machine_id = ?1 \
-                   AND (state IN ('starting', 'running') \
-                        OR (state = 'stopping' AND cleanup_state <> 'confirmed')) \
-             ) OR EXISTS ( \
-                 SELECT 1 FROM swarm_members \
-                 WHERE runtime_machine_id = ?1 \
-                   AND (state IN ('starting', 'working') \
-                        OR (state = 'stopping' AND cleanup_state <> 'confirmed')) \
-             ) OR EXISTS ( \
-                 SELECT 1 FROM workflow_agents \
-                 WHERE runtime_machine_id = ?1 \
-                   AND (state IN ('starting', 'running') \
-                        OR (state = 'stopping' AND cleanup_state <> 'confirmed')) \
-             ) \
-         )",
-    )
-    .bind(runtime_machine_id)
-    .fetch_one(&mut **tx)
-    .await?;
-    Ok(progressing != 0)
 }
 
 /// No-op on SQLite (`BEGIN IMMEDIATE` already serializes write transactions).
@@ -102,22 +63,10 @@ pub async fn check_account_active_pg(
     if provider_account_id.is_empty() {
         return Ok(true);
     }
-    let locked = sql::query(
-        "UPDATE provider_account_registries SET revision = revision \
-         WHERE owner_user_id = $1",
-    )
-    .bind(owner_user_id)
-    .execute(&mut **tx)
-    .await?;
-    if locked.rows_affected() != 1 {
+    if !tx.lock_registry(owner_user_id).await? {
         return Ok(false);
     }
-    let raw_registry: String =
-        sql::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id = $1")
-            .bind(owner_user_id)
-            .fetch_one(&mut **tx)
-            .await?;
-    let registry: Registry = serde_json::from_str(&raw_registry)?;
+    let registry = RegistryRow::found(tx.registry_row(owner_user_id).await?)?.registry()?;
     let active = registry
         .accounts
         .iter()
@@ -138,22 +87,10 @@ pub async fn check_account_active_sqlite(
     if provider_account_id.is_empty() {
         return Ok(true);
     }
-    let locked = sql::query(
-        "UPDATE provider_account_registries SET revision = revision \
-         WHERE owner_user_id = $1",
-    )
-    .bind(owner_user_id)
-    .execute(&mut **tx)
-    .await?;
-    if locked.rows_affected() != 1 {
+    if !tx.lock_registry(owner_user_id).await? {
         return Ok(false);
     }
-    let raw_registry: String =
-        sql::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id = $1")
-            .bind(owner_user_id)
-            .fetch_one(&mut **tx)
-            .await?;
-    let registry: Registry = serde_json::from_str(&raw_registry)?;
+    let registry = RegistryRow::found(tx.registry_row(owner_user_id).await?)?.registry()?;
     let active = registry
         .accounts
         .iter()
@@ -253,11 +190,7 @@ pub(in crate::store) struct Admission<'a> {
     workflows: Stay<'a>,
 }
 
-impl<'a> Admission<'a> {
-    pub(in crate::store) fn workflows(&self) -> &Stay<'a> {
-        &self.workflows
-    }
-
+impl Admission<'_> {
     /// The agents of workflows on the Machine, if they are in the ledger.
     pub(in crate::store) async fn moved(&self, machine: &str) -> Result<Option<Load>> {
         let Some(home) = self.workflows.home() else {
@@ -278,39 +211,6 @@ impl Store {
         Ok(Admission {
             _one: self.moved.admissions.lock().await,
             workflows: self.stay::<WorkflowTables>().await?,
-        })
-    }
-
-    /// The children on a Machine that are not agents of a workflow. They stay in
-    /// the main Store. Only true while the `Admission` is held.
-    pub(in crate::store) async fn other_children(
-        &self,
-        _held: &Admission<'_>,
-        machine: &str,
-    ) -> Result<Load> {
-        const COUNT: &str = "SELECT \
-            COUNT(CASE WHEN state IN ('starting', 'running', 'working') THEN 1 END), \
-            COUNT(CASE WHEN NOT (state IN ('killed', 'failed') \
-                AND cleanup_state = 'confirmed') THEN 1 END), \
-            COUNT(CASE WHEN state IN ('starting', 'running', 'working') \
-                OR (state = 'stopping' AND cleanup_state <> 'confirmed') THEN 1 END) \
-            FROM (SELECT state, cleanup_state FROM subagent_sessions WHERE runtime_machine_id = $1 \
-                UNION ALL \
-                SELECT state, cleanup_state FROM swarm_members WHERE runtime_machine_id = $1) \
-            AS children";
-        let (active, total, progressing): (i64, i64, i64) = main!(
-            self,
-            db,
-            sql::query_as(COUNT)
-                .bind(machine)
-                .fetch_one(&db.pool)
-                .await
-                .context("count the children on a Machine")?
-        );
-        Ok(Load {
-            active,
-            total,
-            progressing: progressing > 0,
         })
     }
 }

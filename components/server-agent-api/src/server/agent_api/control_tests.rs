@@ -131,6 +131,71 @@ async fn slow_admitted_writer_survives_the_short_submission_reply() {
     );
 }
 
+const SERVER: &str = include_str!("../../../../server/src/server.rs");
+
+/// The one place between two texts. It fails when either is gone or not unique, so a
+/// move of the code cannot blind the test.
+fn between<'a>(source: &'a str, start: &str, end: &str) -> &'a str {
+    let mut parts = source.split(start);
+    let (Some(_), Some(rest), None) = (parts.next(), parts.next(), parts.next()) else {
+        panic!("not exactly one {start:?} in the source");
+    };
+    let (part, _) = rest
+        .split_once(end)
+        .unwrap_or_else(|| panic!("no {end:?} after {start:?}"));
+    part
+}
+
+fn merged(source: &str) -> BTreeSet<String> {
+    let pattern = regex::Regex::new(r"\.merge\(([a-z_:]+)\(").unwrap();
+    let found = pattern.captures_iter(source);
+    found.map(|m| m[1].to_owned()).collect()
+}
+
+/// What the public listener serves: `application_routes` and what `serve_axum` adds.
+fn application_router(server: &str) -> String {
+    let own = between(server, "\nfn application_routes(", "\n}\n");
+    let serve = between(server, "\nasync fn serve_axum(", "\n}\n");
+    let rest = between(serve, "    let app = ", "    let listener =");
+    assert!(
+        rest.starts_with("application_routes("),
+        "serve_axum has another base"
+    );
+    for (part, known) in [
+        (own, "blueprints::routes"),
+        (own, "matrix_server_routes::session_routes"),
+        (rest, "product_auth_router"),
+        (rest, "home_admission_http::routes"),
+    ] {
+        assert!(merged(part).contains(known), "{known} is not in its part");
+    }
+    format!("{own}{rest}")
+}
+
+#[test]
+fn a_router_added_to_either_part_of_the_server_is_seen() {
+    for place in [
+        "        .merge(blueprints::routes(mirror))\n",
+        "        .merge(product_auth_router(auth_state))\n",
+    ] {
+        assert_eq!(SERVER.matches(place).count(), 1, "{place}");
+        let more = SERVER.replace(
+            place,
+            &format!("{place}        .merge(unlisted::routes())\n"),
+        );
+        let (before, after) = (application_router(SERVER), application_router(&more));
+        let after = merged(&after);
+        let new: Vec<_> = after.difference(&merged(&before)).cloned().collect();
+        assert_eq!(new, ["unlisted::routes"]);
+    }
+}
+
+#[test]
+#[should_panic(expected = "fn application_routes(")]
+fn a_moved_route_function_is_no_empty_set() {
+    application_router(&SERVER.replace("fn application_routes(", "fn other_routes("));
+}
+
 #[test]
 fn product_api_and_commands_must_be_covered_or_have_an_owned_exception() {
     let mut coverage: Value = serde_json::from_str(include_str!(
@@ -167,13 +232,7 @@ fn product_api_and_commands_must_be_covered_or_have_an_owned_exception() {
             .insert("agents::routes".into(), json!("agents.list"))
             .is_none()
     );
-    let app = include_str!("../../../../server/src/server.rs")
-        .split("    let app = Router::new()")
-        .nth(1)
-        .unwrap()
-        .split("    let listener =")
-        .next()
-        .unwrap();
+    let app = application_router(SERVER);
     // The route table is split across domain crates so Axum monomorphization
     // compiles off the critical path; serve_axum merges them with layers.
     let server = &format!(
@@ -203,10 +262,8 @@ fn product_api_and_commands_must_be_covered_or_have_an_owned_exception() {
         .captures_iter(core)
         .map(|m| m[1].to_owned())
         .collect();
-    let pattern = regex::Regex::new(r"\.merge\(([a-z_:]+)\(").unwrap();
-    let merges: BTreeSet<_> = pattern
-        .captures_iter(server)
-        .map(|m| m[1].to_owned())
+    let merges: BTreeSet<_> = merged(server)
+        .into_iter()
         .filter(|name| {
             !name.starts_with("routes::")
                 && !name.starts_with("matrix_server_routes::")
@@ -647,7 +704,7 @@ async fn delegate_copies_effective_agent_tools_capabilities_and_mcp_before_prepa
     // A legacy enable cannot be carried into a non-Antigravity delegate, and a
     // Claude planner has no Swarm to pass on.
     assert!(!expected.commands && !expected.swarm && expected.code_extras);
-    assert!(!expected.subagents && !expected.workflows && !expected.code_reads);
+    assert!(!expected.code_reads);
     assert_eq!(
         hub.setting(&format!("{SESSION_CAPABILITIES_PREFIX}{}", target.id))
             .unwrap()["revision"],
@@ -2406,9 +2463,7 @@ async fn claude_placement_writes_refused_at_both_layers() {
             | "capabilities.commands"
             | "capabilities.post_edit_inject"
             | "capabilities.post_edit_observe"
-            | "capabilities.subagents"
             | "capabilities.swarm"
-            | "capabilities.workflows"
             | "delegation.codex_min_remaining_percent"
             | "delegation.sol_max_active_per_parent"
             | "diagnostics.signal_digest_enabled"

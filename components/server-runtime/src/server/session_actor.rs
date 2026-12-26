@@ -49,6 +49,7 @@ pub mod service;
 mod shown;
 mod timers;
 pub mod transfers;
+pub mod widgets;
 
 const PREFIX: &str = "session:";
 /// A client that could not deliver a prompt saves it as a draft, whose message
@@ -94,6 +95,8 @@ pub enum Command {
     Change(Box<changing::Brought>),
     /// The session comes from the Hub, or goes back to it.
     Move(Box<import::Move>),
+    /// After the global widget move, in this session’s own commit.
+    Widget(Box<widgets::Write>),
     /// What work done for the session wants of it.
     Work {
         command: ToSession,
@@ -149,6 +152,7 @@ pub struct Known {
     /// None while the Hub decides about this session.
     generation: Option<u64>,
     messages: Vec<String>,
+    widget_at: Option<i64>,
     /// The request was taken before, and whether it waits.
     request: Option<bool>,
     /// Of every item, if the command asks for them.
@@ -350,6 +354,10 @@ pub(crate) fn view(session: &str, generation: Option<u64>, state: &State) -> Act
         untouched: (state.untouched.iter())
             .flat_map(|draft| draft.left_as.iter().cloned())
             .collect(),
+        sought: (state.untouched.iter())
+            .filter(|draft| draft.sought)
+            .flat_map(|draft| draft.left_as.iter().cloned())
+            .collect(),
     }
 }
 
@@ -376,6 +384,7 @@ impl RustActor for SessionActor {
         let id = session(call.actor)?;
         if let ActorInput::Command(
             Command::Decide { .. }
+            | Command::Widget(_)
             | Command::Work { .. }
             | Command::Supervise { .. }
             | Command::Change(_),
@@ -388,12 +397,29 @@ impl RustActor for SessionActor {
             prompts_held: prompts_held(db, &self.payer(id))?,
             brings_hold: false,
             messages: Vec::new(),
+            widget_at: None,
             request: None,
             texts: shown::Texts::new(),
             ended: false,
             work: inbox::Rows::default(),
             transfer: transfers::Known::default(),
         };
+        if let ActorInput::Command(Command::Widget(write)) = input {
+            write.check(db)?;
+            // Clear advances the generation without reading any of the old documents.
+            if !matches!(write.action, widgets::Action::Clear) {
+                crate::store::session_widgets::home::check_documents(db, &self.cas, id)?;
+            }
+            if let widgets::Action::Deliver { cmid, .. } = &write.action {
+                // Submit and a saved recovery draft claim the same original ID.
+                let taken = rows::command(db, id, ClientId::Message(cmid))?.is_some()
+                    || rows::used(db, id, cmid, Use::Ever)?;
+                known.messages.extend(taken.then(|| cmid.clone()));
+                let record = crate::store::session_widgets::home::interaction(db, id, cmid)?
+                    .context("missing widget click")?;
+                known.widget_at = Some(record.created_at_ms);
+            }
+        }
         if let ActorInput::Command(Command::Show) = input {
             known.texts = shown::texts(db, &self.cas, id)?;
         }
@@ -510,6 +536,7 @@ impl RustActor for SessionActor {
             );
         }
         match input {
+            ActorInput::Command(Command::Widget(write)) => self.widget(call, state, *write, known),
             ActorInput::Command(Command::Begin {
                 identity,
                 status,
@@ -716,7 +743,7 @@ async fn asked<B: PoolBackend, E: ActorPackExecutor>(
 }
 
 /// Who asks. What names nobody counts as the host's.
-fn source(command: &Command) -> Source {
+pub(super) fn source(command: &Command) -> Source {
     let Command::Decide { rule, .. } = command else {
         return Source::Host;
     };
@@ -792,7 +819,7 @@ pub(super) fn read_projection(
     Ok((view(id, Some(generation), &state), rows))
 }
 
-fn load(state: Option<Value>) -> Result<State> {
+pub(super) fn load(state: Option<Value>) -> Result<State> {
     let state = state.context("the session has no state")?;
     Ok(snapshot::decode::<Session>(&serde_json::to_vec(&state)?)?)
 }
@@ -874,6 +901,11 @@ struct Turn<'a> {
 impl Turn<'_> {
     /// What the rules cannot know: the message IDs of the attempts.
     fn may_be(&self, rule: &Rule) -> Result<()> {
+        if let Rule::SendDraft { id, by, .. } = rule
+            && id.starts_with(widgets::HELD)
+        {
+            ensure!(by.is_owner(), Refused(Refusal::Controlled));
+        }
         // Only the Controller names a message as a notice, or as that of a call.
         let own_words = match rule {
             Rule::Submit { managed: true, .. } => false,

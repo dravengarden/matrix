@@ -17,6 +17,9 @@ const STATE: &str = "moved_purge::forget_state, in the same commit";
 /// and send its first prompt twice. `moved_purge::birth` takes the digests of the
 /// request and the plan out of it. The IDs stay, and nothing removes them.
 const BIRTH: &str = "the key stays for ever, so that it works only once, without its digests";
+// Stop receipts remain authoritative after a session purge. A later
+// revocation check still needs the recorded stop and agent evidence.
+const STOP: &str = "retained revocation evidence, as in the main Store";
 const KEPT: &str = "stays, as in the main Store";
 
 /// Tables of domains that are not in `DOMAINS`, and what removes their rows, or why they
@@ -26,6 +29,8 @@ const OTHERS: &[(&str, &str)] = &[
         "core_acknowledgements_seen",
         "forget_acknowledgements_of_purged_sessions",
     ),
+    ("core_account_registry_provider_account_agent_stops", STOP),
+    ("core_account_registry_provider_account_stops", STOP),
     ("core_birth_keys", BIRTH),
     ("core_by_session_places", "by_session::forget"),
     ("core_calls_approvals", WORK),
@@ -71,18 +76,6 @@ const OTHERS: &[(&str, &str)] = &[
     ("core_transcript_sessions", TRANSCRIPT),
     ("core_transcript_skipped", TRANSCRIPT),
     ("core_watches_rows", WORK),
-    (
-        "core_widgets_clicks",
-        "nothing writes it before its move brings the entry",
-    ),
-    (
-        "core_widgets_documents",
-        "nothing writes it before its move brings the entry",
-    ),
-    (
-        "core_widgets_sessions",
-        "nothing writes it before its move brings the entry",
-    ),
     ("core_workflows_agents", WORK),
     ("core_workflows_runs", WORK),
 ];
@@ -223,6 +216,19 @@ mod tests {
             .map(|(table, _)| (*table).to_owned())
             .collect();
         assert_eq!(found, others);
+    }
+
+    #[test]
+    fn registry_retains_only_its_two_stop_tables_with_session_columns() {
+        use crate::{actor_ledger::CoreTables, store::provider_accounts::home::Tables};
+        let db = Connection::open_in_memory().unwrap();
+        for step in Tables::STEPS {
+            db.execute_batch(step).unwrap();
+        }
+        reached(&db, Tables::NAME, false).unwrap();
+        db.execute_batch("CREATE TABLE core_account_registry_extra(session_id TEXT)")
+            .unwrap();
+        assert!(reached(&db, Tables::NAME, false).is_err());
     }
 
     #[test]

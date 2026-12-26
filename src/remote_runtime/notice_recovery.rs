@@ -15,10 +15,14 @@ use crate::agent_model::{CALL_NOTICE_PREFIX, NoticeKind, is_runtime_ledger_notic
 use crate::core::{NoticeRequeueRequest, UndeliveredRequeue};
 use crate::store::NoticeDeliveryState;
 
+mod acknowledged;
 mod epoch;
 #[cfg(test)]
 mod of_actors_tests;
+#[cfg(test)]
+mod superseded_tests;
 mod teardown;
+pub(super) use acknowledged::{settle_rejected_steer, take_acked_command};
 use teardown::{aborted_for_actor, strip_prompt_preamble_and_text};
 pub(super) use teardown::{
     is_ambiguous_prompt_rejection, park_ambiguous_prompt_command,
@@ -78,106 +82,6 @@ pub(super) fn clear_acked_command(shared: &Shared, command_id: &str) {
     shared.attempted_sends.lock().remove(command_id);
     shared.retransmitted_sends.lock().remove(command_id);
     shared.fenced_commands.lock().remove(command_id);
-}
-
-/// Validate session ownership, park-if-ambiguous, remove from `pending`, clear
-/// steering waiters + tracking sets, and reconcile idle guard ONLY if a live
-/// replacement worker epoch superseded the prompt's bound epoch.
-/// Returns `None` when `command_id` belongs to a different session.
-pub(super) fn take_acked_command(
-    shared: &Shared,
-    session_id: &str,
-    command_id: &str,
-    accepted: bool,
-    reason: Option<&str>,
-) -> Option<(Option<CoreCommand>, bool)> {
-    let was_retransmitted = shared.retransmitted_sends.lock().contains(command_id);
-    let ambiguous_entry = {
-        let pending = shared.pending.lock();
-        if pending.get(command_id).is_some_and(|command| {
-            command
-                .session_id()
-                .is_some_and(|expected| expected != session_id)
-        }) {
-            tracing::warn!(%command_id, "ignoring mismatched Machine command acknowledgement");
-            return None;
-        }
-        let cmd = pending.get(command_id);
-        let version = pending.version(command_id);
-        if !accepted && is_ambiguous_prompt_rejection(cmd, was_retransmitted, reason) {
-            version.and_then(|v| cmd.cloned().map(|c| (v, c)))
-        } else {
-            None
-        }
-    };
-    if let Some((version, cmd)) = ambiguous_entry {
-        let message = reason
-            .unwrap_or("prompt delivery across worker change is unresolved; retained as draft");
-        let replacement = replacement_worker_superseded_epoch(shared, session_id, &cmd);
-        park_and_retire_ambiguous_pending(
-            shared,
-            session_id,
-            command_id,
-            version,
-            cmd.clone(),
-            message,
-            replacement.as_ref(),
-        );
-        return Some((Some(cmd), true));
-    }
-    let command = shared.pending.lock().remove(command_id);
-    if !accepted
-        && let Some(CoreCommand::Steer { cmid, .. } | CoreCommand::CancelTurn { cmid, .. }) =
-            &command
-    {
-        // A first handoff's negative ACK (or a never-attempted pre-write
-        // denial) proves no delivery. Reconnect clears sent but preserves
-        // attempted_sends: a new refusal cannot settle an older attempt.
-        let refused = if matches!(&command, Some(CoreCommand::Steer { .. })) && !was_retransmitted {
-            let sent = shared.sent.lock().contains(command_id);
-            let attempted = shared.attempted_sends.lock().contains(command_id);
-            !attempted || sent
-        } else {
-            false
-        };
-        settle_rejected_steer(shared, session_id, cmid, refused);
-    }
-    if (!accepted || reason == Some("duplicate"))
-        && matches!(command, Some(CoreCommand::CancelAcpTerminal { .. }))
-        && let Some(waiter) = shared
-            .steering
-            .lock()
-            .remove(&(session_id.to_owned(), command_id.to_owned()))
-    {
-        let _ = waiter.send(if accepted { "unknown" } else { "not_delivered" }.into());
-    }
-    clear_acked_command(shared, command_id);
-    Some((command, false))
-}
-
-pub(super) fn settle_rejected_steer(
-    shared: &Shared,
-    session_id: &str,
-    cmid: &str,
-    definitive: bool,
-) {
-    let waiter = shared
-        .steering
-        .lock()
-        .remove(&(session_id.to_owned(), cmid.to_owned()));
-    if definitive {
-        shared.hub.disarm_pending_echo(session_id, cmid);
-    }
-    if let Some(waiter) = waiter {
-        let _ = waiter.send(
-            if definitive {
-                "not_delivered"
-            } else {
-                "unknown"
-            }
-            .into(),
-        );
-    }
 }
 
 pub(super) fn resolve_steering_update(shared: &Shared, session_id: &str, event: &RuntimeEvent) {
@@ -654,11 +558,6 @@ pub(super) async fn canonical_notice_payload(
             .subagent_notice(session_id, cmid)
             .await?
             .map(|n| (n.state, n.notice_text)),
-        // Swarm wakes are subagent turns now. No ledger holds this kind.
-        Some(NoticeKind::Workflow) => store
-            .workflow_notice(session_id, cmid)
-            .await?
-            .map(|n| (n.state, n.notice_text)),
         Some(NoticeKind::Peer) => store
             .peer_notice(session_id, cmid)
             .await?
@@ -667,11 +566,11 @@ pub(super) async fn canonical_notice_payload(
             .approval_notice(session_id, cmid)
             .await?
             .map(|n| (n.ledger.state, n.ledger.notice_text)),
+        Some(NoticeKind::Workflow) => store.legacy_workflow_notice(session_id, cmid).await?,
         Some(NoticeKind::Call | NoticeKind::Swarm) | None => None,
     };
     if NoticeKind::from_cmid(cmid).is_some_and(|kind| kind != NoticeKind::Call) {
         return Ok(stored.and_then(|(state, text)| {
-            // A workflow notice still awaiting Target sync is not deliverable.
             (!matches!(
                 state,
                 NoticeDeliveryState::Consumed | NoticeDeliveryState::PendingSync
@@ -905,6 +804,8 @@ pub(super) async fn settle_undelivered_notice(
                 false,
             )
         };
+    let (session, cmid) = (pending.session_id.clone(), pending.cmid.clone());
+    let command = expected_command_id.clone();
     apply_validated_undelivered_requeue(
         &shared.hub,
         pending,
@@ -915,6 +816,9 @@ pub(super) async fn settle_undelivered_notice(
         receipt_key,
     )
     .await?;
+    if let Some(command) = command {
+        teardown::retire_settled_notice(shared, &session, &cmid, &command);
+    }
     Ok(())
 }
 
@@ -1292,7 +1196,7 @@ fn snapshot_pre_recovery_pending(
     session_id: &str,
 ) -> (
     HashMap<String, u64>,
-    Vec<(String, Vec<serde_json::Value>, String)>,
+    Vec<(String, String, Vec<serde_json::Value>, String)>,
     Vec<(String, Vec<serde_json::Value>, Option<String>)>,
 ) {
     let pending = shared.pending.lock();
@@ -1315,7 +1219,7 @@ fn snapshot_pre_recovery_pending(
                 .as_deref()
                 .filter(|id| is_runtime_ledger_notice_cmid(id))
             {
-                notices.push((text, cleaned, cid.to_owned()));
+                notices.push((key.clone(), text, cleaned, cid.to_owned()));
             } else {
                 others.push((text, cleaned, cmid.clone()));
             }

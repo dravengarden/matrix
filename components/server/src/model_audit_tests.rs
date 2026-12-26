@@ -163,6 +163,119 @@ fn the_audit_names_both_stores_and_a_start() {
 }
 
 #[tokio::test]
+async fn audit_calls_follow_the_work_generation_without_finishing_a_move() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    std::fs::create_dir(&home).unwrap();
+    let url = format!("sqlite://{}", root.path().join("main.sqlite3").display());
+    let serving = Store::connect(&url, root.path().join("artifacts"))
+        .await
+        .unwrap();
+    serving.migrate().await.unwrap();
+    let main = sqlx::SqlitePool::connect(&url).await.unwrap();
+    let ledger = sqlx::SqlitePool::connect(&format!(
+        "sqlite://{}?mode=rwc",
+        home.join("home.sqlite3").display()
+    ))
+    .await
+    .unwrap();
+    let args = CompletedCallsArgs {
+        stores: StoresArgs {
+            database_url: url,
+            home,
+        },
+        since_ms: 0,
+        after: None,
+        limit: 20,
+    };
+    let work = ["calls", "tasks", "workflows", "watches", "notices"];
+    sqlx::raw_sql(
+        "CREATE TABLE core_calls_moved(generation TEXT);
+         CREATE TABLE core_tasks_moved(generation TEXT);
+         CREATE TABLE core_workflows_moved(generation TEXT);
+         CREATE TABLE core_watches_moved(generation TEXT);
+         CREATE TABLE core_notices_moved(generation TEXT);",
+    )
+    .execute(&ledger)
+    .await
+    .unwrap();
+    for name in work {
+        sqlx::query(
+            "INSERT INTO agent_api_operations
+             (owner_user_id,parent_session_id,operation_id,request_hash,created_at_ms)
+             VALUES ('matrix.moved','',?,'moving:g',0)",
+        )
+        .bind(name)
+        .execute(&main)
+        .await
+        .unwrap();
+    }
+    // Stopped before the ledger commit.
+    assert!(completed_calls(&args).await.is_err());
+    sqlx::query(
+        r#"CREATE TABLE core_calls_records AS SELECT 1 admission_order,'c' call,'p' parent,
+        'r' request,'{}' request_document,'s' child,'completed' state,1 revision,
+        '{"provider":"example","created_at_ms":1}' document,'' document_sha256,
+        NULL owner_turn,0 dismissed,0 told,NULL owner,0 clear_generation,0 read"#,
+    )
+    .execute(&ledger)
+    .await
+    .unwrap();
+    let moved = async || {
+        sqlx::raw_sql(
+            "INSERT INTO core_calls_moved VALUES ('g');
+         INSERT INTO core_tasks_moved VALUES ('g');
+         INSERT INTO core_workflows_moved VALUES ('g');
+         INSERT INTO core_watches_moved VALUES ('g');
+         INSERT INTO core_notices_moved VALUES ('g');",
+        )
+        .execute(&ledger)
+        .await
+        .unwrap();
+    };
+    moved().await;
+    // Stopped after the ledger commit. Only a writer may finish it.
+    assert!(completed_calls(&args).await.is_err());
+    let change = async |mark: &str| {
+        sqlx::query(
+            "UPDATE agent_api_operations SET request_hash=? WHERE owner_user_id='matrix.moved'",
+        )
+        .bind(mark)
+        .execute(&main)
+        .await
+        .unwrap()
+        .rows_affected()
+    };
+    assert_eq!(change("moved:g").await, 5);
+    assert_eq!(
+        completed_calls(&args).await.unwrap()["calls"][0]["provider"],
+        "example"
+    );
+    change("moved:older").await;
+    assert!(completed_calls(&args).await.is_err());
+    change("moving:g").await;
+    assert!(completed_calls(&args).await.is_err());
+    sqlx::raw_sql(
+        "DELETE FROM core_calls_moved;
+         DELETE FROM core_tasks_moved;
+         DELETE FROM core_workflows_moved;
+         DELETE FROM core_watches_moved;
+         DELETE FROM core_notices_moved;",
+    )
+    .execute(&ledger)
+    .await
+    .unwrap();
+    assert!(completed_calls(&args).await.is_err());
+    sqlx::query("DELETE FROM agent_api_operations WHERE owner_user_id='matrix.moved'")
+        .execute(&main)
+        .await
+        .unwrap();
+    assert_eq!(completed_calls(&args).await.unwrap()["calls"], json!([]));
+    moved().await;
+    assert!(completed_calls(&args).await.is_err(), "older Main");
+}
+
+#[tokio::test]
 async fn audit_events_follow_moves_and_returns_at_each_commit() -> anyhow::Result<()> {
     use crate::store::fixtures::{SqliteWriteLatch, TranscriptHome, session};
     use matrix_server_runtime::transcript::import::{Pace, Returning};

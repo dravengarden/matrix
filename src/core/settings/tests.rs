@@ -59,14 +59,14 @@ fn only_the_retained_keys_are_available_as_session_settings() {
             retained.push(key);
         }
     }
-    assert_eq!(retained.len(), 39);
+    assert_eq!(retained.len(), 40);
     for name in settings_keys::examples() {
         assert_eq!(RetainedKey::from_prefix(&name), None);
     }
     assert_eq!(RetainedKey::from_prefix(""), None);
-    let keys: [RetainedKey; 39] = retained.try_into().unwrap();
+    let keys: [RetainedKey; 40] = retained.try_into().unwrap();
     let id = "old:session";
-    assert_eq!(hub.retained_settings(id, keys), [const { None }; 39]);
+    assert_eq!(hub.retained_settings(id, keys), [const { None }; 40]);
     let mut expected = Values::new();
     for key in keys {
         let prefix = key.prefix();
@@ -83,7 +83,7 @@ fn only_the_retained_keys_are_available_as_session_settings() {
         hub.load_settings(expected.clone().into_iter().collect());
         let original = keys.map(|key| expected.get(&format!("{}{id}", key.prefix())).cloned());
         assert_eq!(hub.retained_settings(id, keys), original);
-        assert_eq!(hub.retained_settings("missing", keys), [const { None }; 39]);
+        assert_eq!(hub.retained_settings("missing", keys), [const { None }; 40]);
     }
     assert_eq!(hub.full_snapshot_read_counts(), reads);
 }

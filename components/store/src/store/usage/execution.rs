@@ -15,9 +15,11 @@ impl Store {
         account: &str,
         machine: Option<&str>,
     ) -> Result<()> {
-        self.sqlite()
-            .set_usage_execution_machine(account, machine)
-            .await
+        let db = self.sqlite();
+        match db.usage_writer()? {
+            Some(ledger) => super::home::access::set_execution(ledger, account, machine).await,
+            None => db.set_usage_execution_machine(account, machine).await,
+        }
     }
 }
 
@@ -25,7 +27,7 @@ impl SqliteStorage {
     async fn usage_execution_machines(&self) -> Result<BTreeMap<String, String>> {
         let rows: Vec<(String, String)> =
             sql::query_as("SELECT account, machine_id FROM usage_execution_machines")
-                .fetch_all(&self.pool)
+                .fetch_all(&self.usage_pool()?)
                 .await?;
         Ok(rows.into_iter().collect())
     }

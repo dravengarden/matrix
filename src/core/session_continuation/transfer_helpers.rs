@@ -333,7 +333,7 @@ fn pending_lists_equal(a: &[QueuedMessage], b: &[QueuedMessage]) -> bool {
 }
 
 /// Copies of `drafts`, none of which anything else decides about now.
-pub(super) fn plan_fork_draft_copies(
+pub fn plan_fork_draft_copies(
     drafts: Vec<QueuedMessage>,
     source_id: &str,
     mover: &DeliveryOrigin,

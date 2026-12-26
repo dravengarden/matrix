@@ -87,8 +87,6 @@ impl SqliteStorage {
             crate::store::session_lineage::seal_lineage_on_clear_sqlite(&mut tx, session_id, now)
                 .await?;
             crate::store::transcripts::note_clear(&mut tx, session_id, now).await?;
-            crate::store::turn_cache_facts::project_missing_for_session_sqlite(&mut tx, session_id)
-                .await?;
             sql::query("DELETE FROM events WHERE session_id = ?1")
                 .bind(session_id)
                 .execute(&mut *tx)
@@ -294,13 +292,12 @@ async fn clear_work(
     calls_before_ms: i64,
     now: i64,
 ) -> Result<()> {
-    use crate::store::{background_commands, managed_calls, notices, workflows};
+    use crate::store::{background_commands, managed_calls, notices};
     if notices::note_work_clear(tx, session, calls_before_ms, now).await? {
         return Ok(());
     }
     managed_calls::clear_calls_on_transcript_clear_sqlite(tx, session, calls_before_ms).await?;
-    background_commands::clear_on_transcript_clear_sqlite(tx, session, now).await?;
-    workflows::clear_on_transcript_clear_sqlite(tx, session, now).await
+    background_commands::clear_on_transcript_clear_sqlite(tx, session, now).await
 }
 
 #[cfg(test)]

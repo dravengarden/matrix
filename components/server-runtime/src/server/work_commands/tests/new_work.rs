@@ -10,7 +10,6 @@ use crate::{
         },
         background_commands::{AdmitBackgroundCommandOutcome, BackgroundCommandState},
         session_fence::HAS_MOVED,
-        workflows::{AdmitWorkflowOutcome, WorkflowState},
     },
 };
 
@@ -36,7 +35,7 @@ enum Got {
     Left,
 }
 
-const KINDS: [&str; 4] = ["bg", "w", "c", "p"];
+const KINDS: [&str; 3] = ["bg", "c", "p"];
 
 /// Ask for the work `n` of this kind, for the `time`th time.
 async fn ask(store: &Store, kind: &str, n: usize, time: usize) -> Result<Got> {
@@ -67,17 +66,6 @@ async fn ask(store: &Store, kind: &str, n: usize, time: usize) -> Result<Got> {
                     assert_eq!(code, "session_unavailable");
                     Got::No
                 }
-            }
-        }
-        "w" => {
-            let mut new = workflow(&id, "a", 30);
-            new.operation_id = operation;
-            match store.admit_workflow(new).await? {
-                AdmitWorkflowOutcome::Admitted(_) => Got::New,
-                AdmitWorkflowOutcome::IdempotentReplay(_) => Got::Before,
-                AdmitWorkflowOutcome::ParentMissingOrTrashed => Got::No,
-                AdmitWorkflowOutcome::ParentHasMoved => Got::Left,
-                other => panic!("{other:?}"),
             }
         }
         "c" => {
@@ -126,7 +114,6 @@ impl Moved {
     async fn open(&self, kind: &str) -> i64 {
         self.count(match kind {
             "bg" => "SELECT count(*) FROM core_tasks_commands WHERE active=1",
-            "w" => "SELECT count(*) FROM core_workflows_runs WHERE held=1",
             "c" => "SELECT count(*) FROM core_calls_records WHERE active=1",
             _ => "SELECT count(*) FROM core_watches_rows",
         })
@@ -187,8 +174,6 @@ async fn new_work_needs_the_word_of_its_session() {
     }
     let told = moved.count("SELECT count(*) FROM core_notices_rows").await;
     assert_eq!(told, 0, "the caller knows it already");
-    let run = moved.store.get_workflow_by_id("a-w-1-0").await.unwrap();
-    assert_eq!(run.unwrap().state, WorkflowState::Failed);
     moved.stop().await;
 }
 
@@ -223,18 +208,6 @@ async fn a_lost_answer_records_nothing_twice() {
                         let command = command.unwrap();
                         assert_eq!(command.state, BackgroundCommandState::Starting, "{case}");
                         end(&moved.store, &id).await;
-                    }
-                    "w" => {
-                        let sql = "UPDATE core_workflows_runs SET held=0";
-                        let ledger = moved.home.service.ledger().await.unwrap();
-                        let class = crate::actor_ledger::WriteClass::Control;
-                        ledger
-                            .core::<crate::store::workflows::ledger::WorkflowTables, _>(
-                                class,
-                                move |tx| Ok(tx.execute(sql, [])?),
-                            )
-                            .await
-                            .unwrap();
                     }
                     _ => {}
                 }
@@ -287,15 +260,8 @@ async fn a_session_that_left_begins_nothing_in_the_main_store() {
     assert!(store.managed_call("a", "a-c-1-0").await.unwrap().is_none());
     let begun = store.background_command_by_id("a-bg-1-0").await.unwrap();
     assert!(begun.is_none());
-    assert!(store.get_workflow_by_id("a-w-1-0").await.unwrap().is_none());
     // A repeat finds the first one.
-    for kind in ["bg", "w"] {
-        assert_eq!(
-            ask(&store, kind, 0, 1).await.unwrap(),
-            Got::Before,
-            "{kind}"
-        );
-    }
+    assert_eq!(ask(&store, "bg", 0, 1).await.unwrap(), Got::Before);
     let end = SettleBackgroundCommand {
         command_id: "a-bg-0-0".into(),
         state: Ended::Completed,

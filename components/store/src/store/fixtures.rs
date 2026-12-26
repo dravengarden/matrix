@@ -199,6 +199,24 @@ impl Store {
         query.fetch_all(&db.pool).await.unwrap()
     }
 
+    /// Where the facts of turns are.
+    #[must_use]
+    pub fn facts_pool(&self) -> &sqlx::SqlitePool {
+        self.eval_ledger().unwrap().writer()
+    }
+
+    /// The same as [`Self::texts`], of the facts.
+    pub async fn fact_texts(&self, query: &str) -> Vec<String> {
+        let query = super::observed_sql::query_scalar::<sqlx::Sqlite, _>(query);
+        query.fetch_all(self.facts_pool()).await.unwrap()
+    }
+
+    /// Change the facts.
+    pub async fn execute_facts(&self, statement: &str) {
+        let query = super::observed_sql::query(statement);
+        query.execute(self.facts_pool()).await.unwrap();
+    }
+
     /// Take the transcript of `id` away to a ledger this process does not
     /// have, or bring it back.
     pub async fn hide_transcript(&self, id: &str, hidden: bool) -> anyhow::Result<()> {
@@ -726,71 +744,6 @@ pub fn managed_call_in(record: &Record, state: State, now_ms: i64) -> Record {
     next
 }
 
-/// A script of this session on `host-b` whose agents run on `host-a`.
-#[must_use]
-pub fn workflow(id: &str, parent: &str, now_ms: i64) -> super::workflows::types::AdmitWorkflow {
-    super::workflows::types::AdmitWorkflow {
-        workflow_id: id.into(),
-        run_incarnation: format!("run-{id}"),
-        parent_session_id: parent.into(),
-        owner_user_id: String::new(),
-        provider_account_id: String::new(),
-        runtime_machine_id: "host-a".into(),
-        target_machine_id: "host-b".into(),
-        operation_id: format!("op-{id}"),
-        args_hash: "hash".into(),
-        description: "what it does".into(),
-        cwd: "/tmp".into(),
-        script_path: None,
-        admitted_mode_rev: 2,
-        parent_cutoff_seq: 3,
-        trajectory_snapshot_json: "[1]".into(),
-        definitions_json: "{\"a\":1}".into(),
-        sync_wait_reserved: false,
-        sync_wait_owner: None,
-        sync_wait_lease_until_ms: None,
-        deadline_ms: now_ms + 99,
-        now_ms,
-    }
-}
-
-/// An agent of [`workflow`] whose first turn answers `rpc`.
-#[must_use]
-pub fn workflow_agent(
-    id: &str,
-    of: &super::workflows::types::AdmitWorkflow,
-    rpc: &str,
-    now_ms: i64,
-) -> super::workflows::types::AdmitWorkflowAgentRun {
-    super::workflows::types::AdmitWorkflowAgentRun {
-        agent_id: id.into(),
-        workflow_id: of.workflow_id.clone(),
-        parent_session_id: of.parent_session_id.clone(),
-        session_id: format!("child-{id}"),
-        owner_user_id: String::new(),
-        provider_account_id: String::new(),
-        runtime_machine_id: of.runtime_machine_id.clone(),
-        target_machine_id: of.target_machine_id.clone(),
-        create_rpc_id: format!("create-{id}"),
-        rpc_id: rpc.into(),
-        phase_name: None,
-        role: Some("reader".into()),
-        type_name: "t".into(),
-        workspace_mode: super::workflows::types::WorkflowAgentWorkspaceMode::Inherit,
-        workspace_path: "/w".into(),
-        branch_name: None,
-        model: "m".into(),
-        enable_write_tools: false,
-        enable_mcp_tools: false,
-        system_prompt: None,
-        single_shot: false,
-        turn_token: format!("token-{id}"),
-        schema_json: None,
-        now_ms,
-    }
-}
-
-/// Model a previous request whose connection has not finished rolling back.
 /// Opening a new connection can itself wait for the writer, so warm the pool
 /// first. A deferred snapshot upgrade fails immediately during this interval.
 #[cfg(test)]

@@ -28,9 +28,7 @@ capabilities.code_reads
 capabilities.commands
 capabilities.post_edit_inject
 capabilities.post_edit_observe
-capabilities.subagents
 capabilities.swarm
-capabilities.workflows
 delegation.codex_min_remaining_percent
 delegation.sol_max_active_per_parent
 diagnostics.signal_digest_enabled

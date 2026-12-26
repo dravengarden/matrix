@@ -258,6 +258,7 @@ async fn clear_and_purge_contract(store: &crate::store::Store) {
         for operation in ["clear", "purge"] {
             let id = format!("evt-{label}-{operation}");
             store.insert_session(&session(&id)).await.unwrap();
+            let before = store.eval_health_counts(0).await.unwrap().rows;
             let events = [
                 Envelope {
                     session_id: id.clone(),
@@ -283,8 +284,8 @@ async fn clear_and_purge_contract(store: &crate::store::Store) {
                 .upsert_event_batch(&events, &HashMap::from([(id.clone(), 2)]))
                 .await
                 .unwrap();
-            let ids = store.eval_ledger_session_ids().await.unwrap();
-            assert!(!ids.contains(&id));
+            let projected = store.eval_health_counts(0).await.unwrap().rows;
+            assert_eq!(projected, before);
             if operation == "clear" {
                 store
                     .clear_conversation(&id, 0, None, None, None)
@@ -295,8 +296,8 @@ async fn clear_and_purge_contract(store: &crate::store::Store) {
                 store.delete_session(&id).await.unwrap();
                 assert_eq!(store.purge_deleted(-1).await.unwrap(), 1);
             }
-            let ids = store.eval_ledger_session_ids().await.unwrap();
-            assert_eq!(ids.contains(&id), mode.enabled());
+            let projected = store.eval_health_counts(0).await.unwrap().rows;
+            assert_eq!(projected > before, mode.enabled());
         }
         let counts = store.eval_health_counts(0).await.unwrap();
         if mode.enabled() {

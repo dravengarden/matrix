@@ -33,7 +33,7 @@ pub(in crate::store) struct Case<D: SessionDomain> {
 }
 
 /// The next process.
-pub(super) async fn start(dir: &Path) -> (Store, Ledger) {
+pub(in crate::store) async fn start(dir: &Path) -> (Store, Ledger) {
     let url = format!("sqlite://{}/main.sqlite?mode=rwc", dir.display());
     let store = Store::connect(&url, dir.join("artifacts")).await.unwrap();
     store.migrate().await.unwrap();
@@ -49,7 +49,7 @@ pub(super) async fn start(dir: &Path) -> (Store, Ledger) {
     (store, ledger)
 }
 
-pub(super) async fn fill<D: SessionDomain>(case: &Case<D>, store: &Store, session: &str) {
+pub(in crate::store) async fn fill<D: SessionDomain>(case: &Case<D>, store: &Store, session: &str) {
     store.insert_session(&example(session)).await.unwrap();
     (case.main)(store, session).await.unwrap();
 }
@@ -70,7 +70,7 @@ pub(in crate::store) async fn move_there<D: SessionDomain>(
 }
 
 /// The rows of the side that answers.
-pub(super) async fn kept<D: SessionDomain>(store: &Store, session: &str) -> D::Rows {
+pub(in crate::store) async fn kept<D: SessionDomain>(store: &Store, session: &str) -> D::Rows {
     let stay = store.sessions_stay().await;
     let here = stay.side_of::<D>(session).await.unwrap();
     let (ledger, pool) = store.by_session::<D>().unwrap();
