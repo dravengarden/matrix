@@ -747,7 +747,7 @@ pub(super) fn bound_to_former_worker(
     else {
         return false;
     };
-    if shared.superseded_notices.lock().contains(command_id) {
+    if shared.pending.lock().was_superseded(command_id) {
         return true;
     }
     let workers = shared.workers.lock();
@@ -774,24 +774,18 @@ fn is_another_worker(worker: &WorkerSnapshot, bound: &str) -> bool {
 /// Remember the notices that were written for a worker before this one: it may be gone
 /// again when the Machine answers.
 fn note_superseded_notices(shared: &Shared, worker: &WorkerSnapshot) {
-    let pending = shared.pending.lock();
+    let mut pending = shared.pending.lock();
     let attempted = shared.attempted_sends.lock();
-    let mut superseded = shared.superseded_notices.lock();
-    superseded.retain(|key| pending.contains_key(key));
-    for (key, command) in pending.iter() {
-        if let CoreCommand::Prompt {
+    pending.note_superseded(|key, command| {
+        matches!(command, CoreCommand::Prompt {
             session_id,
             expected_worker_epoch: Some(bound),
             ..
-        } = command
-            && *session_id == worker.session_id
+        } if *session_id == worker.session_id
             && attempted.contains(key)
             && is_notice(command)
-            && is_another_worker(worker, bound)
-        {
-            superseded.insert(key.clone());
-        }
-    }
+            && is_another_worker(worker, bound))
+    });
 }
 
 /// What became of the notice of this command is stored: nothing waits for it any more.
