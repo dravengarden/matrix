@@ -23,6 +23,9 @@ DEST = Path("components/ledger")
 SRC = STORE / "src"
 OUT = DEST / "src"
 OLD = "actor_ledger"
+BATCH = SRC / "session_commits.rs"
+PURGE = SRC / "store/session_lineage/purge_list.rs"
+
 
 
 def require(ok, detail):
@@ -234,10 +237,23 @@ def callers():
         replace(path, block, f"tx.with_tables::<{target}, _>(|tx| {{" + body + "\n})")
 
 
+def grouped_calls():
+    if BATCH.exists():
+        replace(BATCH, "    let rows = tx.of::<SessionTables>();\n", "")
+        replace(BATCH, "take(&rows, session, report, commit.at_ms)?",
+                "tx.with_tables::<SessionTables, _>(|rows| take(rows, session, report, commit.at_ms))?")
+    if PURGE.exists():
+        replace(PURGE, "D::forget(&tx.of::<D>(), session)?;",
+                "tx.with_tables::<D, _>(|rows| D::forget(rows, session))?;")
+        replace(PURGE, "(domain.forget)(&tx.of::<SessionTables>(), session)?;",
+                "tx.with_tables::<SessionTables, _>(|rows| (domain.forget)(rows, session))?;")
+
+
 def separate():
     host = registration()
     binding = observer()
     callers()
+    grouped_calls()
     (SRC / "ledger/mod.rs").write_text("pub use matrix_ledger::ledger::*;\npub(crate) mod readers;\n\n" +
                                        binding + "\n" + host + "\n")
 
@@ -251,6 +267,10 @@ def check():
     require('matrix-ledger' in Path("justfile").read_text(), "test graph missing ledger")
     subprocess.run(["sha256sum", "--check", "../ledger/schema.sha256"], cwd=OUT / OLD, check=True)
     require(len((OUT / "ledger/api.txt").read_text().splitlines()) <= 300, "review ledger API")
+    for source in SRC.rglob("*.rs"):
+        text = source.read_text()
+        require(".of::<" not in text and "LocalCas::reader(" not in text,
+                f"unconverted ledger caller in {source}")
     print("SQL", hashes(OUT / OLD))
 
 
@@ -288,6 +308,7 @@ def transform():
              *(SRC / "store" / name for name in (
                  "ledger_place.rs", "ledger_place/together_back.rs", "runtime_incidents/with_rows.rs",
                  "transcripts.rs"))]
+    files.extend(p for p in (BATCH, PURGE) if p.exists())
     if (SRC / OLD).exists():
         files.append(SRC / OLD / "records/tests.rs")
     subprocess.run(["rustfmt", "--edition", "2024", "--config", "skip_children=true", *files],
@@ -310,6 +331,10 @@ def stage():
         "digest.rs", "lib.rs", "ledger_format.rs", "ledger_registration.rs", "file_origin.rs",
         "store/ledger_place.rs", "store/ledger_place/together_back.rs", "store/transcripts.rs",
         "store/runtime_incidents/with_rows.rs"))
+    # New callers need a reviewed scoped equivalent before the move.
+    for source in SRC.rglob("*.rs"):
+        if any(token in source.read_text() for token in (".of::<", "LocalCas::reader(")):
+            paths.append(str(source))
     original = {Path(p) for p in git("ls-files", "-z", "--", *paths).split("\0") if p}
     before = hashes(SRC / OLD)
     scratch = subprocess.check_output(["bash", "tools/gate-tmpdir.sh"], text=True).strip()
