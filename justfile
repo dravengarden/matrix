@@ -1948,3 +1948,12 @@ query-benchmark-check:
     bun x --no-install biome format tools/query-benchmark.ts tools/query-benchmark_test.ts
     bun x --no-install tsc --ignoreConfig --noEmit --target esnext --module preserve --types bun --allowJs --allowImportingTsExtensions --strict --skipLibCheck tools/query-benchmark_test.ts
     bun test --timeout 60000 tools/query-benchmark_test.ts
+
+# Offline, unsigned Pack gate. Requires just install and bash contract/install.sh once.
+pack-gate directory="actors/pack-example" stored="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    scratch=$(bash tools/gate-tmpdir.sh)
+    work=$(mktemp -d -p "$scratch")
+    trap 'rm -rf -- "$work"' EXIT
+    timeout 5s bun tools/pack-gate/gate.ts {{quote(directory)}} "$work" {{quote(stored)}}
