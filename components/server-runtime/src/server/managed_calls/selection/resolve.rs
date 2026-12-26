@@ -1231,8 +1231,11 @@ mod tests {
         let previous = json!({"model":"gpt-6.3-astra","effort":"medium"});
         let requested = json!({"model":"gpt-6.3-astra","effort":"high"});
         for (id, prior) in [("initial", None), ("escalation", Some(&previous))] {
-            with_context(&profile(), |mut ctx| {
-                ctx.previous = prior;
+            with_context(&profile(), |ctx| {
+                let ctx = Context {
+                    previous: prior,
+                    ..ctx
+                };
                 let result = resolve_with_route(&intent(), &ctx, Some(("codex", &requested)));
                 let trace = result["why"]
                     .as_array()
