@@ -2,14 +2,14 @@ use super::*;
 use crate::{
     actor_ledger::{HomeWriter, RecoveryEvidence, Startup},
     store::preferences::{
-        PreferenceChange,
+        PreferenceChange, faults,
         rows::{self, Domain, PreferenceTables},
         rules::Authority,
         screen_records as screen,
     },
 };
 use serde_json::json;
-use std::{path::Path, process::Command};
+use std::{os::unix::process::ExitStatusExt as _, path::Path, process::Command};
 use tempfile::tempdir;
 
 const OLD: &str = r#"{"scope":"about","revision":3,"values":{"machine_order":["old"]}}"#;
@@ -154,13 +154,39 @@ fn old_copy_and_unmarked_empty_ledger_cannot_claim_a_generation() -> Result<()> 
             revoked: &[],
         },
     )?;
-    assert!(screen::read(&stale.db, "one", &first)?.is_some());
+    let mut retained = Some(returned.clone());
+    let changes = stale.db.total_changes();
+    let head = screen::inspect(&stale.db, "one", retained.as_deref())?;
+    assert_eq!(head.generation, first);
+    assert!(head.active);
+    assert_eq!(head.relation, Relation::BehindOrUnknown);
+    assert!(screen::adopt(&stale.db, "one", &mut retained, Choice::Automatic).is_err());
+    assert!(screen::adopt(&stale.db, "one", &mut retained, Choice::Accept(&second)).is_err());
+    assert_eq!(retained.as_deref(), Some(returned.as_str()));
+    assert!(stale.core(|tx| screen::back(tx, "one", &returned)).is_err());
     assert!(screen::read(&stale.db, "one", &second).is_err());
     assert!(screen::returned(&stale.db, "one", &returned).is_err());
     assert!(
         stale
             .core(|tx| screen::restore(tx, "one", &second))
             .is_err()
+    );
+    screen::adopt(&stale.db, "one", &mut retained, Choice::Accept(&first))?;
+    assert_eq!(stale.db.total_changes(), changes);
+    let accepted = retained.as_deref().unwrap();
+    assert_eq!(
+        screen::read(&stale.db, "one", accepted)?.as_deref(),
+        Some(OLD)
+    );
+    let updated = update(&mut stale, accepted)?;
+    assert!(screen::adopt(&stale.db, "one", &mut retained, Choice::Accept(&first)).is_err());
+    let back = stale.core(|tx| screen::back(tx, "one", &updated))?;
+    screen::returned(&stale.db, "one", &back)?;
+    assert!(
+        rows::facts(&stale.db, "one", "about", None)?
+            .document
+            .unwrap()
+            .contains("new")
     );
     stale
         .db
@@ -265,96 +291,175 @@ fn records_crash_child() -> Result<()> {
         return Ok(());
     };
     let mut home = open(Path::new(&root))?;
-    let step = std::env::var("RECORDS_TEST_STEP")?;
     let generation = std::env::var("RECORDS_TEST_GENERATION")?;
-    let target = step.clone();
     home.db.update_hook(Some(
         move |_: rusqlite::hooks::Action, _: &str, table: &str, _: i64| {
-            if table == target {
-                std::process::exit(73);
-            }
+            faults::hit(table).unwrap();
         },
     ))?;
-    let after = home.core(|tx| {
-        let result = if generation.is_empty() {
-            screen::forward(tx, "one", None)?
-        } else {
-            screen::back(tx, "one", &generation)?
-        };
-        if step == "before-commit" {
-            std::process::exit(73);
+    match std::env::var("RECORDS_TEST_ACTION")?.as_str() {
+        "commit" => {
+            update(&mut home, &generation)?;
         }
-        Ok(result)
-    })?;
-    if step == "after-commit" {
-        std::fs::write(Path::new(&root).join("receipt"), after)?;
-        std::process::exit(73);
+        action => {
+            home.core(|tx| {
+                match action {
+                    "forward" => screen::forward(tx, "one", None)?,
+                    "back" => screen::back(tx, "one", &generation)?,
+                    _ => anyhow::bail!("unexpected action"),
+                };
+                faults::hit("before-commit")
+            })?;
+        }
     }
+    // No receipt or other record of the generation leaves the process.
+    faults::hit("after-commit")?;
     anyhow::bail!("crash point missed")
+}
+
+fn kill(path: &Path, action: &str, retained: Option<&str>, step: &str) -> Result<()> {
+    let status = Command::new(std::env::current_exe()?)
+        .args([
+            "--exact",
+            "actor_ledger::records::tests::records_crash_child",
+        ])
+        .env("RECORDS_TEST_PATH", path)
+        .env("RECORDS_TEST_GENERATION", retained.unwrap_or_default())
+        .env("RECORDS_TEST_ACTION", action)
+        .env(faults::KILL_AT, step)
+        .status()?;
+    assert_eq!(status.signal(), Some(libc::SIGKILL), "{action} {step}");
+    Ok(())
 }
 
 #[test]
 fn interrupted_move_and_return_are_atomic_at_each_write() -> Result<()> {
-    for reverse in [false, true] {
+    for action in ["forward", "back"] {
         for step in [
             "core_records_rows",
             "core_records_history",
             "core_records_heads",
             "core_preferences_documents",
             "before-commit",
-            "after-commit",
         ] {
-            if !reverse && step == "core_preferences_documents" {
+            if action == "forward" && step == "core_preferences_documents" {
                 continue;
             }
             let root = tempdir()?;
             let mut home = seed(root.path())?;
-            let generation = if reverse {
+            let generation = if action == "back" {
                 let first = home.core(|tx| screen::forward(tx, "one", None))?;
-                update(&mut home, &first)?
+                Some(update(&mut home, &first)?)
             } else {
-                String::new()
+                None
             };
             drop(home);
-            let status = Command::new(std::env::current_exe()?)
-                .args([
-                    "--exact",
-                    "actor_ledger::records::tests::records_crash_child",
-                ])
-                .env("RECORDS_TEST_PATH", root.path())
-                .env("RECORDS_TEST_GENERATION", &generation)
-                .env("RECORDS_TEST_STEP", step)
-                .status()?;
-            assert_eq!(status.code(), Some(73), "{reverse} {step}");
+            kill(root.path(), action, generation.as_deref(), step)?;
             let mut home = open(root.path())?;
-            let source = rows::facts(&home.db, "one", "about", None)?
-                .document
-                .unwrap();
-            if step == "after-commit" {
-                let receipt = std::fs::read_to_string(root.path().join("receipt"))?;
-                if reverse {
-                    screen::returned(&home.db, "one", &receipt)?;
-                    assert!(source.contains("new"));
-                } else {
-                    assert_eq!(
-                        screen::read(&home.db, "one", &receipt)?.as_deref(),
-                        Some(OLD)
-                    );
-                }
+            assert_eq!(
+                rows::facts(&home.db, "one", "about", None)?
+                    .document
+                    .as_deref(),
+                Some(OLD)
+            );
+            if let Some(id) = generation {
+                assert!(screen::read(&home.db, "one", &id)?.unwrap().contains("new"));
+                home.core(|tx| screen::back(tx, "one", &id))?;
             } else {
-                assert_eq!(source, OLD);
-                if reverse {
-                    assert!(
-                        screen::read(&home.db, "one", &generation)?
-                            .unwrap()
-                            .contains("new")
-                    );
-                } else {
-                    home.core(|tx| screen::forward(tx, "one", None))?;
-                }
+                home.core(|tx| screen::forward(tx, "one", None))?;
             }
         }
     }
+    Ok(())
+}
+
+#[test]
+fn lost_receipt_after_each_commit_resumes_without_repeating_the_operation() -> Result<()> {
+    let root = tempdir()?;
+    drop(seed(root.path())?);
+    let mut retained: Option<String> = None;
+    for action in ["forward", "commit", "back"] {
+        kill(root.path(), action, retained.as_deref(), "after-commit")?;
+        let mut home = open(root.path())?;
+        let changes = home.db.total_changes();
+        let head = screen::inspect(&home.db, "one", retained.as_deref())?;
+        assert_eq!(head.relation, Relation::Ahead);
+        assert_eq!(head.active, action != "back");
+        assert_eq!(
+            screen::adopt(&home.db, "one", &mut retained, Choice::Automatic)?,
+            head
+        );
+        assert_eq!(
+            screen::inspect(&home.db, "one", retained.as_deref())?.relation,
+            Relation::Same
+        );
+        assert_eq!(home.db.total_changes(), changes);
+        let id = retained.as_deref().unwrap();
+        if action == "back" {
+            screen::returned(&home.db, "one", id)?;
+            let latest = rows::facts(&home.db, "one", "about", None)?.document;
+            assert!(latest.as_ref().unwrap().contains("new"));
+            let again = home.core(|tx| screen::forward(tx, "one", Some(id)))?;
+            assert_eq!(screen::read(&home.db, "one", &again)?, latest);
+        } else {
+            let body = screen::read(&home.db, "one", id)?.unwrap();
+            let value: Value = serde_json::from_str(&body)?;
+            assert_eq!(value["revision"], if action == "forward" { 3 } else { 4 });
+            assert_eq!(
+                value["values"]["machine_order"][0],
+                if action == "forward" { "old" } else { "new" }
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn ancestry_requires_intact_links_and_only_the_first_import_can_start_without_a_witness()
+-> Result<()> {
+    let root = tempdir()?;
+    let mut home = seed(root.path())?;
+    let first = home.core(|tx| screen::forward(tx, "one", None))?;
+    let other = home.core(|tx| screen::forward(tx, "two", None))?;
+    let second = update(&mut home, &first)?;
+    let returned = home.core(|tx| screen::back(tx, "one", &second))?;
+    assert_eq!(
+        screen::inspect(&home.db, "one", Some(&first))?.relation,
+        Relation::Ahead
+    );
+    for unknown in [None, Some(other.as_str())] {
+        assert_eq!(
+            screen::inspect(&home.db, "one", unknown)?.relation,
+            Relation::BehindOrUnknown
+        );
+    }
+    let mut witness = None;
+    assert!(screen::adopt(&home.db, "one", &mut witness, Choice::Automatic).is_err());
+    let chosen = screen::adopt(&home.db, "one", &mut witness, Choice::Accept(&returned))?;
+    assert!(!chosen.active);
+    screen::returned(&home.db, "one", witness.as_deref().unwrap())?;
+    let again = home.core(|tx| screen::forward(tx, "one", Some(&returned)))?;
+    assert_eq!(
+        screen::inspect(&home.db, "one", None)?.relation,
+        Relation::BehindOrUnknown
+    );
+    assert_eq!(
+        screen::inspect(&home.db, "one", Some(&first))?.relation,
+        Relation::Ahead
+    );
+    home.db.execute(
+        "UPDATE core_records_history SET previous=? WHERE generation=?",
+        [&other, &second],
+    )?;
+    assert_eq!(
+        screen::inspect(&home.db, "one", Some(&other))?.relation,
+        Relation::BehindOrUnknown
+    );
+    home.db.execute(
+        "UPDATE core_records_history SET previous=NULL WHERE generation=?",
+        [&again],
+    )?;
+    assert!(screen::inspect(&home.db, "one", None).is_err());
     Ok(())
 }
 
@@ -389,5 +494,46 @@ fn first_screen_proposal_and_shape_pin() -> Result<()> {
             .as_deref(),
         Some(OLD)
     );
+    Ok(())
+}
+
+#[test]
+fn unlinked_history_survives_upgrade_without_claiming_first_import() -> Result<()> {
+    struct Original;
+    impl CoreTables for Original {
+        const NAME: &'static str = Tables::NAME;
+        const STEPS: &'static [&'static str] = &[Tables::STEPS[0]];
+    }
+    let root = tempdir()?;
+    let mut home = open(root.path())?;
+    home.install_core::<Original>()?;
+    let id = crate::digest::hex_sha256(&serde_json::to_vec(&(
+        "screen-preferences",
+        "one",
+        true,
+        "nonce",
+        "[]",
+    ))?);
+    home.core::<Original, _>(|tx| {
+        tx.execute(
+            "INSERT INTO core_records_history VALUES('screen-preferences','one',?,'nonce','[]')",
+            [&id],
+        )?;
+        tx.execute(
+            "INSERT INTO core_records_heads VALUES('screen-preferences','one',1,?)",
+            [&id],
+        )?;
+        Ok(())
+    })?;
+    home.install_core::<Tables>()?;
+    assert_eq!(
+        screen::inspect(&home.db, "one", None)?.relation,
+        Relation::BehindOrUnknown
+    );
+    assert_eq!(
+        screen::inspect(&home.db, "one", Some(&id))?.relation,
+        Relation::Same
+    );
+    assert!(screen::read(&home.db, "one", &id)?.is_none());
     Ok(())
 }
