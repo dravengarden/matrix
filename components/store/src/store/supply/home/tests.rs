@@ -370,6 +370,79 @@ async fn an_older_main_copy_requires_a_fresh_explicit_choice() {
 }
 
 #[tokio::test]
+async fn an_older_ledger_of_the_same_supply_or_portolan_move_requires_another_choice() {
+    use crate::file_origin::{Origins, SNAPSHOT_ID};
+    for part in BOTH {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, _, _) = older_main(dir.path(), part).await;
+        let host = Host::open(&root).await;
+        let file = host.home.join("home.sqlite3");
+        let old = root.join("before-choice.sqlite3");
+        Connection::open(&file)
+            .unwrap()
+            .execute("VACUUM INTO ?", [old.to_str().unwrap()])
+            .unwrap();
+        Connection::open(&old)
+            .unwrap()
+            .pragma_update(None, "application_id", SNAPSHOT_ID)
+            .unwrap();
+        if part == Collection::Portolan {
+            host.db()
+                .execute_batch(
+                    "INSERT INTO portolan_approvals VALUES('spent','u','later','digest')",
+                )
+                .unwrap();
+        }
+        assert!(host.locate(part).await.is_err());
+        assert!(part.connect(&host.store, &host.ledger).await.is_err());
+        let shown = part.doubt(&host.store).await.unwrap().unwrap();
+        part.settle(&host.store, Keep::Home, shown["accept"].as_str().unwrap())
+            .await
+            .unwrap();
+        let chosen = host.read(part).await;
+        if part == Collection::Portolan {
+            assert_eq!(chosen["portolan_approvals"].len(), 2);
+        }
+        drop(host);
+
+        for suffix in ["-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", file.display()));
+        }
+        std::fs::rename(old, &file).unwrap();
+        let home = root.join("home");
+        let origins = Origins::default();
+        origins.locate(home.clone());
+        let evidence = RecoveryEvidence {
+            deleted: &[],
+            revoked: &[],
+        };
+        let restored = HomeWriter::open_observed(
+            &home,
+            10,
+            1024,
+            Startup::Restore { epoch_floor: 1 },
+            evidence,
+            Some(&origins),
+        )
+        .unwrap();
+        drop(restored);
+        let host = Host::open(&root).await;
+        assert!(host.locate(part).await.is_err());
+        assert!(part.connect(&host.store, &host.ledger).await.is_err());
+        assert!(part.read(&host.store).await.is_err());
+        let shown = part.doubt(&host.store).await.unwrap().unwrap();
+        part.settle(&host.store, Keep::Home, shown["accept"].as_str().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(host.read(part).await, chosen);
+        drop(host);
+        let host = Host::open(&root).await;
+        assert_eq!(host.locate(part).await.unwrap(), DomainPlace::Home);
+        assert_eq!(host.read(part).await, chosen);
+    }
+}
+
+#[tokio::test]
 async fn empty_ledger_without_this_generation_is_not_a_completed_return() {
     for part in BOTH {
         let dir = tempfile::tempdir().unwrap();

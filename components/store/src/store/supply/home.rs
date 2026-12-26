@@ -4,18 +4,15 @@
 //!
 //! Before assigning a released format (1030 is provisional) or moving live rows:
 //!
-//! 1. Set COPY_IN_DOUBT on both domains and add nullable `restored INTEGER`
-//!    to both `_moved` tables. Keep REPEATS enabled. A Keep::Home join can
-//!    record spent approval proofs and set capture_gap without changing the
-//!    generation. An older ledger can then allow proof reuse or an automatic
-//!    push. Test that locate and connect detect the restore and that shared
-//!    Home::read and Home::write refuse even an already open ledger. Apply
-//!    the session check from 3dd0efbf7d in ledger_place.rs for all affected
-//!    domains, including holds and machines.
-//! 2. Repeat the Supply predecessor test with the real registry mover. It
+//! - Keep the shared Home::read and Home::write restore checks on every
+//!   transaction, including open ledgers. A Keep::Home join can add spent
+//!   proofs and capture_gap without changing the generation. An earlier
+//!   copy could allow proof reuse or push pending deliveries automatically.
+//! -  Repeat the Supply predecessor test with the real registry mover. It
 //!    must support REPEATS and pair Main's `account_registry = moved:<generation>`
 //!    with the same generation in `core_account_registry_moved` at singleton=1.
 //!    Missing or mismatched evidence must leave Supply in Main.
+//!
 //! Supply settlement checks both foreign keys against Main before recording
 //! a choice. Keep both stores exclusive through confirmation.
 use crate::{
@@ -110,7 +107,7 @@ macro_rules! collection {
                 "_moved(
                     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
                     digest TEXT NOT NULL, at_ms INTEGER NOT NULL,
-                    generation TEXT NOT NULL DEFAULT ''
+                    generation TEXT NOT NULL DEFAULT '', restored INTEGER
                 ) STRICT;"
             )];
         }
@@ -118,6 +115,7 @@ macro_rules! collection {
         impl Domain for $part {
             const FORMAT: u32 = ledger_format::SUPPLY_PORTOLAN;
             const REPEATS: bool = true;
+            const COPY_IN_DOUBT: bool = true;
             const GUARDED: &'static [&'static str] = &[$(Self::TABLES[$index].0),+];
             type Rows = Rows;
 
