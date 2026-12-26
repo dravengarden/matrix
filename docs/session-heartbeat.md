@@ -297,8 +297,7 @@ subagent: dispatch and receive the result in the same call when it finishes
 quickly, and fall back to the notice otherwise.
 
 - `sessions.create` (with `notify:true` and an `initial_prompt`) and
-  `queue.submit` (with `notify:true`) accept `wait_ms_before_async`, following
-  the existing `workflows.start` option of the same name.
+  `queue.submit` (with `notify:true`) accept `wait_ms_before_async`.
 - The action holds the call until the watched turn settles or the wait ends.
   If it settles in time, the receipt carries the result the notice would have
   carried (outcome, stop reason, the last 1,200 characters of the reply, read
