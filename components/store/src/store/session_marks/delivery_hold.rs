@@ -32,7 +32,9 @@ use super::{
     sql,
 };
 use crate::{
-    file_origin::{DataFile, had_ledger, ledger_restored_since, recorded_restore},
+    file_origin::{
+        DataFile, had_ledger, ledger_restored_since, main_precedes_home, recorded_restore,
+    },
     managed_calls::lifecycle::Record,
     model::settings_keys::{
         SESSION_DELIVERY_HOLD_PREFIX, SESSION_PAUSE_REASON_PREFIX, SESSION_QUEUE_PAUSED_PREFIX,
@@ -128,7 +130,7 @@ enum Found {
     Restored(Work),
 }
 
-fn unclear(why: &[&str]) -> String {
+fn unclear(why: &[String]) -> String {
     format!(
         "all sessions are held, because {}. What waits there may have been sent already. \
          Nothing is sent: queues, drafts and timers stay as they are, and new messages are \
@@ -171,19 +173,28 @@ impl Store {
             .map_or((None, None), |it| (it.main, it.ledger));
         let mut why = Vec::new();
         // One in memory has no copy.
-        let main = if db.durable_database_path().is_none() {
-            None
-        } else {
+        let main = if let Some(path) = db.durable_database_path() {
             let main = self.origins.last_restore(DataFile::Main);
             if main.is_none() {
-                why.push("nobody could tell whether the main Store was put back from a copy");
+                let of = (path.to_owned(), home.clone());
+                let first = spawn_blocking(move || main_precedes_home(&of.0, &of.1)).await?;
+                if earlier.is_none() && first.context("look for an earlier start")? {
+                    return Ok(Found::Nothing);
+                }
+                why.push(format!(
+                    "nobody could tell whether the main Store {} was put back from a copy",
+                    path.display()
+                ));
             }
             main.flatten()
+        } else {
+            None
         };
         let known = self.origins.last_restore(DataFile::Ledger);
+        let file = home.join("home.sqlite3");
+        let named = file.display().to_string();
         let looked = spawn_blocking(move || -> Result<_> {
-            let path = home.join("home.sqlite3");
-            if !path.try_exists()? {
+            if !file.try_exists()? {
                 return Ok(if had_ledger(&home)? {
                     None
                 } else {
@@ -191,7 +202,7 @@ impl Store {
                 });
             }
             // The Home may not have opened it yet.
-            let db = rusqlite::Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            let db = rusqlite::Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
             db.busy_timeout(std::time::Duration::from_secs(5))?;
             if let Some(epoch) = known {
                 return Ok(Some((epoch, false)));
@@ -203,12 +214,14 @@ impl Store {
         let ledger = match looked {
             Ok(Some(found)) => found,
             Ok(None) => {
-                why.push("the ledger is gone");
+                why.push(format!("the ledger {named} is gone"));
                 (None, false)
             }
             Err(error) => {
                 tracing::error!(error = %format_args!("{error:#}"), "nobody could tell whether the ledger was restored");
-                why.push("nobody could tell whether the ledger was put back from a copy");
+                why.push(format!(
+                    "nobody could tell whether the ledger {named} was put back from a copy"
+                ));
                 (None, false)
             }
         };
@@ -330,7 +343,7 @@ impl Store {
             tracing::error!(error = %format_args!("{error:#}"), "restored work could not be held one by one");
             let why = format!("nobody can read or note which restore was dealt with ({error:#})");
             Known {
-                unclear: Some(unclear(&[&why])),
+                unclear: Some(unclear(&[why])),
                 work: None,
             }
         });
@@ -976,7 +989,7 @@ mod tests {
         let gone: Damage = |dir| std::fs::remove_file(ledger(dir)).unwrap();
         let unreadable: Damage = |dir| std::fs::write(ledger(dir), "no database").unwrap();
         for (damage, why) in [
-            (gone, "the ledger is gone"),
+            (gone, "home.sqlite3 is gone"),
             (unreadable, "nobody could tell whether the ledger"),
         ] {
             let root = tempfile::tempdir().unwrap();
@@ -1022,7 +1035,7 @@ mod tests {
             let store = looks_with(dir, Some(&floor)).await;
             let held = store.every_session_held().unwrap();
             assert!(held.contains("release the sessions there"), "{held}");
-            assert!(held.contains("the ledger is gone"), "{held}");
+            assert!(held.contains("home.sqlite3 is gone"), "{held}");
             store
         };
         let store = both().await;
@@ -1031,7 +1044,7 @@ mod tests {
         // A person ended the other one, and this one is still there.
         let store = looks_with(dir, Some(&floor)).await;
         let held = store.every_session_held().unwrap();
-        assert!(held.contains("the ledger is gone"), "{held}");
+        assert!(held.contains("home.sqlite3 is gone"), "{held}");
         assert!(!held.contains("release the sessions there"), "{held}");
         ends(store).await;
     }
@@ -1111,6 +1124,102 @@ mod tests {
         assert!(store.was_never_restored());
         assert_eq!(records(dir).0, [None, None]);
         ends(store).await;
+    }
+
+    /// A start on files whose Home may have no directory.
+    async fn begins(dir: &Path) -> Store {
+        let url = format!("sqlite://{}?mode=rwc", main(dir).display());
+        let store = Store::connect(&url, dir.join("artifacts")).await.unwrap();
+        store.observe_origin(home(dir)).await.unwrap();
+        store.migrate().await.unwrap();
+        store
+            .settle_session_marks(Some(home(dir)), None)
+            .await
+            .unwrap();
+        store
+    }
+
+    async fn is_normal(store: &Store) {
+        assert_eq!(store.every_session_held(), None);
+        assert_eq!(store.delivery_hold().await.unwrap(), None);
+        assert!(!store.restored_work_waits());
+    }
+
+    fn main_status(store: &Store) -> Value {
+        store.origins().report()["main"]["status"].clone()
+    }
+
+    /// The first start with a Home makes its directory later. Then nothing can be observed,
+    /// and nothing is there that a restore could have changed.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn delivery_a5_the_first_start_with_a_home_is_a_normal_one() {
+        // Where a process ends before the one that opens the Home.
+        for ended in ["nowhere", "no directory", "directory", "witness", "count"] {
+            let root = tempfile::tempdir().unwrap();
+            let dir = root.path();
+            if ended != "nowhere" {
+                let store = begins(dir).await;
+                assert_eq!(main_status(&store), "unobserved", "{ended}");
+                is_normal(&store).await;
+                ends(store).await;
+            }
+            if !matches!(ended, "nowhere" | "no directory") {
+                std::fs::create_dir(home(dir)).unwrap();
+            }
+            if matches!(ended, "witness" | "count") {
+                let before = dir.join("before");
+                copy(&main(dir), &before);
+                let store = begins(dir).await;
+                assert_eq!(main_status(&store), "introduced", "{ended}");
+                is_normal(&store).await;
+                ends(store).await;
+                if ended == "witness" {
+                    // The witness knows of the start, and the file does not yet.
+                    put_back(&before, &main(dir));
+                    let file = home(dir).join(crate::file_origin::WITNESS);
+                    let witness = std::fs::read(&file).unwrap();
+                    let mut witness: Value = serde_json::from_slice(&witness).unwrap();
+                    let entry = &mut witness["files"]["main"];
+                    let last = entry["last"].take();
+                    assert!(last.is_object(), "{witness}");
+                    witness["files"]["main"]["pending"] = last;
+                    std::fs::write(&file, witness.to_string()).unwrap();
+                }
+            }
+            for _ in 0..2 {
+                let store = start(dir).await;
+                is_normal(&store).await;
+                assert!(store.was_never_restored(), "{ended}");
+                ends(store).await;
+            }
+        }
+    }
+
+    /// Without the directory nobody can tell what happened to a file that was used with one,
+    /// or that is a backup.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn delivery_a5_a_home_that_is_gone_holds_all() {
+        for counted in [true, false] {
+            let root = tempfile::tempdir().unwrap();
+            let dir = root.path();
+            if counted {
+                ends(start(dir).await).await;
+                std::fs::rename(home(dir), dir.join("not mounted")).unwrap();
+            } else {
+                ends(begins(dir).await).await;
+                let db = rusqlite::Connection::open(main(dir)).unwrap();
+                db.pragma_update(None, "application_id", crate::file_origin::SNAPSHOT_ID)
+                    .unwrap();
+            }
+            for _ in 0..2 {
+                let store = begins(dir).await;
+                let reason = store.every_session_held().expect("it is held");
+                assert!(reason.contains(main(dir).to_str().unwrap()), "{reason}");
+                assert!(reason.contains("matrix operator session-hold"), "{reason}");
+                assert!(store.restored_work_waits());
+                ends(store).await;
+            }
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]

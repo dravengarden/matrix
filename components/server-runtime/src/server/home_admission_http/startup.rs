@@ -909,17 +909,13 @@ pub async fn open_from_config_json(
     open_config(bytes, on_disconnect, None, None, cardea_auth(None), None).await
 }
 
-/// As in a release that runs the actors of sessions.
+/// As `serve` opens it, beside the main Store and the Hub.
 #[cfg(any(test, feature = "test-support"))]
-pub async fn open_with_sessions(
+pub async fn open_beside(
     bytes: &[u8],
     on_disconnect: Disconnect,
-    hub: Hub,
+    beside: Beside,
 ) -> Result<OpenedHomeAdmission> {
-    let beside = Beside {
-        sessions: Some(hub),
-        ..Beside::default()
-    };
     open_config_beside(bytes, on_disconnect, None, None, cardea_auth(None), beside).await
 }
 
