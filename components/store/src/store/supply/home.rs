@@ -16,11 +16,8 @@
 //!    must support REPEATS and pair Main's `account_registry = moved:<generation>`
 //!    with the same generation in `core_account_registry_moved` at singleton=1.
 //!    Missing or mismatched evidence must leave Supply in Main.
-//! 3. Test return after Keep::Home against a different Main. A shortlist may
-//!    need an agent_revisions row absent from Main, or Main's specialized_tool_grants
-//!    may need an offering absent from Home. Report conflicts before the choice
-//!    or preserve the referenced rows. Otherwise replace() can fail every
-//!    return on a foreign key after the choice has closed.
+//! Supply settlement checks both foreign keys against Main before recording
+//! a choice. Keep both stores exclusive through confirmation.
 use crate::{
     actor_ledger::{Connection, CoreTables, CoreTx, Ledger},
     digest::hex_sha256,
@@ -146,10 +143,13 @@ macro_rules! collection {
         }
 
         impl Settle for $part {
-            type With = ();
+            type With = rows::References;
             const AFTER: &'static str = $after;
 
-            fn join(kept: Rows, other: Option<&Rows>, (): &()) -> Result<Rows> {
+            fn join(kept: Rows, other: Option<&Rows>, refs: &Self::With) -> Result<Rows> {
+                if Self::NAME == Supply::NAME {
+                    refs.check(&kept)?;
+                }
                 rows::join(kept, other)
             }
 
@@ -273,12 +273,22 @@ async fn verify_ledger<D: Set + Domain<Rows = Rows>>(store: &Store, ledger: &Led
     Ok(())
 }
 
-async fn doubt<D: Settle<With = ()>>(store: &Store) -> Result<Option<serde_json::Value>> {
-    store.doubt::<D>(&()).await
+async fn doubt<D: Settle<With = rows::References>>(
+    store: &Store,
+) -> Result<Option<serde_json::Value>> {
+    store
+        .doubt::<D>(&rows::References::load::<D>(store).await?)
+        .await
 }
 
-async fn choose<D: Settle<With = ()>>(store: &Store, keep: Keep, accept: &str) -> Result<()> {
-    store.settle::<D>(keep, accept, &()).await
+async fn choose<D: Settle<With = rows::References>>(
+    store: &Store,
+    keep: Keep,
+    accept: &str,
+) -> Result<()> {
+    store
+        .settle::<D>(keep, accept, &rows::References::load::<D>(store).await?)
+        .await
 }
 
 async fn connect<D: Domain>(store: &Store, ledger: &Ledger) -> Result<()> {

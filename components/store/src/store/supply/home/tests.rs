@@ -579,14 +579,18 @@ async fn both_collections_pass_the_shared_choice_suite() {
         main: |store| Box::pin(seed::<Supply>(store)),
         later: |tx| later(tx, "models", r#"["u","m",1,"later"]"#),
         also_reads: &[],
-        with: || (),
+        with: || {
+            let mut refs = rows::References::default();
+            refs.agents.insert(("u".into(), "a".into(), 1));
+            refs
+        },
     }))
     .await;
     Box::pin(a_choice_always_works(&Restored::<Portolan> {
         main: |store| Box::pin(seed::<Portolan>(store)),
         later: |tx| later(tx, "portolan_outbox", r#"[1,"commit",1]"#),
         also_reads: &[],
-        with: || (),
+        with: rows::References::default,
     }))
     .await;
 }

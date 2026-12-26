@@ -1,9 +1,9 @@
 //! Stable column order, with exact SQL text values (including JSON payloads)
 //! carried as strings. Nothing here parses a descriptor or an approval.
-use super::{Set, StorageBackend, Store, hex_sha256, sql};
+use super::{CoreTables as _, Set, StorageBackend, Store, hex_sha256, sql};
 use anyhow::{Context as _, Result, bail, ensure};
 use rusqlite::Connection;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct Table(pub &'static str, &'static str);
 
@@ -46,10 +46,66 @@ pub(super) const PORTOLAN: &[Table] = &[
 /// encoded as JSON arrays in the column order above.
 pub type Rows = BTreeMap<String, Vec<String>>;
 
+type Revision = (String, String, i64);
+
+/// The two foreign keys across the Supply boundary. Re-read Main for each
+/// preview and confirmation while the operator holds both stores exclusively.
+#[derive(Default)]
+pub(in crate::store) struct References {
+    pub(super) agents: BTreeSet<Revision>,
+    grants: BTreeSet<Revision>,
+}
+
+impl References {
+    pub(super) async fn load<D: super::Domain>(store: &Store) -> Result<Self> {
+        if D::NAME != super::Supply::NAME {
+            return Ok(Self::default());
+        }
+        let StorageBackend::Sqlite(db) = &store.backend else {
+            bail!("a Home requires SQLite")
+        };
+        let mut tx = sql::begin(&db.pool).await?;
+        let agents = sql::query_as("SELECT owner_user_id,agent_id,revision FROM agent_revisions")
+            .fetch_all(&mut *tx)
+            .await?;
+        let grants = sql::query_as(
+            "SELECT DISTINCT owner_user_id,offering_id,offering_revision FROM specialized_tool_grants",
+        ).fetch_all(&mut *tx).await?;
+        sql::commit(tx).await?;
+        Ok(Self {
+            agents: agents.into_iter().collect(),
+            grants: grants.into_iter().collect(),
+        })
+    }
+
+    pub(super) fn check(&self, rows: &Rows) -> Result<()> {
+        // Both tables start with owner, ID and revision in the frozen column order.
+        fn revision(cells: &str) -> Result<Revision> {
+            let mut row: Vec<serde_json::Value> = serde_json::from_str(cells)?;
+            row.truncate(3);
+            Ok(serde_json::from_value(serde_json::Value::Array(row))?)
+        }
+        for cells in &rows["agent_offering_shortlists"] {
+            ensure!(
+                self.agents.contains(&revision(cells)?),
+                "a shortlist needs an agent revision missing from Main"
+            );
+        }
+        let mut needed = self.grants.clone();
+        for cells in &rows["offerings"] {
+            needed.remove(&revision(cells)?);
+        }
+        ensure!(
+            needed.is_empty(),
+            "a tool grant in Main needs a missing offering revision"
+        );
+        Ok(())
+    }
+}
+
 // A used proof is a replay guard, not an instruction to apply the change.
 // Keep the selected row on either unique-key collision. No proof is shown.
 pub(super) fn join(mut kept: Rows, other: Option<&Rows>) -> Result<Rows> {
-    use std::collections::BTreeSet;
     let Some(approvals) = kept.get_mut("portolan_approvals") else {
         return Ok(kept);
     };
