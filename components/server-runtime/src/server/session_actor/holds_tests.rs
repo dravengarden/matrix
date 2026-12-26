@@ -23,7 +23,7 @@ const HOLDS: &[(&str, &str, &str, &str)] = &[
     ("H9 to H11, H47", "src/core/hub_queue.rs", "queue_facts", "a07252553104"),
     ("H9 to H15, H47", "src/core/hub_queue.rs", "drain_decision", "d6d94d75db7a"),
     ("H9 to H15, H47, H48", "src/core/hub_queue.rs", "head_decision", "6a7be363e490"),
-    ("H1, H16, H21, H45, H48", "src/core/hub_queue.rs", "drain_head_inner", "eefd0c1b88e3"),
+    ("H1, H16, H21, H45, H48", "src/core/hub_queue.rs", "drain_head_inner", "7a13770f379c"),
     ("H4, H7, H14, H47", "src/core/hub_queue.rs", "dispatch_interrupt_once", "f6507c15e18b"),
     ("H1 to H9, H47", "src/core/hub_queue/submit.rs", "placement", "354ee167442a"),
     ("H16", "src/core/hub_queue/automatic_restart.rs", "unasked", "5ae2fd80227f"),

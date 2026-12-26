@@ -55,6 +55,7 @@ const OWN: &[(&str, Why, &str)] = &[
     ("src/core.rs", Restore, "rearm_scheduled_drafts restore_impl"),
     ("src/core.rs", Slot, "in_flight_prompt_epoch set_status_if_revision"),
     ("src/core/dispatch_wait.rs", Maintenance, "returned_head returned_to_wait"),
+    ("src/core/hub_actor_rows.rs", Asks, "actor_has_all_rows"),
     ("src/core/hub_actor_rows.rs", Theirs, "all all_mut shown complete shape show_actor_rows actor_rows actor_drafts_for_fork actor_draft actor_waits_only_with actor_offers_next actor_item first_queued actor_queued"),
     ("src/core/hub_actor_evidence.rs", Slot, "holds_slot compare_actor"),
     ("src/core/hub_actor_sessions.rs", Asks, "waiting has_in_queue schedules"),
