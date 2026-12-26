@@ -27,6 +27,8 @@ enum Worker {
     Missing,
     /// It has failed, and the Controller has not heard it.
     Crashed,
+    /// The same, and the Machine reports the next one before it answers for the notice.
+    Replaced,
 }
 
 fn count(machine: &Machine, kind: &str) -> usize {
@@ -70,6 +72,10 @@ async fn refused(directory: &Path, machine: &Machine, worker: Worker) -> HubCont
         Worker::Healthy => {}
         Worker::Missing => machine.lose_workers(),
         Worker::Crashed => machine.crash_unheard(S),
+        Worker::Replaced => {
+            machine.report_with_prompt();
+            machine.crash_unheard(S);
+        }
     }
     let (hub, store) = (controller.hub(), controller.store());
     crate::server::managed_calls::complete_and_notify(&hub, &store, S, "refused").await;
@@ -102,19 +108,16 @@ async fn leaves_once(controller: &HubController, machine: &Machine) {
 }
 
 async fn a_lasting_refusal(worker: Worker) {
-    a_lasting_refusal_by(&Machine::default(), worker).await;
-}
-
-async fn a_lasting_refusal_by(machine: &Machine, worker: Worker) {
     let directory = tempfile::tempdir().unwrap();
-    let controller = refused(directory.path(), machine, worker).await;
+    let machine = Machine::default();
+    let controller = refused(directory.path(), &machine, worker).await;
     let started = machine.launches();
-    let settings = count(machine, "set_config_option");
+    let settings = count(&machine, "set_config_option");
     tokio::time::sleep(Duration::from_secs(12)).await;
 
     let tries = machine.refused_at(NOTICE);
     let launches = machine.launches();
-    let settings = count(machine, "set_config_option") - settings;
+    let settings = count(&machine, "set_config_option") - settings;
     let said = format!(
         "{worker:?}: {} tries, {started} then {launches} workers, {settings} settings",
         tries.len()
@@ -130,7 +133,7 @@ async fn a_lasting_refusal_by(machine: &Machine, worker: Worker) {
     assert!(launches <= 2, "{said}");
     assert!(settings <= tries.len(), "{said}");
     machine.refuse_prompts(None);
-    leaves_once(&controller, machine).await;
+    leaves_once(&controller, &machine).await;
 }
 
 #[tokio::test]
@@ -152,9 +155,7 @@ async fn a_crashed_worker_gets_few_tries() {
 /// before it refuses the notice.
 #[tokio::test]
 async fn a_notice_is_kept_when_its_new_worker_is_reported_before_the_refusal() {
-    let machine = Machine::default();
-    machine.report_with_prompt();
-    a_lasting_refusal_by(&machine, Worker::Crashed).await;
+    a_lasting_refusal(Worker::Replaced).await;
 }
 
 /// The same with a new worker for each try: the count and the waits go on.
