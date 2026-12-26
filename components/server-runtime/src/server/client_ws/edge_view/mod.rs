@@ -14,6 +14,7 @@ use crate::{
     product_auth::ProductPrincipal,
 };
 
+pub(in crate::server) mod global;
 mod projection;
 use projection::Snapshot;
 #[cfg(test)]
@@ -96,6 +97,8 @@ impl View {
                 event = self.events.recv() => match event {
                     Ok(frame) => {
                         if frame.sessions_seq().is_some()
+                            || self.current.as_ref().is_some_and(|(_, s)| s.global.is_some())
+                                && global::wake(frame.outbound())
                             || matches!(frame.outbound(), Outbound::SyncPatch { state, .. }
                                 if state == "title" || state == "order" || state.starts_with("queue:"))
                         {
@@ -117,13 +120,21 @@ impl View {
         principal: &ProductPrincipal,
         after: Option<Position>,
     ) -> Result<Batch> {
+        let next = self.capture(principal).await?;
+        self.publish(next, after)
+    }
+
+    async fn capture(&self, principal: &ProductPrincipal) -> Result<Snapshot> {
         ensure!(principal == &self.principal, "client identity changed");
         let (ledger, hub) = (self.ledger.clone(), self.hub.clone());
         let (scope, person, open) = (self.scope.clone(), principal.clone(), self.open.clone());
-        let next = tokio::task::spawn_blocking(move || {
+        tokio::task::spawn_blocking(move || {
             Snapshot::read(&ledger, &hub, &scope, &person, open.as_deref())
         })
-        .await??;
+        .await?
+    }
+
+    fn publish(&mut self, next: Snapshot, after: Option<Position>) -> Result<Batch> {
         self.install(next)?;
         let (through, snapshot) = self.current.as_ref().expect("installed snapshot");
         let messages = if after == Some(*through) {
@@ -149,9 +160,17 @@ impl View {
                 next.receipt >= position.ledger && next.watermark >= position.hub,
                 "read position regressed"
             );
-            let messages = next.changes(old, self.deltas)?;
+            let mut messages = next.changes(old, self.deltas)?;
+            let advanced = match (&next.global, &old.global) {
+                (Some(new), Some(prior)) => {
+                    messages.extend(new.changes(prior)?);
+                    new.advanced(prior)
+                }
+                (None, None) => false,
+                _ => anyhow::bail!("subscription changed"),
+            };
             let compatible = next.compatible(old);
-            if compatible && messages.is_empty() && next.receipt == position.ledger {
+            if compatible && !advanced && messages.is_empty() && next.receipt == position.ledger {
                 return Ok(());
             }
             if !compatible {
@@ -160,8 +179,10 @@ impl View {
             if self.history.len() == RETAIN {
                 self.history.pop_front();
             }
-            self.history
-                .push_back((*position, messages.into_iter().map(Arc::new).collect()));
+            if compatible || next.global.is_none() {
+                self.history
+                    .push_back((*position, messages.into_iter().map(Arc::new).collect()));
+            }
         }
         let position = Position {
             ledger: next.receipt,

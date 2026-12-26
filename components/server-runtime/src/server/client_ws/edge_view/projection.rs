@@ -15,7 +15,8 @@ use crate::{
 pub(super) struct Snapshot {
     pub receipt: u64,
     pub watermark: u64,
-    list: Vec<SessionMeta>,
+    pub global: Option<super::global::Projection>,
+    pub(super) list: Vec<SessionMeta>,
     queue: Option<Outbound>,
     generations: HashMap<String, u64>,
 }
@@ -108,6 +109,7 @@ impl Snapshot {
             }
             Ok(Self {
                 receipt,
+                global: None,
                 watermark,
                 list,
                 queue,
@@ -121,11 +123,19 @@ impl Snapshot {
             sessions: self.list.clone(),
         }];
         frames.extend(self.queue.clone());
+        if let Some(global) = &self.global {
+            frames.extend(global.bootstrap());
+        }
         frames
     }
 
     /// Never replay private rows across a change of audience or ownership.
     pub fn compatible(&self, old: &Self) -> bool {
+        if let (Some(global), Some(prior)) = (&self.global, &old.global)
+            && !global.compatible(prior)
+        {
+            return false;
+        }
         if self.generations != old.generations {
             return false;
         }

@@ -144,6 +144,24 @@ pub fn is_behavior_unreadable(value: Option<&serde_json::Value>) -> bool {
 }
 
 impl Store {
+    /// Mobile review documents and their owners in one committed SQLite snapshot.
+    ///
+    /// # Errors
+    /// Returns an error outside SQLite or if a document cannot be read.
+    pub async fn committed_reviews(
+        &self,
+    ) -> Result<Vec<(String, Option<String>, serde_json::Value)>> {
+        let StorageBackend::Sqlite(db) = &self.backend else {
+            anyhow::bail!("edge review reader requires SQLite");
+        };
+        Ok(sql::query_as(
+            "SELECT id, COALESCE(owner_user_id, CASE WHEN required_policy_schema=1
+             THEN 'local' END), mobile_review_state FROM sessions WHERE deleted_at_ms IS NULL",
+        )
+        .fetch_all(&db.pool)
+        .await?)
+    }
+
     /// Existing identities that must not be reissued by random session
     /// allocation. This includes durable preparations/receipts and retained
     /// history which may not have a live `sessions` row after restart.

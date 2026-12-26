@@ -23,7 +23,7 @@ use crate::persistence::EventReducer;
 use crate::runtime_wire::{WorkerSnapshot, WorkerState};
 use matrix_store::transcript::projection as transcript_projection;
 
-mod activity_preview;
+pub mod activity_preview;
 mod code_scope;
 mod colocated_publication;
 mod context_rollover;

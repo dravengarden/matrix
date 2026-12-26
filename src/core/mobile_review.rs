@@ -275,3 +275,28 @@ impl MobileReviewState {
         Ok(())
     }
 }
+
+impl super::Hub {
+    /// Pair the committed document with its sync receipts only if they still
+    /// describe the same state. A pending SQLite write must not confirm an edit.
+    pub fn committed_review(&self, id: &str, stored: serde_json::Value) -> Option<super::Outbound> {
+        let value = serde_json::to_value(MobileReviewState::from_stored(stored)).ok()?;
+        let _gate = self.inner.sync_apply_gate.lock();
+        let state = format!("mobile-review:{id}");
+        if self.sync_value(&state) != value {
+            return None;
+        }
+        let sync = self.inner.sync.lock();
+        let (version, confirmed) = sync.get(&state).map_or_else(
+            || (0, Vec::new()),
+            |entry| (entry.version, entry.seen.iter().cloned().collect()),
+        );
+        Some(super::Outbound::SyncPatch {
+            state,
+            version,
+            confirmed,
+            value,
+            resync: true,
+        })
+    }
+}
