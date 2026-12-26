@@ -699,6 +699,8 @@ mod tests {
         fixture(&store).await;
         let vault = crate::provider_service::ProviderAuthService::open(&dir.path().join("vault"));
         let vault = vault.unwrap();
+        let router = RuntimeRouter::new();
+        let control = crate::machine_control::MachineControl::default();
         for (unknown, stopped) in [(r#"["gone"]"#, false), ("[]", true)] {
             let change = format!(
                 "UPDATE provider_account_operations SET \
@@ -708,8 +710,8 @@ mod tests {
             store.execute_for_test(&change).await.unwrap();
             let report = pass::run(
                 &store,
-                &RuntimeRouter::new(),
-                &crate::machine_control::MachineControl::default(),
+                &router,
+                &control,
                 &vault,
                 OWNER,
                 "revoke",

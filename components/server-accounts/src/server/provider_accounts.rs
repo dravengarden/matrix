@@ -720,6 +720,7 @@ mod tests {
                 grants: vec![],
                 browsers: vec![],
                 portable_credentials: false,
+                agents_unknown: vec![],
             }),
             remote_wipes: Default::default(),
             local_wipes: Default::default(),
