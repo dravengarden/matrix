@@ -4,10 +4,11 @@
 //! store through the Hub, the CLI or the Plugin runtime live here and reach
 //! the store through its public (and `test-support`) surface.
 
-mod core_passkeys;
-mod core_security;
 mod reload_binding;
 mod session_binding;
+
+mod core_passkeys;
+mod core_security;
 mod native_sessions;
 mod subagent_events;
 mod telemetry_bindings;
