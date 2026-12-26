@@ -1,6 +1,7 @@
 //! The signer runs on a dedicated builder. The host only reads a public pin.
 //! The two commands share the claim format and the exact admission checks.
 use super::*;
+use crate::local_operator::require_read_only;
 use crate::pack_views::{Fact, View};
 use crate::product_auth::{ProductPrincipal, local_product_principal};
 use cardea_core::kernel_v4::hybrid::{KeyAlg, SEED_LEN, SigningKey, sign_jws};
@@ -12,6 +13,20 @@ use std::{
     process::{Command, Stdio},
     time::Instant,
 };
+
+fn protected_tree(path: &Path) -> Result<()> {
+    ensure!(path.is_absolute(), "expected absolute release path");
+    let mut prefix = PathBuf::new();
+    for part in path.components() {
+        ensure!(
+            !matches!(part, std::path::Component::ParentDir),
+            "relative release path"
+        );
+        prefix.push(part);
+        require_read_only(&prefix)?;
+    }
+    Ok(())
+}
 
 #[derive(Clone)]
 pub(crate) struct Profile {
@@ -89,7 +104,10 @@ impl Profile {
     }
 
     pub(crate) fn build(&self, script: &str, number: u64, approved: &str) -> Result<()> {
-        ensure!(approved.len() == 40 && approved.bytes().all(|b| b.is_ascii_hexdigit()), "expected a full approved commit");
+        ensure!(
+            approved.len() == 40 && approved.bytes().all(|b| b.is_ascii_hexdigit()),
+            "expected a full approved commit"
+        );
         let start = Instant::now();
         // No secret on the command line, environment or build worker. Read the
         // dedicated signer's binary credential stream only after the workers exit.
@@ -181,29 +199,52 @@ impl Profile {
         Ok(receipt)
     }
 
-    async fn prepare(&self, pack: ActorPackArtifact) -> Result<View> {
-        Ok(View::prepare(
-            &self.root.join("workerd"),
-            pack.module_source,
-            self.descriptor,
-            pack.memory_mb,
-        )
-        .await?)
+    fn reader_binary(&self) -> Result<PathBuf> {
+        protected_tree(&self.root)?;
+        for path in ["release.pub", "home", "home/baseline", "home/selection"] {
+            require_read_only(&self.root.join(path))?;
+        }
+        // Allow the operator to pin workerd via a link to an immutable
+        // executable. Never execute the unresolved path.
+        let path = self.root.join("workerd");
+        let target = if fs::symlink_metadata(&path)?.is_symlink() {
+            fs::read_link(&path)?
+        } else {
+            path
+        };
+        protected_tree(&target)?;
+        let binary = fs::canonicalize(&target)?;
+        ensure!(binary.is_file(), "expected a worker executable");
+        Ok(binary)
     }
 
     // Readers take one immutable selection, independent of an in-flight
     // preflight. The next request observes the new generation after rename.
     pub(crate) async fn answer(self, principal: ProductPrincipal, fact: Value) -> Result<Value> {
-        let (profile, pack) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let (profile, binary) = tokio::task::spawn_blocking(move || -> Result<_> {
+            let binary = self.reader_binary()?;
+            Ok((self, binary))
+        })
+        .await??;
+        profile.read_answer(binary, principal, fact).await
+    }
+
+    async fn read_answer(
+        self,
+        binary: PathBuf,
+        principal: ProductPrincipal,
+        fact: Value,
+    ) -> Result<Value> {
+        let (descriptor, pack) = tokio::task::spawn_blocking(move || -> Result<_> {
             let policy = self.installed()?;
             let (record, baseline) = journal::Journal::snapshot(&self.root.join("home"))?;
             let current = record
                 .restore(&policy, &baseline)?
                 .ok_or_else(|| anyhow::anyhow!("view no longer admitted"))?;
-            Ok((self, current.pack))
+            Ok((self.descriptor, current.pack))
         })
         .await??;
-        let view = profile.prepare(pack).await?;
+        let view = View::prepare(&binary, pack.module_source, descriptor, pack.memory_mb).await?;
         let fact = Fact::new(principal.user_id.clone(), fact);
         Ok(View::answer(Some(&view), &principal, async move |_| Ok(vec![fact])).await?)
     }
@@ -291,10 +332,16 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir()?;
         let home = dir.path().join("home");
-        let baseline = Release { artifact: "sample".into(), signature: "test".into() };
+        let baseline = Release {
+            artifact: "sample".into(),
+            signature: "test".into(),
+        };
         let mut record = Record {
-            generation: 1, highest: 1, latest: baseline.clone(),
-            previous: None, selected: Selection::Latest,
+            generation: 1,
+            highest: 1,
+            latest: baseline.clone(),
+            previous: None,
+            selected: Selection::Latest,
         };
         let mut journal = journal::Journal::create(&home, &baseline, &record)?;
         for generation in 1..=2 {
@@ -343,14 +390,26 @@ mod tests {
         let mut fact =
             serde_json::from_str::<Value>(profile.sample)?["turns"][0]["input"]["facts"][0].clone();
         fact["generated_at_ms"] = json!(99);
+        assert!(
+            runtime
+                .block_on(
+                    profile
+                        .clone()
+                        .answer(local_product_principal(), fact.clone())
+                )
+                .is_err(),
+            "Controller accepted its own writable release tree"
+        );
+        for path in ["", "home", "home/baseline", "home/selection", "release.pub"] {
+            assert!(require_read_only(&dir.path().join(path)).is_err());
+        }
         let read = || {
-            runtime.block_on(
-                profile
-                    .clone()
-                    .answer(local_product_principal(), fact.clone()),
-            )
+            runtime.block_on(profile.clone().read_answer(
+                dir.path().join("workerd"),
+                local_product_principal(),
+                fact.clone(),
+            ))
         };
-        assert!(read().is_err(), "Controller accepted its own writable release tree");
         assert_eq!(read()?["generated_at_ms"], 2);
         let path = dir.path().join("workerd");
         fs::rename(&path, dir.path().join("offline"))?;

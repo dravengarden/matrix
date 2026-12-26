@@ -22,6 +22,25 @@ pub fn uid() -> u32 {
     rustix::process::geteuid().as_raw()
 }
 
+/// Require a regular file or directory outside the current user's control.
+/// Call on each ancestor first to prevent replacement through a writable parent.
+#[cfg(target_os = "linux")]
+pub fn require_read_only(path: &Path) -> Result<()> {
+    use rustix::fs::{Access, AtFlags, CWD, accessat};
+    use rustix::io::Errno;
+    let meta = std::fs::symlink_metadata(path)?;
+    ensure!(
+        meta.is_dir() || meta.is_file(),
+        "unexpected operator path type"
+    );
+    ensure!(meta.uid() != uid(), "Controller owns operator path");
+    match accessat(CWD, path, Access::WRITE_OK, AtFlags::EACCESS) {
+        Err(Errno::ACCESS | Errno::ROFS) => Ok(()),
+        Ok(()) => anyhow::bail!("Controller can write operator path"),
+        Err(error) => Err(error.into()),
+    }
+}
+
 pub fn directory(data_dir: &Path) -> Result<PathBuf> {
     let directory = data_dir.canonicalize()?.join("local-operator");
     match std::fs::DirBuilder::new().mode(0o700).create(&directory) {

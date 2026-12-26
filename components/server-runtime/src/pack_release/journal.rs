@@ -8,6 +8,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use std::{
     fs::{self, File},
     io::{Read, Write},
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
 };
 use tempfile::NamedTempFile;
@@ -37,6 +38,9 @@ impl Journal {
         // Explicit bootstrap only. A missing or damaged record on restart
         // must never reset the highest accepted number.
         fs::create_dir(path)?;
+        // The operator may run with a restrictive umask. The separate
+        // Controller user must be able to traverse this public journal.
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
         File::open(path.parent().unwrap())?.sync_all()?;
         let mut journal = Self::open(path)?;
         journal.write("baseline", baseline, |_| {})?;
@@ -112,6 +116,8 @@ impl Journal {
         tmp.write_all(hex_sha256(&bytes).as_bytes())?;
         tmp.write_all(&bytes)?;
         step(Step::Written);
+        tmp.as_file()
+            .set_permissions(fs::Permissions::from_mode(0o644))?;
         tmp.as_file().sync_all()?;
         step(Step::Synced);
         self.uncertain = true;

@@ -30,9 +30,10 @@ fn profile(config: &Config) -> Profile {
 
 pub fn view_release(args: &[String]) -> Result<()> {
     match args {
-        [action, number, approved] if action == "build" => {
-            profile(&Config::defaults(config::Scope::Service)).build(BUILD, number.parse()?, approved)
-        }
+        [action, number, approved] if action == "build" => profile(&Config::defaults(
+            config::Scope::Service,
+        ))
+        .build(BUILD, number.parse()?, approved),
         [action, file, rest @ ..]
             if matches!(
                 action.as_str(),
@@ -66,7 +67,6 @@ async fn answer(
     fact: Option<Value>,
 ) -> Result<Value> {
     let fact = fact.ok_or_else(|| anyhow::anyhow!("no current inventory"))?;
-    let _slot = SLOTS.try_acquire()?;
     let value = tokio::time::timeout(
         Duration::from_secs(10),
         profile(&config).answer(principal, fact),
@@ -91,11 +91,14 @@ pub(super) async fn project(
     original: impl FnOnce() -> Result<Value>,
 ) -> Result<Value, &'static str> {
     if config.get(&UPGRADE_VIEW_MODE) == "serve" {
+        let Ok(_slot) = SLOTS.try_acquire() else {
+            return Err("upgrade overview readers busy");
+        };
         return answer(config, principal, fact).await.map_err(unavailable);
     }
     let rust = original().map_err(unavailable)?;
     // Acquire before retaining any request data in a background task.
-    if let Ok(slot) = SHADOW.try_acquire() {
+    if let Ok(slot) = SLOTS.try_acquire() {
         let expected = rust.clone();
         tokio::spawn(async move {
             let _slot = slot;
@@ -111,7 +114,6 @@ pub(super) async fn project(
     }
     Ok(rust)
 }
-static SHADOW: Semaphore = Semaphore::const_new(2);
 
 #[cfg(test)]
 mod tests {
@@ -143,9 +145,13 @@ mod tests {
         .await;
         assert_eq!(live, Err("upgrade overview evidence unavailable"));
         let _occupied = SLOTS.acquire_many(2).await.unwrap();
-        let busy = project(config("serve"), local_product_principal(), Some(Value::Null), || {
-            panic!("unexpected fallback")
-        }).await;
+        let busy = project(
+            config("serve"),
+            local_product_principal(),
+            Some(Value::Null),
+            || panic!("unexpected fallback"),
+        )
+        .await;
         assert_eq!(busy, Err("upgrade overview readers busy"));
     }
 }
