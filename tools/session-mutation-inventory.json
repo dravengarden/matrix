@@ -5602,5 +5602,15 @@
   },
   "migrations/sqlite/0133_session_births.sql": {
     "main:create table:session_births:<migration>:445b71a76af7e5cd": 1
+  },
+  "components/store/src/store/retained_settings.rs": {
+    "call:move_domain": 1
+  },
+  "components/store/src/store/retained_settings/recovery.rs": {
+    "ordering:sessions": 1,
+    "sql:delete_from:settings": 1,
+    "sql:insert_into:settings": 1,
+    "main:delete from:settings:Tables::change_main:bc819b6cdd60f722": 1,
+    "main:insert into:settings:Tables::change_main:f004a48e9bd4dad9": 1
   }
 }
