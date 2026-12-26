@@ -416,6 +416,7 @@ pub(in crate::store) struct Places {
     pub(super) calls: super::managed_calls::place::Calls,
     pub(super) sessions: super::session_marks::AtStart,
     pub(super) machines: Place<super::machines::ledger::MachineTables>,
+    pub(super) sign_ins: Place<super::provider_accounts::transitions::home::SignInTables>,
     #[cfg(test)]
     pub(super) model: Place<model_tests::ModelTables>,
     /// Held during the deletion of a user, and while finishing an earlier one.

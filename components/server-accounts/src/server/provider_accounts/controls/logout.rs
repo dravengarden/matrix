@@ -89,7 +89,7 @@ impl Controls {
         let key = logout_key(account);
         let value = serde_json::to_value(record).map_err(|_| "unavailable")?;
         self.store
-            .put_setting(&key, &value)
+            .put_account_logout(account, &value)
             .await
             .map_err(|_| "outcome_unknown")?;
         self.env.set_setting(key, value);

@@ -1218,7 +1218,8 @@ impl Store {
     }
 
     pub async fn load_settings(&self) -> Result<Vec<(String, serde_json::Value)>> {
-        dispatch_storage!(self, load_settings())
+        let settings = dispatch_storage!(self, load_settings())?;
+        Ok(self.with_logouts(settings).await)
     }
 
     pub async fn get_setting(&self, key: &str) -> Result<Option<serde_json::Value>> {

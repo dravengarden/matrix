@@ -784,6 +784,14 @@ impl Store {
     ) -> Result<()> {
         let profile = &completion.profile;
         anyhow::ensure!(!profile.account_id.is_default(), "native_account_required");
+        let _step = match usage {
+            BindingUse::TransitionFinish(..)
+            | BindingUse::Transition(..)
+            | BindingUse::TransitionDispatch(..)
+            | BindingUse::TransitionCommit(..)
+            | BindingUse::TransitionStop(..) => Some(self.step_of_transition().await?),
+            _ => None,
+        };
         let fingerprint = profile
             .identity
             .fingerprint(&profile.provider_id)

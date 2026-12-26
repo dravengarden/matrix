@@ -5901,6 +5901,28 @@ loses, and `accept`. The choice is
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_holds.rs::a_choice_between_two_stores_releases_no_account`
 - Verified-by: `test:components/server-runtime/src/server/local_operator/tests.rs::lost_holds_are_shown_and_settled_without_a_home`
 
+##### Transitions of a sign-in and logouts
+
+The domain `sign_ins` has the moves of a Session to another sign-in, each with its stop,
+its commit and its end, and the logouts asked of the Machines, which are settings
+`provider_account_logout:` today. It is dark and has the provisional format 1033. It is
+not part of the account registry, which has no tables in the ledger yet.
+
+- A step of a transition commits with the registry, its sign-in and the row of the
+  Session. Once these rows are in the ledger and any of those is not, each step is
+  refused. An unfinished transition stays as it is, with its stop. No route calls a step
+  today.
+- A logout is stored before any Machine is asked. While nobody can say where they are,
+  none is shown and none can be asked for.
+- After a restore a person chooses. A stop, a commit and an end that either side has stay.
+  Of two logouts the later one goes on, and a request that may have reached a Machine is
+  never taken for one that has not. If each side has an unfinished transition of one
+  Session, the choice names the one that is lost.
+- Verified-by: `test:components/store/src/store/provider_accounts/transitions/home/tests.rs::an_unfinished_stop_stays_one_there_and_back`
+- Verified-by: `test:components/store/src/store/provider_accounts/transitions/home/tests.rs::a_way_that_breaks_off_loses_nothing`
+- Verified-by: `test:components/store/src/store/provider_accounts/transitions/home/tests.rs::a_person_chooses_after_an_older_main_store_and_no_stop_is_lost`
+- Verified-by: `test:components/store/src/store/provider_accounts/transitions/home/tests.rs::a_choice_keeps_one_unfinished_transition_and_names_the_other`
+
 ##### Who decides by a hold and commits in the main Store
 
 Today the lock of the main Store covers both. With the hold in the ledger that lock says

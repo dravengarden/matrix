@@ -83,6 +83,9 @@ pub const AUTH: u32 = 1015;
 /// The holds of the accounts are in the ledger, with the fences owed to Machines and
 /// the restores dealt with.
 pub const HOLDS: u32 = 1016;
+/// The moves of a Session to another sign-in and the logouts asked of the Machines are
+/// in the ledger.
+pub const SIGN_INS: u32 = 1033;
 /// Everything that writes notices.
 pub const NOTICE_WRITERS: &[u32] = &[WORK];
 
@@ -108,6 +111,7 @@ const KINDS: &[u32] = &[
     MACHINES,
     AUTH,
     HOLDS,
+    SIGN_INS,
 ];
 
 /// The newest format this release reads.

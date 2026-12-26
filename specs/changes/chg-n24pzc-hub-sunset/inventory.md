@@ -17,7 +17,7 @@ follow in Stage 8.
 | `session_mutation_receipts`, `session_duplicate_receipts`, `agent_api_operations` | `session` state (seen commands) and ledger receipts; API receipts keep digest and result | 7, 10 |
 | `scheduled_wakeups` | Wakes of `session` | 7 |
 | `session_agents`, `session_agent_segments`, `session_agent_advances` | `session` state; an advance is an effect | 7 |
-| `provider_session_transitions`, `provider_session_transition_commits`, `provider_session_transition_stops` | Effects of `session` | 7 |
+| `provider_session_transitions`, `provider_session_transition_commits`, `provider_session_transition_stops` | Core `sign_ins`, with the logouts of the accounts; its steps wait for the registry and the session rows | 10 |
 | `session_worker_task_observations`, `task_acknowledgements` | `task` actor; acknowledgement in `principal` | 9, 10 |
 | `session_widgets`, `session_widget_clears`, `session_widget_interactions`, `session_widget_html_versions`, `session_widget_html_stages`, `session_widget_html_stage_begins`, `session_widget_html_stage_chunks` | `doc` actors and Objects; index in `session` | 7 |
 | `session_doc_snapshots`, `session_pinned_docs` | Objects; list in `session` or `project` | 7 |
@@ -117,7 +117,7 @@ The in-memory request ledger of `external_intake` becomes `seen_ops` (Stage 10).
 | `cowboy.permissions`, `cowboy.admin.identities`, `cowboy.registration`, `cowboy.session_limits` | Core auth | 10 |
 | `unavailable_domain` | Ends with the move of the holds and the Machines: what the owner was told while their store is in doubt, which no ledger may keep | 10 |
 | `machine_maintenance` | Core Machine record | 10 |
-| `provider_account_logout` | Core account record and its effect | 10 |
+| `provider_account_logout` | Core `sign_ins`, with the transitions | 10 |
 
 Not constants, but keys of the same table:
 
