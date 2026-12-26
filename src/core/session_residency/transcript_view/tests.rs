@@ -220,3 +220,82 @@ async fn transcript_view_large_object_page_always_advances() {
     }
     assert_eq!(json!(view.event(1).await.unwrap()), json!(big));
 }
+
+#[tokio::test]
+async fn transcript_view_reopens_on_the_decided_side_after_each_handover_cut() {
+    use crate::store::fixtures::SqliteWriteLatch;
+
+    for (cut, returning, moved) in [
+        ("transcript::marked", false, false),
+        ("transcript::sealed", false, true),
+        ("transcript::returning", true, true),
+        ("transcript::returned", true, false),
+    ] {
+        let (dir, store, home) = world().await;
+        store
+            .upsert_event_batch(&[row(0)], &HashMap::from([(ID.to_owned(), 1)]))
+            .await
+            .unwrap();
+        if returning {
+            home.take(&store, ID, &[]).await;
+        }
+        let latch = SqliteWriteLatch::new(cut);
+        // Drop the operation at the writer's real checkpoint without a sleep
+        // or a detached task. The next reader gets fresh database connections.
+        {
+            let change = async {
+                if returning {
+                    let mut back = Returning::begin(&Pace::default(), &store, &home.ledger, ID)
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    assert!(back.catch_up(None).await.unwrap());
+                    back.settle().await.unwrap();
+                } else {
+                    home.take(&store, ID, &[]).await;
+                }
+            };
+            tokio::select! {
+                () = latch.scope(change) => panic!("missed checkpoint {cut}"),
+                () = latch.reached() => {}
+            }
+        }
+        let url = format!("sqlite://{}", dir.path().join("main.db").display());
+        let recovered = Store::connect(&url, dir.path().join("images"))
+            .await
+            .unwrap();
+        home.serve(&recovered).await;
+        recovered.settle_transcript_marks().await.unwrap();
+        let view = TranscriptView::open(recovered.clone(), ID).await;
+        assert_eq!(view.is_ok(), moved, "{cut}");
+        if let Ok(mut view) = view {
+            compare(&mut view, &hub(vec![row(0)])).await;
+        }
+        let (page, _, start) = recovered.history_page(ID, 1, HISTORY_PAGE).await.unwrap();
+        assert!(start);
+        assert_eq!(json!(page), json!([row(0)]), "{cut}");
+    }
+}
+
+#[tokio::test]
+async fn transcript_view_older_main_without_mark_cannot_mask_ledger_rows() {
+    let (dir, store, home) = world().await;
+    store
+        .upsert_event_batch(&[row(0)], &HashMap::from([(ID.to_owned(), 1)]))
+        .await
+        .unwrap();
+    let old = dir.path().join("older.db");
+    rusqlite::Connection::open(dir.path().join("main.db"))
+        .unwrap()
+        .execute("VACUUM INTO ?1", [old.to_str().unwrap()])
+        .unwrap();
+    home.take(&store, ID, &[]).await;
+    home.append(ID, vec![row(1), row(2)]).await;
+
+    let older = Store::connect_read_only(&format!("sqlite://{}", old.display()), home.path())
+        .await
+        .unwrap();
+    older.locate_transcripts(home.path()).await.unwrap();
+    let mut view = TranscriptView::open(older, ID).await.unwrap();
+    compare(&mut view, &hub(vec![row(0), row(1), row(2)])).await;
+}
