@@ -54,6 +54,7 @@ async fn kill_at_each_move_pin_stop_answer_undo_and_return_boundary() -> Result<
         ("after pin", true, 1),
         ("inside binding 1", true, 1),
         ("after stop intent", true, 2),
+        ("inside stop permission", true, 2),
         ("after stop permission", true, 2),
         ("after refusal receipt", true, 2),
         ("inside binding 2", true, 2),
@@ -102,7 +103,16 @@ async fn kill_at_each_move_pin_stop_answer_undo_and_return_boundary() -> Result<
                 let stop = format!("{}/stop", operation(&host));
                 let effect = host.effect(AUTH, &stop)?;
                 assert_eq!(effect.class, EffectClass::Unverifiable);
+                if point == "inside stop permission" {
+                    assert!(!effect.may_have_sent);
+                    assert_eq!(effect.attempt.attempt_generation, 0);
+                }
                 if point == "after stop permission" {
+                    assert!(effect.may_have_sent);
+                    assert_eq!(
+                        effect.execution,
+                        crate::actor_ledger::ExecutionState::Abandoned
+                    );
                     let attempt = effect.attempt;
                     assert!(
                         host.ledger()

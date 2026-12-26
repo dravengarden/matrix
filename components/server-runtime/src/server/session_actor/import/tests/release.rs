@@ -200,12 +200,19 @@ async fn undo(desk: &mut Desk, op: &str) -> Result<()> {
 
 fn report(host: &Host, op: &str, refused: bool) -> Result<()> {
     let id = format!("{op}/stop");
-    host.ledger().write(WriteClass::Control, move |home| {
+    // Match dispatch_reported: the writer commits the attempt and permission
+    // together before dispatch. A receipt always belongs to a later commit.
+    let attempt = host.ledger().write(WriteClass::Control, move |home| {
         let effect = home.effect(AUTH, &id)?;
         assert_eq!(effect.class, EffectClass::Unverifiable);
         let attempt = home.start_attempt(&effect.attempt)?;
         home.mark_may_have_sent(&attempt)?;
-        faults::hit("after stop permission")?;
+        faults::hit("inside stop permission")?;
+        Ok(attempt)
+    })?;
+    faults::hit("after stop permission")?;
+    host.ledger().write(WriteClass::Control, move |home| {
+        let id = &attempt.effect_id;
         let (outcome, payload) = if refused {
             (
                 EffectOutcome::NotApplied,
