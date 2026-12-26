@@ -94,6 +94,7 @@ async fn until_kept(controller: &HubController, text: &str) {
 /// Without the brake each of these processes starts one more session.
 #[tokio::test]
 async fn a_loop_of_five_crashes_starts_no_more_than_the_first_one_may() {
+    use super::clock::drive;
     let directory = tempfile::tempdir().unwrap();
     let directory = directory.path();
     let machine = Machine::default();
@@ -102,15 +103,15 @@ async fn a_loop_of_five_crashes_starts_no_more_than_the_first_one_may() {
         controller.end(End::Crash).await;
         let now = uptime("a", crash * 20);
         controller = start(directory, &machine, now, LONG).await;
-        tokio::time::sleep(ONE_START).await;
-        let sent = machine.settled().await.len();
+        drive(tokio::time::sleep(ONE_START)).await;
+        let sent = drive(machine.settled()).await.len();
         assert_eq!(sent, 1, "crash {crash}: {}", controller.explain().await);
         assert_eq!(machine.launches(), 1, "crash {crash}");
     }
 
     // The runs of automations wait as well.
     let run = controller.start_run_in_turn("asess_run");
-    assert!(tokio::time::timeout(ONE_START, run).await.is_err());
+    assert!(drive(tokio::time::timeout(ONE_START, run)).await.is_err());
 
     // One worker runs. What a person sends there goes out, and a prompt that
     // nobody asked for does not.
@@ -119,7 +120,11 @@ async fn a_loop_of_five_crashes_starts_no_more_than_the_first_one_may() {
     let asleep = SESSIONS.into_iter().find(|id| *id != running).unwrap();
     until_shown(&controller, asleep).await;
     controller.submit(&running, "typed", "typed").await;
-    assert!(machine.wait_for(2).await, "{}", controller.explain().await);
+    assert!(
+        drive(machine.wait_for(2)).await,
+        "{}",
+        controller.explain().await
+    );
     assert_eq!(machine.delivered()[1].text, "typed");
     machine.finish(&running);
     let id = "__wake__again".to_owned();
@@ -131,10 +136,14 @@ async fn a_loop_of_five_crashes_starts_no_more_than_the_first_one_may() {
     // A session that sleeps stays asleep.
     say_as(&controller, &agent(), &running, "asked").await;
     say_as(&controller, &agent(), asleep, "asked").await;
-    assert!(machine.wait_for(3).await, "{}", controller.explain().await);
+    assert!(
+        drive(machine.wait_for(3)).await,
+        "{}",
+        controller.explain().await
+    );
     assert_eq!(machine.delivered()[2].text, "asked");
-    tokio::time::sleep(ONE_START).await;
-    assert_eq!(machine.settled().await.len(), 3);
+    drive(tokio::time::sleep(ONE_START)).await;
+    assert_eq!(drive(machine.settled()).await.len(), 3);
     assert_eq!(machine.launches(), 1);
 }
 
@@ -443,6 +452,7 @@ async fn a_planned_restart_does_not_end_a_loop_early() {
 /// over a restart, and until its turn.
 #[tokio::test]
 async fn a_new_session_that_waits_leaves_once_or_is_cancelled() {
+    use super::clock::drive;
     let run = Duration::from_secs(40);
     let directory = tempfile::tempdir().unwrap();
     let directory = directory.path();
@@ -456,7 +466,7 @@ async fn a_new_session_that_waits_leaves_once_or_is_cancelled() {
     controller.cancel("cancelled", "cancelled-go").await;
     controller.end(End::Release).await;
 
-    let from = Instant::now();
+    let from = tokio::time::Instant::now();
     let controller = start(directory, &machine, uptime("a", 3), run).await;
     for session in ["late", "later"] {
         controller.add_session(session).await;
@@ -465,21 +475,21 @@ async fn a_new_session_that_waits_leaves_once_or_is_cancelled() {
     for session in ["kept", "other", "late", "later"] {
         until_shown(&controller, session).await;
     }
-    tokio::time::sleep((from + run).saturating_duration_since(Instant::now())).await;
+    drive(tokio::time::sleep_until(from + run)).await;
     assert!(machine.delivered().is_empty() && machine.launches() == 0);
     // Four starts take longer than one wait allows.
-    let all = machine.wait_for(3).await && machine.wait_for(4).await;
+    let all = drive(machine.wait_for(3)).await && drive(machine.wait_for(4)).await;
     assert!(all, "{}", controller.explain().await);
     let starts = machine.asked_to_start();
     assert!(
-        starts[0].1.duration_since(from) >= run + APART,
+        starts[0].1.duration_since(from.into_std()) >= run + APART,
         "{starts:?}"
     );
     for two in starts.windows(2) {
         assert!(two[1].1 - two[0].1 >= APART, "{starts:?}");
     }
-    tokio::time::sleep(ONE_START).await;
-    let sent = machine.settled().await;
+    drive(tokio::time::sleep(ONE_START)).await;
+    let sent = drive(machine.settled()).await;
     let mut sent: Vec<_> = sent.into_iter().map(|sent| sent.session).collect();
     sent.sort();
     assert_eq!(sent, ["kept", "late", "later", "other"]);

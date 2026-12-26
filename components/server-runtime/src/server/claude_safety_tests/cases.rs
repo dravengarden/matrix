@@ -396,7 +396,10 @@ pub(super) async fn a_lost_hold_sends_nothing_until_it_is_really_released<C: Con
         }
         released(&controller, &machine, 3).await;
     };
-    tokio::join!(check(login, true), check(person, false));
+    super::clock::drive(async {
+        tokio::join!(check(login, true), check(person, false));
+    })
+    .await;
 }
 
 pub(super) async fn a_requested_verification_holds_until_a_person_releases_it<C: Controller>() {

@@ -130,13 +130,14 @@ const ENDS: [(&str, Option<&str>); 5] = [
 
 #[tokio::test]
 async fn only_a_person_lets_the_queue_go_on_after_an_unclear_interruption() {
+    use super::clock::drive;
     let directory = tempfile::tempdir().unwrap();
     let machine = Machine::default();
     let controller = HubController::start(directory.path(), &machine).await;
     for (n, (session, error)) in ENDS.into_iter().enumerate() {
         controller.add_session(session).await;
         controller.submit(session, "first", "first").await;
-        assert!(machine.wait_for(n + 1).await, "{session}");
+        assert!(drive(machine.wait_for(n + 1)).await, "{session}");
         machine.echo(session, "first", "first");
         machine.finish(session);
         idle(&controller, session).await;
@@ -156,7 +157,7 @@ async fn only_a_person_lets_the_queue_go_on_after_an_unclear_interruption() {
         });
         futures::future::join_all(checks).await;
     };
-    check(&controller, "").await;
+    drive(check(&controller, "")).await;
     let stored = controller.hub().store_barrier().unwrap().await;
     assert!(stored.unwrap().unwrap());
     controller.end(End::Crash).await;
@@ -166,14 +167,14 @@ async fn only_a_person_lets_the_queue_go_on_after_an_unclear_interruption() {
     for (session, _) in ENDS {
         idle(&controller, session).await;
     }
-    check(&controller, "restarted, ").await;
+    drive(check(&controller, "restarted, ")).await;
     for (n, (session, error)) in ENDS.into_iter().enumerate() {
         let sent = ENDS.len() + n;
-        assert_eq!(machine.settled().await.len(), sent, "{error:?}");
+        assert_eq!(drive(machine.settled()).await.len(), sent, "{error:?}");
         let (status, says) = release(&controller, session, OPERATION, RequestCaller::Person).await;
         assert_eq!(status, StatusCode::NO_CONTENT, "{error:?}: {says}");
-        assert!(machine.wait_for(sent + 1).await, "{error:?}");
-        let last = machine.settled().await.pop().unwrap();
+        assert!(drive(machine.wait_for(sent + 1)).await, "{error:?}");
+        let last = drive(machine.settled()).await.pop().unwrap();
         assert_eq!((last.session.as_str(), last.id.as_str()), (session, "next"));
     }
     controller.end(End::Release).await;

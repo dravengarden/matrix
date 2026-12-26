@@ -878,7 +878,9 @@ fn command_received(state: &mut State, command: CoreCommand) {
             let id = session.session_id.clone();
             if !session.adopt_only {
                 if !state.workers.contains_key(&id) {
-                    state.asked_to_start.push((id.clone(), Instant::now()));
+                    state
+                        .asked_to_start
+                        .push((id.clone(), tokio::time::Instant::now().into_std()));
                 }
                 if state.loses_launches {
                     state.lost_launch = Some(session);
@@ -924,7 +926,7 @@ fn command_received(state: &mut State, command: CoreCommand) {
             }
             let staged = state.staged.remove(&session_id).unwrap();
             if !state.workers.contains_key(&session_id) {
-                let asked = (session_id.clone(), Instant::now());
+                let asked = (session_id.clone(), tokio::time::Instant::now().into_std());
                 state.asked_to_start.push(asked);
             }
             state.start(&session_id, staged);

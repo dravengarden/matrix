@@ -12,6 +12,7 @@ mod automation;
 mod broken;
 mod cases;
 mod cleared;
+mod clock;
 mod continued_run;
 mod crash_loop;
 mod hub;
