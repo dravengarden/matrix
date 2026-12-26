@@ -171,6 +171,18 @@ macro_rules! merge_fence {
 merge_fence!(merge_clear_fence_pg, sqlx::Postgres);
 merge_fence!(merge_clear_fence_sqlite, sqlx::Sqlite);
 
+impl Store {
+    /// Refuse startup if an older Controller left a change of agent unfinished.
+    pub async fn pending_agent_advances(&self) -> Result<Vec<(String, String)>> {
+        let query = "SELECT session_id,operation_id FROM session_agent_advances WHERE phase NOT IN ('committed','aborted')";
+        Ok(match &self.backend {
+            StorageBackend::Postgres(db) => sql::query_as(query).fetch_all(&db.pool).await?,
+            StorageBackend::Sqlite(db) => sql::query_as(query).fetch_all(&db.pool).await?,
+        })
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
 pub mod advance;
 
 #[cfg(test)]

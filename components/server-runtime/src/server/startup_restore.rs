@@ -72,9 +72,10 @@ pub async fn restore_hub_from_store(store: &Store, hub: &Hub) -> anyhow::Result<
     if let Some(reason) = store.every_session_held() {
         hub.hold_every_session(reason);
     }
-    let mut advances = store.pending_agent_advances().await?;
-    advances.retain(|(id, _)| !left_out.contains_key(id) && !hub.is_left_out(id));
-    hub.restore_agent_advance_reservations(advances)?;
+    anyhow::ensure!(
+        store.pending_agent_advances().await?.is_empty(),
+        "unfinished session agent advance requires operator recovery"
+    );
     residency::await_actors(store, hub, &mut left_out);
     lap!("settings");
     let (mut restored, cold_projections) =
@@ -159,29 +160,30 @@ pub async fn restore_hub_from_store(store: &Store, hub: &Hub) -> anyhow::Result<
     Ok(())
 }
 
-/// S1 may only resume an already durable operation; no new advance is initiated.
-pub async fn recover_session_agent_advances(state: Arc<AppState>) {
-    use crate::remote_runtime::session_agent_advance::{AgentAdvanceAction, AgentAdvanceDriver};
-    let Some(store) = state.store.as_ref() else {
-        return;
-    };
-    loop {
-        for (session, operation) in state.hub.reserved_agent_advances() {
-            let driver = AgentAdvanceDriver {
-                hub: &state.hub,
-                supervisor: state.supervisor.as_ref(),
-                store,
-                machine: &state.machine_control,
-            };
-            if let Err(error) = driver
-                .drive(&session, &operation, AgentAdvanceAction::Resume)
-                .await
-            {
-                tracing::debug!(%session, %operation, %error, "pending session agent advance");
-            }
-        }
-        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-    }
+#[cfg(test)]
+#[tokio::test]
+async fn unfinished_legacy_advance_refuses_restore() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::connect("sqlite::memory:", dir.path().join("artifacts")).await?;
+    store.migrate().await?;
+    store
+        .insert_session(&crate::store::fixtures::session("s"))
+        .await?;
+    store
+        .execute_for_test(
+            "INSERT INTO session_agent_advances VALUES('s','o','{}','{}','planned',NULL,1,1)",
+        )
+        .await?;
+    let error = restore_hub_from_store(&store, &Hub::new())
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("unfinished session agent advance")
+    );
+    assert_eq!(store.pending_agent_advances().await?.len(), 1);
+    Ok(())
 }
 
 async fn restore_launch_policies(store: &Store, hub: &Hub) -> anyhow::Result<()> {

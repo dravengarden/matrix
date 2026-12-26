@@ -473,6 +473,7 @@ pub struct LoadedSession {
 #[derive(Clone)]
 pub struct Store {
     cardea_v4_subject: Option<std::sync::Arc<str>>,
+    #[cfg(any(test, feature = "test-support"))]
     advance_policy: std::sync::Arc<std::sync::OnceLock<session_agents::advance::Resolver>>,
     portolan: std::sync::Arc<portolan::Barrier>,
     library: std::sync::Arc<library::Place>,
