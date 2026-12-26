@@ -89,7 +89,7 @@ pub(super) fn reconcile_owners(
                 }
             }
             let [preferred, fallback] = pair;
-            let Some((i, row)) = preferred else {
+            let Some((_, row)) = preferred else {
                 if matches!(
                     table.name,
                     "browser_placements" | "browser_pending_navigations"
@@ -100,17 +100,13 @@ pub(super) fn reconcile_owners(
             };
             let mut selected = row.clone();
             if table.name == "provider_browser_shares"
-                && let Some((j, old)) = fallback
+                && let Some((_, old)) = fallback
             {
-                // Confirmation of one reset cannot safely clear another.
-                ensure!(
-                    selected[7].is_null() || old[7].is_null() || selected[7] == old[7],
-                    "conflicting browser resets in preferred row {i} and alternate row {j}"
-                );
-                for field in [6, 7] {
-                    if selected[field].is_null() {
-                        selected[field] = old[field].clone();
-                    }
+                if selected[6].is_null() {
+                    selected[6] = old[6].clone();
+                }
+                if prefer_other_reset(&selected[7], &old[7]) {
+                    selected[7] = old[7].clone();
                 }
             }
             joined.push(selected);
@@ -118,6 +114,28 @@ pub(super) fn reconcile_owners(
         *rows = joined;
     }
     Ok(())
+}
+
+// A reset can finish and another start without a revision change. Compare
+// the decoded times only, retaining the original text. An unreadable fence
+// must survive until deletion. Ties keep the registry owner's side.
+fn prefer_other_reset(selected: &Value, other: &Value) -> bool {
+    if other.is_null() || selected == other {
+        return false;
+    }
+    if selected.is_null() {
+        return true;
+    }
+    let started = |value: &Value| {
+        serde_json::from_str::<PendingReset>(value.as_str()?)
+            .ok()
+            .map(|reset| reset.started_ms)
+    };
+    match (started(selected), started(other)) {
+        (None, _) => false,
+        (Some(_), None) => true,
+        (Some(left), Some(right)) => right > left,
+    }
 }
 
 // Serde's message can quote a stored field or value. Keep the category
