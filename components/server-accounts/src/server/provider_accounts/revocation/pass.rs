@@ -69,6 +69,7 @@ where
     S: FnOnce(String) -> SubFut,
     SubFut: Future<Output = bool>,
 {
+    store.find_revoked_agents(owner, operation).await?;
     let receipt = store
         .provider_account_receipt(owner, operation)
         .await?

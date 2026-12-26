@@ -40,6 +40,16 @@ pub struct Page {
     pub next: Option<Cursor>,
 }
 
+/// A newer release can have written a plan that this one cannot read. Only that revocation
+/// stops; its account stays off.
+fn readable(owner: &str, operation: Option<&str>, value: &str) -> Option<Receipt> {
+    serde_json::from_str(value)
+        .inspect_err(|error| {
+            tracing::error!(owner, operation, %error, "an account revocation cannot be read");
+        })
+        .ok()
+}
+
 impl Store {
     /// Owner-scoped lookup for a different tab/device resuming the same cleanup.
     /// Reject ambiguous historical plans instead of choosing another operation.
@@ -58,8 +68,8 @@ impl Store {
             return Err(LookupError::AccountNotFound.into());
         }
         let mut rows = sql::query_as::<_, (String, String)>("SELECT operation_id,result FROM provider_account_operations WHERE owner_user_id=$1 AND \
-            json_extract(result, '$.account_id')=$2 AND \
-            json_type(result, '$.revocation') IS NOT NULL AND json_type(result, '$.revocation') <> 'null' \
+            CASE WHEN json_valid(result) THEN json_extract(result, '$.account_id')=$2 AND \
+            COALESCE(json_type(result, '$.revocation'), 'null') <> 'null' ELSE FALSE END \
             ORDER BY operation_id LIMIT 2")
             .bind(owner).bind(account.as_str()).fetch_all(&self.sqlite().pool).await?;
         if rows.len() > 1 {
@@ -83,13 +93,15 @@ impl Store {
         owner: &str,
     ) -> Result<Vec<crate::provider_account::ProviderAccountId>> {
         let rows = sql::query_scalar::<_, String>("SELECT result FROM provider_account_operations WHERE owner_user_id=$1 AND \
-            json_type(result, '$.revocation') IS NOT NULL AND json_type(result, '$.revocation') <> 'null'")
+            COALESCE(CASE WHEN json_valid(result) THEN json_type(result, '$.revocation') ELSE 'unreadable' END, 'null') <> 'null'")
         .bind(owner)
         .fetch_all(&self.sqlite().pool)
         .await?;
         let mut accounts = Vec::new();
         for row in rows {
-            let receipt: Receipt = serde_json::from_str(&row)?;
+            let Some(receipt) = readable(owner, None, &row) else {
+                continue;
+            };
             if receipt.revocation.is_some()
                 && receipt.revocation_completed
                 && !accounts.contains(&receipt.account_id)
@@ -107,7 +119,7 @@ impl Store {
         let operation = after.map_or("", |cursor| cursor.operation.as_str());
         let rows = sql::query_as::<_, (String, String, String, String)>("SELECT o.owner_user_id,o.operation_id,o.result,r.value FROM provider_account_operations o \
             JOIN provider_account_registries r ON r.owner_user_id=o.owner_user_id WHERE \
-            json_type(o.result, '$.revocation') IS NOT NULL AND json_type(o.result, '$.revocation') <> 'null' \
+            COALESCE(CASE WHEN json_valid(o.result) THEN json_type(o.result, '$.revocation') ELSE 'unreadable' END, 'null') <> 'null' \
             AND (o.owner_user_id > $1 OR (o.owner_user_id=$1 AND o.operation_id > $2)) \
             ORDER BY o.owner_user_id,o.operation_id LIMIT 33")
             .bind(owner).bind(operation).fetch_all(&self.sqlite().pool).await?;
@@ -115,9 +127,13 @@ impl Store {
         let mut operations = Vec::new();
         let mut last = None;
         for (owner, operation, receipt, registry) in rows.into_iter().take(32) {
-            let receipt: Receipt = serde_json::from_str(&receipt)?;
+            let receipt = readable(&owner, Some(&operation), &receipt);
             let registry: Registry = serde_json::from_str(&registry)?;
             let cursor = Cursor { owner, operation };
+            let Some(receipt) = receipt else {
+                last = Some(cursor);
+                continue;
+            };
             if receipt.revocation.is_some()
                 && !receipt.revocation_completed
                 && registry.accounts.iter().any(|account| {

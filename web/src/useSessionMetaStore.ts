@@ -159,6 +159,12 @@ export function useRecoverableLiveWorker(sessionId: string): boolean {
   );
 }
 
+export function useHasQueuedPrompts(sessionId: string): boolean {
+  return useStoreSelector(
+    (snapshot) => (snapshot.queues.get(sessionId)?.length ?? 0) > 0,
+  );
+}
+
 export function useProviderQuotaSlice(
   sessionId: string,
   provider: string,

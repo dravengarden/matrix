@@ -351,6 +351,10 @@ async fn stop_planned_session(
     target: &crate::store::provider_accounts::revocation::SessionTarget,
 ) -> Result<Step> {
     let session = &target.session_id;
+    if target.is_unknown() {
+        // One of its agents can still run.
+        return Ok(Step::Pending);
+    }
     if let Some(evidence) = store
         .provider_account_stop(owner, operation, session)
         .await?
@@ -406,6 +410,11 @@ async fn stop_planned_session(
         Outcome::Unconfirmed => Ok(Step::Pending),
     }
 }
+
+/// The sessions of a plan with one whose agents nobody knows.
+#[cfg(test)]
+pub(in crate::server) const UNKNOWN_SESSION: &str =
+    r#"[{"session_id":"gone","agent_nos":[2147483647],"machine_id":null}]"#;
 
 #[cfg(test)]
 mod tests {
@@ -525,6 +534,44 @@ mod tests {
             meta.owner_user_id = Some(OWNER.into());
             meta.provider_account_id = account.clone();
             store.insert_session(&meta).await.unwrap();
+        }
+    }
+
+    /// Every known agent has stopped, or there is none. Each step that erases something
+    /// on a Machine or here waits for `ready_for_erasure`.
+    #[tokio::test]
+    async fn no_cleanup_begins_while_the_agents_of_a_session_are_unknown() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::connect("sqlite::memory:", dir.path().join("artifacts"));
+        let store = store.await.unwrap();
+        store.migrate().await.unwrap();
+        fixture(&store).await;
+        let vault = crate::provider_service::ProviderAuthService::open(&dir.path().join("vault"));
+        let vault = vault.unwrap();
+        let router = RuntimeRouter::new();
+        let control = crate::machine_control::MachineControl::default();
+        for (unknown, stopped) in [(UNKNOWN_SESSION, false), ("[]", true)] {
+            let change = format!(
+                "UPDATE provider_account_operations SET \
+                 result=json_set(result,'$.revocation.sessions',json('{unknown}')) \
+                 WHERE operation_id='revoke'"
+            );
+            store.execute_for_test(&change).await.unwrap();
+            let report = pass::run(
+                &store,
+                &router,
+                &control,
+                &vault,
+                OWNER,
+                "revoke",
+                |_| async { Ok(()) },
+                |_| async { true },
+            );
+            assert_eq!(
+                report.await.unwrap().ready_for_erasure(),
+                stopped,
+                "{unknown}"
+            );
         }
     }
 
