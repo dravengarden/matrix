@@ -251,15 +251,23 @@ mod tests {
         fixture.add(id, "codex", true).await;
         store.delete_session(id).await.unwrap();
         state.hub.detach_session(id);
+        let Evidence::Deleted {
+            runtime,
+            execution,
+            incarnation,
+        } = store.worktree_deletion(id).await.unwrap()
+        else {
+            panic!("the row of a deleted session names its worktree")
+        };
         let candidate = WorktreeCandidate {
             session_id: id.into(),
-            runtime: "ovh".into(),
-            incarnation: "incarnation-one".into(),
+            runtime,
+            incarnation,
             // Enough by itself for a session that nothing is known about.
             journaled: true,
             root_identity: "test".into(),
         };
-        assert!(authorized(state, "hawk", &candidate).await);
+        assert!(authorized(state, &execution, &candidate).await);
         let marks = [
             r#"{"state":"held","reason":"the ledger is older"}"#,
             r#"{"state":"moving","generation":1}"#,
@@ -274,7 +282,7 @@ mod tests {
                     ))
                     .await
                     .unwrap();
-                assert!(!authorized(state, "hawk", &candidate).await, "{mark}");
+                assert!(!authorized(state, &execution, &candidate).await, "{mark}");
                 store
                     .execute_for_test(&format!(
                         "DELETE FROM settings WHERE key='session_ledger:session:{id}'"
@@ -282,7 +290,7 @@ mod tests {
                     .await
                     .unwrap();
             }
-            assert!(authorized(state, "hawk", &candidate).await);
+            assert!(authorized(state, &execution, &candidate).await);
             if !purged {
                 store
                     .execute_for_test("UPDATE sessions SET deleted_at_ms=1 WHERE id='sess-marked'")
