@@ -17,7 +17,7 @@ use crate::{
     store::{
         DomainPlace, StorageBackend, Store,
         agents::home::rows::CatalogTables,
-        ledger_place::{Home, main},
+        ledger_place::{Home, Keep, main},
         observed_sql as sql,
     },
 };
@@ -32,13 +32,6 @@ use std::{
 const CODE: &str = "catalog_differs_after_restore";
 const ADVICE: &str = "the Agents in the main Store and in the ledger are from different times. \
      Nothing starts until a person has chosen: `matrix operator home-domains` shows both";
-
-/// Which rows go on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Keep {
-    Main,
-    Home,
-}
 
 /// Agent, revision and number of sessions that are bound to it.
 type Uses = Vec<(String, i64, i64)>;
