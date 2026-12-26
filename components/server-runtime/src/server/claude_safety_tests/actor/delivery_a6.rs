@@ -217,3 +217,126 @@ async fn delivery_a6_previous_rules_read_current_ledger() {
     let host = home(dir.path()).await;
     read_unshown(&host);
 }
+
+// The sequenced return is committed first. Exercise the same real drain
+// both with and without a subsequent contradictory transcript event.
+async fn after_return(echo: bool) {
+    use crate::store::{parse_persisted_in_flight_state, persisted_in_flight_key};
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let actors = begin(directory.path(), &machine, true).await;
+    give(&actors.host, "s", "first", &submit("original")).await;
+    assert!(machine.wait_for(1).await);
+    actors.stage("s", Some(Stage::Delivered)).await;
+    let records = || {
+        let stored = actors.hub.hub().setting(&persisted_in_flight_key("s"));
+        parse_persisted_in_flight_state(stored.as_ref()).prompts
+    };
+    evidence::until("original events acknowledged", || machine.unread("s") == 0).await;
+    let rows = records();
+    assert_eq!(rows.len(), 1);
+    let command = rows.into_iter().next().unwrap().command_id;
+    machine.return_prompt("s", &command, "original", "original");
+    evidence::until("return committed and acknowledged", || {
+        records().is_empty()
+            && machine.unread("s") == 0
+            && state(&actors.host, "s").queue.len() == 1
+    })
+    .await;
+    assert_eq!(machine.delivered().len(), 1);
+    if echo {
+        machine.echo("s", "original", "original");
+        machine.settled().await;
+        evidence::until("late echo acknowledged", || machine.unread("s") == 0).await;
+    }
+    machine.finish("s");
+    machine.settled().await;
+    for n in 0..20 {
+        give(&actors.host, "s", &format!("drain-{n}"), &drain()).await;
+        if machine.delivered().len() > 1 {
+            break;
+        }
+        // The socket reader and the SQLite writer run outside the test clock.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    if !echo {
+        assert!(
+            machine.wait_for(2).await,
+            "positive control did not dispatch"
+        );
+    }
+    let frames = machine.settled().await;
+    let bodies: Vec<_> = frames.iter().map(|p| p.text.as_str()).collect();
+    actors.end(End::Release).await;
+    if echo {
+        assert_eq!(bodies, ["original"], "write after a contradictory echo");
+    } else {
+        assert_eq!(bodies, ["original", "original"]);
+    }
+}
+
+#[tokio::test]
+async fn delivery_a6_proved_return_without_echo_allows_one_successor() {
+    after_return(false).await;
+}
+
+#[tokio::test]
+async fn delivery_a6_late_echo_cancels_a_proved_retry() {
+    after_return(true).await;
+}
+
+// Hold the lane so even a producer which bypasses intake can be observed
+// before its first dispatch. Inspect both the actor and durable notice rows.
+#[tokio::test]
+async fn delivery_a6_non_command_notices_get_no_authority() {
+    use crate::{
+        matrix_session_rules::work::{Command as Work, NoticeSource},
+        session_rows as rows,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let mut actors = Actors::start(dir.path(), &machine).await;
+    actors.stop_effects().await;
+    actors.add_session("s").await;
+    let mut accepted = Vec::new();
+    for source in [
+        NoticeSource::ManagedCall,
+        NoticeSource::Subagent,
+        NoticeSource::Swarm,
+        NoticeSource::Workflow,
+        NoticeSource::SessionNotice,
+        NoticeSource::ApprovalNotice,
+        // A forged command source lacks the committed terminal command and lease.
+        NoticeSource::BackgroundCommand,
+    ] {
+        let id = format!("bg-command-notice:{}", source.name());
+        let command = Command::Work {
+            command: Work::Tell {
+                notice: id.clone(),
+                text: format!("result {}", source.name()),
+                source,
+                clear_generation: Some(0),
+                ends: None,
+            },
+            open: true,
+            unread: false,
+            context: Context::Open,
+        };
+        give(&actors.host, "s", &id, &command).await;
+        let row = actors
+            .host
+            .ledger()
+            .read(|db| rows::notice(db, "s", &id))
+            .unwrap();
+        let view = state(&actors.host, "s");
+        if row.is_some()
+            || text(&actors, &id).is_some()
+            || view.queue.iter().any(|item| item.id == id)
+            || view.sent.is_some()
+        {
+            accepted.push(id);
+        }
+    }
+    actors.end(End::Release).await;
+    assert!(accepted.is_empty(), "unexpected authority for {accepted:?}");
+}
