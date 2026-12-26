@@ -146,7 +146,7 @@ ${t.variants.map((v) => "    case " + quote(variant(d.types, v)) + ": return " +
   }
 }
 
-export function generate(d: Descriptor): string {
+function blocks(d: Descriptor): string[] {
   validate(d);
   const out = [
     `// Generated from contract.tsp. Do not edit.
@@ -182,5 +182,91 @@ export function make${name}(raw: unknown): ${type} | Refusal {
   ${body(d, t, name)}
 }`);
   }
-  return out.join("\n\n") + "\n";
+  return out;
+}
+
+export function generate(d: Descriptor): string {
+  return blocks(d).join("\n\n") + "\n";
+}
+
+// Order dependencies before their users so each part only imports from
+// the preceding part. Re-exporting it keeps one public module and one
+// Refusal class for all entry points, including dynamic gate imports.
+export function modules(d: Descriptor): ReadonlyMap<string, string> {
+  const single = generate(d);
+  const main = "contract.generated.ts";
+  if (single.split("\n").length <= 800) return new Map([[main, single]]);
+  const ordered = new Map<string, Shape>();
+  function visit(name: string): void {
+    const t = d.types[name];
+    if (t === undefined || ordered.has(name)) return;
+    if ("item" in t) visit(t.item);
+    if ("fields" in t) for (const f of t.fields) visit(f.type);
+    if ("variants" in t) for (const v of t.variants) visit(v);
+    ordered.set(name, t);
+  }
+  for (const name of Object.keys(d.types)) visit(name);
+  const source = blocks({ ...d, types: Object.fromEntries(ordered) });
+  const files = new Map<string, string>();
+  const start = source.findIndex((line) => line.startsWith("export type "));
+  let part = source
+    .slice(0, start)
+    .join("\n\n")
+    .replace("const refusal =", "export const refusal: Refusal =")
+    .replace("function record(", "export function record(")
+    .replace("function array(", "export function array(")
+    .replace("declare const brand:", "export declare const brand:");
+  const prior = new Set<string>();
+  const local = new Set<string>();
+  const imports = new Set<string>();
+  function finish(path: string): void {
+    const from = '"./contract.part' + files.size + '.generated.ts"';
+    const header =
+      files.size === 0
+        ? ""
+        : "// Generated from contract.tsp. Do not edit.\nexport * from " +
+          from +
+          ";\nimport { " +
+          [...imports].join(", ") +
+          " } from " +
+          from +
+          ";\n";
+    files.set(path, header + part + "\n");
+    for (const name of local) prior.add(name);
+    local.clear();
+    imports.clear();
+    part = "";
+  }
+  let i = start;
+  for (const [name, t] of ordered) {
+    const end = i + (guard(t) === undefined ? 2 : 3);
+    const block = source.slice(i, end).join("\n\n");
+    i = end;
+    if ((part + block).split("\n").length > 790)
+      finish("contract.part" + (files.size + 1) + ".generated.ts");
+    if (files.size > 0) {
+      imports.add("Refusal");
+      if (guard(t) !== undefined) imports.add("brand");
+      if (t.kind === "object" || t.kind === "map" || t.kind === "union") imports.add("record");
+      if (t.kind === "list") imports.add("array");
+      if (block.includes(" refusal")) imports.add("refusal");
+      const deps =
+        "item" in t
+          ? [t.item]
+          : "fields" in t
+            ? t.fields.map((f) => f.type)
+            : "variants" in t
+              ? t.variants
+              : [];
+      for (const dep of deps)
+        if (prior.has(dep)) {
+          imports.add("type " + typeName(dep));
+          imports.add(decode(dep));
+        }
+    }
+    local.add(name);
+    part += "\n\n" + block;
+  }
+  finish(main);
+  return files;
 }
