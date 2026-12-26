@@ -358,6 +358,28 @@ async fn sqlite_persistence_a_start_that_cannot_list_the_moved_sessions_is_refus
     f.owner.finish(Ok(())).await.unwrap();
 }
 
+/// The scopes around the writer take its future by value, so each of them needs its size
+/// on the stack again.
+#[test]
+fn the_scopes_around_the_store_writer_move_a_small_future() {
+    use super::super::background_jobs::{moved_lane::MovedLane, run_store_writer_with_floors};
+    fn size<F>(
+        _: impl FnOnce(
+            Store,
+            crate::core::StoreReceiver,
+            Arc<PersistenceHealth>,
+            watch::Receiver<bool>,
+            Option<crate::core::StoreAckSink>,
+            Vec<(String, u64)>,
+            Option<MovedLane>,
+        ) -> F,
+    ) -> usize {
+        std::mem::size_of::<F>()
+    }
+    let writer = size(run_store_writer_with_floors);
+    assert!(writer <= 4 * 1024, "{writer} bytes");
+}
+
 #[tokio::test]
 async fn sqlite_persistence_memory_store_keeps_primary_placement() {
     let dir = tempfile::tempdir().unwrap();
