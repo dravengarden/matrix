@@ -2398,6 +2398,7 @@
     "call:admit_managed_call": 1,
     "call:project_actor_notices": 1,
     "call:settle_told_notice": 1,
+    "main:update:{}:Store::change_told_row:30e5d045a0d7858b": 1,
     "main:update:{}:Store::settle_told_notice:9665364551c99df0": 1
   },
   "components/store/src/store/managed_calls/peer_approval_notices.rs": {

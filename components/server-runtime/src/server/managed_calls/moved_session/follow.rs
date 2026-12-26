@@ -95,8 +95,14 @@ impl Follower {
         stored: impl AsyncFnOnce() -> Result<()>,
     ) -> Result<bool> {
         let id = notice.id.clone();
-        if self.0.lock().contains(&id) {
-            return Ok(true);
+        let known = self.0.lock().contains(&id);
+        if known {
+            // It waits again if its session heard later that it never arrived.
+            let row = store.told_row(session, &id).await?;
+            if !row.is_some_and(|row| row.waits()) {
+                return Ok(true);
+            }
+            self.0.lock().remove(&id);
         }
         if notice_state(desk, session, &id).await? == (NoticeState::Sent { turn_over: true }) {
             stored().await?;
