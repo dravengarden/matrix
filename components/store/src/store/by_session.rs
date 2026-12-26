@@ -824,3 +824,21 @@ impl Store {
         Ok(())
     }
 }
+
+/// A joined transfer has no independent placement. The state mover owns
+/// exclusion and checks its part in this transaction before entering here.
+fn with_state<'a, D: SessionDomain>(
+    tx: &crate::session_rows::Tx<'a>,
+    session: &str,
+    owner: u64,
+) -> Result<CoreTx<'a, D>> {
+    ensure!(
+        crate::session_rows::generation(tx, session)? == Some(owner),
+        "the session owner changed"
+    );
+    ensure!(
+        there(tx, D::NAME, session)?.is_none(),
+        "a separate session transfer must be settled first"
+    );
+    Ok(tx.of::<D>())
+}

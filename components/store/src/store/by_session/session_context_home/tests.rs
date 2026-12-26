@@ -497,3 +497,69 @@ async fn move_return_and_purge_recover_from_each_kill() -> Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn state_receipts_join_the_owners_commit_in_both_directions() -> Result<()> {
+    use crate::session_rows;
+    use transfer::Settled;
+    let dir = tempfile::tempdir()?;
+    let (store, ledger) = start(dir.path()).await;
+    ledger.install_core::<SessionTables>()?;
+    ledger.install_core::<ContextTables>()?;
+    fill(&CASE, &store, "s").await;
+    let pool = &store.sqlite().pool;
+    let mut main = sql::begin(pool).await?;
+    assert!(Settled::capture(&mut main, "s", 1).await.is_err());
+    sql::rollback(main).await?;
+    (CASE.ends)(&store, "s").await?;
+    let mut main = sql::begin(pool).await?;
+    let before = Arc::new(Settled::capture(&mut main, "s", 1).await?);
+    sql::rollback(main).await?;
+    for cut in [true, false] {
+        let receipt = Arc::clone(&before);
+        let result = ledger
+            .core::<SessionTables, _>(WriteClass::Control, move |tx| {
+                session_rows::take(tx, "s")?;
+                receipt.take(tx)?;
+                ensure!(!cut, "cut after receipt insert");
+                Ok(())
+            })
+            .await;
+        assert_eq!(result.is_err(), cut);
+    }
+    // A stale projection cannot certify return. Both keys must be rebuilt.
+    let mut main = sql::immediate(pool, "stale projection").await?;
+    ContextTables::purge_main(&mut main, "s").await?;
+    sql::commit(main).await?;
+    let export =
+        || ledger.core::<SessionTables, _>(WriteClass::Control, |tx| Settled::export(tx, "s", 1));
+    assert!(
+        ledger
+            .core::<SessionTables, _>(WriteClass::Control, |tx| Settled::export(tx, "s", 2))
+            .await
+            .is_err()
+    );
+    for cut in [true, false] {
+        let copy = export().await?;
+        assert_eq!(&copy, before.as_ref());
+        let mut main = sql::immediate(pool, "test return").await?;
+        copy.stage(&mut main).await?;
+        sql::commit(main).await?;
+        let mut main = sql::begin(pool).await?;
+        let confirmed = copy.confirm(&mut main).await?;
+        sql::rollback(main).await?;
+        let result = ledger
+            .core::<SessionTables, _>(WriteClass::Control, move |tx| {
+                confirmed.leave(tx)?;
+                session_rows::give_back(tx, "s")?;
+                ensure!(!cut, "cut after return");
+                Ok(())
+            })
+            .await;
+        assert_eq!(result.is_err(), cut);
+    }
+    assert!(export().await.is_err());
+    let mut main = sql::begin(pool).await?;
+    assert_eq!(&Settled::capture(&mut main, "s", 1).await?, before.as_ref());
+    Ok(())
+}

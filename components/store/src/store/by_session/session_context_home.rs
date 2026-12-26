@@ -28,6 +28,13 @@ pub struct Stored {
     pub context: Option<String>,
 }
 
+impl Stored {
+    /// The same two-key replacement for return and for clearing both keys.
+    async fn to_main(&self, db: &mut sqlx::SqliteConnection, session: &str) -> Result<()> {
+        ContextTables::write_main(db, session, self).await
+    }
+}
+
 fn value(raw: Option<&str>) -> Result<Value> {
     Ok(raw
         .map(serde_json::from_str)
@@ -111,7 +118,7 @@ impl SessionDomain for ContextTables {
     }
 
     async fn purge_main(db: &mut sqlx::SqliteConnection, session: &str) -> Result<()> {
-        Self::write_main(db, session, &Stored::default()).await?;
+        Stored::default().to_main(db, session).await?;
         #[cfg(test)]
         faults::hit("inside context cleanup")?;
         Ok(())
@@ -376,3 +383,98 @@ impl Here {
 
 #[cfg(feature = "test-support")]
 pub mod test_support;
+
+/// The state mover calls this under its transfer guard. No standalone
+/// context generation or format use is created by a joined transfer.
+#[allow(dead_code)]
+pub(in crate::store) mod transfer {
+    use super::{ContextTables, Result, SessionDomain, Stored, ensure, with_state};
+    use crate::session_rows::Tx;
+
+    #[derive(Debug, PartialEq, Eq)]
+    pub(in crate::store) struct Settled {
+        session: String,
+        owner: u64,
+        rows: Stored,
+    }
+
+    /// Only the exact pair verified on Main may leave in the return commit.
+    pub(in crate::store) struct CopiedBack(Settled);
+
+    impl Settled {
+        pub(in crate::store) async fn capture(
+            db: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+            session: &str,
+            owner: u64,
+        ) -> Result<Self> {
+            for key in [
+                super::name::<ContextTables>(session),
+                super::choice::<ContextTables>(session),
+            ] {
+                ensure!(
+                    super::read_mark(db, &key).await?.is_none(),
+                    "independent context mark"
+                );
+            }
+            let rows = ContextTables::read_main(db, session).await?;
+            ContextTables::is_over(&rows)?;
+            Ok(Self {
+                session: session.to_owned(),
+                owner,
+                rows,
+            })
+        }
+
+        pub(in crate::store) fn take(&self, tx: &Tx<'_>) -> Result<()> {
+            let own = with_state::<ContextTables>(tx, &self.session, self.owner)?;
+            ContextTables::write(&own, &self.session, &self.rows)?;
+            ensure!(
+                ContextTables::read(&own, &self.session)? == self.rows,
+                "receipt copy differs"
+            );
+            Ok(())
+        }
+
+        pub(in crate::store) fn export(tx: &Tx<'_>, session: &str, owner: u64) -> Result<Self> {
+            let own = with_state::<ContextTables>(tx, session, owner)?;
+            let rows = ContextTables::read(&own, session)?;
+            ContextTables::is_over(&rows)?;
+            Ok(Self {
+                session: session.to_owned(),
+                owner,
+                rows,
+            })
+        }
+
+        /// Stage in the Main transaction that also returns the binding and mark.
+        pub(in crate::store) async fn stage(
+            &self,
+            db: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        ) -> Result<()> {
+            self.rows.to_main(db, &self.session).await
+        }
+
+        /// Re-read after the Main commit, while the return fence still holds.
+        pub(in crate::store) async fn confirm(
+            self,
+            db: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        ) -> Result<CopiedBack> {
+            ensure!(
+                Self::capture(db, &self.session, self.owner).await? == self,
+                "returned receipts differ"
+            );
+            Ok(CopiedBack(self))
+        }
+    }
+    impl CopiedBack {
+        pub(in crate::store) fn leave(self, tx: &Tx<'_>) -> Result<()> {
+            let saved = self.0;
+            let own = with_state::<ContextTables>(tx, &saved.session, saved.owner)?;
+            ensure!(
+                ContextTables::read(&own, &saved.session)? == saved.rows,
+                "receipts changed during return"
+            );
+            ContextTables::clear(&own, &saved.session)
+        }
+    }
+}
