@@ -608,6 +608,19 @@ pub(crate) fn ledger_restored_since(
     Ok(file.marked || !unknown && matches!(judge(&file, &known), Finding::Restored(_)))
 }
 
+/// Whether the main Store at `path` was never used with a Home: `dir` is not there, no
+/// start has counted in the file, and it is no copy of a backup. Nobody can observe it then,
+/// and there is nothing that a restore could have changed.
+pub(crate) fn main_precedes_home(path: &Path, dir: &Path) -> Result<bool> {
+    if dir.try_exists()? {
+        return Ok(false);
+    }
+    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    db.busy_timeout(std::time::Duration::from_secs(5))?;
+    let used = has_table(&db, "file_start")? || has_table(&db, "file_restores")?;
+    Ok(!used && !is_marked(&db)? && !has_table(&db, "snapshot_origin")?)
+}
+
 /// Whether an earlier start has observed a ledger in `dir`. Also when nobody can read
 /// what the witness says.
 pub(crate) fn had_ledger(dir: &Path) -> Result<bool> {
