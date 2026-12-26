@@ -74,7 +74,7 @@ pub(super) fn listen(actors: &mut Actors, told: Told) {
     actors.tasks.push(tokio::spawn(told.run(stopped)));
 }
 
-async fn until(what: &str, mut done: impl FnMut() -> bool) {
+pub(super) async fn until(what: &str, mut done: impl FnMut() -> bool) {
     // The Machine is asked for events again after up to 30 s.
     for _ in 0..3_000 {
         if done() {
