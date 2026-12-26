@@ -58,7 +58,7 @@ impl Store {
             integrate!(
                 sql::immediate(&db.pool, "workspace_documents::draft_folders"),
                 "INSERT INTO session_folders (id,owner_user_id,name,parent_id,position,created_at_ms,updated_at_ms) VALUES ($1,$2,$3,$4,$5,$6,$6)"
-            )
+            );
         }
         Ok(())
     }

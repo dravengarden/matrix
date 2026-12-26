@@ -170,6 +170,10 @@ macro_rules! fetch {
         {
             result::<D, _>(self.0.fetch_all(executor), self.1).await
         }
+    };
+}
+macro_rules! fetch_stream {
+    ($row:ty) => {
         pub fn fetch<'e, 'c: 'e, E: 'e + Executor<'c, Database = D>>(
             self,
             executor: E,
@@ -188,6 +192,7 @@ where
 {
     bind!();
     fetch!(D::Row);
+    fetch_stream!(D::Row);
     pub async fn execute<'e, 'c: 'e, E: Executor<'c, Database = D>>(
         self,
         executor: E,
@@ -205,6 +210,7 @@ where
 {
     bind!();
     fetch!(O);
+    fetch_stream!(O);
 }
 impl<'q, D: Database, O: Send + Unpin> Observed<QueryScalar<'q, D, O, Args<D>>>
 where
@@ -272,11 +278,6 @@ pub async fn immediate_conn<'a>(
     use ::sqlx::Connection as _;
     let begin = result::<::sqlx::Sqlite, _>(conn.begin_with("BEGIN IMMEDIATE"), Location::caller());
     sqlite_observe::query_origin(label, begin).await
-}
-pub async fn begin_conn<'a, A: ::sqlx::Acquire<'a>>(
-    conn: A,
-) -> Result<::sqlx::Transaction<'a, A::Database>, Error> {
-    result::<A::Database, _>(conn.begin(), Location::caller()).await
 }
 #[track_caller]
 pub fn commit<D: Database>(

@@ -134,7 +134,7 @@ impl Store {
         let policy = RuntimePolicy(Some(std::sync::Arc::new(check)));
         {
             let db = &mut self.backend;
-            db.runtime_policy = policy
+            db.runtime_policy = policy;
         }
         self
     }

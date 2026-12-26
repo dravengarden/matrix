@@ -9,7 +9,7 @@ use serde_json::Value;
 use sqlx::{Column as _, Row as _, SqliteConnection, TypeInfo as _, ValueRef as _};
 
 use super::{
-    SqliteStorage, Store,
+    Store,
     session_work::{MOVED, MovedWork, work_here},
     sql,
 };
@@ -368,17 +368,12 @@ impl StoredSession {
 }
 
 impl Store {
-    fn session_source(&self) -> Result<&SqliteStorage> {
-        let db = self.sqlite();
-        Ok(db)
-    }
-
     /// Every session in the main Store, those in the Trash too.
     ///
     /// # Errors
-    /// Outside SQLite, or when the Store cannot be read.
+    /// When the Store cannot be read.
     pub async fn session_ids(&self) -> Result<Vec<String>> {
-        let db = self.session_source()?;
+        let db = self.sqlite();
         let ids = sql::query_scalar("SELECT id FROM sessions ORDER BY id");
         Ok(ids.fetch_all(&db.pool).await?)
     }
@@ -388,7 +383,7 @@ impl Store {
     /// # Errors
     /// Outside SQLite, or when a row cannot be read.
     pub async fn stored_session(&self, session: &str) -> Result<Option<StoredSession>> {
-        let db = self.session_source()?;
+        let db = self.sqlite();
         let moved = self.work_in_ledger(session).await?;
         let mut tx = sql::begin(&db.pool).await?;
         let found = read(&mut tx, session, &moved).await?;
@@ -566,7 +561,7 @@ async fn open(db: &mut SqliteConnection, session: &str, moved: &MovedWork) -> Re
 
 #[cfg(test)]
 pub(crate) async fn schema(store: &Store) -> Vec<(String, String)> {
-    let db = store.session_source().unwrap();
+    let db = store.sqlite();
     sql::query_as(
         "SELECT t.name, c.name FROM sqlite_master t JOIN pragma_table_info(t.name) c
          WHERE t.type='table' ORDER BY 1, 2",

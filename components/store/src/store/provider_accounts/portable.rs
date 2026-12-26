@@ -412,7 +412,7 @@ impl Store {
                 "COALESCE($19, CAST(strftime('%s', 'now') AS INTEGER) * 1000)",
                 sqlite,
                 crate::store::session_agents::mirror_sqlite
-            )
+            );
         }
         Ok(())
     }

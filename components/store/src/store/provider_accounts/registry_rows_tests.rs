@@ -55,7 +55,7 @@ macro_rules! in_one_transaction {
 async fn contract(store: &Store) {
     {
         let db = store.sqlite();
-        in_one_transaction!(db)
+        in_one_transaction!(db);
     }
     let stored = store.account_registry(OWNER).await.unwrap().unwrap();
     assert_eq!(

@@ -124,7 +124,7 @@ async fn execute(store: &Store, statement: &str, values: &[&str]) -> Result<()> 
     }
     {
         let db = store.sqlite();
-        run!(db)
+        run!(db);
     }
     Ok(())
 }
