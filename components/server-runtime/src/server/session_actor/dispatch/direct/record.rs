@@ -5,6 +5,7 @@ use super::{
     Connection, CoreTables, EffectReply, EffectRequest, Expected, Prompt, Stage, Text, binding,
     rows,
 };
+use crate::session_binding::workers::Fit;
 use anyhow::{Context as _, Result, ensure};
 use serde_json::Value;
 
@@ -53,7 +54,6 @@ impl Flight {
         cas: &LocalCas,
         request: EffectRequest,
         prompt: Prompt,
-        prefix: &str,
     ) -> Result<Prepared> {
         let p = &prompt;
         let mut previous = db.prepare(
@@ -93,7 +93,7 @@ impl Flight {
             worker: workers.current().context("no current worker")?.to_owned(),
             prompt: p.epoch,
         };
-        let command_id = format!("{prefix}{}", request.effect_id);
+        let command_id = format!("handoff:{}", request.effect_id);
         let flight = Self {
             request,
             prompt,
@@ -119,7 +119,7 @@ impl Flight {
         );
         let mut workers = binding::workers(db, &p.session)?;
         // Observing a connection here can never install or replace a worker.
-        let seen = workers.connected(&target.worker, false);
+        let seen = workers.connected(&target.worker, Fit::Untold);
         ensure!(
             seen.takes_prompts() && workers.current() == Some(target.worker.as_str()),
             "worker is not current"

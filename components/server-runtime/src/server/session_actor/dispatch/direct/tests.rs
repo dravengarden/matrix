@@ -5,7 +5,8 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-use crate::session_binding::{Binding, Release};
+use crate::remote_runtime::handoff::Settled;
+use crate::session_binding::{Binding, Release, workers::Epoch};
 
 use super::super::{EffectOutcome, FROM_SEQ, Item, Origin};
 use super::*;
@@ -199,9 +200,10 @@ enum Mode {
     ForeignAdmission,
     Repeated,
     Refused,
-    Timeout,
+    Disconnected,
     Policy,
     ClearAtGate,
+    OutdatedAtGate,
     ChangeDuringAdmission(&'static str),
 }
 
@@ -237,13 +239,6 @@ impl Admitted for Start {
         self.0.session == session && self.0.prompt == prompt && self.0.worker == worker
     }
 }
-struct Pending(BoxFuture<'static, Settled>);
-impl Awaiting for Pending {
-    async fn outcome(self) -> Settled {
-        self.0.await
-    }
-}
-
 fn no(reason: &str, account: bool) -> Refusal {
     Refusal {
         reason: reason.into(),
@@ -260,8 +255,10 @@ fn named() -> ProviderAccountId {
 impl Ports for Fake {
     type SessionIdentity = Prepared;
     type AdmittedPrompt = Start;
-    type Awaiting = Pending;
-    const ID_PREFIX: &'static str = "test-direct/";
+    type Runtime = Self;
+    fn connection(&self) -> &Self {
+        self
+    }
     fn places(&self) -> Arc<Semaphore> {
         self.permits.clone()
     }
@@ -347,16 +344,19 @@ impl Ports for Fake {
         self.starts.fetch_add(1, Ordering::SeqCst);
         Ok(Start(std::rc::Rc::new(for_prompt)))
     }
-    fn hand_off(&self, prompt: Handoff, gate: FinalGate) -> Pending {
+}
+
+impl Transport for Fake {
+    fn hand_off(&self, prompt: Handoff, gate: FinalGate) -> impl Future<Output = Settled> + Send {
         let (mode, ledger, path, ownership) = (
             self.mode,
             self.ledger.clone(),
             self.path.clone(),
             self.ownership.clone(),
         );
-        Pending(Box::pin(async move {
+        async move {
             assert!(ownership.try_write().is_err());
-            assert_eq!(prompt.command_id, format!("{}{ID}", Fake::ID_PREFIX));
+            assert_eq!(prompt.command_id, format!("handoff:{ID}"));
             assert_eq!(prompt.content[0]["text"], "hello");
             assert_eq!(prompt.cmid.as_deref(), Some("m"));
             assert_eq!(prompt.provider, "codex");
@@ -374,9 +374,21 @@ impl Ports for Fake {
             if mode == Mode::ClearAtGate {
                 clear(&ledger).await;
             }
+            if mode == Mode::OutdatedAtGate {
+                ledger
+                    .core::<rows::SessionTables, _>(WriteClass::Control, |tx| {
+                        tx.execute(
+                            "UPDATE core_session_bindings SET provider_auth_generation=2",
+                            [],
+                        )?;
+                        Ok(())
+                    })
+                    .await
+                    .unwrap();
+            }
             let outcome = match mode {
                 Mode::Repeated => Outcome::NotWritten(NotWritten::Repeated),
-                Mode::Timeout => Outcome::NotWritten(NotWritten::TooLate),
+                Mode::Disconnected => Outcome::NotWritten(NotWritten::NotConnected),
                 _ => match gate() {
                     Err(reason) => Outcome::NotWritten(NotWritten::Gate(reason)),
                     Ok(()) => {
@@ -408,7 +420,7 @@ impl Ports for Fake {
                 command_id: prompt.command_id,
                 outcome,
             }
-        }))
+        }
     }
 }
 
@@ -461,7 +473,7 @@ async fn one_frame_even_after_concurrent_claims_and_lost_or_foreign_receipts() -
         }
         assert_eq!(
             fs::read_to_string(path.join("frames"))?,
-            format!("{}{ID}\n", Fake::ID_PREFIX)
+            format!("handoff:{ID}\n")
         );
     }
     Ok(())
@@ -475,7 +487,8 @@ async fn refuses_claude_named_accounts_and_pause_and_rechecks_final_gates() -> R
         (Mode::NamedAtPrepare, false),
         (Mode::Policy, false),
         (Mode::ClearAtGate, false),
-        (Mode::Timeout, false),
+        (Mode::OutdatedAtGate, false),
+        (Mode::Disconnected, false),
         (Mode::ForeignAdmission, false),
         (Mode::Normal, true),
         (Mode::Hold, false),
@@ -578,7 +591,7 @@ async fn kills_on_both_sides_of_each_commit_and_write_never_repeat() -> Result<(
         if written {
             assert_eq!(
                 fs::read_to_string(path.join("frames"))?,
-                format!("{}{ID}\n", Fake::ID_PREFIX)
+                format!("handoff:{ID}\n")
             );
         } else {
             assert!(!path.join("frames").exists());
@@ -625,7 +638,7 @@ async fn lost_delivery_survives_return_and_an_older_main_view() -> Result<()> {
     assert!(send(&d).await.is_err());
     assert_eq!(
         fs::read_to_string(path.join("frames"))?,
-        format!("{}{ID}\n", Fake::ID_PREFIX)
+        format!("handoff:{ID}\n")
     );
     Ok(())
 }
@@ -676,6 +689,35 @@ async fn repeated_is_uncertain_and_only_a_definite_refusal_returns() -> Result<(
         );
         assert_eq!(path.join("frames").exists(), mode == Mode::Refused);
         assert!(d.transport.ownership.try_write().is_ok());
+    }
+    Ok(())
+}
+
+/// The process died after the binding commit and before stopping the old
+/// worker. Its row still says current when the sender first looks.
+#[tokio::test]
+async fn old_worker_left_running_after_reload_or_sign_in_gets_no_prompt() -> Result<()> {
+    for change in [
+        "UPDATE core_session_bindings SET revision=revision+1, provider_version='next'",
+        "UPDATE core_session_bindings SET revision=revision+1, provider_generation_digest='new'",
+        "UPDATE core_session_bindings SET revision=revision+1, provider_auth_generation=2",
+        "UPDATE core_session_bindings SET revision=revision+1, agent_no=2",
+    ] {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path();
+        let mut home = seed(path, false)?;
+        home.core::<rows::SessionTables, _>(|tx| {
+            tx.execute(change, [])?;
+            let workers = binding::workers(tx, "s")?;
+            assert_eq!(workers.get("worker"), Some(Epoch::Outdated));
+            assert_eq!(workers.current(), None);
+            Ok(())
+        })?;
+        let d = handler(home, path, Mode::Normal);
+        assert!(send(&d).await.is_err(), "{change}");
+        assert_eq!(d.transport.admissions.load(Ordering::SeqCst), 0);
+        assert_eq!(d.transport.starts.load(Ordering::SeqCst), 0);
+        assert!(!path.join("frames").exists());
     }
     Ok(())
 }

@@ -14,6 +14,7 @@ use crate::{
     actor_ledger::{Connection, CoreTables, WriteClass},
     ledger_format,
     matrix_session_rules::session::Stage,
+    remote_runtime::handoff::{FinalGate, Handoff, NotWritten, Outcome},
     server::client_commands::build_prompt_blocks,
 };
 use anyhow::{Context as _, Result, bail, ensure};
@@ -116,7 +117,7 @@ impl<T: Ports> Direct<T> {
             .await;
         let ledger = self.ledger.clone();
         let loaded = tokio::task::spawn_blocking(move || {
-            ledger.read(|db| Flight::load(db, ledger.cas(), request, prompt, T::ID_PREFIX))
+            ledger.read(|db| Flight::load(db, ledger.cas(), request, prompt))
         })
         .await??;
         let (flight, body) = match loaded {
@@ -237,7 +238,7 @@ impl<T: Ports> Direct<T> {
                 Err(Err(refusal)) => Err(refusal.reason),
             }
         });
-        let settled = self.transport.hand_off(prompt, gate).outcome().await;
+        let settled = self.transport.connection().hand_off(prompt, gate).await;
         let e = &flight.expected;
         ensure!(
             settled.command_id == flight.command_id
@@ -271,7 +272,6 @@ impl<T: Ports> Direct<T> {
             Outcome::NotWritten(reason) => Ok(refused(match reason {
                 NotWritten::NotConnected => "worker not connected",
                 NotWritten::Worker(r) | NotWritten::Unsupported(r) => r,
-                NotWritten::TooLate => "handoff expired",
                 NotWritten::Repeated | NotWritten::Gate(_) => unreachable!(),
             })),
         }
