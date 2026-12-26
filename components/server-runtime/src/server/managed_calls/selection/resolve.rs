@@ -1223,4 +1223,53 @@ mod tests {
         assert_eq!(receipt["live"], live);
         assert_eq!(receipt["intent"], json!(intent));
     }
+
+    // The trace gives the eligible input before deduplication and escalation.
+    // Use a single provider so eligible_bindings exposes the full ordered list.
+    #[test]
+    fn calls_vector_rank() {
+        let previous = json!({"model":"gpt-6.3-astra","effort":"medium"});
+        let requested = json!({"model":"gpt-6.3-astra","effort":"high"});
+        for (id, prior) in [("initial", None), ("escalation", Some(&previous))] {
+            with_context(&profile(), |mut ctx| {
+                ctx.previous = prior;
+                let result = resolve_with_route(&intent(), &ctx, Some(("codex", &requested)));
+                let trace = result["why"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|row| row["step"] == "candidate_filter")
+                    .unwrap();
+                let provider = &ctx.providers[0];
+                let ids = trace["eligible"].as_array().unwrap();
+                assert!(!ids.is_empty());
+                let pool:Vec<_>=ids.iter().map(|id|{
+                    let preset=provider.presets.as_array().unwrap().iter().find(|p| &p["id"]==id).unwrap();
+                    let bound=binding(provider,preset);
+                    json!({"provider":provider.id,"preset":id,"target":0,
+                        "own":agent_tools::same_family(&provider.id,ctx.caller_provider),
+                        "family":routing::analysis_family(bound["model"].as_str().unwrap()).unwrap(),
+                        "effort":bound["effort"]})
+                }).collect();
+                let mut fact = json!({"tag":"rank","pool":pool,"delegation":false});
+                if let Some(prev) = prior {
+                    fact["previous"] = json!({"family":routing::analysis_family(prev["model"].as_str().unwrap()).unwrap(),
+                        "effort":prev["effort"]});
+                }
+                let index = |v: &Value| {
+                    v.get("preset")
+                        .map(|preset| ids.iter().position(|id| id == preset).unwrap())
+                };
+                let order: Vec<_> = result["eligible_bindings"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(index)
+                    .collect();
+                let answer = json!({"tag":"rank","order":order,"binding":index(&result["binding"]),
+                    "escalate_to":index(&result["escalate_to"])});
+                println!("CALLS_VECTOR {}", json!([id, fact, answer]));
+            });
+        }
+    }
 }

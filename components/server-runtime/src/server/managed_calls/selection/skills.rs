@@ -636,4 +636,163 @@ mod tests {
         };
         assert!(check_rounds(Purpose::Review, true, true, false, clean, Some(&config)).is_err());
     }
+
+    #[test]
+    fn calls_vector_preferences() {
+        use crate::server::agent_tools::ReviewEffort;
+        let preference = ReviewPreferences {
+            gpt_effort: ReviewEffort::Standard,
+            ..Default::default()
+        };
+        let presets = codex_presets();
+        let rows = presets.as_array().unwrap();
+        let config = ReviewSkillConfig::default();
+        for (purpose, high) in [
+            (Purpose::Review, false),
+            (Purpose::Review, true),
+            (Purpose::DesignReview, true),
+        ] {
+            let selected = Tier { purpose, high }.rows("codex", &config, None);
+            let strategy = [
+                ("routine", &config.tiers.routine),
+                ("high", &config.tiers.high),
+                ("design", &config.tiers.design),
+            ]
+            .into_iter()
+            .find(|(_, v)| std::ptr::eq(v.as_slice(), selected))
+            .unwrap()
+            .0;
+            let order: Vec<_> = legacy(&presets, "codex", &preference, high)
+                .iter()
+                .map(|p| rows.iter().position(|item| item == p).unwrap())
+                .collect();
+            let pool: Vec<_> = rows
+                .iter()
+                .map(|p| {
+                    json!({"preset":p["id"],
+                "effort":routing::effort(p),"family":family(routing::model(p).unwrap()).unwrap()})
+                })
+                .collect();
+            let fact = json!({"tag":"preferences","purpose":purpose,"high":high,"standard":true,
+                "conserve":false,"families":reviewer_families("codex",&preference),"pool":pool});
+            println!(
+                "CALLS_VECTOR {}",
+                json!([strategy,fact,{"tag":"preferences","strategy":strategy,"order":order}])
+            );
+        }
+    }
+
+    #[test]
+    fn calls_vector_rounds() {
+        for count in [0, 1, 2] {
+            let counts = ReviewRoundCounts {
+                total_in_turn: count,
+                task_in_turn: count,
+                routine_in_turn: count,
+                ..Default::default()
+            };
+            let hint = check_rounds(Purpose::Review, false, true, false, counts, None).err();
+            let reviews = vec![
+                json!({"purpose":"review","task":"work","child":"example",
+                "high":false,"completed":false,"reused":false});
+                count as usize
+            ];
+            let fact = json!({"tag":"rounds","purpose":"review","task":"work","child_total":0,
+                "high":false,"high_max":high_max(None),"reviews":reviews});
+            let answer = json!({"tag":"rounds","hint":hint,"child_total":counts.child_total,
+                "child_in_turn":counts.child_in_turn,"task_in_turn":counts.task_in_turn,
+                "routine_in_turn":counts.routine_in_turn,"total_in_turn":counts.total_in_turn,
+                "last_structured_clean":counts.last_structured_clean,"logged":rounds::logged_rounds(true,false,counts),
+                "budgets":round_budgets(None)});
+            println!(
+                "CALLS_VECTOR {}",
+                json!([format!("routine-{count}"), fact, answer])
+            );
+        }
+    }
+
+    // Encode price objects as opaque strings at the view boundary.
+    fn vector_cost(value: &Value) -> String {
+        value
+            .as_str()
+            .map_or_else(|| value.to_string(), str::to_owned)
+    }
+
+    fn vector_tier(presets: &[Value], pick: Option<Automatic>) -> Value {
+        let pool:Vec<_>=presets.iter().map(|p|{
+            let cost=routing::TABLE.as_ref().map_or(json!("unknown"), |t|routing::cost(t,p));
+            json!({"preset":p["id"],"family":routing::analysis_family(routing::model(p).unwrap()).unwrap(),
+                "effort":routing::effort(p),"cost":vector_cost(&cost)})
+        }).collect();
+        let mut fact = json!({"pool":pool});
+        if let Some(pick) = pick {
+            fact["choice"] = pick.preset["id"].clone();
+            if pick.priority != FALLBACK_PRIORITY {
+                fact["priority"] = json!(pick.priority);
+            }
+        }
+        fact
+    }
+
+    #[test]
+    fn calls_vector_routing() {
+        let pref = ReviewPreferences::default();
+        let config = ReviewSkillConfig::default();
+        let caller = (false, Some(None));
+        for (id, presets) in [("empty", json!([])), ("scoped", codex_presets())] {
+            let tier = |purpose, high| {
+                let (ranked, priority) = review_order(
+                    &presets,
+                    "codex",
+                    &pref,
+                    &config,
+                    Tier { purpose, high },
+                    caller,
+                    None,
+                );
+                let pick = priority.map(|priority| Automatic {
+                    preset: ranked.list[0].clone(),
+                    priority,
+                });
+                vector_tier(&ranked.list, pick)
+            };
+            let analysis = |context| {
+                vector_tier(
+                    presets.as_array().unwrap(),
+                    analysis_choice(&presets, "codex", &config, caller, context),
+                )
+            };
+            let mut fact = json!({"tag":"routing","families":reviewer_families("codex",&pref),
+                "conserve":false,"standard":false,"routine":tier(Purpose::Review,false),
+                "high":tier(Purpose::Review,true),"design":tier(Purpose::DesignReview,false),
+                "design_high":tier(Purpose::DesignReview,true),"analysis":analysis(false),"context_ask":analysis(true)});
+            let mut answer = review_view(&presets, "codex", &pref, &config, caller, None);
+            let analyses = analysis_view(&presets, "codex", &config, caller);
+            answer["tag"] = json!("routing");
+            for key in ["automatic", "context_ask"] {
+                answer[key] = analyses[key].clone();
+            }
+            if let Some(table) = routing::TABLE.as_ref() {
+                fact["evidence"] = json!(table.evidence);
+            } else {
+                answer.as_object_mut().unwrap().remove("evidence");
+            }
+            for key in [
+                "routine",
+                "high",
+                "design",
+                "design_high",
+                "automatic",
+                "context_ask",
+            ] {
+                if answer[key].is_object() {
+                    answer[key]["cost"] = json!(vector_cost(&answer[key]["cost"]));
+                }
+            }
+            for entry in answer["cheaper"].as_array_mut().unwrap() {
+                entry["cost"] = json!(vector_cost(&entry["cost"]));
+            }
+            println!("CALLS_VECTOR {}", json!([id, fact, answer]));
+        }
+    }
 }

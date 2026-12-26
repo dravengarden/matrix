@@ -888,4 +888,30 @@ mod tests {
         assert_eq!(fact.envelope.provider_version.as_deref(), Some("1.2.3"));
         assert_eq!(fact.measures["wall_ms"], 4_250);
     }
+
+    #[test]
+    fn calls_vector_outcome() {
+        for (id, stop, stopping, cancel, truncated, invalid) in [
+            ("completed", "end_turn", true, false, false, false),
+            ("stopped", "cancelled", true, true, false, false),
+            ("requested", "Canceled", false, true, false, false),
+            ("truncated", "done", false, false, true, true),
+            ("invalid", "done", false, false, false, true),
+            ("limited", "maxTokens", false, false, false, false),
+        ] {
+            let mut record = call(Purpose::Review);
+            if stopping {
+                record.state = State::Stopping;
+            }
+            record.cancel_requested_at_ms = cancel.then_some(3);
+            let fault = completion_error(None, truncated, None, invalid, false);
+            apply_turn_outcome(&mut record, stop_code(stop), fault);
+            let fact = json!({"tag":"outcome","stop":stop,"stopping":stopping,"cancel_requested":cancel,
+                "truncated":truncated,"invalid":invalid,"incomplete":false});
+            println!(
+                "CALLS_VECTOR {}",
+                json!([id,fact,{"tag":"outcome","state":record.state,"error":record.error}])
+            );
+        }
+    }
 }

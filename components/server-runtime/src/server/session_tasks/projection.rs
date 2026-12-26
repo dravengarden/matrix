@@ -742,4 +742,86 @@ mod tests {
         assert_ne!(stale.task_id, tool.task_id);
         assert_ne!(stale.task_id, reopened.task_id);
     }
+
+    #[test]
+    fn calls_vector_tasks() {
+        use crate::store::NoticeDeliveryState;
+        use serde_json::json;
+        let emit = |id: &str, fact: serde_json::Value, row: TaskRow| {
+            let answer = json!({"tag":"tasks","rows":[{"id":row.task_id,"kind":row.kind,
+                "title":row.title,"status":row.status,"needs_user_action":row.needs_user_action,
+                "result_delivery":row.result_delivery,"reporting_freshness":row.reporting_freshness,
+                "outcome_detail":row.outcome_detail}]});
+            println!(
+                "CALLS_VECTOR {}",
+                json!([id,{"tag":"tasks","items":[fact]},answer])
+            );
+        };
+        for (id, status, exited, unavailable) in [
+            ("disconnected", Status::Running, false, false),
+            ("unavailable", Status::WaitingInput, false, true),
+            ("exited", Status::Running, true, false),
+        ] {
+            let task = Task {
+                entity_type: EntityType::Terminal,
+                task_id: "example".into(),
+                assignment_generation: Some(1),
+                can_cancel_terminal: false,
+                status,
+                title: "Example".into(),
+                outcome: None,
+                task_kind: None,
+                background_confirmed: false,
+                ended_at_ms: None,
+                started_at_ms: None,
+                due_at_ms: None,
+                detail: None,
+            };
+            let observed = Observation {
+                worker_incarnation: "example-worker".into(),
+                source_rev: 1,
+                worker_exited: exited,
+                report: Report {
+                    source: Source::DirectNativeObserved,
+                    owner: "sample".into(),
+                    tasks: vec![task.clone()],
+                    observed_at_ms: 100,
+                    fresh: true,
+                },
+            };
+            let mut row = TaskRow::observed(&observed, task, false);
+            project_native_owner(&mut row, unavailable, exited);
+            let fact = json!({"id":row.task_id,"source":observed.report.source.as_str(),
+                "entity":"terminal","title":"Example","state":status,"updated":100,
+                "live":false,"unavailable":unavailable,"exited":exited});
+            emit(id, fact, row);
+        }
+        for (state, delivery, reason) in [
+            ("completed", NoticeDeliveryState::Accepted, None),
+            (
+                "cancelled",
+                NoticeDeliveryState::Unknown,
+                Some("parent_unavailable"),
+            ),
+        ] {
+            let rec = serde_json::from_value(json!({
+                "schema":1,"call_id":"sample","request_id":"op","request_digest":"digest",
+                "provider":"sample","purpose":"review","access":"read-only","labels":{},
+                "placement":{"service_id":"s","parent_session_id":"p","parent_revision":"r",
+                    "machine_id":"m","workspace_id":"w","cwd":"/workspace"},
+                "child_session_id":"child","state":state,"revision":2,
+                "created_at_ms":1,"updated_at_ms":2,"finished_at_ms":2
+            }))
+            .unwrap();
+            let mut row = TaskRow::call(rec);
+            row.result_delivery = result_delivery(Some(delivery), reason);
+            let mut fact = json!({"id":"managed_call:sample","source":"managed_call","entity":"call",
+                "provider":"sample","state":state,"updated":2,"live":true,"unavailable":false,
+                "exited":false,"delivery":delivery});
+            if let Some(reason) = reason {
+                fact["reason"] = json!(reason);
+            }
+            emit(state, fact, row);
+        }
+    }
 }

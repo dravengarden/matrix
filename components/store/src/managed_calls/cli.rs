@@ -1000,4 +1000,32 @@ mod tests {
         assert!(!refused(&json!({"state":"completed","error":null})));
         assert!(!refused(&json!({"state":"running"})));
     }
+
+    #[test]
+    fn calls_vector_review_line() {
+        for (id, error) in [
+            (
+                "unknown",
+                json!({"admission":"unknown","code":"same_agent"}),
+            ),
+            ("disabled", json!({"code":"calls_disabled"})),
+            ("limit", json!({"code":"call_limit","used":3,"limit":4})),
+            ("limit-missing", json!({"code":"call_limit"})),
+            ("busy", json!({"code":"concurrency_limit"})),
+            ("other", json!({"code":"other"})),
+        ] {
+            let value = json!({"request_id":"example-1","error":error});
+            let mut fact = json!({"tag":"review_line","request_id":value["request_id"],
+                "unknown":error["admission"]=="unknown","code":error["code"]});
+            for key in ["used", "limit"] {
+                if let Some(count) = error.get(key) {
+                    fact[key] = count.clone();
+                }
+            }
+            println!(
+                "CALLS_VECTOR {}",
+                json!([id,fact,{"tag":"review_line","text":review_line(&value)}])
+            );
+        }
+    }
 }

@@ -153,4 +153,22 @@ mod tests {
         assert!(notice.starts_with("[Matrix] Managed call call-1"));
         assert!(notice.contains("matrix_read: matrix.calls.result(\"call-1\""));
     }
+
+    #[test]
+    fn calls_vector_display() {
+        for (code, detail, findings) in [
+            ("review_incomplete", None, 2),
+            ("invalid", Some("context_unreadable"), 0),
+            ("refusal", Some("cyber_flag"), 0),
+        ] {
+            let mut record = failed_call(CallError::new(code, detail.map(str::to_owned)));
+            record.labels.insert("title".into(), "Example".into());
+            record.result = Some(json!({"structured":{"findings":vec![json!({});findings]}}));
+            let fact = json!({"tag":"display","call_id":record.call_id,"title":record.labels["title"],
+                "state":record.state,"review":record.purpose.is_review(),"findings":findings,"error":record.error});
+            let answer = json!({"tag":"display","next":if record.state.terminal() {"result"} else {"wait"},
+                "hint":detail.and_then(input_hint),"notice":call_notice(&record)});
+            println!("CALLS_VECTOR {}", json!([code, fact, answer]));
+        }
+    }
 }
