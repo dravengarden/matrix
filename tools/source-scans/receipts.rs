@@ -38,6 +38,8 @@ fn the_statements_on_receipts_are_in_known_files() {
             // Reads the mark of the approvals.
             "approvals.rs",
             "auth_start_tests.rs",
+            // A mark for each session that moved by itself.
+            "by_session.rs",
             // Reads the mark of the notices.
             "conversation.rs",
             // The catalog's own marks, which a move of the receipts leaves alone.
@@ -65,6 +67,8 @@ fn the_statements_on_receipts_are_in_known_files() {
             "rehearsal_tests.rs",
             // A test of those marks.
             "restored.rs",
+            // The way back of the creation receipts reads the mark of their own move.
+            "settle.rs",
             // A start of the server that finds the mark of an open move.
             "startup.rs",
             // A test that changes the note of the library's move.
