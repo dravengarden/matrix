@@ -7,3 +7,4 @@ mod inventory;
 pub mod mirror;
 pub mod proposals;
 pub mod registry;
+mod tables;

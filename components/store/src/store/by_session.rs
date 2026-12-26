@@ -23,6 +23,7 @@ use super::{
     StorageBackend, Store,
     ledger_place::{ANOTHER_MOVE, DROP_MARK, MARKS, OLDER_COPY, PUT_MARK},
     observed_sql as sql,
+    session_lineage::purge_list,
     session_presence::LOOK,
 };
 use crate::{
@@ -31,6 +32,7 @@ use crate::{
     ledger_format,
 };
 
+pub mod session_context_home;
 mod settle;
 
 #[cfg(test)]
@@ -49,6 +51,9 @@ pub(in crate::store) trait SessionDomain: CoreTables {
     /// row, where `{}` stands for the row. It is NULL for a row that is not of this part.
     /// Nobody changes such a row while the ledger has the session.
     const MAIN: &'static [(&'static str, &'static str)];
+    /// The tables cascade on session deletion. Refuse standalone deletes
+    /// after the move too, while still allowing that cascade.
+    const CASCADE_ONLY: bool = false;
     /// All rows of one session that move.
     type Rows: Clone + PartialEq + serde::Serialize + Send + 'static;
     /// What `join` has to know besides the rows.
@@ -65,6 +70,14 @@ pub(in crate::store) trait SessionDomain: CoreTables {
         session: &str,
         rows: &Self::Rows,
     ) -> impl Future<Output = Result<()>> + Send;
+    /// Main rows without a cascading foreign key need explicit cleanup
+    /// in the transaction removing the marks of a confirmed purge.
+    fn purge_main(
+        _db: &mut sqlx::SqliteConnection,
+        _session: &str,
+    ) -> impl Future<Output = Result<()>> + Send {
+        std::future::ready(Ok(()))
+    }
     /// Every row of the ledger, sorted.
     fn read(db: &Connection, session: &str) -> Result<Self::Rows>;
     /// The ledger has none of the session yet.
@@ -130,12 +143,47 @@ impl BySession {
 }
 
 /// Every session stays where it is, in all these parts.
-pub(in crate::store) struct Stay<'a> {
+pub struct Stay<'a> {
     store: &'a Store,
     _turn: tokio::sync::RwLockReadGuard<'a, ()>,
 }
 
 impl Stay<'_> {
+    /// An index can identify a destination before we have a session handle.
+    /// Select only its ID. The caller must still resolve ownership with
+    /// `side_of` and read the receipt through the resulting handle.
+    async fn indexed_session<D: SessionDomain>(
+        &self,
+        table: &'static str,
+        query: &'static str,
+        key: [String; 2],
+    ) -> Result<Option<String>> {
+        let ledger = self.store.by_session::<D>()?.0.clone();
+        let home = self
+            .store
+            .moved
+            .directory
+            .get()
+            .context("the Home is not open")?
+            .clone();
+        spawn_blocking(move || {
+            ledger.read(|db| {
+                let tx = db.unchecked_transaction()?;
+                // Even a miss must come from the current file. Per-session
+                // restore epochs are checked on the matching handles below.
+                ensure!(
+                    !ledger_restored_since(&tx, &home, recorded_restore(&tx)?)?,
+                    "{OLDER_COPY}"
+                );
+                if !has_table(&tx, table)? {
+                    return Ok(None);
+                }
+                Ok(tx.query_row(query, key, |row| row.get(0)).optional()?)
+            })
+        })
+        .await?
+    }
+
     /// The rows in the ledger, or `None` if the main Store has the session.
     ///
     /// # Errors
@@ -342,7 +390,6 @@ impl<D: SessionDomain> Here<D> {
     ///
     /// # Errors
     /// When this ledger does not have the session any more. The whole commit has to fail.
-    #[cfg_attr(not(test), expect(dead_code, reason = "comes with the first part"))]
     pub(in crate::store) fn within<'a, T: CoreTables>(
         &self,
         tx: &CoreTx<'a, T>,
@@ -375,6 +422,24 @@ async fn put_mark(db: &mut sqlx::SqliteConnection, name: &str, mark: Option<&str
 /// Call it in the transaction that writes the first mark.
 async fn fence<D: SessionDomain>(db: &mut sqlx::SqliteConnection) -> Result<()> {
     ensure!(!D::MAIN.is_empty(), "{} name no table to fence", D::NAME);
+    if D::CASCADE_ONLY {
+        // With no child rows a cascade alone cannot protect a moving parent.
+        let name = D::NAME;
+        let trigger = format!("sessions_{name}_by_session_delete");
+        sql::query(&format!("DROP TRIGGER IF EXISTS {trigger}"))
+            .execute(&mut *db)
+            .await?;
+        sql::query(&format!(
+            "CREATE TRIGGER {trigger} BEFORE DELETE ON sessions \
+             WHEN EXISTS(SELECT 1 FROM agent_api_operations \
+             WHERE owner_user_id='{MARKS}' AND parent_session_id='' \
+             AND operation_id='{name}:'||OLD.id \
+             AND (request_hash LIKE 'moving:%' OR request_hash LIKE 'returning:%')) \
+             BEGIN SELECT RAISE(ABORT,'{name} of this session are moving'); END"
+        ))
+        .execute(&mut *db)
+        .await?;
+    }
     for (table, session) in D::MAIN {
         for (change, rows, when) in [
             ("INSERT", &["NEW"][..], ""),
@@ -387,6 +452,17 @@ async fn fence<D: SessionDomain>(db: &mut sqlx::SqliteConnection) -> Result<()> 
         ] {
             let own = |row: &&str| format!("'{}:'||({})", D::NAME, session.replace("{}", row));
             let own: Vec<_> = rows.iter().map(own).collect();
+            // SQLite removes the parent before cascading to its rows.
+            let cascade;
+            let when = if D::CASCADE_ONLY && change == "DELETE" {
+                cascade = format!(
+                    "AND EXISTS(SELECT 1 FROM sessions WHERE id=({}))",
+                    session.replace("{}", "OLD")
+                );
+                &cascade
+            } else {
+                when
+            };
             let named = format!("{table}_{}_by_session_{}", D::NAME, change.to_lowercase());
             let text = format!(
                 "{named} BEFORE {change} ON {table} \
@@ -490,7 +566,7 @@ impl Store {
     /// Nobody moves a session, or chooses for one, as long as this lives. Take it once for
     /// an operation and ask it for every part: a second one in the same task waits for a
     /// move that waits for the first, for ever.
-    pub(in crate::store) async fn sessions_stay(&self) -> Stay<'_> {
+    pub async fn sessions_stay(&self) -> Stay<'_> {
         Stay {
             store: self,
             _turn: self.moved.by_session.turn.read().await,
@@ -550,9 +626,8 @@ impl Store {
     }
 
     /// The last thing of a purge, once the ledger has nothing of these sessions.
-    pub(in crate::store) async fn forget_session_marks(
+    pub(in crate::store) async fn forget_session_marks<D: SessionDomain>(
         &self,
-        domain: &str,
         sessions: &BTreeSet<String>,
     ) -> Result<()> {
         let StorageBackend::Sqlite(db) = &self.backend else {
@@ -560,8 +635,9 @@ impl Store {
         };
         let mut tx = sql::immediate(&db.pool, "by_session::purge").await?;
         for session in sessions {
-            put_mark(&mut tx, &format!("{domain}:{session}"), None).await?;
-            put_mark(&mut tx, &format!("choice:{domain}:{session}"), None).await?;
+            put_mark(&mut tx, &name::<D>(session), None).await?;
+            put_mark(&mut tx, &choice::<D>(session), None).await?;
+            D::purge_main(&mut tx, session).await?;
         }
         sql::commit(tx).await?;
         Ok(())
@@ -633,6 +709,9 @@ impl Store {
             writes.contains(&D::FORMAT) && ledger_format::reader_floor(floor) >= D::FORMAT,
             "rollback_release_unverified"
         );
+        if to_home {
+            purge_list::listed(D::NAME)?;
+        }
         let _turn = self.moved.by_session.turn.write().await;
         let (ledger, pool) = self.by_session::<D>()?;
         let found: (bool, bool) = sql::query_as(LOOK).bind(session).fetch_one(pool).await?;

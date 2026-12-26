@@ -15,6 +15,7 @@
 
 use super::{ProviderAccountId, Receipt, Result, Store};
 use crate::store::observed_sql as sql;
+use crate::store::provider_accounts::registry_rows::RegistryRows as _;
 use anyhow::ensure;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -162,16 +163,10 @@ impl Store {
         );
         let gen_i64 = i64::try_from(generation)?;
         let mut tx = sql::begin(&self.sqlite().pool).await?;
-        let locked = sqlite_observe::query_origin(
-            "provider_accounts::renewals",
-            sql::query(
-                "UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1",
-            )
-            .bind(owner)
-            .execute(&mut *tx),
-        )
-        .await?;
-        if locked.rows_affected() != 1 {
+        let locked =
+            sqlite_observe::query_origin("provider_accounts::renewals", tx.lock_registry(owner))
+                .await?;
+        if !locked {
             sql::rollback(tx).await?;
             return Ok(false);
         }

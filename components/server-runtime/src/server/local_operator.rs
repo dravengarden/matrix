@@ -365,6 +365,12 @@ async fn move_domain(
         return StatusCode::FORBIDDEN.into_response();
     }
     let Some(domains) = domains else {
+        if domain == Domain::Usage
+            && request.accept.is_some()
+            && crate::ledger_format::READER >= crate::ledger_format::USAGE
+        {
+            return settle_doubt(state.0, grant, Doubt::Usage, request).await;
+        }
         return NO_HOME.into_response();
     };
     tracing::info!(actor = ?grant.actor(), ?domain, to = ?request.to, "local Operator moves a domain");
@@ -813,6 +819,7 @@ fn router(
     boundary: Boundary,
 ) -> Router {
     Router::new()
+        .merge(machine_api::owner_command::local_routes())
         .route("/v1/status", get(status))
         .route("/v1/sessions", get(sessions))
         .route(

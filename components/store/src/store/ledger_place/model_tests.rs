@@ -208,6 +208,8 @@ async fn no_domain_has_forgotten_a_table() {
     let (store, _ledger) = start::<ModelTables>(dir).await;
     every_table_has_a_fence::<CatalogTables>(dir, &store, &[]).await;
     every_table_has_a_fence::<HoldTables>(dir, &store, &[]).await;
+    every_table_has_a_fence::<crate::store::provider_accounts::home::Tables>(dir, &store, &[])
+        .await;
     every_table_has_a_fence::<MachineTables>(dir, &store, &[]).await;
     // Work moves together, so one part can read the tables of another. The owner of a
     // session and how often it was cleared matter only for open work, which does not move.
@@ -269,6 +271,7 @@ async fn a_move_that_is_not_allowed_changes_no_schema() {
     is_refused::<ModelTables>(dir, &store, &ledger).await;
     is_refused::<CatalogTables>(dir, &store, &ledger).await;
     is_refused::<HoldTables>(dir, &store, &ledger).await;
+    is_refused::<crate::store::provider_accounts::home::Tables>(dir, &store, &ledger).await;
     is_refused::<MachineTables>(dir, &store, &ledger).await;
     // The commands of the operator, in this release and on a host without a floor.
     let before = schemas(dir);

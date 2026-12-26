@@ -10,6 +10,8 @@ mod actions;
 mod dispatch;
 pub use dispatch::dispatch;
 mod scope;
+#[allow(dead_code)] // Dark until the settings and delivery readers switch.
+pub(super) mod sessions;
 #[cfg(test)]
 use scope::evidence;
 use scope::{Evidence, live, same_machine, target, visible};

@@ -63,8 +63,12 @@ pub const GUARD: u32 = 14;
 /// these kinds completely gives it the number `READER + 1`, and raises `READER`
 /// to it. No number is kept for a kind before that.
 pub const PROVISIONAL: u32 = 1001;
+/// Usage events, producer watermarks and execution Machines.
+pub const USAGE: u32 = 1026;
 /// What users have seen of their sessions' tasks is in the ledger.
 pub const ACKNOWLEDGEMENTS: u32 = 1001;
+/// Indexed records and recovery snapshots for a single actor and owner.
+pub const RECORDS: u32 = 1040;
 /// Notices, watches, background commands, browsers, calls with their approvals, and
 /// workflows are in the ledger. All of them move in one commit, after the sessions
 /// that they send messages to: once the notices are gone, no other row of the main
@@ -72,8 +76,14 @@ pub const ACKNOWLEDGEMENTS: u32 = 1001;
 pub const WORK: u32 = 1002;
 /// Stable creation keys for the remaining kinds of session births.
 pub const SESSION_BIRTHS: u32 = 1028;
+/// Swarm worker sessions, turns and delivery evidence. Provisional only.
+pub const SWARM_WORKERS: u32 = 1032;
+/// Notification occurrences and immutable route advice. Reader only.
+pub const OUTBOX: u32 = 1037;
 /// Widgets are in the ledger. All of them move at once, after the last session.
-pub const WIDGETS: u32 = 1003;
+pub const WIDGETS: u32 = 1022;
+/// Plugin operation evidence and the telemetry binding journal.
+pub const PLUGIN_JOURNALS: u32 = 1021;
 /// The catalog is in the ledger, and each of its moves has a generation. A reader of
 /// `CATALOG` alone would write its mark without one.
 pub const CATALOG_MOVE: u32 = 1004;
@@ -86,8 +96,25 @@ pub const AUTH: u32 = 1015;
 /// The holds of the accounts are in the ledger, with the fences owed to Machines and
 /// the restores dealt with.
 pub const HOLDS: u32 = 1016;
+/// Observed child timelines and native task reports of one parent.
+pub const OBSERVATIONS: u32 = 1025;
+/// Quota actions and admission policy have independent generations.
+pub const QUOTA_ADMISSION: u32 = 1023;
+/// Image names and their exact CAS objects.
+///
+/// Before adding this format to `WRITES`, complete both changes.
+/// - In `Settle::copy`, keep image bytes from both sides as files or CAS holders
+///   beside the restore choice. Encoding them all as base64 in one JSON value can
+///   exhaust memory on every attempt and leave the domain closed.
+/// - Bound the work in `ImageReader::open`. It currently reads and hashes every
+///   image at each start.
+pub const IMAGES: u32 = 1024;
+/// Fork and context receipts, in the same move as the session binding.
+pub const SESSION_CONTEXT: u32 = 1027;
 /// Frozen Supply and Portolan rows, each with its own move generation.
 pub const SUPPLY_PORTOLAN: u32 = 1030;
+/// Provisional account registry snapshot. No release writes this format.
+pub const ACCOUNT_REGISTRY: u32 = 1041;
 /// Everything that writes notices.
 pub const NOTICE_WRITERS: &[u32] = &[WORK];
 
@@ -112,17 +139,27 @@ const KINDS: &[u32] = &[
     INCIDENTS,
     SESSIONS,
     GUARD,
+    USAGE,
     ACKNOWLEDGEMENTS,
+    RECORDS,
     WORK,
     SESSION_BIRTHS,
     DISPATCH_HOLDS,
+    SWARM_WORKERS,
+    OUTBOX,
     WIDGETS,
+    PLUGIN_JOURNALS,
     CATALOG_MOVE,
     MACHINES,
     AUTH,
     HOLDS,
+    OBSERVATIONS,
+    QUOTA_ADMISSION,
+    IMAGES,
+    SESSION_CONTEXT,
     SUPPLY_PORTOLAN,
     RETAINED_SETTINGS,
+    ACCOUNT_REGISTRY,
 ];
 
 /// The newest format this release reads.

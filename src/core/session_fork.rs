@@ -233,10 +233,9 @@ impl Hub {
         let Some(mut record) = self.session_fork(destination) else {
             return;
         };
-        let outcome = settled(Fork::decide(&record.state, command, rule_now()));
-        let holds_launch = outcome.state.holds_launch();
-        record.state = outcome.state;
-        if !outcome.events.is_empty() {
+        let changed = record.apply(command, rule_now());
+        let holds_launch = record.state.holds_launch();
+        if changed {
             self.set_setting(
                 key(destination),
                 serde_json::to_value(record).expect("fork record serializes"),
@@ -261,11 +260,7 @@ impl Hub {
             .lock()
             .get(destination)
             .is_some_and(|session| session.meta.agent_session_id.is_some());
-        let forks = record.state.forks_on_launch(has_thread);
-        forks.then_some(crate::runtime_wire::NativeFork {
-            agent_session_id: record.source_agent_session_id,
-            message_id: record.point.or(record.message_id),
-        })
+        record.pending(has_thread)
     }
 
     /// The destination now has its own thread: later launches resume it.
@@ -287,6 +282,25 @@ impl Hub {
             })
             .collect();
         self.place_restored_marks(marks);
+    }
+}
+
+impl ForkRecord {
+    /// Replay of setup, Clear or a native thread report changes only the
+    /// receipt. Worker admission is a separate decision by the caller.
+    pub fn apply(&mut self, command: Command, now: crate::matrix_session_rules::Now) -> bool {
+        let outcome = settled(Fork::decide(&self.state, command, now));
+        self.state = outcome.state;
+        !outcome.events.is_empty()
+    }
+
+    pub fn pending(&self, has_thread: bool) -> Option<crate::runtime_wire::NativeFork> {
+        self.state
+            .forks_on_launch(has_thread)
+            .then(|| crate::runtime_wire::NativeFork {
+                agent_session_id: self.source_agent_session_id.clone(),
+                message_id: self.point.clone().or_else(|| self.message_id.clone()),
+            })
     }
 }
 

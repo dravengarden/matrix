@@ -62,7 +62,9 @@ async fn move_out(old: &Old, ledger: &Ledger, id: &str) {
     let gate = old.gate.clone().moving(&["codex", "antigravity"]);
     let moved = finish(&gate, &old.store, ledger, id, Handover::default(), 5).await;
     assert!(moved.unwrap().is_some());
-    for table in ["events", "transcript_anchors", "turn_cache_facts"] {
+    let facts = format!("DELETE FROM turn_cache_facts WHERE session_id = '{id}'");
+    old.store.execute_facts(&facts).await;
+    for table in ["events", "transcript_anchors"] {
         let sql = format!("DELETE FROM {table} WHERE session_id = ?");
         old.db.execute(&sql, [id]).unwrap();
     }
@@ -89,7 +91,7 @@ async fn a_clear_keeps_the_facts_and_children_of_a_moved_session() {
     session(&old, "s", CHILD).await;
     move_out(&old, &ledger, "s").await;
 
-    let facts = "SELECT count(*) FROM turn_cache_facts";
+    let facts = "SELECT CAST(count(*) AS TEXT) FROM turn_cache_facts";
     let error = old.store.clear_events("s", 100).await.unwrap_err();
     assert!(format!("{error:#}").contains("transcript_unavailable"));
     assert_eq!(enqueued(&old.store).await, []);
@@ -97,7 +99,7 @@ async fn a_clear_keeps_the_facts_and_children_of_a_moved_session() {
     let root = home.path().to_owned();
     old.store.locate_transcripts(root).await.unwrap();
     old.store.clear_events("s", 100).await.unwrap();
-    assert_eq!(count(&old, facts), 1);
+    assert_eq!(old.store.fact_texts(facts).await, ["1"]);
     let child = ("s".to_owned(), CHILD.to_owned());
     assert_eq!(enqueued(&old.store).await, [child]);
 }
@@ -127,8 +129,8 @@ async fn a_purge_skips_only_the_session_that_cannot_be_read() {
     let mut both = enqueued(&old.store).await;
     both.sort();
     assert_eq!(both, [other, ("moved".to_owned(), CHILD.to_owned())]);
-    let facts = "SELECT count(*) FROM turn_cache_facts WHERE session_id = 'moved'";
-    assert_eq!(count(&old, facts), 1);
+    let facts = "SELECT CAST(count(*) AS TEXT) FROM turn_cache_facts WHERE session_id = 'moved'";
+    assert_eq!(old.store.fact_texts(facts).await, ["1"]);
 }
 
 /// The same number, as another process reads it beside the Controller.
