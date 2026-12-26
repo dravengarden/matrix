@@ -41,7 +41,12 @@ fn was_written_before(shared: &Shared, command_id: &str) -> bool {
 }
 
 /// What a person reads about a prompt that was refused after it had been written before.
-fn refused_after_a_repeat(reason: Option<&str>) -> Option<String> {
+/// Any other command is only refused.
+fn refused_after_a_repeat(shared: &Shared, key: &str, reason: Option<&str>) -> Option<String> {
+    let pending = shared.pending.lock();
+    if !matches!(pending.get(key), Some(CoreCommand::Prompt { .. })) {
+        return None;
+    }
     let reason = reason.filter(|reason| reason.starts_with("unhanded:"))?;
     Some(format!(
         "the agent may already have this prompt, which was sent before; retained as draft ({reason})"
@@ -64,7 +69,7 @@ pub(in crate::remote_runtime) fn take_acked_command(
         .then(|| keeps_refused_notice(shared, command_id, reason))
         .flatten();
     let kept = kept.or_else(|| {
-        let repeated = written_before.then(|| refused_after_a_repeat(reason));
+        let repeated = written_before.then(|| refused_after_a_repeat(shared, command_id, reason));
         repeated.flatten()
     });
     let ambiguous_entry = {

@@ -1416,11 +1416,15 @@ mod tests {
         // refusal used by the Controller's admission gate. On reconnect
         // sent is cleared while attempted_sends survives: a new admission
         // failure must not prove the earlier attempt was undelivered.
-        for (attempted, sent, retransmitted, expected) in [
-            (false, false, false, "not_delivered"),
-            (true, true, false, "not_delivered"),
-            (true, false, false, "unknown"),
-            (true, true, true, "unknown"),
+        let plain = "current turn is unavailable";
+        let unhanded = "unhanded: crashed worker drained; retry on replacement";
+        for (attempted, sent, retransmitted, reason, expected) in [
+            (false, false, false, plain, "not_delivered"),
+            (true, true, false, plain, "not_delivered"),
+            (true, false, false, plain, "unknown"),
+            (true, true, true, plain, "unknown"),
+            (true, false, false, unhanded, "unknown"),
+            (true, true, true, unhanded, "unknown"),
         ] {
             let hub = crate::core::Hub::new();
             hub.create_local_session(
@@ -1454,14 +1458,9 @@ mod tests {
             if retransmitted {
                 shared.retransmitted_sends.lock().insert(command_id.clone());
             }
-            take_acked_command(
-                shared,
-                "s",
-                &command_id,
-                false,
-                Some("current turn is unavailable"),
-            )
-            .unwrap();
+            let (_, parked) =
+                take_acked_command(shared, "s", &command_id, false, Some(reason)).unwrap();
+            assert!(!parked, "only a prompt becomes a draft");
             assert_eq!(
                 effect.outcome().await,
                 expected,
