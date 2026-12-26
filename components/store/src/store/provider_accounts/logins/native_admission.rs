@@ -853,8 +853,9 @@ impl Store {
             )?;
             if let Some((id, version, digest)) = existing_binding_target(&usage, profile) {
                 // Lock the exact persisted binding, including against concurrent
-                // deletion or edits. A Hub snapshot alone cannot authorize reuse.
-                let row = sql::query("UPDATE sessions SET id=id WHERE id=$1 AND COALESCE(owner_user_id,CASE WHEN required_policy_schema=1 THEN 'local' END)=$2 AND provider_account_id=$3 AND machine_id=$4 AND provider=$5 AND provider_version=$6 AND provider_generation_digest=$7 AND provider_auth_generation=$8")
+                // deletion or edits. A Hub snapshot alone cannot authorize reuse. To name
+                // `id` here would read all events of the session, for the foreign keys.
+                let row = sql::query("UPDATE sessions SET system=system WHERE id=$1 AND COALESCE(owner_user_id,CASE WHEN required_policy_schema=1 THEN 'local' END)=$2 AND provider_account_id=$3 AND machine_id=$4 AND provider=$5 AND provider_version=$6 AND provider_generation_digest=$7 AND provider_auth_generation=$8")
                 .bind(id).bind(owner).bind(profile.account_id.as_str()).bind(&completion.machine_id)
                 .bind(&profile.provider_id).bind(version).bind(digest)
                 .bind(i64::try_from(profile.generation)?).execute(&mut *tx).await?;
@@ -871,7 +872,7 @@ impl Store {
             | BindingUse::TransitionCommit(operation, intent, _) = usage
             {
                 let r = &intent.request;
-                let row = sql::query("UPDATE sessions SET id=id WHERE id=$1 AND COALESCE(owner_user_id,CASE WHEN required_policy_schema=1 THEN 'local' END)=$2 AND provider_account_id=$3 AND machine_id=$4 AND provider=$5 AND provider_version=$6 AND provider_generation_digest=$7 AND provider_auth_generation=$8")
+                let row = sql::query("UPDATE sessions SET system=system WHERE id=$1 AND COALESCE(owner_user_id,CASE WHEN required_policy_schema=1 THEN 'local' END)=$2 AND provider_account_id=$3 AND machine_id=$4 AND provider=$5 AND provider_version=$6 AND provider_generation_digest=$7 AND provider_auth_generation=$8")
                 .bind(&r.session_id).bind(owner).bind(r.account_id.as_str()).bind(&r.machine_id)
                 .bind(&r.provider).bind(&r.from_version).bind(&r.from_digest)
                 .bind(i64::try_from(r.from_generation)?).execute(&mut *tx).await?;
