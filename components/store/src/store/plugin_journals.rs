@@ -31,9 +31,7 @@ use crate::{
     telemetry_binding,
 };
 
-mod restore;
 mod rows;
-pub use restore::{Keep, RestoreState, acknowledge_restore, inspect_restore};
 use rows::{NAMES, Rows};
 
 /// Evidence only. Looking up an ID never issues a permit or resumes an operation.
@@ -285,21 +283,16 @@ async fn export(store: &Store, ledger: &Ledger, writes: &[u32]) -> Result<()> {
             vec![back],
             ledger,
             Box::new(|db| {
-                release_objects(db)?;
+                let mut query = db
+                    .prepare("SELECT id FROM core_plugin_journals_rows WHERE object IS NOT NULL")?;
+                let ids = query.query_map([], |row| row.get::<_, String>(0))?;
+                for id in ids {
+                    CoreTx::<Tables>::release_in(db, &id?)?;
+                }
                 checkpoint("inside the ledger commit")
             }),
         )
         .await
-}
-
-fn release_objects(db: &Connection) -> Result<()> {
-    let mut query =
-        db.prepare("SELECT id FROM core_plugin_journals_rows WHERE object IS NOT NULL")?;
-    let ids = query.query_map([], |row| row.get::<_, String>(0))?;
-    for id in ids {
-        CoreTx::<Tables>::release_in(db, &id?)?;
-    }
-    Ok(())
 }
 
 fn checkpoint(_point: &str) -> Result<()> {

@@ -320,4 +320,5 @@ async fn kill_at_each_step_then_reopen_both_files() {
     }
 }
 
-mod restore_tests;
+// Register tests/restore_tests.rs with the shared ledger_place::Settle
+// implementation. The offline move alone must continue to refuse mismatches.
