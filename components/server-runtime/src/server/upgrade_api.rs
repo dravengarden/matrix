@@ -344,6 +344,7 @@ async fn overview(
         .get(
             scope.clone(),
             query.refresh,
+            collect_view,
             observe(Arc::clone(&state), scope.clone(), collect_view),
         )
         .await?;
@@ -367,7 +368,6 @@ async fn overview(
     }
     snapshot
         .project(&query, unresolved, &fences)
-        .map(rust_rules)
         .map_err(|error| {
             tracing::warn!(%error, "projecting upgrade overview failed");
             "upgrade overview evidence unavailable"
@@ -388,6 +388,7 @@ pub async fn api_upgrade_overview(
     #[cfg(target_os = "linux")]
     let principal = authenticated
         .as_ref()
+        .filter(|Extension(auth)| auth.caller.is_person())
         .map(|Extension(auth)| auth.principal.clone());
     let scope = match principal_scope(&state, authenticated, &headers) {
         Ok(scope) => scope,
@@ -435,6 +436,7 @@ pub async fn api_upgrade_overview(
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct CacheKey {
     scope: PrincipalScope,
+    collect_view: bool,
 }
 
 type FlightResult = std::result::Result<Arc<OverviewSnapshot>, &'static str>;
@@ -459,9 +461,13 @@ impl UpgradeOverviewCache {
         self: &Arc<Self>,
         scope: PrincipalScope,
         refresh: bool,
+        collect_view: bool,
         compute: impl std::future::Future<Output = anyhow::Result<OverviewSnapshot>> + Send + 'static,
     ) -> FlightResult {
-        let key = CacheKey { scope };
+        let key = CacheKey {
+            scope,
+            collect_view,
+        };
         let mut receiver = {
             let mut entries = self.entries.lock();
             let mut entry = if let Some(index) = entries.iter().position(|entry| entry.key == key) {
@@ -584,8 +590,8 @@ mod tests {
             ..query.clone()
         };
         let (a, b) = tokio::join!(
-            cache.get(scope.clone(), query.refresh, work()),
-            cache.get(scope.clone(), filtered.refresh, work())
+            cache.get(scope.clone(), query.refresh, false, work()),
+            cache.get(scope.clone(), filtered.refresh, false, work())
         );
         let a = a.unwrap();
         assert!(Arc::ptr_eq(&a, &b.unwrap()));
@@ -597,13 +603,13 @@ mod tests {
         assert!(Arc::ptr_eq(
             &a,
             &cache
-                .get(scope.clone(), refresh.refresh, work())
+                .get(scope.clone(), refresh.refresh, false, work())
                 .await
                 .unwrap()
         ));
         tokio::time::advance(REFRESH_INTERVAL).await;
         let fresh = cache
-            .get(scope.clone(), refresh.refresh, work())
+            .get(scope.clone(), refresh.refresh, false, work())
             .await
             .unwrap();
         assert!(!Arc::ptr_eq(&a, &fresh));
@@ -612,7 +618,7 @@ mod tests {
         assert!(!Arc::ptr_eq(
             &fresh,
             &cache
-                .get(scope.clone(), query.refresh, work())
+                .get(scope.clone(), query.refresh, false, work())
                 .await
                 .unwrap()
         ));
@@ -621,13 +627,13 @@ mod tests {
         let other = product("other-caller");
         assert!(
             cache
-                .get(other.clone(), query.refresh, async {
+                .get(other.clone(), query.refresh, false, async {
                     anyhow::bail!("fixture error")
                 })
                 .await
                 .is_err()
         );
-        assert!(cache.get(other, query.refresh, work()).await.is_ok());
+        assert!(cache.get(other, query.refresh, false, work()).await.is_ok());
         assert_eq!(calls.load(Ordering::SeqCst), 4);
         // Timeline configuration is no longer a fleet-cache key. Histories
         // are read fresh, while the unfiltered fleet is shared per scope.
@@ -637,7 +643,7 @@ mod tests {
         };
         assert!(
             cache
-                .get(scope.clone(), history.refresh, work())
+                .get(scope.clone(), history.refresh, false, work())
                 .await
                 .is_ok()
         );
@@ -645,7 +651,7 @@ mod tests {
             operations_limit: 50,
             ..history
         };
-        assert!(cache.get(scope, more.refresh, work()).await.is_ok());
+        assert!(cache.get(scope, more.refresh, false, work()).await.is_ok());
         assert_eq!(calls.load(Ordering::SeqCst), 4);
     }
 
@@ -655,21 +661,24 @@ mod tests {
         let query = OverviewQuery::default();
         for i in 0..CACHE_ENTRIES {
             cache
-                .get(product(&format!("caller-{i}")), query.refresh, async {
-                    Ok(OverviewSnapshot::default())
-                })
+                .get(
+                    product(&format!("caller-{i}")),
+                    query.refresh,
+                    false,
+                    async { Ok(OverviewSnapshot::default()) },
+                )
                 .await
                 .unwrap();
         }
         // A hit moves caller-0 to the MRU end.
         cache
-            .get(product("caller-0"), query.refresh, async {
+            .get(product("caller-0"), query.refresh, false, async {
                 panic!("cache hit must not compute")
             })
             .await
             .unwrap();
         cache
-            .get(product("new-caller"), query.refresh, async {
+            .get(product("new-caller"), query.refresh, false, async {
                 Ok(OverviewSnapshot::default())
             })
             .await
@@ -689,7 +698,7 @@ mod tests {
             let cache = cache.clone();
             async move {
                 cache
-                    .get(PrincipalScope::Admin, false, async move {
+                    .get(PrincipalScope::Admin, false, false, async move {
                         started.send(()).unwrap();
                         finishing.await.unwrap();
                         Ok(OverviewSnapshot::default())
@@ -702,7 +711,7 @@ mod tests {
         assert!(task.await.unwrap_err().is_cancelled());
         release.send(()).unwrap();
         cache
-            .get(PrincipalScope::Admin, false, async {
+            .get(PrincipalScope::Admin, false, false, async {
                 panic!("must share flight")
             })
             .await
@@ -805,7 +814,7 @@ mod tests {
         }
     }
 
-    fn request(role: AdminRole, path: &str) -> axum::http::Request<Body> {
+    pub(super) fn request(role: AdminRole, path: &str) -> axum::http::Request<Body> {
         let authenticated = AuthenticatedProductRequest {
             principal: ProductPrincipal {
                 user_id: "private-owner-test".into(),
@@ -1106,3 +1115,6 @@ mod tests {
         assert_eq!(body["error"], cowboy::analytical_query::CURSOR_ERROR);
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod review_tests;

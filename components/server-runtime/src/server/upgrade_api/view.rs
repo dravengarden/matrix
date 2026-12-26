@@ -58,7 +58,23 @@ fn host() -> Result<Option<Host>> {
         .transpose()
 }
 
+#[cfg(test)]
+tokio::task_local! {pub(super) static PROBE: (bool, std::cell::Cell<Option<bool>>,Option<Value>);}
+#[cfg(test)]
+fn mock_host() -> Host {
+    Host {
+        mode: Mode::Serve,
+        public_key: "/fake/key".into(),
+        release_dir: "/fake/releases".into(),
+        workerd: "/fake/workerd".into(),
+        floor: 1,
+    }
+}
 pub(super) async fn active() -> Result<Option<Host>, &'static str> {
+    #[cfg(test)]
+    if let Ok(on) = PROBE.try_with(|p| p.0) {
+        return Ok(on.then(mock_host));
+    }
     tokio::task::spawn_blocking(|| -> Result<_> {
         let selected = host()?.filter(|h| h.mode != Mode::Off);
         ensure!(
@@ -128,6 +144,13 @@ pub fn view_release(args: &[String]) -> Result<()> {
 static SLOTS: Semaphore = Semaphore::const_new(2);
 
 async fn answer(config: Host, principal: ProductPrincipal, fact: Option<Value>) -> Result<Value> {
+    #[cfg(test)]
+    if let Ok(Some(reply)) = PROBE.try_with(|p| {
+        p.1.set(Some(fact.is_some()));
+        p.2.clone()
+    }) {
+        return super::OverviewSnapshot::public_answer(reply);
+    }
     let fact = fact.ok_or_else(|| anyhow::anyhow!("no current inventory"))?;
     let value = tokio::time::timeout(
         Duration::from_secs(10),
