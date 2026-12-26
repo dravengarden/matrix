@@ -9,7 +9,7 @@ const UNKNOWN: &str = "logout evidence unavailable";
 
 // Keep the storage boundary independent of the account service. Deserialize
 // directly from text so duplicate fields cannot conceal an earlier state.
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Record {
     operation_id: String,
@@ -20,7 +20,7 @@ struct Record {
     targets: Vec<Target>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Target {
     machine_id: String,
@@ -33,10 +33,8 @@ struct Target {
     dispatched: bool,
     operation_id: Option<String>,
     credential_cleared: Option<bool>,
-    #[serde(rename = "history_retained")]
-    _history_retained: Option<bool>,
-    #[serde(rename = "detail")]
-    _detail: Option<String>,
+    history_retained: Option<bool>,
+    detail: Option<String>,
     updated_at_ms: i64,
 }
 
@@ -106,32 +104,23 @@ fn closed(rows: &Rows) -> Result<BTreeMap<&str, Record>> {
     Ok(out)
 }
 
+fn compatible(a: &Record, b: &Record) -> Result<()> {
+    ensure!(
+        a.owner_user_id == b.owner_user_id && a.provider_id == b.provider_id,
+        UNKNOWN
+    );
+    if a.revision == b.revision {
+        ensure!(a == b, UNKNOWN);
+    }
+    Ok(())
+}
+
 pub(super) fn check(rows: &Rows, other: Option<&Rows>) -> Result<()> {
     let first = closed(rows)?;
     if let Some(other) = other {
         for (account, b) in closed(other)? {
-            let Some(a) = first.get(account) else {
-                continue;
-            };
-            ensure!(
-                a.owner_user_id == b.owner_user_id && a.provider_id == b.provider_id,
-                UNKNOWN
-            );
-            if a.revision == b.revision {
-                ensure!(
-                    a.operation_id == b.operation_id
-                        && a.targets.len() == b.targets.len()
-                        && a.targets
-                            .iter()
-                            .all(|t| b.targets.iter().any(|u| t.machine_id == u.machine_id
-                                && t.generation == u.generation
-                                && t.state == u.state
-                                && t.operation_id == u.operation_id
-                                && t.login_operation == u.login_operation
-                                && t.login_request_id == u.login_request_id
-                                && t.recipient_fingerprint == u.recipient_fingerprint)),
-                    UNKNOWN
-                );
+            if let Some(a) = first.get(account) {
+                compatible(a, &b)?;
             }
         }
     }
@@ -140,15 +129,13 @@ pub(super) fn check(rows: &Rows, other: Option<&Rows>) -> Result<()> {
 
 // Handback replaces Main wholesale, unlike a Keep choice which joins rows.
 pub(super) fn check_return(home: &Rows, main: &Rows) -> Result<()> {
-    check(home, Some(main))?;
     let incoming = closed(home)?;
     for (account, old) in closed(main)? {
-        ensure!(
-            incoming
-                .get(account)
-                .is_some_and(|r| r.revision >= old.revision),
-            UNKNOWN
-        );
+        let Some(next) = incoming.get(account) else {
+            anyhow::bail!(UNKNOWN)
+        };
+        compatible(next, &old)?;
+        ensure!(next.revision >= old.revision, UNKNOWN);
     }
     Ok(())
 }

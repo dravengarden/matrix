@@ -120,3 +120,23 @@ async fn registry_logout_unresolved_blocks_import() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn registry_logout_rejects_ambiguous_evidence_and_incomplete_handback() {
+    let row = |text| vec![(ACCOUNT.to_owned(), text, 1, 1)];
+    let done = logout(2, "m", "signed_out");
+    let main = row(done.to_string());
+    let older = row(logout(1, "m", "signed_out").to_string());
+    assert!(logout::check_return(&vec![], &main).is_err());
+    assert!(logout::check_return(&older, &main).is_err());
+    assert!(logout::check_return(&main, &older).is_ok());
+    let duplicate = done.to_string().replace(
+        r#""state":"signed_out""#,
+        r#""state":"pending","state":"signed_out""#,
+    );
+    assert!(logout::check(&main, Some(&row(duplicate))).is_err());
+    let mut changed = done.clone();
+    changed["targets"][0]["dispatched"] = json!(true);
+    assert!(joined(&done, &changed).is_err());
+    assert!(joined(&changed, &done).is_err());
+}
