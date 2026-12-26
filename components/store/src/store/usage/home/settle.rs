@@ -27,7 +27,7 @@ fn lost(kept: &[Value], other: &[Value], keys: &[&str]) -> Vec<Value> {
 
 impl Settle for Usage {
     type With = ();
-    const AFTER: &'static str = "The selected events, producer sequences and execution Machines stay together. No batch is acknowledged by this choice.";
+    const AFTER: &'static str = "The selected events, producer sequences and execution Machines stay together. The evidence file keeps counts only. This choice acknowledges no batch.";
 
     fn join(kept: Rows, _: Option<&Rows>, (): &()) -> Result<Rows> {
         Ok(kept)

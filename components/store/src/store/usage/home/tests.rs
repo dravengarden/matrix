@@ -180,7 +180,7 @@ async fn usage_round_trip_and_epoch() {
         })
         .await
         .unwrap_err();
-    assert!(refused.to_string().contains("return usage before Machines"));
+    assert!(format!("{refused:#}").contains("FOREIGN KEY"));
     store
         .set_usage_execution_machine("account", Some("sample"))
         .await
@@ -634,5 +634,81 @@ async fn usage_settlement_survives_kills() {
             start.start().await;
             assert!(start.store.usage_doubt().await.unwrap().is_none());
         }
+    }
+}
+
+#[tokio::test]
+async fn usage_and_machines_both_in_doubt_with_a_new_token() {
+    for keep in [Keep::Home, Keep::Main] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let old = root.join("old");
+        {
+            let start = Start::new(root).await;
+            start.seed_main().await;
+            start
+                .main()
+                .execute("VACUUM INTO ?", [old.to_str().unwrap()])
+                .unwrap();
+            start.machines().await;
+            start.there().await;
+            start
+                .store
+                .create_machine_enrollment("later", "Later", 60)
+                .await
+                .unwrap();
+            start
+                .store
+                .set_usage_execution_machine("account", None)
+                .await
+                .unwrap();
+        }
+        for suffix in ["-wal", "-shm"] {
+            let _ = std::fs::remove_file(root.join(format!("main.sqlite{suffix}")));
+        }
+        std::fs::rename(old, root.join("main.sqlite")).unwrap();
+        let start = Start::new(root).await;
+        let store = &start.store;
+        store
+            .locate_domain::<MachineTables>(Some(root.join("home")))
+            .await
+            .unwrap();
+        assert!(
+            store
+                .connect_domain::<MachineTables>(&start.ledger)
+                .await
+                .is_err()
+        );
+        start.start().await;
+        let machines = store.machines_doubt().await.unwrap().unwrap();
+        let accept = machines["accept"].as_str().unwrap();
+        let usage = store.usage_doubt().await.unwrap().unwrap();
+        let seen = usage["accept"].as_str().unwrap();
+        assert!(store.settle_usage(Keep::Home, seen).await.is_err());
+        assert!(store.settle_machines(Keep::Main, accept).await.is_err());
+        if keep == Keep::Main {
+            choose(&start, keep).await;
+            store.settle_machines(keep, accept).await.unwrap();
+        } else {
+            store.settle_machines(keep, accept).await.unwrap();
+            choose(&start, keep).await;
+        }
+        assert!(store.machines_doubt().await.unwrap().is_none());
+        assert!(store.usage_doubt().await.unwrap().is_none());
+        assert_eq!(
+            store.usage_execution_machines().await.unwrap().is_empty(),
+            keep == Keep::Home
+        );
+        assert_eq!(
+            start
+                .ledger
+                .read(|db| Ok(db.query_row(
+                    "SELECT count(*) FROM core_machines_tokens",
+                    [],
+                    |r| r.get::<_, i64>(0)
+                )?))
+                .unwrap(),
+            0
+        );
     }
 }

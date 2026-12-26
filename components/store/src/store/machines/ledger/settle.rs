@@ -192,6 +192,20 @@ impl Store {
     /// When nothing is in doubt, or the Machines are not those any more. After any other
     /// failure no Machine may connect.
     pub async fn settle_machines(&self, keep: Keep, accept: &str) -> Result<()> {
+        // Refuse before changing either copy when Usage still needs these Machines.
+        if keep == Keep::Main
+            && self.moved.writes().contains(&crate::ledger_format::USAGE)
+            && let Some(ledger) = self.moved.machines.opened()
+        {
+            let used = tokio::task::spawn_blocking(move || {
+                ledger.read(|db| crate::store::ledger_place::says(db, "core_usage_moved"))
+            })
+            .await??;
+            anyhow::ensure!(
+                used != Some(true),
+                "return or settle usage on Main before Machines"
+            );
+        }
         self.settle::<MachineTables>(keep, accept, &()).await
     }
 }

@@ -50,7 +50,10 @@ impl CoreTables for Usage {
         ) STRICT;
         CREATE TABLE core_usage_moved(
             singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-            at_ms INTEGER NOT NULL, restored INTEGER, generation TEXT NOT NULL DEFAULT ''
+            at_ms INTEGER NOT NULL, restored INTEGER, generation TEXT NOT NULL DEFAULT '',
+            machines TEXT NOT NULL,
+            FOREIGN KEY(singleton) REFERENCES core_machines_moved(singleton)
+                DEFERRABLE INITIALLY DEFERRED
         ) STRICT;
         CREATE TABLE core_usage_witness(
             singleton INTEGER PRIMARY KEY CHECK(singleton=1),
@@ -197,15 +200,14 @@ impl Domain for Usage {
     }
 
     fn write(tx: &CoreTx<'_, Self>, rows: &Rows, at_ms: i64) -> Result<()> {
-        // This check and the reverse dependency commit with the usage mark.
-        require_machines(tx)?;
+        // A Machines settlement can clear and rewrite the same generation
+        // in one transaction. Only its committed owner matters.
+        let machines = require_machines(tx)?;
         tx.of::<MachineTables>().execute_batch(
-            "CREATE TRIGGER IF NOT EXISTS core_machines_usage_return
-             BEFORE DELETE ON core_machines_moved WHEN EXISTS(SELECT 1 FROM core_usage_moved)
-             BEGIN SELECT RAISE(ABORT,'return usage before Machines'); END;
-             CREATE TRIGGER IF NOT EXISTS core_machines_usage_generation
-             BEFORE UPDATE OF generation ON core_machines_moved WHEN EXISTS(SELECT 1 FROM core_usage_moved)
-             BEGIN SELECT RAISE(ABORT,'return usage before Machines'); END;"
+            "CREATE TRIGGER IF NOT EXISTS core_machines_usage_generation
+             BEFORE UPDATE OF generation ON core_machines_moved
+             WHEN EXISTS(SELECT 1 FROM core_usage_moved WHERE machines<>NEW.generation)
+             BEGIN SELECT RAISE(ABORT,'return usage before changing Machines generation'); END;",
         )?;
         for row in &rows.events {
             insert_event(tx, row)?;
@@ -220,8 +222,8 @@ impl Domain for Usage {
             )?;
         }
         tx.execute(
-            "INSERT INTO core_usage_moved(singleton,at_ms) VALUES(1,?)",
-            [at_ms],
+            "INSERT INTO core_usage_moved(singleton,at_ms,machines) VALUES(1,?,?)",
+            params![at_ms, machines],
         )?;
         Ok(())
     }

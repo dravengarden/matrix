@@ -45,9 +45,9 @@ const NO_LEDGER: &str = "The ledger that this Controller finds has no such rows.
      moved into a ledger, everything that was written there since is lost. Look for that \
      ledger first.";
 const TO_MAIN: &str = "Goes on with the rows of the main Store. What only the ledger has is \
-     lost; `loses` names it. A file keeps both sides as they were.";
+     lost; `loses` names it. A file keeps the permitted evidence from each side.";
 const TO_HOME: &str = "Goes on with the rows of the ledger. What only the main Store has is \
-     lost; `loses` names it. A file keeps both sides as they were.";
+     lost; `loses` names it. A file keeps the permitted evidence from each side.";
 
 /// A domain with a choice between both stores. A choice is refused if anything in the rows
 /// has changed since a person has seen them.

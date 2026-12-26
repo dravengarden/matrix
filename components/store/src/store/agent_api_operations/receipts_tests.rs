@@ -253,6 +253,8 @@ fn the_statements_on_receipts_are_in_known_files() {
             "lost_sign_ins.rs",
             // Reads the marks of moved work.
             "moved.rs",
+            // Records the last return of Usage with the mark.
+            "moving.rs",
             // The catalog's tests, which read and break its own marks.
             "orders.rs",
             "place_tests.rs",
