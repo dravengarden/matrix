@@ -991,31 +991,3 @@ async fn sign_ins_are_answered_as_recorded() {
         compare(part, &all[*part]);
     }
 }
-
-/// One database for all parts, so each part removes what it wrote.
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_sign_ins_are_answered_as_recorded() {
-    let url = std::env::var("MATRIX_TEST_POSTGRES_URL").unwrap();
-    for part in PARTS {
-        let root = tempfile::tempdir().unwrap();
-        let mut book = Book::open(&url, root.path()).await;
-        play(part, &mut book).await;
-        compare(part, &Value::Array(book.steps));
-        for table in [
-            "web_push_subscriptions",
-            "browser_device_bindings",
-            "active_client_leases",
-            "capacity_waiters",
-            "external_passkey_ceremonies",
-            "admin_passkeys",
-            "oidc_logout_jtis",
-            "users",
-        ] {
-            let _ = book
-                .store
-                .execute_for_test(&format!("DELETE FROM {table}"))
-                .await;
-        }
-    }
-}

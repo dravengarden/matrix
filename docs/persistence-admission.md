@@ -47,8 +47,6 @@ commit acknowledgement.
 Queue tests reproduce a 16 MiB event followed by small and independent-session
 lifecycle events; concurrent normal/oversized admission, finite reservations,
 FIFO, refunds, receiver cancellation, close/drop, and attachment/settings sizing
-are covered. Real SQLite and isolated PostgreSQL tests drive the actual writer,
-reopen through `Store`, and verify exact event content/sequence and latest
-title/settings. Additional tests cover clear/new-event order and shutdown drain.
-PostgreSQL fixtures run only under the owned `just test-postgres` temporary
-cluster, never against the production database.
+are covered. Real SQLite tests drive the actual writer, reopen through `Store`,
+and verify exact event content/sequence and latest title/settings. Additional
+tests cover clear/new-event order and shutdown drain.

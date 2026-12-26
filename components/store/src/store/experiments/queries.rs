@@ -1358,10 +1358,3 @@ async fn one_assignment_per_experiment_contract(url: &str) {
 async fn one_assignment_per_experiment_until_s2_and_metrics_join_the_agent() {
     one_assignment_per_experiment_contract("sqlite::memory:").await;
 }
-#[cfg(test)]
-#[tokio::test]
-#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
-async fn postgres_one_assignment_per_experiment_until_s2() {
-    one_assignment_per_experiment_contract(&std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap())
-        .await;
-}

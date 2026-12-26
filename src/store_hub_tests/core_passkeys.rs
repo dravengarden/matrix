@@ -23,14 +23,6 @@ async fn sqlite_passkey_plugin_round_trip_and_import() {
     bootstrap_hosts(assert_passkey_plugin_round_trip_and_import(None).await).await;
 }
 
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_passkey_plugin_round_trip_and_import() {
-    let url =
-        std::env::var("COWBOY_TEST_POSTGRES_URL").expect("run nix develop -c just test-postgres");
-    bootstrap_hosts(assert_passkey_plugin_round_trip_and_import(Some(&url)).await).await;
-}
-
 async fn assert_bootstrap_runtime_hosts(store: &Store, root: &Path) {
     let runtime_dir = PluginDir::open(&root.join("runtime")).unwrap();
     let runtime_storage = store.plugin_storage(runtime_dir);

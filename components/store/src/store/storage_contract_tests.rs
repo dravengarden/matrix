@@ -2,9 +2,9 @@ use super::reset_actions::ensure_reset_provider;
 use super::*;
 use crate::store::observed_sql as sql;
 
-mod account_controls;
+pub(super) mod account_controls;
 mod account_reset_schedules;
-mod claude_restore;
+pub(super) mod claude_restore;
 mod clear_agent_session;
 mod draft_transfers;
 mod prompt_dispatches;

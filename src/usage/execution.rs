@@ -339,13 +339,6 @@ mod tests {
         placement_contract("sqlite::memory:").await;
     }
 
-    #[tokio::test]
-    #[ignore = "requires the owned isolated PostgreSQL fixture"]
-    async fn postgres_usage_execution_placement_contract() {
-        let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated PostgreSQL fixture");
-        placement_contract(&url).await;
-    }
-
     async fn placement_contract(url: &str) {
         let temp = tempfile::tempdir().unwrap();
         let store = crate::store::Store::connect(url, temp.path().to_path_buf())

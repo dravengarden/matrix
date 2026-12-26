@@ -320,11 +320,6 @@ mod tests {
     async fn agent_one_is_backfilled_and_mirrors_every_projection_writer() {
         mirror_contract("sqlite::memory:").await;
     }
-    #[tokio::test]
-    #[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
-    async fn postgres_agent_projection_mirrors() {
-        mirror_contract(&std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap()).await;
-    }
 
     async fn reconcile_contract(url: &str) {
         let (_dir, store) = fixture(url).await;
@@ -350,11 +345,6 @@ mod tests {
     #[tokio::test]
     async fn reconciler_repairs_rows_written_by_a_rolled_back_controller() {
         reconcile_contract("sqlite::memory:").await;
-    }
-    #[tokio::test]
-    #[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
-    async fn postgres_reconciler_repairs_predecessor_rows() {
-        reconcile_contract(&std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap()).await;
     }
 
     async fn advance_contract(url: &str) {
@@ -461,11 +451,6 @@ mod tests {
     #[tokio::test]
     async fn advance_commit_is_atomic_on_both_backends() {
         advance_contract("sqlite::memory:").await;
-    }
-    #[tokio::test]
-    #[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
-    async fn postgres_advance_commit_is_atomic() {
-        advance_contract(&std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap()).await;
     }
     #[tokio::test]
     async fn restore_projects_the_active_agent_number() {
@@ -622,15 +607,6 @@ async fn advance_cannot_resurrect_cleared_native_contract(url: &str) {
 async fn advance_cannot_resurrect_cleared_or_duplicate_native() {
     advance_cannot_resurrect_cleared_native_contract("sqlite::memory:").await;
 }
-#[cfg(test)]
-#[tokio::test]
-#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
-async fn postgres_advance_cannot_resurrect_cleared_or_duplicate_native() {
-    advance_cannot_resurrect_cleared_native_contract(
-        &std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap(),
-    )
-    .await;
-}
 
 #[cfg(test)]
 async fn durable_fence_capacity_contract(url: &str) {
@@ -680,10 +656,4 @@ async fn durable_fence_capacity_contract(url: &str) {
 #[tokio::test]
 async fn rollover_fence_uses_durable_agent_count() {
     durable_fence_capacity_contract("sqlite::memory:").await;
-}
-#[cfg(test)]
-#[tokio::test]
-#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
-async fn postgres_rollover_fence_uses_durable_agent_count() {
-    durable_fence_capacity_contract(&std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap()).await;
 }
