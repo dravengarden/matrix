@@ -67,7 +67,7 @@ pub(in crate::store) fn write_copy(home: &Path, domain: &str, mut copy: Value) -
 
 /// Publish a small manifest together with both directories of image files.
 /// A failed write cannot leave a manifest pointing to partial files.
-pub(in crate::store) fn write_images(
+pub(in crate::store) fn archive_copy(
     home: &Path,
     mut copy: Value,
     fill: impl FnOnce(&Path) -> Result<()>,
