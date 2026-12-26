@@ -267,7 +267,8 @@ fn the_statements_on_receipts_are_in_known_files() {
             // Takes the mark of the holds out, as in an older copy.
             "test_home.rs",
             // The library's tests with the mark of an open move, and the tests of the local
-            // operator with the mark of lost holds.
+            // operator and of the alarm with the mark of lost holds.
+            "tests.rs",
             "tests.rs",
             "tests.rs",
         ]
