@@ -78,7 +78,7 @@ const CONTROL: &str =
 const FENCE: &str = "account_id,machine_id,action,operation_id,state,detail,updated_at_ms";
 
 /// As stored. A state that this release does not know fails the move.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub(in crate::store) struct Rows {
     controls: Vec<ControlRow>,
     fences: Vec<FenceRow>,

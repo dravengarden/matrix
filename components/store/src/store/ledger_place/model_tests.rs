@@ -99,10 +99,9 @@ impl Settle for ModelTables {
         json!(rows)
     }
 
-    fn loses(kept: &Vec<Ticket>, other: &Vec<Ticket>) -> Value {
-        let gone = other
-            .iter()
-            .filter(|(id, ..)| kept.iter().all(|(own, ..)| own != id));
+    fn loses(joined: &Vec<Ticket>, sides: &[&Vec<Ticket>]) -> Value {
+        let gone = sides.iter().flat_map(|side| side.iter());
+        let gone = gone.filter(|(id, ..)| joined.iter().all(|(own, ..)| own != id));
         json!({"tickets_of": gone.map(|(id, ..)| id).collect::<Vec<_>>()})
     }
 
@@ -206,7 +205,8 @@ async fn place(store: &Store) -> DomainPlace {
 }
 
 fn put(from: &Path, to: &Path) {
-    for more in ["-wal", "-shm"] {
+    // Another file, so that a connection that is not closed yet cannot touch the copy.
+    for more in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(format!("{}{more}", to.display()));
     }
     std::fs::copy(from, to).unwrap();
@@ -228,14 +228,16 @@ async fn restored(dir: &Path) {
     )
     .await;
     drop((store, ledger));
-    put(&before, &dir.join("main.sqlite"));
-    let db = Connection::open(dir.join("main.sqlite")).unwrap();
+    // Before it is put back: its file is not open anywhere.
+    let db = Connection::open(&before).unwrap();
     let used = "UPDATE model_tickets SET used=1 WHERE session_id='b'";
     db.execute(used, []).unwrap();
+    drop(db);
+    put(&before, &dir.join("main.sqlite"));
 }
 
 async fn doubt(store: &Store) -> Option<Value> {
-    store.doubt::<ModelTables>().await.unwrap()
+    store.doubt::<ModelTables>(&()).await.unwrap()
 }
 
 async fn settle(store: &Store, keep: Keep) -> Result<Value> {

@@ -2,7 +2,8 @@
 //! itself. Both are together, so that a token is used in the commit that writes
 //! its Machine.
 //!
-//! No type here has `Debug`: a token hash or a key must not reach a log.
+//! No type here has `Debug`: a token hash or a key must not reach a log. They are
+//! serialized only for the digest of a choice, see `ledger_place::settle`.
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result, bail, ensure};
@@ -77,7 +78,7 @@ const COLUMNS: &str = "id,display_name,connection_mode,platform,architecture,sta
 const TOKEN_COLUMNS: &str =
     "token_hash,machine_id,display_name,expires_at_ms,used_at_ms,created_at_ms";
 
-#[derive(Clone, PartialEq, sqlx::FromRow)]
+#[derive(Clone, PartialEq, serde::Serialize, sqlx::FromRow)]
 pub(in crate::store) struct Machine {
     id: String,
     display_name: String,
@@ -99,7 +100,7 @@ pub(in crate::store) struct Machine {
     encryption_public_key: Option<String>,
 }
 
-#[derive(Clone, PartialEq, sqlx::FromRow)]
+#[derive(Clone, PartialEq, serde::Serialize, sqlx::FromRow)]
 pub(in crate::store) struct Token {
     #[sqlx(rename = "token_hash")]
     hash: String,
@@ -112,7 +113,7 @@ pub(in crate::store) struct Token {
 
 /// In the order in which they were first written. Lists show Machines of the same
 /// name in it.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, serde::Serialize)]
 pub(in crate::store) struct Rows {
     machines: Vec<Machine>,
     tokens: Vec<Token>,

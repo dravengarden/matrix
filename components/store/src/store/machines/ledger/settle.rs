@@ -1,32 +1,31 @@
 //! Which Machines go on after a restore left nobody certain about them. One that either
 //! side revoked stays revoked.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
 
-use super::{COLUMNS, Machine, MachineTables, Result, Rows, Store, Tx, sql};
+use super::{COLUMNS, Machine, MachineTables, Result, Rows, Store, Token, Tx, sql};
 use crate::store::ledger_place::{Keep, Settle};
 
-/// When a side has revoked the key that `kept` has. An enrolment replaces a key only
-/// after its revocation, so a later one with another key also says so.
+/// When a side has revoked the key that `kept` has. An enrolment replaces a key only after
+/// its revocation, so if both sides have one, the older one is revoked. No clock says for
+/// certain which that is, so neither goes on.
 fn revoked(kept: &Machine, other: &Machine) -> Option<i64> {
     if kept.revoked_at_ms.is_some() {
         return None;
     }
-    let replaced = kept.public_key.is_some()
-        && other.public_key != kept.public_key
-        && other.enrolled_at_ms > kept.enrolled_at_ms;
-    other
-        .revoked_at_ms
-        .or(if replaced { other.enrolled_at_ms } else { None })
+    let both = kept.public_key.is_some() && other.public_key.is_some();
+    let replaced = both && other.public_key != kept.public_key;
+    let last = kept.updated_at_ms.max(other.updated_at_ms);
+    other.revoked_at_ms.or(replaced.then_some(last))
 }
 
 fn joined(mut kept: Rows, other: Option<&Rows>) -> Rows {
-    let Some(other) = other else {
-        return kept;
-    };
-    let theirs: BTreeMap<_, _> = other.machines.iter().map(|row| (&row.id, row)).collect();
-    let mut ended = Vec::new();
+    let theirs: BTreeMap<_, _> = other
+        .iter()
+        .flat_map(|other| &other.machines)
+        .map(|row| (&row.id, row))
+        .collect();
     for row in &mut kept.machines {
         let Some(at) = theirs.get(&row.id).and_then(|other| revoked(row, other)) else {
             continue;
@@ -35,29 +34,39 @@ fn joined(mut kept: Rows, other: Option<&Rows>) -> Rows {
         "offline".clone_into(&mut row.status);
         row.connection_epoch = None;
         row.reconnect_deadline_at_ms = None;
-        ended.push(row.id.clone());
     }
-    for row in &other.machines {
+    for row in theirs.into_values() {
         let known = kept.machines.iter().any(|own| own.id == row.id);
         if row.revoked_at_ms.is_some() && !known {
             kept.machines.push(row.clone());
-            ended.push(row.id.clone());
         }
     }
-    kept.tokens
-        .retain(|token| !ended.contains(&token.machine_id));
-    for token in &mut kept.tokens {
-        let same = other.tokens.iter().find(|other| other.hash == token.hash);
+    kept.machines.sort_by(|a, b| a.id.cmp(&b.id));
+    // A revocation removes a token, also a used one. So an open token that the other side
+    // does not have may be used, and only one that is open on both sides is open.
+    kept.tokens.retain_mut(|token| {
+        let mut theirs = other.iter().flat_map(|other| &other.tokens);
+        let same = theirs.find(|other| other.hash == token.hash);
         token.used_at_ms = token.used_at_ms.or(same.and_then(|same| same.used_at_ms));
-    }
+        token.used_at_ms.is_some() || same.is_some()
+    });
     kept
+}
+
+/// Both sides can have the same one.
+fn once<'a>(rows: impl Iterator<Item = &'a Machine>) -> Vec<Value> {
+    let rows: BTreeMap<_, _> = rows.map(|row| (&row.id, &row.display_name)).collect();
+    let rows = rows.into_iter();
+    rows.map(|(id, name)| json!({"id": id, "name": name}))
+        .collect()
 }
 
 impl Settle for MachineTables {
     type With = ();
 
-    const AFTER: &'static str = "A Machine that either side has revoked stays revoked, and a \
-         token that either side has used stays used. A revocation that neither side has is not \
+    const AFTER: &'static str = "A Machine that either side has revoked stays revoked, and one \
+         that has another key on each side has to enrol again. A token goes on only if it is \
+         open on both sides. A revocation that neither side has is not \
          known: compare the list with the Machines that may connect, and revoke the others.";
 
     fn join(kept: Rows, other: Option<&Rows>, (): &()) -> Result<Rows> {
@@ -80,28 +89,32 @@ impl Settle for MachineTables {
         })
     }
 
-    fn loses(kept: &Rows, other: &Rows) -> Value {
-        let own: BTreeMap<_, _> = kept.machines.iter().map(|row| (&row.id, row)).collect();
-        let shown = |row: &Machine| json!({"id": row.id, "name": row.display_name});
-        let missing = other
-            .machines
-            .iter()
-            .filter(|row| row.revoked_at_ms.is_none() && !own.contains_key(&row.id));
+    fn loses(joined: &Rows, sides: &[&Rows]) -> Value {
+        let own: BTreeMap<_, _> = joined.machines.iter().map(|row| (&row.id, row)).collect();
+        let active = || {
+            let all = sides.iter().flat_map(|side| &side.machines);
+            all.filter(|row| row.revoked_at_ms.is_none())
+        };
+        let missing = active().filter(|row| !own.contains_key(&row.id));
         // It is revoked, or has another key than the one that goes on.
-        let ended = other.machines.iter().filter(|row| {
-            let own = own.get(&row.id);
-            row.revoked_at_ms.is_none()
-                && own.is_some_and(|own| {
-                    own.revoked_at_ms.is_some() || own.public_key != row.public_key
-                })
+        let ended = active().filter(|row| {
+            own.get(&row.id)
+                .is_some_and(|own| own.revoked_at_ms.is_some() || own.public_key != row.public_key)
         });
-        let tokens = other.tokens.iter().filter(|token| {
-            token.used_at_ms.is_none() && kept.tokens.iter().all(|own| own.hash != token.hash)
-        });
+        let tokens = sides.iter().flat_map(|side| &side.tokens);
+        let open = |token: &&Token| token.used_at_ms.is_none();
+        let tokens: BTreeSet<_> = tokens
+            .filter(open)
+            .filter(|token| {
+                let mut goes_on = joined.tokens.iter().filter(open);
+                goes_on.all(|own| own.hash != token.hash)
+            })
+            .map(|token| &token.hash)
+            .collect();
         json!({
-            "machines": missing.map(shown).collect::<Vec<_>>(),
-            "enrol_again": ended.map(shown).collect::<Vec<_>>(),
-            "open_enrollments": tokens.count(),
+            "machines": once(missing),
+            "enrol_again": once(ended),
+            "open_enrollments": tokens.len(),
         })
     }
 
@@ -166,7 +179,7 @@ impl Store {
     /// # Errors
     /// When the main Store cannot be read.
     pub async fn machines_doubt(&self) -> Result<Option<Value>> {
-        self.doubt::<MachineTables>().await
+        self.doubt::<MachineTables>(&()).await
     }
 
     /// Go on with the Machines of one side. `accept` is what `machines_doubt` said.
