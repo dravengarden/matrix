@@ -627,7 +627,9 @@ A restart MUST NOT give credit or release a hold. Only the owner releases. A ses
 MUST NOT move before every release that a rollback can select has the guard.
 
 - Verified-by: manual:`a_kill_after_each_turn_gives_a_loop_nothing` and
-  `until_the_ledger_is_marked_the_guard_only_counts`. Slice 2 names the format test.
+  `until_the_ledger_is_marked_the_guard_only_counts`,
+  `a_release_without_the_guard_refuses_a_ledger_with_a_moved_session` and
+  `sessions_move_only_when_the_host_refuses_older_releases`.
 
 ### ADDED req-st0rm3: Automatic prompts have limits of their own
 

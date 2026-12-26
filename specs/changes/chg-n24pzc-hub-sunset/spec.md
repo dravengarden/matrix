@@ -522,13 +522,14 @@ another release writes it. The numbers are in `components/store/src/ledger_forma
 | 11 | `CATALOG` | Catalog | 10 |
 | 12 | `INCIDENTS` | Incidents | 10 |
 | 13 | `SESSIONS` | Sessions are actors | 7 |
+| 14 | `GUARD` | The storm guard holds and slows lanes; in use with the first session | 7 |
 | Provisional | `ACKNOWLEDGEMENTS` | Task acknowledgements | 9 |
 | Provisional | `WORK` | Notices, watches, background commands, browsers, calls, approvals and workflows, in one move | 9 |
 | Provisional | `WIDGETS` | Widgets | 10 |
 
 13 had a reader first, which runs the actors of sessions and moves none. The release
 that writes it moves none by itself either: only `matrix operator session-moves` does,
-and it answers `rollback_release_unverified` until the floor of the host is 13. That
+and it answers `rollback_release_unverified` until the floor of the host is 14. That
 floor also means that an unreadable ledger holds every session.
 
 Reader N reads every format up to N, so a kind gets its number only when its reader

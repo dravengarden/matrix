@@ -109,6 +109,7 @@ pub const WRITES: &[u32] = &[
     PINS,
     INCIDENTS,
     SESSIONS,
+    GUARD,
 ];
 /// The newest of `WRITES`; 0 while there is none.
 pub const WRITER: u32 = newest(WRITES);
