@@ -228,7 +228,7 @@ impl Job {
     }
 }
 
-pub(super) struct MovedLane {
+pub struct MovedLane {
     store: Store,
     record: Arc<dyn Record>,
     reports: UnboundedSender<Report>,
