@@ -201,10 +201,6 @@ impl MachineControl {
                 bg_wait_lane: std::sync::Arc::new(tokio::sync::Semaphore::new(
                     super::background_command::BG_WAIT_LANE_PERMITS,
                 )),
-                workflows: None,
-                wf_control_lane: std::sync::Arc::new(tokio::sync::Semaphore::new(
-                    super::workflow::WF_CONTROL_LANE_PERMITS,
-                )),
                 tx,
                 connected_at: std::time::Instant::now(),
             },

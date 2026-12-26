@@ -167,13 +167,10 @@ impl Handler {
         }
         let start = StartSubagentRequest {
             prompt: input.prompt,
-            type_name: None,
             role: Some(input.name.clone()),
             workspace: input.workspace,
             model: input.agent.model,
-            background: true,
-            wait_seconds: None,
-            swarm: Some(SwarmLaunchPolicy {
+            swarm: SwarmLaunchPolicy {
                 swarm_id: swarm.swarm_id,
                 coordinator_session_id: coordinator.to_owned(),
                 member_id: member_id.to_owned(),
@@ -181,7 +178,7 @@ impl Handler {
                 depth: 1,
                 enable_write_tools: input.write,
                 enable_mcp_tools: input.mcp,
-            }),
+            },
         };
         let operation = operation(request);
         let started = subagents::start_subagent(&self.0, coordinator, &operation, start).await;
@@ -221,11 +218,8 @@ impl Handler {
             return Ok(refused(member_id, "the member used up its turns"));
         }
         let send = SendSubagentRequest {
-            for_swarm: true,
             subagent_id: input.worker_id,
             message: input.text,
-            background: true,
-            wait_seconds: None,
         };
         let operation = operation(request);
         match subagents::send_subagent_message(&self.0, coordinator, &operation, send).await {

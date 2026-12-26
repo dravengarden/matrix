@@ -96,7 +96,6 @@ async fn a_copy_from_before_another_move_is_not_taken() {
 async fn no_row_is_deleted_during_a_move() {
     let deletions = [
         ("background_commands", "command_id='m1'"),
-        ("workflows", "workflow_id='w'"),
         ("managed_agent_calls", "call_id='c'"),
         ("managed_call_approvals", "approval_id='p1'"),
         ("peer_notices", "parent_session_id='b'"),
@@ -129,7 +128,7 @@ async fn no_row_is_deleted_during_a_move() {
             };
             let asked = meanwhile_at(point, delete, host.start()).await.unwrap();
             let deleted = deleted.lock().unwrap().expect("the point was reached");
-            assert_eq!(deleted, [false; 6], "{to:?} {point}");
+            assert_eq!(deleted, deletions.map(|_| false), "{to:?} {point}");
             assert_eq!(asked.step, Step::Done, "{to:?} {point}: {asked:?}");
             assert_eq!(dump(&host.db), rows, "{to:?} {point}");
             // Afterwards a deletion works as before.

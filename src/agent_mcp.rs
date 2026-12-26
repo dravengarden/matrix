@@ -121,10 +121,7 @@ struct Surface {
     actions: bool,
     commands: bool,
     orchestrator_accepted: bool,
-    subagents_enabled: bool,
-    subagents_worktrees: bool,
     swarm_enabled: bool,
-    workflows_enabled: bool,
     launch_profile: LaunchProfile,
 }
 
@@ -135,10 +132,7 @@ impl From<bool> for Surface {
             actions: enabled,
             commands: false,
             orchestrator_accepted: false,
-            subagents_enabled: false,
-            subagents_worktrees: false,
             swarm_enabled: false,
-            workflows_enabled: false,
             launch_profile: LaunchProfile::default(),
         }
     }
@@ -178,10 +172,7 @@ fn startup_surface(reply: &Value) -> Surface {
             actions: reply["actions"] == true,
             commands: reply["commands"]["enabled"] == true,
             orchestrator_accepted: reply["orchestrator_accepted"] == true,
-            subagents_enabled: reply["subagents"]["enabled"] == true,
-            subagents_worktrees: reply["subagents"]["worktrees"] == true,
             swarm_enabled: reply["swarm"]["enabled"] == true,
-            workflows_enabled: reply["workflows"]["enabled"] == true,
             launch_profile: LaunchProfile::default(),
         }
     } else if matches!(
