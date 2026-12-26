@@ -1,5 +1,5 @@
 //! Bounded owner/account discovery of the effective native login on each Machine.
-use super::{ProviderAccountId, Receipt, Result, StorageBackend, Store};
+use super::{ProviderAccountId, Receipt, Result, Store};
 use crate::store::observed_sql as sql;
 use anyhow::ensure;
 
@@ -12,48 +12,22 @@ impl Store {
         limit: u32,
     ) -> Result<Vec<Receipt>> {
         ensure!((1..=51).contains(&limit), "invalid_limit");
-        macro_rules! read {
-            ($db:expr, $account:literal, $machine:literal, $generation:literal, $collation:literal) => {
-                sql::query_as::<_, (String, i64, String)>(concat!(
-                    "SELECT g.machine_id,g.generation,l.value FROM provider_native_generations g ",
-                    "JOIN provider_login_operations l ON l.owner_user_id=g.owner_user_id AND ",
-                    $account,
-                    "=g.account_id AND ",
-                    $machine,
-                    "=g.machine_id AND ",
-                    $generation,
-                    "=CAST(g.generation AS TEXT) ",
-                    "WHERE g.owner_user_id=$1 AND g.account_id=$2 AND g.machine_id ",
-                    $collation,
-                    ">$3 ",
-                    "ORDER BY g.machine_id ",
-                    $collation,
-                    " LIMIT $4"
-                ))
-                .bind(owner)
-                .bind(account.as_str())
-                .bind(after_machine)
-                .bind(i64::from(limit))
-                .fetch_all(&$db.pool)
-                .await?
-            };
-        }
-        let rows = match &self.backend {
-            StorageBackend::Postgres(db) => read!(
-                db,
-                "l.value::jsonb #>> '{input,account_id}'",
-                "l.value::jsonb #>> '{input,machine_id}'",
-                "l.value::jsonb ->> 'native_generation'",
-                "COLLATE \"C\""
-            ),
-            StorageBackend::Sqlite(db) => read!(
-                db,
-                "json_extract(l.value,'$.input.account_id')",
-                "json_extract(l.value,'$.input.machine_id')",
-                "CAST(json_extract(l.value,'$.native_generation') AS TEXT)",
-                "COLLATE BINARY"
-            ),
-        };
+        let rows = sql::query_as::<_, (String, i64, String)>(
+            "SELECT g.machine_id,g.generation,l.value FROM provider_native_generations g \
+            JOIN provider_login_operations l ON l.owner_user_id=g.owner_user_id AND \
+            json_extract(l.value,'$.input.account_id')=g.account_id AND \
+            json_extract(l.value,'$.input.machine_id')=g.machine_id AND \
+            CAST(json_extract(l.value,'$.native_generation') AS TEXT)\
+            =CAST(g.generation AS TEXT) \
+            WHERE g.owner_user_id=$1 AND g.account_id=$2 AND g.machine_id COLLATE BINARY\
+            >$3 ORDER BY g.machine_id COLLATE BINARY LIMIT $4",
+        )
+        .bind(owner)
+        .bind(account.as_str())
+        .bind(after_machine)
+        .bind(i64::from(limit))
+        .fetch_all(&self.sqlite().pool)
+        .await?;
         let mut seen = std::collections::BTreeSet::new();
         let latest = rows
             .into_iter()

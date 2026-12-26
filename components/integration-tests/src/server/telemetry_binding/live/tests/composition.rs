@@ -37,7 +37,7 @@ pub(super) fn disruptions(installed: &PluginInventory) -> Vec<Vec<PluginInventor
         let mut plugin = installed.clone();
         match field {
             "state" => plugin.state = PluginInstallationState::Installing,
-            "kind" => plugin.plugin_kind = cowboy_plugin_sdk::PluginKind::AgentProvider,
+            "kind" => plugin.plugin_kind = plugin_sdk::PluginKind::AgentProvider,
             "version" => plugin.plugin_version = "7.0.0".into(),
             "digest" => plugin.generation_digest = format!("sha256:{}", "a".repeat(64)),
             "contract" => plugin.contract_fingerprint = format!("sha256:{}", "b".repeat(64)),

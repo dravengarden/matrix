@@ -8,7 +8,7 @@
 
 use anyhow::{Context as _, Result, ensure};
 
-use super::{StorageBackend, Store, has_moved, sql};
+use super::{Store, has_moved, sql};
 
 /// A private key beside the mark of the session.
 pub(super) fn clear_key(session_id: &str) -> String {
@@ -46,9 +46,7 @@ pub(in crate::store) async fn note_clear(
 impl Store {
     /// Where the conversation begins that the ledger still has to clear for.
     pub async fn pending_clear(&self, session_id: &str) -> Result<Option<u64>> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            return Ok(None);
-        };
+        let db = self.sqlite();
         let noted: Option<String> = sql::query_scalar("SELECT value FROM settings WHERE key = $1")
             .bind(clear_key(session_id))
             .fetch_optional(&db.pool)
@@ -61,9 +59,7 @@ impl Store {
 
     /// The sessions with a [`Self::pending_clear`].
     pub async fn pending_clears(&self) -> Result<Vec<String>> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            return Ok(Vec::new());
-        };
+        let db = self.sqlite();
         sql::query_scalar(
             "SELECT s.id FROM sessions s JOIN settings n ON n.key = $1 || s.id \
              WHERE s.deleted_at_ms IS NULL",
@@ -76,9 +72,7 @@ impl Store {
 
     /// The ledger has cleared what is before `from`.
     pub async fn finish_clear(&self, session_id: &str, from: u64) -> Result<()> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            return Ok(());
-        };
+        let db = self.sqlite();
         sql::query("DELETE FROM settings WHERE key = $1 AND value = $2")
             .bind(clear_key(session_id))
             .bind(from.to_string())

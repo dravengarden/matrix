@@ -5,11 +5,11 @@ use std::ops::ControlFlow;
 
 use anyhow::{Context as _, Result};
 
+use crate::store::Store;
 use crate::store::managed_calls::ledger::{CallTables, reads};
 use crate::store::observed_sql as sql;
 use crate::store::transcript_steps::Segments;
 use crate::store::transcripts::{Find, Kind, Transcript};
-use crate::store::{StorageBackend, Store};
 use crate::transcript_anchors::{SUBAGENT_PREFIX, SUBAGENT_UPDATE};
 
 const ROWS: Find<'static> = Find {
@@ -94,9 +94,7 @@ pub(super) struct Moved {
 
 impl Store {
     pub(super) async fn moved_references(&self, target: &Target, source: &str) -> Result<Moved> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            return Ok(Moved::default());
-        };
+        let db = self.sqlite();
         let sessions = sql::query_scalar(
             "SELECT DISTINCT s.id FROM sessions s JOIN session_agents a ON a.session_id = s.id \
              WHERE s.machine_id = $1 AND a.provider = $2 AND a.provider_account_id = $3",

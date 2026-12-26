@@ -1,11 +1,11 @@
 //! Background commands and standalone browsers as rows of the Home ledger, for
 //! the actor `task:<id>`. Nothing in production uses this yet.
-use anyhow::{Result, bail, ensure};
+use anyhow::{Result, ensure};
 use rusqlite::params;
 use serde_json::json;
 
 use super::{
-    StorageBackend, Store,
+    Store,
     background_commands::BackgroundCommandRecord as Record,
     ledger_place::{Back, Domain, Place, Table, with},
     notices::start::Said,
@@ -110,9 +110,7 @@ impl Domain for TaskTables {
     }
 
     async fn read_main(store: &Store) -> Result<Rows> {
-        let StorageBackend::Sqlite(db) = &store.backend else {
-            bail!("only the tasks of a SQLite Store move")
-        };
+        let db = store.sqlite();
         let mut commands = Vec::new();
         for (record, told) in db.all_background_commands().await? {
             ensure!(

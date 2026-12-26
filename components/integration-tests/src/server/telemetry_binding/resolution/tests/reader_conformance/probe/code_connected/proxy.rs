@@ -423,7 +423,7 @@ fn command_frame(command: MachineCommand, record: &mut Record) -> Result<(), Fai
                     && step.machine_id == MACHINE
                     && step.plugin_id == "zed"
                     && step.operation_id == "connected-code-install"
-                    && step.plugin_kind == cowboy_plugin_sdk::PluginKind::CodeIntelligence
+                    && step.plugin_kind == plugin_sdk::PluginKind::CodeIntelligence
                     && step.matches_envelope(&plugin),
             )?;
             step.validate().map_err(|_| Failure::WrongObservation)?;

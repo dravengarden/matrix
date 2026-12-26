@@ -3,21 +3,14 @@
 use anyhow::{Context as _, Result};
 
 use crate::store::session_fence::HAS_LEFT;
-use crate::store::{StorageBackend, Store, sql};
+use crate::store::{Store, sql};
 
 macro_rules! both {
-    ($store:expr, $db:ident, $begin:ident, $deleted:ident, $body:block) => {
-        match &$store.backend {
-            StorageBackend::Postgres($db) => {
-                let ($begin, $deleted) = ("BEGIN", "deleted_at");
-                $body
-            }
-            StorageBackend::Sqlite($db) => {
-                let ($begin, $deleted) = ("BEGIN IMMEDIATE", "deleted_at_ms");
-                $body
-            }
-        }
-    };
+    ($store:expr, $db:ident, $begin:ident, $deleted:ident, $body:block) => {{
+        let $db = $store.sqlite();
+        let ($begin, $deleted) = ("BEGIN IMMEDIATE", "deleted_at_ms");
+        $body
+    }};
 }
 
 const TAKE: &str = "INSERT INTO session_work_leases (session_id, work_kind, work_id) \
