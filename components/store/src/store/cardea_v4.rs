@@ -15,31 +15,15 @@ pub struct Intent {
     pub started: i64,
 }
 
-macro_rules! database {
-    ($store:expr, $pool:ident, $code:block) => {
-        match $store.auth_rows()? {
-            StorageBackend::Postgres(db) => {
-                let $pool = &db.pool;
-                $code
-            }
-            StorageBackend::Sqlite(db) => {
-                let $pool = &db.pool;
-                $code
-            }
-        }
-    };
-}
-
 impl Store {
     pub async fn admit_v4_login(&self, request: &str, receipt: &str) -> Result<()> {
-        database!(self, pool, {
-            sql::query("INSERT INTO cardea_v4_logins(request_id,receipt_jti) VALUES($1,$2)")
-                .bind(request)
-                .bind(receipt)
-                .execute(pool)
-                .await?;
-            Ok(())
-        })
+        let pool = &self.sqlite_auth()?.pool;
+        sql::query("INSERT INTO cardea_v4_logins(request_id,receipt_jti) VALUES($1,$2)")
+            .bind(request)
+            .bind(receipt)
+            .execute(pool)
+            .await?;
+        Ok(())
     }
 
     pub async fn admit_v4_proof(
@@ -56,24 +40,22 @@ impl Store {
             "invalid holder proof lifetime"
         );
         let until = exp.max(iat.saturating_add(60)).saturating_add(10);
-        database!(self, pool, {
-            let mut tx = sql::begin(pool).await?;
-            sql::query("DELETE FROM cardea_v4_proofs WHERE retain_until < $1")
-                .bind(now)
-                .execute(&mut *tx)
-                .await?;
-            sql::query("INSERT INTO cardea_v4_proofs(audience,principal_id,jti,retain_until) VALUES($1,$2,$3,$4)")
+        let pool = &self.sqlite_auth()?.pool;
+        let mut tx = sql::begin(pool).await?;
+        sql::query("DELETE FROM cardea_v4_proofs WHERE retain_until < $1")
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
+        sql::query("INSERT INTO cardea_v4_proofs(audience,principal_id,jti,retain_until) VALUES($1,$2,$3,$4)")
                 .bind(audience).bind(principal).bind(jti).bind(until).execute(&mut *tx).await?;
-            sql::commit(tx).await?;
-            Ok(())
-        })
+        sql::commit(tx).await?;
+        Ok(())
     }
 
     pub async fn find_v4_intent(&self, id: &str) -> Result<Option<Intent>> {
-        database!(self, pool, {
-            Ok(sql::query_as("SELECT binding,request_id,receipt_jti,expected_revision,receipt_exp,deadline,started FROM cardea_v4_intents WHERE intent_id=$1")
+        let pool = &self.sqlite_auth()?.pool;
+        Ok(sql::query_as("SELECT binding,request_id,receipt_jti,expected_revision,receipt_exp,deadline,started FROM cardea_v4_intents WHERE intent_id=$1")
                 .bind(id).fetch_optional(pool).await?)
-        })
     }
 
     pub async fn v4_intent(&self, id: &str) -> Result<Intent> {
@@ -83,22 +65,20 @@ impl Store {
     }
 
     pub async fn reserve_v4_intent(&self, id: &str, binding: &str) -> Result<Intent> {
-        database!(self, pool, {
-            sql::query("INSERT INTO cardea_v4_intents(intent_id,binding) VALUES($1,$2) ON CONFLICT(intent_id) DO NOTHING")
+        let pool = &self.sqlite_auth()?.pool;
+        sql::query("INSERT INTO cardea_v4_intents(intent_id,binding) VALUES($1,$2) ON CONFLICT(intent_id) DO NOTHING")
                 .bind(id).bind(binding).execute(pool).await?;
-        });
         let row = self.v4_intent(id).await?;
         ensure!(row.binding == binding, "installation binding changed");
         Ok(row)
     }
 
     pub async fn bind_v4_request(&self, id: &str, binding: &str, request: &str) -> Result<()> {
-        database!(self, pool, {
-            let updated=sql::query("UPDATE cardea_v4_intents SET request_id=$1 WHERE intent_id=$2 AND binding=$3 AND (request_id IS NULL OR request_id=$1)")
+        let pool = &self.sqlite_auth()?.pool;
+        let updated=sql::query("UPDATE cardea_v4_intents SET request_id=$1 WHERE intent_id=$2 AND binding=$3 AND (request_id IS NULL OR request_id=$1)")
                 .bind(request).bind(id).bind(binding).execute(pool).await?;
-            ensure!(updated.rows_affected() == 1, "review changed");
-            Ok(())
-        })
+        ensure!(updated.rows_affected() == 1, "review changed");
+        Ok(())
     }
 
     /// Only the winner may call consume. All subsequent attempts require status.
@@ -111,11 +91,10 @@ impl Store {
         revision: i64,
         receipt_exp: i64,
     ) -> Result<bool> {
-        database!(self, pool, {
-            let updated=sql::query("UPDATE cardea_v4_intents SET receipt_jti=$1,expected_revision=$2,receipt_exp=$3 WHERE intent_id=$4 AND binding=$5 AND request_id=$6 AND receipt_jti IS NULL")
+        let pool = &self.sqlite_auth()?.pool;
+        let updated=sql::query("UPDATE cardea_v4_intents SET receipt_jti=$1,expected_revision=$2,receipt_exp=$3 WHERE intent_id=$4 AND binding=$5 AND request_id=$6 AND receipt_jti IS NULL")
                 .bind(jti).bind(revision).bind(receipt_exp).bind(id).bind(binding).bind(request).execute(pool).await?;
-            Ok(updated.rows_affected() == 1)
-        })
+        Ok(updated.rows_affected() == 1)
     }
 
     pub async fn confirm_v4_consume(
@@ -125,12 +104,11 @@ impl Store {
         jti: &str,
         deadline: i64,
     ) -> Result<()> {
-        database!(self, pool, {
-            let updated=sql::query("UPDATE cardea_v4_intents SET deadline=$1 WHERE intent_id=$2 AND binding=$3 AND receipt_jti=$4 AND deadline IS NULL")
+        let pool = &self.sqlite_auth()?.pool;
+        let updated=sql::query("UPDATE cardea_v4_intents SET deadline=$1 WHERE intent_id=$2 AND binding=$3 AND receipt_jti=$4 AND deadline IS NULL")
                 .bind(deadline).bind(id).bind(binding).bind(jti).execute(pool).await?;
-            ensure!(updated.rows_affected() == 1, "admission unavailable");
-            Ok(())
-        })
+        ensure!(updated.rows_affected() == 1, "admission unavailable");
+        Ok(())
     }
 
     pub async fn start_v4_install(
@@ -139,11 +117,10 @@ impl Store {
         current_binding: &str,
         now: i64,
     ) -> Result<bool> {
-        database!(self, pool, {
-            let updated=sql::query("UPDATE cardea_v4_intents SET started=1 WHERE intent_id=$1 AND binding=$2 AND deadline>$3 AND started=0")
+        let pool = &self.sqlite_auth()?.pool;
+        let updated=sql::query("UPDATE cardea_v4_intents SET started=1 WHERE intent_id=$1 AND binding=$2 AND deadline>$3 AND started=0")
                 .bind(id).bind(current_binding).bind(now).execute(pool).await?;
-            Ok(updated.rows_affected() == 1)
-        })
+        Ok(updated.rows_affected() == 1)
     }
 }
 

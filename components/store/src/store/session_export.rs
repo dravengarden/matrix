@@ -366,10 +366,10 @@ impl StoredSession {
 
 impl Store {
     fn session_source(&self) -> Result<&SqliteStorage> {
-        match &self.backend {
-            StorageBackend::Sqlite(db) => Ok(db),
-            StorageBackend::Postgres(_) => bail!("sessions move only out of SQLite"),
-        }
+        let StorageBackend::Sqlite(db) = &self.backend else {
+            bail!("sessions move only out of SQLite");
+        };
+        Ok(db)
     }
 
     /// Every session in the main Store, those in the Trash too.
