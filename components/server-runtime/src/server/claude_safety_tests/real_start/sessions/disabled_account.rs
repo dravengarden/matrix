@@ -8,7 +8,7 @@ use super::*;
 use crate::machine_protocol::PortableCredentialBundle;
 use crate::provider_account::ProviderAccountId;
 use crate::server::agents::tests_support::changed_package;
-use crate::server::capability_exposure::test_support::OWNER_ID;
+use crate::server::capability_exposure::test_support::{KEPT_KEYS, OWNER_ID};
 use crate::server::provider_accounts::{self, retirement};
 use crate::server::session_actor::evidence::{Evidence, Sources};
 use crate::store::provider_accounts::portable::{PortableCall, Use};
@@ -83,7 +83,7 @@ fn with_a_key(dir: &Path, machine: &Machine) {
             values: BTreeMap::from([("api_key".into(), "Zm9yLXRlc3Rz".into())]),
         };
         // The Controllers that follow open the same keys.
-        let keys = retirement::open_provider_auth(dir).unwrap();
+        let keys = retirement::open_provider_auth(&dir.join(KEPT_KEYS)).unwrap();
         let keys = keys.account(&account).unwrap();
         let (usage, call) = (Use::Commit, PortableCall::Vault);
         let commit = || async {

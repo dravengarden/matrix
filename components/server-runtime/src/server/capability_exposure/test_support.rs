@@ -11,6 +11,10 @@ use serde_json::json;
 
 pub const OWNER_ID: &str = "0123456789abcdef0123456789abcdef";
 
+/// A test that makes this directory beside its database keeps the keys in it: every later
+/// Controller opens them, and only one at a time can.
+pub(in crate::server) const KEPT_KEYS: &str = "kept-keys";
+
 pub struct Fixture {
     pub state: Arc<AppState>,
     pub _root: tempfile::TempDir,
@@ -125,6 +129,9 @@ impl Fixture {
     ) -> Self {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let path = root.path();
+        // Each Controller has a vault of its own, unless the test made one to be kept.
+        let kept_keys = catalog_copy.map(|dir| dir.join(KEPT_KEYS));
+        let kept_keys = kept_keys.filter(|keys| keys.is_dir());
         let service_config = Handle::new(Config::defaults(Scope::Service));
         let runtime_router = RuntimeRouter::new();
         // A Machine prepares MCP servers only for a real Service ID.
@@ -188,9 +195,8 @@ impl Fixture {
             plugin_catalog,
             plugin_storage,
             provider_catalog,
-            // A later Controller of the same directory still has the keys.
             provider_auth: provider_accounts::retirement::open_provider_auth(
-                catalog_copy.unwrap_or(path),
+                kept_keys.as_deref().unwrap_or(path),
             )
             .unwrap(),
             telemetry_binding_fence: crate::telemetry_binding::LegacyFence::recover(None, service)
