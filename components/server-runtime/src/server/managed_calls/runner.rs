@@ -55,6 +55,14 @@ pub fn ensure_runner(state: &Arc<AppState>, record: &Record) {
     if record.state.terminal() {
         return;
     }
+    // It may have run before a restore, and it could prompt again. It stays as it is
+    // until a person cancels it. Then the runner only stops what still runs.
+    if record.cancel_requested_at_ms.is_none()
+        && (state.store.as_ref())
+            .is_some_and(|store| store.accepted_before_a_restore(record.created_at_ms))
+    {
+        return;
+    }
     if !state
         .managed_calls
         .runners
