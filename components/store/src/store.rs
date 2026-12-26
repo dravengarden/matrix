@@ -159,6 +159,9 @@ mod session_metadata;
 pub mod session_mutation;
 pub mod session_pinned_docs;
 pub(crate) mod session_presence;
+// State access remains disconnected until the compatible reader ships.
+#[allow(dead_code)]
+mod session_state;
 pub mod session_work;
 pub mod standalone_browsers;
 pub use native_conversation_purges::{
