@@ -234,6 +234,7 @@ pub enum Destination {
 
 impl Store {
     /// Attach the offline Home and return the sessions that need a decision.
+    /// Pass the same Home directory used by `Origins::locate`.
     ///
     /// # Errors
     /// When the SQLite Store or ledger cannot be read.
@@ -251,25 +252,16 @@ impl Store {
     /// # Errors
     /// Refuses a missing parent, an unpaired generation or a restored ledger copy.
     pub async fn observation_snapshot(&self, id: &str) -> Result<Option<Rows>> {
-        let (ledger, pool) = self.by_session::<Observations>()?;
         let stay = self.sessions_stay().await;
         let parent: (bool, bool) = sql::query_as(crate::store::session_presence::LOOK)
             .bind(id)
-            .fetch_one(pool)
+            .fetch_one(&self.sqlite().pool)
             .await?;
         ensure!(parent == (true, false), "missing observation parent");
         let Some(here) = stay.side_of::<Observations>(id).await? else {
             return Ok(None);
         };
-        let (ledger, id) = (ledger.clone(), id.to_owned());
-        tokio::task::spawn_blocking(move || {
-            ledger.read(|db| {
-                let tx = db.unchecked_transaction()?;
-                here.check::<Observations>(&tx)?;
-                Ok(Some(Rows::home(&tx, &id)?))
-            })
-        })
-        .await?
+        here.rows(Observations::read).await.map(Some)
     }
 
     /// Transfer the observations of one stopped parent.

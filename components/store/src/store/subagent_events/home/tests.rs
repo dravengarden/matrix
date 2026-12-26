@@ -2,7 +2,7 @@ use std::{os::unix::process::ExitStatusExt as _, path::PathBuf};
 
 use super::{Destination::*, *};
 use crate::{
-    actor_ledger::{HomeWriter, RecoveryEvidence, Startup, WriteClass},
+    actor_ledger::{HomeWriter, RecoveryEvidence, Startup},
     session_rows::SessionTables,
     store::{
         by_session::{
@@ -99,9 +99,7 @@ impl Host {
     }
 
     async fn main(&self) -> Rows {
-        let mut db = sql::acquire(self.store.by_session::<Observations>().unwrap().1)
-            .await
-            .unwrap();
+        let mut db = sql::acquire(&self.store.sqlite().pool).await.unwrap();
         Rows::main(&mut db, "a").await.unwrap()
     }
 
@@ -166,10 +164,22 @@ async fn observations_round_trip_and_fence_only_the_parent() {
     host.transfer(Home).await;
     assert_eq!(host.read().await.unwrap(), Some(rows));
     host.fenced(true);
-    host.ledger
-        .core::<Observations, _>(WriteClass::Control, |tx| {
-            tx.execute("UPDATE core_observations_tasks SET source_rev=99", [])?;
-            tx.execute("DELETE FROM core_observations_events WHERE seq=2", [])?;
+    host.store
+        .sessions_stay()
+        .await
+        .side_of::<Observations>("a")
+        .await
+        .unwrap()
+        .unwrap()
+        .change(|tx, id| {
+            tx.execute(
+                "UPDATE core_observations_tasks SET source_rev=99 WHERE session_id=?",
+                [id],
+            )?;
+            tx.execute(
+                "DELETE FROM core_observations_events WHERE seq=2 AND session_id=?",
+                [id],
+            )?;
             Ok(())
         })
         .await
@@ -260,10 +270,22 @@ async fn crash_at_each_observation_commit_boundary() {
             let original = host.main().await;
             if back {
                 host.transfer(Home).await;
-                host.ledger
-                    .core::<Observations, _>(WriteClass::Control, |tx| {
-                        tx.execute("UPDATE core_observations_tasks SET source_rev=77", [])?;
-                        tx.execute("UPDATE core_observations_events SET ts_ms=91", [])?;
+                host.store
+                    .sessions_stay()
+                    .await
+                    .side_of::<Observations>("a")
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .change(|tx, id| {
+                        tx.execute(
+                            "UPDATE core_observations_tasks SET source_rev=77 WHERE session_id=?",
+                            [id],
+                        )?;
+                        tx.execute(
+                            "UPDATE core_observations_events SET ts_ms=91 WHERE session_id=?",
+                            [id],
+                        )?;
                         Ok(())
                     })
                     .await
@@ -487,7 +509,7 @@ async fn observation_tables_and_choices_follow_the_shared_contract() {
     let case = Case::<Observations> {
         main: |store, id| {
             Box::pin(async move {
-                let (_, pool) = store.by_session::<Observations>()?;
+                let pool = &store.sqlite().pool;
                 sql::query("INSERT INTO subagent_events VALUES($1,'child',1,20,'epoch',42,'{}',1)")
                     .bind(id)
                     .execute(pool)

@@ -461,9 +461,7 @@ impl Store {
         let _ = self.moved.directory.set(home.to_owned());
     }
 
-    pub(in crate::store) fn by_session<D: SessionDomain>(
-        &self,
-    ) -> Result<(&Ledger, &sqlx::SqlitePool)> {
+    fn by_session<D: SessionDomain>(&self) -> Result<(&Ledger, &sqlx::SqlitePool)> {
         let StorageBackend::Sqlite(db) = &self.backend else {
             bail!("only a SQLite Store has a ledger")
         };
