@@ -660,44 +660,45 @@ impl Home {
         &self,
         write: impl FnOnce(&CoreTx<'_, D>) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        let (ledger, write) = self.checked_write::<D, T, _>(write)?;
-        ledger.core::<D, T>(WriteClass::Control, write).await
+        self.written::<D>()?
+            .core::<D, T>(WriteClass::Control, self.checked(write))
+            .await
     }
 
     /// Streaming writers keep their byte admission class and the generation check.
+    /// `write` does not call this: one more future inside the first one makes
+    /// those of all its callers larger.
     pub(in crate::store) async fn write_with_admission<D: Domain, T: Send + 'static>(
         &self,
         class: WriteClass,
         write: impl FnOnce(&CoreTx<'_, D>) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        let (ledger, write) = self.checked_write::<D, T, _>(write)?;
-        ledger.core::<D, T>(class, write).await
+        self.written::<D>()?
+            .core::<D, T>(class, self.checked(write))
+            .await
     }
 
-    /// Refuse the write when another generation has the ledger by then. Both
-    /// writers call this instead of each other: one more future inside the
-    /// first one makes those of all its callers larger.
-    fn checked_write<D, T, W>(
+    fn written<D: Domain>(&self) -> Result<&Ledger> {
+        Ok(self
+            .ledger
+            .get()
+            .ok_or_else(|| LedgerUnavailable::new::<D>("the Home is not open"))?)
+    }
+
+    /// The write, refused if the ledger has another generation by then.
+    fn checked<D: Domain, T, W>(
         &self,
         write: W,
-    ) -> Result<(
-        &Ledger,
-        impl FnOnce(&CoreTx<'_, D>) -> Result<T> + Send + 'static + use<D, T, W>,
-    )>
+    ) -> impl FnOnce(&CoreTx<'_, D>) -> Result<T> + Send + 'static + use<D, T, W>
     where
-        D: Domain,
         T: Send + 'static,
         W: FnOnce(&CoreTx<'_, D>) -> Result<T> + Send + 'static,
     {
-        let ledger = self
-            .ledger
-            .get()
-            .ok_or_else(|| LedgerUnavailable::new::<D>("the Home is not open"))?;
         let expected = self.generation.clone();
-        Ok((ledger, move |tx: &CoreTx<'_, D>| {
+        move |tx| {
             check::<D>(tx, expected.as_deref())?;
             write(tx)
-        }))
+        }
     }
 }
 
