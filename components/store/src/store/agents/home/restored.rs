@@ -176,7 +176,7 @@ impl<'a> Side<'a> {
 }
 
 impl Catalog {
-    fn token(main: &Domain, home: &Domain) -> Result<String> {
+    pub(super) fn token(main: &Domain, home: &Domain) -> Result<String> {
         let both = format!("{}{}", main.digest()?, home.digest()?);
         Ok(crate::digest::hex_sha256(both.as_bytes()))
     }
@@ -199,8 +199,11 @@ impl Store {
             .await?;
         let main = self.main_catalog().await?;
         let positions = self.catalog_positions().await?;
-        let mut follows = main == rows;
-        if !follows && is_older(&main, &rows, &positions, &past)? {
+        // Another move brought the ledger's rows, so neither is an older state of the
+        // other one, also if the rows are equal.
+        let of_one_move = self.is_of_last_move::<CatalogTables>(home).await?;
+        let mut follows = of_one_move && main == rows;
+        if of_one_move && !follows && is_older(&main, &rows, &positions, &past)? {
             let uses = self.agent_uses().await?;
             let old = Side::new(&main)?;
             follows = Side::new(&rows)?.unbinds(&old, &uses) == 0;
@@ -300,19 +303,16 @@ impl Store {
             let stay = self.stay::<CatalogTables>().await?;
             let home = stay.home().context("the catalog is not in the ledger")?;
             let _turn = catalog.turn.lock().await;
+            // First, so that a start after a crash goes on with this ledger or asks again.
+            self.take_generation::<CatalogTables>(home).await?;
             Box::pin(self.repair_catalog(home)).await?;
             catalog.checked.store(true, SeqCst);
             catalog.differs.store(false, SeqCst);
         } else {
-            {
-                let stay = self.stay::<CatalogTables>().await?;
-                let home = stay.home().context("the catalog is not in the ledger")?;
-                home.write::<CatalogTables, _>(super::rows::forget_owed)
-                    .await?;
-            }
-            catalog.keep_main.store(true, SeqCst);
-            let left = Box::pin(self.return_domain::<CatalogTables>(ledger)).await;
-            catalog.keep_main.store(false, SeqCst);
+            self.fence_catalog().await?;
+            *catalog.keep_main.lock() = Some(accept.to_owned());
+            let left = Box::pin(self.refuse_ledger::<CatalogTables>(ledger)).await;
+            *catalog.keep_main.lock() = None;
             left?;
             catalog.unfinished.lock().clear();
             catalog.behind.store(false, SeqCst);

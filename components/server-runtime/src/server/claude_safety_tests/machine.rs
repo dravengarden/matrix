@@ -75,6 +75,8 @@ struct Worker {
 #[derive(Default)]
 struct State {
     workers: BTreeMap<String, Worker>,
+    /// Running, but not connected to the Machine again.
+    apart: BTreeMap<String, Worker>,
     /// They run, but the broker does not know them.
     unregistered: BTreeMap<String, Worker>,
     /// What a session's worker is started from when the Controller resets it,
@@ -442,6 +444,35 @@ impl Machine {
         state.send(Frame::Snapshot {
             worker: Box::new(state.snapshot(session)),
         });
+    }
+
+    /// The Machine started again, and the worker has not found it yet.
+    pub(super) fn part_worker(&self, session: &str) {
+        let mut state = self.0.lock();
+        let worker = state.workers.remove(session).unwrap();
+        state.apart.insert(session.to_owned(), worker);
+    }
+
+    pub(super) fn rejoin_worker(&self, session: &str) {
+        let mut state = self.0.lock();
+        let worker = state.apart.remove(session).unwrap();
+        state.workers.insert(session.to_owned(), worker);
+        let worker = Box::new(state.snapshot(session));
+        state.send(Frame::Snapshot { worker });
+    }
+
+    /// The worker of `session` says that it crashed, and nothing of its turn.
+    pub(super) fn crash_worker(&self, session: &str) {
+        let mut state = self.0.lock();
+        let worker = state.workers.get_mut(session).unwrap();
+        (worker.crashed, worker.turn) = (true, None);
+        state.event(
+            session,
+            RuntimeEvent::Status {
+                state: WorkerState::Crashed,
+                detail: None,
+            },
+        );
     }
 
     /// The worker of `session` is of `release`, whoever started it.
