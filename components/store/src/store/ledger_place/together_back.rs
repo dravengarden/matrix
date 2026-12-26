@@ -38,7 +38,7 @@ impl Table {
 
 /// A domain that goes back together with others.
 pub(in crate::store) trait Back: Domain {
-    /// Retain this second mark with the returned rows, even after `note_end`.
+    /// Retain this second mark with the returned rows, even after note_end.
     const RETURN_RECEIPT: Option<&'static str> = None;
     /// Everything that `clear` empties, the row of the move included.
     const TABLES: &'static [&'static str];

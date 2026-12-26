@@ -50,7 +50,6 @@ impl Settle for Usage {
         Ok(Self::facts(rows))
     }
 
-    #[allow(clippy::unused_async_trait_impl)]
     async fn change_main(_: &mut sqlx::SqliteConnection, _: &Rows) -> Result<()> {
         bail!("usage keeps the selected rows unchanged")
     }
