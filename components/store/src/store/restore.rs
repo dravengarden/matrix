@@ -6,9 +6,11 @@ use sqlx::{Sqlite, pool::PoolConnection};
 
 #[cfg(test)]
 mod benchmark;
+pub(super) mod columns;
 mod history;
 mod pins;
 
+pub use columns::holds_session;
 pub use history::{RestoreHistory, TranscriptUnavailable};
 
 /// The first row of a native fork: its context already has a prompt.
@@ -35,6 +37,9 @@ pub struct RestoreIndexRow {
     /// Why the transcript cannot be read now. What this row says about it is
     /// then not known, and the session gets no tail.
     pub unavailable: Option<String>,
+    /// The columns that have something else than this release can read. Here
+    /// they look empty, so nothing may be stored over them.
+    pub unreadable: Vec<&'static str>,
     /// It has a Provider behavior that this release cannot read.
     pub behavior_unreadable: bool,
 }
@@ -354,7 +359,7 @@ impl PostgresStorage {
         .context("SELECT sessions")?;
 
         let mut out = Vec::with_capacity(session_rows.len());
-        for row in session_rows {
+        for mut row in session_rows {
             let id = row.id.clone();
             let Ok(account_id) = row.provider_account_id.clone().try_into() else {
                 tracing::warn!(session_id = %id, "Skipping session with invalid Provider account identity");
@@ -363,12 +368,10 @@ impl PostgresStorage {
             let event_count = u64::try_from(row.event_count).unwrap_or(0);
             let last_event_at_ms = row.last_event_at_ms;
             let next_seq = u64::try_from(row.next_seq).unwrap_or(0);
-            // Tolerate a malformed/legacy payload by degrading to empty rather
-            // than failing the whole restore for one bad row.
-            let queue: Vec<QueuedMessage> =
-                serde_json::from_value(row.queue.clone()).unwrap_or_default();
-            let drafts: Vec<QueuedMessage> =
-                serde_json::from_value(row.drafts.clone()).unwrap_or_default();
+            let mut columns = columns::Columns::default();
+            let queue = columns.messages("queue", Some(row.queue.take()));
+            let drafts = columns.messages("drafts", Some(row.drafts.take()));
+            let last_usage = columns.usage(row.last_usage.take());
             let config_options = row.config_options.clone();
             let config_preferences = if row.config_preferences.is_object() {
                 row.config_preferences.clone()
@@ -386,7 +389,7 @@ impl PostgresStorage {
                 behavior_unreadable: session_metadata::is_behavior_unreadable(
                     row.provider_behavior.as_ref(),
                 ),
-                meta: row.into_meta(account_id),
+                meta: row.into_meta(account_id, last_usage),
                 event_count,
                 next_seq,
                 queue,
@@ -397,6 +400,7 @@ impl PostgresStorage {
                 folder_id,
                 last_event_at_ms,
                 unavailable: None,
+                unreadable: columns.unreadable(),
             });
         }
         Ok(out)
