@@ -304,6 +304,20 @@ enum OperatorCommand {
               conflicts_with_all = ["to", "stop"])]
         begin: Vec<String>,
     },
+    /// List every prompt of a session actor that nobody has confirmed as shown, and
+    /// say whether the previous release can start without losing one. It only reads
+    /// the ledger file, also while the Controller is down, and fails if it is not safe.
+    UnshownPrompts {
+        /// The Home configuration of the Controller, which names the ledger.
+        #[arg(long, env = "MATRIX_HOME_ADMISSION_CONFIG")]
+        home_admission_config: PathBuf,
+        /// The URL of the main Store, if it is not the one in the data directory.
+        #[arg(long, env = crate::config::compat::env_name("MATRIX_DATABASE_URL", "COWBOY_DATABASE_URL"))]
+        database_url: Option<String>,
+        /// Write their full texts to this new file, which only this account can read.
+        #[arg(long)]
+        save: Option<PathBuf>,
+    },
     /// Delete a session whose history stays broken after a restart. A session
     /// that can go on, or be deleted as any other, is refused.
     DeleteBrokenSession {
@@ -324,13 +338,10 @@ enum OperatorCommand {
         #[arg(long, value_parser = ["hub", "actor"])]
         keep: Option<String>,
     },
-    /// Show why no session sends anything: the ledger with their actors is gone.
-    /// With --keep hub, from the next start on the main Store is right about
-    /// every session. What an actor has sent since can then be sent again.
-    SessionHold {
-        #[arg(long, value_parser = ["hub"])]
-        keep: Option<String>,
-    },
+    /// Show why sessions send nothing: the ledger with their actors is gone, or the
+    /// data was put back from a copy, which does not know what was sent since.
+    /// After a restore, look at each session, then end its hold with --release.
+    SessionHold(SessionHold),
     /// Read Machine runtime policies and the preferred AI Machine.
     ProjectPolicies,
     /// Adopt current bootstrap projects into Cowboy without changing their roots.
@@ -522,6 +533,15 @@ impl ComponentCommand {
 }
 
 pub async fn run(args: OperatorArgs) -> Result<()> {
+    if let OperatorCommand::UnshownPrompts {
+        home_admission_config,
+        database_url,
+        save,
+    } = &args.command
+    {
+        let main = unshown::main_store(database_url.as_deref(), &args.data_dir);
+        return unshown::run(home_admission_config, main, save.as_deref());
+    }
     let directory = directory(&args.data_dir)?;
     match args.command {
         OperatorCommand::Enable => {
@@ -685,7 +705,7 @@ pub async fn run(args: OperatorArgs) -> Result<()> {
             None,
         ),
         OperatorCommand::HeldSession { session, keep } => held_session(session, keep),
-        OperatorCommand::SessionHold { keep } => shown_or_kept(vec!["session-hold".into()], keep),
+        OperatorCommand::SessionHold(hold) => hold.request(),
         OperatorCommand::ProjectPolicies => (
             reqwest::Method::GET,
             vec!["project-policies".into()],
@@ -893,10 +913,19 @@ pub async fn run(args: OperatorArgs) -> Result<()> {
         | OperatorCommand::Unfreeze
         | OperatorCommand::Converge { .. }
         | OperatorCommand::Sessions { .. }
-        | OperatorCommand::SessionUpdate { .. } => unreachable!(),
+        | OperatorCommand::SessionUpdate { .. }
+        | OperatorCommand::UnshownPrompts { .. } => unreachable!(),
     };
+    answered(&client, (method, segments, body, operation)).await
+}
+
+/// Ask the running Controller, and print what it says.
+async fn answered(
+    client: &reqwest::Client,
+    (method, segments, body, operation): Request,
+) -> Result<()> {
     let segments = segments.iter().map(String::as_str).collect::<Vec<_>>();
-    let (status, data) = converge::read_json(&client, method, &segments, body).await?;
+    let (status, data) = converge::read_json(client, method, &segments, body).await?;
     let status = reqwest::StatusCode::from_u16(status)?;
     println!(
         "{}",
@@ -928,6 +957,43 @@ fn home_domains(domain: Option<String>, to: Option<String>, accept: Option<Strin
 
 fn held_session(session: String, keep: Option<String>) -> Request {
     shown_or_kept(vec!["sessions".into(), session, "held".into()], keep)
+}
+
+#[derive(Debug, clap::Args)]
+pub struct SessionHold {
+    /// Only for a ledger that is lost for good: from the next start on the main Store
+    /// is right about every session. What an actor has sent since can then be sent
+    /// again.
+    #[arg(long, value_parser = ["hub"])]
+    keep: Option<String>,
+    /// End this `hold` of a restore, as `session-hold` shows it. Nothing is sent: each
+    /// session stays paused until a person resumes it.
+    #[arg(long, requires = "which", conflicts_with = "keep")]
+    release: Option<String>,
+    /// Release these sessions.
+    #[arg(
+        long = "session",
+        group = "which",
+        requires = "release",
+        conflicts_with = "all"
+    )]
+    sessions: Vec<String>,
+    /// Release every session that is held.
+    #[arg(long, group = "which", requires = "release")]
+    all: bool,
+}
+
+impl SessionHold {
+    /// Without a hold nothing is released.
+    fn request(self) -> Request {
+        let mut path = vec!["session-hold".into()];
+        let Some(hold) = self.release else {
+            return shown_or_kept(path, self.keep);
+        };
+        path.push("release".into());
+        let body = json!({"hold": hold, "sessions": self.sessions, "all": self.all});
+        (reqwest::Method::POST, path, Some(body), None)
+    }
 }
 
 /// Without a side nothing is settled.
@@ -996,6 +1062,7 @@ fn begins(given: &[String]) -> Result<Option<Request>> {
 
 mod converge;
 mod sessions;
+mod unshown;
 
 #[cfg(test)]
 mod tests;

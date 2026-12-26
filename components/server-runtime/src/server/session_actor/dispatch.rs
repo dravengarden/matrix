@@ -39,6 +39,10 @@ const PATIENCE: Duration = Duration::from_secs(240);
 pub(crate) const KIND: &str = "session.prompt";
 /// In the result of a prompt that was not sent.
 pub(crate) const DROPPED: &str = "dropped";
+/// Beside [`DROPPED`]: its message ID was retired, so its text may be nowhere else.
+pub(crate) const RETIRED: &str = "retired";
+/// Beside [`DROPPED`]: the agent showed an earlier attempt before this one was written.
+pub(crate) const SHOWN: &str = "shown";
 /// In the result as well; absent means yes, if the reason passes.
 pub(crate) const KEEPS_REQUEST: &str = "keeps_request";
 /// In the result of a prompt that was sent: the first row of the transcript that
@@ -154,6 +158,25 @@ impl Prompts {
         Ok(json.map(|json| serde_json::from_str(&json)).transpose()?)
     }
 
+    /// Whether the actor heard that the agent has the prompt although this attempt was
+    /// never written. Then the agent showed an earlier one, and this one must not leave.
+    async fn shown_before(&self, prompt: &Prompt) -> Result<bool> {
+        let attempt = attempt_cmid(&prompt.session, prompt.generation, prompt.epoch);
+        let (ledger, session) = (self.ledger.clone(), prompt.session.clone());
+        let (generation, epoch) = (prompt.generation, prompt.epoch);
+        let arrived = tokio::task::spawn_blocking(move || {
+            ledger.read(|db| {
+                let key = rows::PromptKey {
+                    session: &session,
+                    generation,
+                    epoch,
+                };
+                rows::arrived(db, key)
+            })
+        });
+        Ok(arrived.await?? && !self.attempted(prompt, &attempt).await?)
+    }
+
     /// What the dispatcher noted before it sent under this message ID, the latest
     /// time first in the Hub and then in the Store, which outlives the process.
     async fn noted(&self, session: &str, id: &str) -> Result<Vec<PromptDispatchRecord>> {
@@ -240,6 +263,7 @@ impl Prompts {
                 ACCOUNT_REFUSED: self.account_refuses(session),
             }))),
             ActorPromptEnd::Dropped => Ok(not_applied(json!({DROPPED: true}))),
+            ActorPromptEnd::Retired => Ok(not_applied(json!({DROPPED: true, RETIRED: true}))),
             ActorPromptEnd::Unconfirmed { reason } => bail!(reason),
         }
     }
@@ -314,6 +338,9 @@ impl Prompts {
             bail!("the session is unavailable: {reason}");
         }
         let text = match self.text(&prompt).await {
+            Ok(None) if timeout_at(until, self.shown_before(&prompt)).await?? => {
+                return Ok(not_applied(json!({DROPPED: true, SHOWN: true})));
+            }
             Ok(None) => bail!("the actor does not know whether this prompt left before"),
             text => text,
         };

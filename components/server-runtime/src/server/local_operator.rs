@@ -15,6 +15,8 @@ use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _, PermissionsExt as _}
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::net::UnixListener;
 
+mod restored;
+
 #[derive(Clone)]
 struct Peer(Option<u32>);
 
@@ -497,14 +499,6 @@ async fn settle_held_session(
     shown(settled)
 }
 
-/// Why no session at all may send anything. This needs no Home.
-async fn session_hold(State(state): State<Arc<AppState>>) -> Response {
-    match &state.store {
-        Some(store) => shown(store.show_hold().await),
-        None => StatusCode::NOT_FOUND.into_response(),
-    }
-}
-
 async fn release_sessions(
     State(state): State<Arc<AppState>>,
     Extension(grant): Extension<Arc<Grant>>,
@@ -525,7 +519,7 @@ async fn release_sessions(
     if let Err(error) = store.release_every_session(&by).await {
         return (StatusCode::CONFLICT, format!("{error:#}")).into_response();
     }
-    session_hold(State(state)).await
+    restored::show(State(state)).await
 }
 
 /// `None` without a Home.
@@ -827,7 +821,11 @@ fn router(
             "/v1/sessions/{id}/held",
             get(held_session).post(settle_held_session),
         )
-        .route("/v1/session-hold", get(session_hold).post(release_sessions))
+        .route(
+            "/v1/session-hold",
+            get(restored::show).post(release_sessions),
+        )
+        .route("/v1/session-hold/release", post(restored::release))
         .route("/v1/execution-sessions", get(execution::recovery::list))
         .route(
             "/v1/execution-sessions/{id}/recover",

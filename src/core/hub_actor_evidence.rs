@@ -118,7 +118,9 @@ impl Hub {
         }
         match end {
             // It may have arrived, and the actor thinks so already.
-            ActorPromptEnd::Unconfirmed { .. } | ActorPromptEnd::Dropped => {}
+            ActorPromptEnd::Unconfirmed { .. }
+            | ActorPromptEnd::Dropped
+            | ActorPromptEnd::Retired => {}
             ActorPromptEnd::Delivered => {
                 let s = sessions.get(session_id);
                 let sent = s.and_then(|s| s.dispatched_origins.get(cmid));
