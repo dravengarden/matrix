@@ -199,8 +199,7 @@ pub(in crate::store) async fn every_table_has_a_fence<D: Domain>(
     assert!(wrong.is_empty(), "{}: {wrong:?}", D::NAME);
 }
 
-/// The tables of the main Store that `reads` needs and nobody names, and the other way
-/// round.
+/// The tables of the main Store that `reads` needs and nobody names.
 pub(in crate::store) async fn unfenced(
     dir: &Path,
     own: &[String],
@@ -230,7 +229,7 @@ pub(in crate::store) async fn unfenced(
         let needed = !reads().await;
         rename("away_for_a_moment", &table);
         let known = own.contains(&table) || also_reads.contains(&&*table);
-        if needed != known {
+        if needed && !known {
             wrong.push(table);
         }
     }

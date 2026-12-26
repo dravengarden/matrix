@@ -208,13 +208,20 @@ async fn no_domain_has_forgotten_a_table() {
     every_table_has_a_fence::<CatalogTables>(dir, &store, &[]).await;
     every_table_has_a_fence::<HoldTables>(dir, &store, &[]).await;
     every_table_has_a_fence::<MachineTables>(dir, &store, &[]).await;
-    // How often the context was cleared, which only the session changes.
-    let clears = &["session_widget_clears"];
-    every_table_has_a_fence::<CallTables>(dir, &store, clears).await;
-    every_table_has_a_fence::<TaskTables>(dir, &store, &[]).await;
-    every_table_has_a_fence::<WorkflowTables>(dir, &store, &[]).await;
-    every_table_has_a_fence::<WatchTables>(dir, &store, &[]).await;
-    every_table_has_a_fence::<NoticeTables>(dir, &store, &[]).await;
+    // Work moves together, so one part can read the tables of another. The owner of a
+    // session and how often it was cleared matter only for open work, which does not move.
+    let mut work = CallTables::main_tables();
+    work.extend(TaskTables::main_tables());
+    work.extend(WorkflowTables::main_tables());
+    work.extend(WatchTables::main_tables());
+    work.extend(NoticeTables::main_tables());
+    let mut work: Vec<_> = work.iter().map(|table| &**table).collect();
+    work.extend(["sessions", "session_widget_clears"]);
+    every_table_has_a_fence::<CallTables>(dir, &store, &work).await;
+    every_table_has_a_fence::<TaskTables>(dir, &store, &work).await;
+    every_table_has_a_fence::<WorkflowTables>(dir, &store, &work).await;
+    every_table_has_a_fence::<WatchTables>(dir, &store, &work).await;
+    every_table_has_a_fence::<NoticeTables>(dir, &store, &work).await;
 }
 
 /// The fence of another release has the same name and lets something through.
