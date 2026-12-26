@@ -11,7 +11,9 @@ use crate::ledger_format::{self, LedgerState};
 use crate::store::Store;
 
 mod calls;
+mod events;
 pub use calls::{CompletedCallsArgs, completed_calls};
+pub use events::moved_events;
 
 /// The cache fact of a turn is written after the turn, so the newest turns may
 /// still lack theirs.
@@ -25,6 +27,10 @@ pub enum Command {
     /// when a transcript cannot be read. Turns of the last five minutes are left
     /// out. This reads the transcript of every moved session.
     CacheFacts(CacheFactsArgs),
+    /// Local report inputs for sessions whose main-store events may be stale.
+    MovedEvents(StoresArgs),
+    /// Anonymous request counts and token measurements for a provider.
+    Usage(UsageArgs),
     /// Print a page of the completed calls: what was run and what it cost.
     ///
     /// No instruction, result text, path or ID of a call or session is printed.
@@ -52,10 +58,25 @@ pub struct CacheFactsArgs {
     pub since_ms: i64,
 }
 
+#[derive(Args)]
+pub struct UsageArgs {
+    #[command(flatten)]
+    pub window: CacheFactsArgs,
+    #[arg(long)]
+    pub provider: String,
+}
+
 pub async fn run(command: Command) -> anyhow::Result<()> {
     let answer = match command {
         Command::CacheFacts(args) => {
             cache_facts(&args, chrono::Utc::now().timestamp_millis()).await?
+        }
+        Command::MovedEvents(args) => moved_events(&args).await?,
+        Command::Usage(args) => {
+            let store = open(&args.window.stores).await?;
+            let since = args.window.since_ms;
+            let rows = store.audit_usage(&args.provider, since).await?;
+            json!({"since_ms": since, "provider":args.provider, "rows":rows})
         }
         Command::CompletedCalls(args) => completed_calls(&args).await?,
     };

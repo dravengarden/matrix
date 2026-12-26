@@ -67,3 +67,23 @@ impl Store {
         })?)
     }
 }
+
+impl Store {
+    /// Same source as usage diagnostics, restricted to the audit's measurements.
+    pub async fn audit_usage(&self, provider: &str, since: i64) -> Result<Vec<serde_json::Value>> {
+        let super::super::StorageBackend::Sqlite(db) = &self.backend else {
+            anyhow::bail!("usage audit requires SQLite");
+        };
+        let records =
+            super::sqlite::load_diagnostic_provider_usage_records(&db.pool, since, i64::MAX)
+                .await?;
+        Ok(records.into_iter().filter(|row| row.provider == provider).map(|row| {
+            serde_json::json!({
+                "agent":row.agent, "model_family":row.model_family,
+                "total_tokens":row.input_tokens.unwrap_or_default().saturating_add(row.output_tokens.unwrap_or_default()),
+                "cache_hit":row.cache_hit_tokens.unwrap_or_default(),
+                "cache_miss":row.cache_miss_tokens.unwrap_or_default()
+            })
+        }).collect())
+    }
+}
