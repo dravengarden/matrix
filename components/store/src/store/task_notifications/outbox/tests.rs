@@ -812,3 +812,33 @@ async fn choosing_main_after_purge_keeps_the_full_intent_only_as_evidence() -> R
     assert!(rows.intents.is_empty() && rows.receipts.is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn purge_list_covers_both_outbox_tables_and_both_ends_of_delegation() -> Result<()> {
+    use crate::store::session_lineage::purge_list;
+
+    let dir = tempfile::tempdir()?;
+    let h = Host::new(dir.path()).await?;
+    h.move_to(DomainPlace::Home).await?;
+    let child = Occurrence::permission("child", 2);
+    h.store.record_occurrence(&child, 20).await?;
+    h.store
+        .write_route_receipt("second", "child", "delegation", &json!({"choice":2}))
+        .await?;
+    h.store
+        .write_route_receipt("third", "parent", "call", &json!({"choice":3}))
+        .await?;
+    h.ledger
+        .core::<Outbox, _>(WriteClass::Control, |tx| {
+            purge_list::forget(tx, "child")?;
+            purge_list::forget(tx, "child")?;
+            let rows = Outbox::read(tx)?;
+            assert_eq!(rows.intents.len(), 1);
+            assert_eq!(rows.intents[0]["dedupe_key"], occurrence(1).dedupe_key);
+            assert_eq!(rows.receipts.len(), 1);
+            assert_eq!(rows.receipts[0]["execution_id"], "third");
+            purge_list::forget(tx, "parent")?;
+            ensure_empty(tx)
+        })
+        .await
+}

@@ -47,6 +47,7 @@ struct Entry {
 /// Add a domain with `entry::<ItsTables>()`, and one whose sessions move one by one with
 /// `one_by_one::<ItsTables>()`.
 static DOMAINS: &[Entry] = &[
+    // core_outbox_intents by session, core_outbox_routes by parent or delegated child.
     entry::<crate::store::task_notifications::outbox::Outbox>(),
     #[cfg(test)]
     entry::<crate::store::ledger_place::model_tests::ModelTables>(),
