@@ -30,6 +30,8 @@ const NAMED: &str = "retired";
 const OTHER: &str = "other";
 const MACHINE: &str = "mach-a";
 const KEY: &str = "ssh-ed25519 dGVzdA==";
+/// The public key of the X25519 base point.
+const SEAL: &str = "CQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
 const MARK: &str = r#"{"state":"moved","generation":1}"#;
 
 async fn main_store() -> (tempfile::TempDir, Store, ProviderAccountId) {
@@ -40,7 +42,7 @@ async fn main_store_at(url: &str) -> (tempfile::TempDir, Store, ProviderAccountI
     let (dir, store, account) = retired_revocation_fixture(url, false, false).await;
     let token = store.create_machine_enrollment(MACHINE, "A", 60).await;
     let token = token.unwrap();
-    let enrolled = store.consume_machine_enrollment(&token, KEY, "test-key");
+    let enrolled = store.consume_machine_enrollment(&token, KEY, SEAL);
     enrolled.await.unwrap();
     let mut other = fixtures::session(OTHER);
     other.owner_user_id = Some(OWNER.to_owned());
@@ -173,7 +175,7 @@ async fn an_agent_that_only_the_ledger_knows_is_in_the_plan_and_is_stopped() {
             account_id: account.clone(),
             session_id: NAMED.into(),
             machine_id: MACHINE.into(),
-            recipient_fingerprint: crate::digest::hex_sha256(b"test-key"),
+            recipient_fingerprint: crate::digest::hex_sha256(SEAL.as_bytes()),
             tree_exit: None,
         };
         let stop = |number| {
@@ -254,7 +256,7 @@ async fn stop_named(store: &Store, account: &ProviderAccountId) {
         account_id: account.clone(),
         session_id: NAMED.into(),
         machine_id: MACHINE.into(),
-        recipient_fingerprint: crate::digest::hex_sha256(b"test-key"),
+        recipient_fingerprint: crate::digest::hex_sha256(SEAL.as_bytes()),
         tree_exit: None,
     };
     let sent = store.dispatch_provider_account_stop(OWNER, "revoke", &evidence, || Ok(()));
