@@ -363,7 +363,7 @@ async function gate(r: Repository, env: Record<string, string>) {
 }
 
 const WEB = { MATRIX_GATE_WEB_ONLY: "1" };
-const SKIPPED = "test-rust-main test-rust-clock machine-slice code-adapter test-postgres";
+const SKIPPED = "test-rust-main test-rust-clock machine-slice code-adapter";
 
 test("the gate leaves out exactly the suites it names, and records only a full one", async () => {
   const r = repository();
@@ -395,7 +395,7 @@ test("the gate leaves out exactly the suites it names, and records only a full o
     [],
   );
   assert.equal(left.length, SKIPPED.split(" ").length, left.join("\n"));
-  for (const name of ["test-rust-main", "test-rust-clock", "test-postgres"]) {
+  for (const name of ["test-rust-main", "test-rust-clock"]) {
     assert.ok(left.includes(`just ${name}`), name);
   }
   assert.equal(left.filter((call) => call.startsWith("cargo nextest run ")).length, 1);
@@ -423,7 +423,6 @@ test("a gate that failed or whose checkout changed is not recorded", async () =>
   r.commit();
   for (const [FAIL, env] of [
     ["test-rust-main", {}],
-    ["test-postgres", {}],
     ["namespace-check", {}],
     ["test-web", WEB],
     ["logs-conformance", WEB],

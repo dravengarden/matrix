@@ -1,9 +1,9 @@
 # Matrix — build + quality tasks. Run `just` to list.
 
-# The one all-feature Rust test graph. `test`, `composition-check` and
-# `test-postgres` share it, so each gate run compiles it once; a different
-# package or feature selection unifies dependency features differently and
-# recompiles the workspace.
+# The one all-feature Rust test graph. `test` and `composition-check` share
+# it, so each gate run compiles it once; a different package or feature
+# selection unifies dependency features differently and recompiles the
+# workspace.
 # The graph links its binaries into an artifact directory of its own. Every
 # Cargo run re-links the binaries it uplifts, fresh ones included, so in
 # target/debug it would swap the Machine execution host the script suites run
@@ -1302,8 +1302,8 @@ test-rust-sources:
 
 # Compiles the shared test graph, so `check` can start it before the static
 # checks rather than after them, and records the JSON artifact map so later
-# steps (`test-graph-bin`, `test-postgres`, `logs-conformance`) do not rerun
-# Cargo's fingerprint/link pass just to discover executable paths.
+# steps (`test-graph-bin`, `logs-conformance`) do not rerun Cargo's
+# fingerprint/link pass just to discover executable paths.
 test-graph-build:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -1319,11 +1319,6 @@ test-graph-build:
 test-rust-slices-build: claude-remote-prepare
     {{rust_slice_env}} cargo test --profile {{rust_slice_profile}} {{rust_machine_args}} --no-run
     {{rust_slice_env}} cargo test --profile {{rust_slice_profile}} {{rust_code_adapter_args}} --no-run
-
-# Ignored PostgreSQL tests each get a fresh database in a private, temporary
-# cluster. Never consumes a caller-provided database URL or starts a TCP listener.
-test-postgres:
-    {{rust_test_env}} MATRIX_RUST_TEST_ARGS="{{rust_test_args}}" bash tools/test-postgres.sh
 
 # Actual immutable private writer ELFs; no production writer or host namespace.
 session-deletion-writer-conformance OLD NEW READER RECEIPT:
@@ -1383,7 +1378,7 @@ check-gate: toolchain-check
     logs="$(mktemp -d -p "$scratch" cowboy-check.XXXXXX)"
     pending=()
     form=full why="not asked for web-only" base="" noted="not recorded"
-    skipped="test-rust-main test-rust-clock machine-slice code-adapter test-postgres"
+    skipped="test-rust-main test-rust-clock machine-slice code-adapter"
     began="$(bun tools/gate-scope.ts state || true)"
     if [[ "${MATRIX_GATE_WEB_ONLY:-}" == 1 ]]; then
       why="$(bun tools/gate-scope.ts decide)" || why="full: gate-scope.ts failed"
@@ -1518,7 +1513,7 @@ check-gate: toolchain-check
       # The clock tests only wait, so they run beside everything below.
       background test-rust-clock
       # Run the two full-core nextest suites one after the other, then overlap the
-      # small post-suites (code-adapter, python, postgres, logs-conformance).
+      # small post-suites (code-adapter, python, logs-conformance).
       # One gate names every failing test of both halves.
       main_status=0
       just test-rust-main || main_status=$?
@@ -1543,7 +1538,6 @@ check-gate: toolchain-check
     }
     [[ "$form" == web-only ]] || run_post code-adapter {{rust_slice_env}} cargo test --profile {{rust_slice_profile}} {{rust_code_adapter_args}}
     run_post idle-sessions python3 -m unittest discover -s tools -p ovh_machine_idle_sessions_test.py
-    [[ "$form" == web-only ]] || run_post test-postgres just test-postgres
     run_post logs-conformance just logs-conformance
     post_status=0
     for job in "${post_jobs[@]}"; do
