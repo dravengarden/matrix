@@ -309,10 +309,14 @@ async fn delivery_a4_return_ends_the_record_of_its_attempt() {
                 assert_eq!(desk.commands().await, [""; 0], "{case}");
                 if at == Place::Queue {
                     let stored = desk.main().await;
-                    let queue = stored.queue().unwrap();
-                    assert_eq!((queue.len(), queue[0].text.as_str()), (1, TEXT), "{case}");
-                    assert_eq!(queue[0].content, attached());
-                    assert!(stored.drafts().unwrap().is_empty(), "{case}");
+                    let (queue, drafts) = (stored.queue().unwrap(), stored.drafts().unwrap());
+                    // A start that finds a waiting prompt with the record of its hand-over
+                    // leaves it to a person. The record of another ID says nothing of it.
+                    let parked = usize::from(killed && !renewed);
+                    let counts = (queue.len(), drafts.len());
+                    assert_eq!(counts, (1 - parked, parked), "{case}");
+                    let row = queue.iter().chain(&drafts).next().unwrap();
+                    assert_eq!((row.text.as_str(), &row.content), (TEXT, &attached()));
                 } else {
                     desk.has_the_draft().await;
                 }
