@@ -1,8 +1,8 @@
 //! Serialize fresh login enqueue with account revocation and cancellation.
-use super::{Claim, Receipt, Result, StorageBackend, Store};
+use super::{Claim, Receipt, Result, Store};
 use crate::store::observed_sql as sql;
-use crate::store::provider_accounts::registry_rows::{RegistryRow, RegistryRows as _};
 
+use crate::store::provider_accounts::registry_rows::{RegistryRow, RegistryRows as _};
 pub struct DispatchScope {
     pub registry_revision: i64,
     pub recipient_fingerprint: String,
@@ -40,40 +40,69 @@ impl Store {
         action: &mut (dyn FnMut() -> Result<()> + Send),
     ) -> Result<()> {
         anyhow::ensure!(claim.fresh, "login_dispatch_not_fresh");
-        macro_rules! dispatch { ($db:expr, $revoked:literal) => {{
-            let mut tx = sql::begin(&$db.pool).await?;
-            let locked = sqlite_observe::query_origin("provider_accounts::dispatch", tx.lock_registry(owner)).await?;
+        {
+            let mut tx = sql::begin(&self.sqlite().pool).await?;
+            let locked = sqlite_observe::query_origin(
+                "provider_accounts::dispatch",
+                tx.lock_registry(owner),
+            )
+            .await?;
             anyhow::ensure!(locked, "account_unavailable");
             let value: String = sql::query_scalar("SELECT value FROM provider_login_operations WHERE owner_user_id=$1 AND operation_id=$2")
-                .bind(owner).bind(operation).fetch_one(&mut *tx).await?;
+            .bind(owner).bind(operation).fetch_one(&mut *tx).await?;
             let mut current: Receipt = serde_json::from_str(&value)?;
-            anyhow::ensure!(current == claim.receipt && !current.cancel_requested
-                && current.dispatch_rejection.is_none() && current.native_completion.is_none(), "login_not_admitted");
+            anyhow::ensure!(
+                current == claim.receipt
+                    && !current.cancel_requested
+                    && current.dispatch_rejection.is_none()
+                    && current.native_completion.is_none(),
+                "login_not_admitted"
+            );
             let registry = RegistryRow::found(tx.registry_row(owner).await?)?.registry()?;
-            anyhow::ensure!(registry.revision == scope.registry_revision && registry.accounts.iter().any(|account|
-                account.id == current.input.account_id && account.provider_id == current.provider_id && account.available()), "account_admission_changed");
+            anyhow::ensure!(
+                registry.revision == scope.registry_revision
+                    && registry
+                        .accounts
+                        .iter()
+                        .any(|account| account.id == current.input.account_id
+                            && account.provider_id == current.provider_id
+                            && account.available()),
+                "account_admission_changed"
+            );
             if let Some(generation) = current.native_generation {
                 let latest: i64 = sql::query_scalar("SELECT generation FROM provider_native_generations WHERE owner_user_id=$1 AND account_id=$2 AND machine_id=$3")
-                    .bind(owner).bind(current.input.account_id.as_str()).bind(&current.input.machine_id).fetch_one(&mut *tx).await?;
-                anyhow::ensure!(u64::try_from(latest)? == generation, "native_generation_superseded");
+                .bind(owner).bind(current.input.account_id.as_str()).bind(&current.input.machine_id).fetch_one(&mut *tx).await?;
+                anyhow::ensure!(
+                    u64::try_from(latest)? == generation,
+                    "native_generation_superseded"
+                );
             }
-            let machine = sql::query(concat!("UPDATE machines SET encryption_public_key=encryption_public_key WHERE id=$1 AND ", $revoked, " IS NULL"))
-                .bind(&current.input.machine_id).execute(&mut *tx).await?;
+            let machine = sql::query(
+                "UPDATE machines SET encryption_public_key=encryption_public_key WHERE id=$1 AND \
+            revoked_at_ms IS NULL",
+            )
+            .bind(&current.input.machine_id)
+            .execute(&mut *tx)
+            .await?;
             anyhow::ensure!(machine.rows_affected() == 1, "machine_unavailable");
-            let key: Option<String> = sql::query_scalar("SELECT encryption_public_key FROM machines WHERE id=$1")
-                .bind(&current.input.machine_id).fetch_one(&mut *tx).await?;
-            anyhow::ensure!(key.as_ref().is_some_and(|key| crate::digest::hex_sha256(key.as_bytes()) == scope.recipient_fingerprint), "machine_enrollment_changed");
+            let key: Option<String> =
+                sql::query_scalar("SELECT encryption_public_key FROM machines WHERE id=$1")
+                    .bind(&current.input.machine_id)
+                    .fetch_one(&mut *tx)
+                    .await?;
+            anyhow::ensure!(
+                key.as_ref()
+                    .is_some_and(|key| crate::digest::hex_sha256(key.as_bytes())
+                        == scope.recipient_fingerprint),
+                "machine_enrollment_changed"
+            );
             current.dispatch_recipient_fingerprint = Some(scope.recipient_fingerprint.clone());
             current.dispatch_registry_revision = Some(scope.registry_revision);
             sql::query("UPDATE provider_login_operations SET value=$3 WHERE owner_user_id=$1 AND operation_id=$2")
-                .bind(owner).bind(operation).bind(serde_json::to_string(&current)?).execute(&mut *tx).await?;
+            .bind(owner).bind(operation).bind(serde_json::to_string(&current)?).execute(&mut *tx).await?;
             action()?;
             sql::commit(tx).await?;
-        }}; }
-        match &self.backend {
-            StorageBackend::Postgres(db) => dispatch!(db, "revoked_at"),
-            StorageBackend::Sqlite(db) => dispatch!(db, "revoked_at_ms"),
-        }
+        };
         Ok(())
     }
 }

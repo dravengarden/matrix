@@ -3,10 +3,10 @@
 
 use std::collections::HashMap;
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result};
 use futures::TryStreamExt as _;
 
-use super::{SqliteStorage, StorageBackend, Store, sql};
+use super::{Store, sql};
 
 /// The Providers whose sessions this release may move. A session counts with
 /// every Provider that it ever used. A later release adds the next one.
@@ -86,19 +86,12 @@ impl Store {
         Ok(head.map_or_default(|head| head.providers))
     }
 
-    pub(super) fn transcript_source(&self) -> Result<&SqliteStorage> {
-        match &self.backend {
-            StorageBackend::Sqlite(db) => Ok(db),
-            StorageBackend::Postgres(_) => bail!("the ledger takes transcripts only from SQLite"),
-        }
-    }
-
     /// Every session, with what a move of it would have to copy. Reads only.
     ///
     /// # Errors
     /// Outside SQLite, or when the Store cannot be read.
     pub async fn transcript_candidates(&self) -> Result<Vec<Candidate>> {
-        let db = self.transcript_source()?;
+        let db = self.sqlite();
         let facts: Vec<Facts> = sql::query_as(
             "SELECT s.id, \
              (SELECT group_concat(provider, ',') FROM (SELECT s.provider AS provider UNION \
@@ -144,7 +137,7 @@ impl Store {
 
     /// `None` when there is no such session.
     pub async fn transcript_head(&self, session_id: &str) -> Result<Option<TranscriptHead>> {
-        let db = self.transcript_source()?;
+        let db = self.sqlite();
         // One snapshot for all of it.
         let mut tx = db.pool.begin().await.context("read transcript head")?;
         let next: Option<(i64,)> = sql::query_as("SELECT next_seq FROM sessions WHERE id = ?1")
@@ -215,7 +208,7 @@ impl Store {
 
     /// These rows, as far as they are there.
     pub async fn transcript_rows_at(&self, session_id: &str, at: &[u64]) -> Result<Vec<OldRow>> {
-        let db = self.transcript_source()?;
+        let db = self.sqlite();
         let rows: Vec<(i64, i64, String)> = sql::query_as(
             "SELECT seq, ts_ms, payload FROM events WHERE session_id = ?1 \
              AND seq IN (SELECT value FROM json_each(?2)) ORDER BY seq",
@@ -238,7 +231,7 @@ impl Store {
 
     /// How many old rows these sessions have together, counted in an index.
     pub(super) async fn transcript_rows_of(&self, sessions: &[String]) -> Result<i64> {
-        let db = self.transcript_source()?;
+        let db = self.sqlite();
         sql::query_scalar(
             "SELECT count(*) FROM events WHERE session_id IN (SELECT value FROM json_each(?1))",
         )
@@ -249,7 +242,7 @@ impl Store {
     }
 
     pub async fn transcript_row_count(&self, session_id: &str) -> Result<u64> {
-        let db = self.transcript_source()?;
+        let db = self.sqlite();
         let rows: i64 = sql::query_scalar("SELECT count(*) FROM events WHERE session_id = ?1")
             .bind(session_id)
             .fetch_one(&db.pool)
@@ -266,7 +259,7 @@ impl Store {
         from: u64,
         bytes: usize,
     ) -> Result<Vec<OldRow>> {
-        let db = self.transcript_source()?;
+        let db = self.sqlite();
         let mut rows = sql::query_as::<_, (i64, i64, String)>(
             "SELECT seq, ts_ms, payload FROM events WHERE session_id = ?1 AND seq >= ?2 \
              ORDER BY seq",

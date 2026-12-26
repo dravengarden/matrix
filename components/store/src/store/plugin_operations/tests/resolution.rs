@@ -17,50 +17,21 @@ fn resolution(operation: &Operation, id: &str) -> ResolutionIntent {
 }
 
 async fn phase_abort_failure(store: &Store, enabled: bool) {
-    match &store.backend {
-        StorageBackend::Sqlite(db) => {
-            let sql = if enabled {
-                "CREATE TRIGGER resolution_abort_failure BEFORE UPDATE OF phase ON plugin_uninstall_operations \
+    let db = store.sqlite();
+    let sql = if enabled {
+        "CREATE TRIGGER resolution_abort_failure BEFORE UPDATE OF phase ON plugin_uninstall_operations \
                  WHEN NEW.phase = 'aborted' BEGIN SELECT RAISE(ABORT, 'fixture write failure'); END"
-            } else {
-                "DROP TRIGGER resolution_abort_failure"
-            };
-            sql::query(sql).execute(&db.pool).await.unwrap();
-        }
-        StorageBackend::Postgres(db) => {
-            if enabled {
-                sql::query(
-                    "CREATE FUNCTION resolution_abort_failure_fn() RETURNS trigger AS $$ \
-                    BEGIN RAISE EXCEPTION 'fixture write failure'; END; $$ LANGUAGE plpgsql",
-                )
-                .execute(&db.pool)
-                .await
-                .unwrap();
-                sql::query("CREATE TRIGGER resolution_abort_failure BEFORE UPDATE OF phase ON plugin_uninstall_operations \
-                    FOR EACH ROW WHEN (NEW.phase = 'aborted') EXECUTE FUNCTION resolution_abort_failure_fn()")
-                    .execute(&db.pool).await.unwrap();
-            } else {
-                sql::query("DROP TRIGGER resolution_abort_failure ON plugin_uninstall_operations")
-                    .execute(&db.pool)
-                    .await
-                    .unwrap();
-                sql::query("DROP FUNCTION resolution_abort_failure_fn()")
-                    .execute(&db.pool)
-                    .await
-                    .unwrap();
-            }
-        }
-    }
+    } else {
+        "DROP TRIGGER resolution_abort_failure"
+    };
+    sql::query(sql).execute(&db.pool).await.unwrap();
 }
 
 async fn old_migration_reader(store: &Store) {
     // The exact previous migration set opens the additive schema. As in the
     // shipped reader, ignore unknown versions, never known-byte mismatches.
     let root = tempfile::tempdir().unwrap();
-    let (directory, floor) = match &store.backend {
-        StorageBackend::Postgres(_) => ("migrations", 44),
-        StorageBackend::Sqlite(_) => ("migrations/sqlite", 18),
-    };
+    let (directory, floor) = ("migrations/sqlite", 18);
     let directory =
         std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).join(directory);
     for entry in std::fs::read_dir(directory).unwrap() {
@@ -77,10 +48,7 @@ async fn old_migration_reader(store: &Store) {
     }
     let mut reader = sqlx::migrate::Migrator::new(root.path()).await.unwrap();
     reader.set_ignore_missing(true);
-    match &store.backend {
-        StorageBackend::Postgres(db) => reader.run(&db.pool).await.unwrap(),
-        StorageBackend::Sqlite(db) => reader.run(&db.pool).await.unwrap(),
-    }
+    reader.run(&store.sqlite().pool).await.unwrap();
 }
 
 async fn session_snapshot(store: &Store) -> Vec<serde_json::Value> {
@@ -425,9 +393,7 @@ async fn sqlite_no_effect_resolution_contract() {
         .await
         .unwrap()
         .unwrap();
-    let StorageBackend::Sqlite(db) = &store.backend else {
-        unreachable!()
-    };
+    let db = store.sqlite();
     db.pool.close().await;
     let reopened = Store::connect_without_template(&url, root.path().join("artifacts"))
         .await
@@ -440,9 +406,7 @@ async fn sqlite_no_effect_resolution_contract() {
             .unwrap(),
         Some(receipt)
     );
-    let StorageBackend::Sqlite(db) = &reopened.backend else {
-        unreachable!()
-    };
+    let db = reopened.sqlite();
     sql::query("UPDATE plugin_uninstall_resolutions SET intent = '{}' WHERE operation_id = ?1")
         .bind(&operation_id)
         .execute(&db.pool)
@@ -480,9 +444,7 @@ async fn sqlite_resolution_rechecks_budget_after_waiting_for_the_write_lock() {
         .unwrap()
         .remove(0);
     let permit = std::sync::Arc::new(ResolutionPermit::for_test(resolution(&before, "queued")));
-    let StorageBackend::Sqlite(db) = &store.backend else {
-        unreachable!()
-    };
+    let db = store.sqlite();
     let mut tx = sql::begin(&db.pool).await.unwrap();
     sql::query("UPDATE plugin_uninstall_operations SET phase = phase WHERE operation_id = ?1")
         .bind(&intent.operation_id)

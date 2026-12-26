@@ -537,14 +537,6 @@ pub(super) fn decode_freeze_pairs(raw: &str) -> Result<Vec<(String, String)>> {
     Ok(canonical.into_iter().collect())
 }
 
-pub(super) fn freeze_lock_keys(pairs: &[(String, String)]) -> Vec<String> {
-    let mut keys = BTreeSet::new();
-    for (scope, cap) in pairs {
-        keys.insert(format!("matrix:p10:freeze:{scope}:{cap}"));
-    }
-    keys.into_iter().collect()
-}
-
 pub(super) fn prepare_reservation_batch<'a>(
     owner: &str,
     reqs: &'a [NewP10Reservation],

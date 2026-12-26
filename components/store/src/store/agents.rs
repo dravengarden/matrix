@@ -2,7 +2,7 @@
 use super::library::{agent_folders::Change, agents::Request};
 use super::provider_accounts::registry_rows::{RegistryRow, RegistryRows as _};
 use super::{
-    StorageBackend, Store,
+    Store,
     automations::PRIVATE_REVISIONS,
     observed_sql as sql,
     provider_accounts::Account,
@@ -13,12 +13,10 @@ use anyhow::{Context as _, Result, ensure};
 use home::copy::noting;
 
 macro_rules! both {
-    ($store:expr, $db:ident, $body:block) => {
-        match &$store.backend {
-            StorageBackend::Postgres($db) => $body,
-            StorageBackend::Sqlite($db) => $body,
-        }
-    };
+    ($store:expr, $db:ident, $body:block) => {{
+        let $db = $store.sqlite();
+        $body
+    }};
 }
 
 /// A revision narrower than its Agent, for one automation's grant.
@@ -55,51 +53,53 @@ macro_rules! ensure_place_of_folders {
     };
 }
 
-macro_rules! private_rows {
-    ($storage:ty, $db:ty) => {
-        impl $storage {
-            async fn insert_private_tx(
-                &self,
-                tx: &mut sqlx::Transaction<'_, $db>,
-                owner: &str,
-                id: &str,
-                rows: &[PrivateRevision],
-            ) -> Result<()> {
-                for row in rows {
-                    ensure!(row.number >= PRIVATE_REVISIONS, "revision exhausted");
-                    sql::query("INSERT INTO agent_revisions(owner_user_id,agent_id,revision,schema_version,payload) VALUES($1,$2,$3,1,$4)")
-                        .bind(owner).bind(id).bind(row.number).bind(serde_json::to_string(&row.definition)?).execute(&mut **tx).await?;
-                    self.index_resources(tx, owner, id, row.number, &row.definition, None).await?;
-                }
-                Ok(())
-            }
-
-            /// Folders and routes that use the Agent keep it from being archived.
-            async fn check_archive_tx(
-                &self,
-                tx: &mut sqlx::Transaction<'_, $db>,
-                owner: &str,
-                id: &str,
-                held: Option<&replacement::Folders>,
-            ) -> Result<()> {
-                ensure_place_of_folders!(&mut **tx, held);
-                if let Some(held) = held {
-                    ensure!(held.is_empty(), "agent_in_use");
-                } else {
-                    let folders:Vec<String>=sql::query_scalar("SELECT defaults_json FROM session_folders WHERE owner_user_id=$1")
-                        .bind(owner).fetch_all(&mut **tx).await?;
-                    rules::no_folder_uses(id, folders.iter())?;
-                }
-                let routes:Vec<String>=sql::query_scalar("SELECT agent_ids FROM routes WHERE owner_user_id=$1")
-                    .bind(owner).fetch_all(&mut **tx).await?;
-                rules::no_route_uses(id, routes.iter())?;
-                Ok(())
-            }
+impl super::SqliteStorage {
+    async fn insert_private_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        owner: &str,
+        id: &str,
+        rows: &[PrivateRevision],
+    ) -> Result<()> {
+        for row in rows {
+            ensure!(row.number >= PRIVATE_REVISIONS, "revision exhausted");
+            sql::query("INSERT INTO agent_revisions(owner_user_id,agent_id,revision,schema_version,payload) VALUES($1,$2,$3,1,$4)")
+                .bind(owner).bind(id).bind(row.number).bind(serde_json::to_string(&row.definition)?).execute(&mut **tx).await?;
+            self.index_resources(tx, owner, id, row.number, &row.definition, None)
+                .await?;
         }
-    };
+        Ok(())
+    }
+
+    /// Folders and routes that use the Agent keep it from being archived.
+    async fn check_archive_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        owner: &str,
+        id: &str,
+        held: Option<&replacement::Folders>,
+    ) -> Result<()> {
+        ensure_place_of_folders!(&mut **tx, held);
+        if let Some(held) = held {
+            ensure!(held.is_empty(), "agent_in_use");
+        } else {
+            let folders: Vec<String> = sql::query_scalar(
+                "SELECT defaults_json FROM session_folders WHERE owner_user_id=$1",
+            )
+            .bind(owner)
+            .fetch_all(&mut **tx)
+            .await?;
+            rules::no_folder_uses(id, folders.iter())?;
+        }
+        let routes: Vec<String> =
+            sql::query_scalar("SELECT agent_ids FROM routes WHERE owner_user_id=$1")
+                .bind(owner)
+                .fetch_all(&mut **tx)
+                .await?;
+        rules::no_route_uses(id, routes.iter())?;
+        Ok(())
+    }
 }
-private_rows!(super::PostgresStorage, sqlx::Postgres);
-private_rows!(super::SqliteStorage, sqlx::Sqlite);
 
 pub mod home;
 pub mod replacement;
@@ -339,10 +339,7 @@ impl Store {
         // The first portable commit can mark the account without bumping
         // its registry revision. Derive lifecycle under the same owner
         // lock as credential writers, even for delayed receipt replays.
-        let begin = match &self.backend {
-            StorageBackend::Postgres(_) => "BEGIN",
-            StorageBackend::Sqlite(_) => "BEGIN IMMEDIATE",
-        };
+        let begin = "BEGIN IMMEDIATE";
         both!(self, db, {
             let mut tx = sql::labeled_begin(&db.pool, begin, "agents::account_metadata").await?;
             let registry =
@@ -711,21 +708,11 @@ pub struct LegacySession {
 impl Store {
     /// A deleted row can still say running. Bound sessions retain independent Tools targets.
     pub async fn legacy_agent_sessions(&self, owner: &str) -> Result<Vec<LegacySession>> {
-        macro_rules! read {
-            ($db:expr,$deleted:literal) => {
-                sql::query_as(concat!(
-                    "SELECT s.id,s.provider,s.provider_account_id,CAST(s.config_preferences AS TEXT) AS config,s.machine_id, ",
-                    "EXISTS (SELECT 1 FROM session_agents a WHERE a.session_id=s.id AND a.state='active' AND a.agent_id IS NOT NULL) AS bound ",
-                    "FROM sessions s WHERE s.owner_user_id=$1 AND s.", $deleted, " IS NULL ",
-                    "AND s.trashed_at_ms IS NULL AND s.status IN ('starting','running','busy') ",
-                    "ORDER BY s.id"
-                )).bind(owner).fetch_all(&$db.pool).await?
-            }
-        }
-        Ok(match &self.backend {
-            StorageBackend::Postgres(db) => read!(db, "deleted_at"),
-            StorageBackend::Sqlite(db) => read!(db, "deleted_at_ms"),
-        })
+        Ok(sql::query_as("SELECT s.id,s.provider,s.provider_account_id,CAST(s.config_preferences AS TEXT) AS config,s.machine_id, \
+            EXISTS (SELECT 1 FROM session_agents a WHERE a.session_id=s.id AND a.state='active' AND a.agent_id IS NOT NULL) AS bound \
+            FROM sessions s WHERE s.owner_user_id=$1 AND s.deleted_at_ms IS NULL \
+            AND s.trashed_at_ms IS NULL AND s.status IN ('starting','running','busy') \
+            ORDER BY s.id").bind(owner).fetch_all(&self.sqlite().pool).await?)
     }
 
     pub async fn translate_agent_folder(&self, owner: &str, id: &str, agent: &str) -> Result<bool> {

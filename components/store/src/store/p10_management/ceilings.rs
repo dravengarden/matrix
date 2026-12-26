@@ -7,8 +7,7 @@
 
 use super::types::{P10AuthoritativeCeilings, valid_id};
 use crate::store::{
-    StorageBackend, Store, machines::StableMachineRow, observed_sql as sql,
-    preferences::source::Part,
+    Store, machines::StableMachineRow, observed_sql as sql, preferences::source::Part,
 };
 use anyhow::{Result, bail, ensure};
 use sha2::{Digest, Sha256};
@@ -148,23 +147,6 @@ struct RawCeilingRows {
     offerings: Vec<(String, i64)>,
 }
 
-macro_rules! fetch_ceilings_backend {
-    ($db:expr, $owner:expr, $machines:expr, $reg_rev:expr) => {{
-        let offerings = sql::query_as(
-            "SELECT id, MAX(revision) FROM offerings \
-             WHERE owner_user_id=$1 GROUP BY id ORDER BY id ASC",
-        )
-        .bind($owner)
-        .fetch_all(&$db.pool)
-        .await?;
-        RawCeilingRows {
-            machines: $machines,
-            reg_rev: $reg_rev,
-            offerings,
-        }
-    }};
-}
-
 impl Store {
     /// Load durable host, owner, and user ceiling snapshots for `owner_user_id`.
     /// Fails closed if no active enrolled host exists or if stored user ceiling
@@ -180,12 +162,18 @@ impl Store {
             .account_registry(owner_user_id)
             .await?
             .map(|row| row.revision);
-        let raw = match &self.backend {
-            StorageBackend::Postgres(db) => {
-                fetch_ceilings_backend!(db, owner_user_id, machines, reg_rev)
-            }
-            StorageBackend::Sqlite(db) => {
-                fetch_ceilings_backend!(db, owner_user_id, machines, reg_rev)
+        let raw = {
+            let offerings = sql::query_as(
+                "SELECT id, MAX(revision) FROM offerings \
+             WHERE owner_user_id=$1 GROUP BY id ORDER BY id ASC",
+            )
+            .bind(owner_user_id)
+            .fetch_all(&self.sqlite().pool)
+            .await?;
+            RawCeilingRows {
+                machines,
+                reg_rev,
+                offerings,
             }
         };
 

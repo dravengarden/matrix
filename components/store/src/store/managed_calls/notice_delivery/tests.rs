@@ -156,9 +156,7 @@ async fn an_adoption_is_taken_back_by_the_second_read() {
     store.insert_session(&meta.unwrap()).await.unwrap();
     let (call, request) = make_notify_call("parent", "call", "request", true);
     store.admit_managed_call(&call, &request).await.unwrap();
-    let StorageBackend::Sqlite(db) = &store.backend else {
-        panic!("sqlite")
-    };
+    let db = store.sqlite();
     let id = "call-notice:call";
     let state = async || {
         let row = store
@@ -547,34 +545,11 @@ async fn conformance(url: &str) {
             .unwrap()
     );
     let nul_json = r#"{"labels":{"notify":"parent"},"raw":"payload with \u0000 nul escape"}"#;
-    match &store.backend {
-        crate::store::StorageBackend::Postgres(pg) => {
-            sql::query(
-                "UPDATE managed_agent_calls SET request_document = $1 WHERE call_id = 'call-nul'",
-            )
-            .bind(nul_json)
-            .execute(&pg.pool)
-            .await
-            .unwrap();
-            let backfilled: bool = sql::query_scalar(
-                "SELECT replace(request_document, $nul$\\u0000$nul$, $replacement$\\uFFFD$replacement$)::json #>> '{labels,notify}' = 'parent' \
-                 FROM managed_agent_calls WHERE call_id = 'call-nul'",
-            )
-            .fetch_one(&pg.pool)
-            .await
-            .unwrap();
-            assert!(backfilled);
-        }
-        crate::store::StorageBackend::Sqlite(sq) => {
-            sql::query(
-                "UPDATE managed_agent_calls SET request_document = ?1 WHERE call_id = 'call-nul'",
-            )
-            .bind(nul_json)
-            .execute(&sq.pool)
-            .await
-            .unwrap();
-        }
-    }
+    sql::query("UPDATE managed_agent_calls SET request_document = ?1 WHERE call_id = 'call-nul'")
+        .bind(nul_json)
+        .execute(&store.sqlite().pool)
+        .await
+        .unwrap();
 
     let (c4, req4) = make_notify_call("parent-a", "call-4", "req-4", true);
     store.admit_managed_call(&c4, &req4).await.unwrap();

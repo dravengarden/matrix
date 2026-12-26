@@ -273,18 +273,11 @@ async fn commit_contract(
     );
     let query = "SELECT status,agent_session_id,provider_behavior FROM sessions WHERE id=$1";
     let (status, native_id, behavior): (String, Option<String>, serde_json::Value) =
-        match &store.backend {
-            StorageBackend::Postgres(db) => sql::query_as(query)
-                .bind(&intent.request.session_id)
-                .fetch_one(&db.pool)
-                .await
-                .unwrap(),
-            StorageBackend::Sqlite(db) => sql::query_as(query)
-                .bind(&intent.request.session_id)
-                .fetch_one(&db.pool)
-                .await
-                .unwrap(),
-        };
+        sql::query_as(query)
+            .bind(&intent.request.session_id)
+            .fetch_one(&store.sqlite().pool)
+            .await
+            .unwrap();
     assert_eq!(status, "exited");
     assert_eq!(native_id, None);
     assert_eq!(behavior, serde_json::to_value(&commit.behavior).unwrap());

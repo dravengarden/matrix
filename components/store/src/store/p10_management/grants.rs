@@ -6,7 +6,7 @@ use super::types::{
 };
 use crate::store::provider_accounts::identities::rows;
 use crate::store::provider_accounts::registry_rows::RegistryRows as _;
-use crate::store::{StorageBackend, Store, observed_sql as sql};
+use crate::store::{Store, observed_sql as sql};
 use anyhow::{Context as _, Result, ensure};
 
 const GRANT_COLS: &str = "owner_user_id,grant_id,grantee_principal,account_id,credential_id,\
@@ -60,37 +60,20 @@ impl GrantRow {
 }
 
 macro_rules! read_backend {
-    ($store:expr, $db:ident, $body:expr) => {
-        match &$store.backend {
-            StorageBackend::Postgres($db) => $body,
-            StorageBackend::Sqlite($db) => $body,
-        }
-    };
+    ($store:expr, $db:ident, $body:expr) => {{
+        let $db = $store.sqlite();
+        $body
+    }};
 }
 
 macro_rules! write_backend {
-    ($store:expr, $label:literal, $tx:ident, $is_pg:ident, $body:block) => {
-        match &$store.backend {
-            StorageBackend::Postgres(db) => {
-                let mut $tx = sql::begin(&db.pool).await?;
-                sql::query("SET LOCAL synchronous_commit = on")
-                    .execute(&mut *$tx)
-                    .await
-                    .context("SET LOCAL synchronous_commit = on")?;
-                let $is_pg = true;
-                let out = { $body };
-                sql::commit($tx).await?;
-                out
-            }
-            StorageBackend::Sqlite(db) => {
-                let mut $tx = sql::immediate(&db.pool, $label).await?;
-                let $is_pg = false;
-                let out = { $body };
-                sql::commit($tx).await?;
-                out
-            }
-        }
-    };
+    ($store:expr, $label:literal, $tx:ident, $body:block) => {{
+        let db = $store.sqlite();
+        let mut $tx = sql::immediate(&db.pool, $label).await?;
+        let out = { $body };
+        sql::commit($tx).await?;
+        out
+    }};
 }
 
 #[derive(sqlx::FromRow)]
@@ -241,7 +224,7 @@ impl Store {
         let agents_json = serde_json::to_string(&req.allowed_agents)?;
         let offerings_json = serde_json::to_string(&req.allowed_offerings)?;
         let limits_json = serde_json::to_string(&req.limits)?;
-        let row: GrantRow = write_backend!(self, "p10_management::issue_grant", tx, _is_pg, {
+        let row: GrantRow = write_backend!(self, "p10_management::issue_grant", tx, {
             let (derived_schema, derived_scope) = resolve_stored_grant_tx!(tx, req);
             let scope_json = serde_json::to_string(&derived_scope)?;
             sql::query(
@@ -428,11 +411,10 @@ impl Store {
             valid_id(owner_user_id) && valid_id(grant_id) && now_ms > 0,
             "invalid_revoke_request"
         );
-        let row: GrantRow = write_backend!(self, "p10_management::revoke_grant", tx, is_pg, {
-            let lock = if is_pg { " FOR UPDATE" } else { "" };
+        let row: GrantRow = write_backend!(self, "p10_management::revoke_grant", tx, {
             let existing: GrantRow = sql::query_as(&format!(
                 "SELECT {GRANT_COLS} FROM p10_account_grants \
-                 WHERE owner_user_id=$1 AND grant_id=$2{lock}"
+                 WHERE owner_user_id=$1 AND grant_id=$2"
             ))
             .bind(owner_user_id)
             .bind(grant_id)

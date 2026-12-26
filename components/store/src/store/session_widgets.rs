@@ -1,7 +1,7 @@
 //! Authoritative widget documents (docs/widgets.md §6.3). Validation and the
 //! transcript projection live with the Agent API writer; this module only
 //! stores, compares revisions and tombstones.
-use super::{StorageBackend, Store};
+use super::Store;
 use crate::store::observed_sql as sql;
 
 pub mod clears;
@@ -142,19 +142,11 @@ impl Store {
         let sql = format!(
             "SELECT {COLUMNS} FROM session_widgets WHERE session_id = $1 AND widget_id = $2 AND cleared = FALSE"
         );
-        macro_rules! read {
-            ($db:expr) => {
-                sql::query_as::<_, Row>(&sql)
-                    .bind(session_id)
-                    .bind(widget_id)
-                    .fetch_optional(&$db.pool)
-                    .await?
-            };
-        }
-        let row = match &self.backend {
-            StorageBackend::Postgres(db) => read!(db),
-            StorageBackend::Sqlite(db) => read!(db),
-        };
+        let row = sql::query_as::<_, Row>(&sql)
+            .bind(session_id)
+            .bind(widget_id)
+            .fetch_optional(&self.sqlite().pool)
+            .await?;
         row.map(widget).transpose()
     }
 
@@ -169,21 +161,13 @@ impl Store {
         let sql = format!(
             "SELECT {COLUMNS} FROM session_widgets WHERE session_id = $1 AND cleared = FALSE              AND ($2 IS NULL OR widget_id > $2) AND ($3 OR closed = FALSE) ORDER BY widget_id LIMIT $4"
         );
-        macro_rules! read {
-            ($db:expr) => {
-                sql::query_as::<_, Row>(&sql)
-                    .bind(session_id)
-                    .bind(after)
-                    .bind(include_closed)
-                    .bind(limit)
-                    .fetch_all(&$db.pool)
-                    .await?
-            };
-        }
-        let rows = match &self.backend {
-            StorageBackend::Postgres(db) => read!(db),
-            StorageBackend::Sqlite(db) => read!(db),
-        };
+        let rows = sql::query_as::<_, Row>(&sql)
+            .bind(session_id)
+            .bind(after)
+            .bind(include_closed)
+            .bind(limit)
+            .fetch_all(&self.sqlite().pool)
+            .await?;
         rows.into_iter().map(widget).collect()
     }
 
@@ -207,31 +191,36 @@ impl Store {
         let select = format!(
             "SELECT {COLUMNS} FROM session_widgets WHERE session_id = $1 AND widget_id = $2"
         );
-        macro_rules! publish { ($db:expr, $begin:expr, $lock:expr) => {{
-            let mut tx = sql::begin(&$db.pool).await?;
-            sql::query($begin).execute(&mut *tx).await?;
-            if let Some(refused) = lock_admitted!(tx, $lock, session_id, admitted) {
+        let handle = {
+            let mut tx = sql::begin(&self.sqlite().pool).await?;
+            sql::query(BEGIN_WRITE_SQLITE).execute(&mut *tx).await?;
+            if let Some(refused) = lock_admitted!(tx, LOCK_SESSION_SQLITE, session_id, admitted) {
                 sql::rollback(tx).await?;
                 return refused.map(|()| PublishOutcome::Cleared);
             }
-            if let Some(row) = sql::query_as::<_, Row>(&select).bind(session_id).bind(widget_id).fetch_optional(&mut *tx).await? {
+            if let Some(row) = sql::query_as::<_, Row>(&select)
+                .bind(session_id)
+                .bind(widget_id)
+                .fetch_optional(&mut *tx)
+                .await?
+            {
                 sql::rollback(tx).await?;
                 return Ok(PublishOutcome::Exists(widget(row)?));
             }
             let (total, open): (i64, i64) = sql::query_as(
-                "SELECT COUNT(*), COALESCE(SUM(CASE WHEN closed = FALSE AND cleared = FALSE THEN 1 ELSE 0 END), 0)                  FROM session_widgets WHERE session_id = $1",
-            )
-            .bind(session_id).fetch_one(&mut *tx).await?;
+            "SELECT COUNT(*), COALESCE(SUM(CASE WHEN closed = FALSE AND cleared = FALSE THEN 1 ELSE 0 END), 0)                  FROM session_widgets WHERE session_id = $1",
+        )
+        .bind(session_id).fetch_one(&mut *tx).await?;
             if total >= WIDGETS_PER_SESSION || open >= OPEN_WIDGETS_PER_SESSION {
                 sql::rollback(tx).await?;
                 return Ok(PublishOutcome::Limit);
             }
             let handle = format!("w{}", total + 1);
             sql::query(
-                "INSERT INTO session_widgets (session_id, widget_id, handle, revision, state_version, closed, cleared, document, created_at_ms, updated_at_ms)                  VALUES ($1, $2, $3, 1, 1, FALSE, FALSE, $4, $5, $5)",
-            )
-            .bind(session_id).bind(widget_id).bind(&handle).bind(&encoded).bind(now_ms)
-            .execute(&mut *tx).await?;
+            "INSERT INTO session_widgets (session_id, widget_id, handle, revision, state_version, closed, cleared, document, created_at_ms, updated_at_ms)                  VALUES ($1, $2, $3, 1, 1, FALSE, FALSE, $4, $5, $5)",
+        )
+        .bind(session_id).bind(widget_id).bind(&handle).bind(&encoded).bind(now_ms)
+        .execute(&mut *tx).await?;
             if let Some(install) = before_commit.as_mut()
                 && let Err(error) = install()
             {
@@ -241,14 +230,6 @@ impl Store {
             }
             sql::commit(tx).await?;
             handle
-        }}; }
-        let handle = match &self.backend {
-            StorageBackend::Postgres(db) => {
-                publish!(db, BEGIN_WRITE_PG, LOCK_SESSION_PG)
-            }
-            StorageBackend::Sqlite(db) => {
-                publish!(db, BEGIN_WRITE_SQLITE, LOCK_SESSION_SQLITE)
-            }
         };
         Ok(PublishOutcome::Committed(StoredWidget {
             widget_id: widget_id.to_owned(),
@@ -303,19 +284,19 @@ impl Store {
             }
         };
         let encoded = serde_json::to_string(&document)?;
-        macro_rules! update { ($db:expr, $begin:expr, $lock:expr) => {{
-            let mut tx = sql::begin(&$db.pool).await?;
-            sql::query($begin).execute(&mut *tx).await?;
-            if let Some(refused) = lock_admitted!(tx, $lock, session_id, admitted) {
+        let affected = {
+            let mut tx = sql::begin(&self.sqlite().pool).await?;
+            sql::query(BEGIN_WRITE_SQLITE).execute(&mut *tx).await?;
+            if let Some(refused) = lock_admitted!(tx, LOCK_SESSION_SQLITE, session_id, admitted) {
                 sql::rollback(tx).await?;
                 return refused.map(|()| UpdateOutcome::Cleared);
             }
             let affected = sql::query(
-                "UPDATE session_widgets SET document = $1, revision = $2, state_version = state_version + 1, closed = $3, updated_at_ms = $4                  WHERE session_id = $5 AND widget_id = $6 AND revision = $7 AND closed = FALSE AND cleared = FALSE",
-            )
-            .bind(&encoded).bind(revision).bind(closed).bind(now_ms)
-            .bind(session_id).bind(widget_id).bind(expected_revision)
-            .execute(&mut *tx).await?.rows_affected();
+            "UPDATE session_widgets SET document = $1, revision = $2, state_version = state_version + 1, closed = $3, updated_at_ms = $4                  WHERE session_id = $5 AND widget_id = $6 AND revision = $7 AND closed = FALSE AND cleared = FALSE",
+        )
+        .bind(&encoded).bind(revision).bind(closed).bind(now_ms)
+        .bind(session_id).bind(widget_id).bind(expected_revision)
+        .execute(&mut *tx).await?.rows_affected();
             if affected == 1
                 && let Some(install) = before_commit.as_mut()
                 && let Err(error) = install()
@@ -326,14 +307,6 @@ impl Store {
             }
             sql::commit(tx).await?;
             affected
-        }}; }
-        let affected = match &self.backend {
-            StorageBackend::Postgres(db) => {
-                update!(db, BEGIN_WRITE_PG, LOCK_SESSION_PG)
-            }
-            StorageBackend::Sqlite(db) => {
-                update!(db, BEGIN_WRITE_SQLITE, LOCK_SESSION_SQLITE)
-            }
         };
         if affected != 1 {
             // A concurrent write won; report what is there now.
@@ -354,18 +327,11 @@ impl Store {
     }
 }
 
-/// Pin READ COMMITTED on PostgreSQL so generation checks always observe
-/// committed Clears regardless of role defaults.
-const BEGIN_WRITE_PG: &str = "SET TRANSACTION ISOLATION LEVEL READ COMMITTED";
 /// Reserves the SQLite writer before the first SELECT: upgrading a deferred
 /// read transaction fails at once with `SQLITE_BUSY` when another writer
 /// commits first, instead of honoring `busy_timeout`. It changes no rows.
 const BEGIN_WRITE_SQLITE: &str = "UPDATE session_widgets SET revision = revision WHERE FALSE";
 
-/// Every widget write takes the session row first (in a mode that conflicts
-/// with Clear's `FOR UPDATE`), then the generation row, then widget rows:
-/// the order Clear follows, so the two never wait on each other in a cycle.
-pub(super) const LOCK_SESSION_PG: &str = "SELECT 1 FROM sessions WHERE id = $1 FOR KEY SHARE";
 /// SQLite has one writer, reserved by the first statement; this only checks
 /// that the session exists.
 pub(super) const LOCK_SESSION_SQLITE: &str = "SELECT 1 FROM sessions WHERE id = $1";

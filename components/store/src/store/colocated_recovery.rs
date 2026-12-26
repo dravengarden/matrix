@@ -6,7 +6,7 @@ use anyhow::Result;
 use matrix_wire::execution_environment::ColocatedPendingV1;
 use matrix_wire::machine_protocol::colocated::FailureCode;
 
-use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
+use super::{SqliteStorage, Store};
 
 impl Store {
     pub async fn set_colocated_failure(
@@ -38,61 +38,29 @@ impl Store {
         after_session_id: Option<&str>,
         limit: i64,
     ) -> Result<Vec<String>> {
-        match &self.backend {
-            StorageBackend::Postgres(db) => {
-                db.pending_colocated_sessions(machine_id, after_session_id, limit)
-                    .await
-            }
-            StorageBackend::Sqlite(db) => {
-                db.pending_colocated_sessions(machine_id, after_session_id, limit)
-                    .await
-            }
-        }
+        self.sqlite()
+            .pending_colocated_sessions(machine_id, after_session_id, limit)
+            .await
     }
 }
 
-macro_rules! recovery_queries {
-    ($backend:ty, $deleted:literal, $phase:literal, $cast:literal) => {
-        impl $backend {
-            async fn pending_colocated_sessions(
-                &self,
-                machine_id: Option<&str>,
-                after_session_id: Option<&str>,
-                limit: i64,
-            ) -> Result<Vec<String>> {
-                Ok(sql::query_scalar(concat!(
-                    "SELECT id FROM sessions WHERE ($1",
-                    $cast,
-                    " IS NULL OR machine_id = $1)
-                       AND ($2",
-                    $cast,
-                    " IS NULL OR id > $2) AND ",
-                    $deleted,
-                    " IS NULL
+impl SqliteStorage {
+    async fn pending_colocated_sessions(
+        &self,
+        machine_id: Option<&str>,
+        after_session_id: Option<&str>,
+        limit: i64,
+    ) -> Result<Vec<String>> {
+        Ok(sql::query_scalar("SELECT id FROM sessions WHERE ($1 IS NULL OR machine_id = $1)
+                       AND ($2 IS NULL OR id > $2) AND deleted_at_ms IS NULL
                        AND trashed_at_ms IS NULL AND colocated_failure IS NULL
-                       AND ",
-                    $phase,
-                    " = 'colocated_pending_v1' ORDER BY id LIMIT $3"
-                ))
-                .bind(machine_id)
-                .bind(after_session_id)
-                .bind(limit)
-                .fetch_all(&self.pool)
-                .await?)
-            }
-        }
-    };
+                       AND \
+            CASE WHEN json_valid(execution_binding) THEN json_extract(execution_binding, '$.phase') END \
+            = 'colocated_pending_v1' ORDER BY id LIMIT $3")
+        .bind(machine_id)
+        .bind(after_session_id)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?)
+    }
 }
-
-recovery_queries!(
-    PostgresStorage,
-    "deleted_at",
-    "execution_binding->>'phase'",
-    "::TEXT"
-);
-recovery_queries!(
-    SqliteStorage,
-    "deleted_at_ms",
-    "CASE WHEN json_valid(execution_binding) THEN json_extract(execution_binding, '$.phase') END",
-    ""
-);

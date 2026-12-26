@@ -6,8 +6,8 @@
 //! - Full-ledger SQL passive spend aggregation
 
 use super::{
-    BillingMode, Card, ChargeKind, CostProvenance, Evidence, Facet, Lineage, Pin, Protocol,
-    StorageBackend, Store, Task, valid_text,
+    BillingMode, Card, ChargeKind, CostProvenance, Evidence, Facet, Lineage, Pin, Protocol, Store,
+    Task, valid_text,
 };
 use crate::model::short_id;
 use crate::provider_account::ProviderAccountId;
@@ -249,29 +249,21 @@ pub struct PassiveSpendAggregate {
 }
 
 macro_rules! read_backend {
-    ($s:expr, $db:ident, $body:expr) => {
-        match &$s.backend {
-            StorageBackend::Postgres($db) => $body,
-            StorageBackend::Sqlite($db) => $body,
-        }
-    };
+    ($s:expr, $db:ident, $body:expr) => {{
+        let $db = $s.sqlite();
+        $body
+    }};
 }
 pub(super) use read_backend;
 
 macro_rules! write_backend {
     ($s:expr, $tx:ident, $origin:literal, $body:block) => {
-        match &$s.backend {
-            StorageBackend::Postgres(db) => {
-                let mut $tx = sql::begin(&db.pool).await?;
-                $body
-                sql::commit($tx).await?;
-            }
-            StorageBackend::Sqlite(db) => {
-                let mut $tx = sql::immediate(&db.pool, $origin).await?;
-                $body
-                sql::commit($tx).await?;
-            }
-        }
+        {
+let db = $s.sqlite();
+let mut $tx = sql::immediate(&db.pool, $origin).await?;
+            $body
+            sql::commit($tx).await?;
+}
     };
 }
 pub(super) use write_backend;

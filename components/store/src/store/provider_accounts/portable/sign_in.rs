@@ -12,11 +12,11 @@
 //!
 //! A vault credential therefore never exists without a durable revocation
 //! mark, and a failed or rejected candidate never binds an identity.
-use super::{Account, ProviderAccountId, Result, StorageBackend, Store, bail, ensure};
+use super::{Account, ProviderAccountId, Result, Store, bail, ensure};
 use crate::provider_account::NativeIdentity;
 use crate::store::observed_sql as sql;
-use crate::store::provider_accounts::registry_rows::{RegistryRow, RegistryRows as _};
 
+use crate::store::provider_accounts::registry_rows::{RegistryRow, RegistryRows as _};
 /// The login a subscription sign-in commit belongs to.
 #[derive(Clone, Copy, Debug)]
 pub struct SignInLogin<'a> {
@@ -131,31 +131,70 @@ impl Store {
             Some(_) => Some(self.decide_by_holds().await),
             None => None,
         };
-        macro_rules! mark { ($db:expr, $revoked:literal) => {{
-            let mut tx = sql::begin(&$db.pool).await?;
-            let locked = sqlite_observe::query_origin("provider_accounts::sign_in", tx.lock_registry(owner)).await?;
+        Ok({
+            let mut tx = sql::begin(&self.sqlite().pool).await?;
+            let locked =
+                sqlite_observe::query_origin("provider_accounts::sign_in", tx.lock_registry(owner))
+                    .await?;
             ensure!(locked, "account_unavailable");
             let mut registry = RegistryRow::found(tx.registry_row(owner).await?)?.registry()?;
-            let index = registry.accounts.iter().position(|a| &a.id == account && a.available() && serves(a))
+            let index = registry
+                .accounts
+                .iter()
+                .position(|a| &a.id == account && a.available() && serves(a))
                 .ok_or_else(|| anyhow::anyhow!("account_unavailable"))?;
             let mut admitted = match login {
-                Some(login) => Some(login_admitted!(tx, $revoked, owner, account, login, Some(&registry.accounts[index]))),
+                Some(login) => Some(login_admitted!(
+                    tx,
+                    "revoked_at_ms",
+                    owner,
+                    account,
+                    login,
+                    Some(&registry.accounts[index])
+                )),
                 None => None,
             };
             // Even the durable revocation mark must not be set for an
             // unadmitted, superseded, or already completed native promotion.
-            ensure!(admitted.as_ref().is_some_and(|receipt| receipt.is_native_promotion()) == source.is_some(),
-                "native_promotion_receipt_changed");
+            ensure!(
+                admitted
+                    .as_ref()
+                    .is_some_and(super::super::logins::Receipt::is_native_promotion)
+                    == source.is_some(),
+                "native_promotion_receipt_changed"
+            );
             if let Some(source) = source {
-                ensure!(admitted.as_ref().is_some_and(|receipt| receipt.vault_generation.is_none()
-                    && receipt.input.machine_id == source.machine_id), "native_promotion_receipt_changed");
-                promotion_admitted!(holds, tx, $revoked, owner, account, source, registry.accounts[index], registry);
+                ensure!(
+                    admitted
+                        .as_ref()
+                        .is_some_and(|receipt| receipt.vault_generation.is_none()
+                            && receipt.input.machine_id == source.machine_id),
+                    "native_promotion_receipt_changed"
+                );
+                promotion_admitted!(
+                    holds,
+                    tx,
+                    "revoked_at_ms",
+                    owner,
+                    account,
+                    source,
+                    registry.accounts[index],
+                    registry
+                );
             }
             precheck()?;
-            let (revision, marked) = (registry.revision, registry.accounts[index].portable_credentials);
+            let (revision, marked) = (
+                registry.revision,
+                registry.accounts[index].portable_credentials,
+            );
             if let Some(identity) = identity {
                 let provider_id = registry.accounts[index].provider_id.clone();
-                registry.apply(&super::super::Change::BindIdentity { id: account.clone(), provider_id, identity: identity.clone() })
+                registry
+                    .apply(&super::super::Change::BindIdentity {
+                        id: account.clone(),
+                        provider_id,
+                        identity: identity.clone(),
+                    })
                     .map_err(|code| anyhow::anyhow!(code))?;
             }
             // This login's own first bind advanced the account's admission: a
@@ -165,7 +204,7 @@ impl Store {
             {
                 receipt.dispatch_registry_revision = registry.accounts[index].admission_revision;
                 sql::query("UPDATE provider_login_operations SET value=$1 WHERE owner_user_id=$2 AND request_id=$3")
-                    .bind(serde_json::to_string(&*receipt)?).bind(owner).bind(login.request_id).execute(&mut *tx).await?;
+                .bind(serde_json::to_string(&*receipt)?).bind(owner).bind(login.request_id).execute(&mut *tx).await?;
             }
             // Marking alone bumps no revision: no owner-visible field changes.
             registry.accounts[index].portable_credentials = true;
@@ -173,13 +212,9 @@ impl Store {
                 tx.save_registry(owner, &registry).await?;
             }
             let floor: Option<i64> = sql::query_scalar("SELECT MAX(generation) FROM provider_native_generations WHERE owner_user_id=$1 AND account_id=$2")
-                .bind(owner).bind(account.as_str()).fetch_one(&mut *tx).await?;
+            .bind(owner).bind(account.as_str()).fetch_one(&mut *tx).await?;
             sql::commit(tx).await?;
             u64::try_from(floor.unwrap_or(0))?
-        }}; }
-        Ok(match &self.backend {
-            StorageBackend::Postgres(db) => mark!(db, "revoked_at"),
-            StorageBackend::Sqlite(db) => mark!(db, "revoked_at_ms"),
         })
     }
 
@@ -282,35 +317,66 @@ impl Store {
             Some(_) => Some(self.decide_by_holds().await),
             None => None,
         };
-        macro_rules! commit { ($db:expr, $revoked:literal) => {{
-            let mut tx = sql::begin(&$db.pool).await?;
-            let locked = sqlite_observe::query_origin("provider_accounts::sign_in", tx.lock_registry(owner)).await?;
+        {
+            let mut tx = sql::begin(&self.sqlite().pool).await?;
+            let locked =
+                sqlite_observe::query_origin("provider_accounts::sign_in", tx.lock_registry(owner))
+                    .await?;
             ensure!(locked, "account_unavailable");
             let registry = RegistryRow::found(tx.registry_row(owner).await?)?.registry()?;
-            let current = registry.accounts.iter().find(|a| &a.id == account && a.available())
+            let current = registry
+                .accounts
+                .iter()
+                .find(|a| &a.id == account && a.available())
                 .ok_or_else(|| anyhow::anyhow!("account_unavailable"))?;
-            let fingerprint = identity.fingerprint(&current.provider_id).map_err(|code| anyhow::anyhow!(code))?;
-            ensure!(current.portable_credentials && current.identity_fingerprint.as_ref() == Some(&fingerprint), "native_identity_mismatch");
-            let mut receipt = login_admitted!(tx, $revoked, owner, account, login, source.map(|_| current));
-            ensure!(receipt.is_native_promotion() == source.is_some(), "native_promotion_receipt_changed");
+            let fingerprint = identity
+                .fingerprint(&current.provider_id)
+                .map_err(|code| anyhow::anyhow!(code))?;
+            ensure!(
+                current.portable_credentials
+                    && current.identity_fingerprint.as_ref() == Some(&fingerprint),
+                "native_identity_mismatch"
+            );
+            let mut receipt = login_admitted!(
+                tx,
+                "revoked_at_ms",
+                owner,
+                account,
+                login,
+                source.map(|_| current)
+            );
+            ensure!(
+                receipt.is_native_promotion() == source.is_some(),
+                "native_promotion_receipt_changed"
+            );
             let floor = if let Some(source) = source {
-                ensure!(receipt.vault_generation.is_none() && receipt.input.machine_id == source.machine_id,
-                    "native_promotion_receipt_changed");
-                promotion_admitted!(holds, tx, $revoked, owner, account, source, current, registry);
+                ensure!(
+                    receipt.vault_generation.is_none()
+                        && receipt.input.machine_id == source.machine_id,
+                    "native_promotion_receipt_changed"
+                );
+                promotion_admitted!(
+                    holds,
+                    tx,
+                    "revoked_at_ms",
+                    owner,
+                    account,
+                    source,
+                    current,
+                    registry
+                );
                 let latest: Option<i64> = sql::query_scalar("SELECT MAX(generation) FROM provider_native_generations WHERE owner_user_id=$1 AND account_id=$2")
-                    .bind(owner).bind(account.as_str()).fetch_one(&mut *tx).await?;
+                .bind(owner).bind(account.as_str()).fetch_one(&mut *tx).await?;
                 floor.max(u64::try_from(latest.unwrap_or(0))?)
-            } else { floor };
+            } else {
+                floor
+            };
             let generation = write(floor)?;
             receipt.vault_generation = Some(generation);
             sql::query("UPDATE provider_login_operations SET value=$1 WHERE owner_user_id=$2 AND request_id=$3")
-                .bind(serde_json::to_string(&receipt)?).bind(owner).bind(login.request_id).execute(&mut *tx).await?;
+            .bind(serde_json::to_string(&receipt)?).bind(owner).bind(login.request_id).execute(&mut *tx).await?;
             sql::commit(tx).await?;
-        }}; }
-        match &self.backend {
-            StorageBackend::Postgres(db) => commit!(db, "revoked_at"),
-            StorageBackend::Sqlite(db) => commit!(db, "revoked_at_ms"),
-        }
+        };
         Ok(())
     }
 }

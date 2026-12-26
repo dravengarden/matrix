@@ -1,5 +1,5 @@
 //! Both phases must attest the same destination before changing the active row.
-use super::{Result, SessionAgentKey, StorageBackend, Store, Target, ensure, sql};
+use super::{Result, SessionAgentKey, Store, Target, ensure, sql};
 use crate::store::policy_profiles::snapshot::Snapshot;
 use anyhow::Context as _;
 use std::{future::Future, pin::Pin};
@@ -41,19 +41,11 @@ impl Store {
         );
         let no = i32::try_from(target.identity.agent_no)?;
 
-        macro_rules! read {
-            ($db:expr) => {
-                sql::query_as(QUERY)
-                    .bind(key.session_id())
-                    .bind(no)
-                    .fetch_optional(&$db.pool)
-                    .await?
-            };
-        }
-        let retained: Option<(String, i64, String, String)> = match &self.backend {
-            StorageBackend::Postgres(db) => read!(db),
-            StorageBackend::Sqlite(db) => read!(db),
-        };
+        let retained: Option<(String, i64, String, String)> = sql::query_as(QUERY)
+            .bind(key.session_id())
+            .bind(no)
+            .fetch_optional(&self.sqlite().pool)
+            .await?;
         let prior = if let Some((agent, revision, digest, raw)) = retained {
             let mut destination = scope.clone();
             destination.agent_no = no;

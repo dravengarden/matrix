@@ -1,6 +1,6 @@
 //! Read the watch's own turn from canonical durable events, even after its
 //! echo has left the Controller's bounded transcript.
-use super::{StorageBackend, Store};
+use super::Store;
 use crate::store::observed_sql as sql;
 use crate::store::transcript_steps::TURN_END;
 use crate::store::transcripts::{Find, Kind, Order, Row, Transcript};
@@ -239,18 +239,10 @@ impl Store {
 
     async fn answering_provider(&self, session_id: &str) -> Result<Option<(String, String)>> {
         let query = "SELECT provider, provider_version FROM sessions WHERE id = $1";
-        macro_rules! read {
-            ($db:expr) => {
-                sql::query_as(query)
-                    .bind(session_id)
-                    .fetch_optional(&$db.pool)
-                    .await?
-            };
-        }
-        Ok(match &self.backend {
-            StorageBackend::Postgres(db) => read!(db),
-            StorageBackend::Sqlite(db) => read!(db),
-        })
+        Ok(sql::query_as(query)
+            .bind(session_id)
+            .fetch_optional(&self.sqlite().pool)
+            .await?)
     }
 
     pub async fn prompt_turn_evidence(
@@ -282,14 +274,9 @@ impl Store {
     ) -> Result<bool> {
         // The existing PostgreSQL and SQLite retirement migrations both use
         // INTEGER (0/1), not a PostgreSQL boolean.
-        match &self.backend {
-            StorageBackend::Postgres(db) => Ok(sql::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM prompt_dispatches WHERE session_id = $1 AND cmid = $2 AND undelivered_retired = 0)",
-            ).bind(session_id).bind(cmid).fetch_one(&db.pool).await?),
-            StorageBackend::Sqlite(db) => Ok(sql::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM prompt_dispatches WHERE session_id = ?1 AND cmid = ?2 AND undelivered_retired = 0)",
-            ).bind(session_id).bind(cmid).fetch_one(&db.pool).await?),
-        }
+        Ok(sql::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM prompt_dispatches WHERE session_id = ?1 AND cmid = ?2 AND undelivered_retired = 0)",
+        ).bind(session_id).bind(cmid).fetch_one(&self.sqlite().pool).await?)
     }
 }
 

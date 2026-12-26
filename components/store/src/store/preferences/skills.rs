@@ -532,7 +532,7 @@ pub(super) fn patch(prefs: &Preferences, changes: &Value) -> Result<Value, &'sta
 pub(super) mod tests {
     use super::*;
     use crate::store::{
-        StorageBackend, Store,
+        Store,
         preferences::{PreferenceChange, PreferenceResult},
     };
 
@@ -878,23 +878,13 @@ pub(super) mod tests {
     async fn corrupt_preferences_are_unavailable(store: &Store, owner: &str) {
         // Corrupt persisted entries are never an absent/default review group.
         let bad = json!({"scope":SKILLS_SCOPE,"revision":3,"values":{"review":null}}).to_string();
-        macro_rules! corrupt {
-            ($db:expr) => {{
-                sql::query(
-                    "UPDATE user_preferences SET value=$1 WHERE owner_user_id=$2 AND scope=$3",
-                )
-                .bind(&bad)
-                .bind(owner)
-                .bind(SKILLS_SCOPE)
-                .execute(&$db.pool)
-                .await
-                .unwrap();
-            }};
-        }
-        match &store.backend {
-            StorageBackend::Sqlite(db) => corrupt!(db),
-            StorageBackend::Postgres(db) => corrupt!(db),
-        }
+        sql::query("UPDATE user_preferences SET value=$1 WHERE owner_user_id=$2 AND scope=$3")
+            .bind(&bad)
+            .bind(owner)
+            .bind(SKILLS_SCOPE)
+            .execute(&store.sqlite().pool)
+            .await
+            .unwrap();
         assert!(store.preferences(owner, SKILLS_SCOPE).await.is_err());
         assert_eq!(
             store

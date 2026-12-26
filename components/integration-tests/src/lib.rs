@@ -16,3 +16,13 @@ pub use matrix_machine::{machine_cli, machine_plugins};
 
 #[cfg(all(test, feature = "machine-host"))]
 mod server;
+
+// Run the same scans in isolation and in the complete test graph.
+#[cfg(test)]
+#[path = "../../../tools/source-scans/mod.rs"]
+mod source_scans;
+
+// Keep the migration_policy:: namespace selected by rust_source_tests.
+#[cfg(test)]
+#[path = "../../../tools/source-scans/migration_policy.rs"]
+mod migration_policy;

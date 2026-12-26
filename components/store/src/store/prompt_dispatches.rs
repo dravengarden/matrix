@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use anyhow::{Context as _, Result};
 
 use super::{
-    PostgresStorage, SqliteStorage, StorageBackend, Store,
+    SqliteStorage, Store,
     session_work::{MovedWork, work_purge_guards},
 };
 use crate::prompt_origin::{DeliveryOrigin, PromptDispatchRecord};
@@ -25,10 +25,7 @@ pub const ORPHAN_GRACE_MS: i64 = 3_600_000;
 
 macro_rules! dispatch {
     ($store:expr, $method:ident($($arg:expr),* $(,)?)) => {
-        match &$store.backend {
-            StorageBackend::Postgres(db) => db.$method($($arg),*).await,
-            StorageBackend::Sqlite(db) => db.$method($($arg),*).await,
-        }
+        $store.sqlite().$method($($arg),*).await
     };
 }
 
@@ -243,185 +240,117 @@ impl Store {
     }
 }
 
-macro_rules! shared_impl {
-    ($backend:ty, $active_session:literal) => {
-        impl $backend {
-            async fn record_prompt_dispatch_raw(
-                &self,
-                session_id: &str,
-                cmid: &str,
-                origin: &str,
-                trigger: &str,
-                dispatched_at_ms: i64,
-            ) -> Result<u64> {
-                let res = sql::query(
-                    "INSERT INTO prompt_dispatches \
+impl SqliteStorage {
+    async fn record_prompt_dispatch_raw(
+        &self,
+        session_id: &str,
+        cmid: &str,
+        origin: &str,
+        trigger: &str,
+        dispatched_at_ms: i64,
+    ) -> Result<u64> {
+        let res = sql::query(
+            "INSERT INTO prompt_dispatches \
                      (session_id, cmid, origin, trigger_origin, dispatched_at_ms, dispatch_seq) \
                      VALUES ($1, $2, $3, $4, $5, \
                        (SELECT COALESCE(MAX(dispatch_seq), 0) + 1 FROM prompt_dispatches WHERE session_id = $1)) \
                      ON CONFLICT (session_id, cmid) DO NOTHING",
-                )
-                .bind(session_id)
-                .bind(cmid)
-                .bind(origin)
-                .bind(trigger)
-                .bind(dispatched_at_ms)
-                .execute(&self.pool)
-                .await
-                .with_context(|| format!("INSERT prompt_dispatches ({session_id}, {cmid})"))?;
-                Ok(res.rows_affected())
-            }
-
-            async fn touch_prompt_dispatch_timestamp_raw(
-                &self,
-                session_id: &str,
-                cmid: &str,
-                dispatched_at_ms: i64,
-            ) -> Result<()> {
-                sql::query(
-                    "UPDATE prompt_dispatches \
-                     SET dispatched_at_ms = CASE WHEN dispatched_at_ms < $3 THEN $3 ELSE dispatched_at_ms END, \
-                         dispatch_seq = (SELECT COALESCE(MAX(dispatch_seq), 0) + 1 FROM prompt_dispatches WHERE session_id = $1) \
-                     WHERE session_id = $1 AND cmid = $2",
-                )
-                .bind(session_id)
-                .bind(cmid)
-                .bind(dispatched_at_ms)
-                .execute(&self.pool)
-                .await
-                .with_context(|| {
-                    format!("UPDATE prompt_dispatches timestamp ({session_id}, {cmid})")
-                })?;
-                Ok(())
-            }
-
-            async fn prompt_dispatch_raw(
-                &self,
-                session_id: &str,
-                cmid: &str,
-            ) -> Result<Option<(String, String, i64, i64, i64)>> {
-                sql::query_as(
-                    "SELECT origin, trigger_origin, dispatched_at_ms, CAST(undelivered_retired AS BIGINT), CAST(dispatch_seq AS BIGINT) \
-                     FROM prompt_dispatches \
-                     WHERE session_id = $1 AND cmid = $2",
-                )
-                .bind(session_id)
-                .bind(cmid)
-                .fetch_optional(&self.pool)
-                .await
-                .with_context(|| format!("SELECT prompt_dispatches ({session_id}, {cmid})"))
-            }
-
-            async fn prompt_origins_after(
-                &self,
-                session_id: &str,
-                at_ms: i64,
-            ) -> Result<Vec<String>> {
-                sql::query_scalar(
-                    "SELECT DISTINCT origin FROM prompt_dispatches \
-                     WHERE session_id = $1 AND dispatched_at_ms > $2 \
-                       AND CAST(undelivered_retired AS BIGINT) = 0",
-                )
-                .bind(session_id)
-                .bind(at_ms)
-                .fetch_all(&self.pool)
-                .await
-                .with_context(|| format!("SELECT prompt_dispatches origins ({session_id})"))
-            }
-
-            async fn purge_orphaned_prompt_dispatches_raw(&self, cutoff_ms: i64) -> Result<()> {
-                sql::query(
-                    "DELETE FROM prompt_dispatches \
-                     WHERE dispatched_at_ms <= $1 \
-                     AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.id = prompt_dispatches.session_id)",
-                )
-                .bind(cutoff_ms)
-                .execute(&self.pool)
-                .await
-                .context("purge orphaned prompt_dispatches")?;
-                Ok(())
-            }
-
-            async fn recent_prompt_dispatches_raw(
-                &self,
-                per_session_limit: i64,
-            ) -> Result<Vec<(String, String, String, String, i64, i64, i64)>> {
-                sql::query_as(concat!(
-                    "WITH ranked AS ( ",
-                    "SELECT pd.session_id, pd.cmid, pd.origin, pd.trigger_origin, ",
-                    "pd.dispatched_at_ms, CAST(pd.undelivered_retired AS BIGINT) AS undelivered_retired, ",
-                    "CAST(pd.dispatch_seq AS BIGINT) AS dispatch_seq, ",
-                    "ROW_NUMBER() OVER ( ",
-                    "PARTITION BY pd.session_id ",
-                    "ORDER BY pd.dispatch_seq DESC, pd.dispatched_at_ms DESC, pd.cmid DESC ",
-                    ") AS rn ",
-                    "FROM prompt_dispatches pd ",
-                    "JOIN sessions s ON s.id = pd.session_id ",
-                    "WHERE ",
-                    $active_session,
-                    " ) ",
-                    "SELECT session_id, cmid, origin, trigger_origin, dispatched_at_ms, undelivered_retired, dispatch_seq ",
-                    "FROM ranked WHERE rn <= $1 ",
-                    "ORDER BY session_id, dispatch_seq ASC, dispatched_at_ms ASC, cmid ASC"
-                ))
-                .bind(per_session_limit)
-                .fetch_all(&self.pool)
-                .await
-                .context("SELECT recent prompt_dispatches")
-            }
-        }
-    };
-}
-
-shared_impl!(PostgresStorage, "s.deleted_at IS NULL");
-shared_impl!(SqliteStorage, "s.deleted_at_ms IS NULL");
-
-impl PostgresStorage {
-    async fn purge_prompt_dispatches_for_expired_sessions_raw(
-        &self,
-        retention_days: i64,
-        moved: &MovedWork,
-    ) -> Result<()> {
-        sql::query(&format!(
-            "DELETE FROM prompt_dispatches WHERE session_id IN ( \
-             SELECT id FROM sessions WHERE deleted_at IS NOT NULL \
-             AND COALESCE(purge_after_at, deleted_at + make_interval(days => $1::int)) < now() \
-             {})",
-            work_purge_guards(moved)
-        ))
-        .bind(i32::try_from(retention_days).unwrap_or(3))
-        .execute(&self.pool)
-        .await
-        .context("purge prompt_dispatches for expired sessions")?;
-        Ok(())
-    }
-
-    async fn prompt_dispatches_by_cmids_raw(
-        &self,
-        session_id: &str,
-        cmids: &[String],
-    ) -> Result<Vec<(String, String)>> {
-        sql::query_as(
-            "SELECT cmid, origin FROM prompt_dispatches \
-             WHERE session_id = $1 AND cmid = ANY($2)",
-        )
-        .bind(session_id)
-        .bind(cmids)
-        .fetch_all(&self.pool)
-        .await
-        .with_context(|| format!("SELECT prompt_dispatches batch ({session_id})"))
-    }
-
-    async fn prompt_dispatched(&self, session_id: &str, cmid: &str) -> Result<bool> {
-        let used: bool = sql::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM prompt_dispatches WHERE session_id = $1 AND cmid = $2)",
         )
         .bind(session_id)
         .bind(cmid)
-        .fetch_one(&self.pool)
+        .bind(origin)
+        .bind(trigger)
+        .bind(dispatched_at_ms)
+        .execute(&self.pool)
         .await
-        .with_context(|| format!("CHECK operation id history ({session_id}, {cmid})"))?;
-        Ok(used)
+        .with_context(|| format!("INSERT prompt_dispatches ({session_id}, {cmid})"))?;
+        Ok(res.rows_affected())
+    }
+
+    async fn touch_prompt_dispatch_timestamp_raw(
+        &self,
+        session_id: &str,
+        cmid: &str,
+        dispatched_at_ms: i64,
+    ) -> Result<()> {
+        sql::query(
+            "UPDATE prompt_dispatches \
+                     SET dispatched_at_ms = CASE WHEN dispatched_at_ms < $3 THEN $3 ELSE dispatched_at_ms END, \
+                         dispatch_seq = (SELECT COALESCE(MAX(dispatch_seq), 0) + 1 FROM prompt_dispatches WHERE session_id = $1) \
+                     WHERE session_id = $1 AND cmid = $2",
+        )
+        .bind(session_id)
+        .bind(cmid)
+        .bind(dispatched_at_ms)
+        .execute(&self.pool)
+        .await
+        .with_context(|| {
+            format!("UPDATE prompt_dispatches timestamp ({session_id}, {cmid})")
+        })?;
+        Ok(())
+    }
+
+    async fn prompt_dispatch_raw(
+        &self,
+        session_id: &str,
+        cmid: &str,
+    ) -> Result<Option<(String, String, i64, i64, i64)>> {
+        sql::query_as(
+            "SELECT origin, trigger_origin, dispatched_at_ms, CAST(undelivered_retired AS BIGINT), CAST(dispatch_seq AS BIGINT) \
+                     FROM prompt_dispatches \
+                     WHERE session_id = $1 AND cmid = $2",
+        )
+        .bind(session_id)
+        .bind(cmid)
+        .fetch_optional(&self.pool)
+        .await
+        .with_context(|| format!("SELECT prompt_dispatches ({session_id}, {cmid})"))
+    }
+
+    async fn prompt_origins_after(&self, session_id: &str, at_ms: i64) -> Result<Vec<String>> {
+        sql::query_scalar(
+            "SELECT DISTINCT origin FROM prompt_dispatches \
+                     WHERE session_id = $1 AND dispatched_at_ms > $2 \
+                       AND CAST(undelivered_retired AS BIGINT) = 0",
+        )
+        .bind(session_id)
+        .bind(at_ms)
+        .fetch_all(&self.pool)
+        .await
+        .with_context(|| format!("SELECT prompt_dispatches origins ({session_id})"))
+    }
+
+    async fn purge_orphaned_prompt_dispatches_raw(&self, cutoff_ms: i64) -> Result<()> {
+        sql::query(
+            "DELETE FROM prompt_dispatches \
+                     WHERE dispatched_at_ms <= $1 \
+                     AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.id = prompt_dispatches.session_id)",
+        )
+        .bind(cutoff_ms)
+        .execute(&self.pool)
+        .await
+        .context("purge orphaned prompt_dispatches")?;
+        Ok(())
+    }
+
+    async fn recent_prompt_dispatches_raw(
+        &self,
+        per_session_limit: i64,
+    ) -> Result<Vec<(String, String, String, String, i64, i64, i64)>> {
+        sql::query_as("WITH ranked AS ( SELECT pd.session_id, pd.cmid, pd.origin, pd.trigger_origin, \
+            pd.dispatched_at_ms, CAST(pd.undelivered_retired AS BIGINT) AS undelivered_retired, \
+            CAST(pd.dispatch_seq AS BIGINT) AS dispatch_seq, ROW_NUMBER() OVER ( \
+            PARTITION BY pd.session_id \
+            ORDER BY pd.dispatch_seq DESC, pd.dispatched_at_ms DESC, pd.cmid DESC \
+            ) AS rn FROM prompt_dispatches pd JOIN sessions s ON s.id = pd.session_id \
+            WHERE s.deleted_at_ms IS NULL ) \
+            SELECT session_id, cmid, origin, trigger_origin, dispatched_at_ms, undelivered_retired, dispatch_seq \
+            FROM ranked WHERE rn <= $1 \
+            ORDER BY session_id, dispatch_seq ASC, dispatched_at_ms ASC, cmid ASC")
+        .bind(per_session_limit)
+        .fetch_all(&self.pool)
+        .await
+        .context("SELECT recent prompt_dispatches")
     }
 }
 
@@ -510,16 +439,10 @@ async fn expired_dispatch_purge_waits_for_any_agent_provider_uninstall_contract(
         .purge_prompt_dispatches_for_expired_sessions(-1)
         .await
         .unwrap();
-    let count: i64 = match &store.backend {
-        StorageBackend::Postgres(db) => sql::query_scalar("SELECT COUNT(*) FROM prompt_dispatches")
-            .fetch_one(&db.pool)
-            .await
-            .unwrap(),
-        StorageBackend::Sqlite(db) => sql::query_scalar("SELECT COUNT(*) FROM prompt_dispatches")
-            .fetch_one(&db.pool)
-            .await
-            .unwrap(),
-    };
+    let count: i64 = sql::query_scalar("SELECT COUNT(*) FROM prompt_dispatches")
+        .fetch_one(&store.sqlite().pool)
+        .await
+        .unwrap();
     assert_eq!(count, 1);
     store
         .execute_for_test(
@@ -531,16 +454,10 @@ async fn expired_dispatch_purge_waits_for_any_agent_provider_uninstall_contract(
         .purge_prompt_dispatches_for_expired_sessions(-1)
         .await
         .unwrap();
-    let count: i64 = match &store.backend {
-        StorageBackend::Postgres(db) => sql::query_scalar("SELECT COUNT(*) FROM prompt_dispatches")
-            .fetch_one(&db.pool)
-            .await
-            .unwrap(),
-        StorageBackend::Sqlite(db) => sql::query_scalar("SELECT COUNT(*) FROM prompt_dispatches")
-            .fetch_one(&db.pool)
-            .await
-            .unwrap(),
-    };
+    let count: i64 = sql::query_scalar("SELECT COUNT(*) FROM prompt_dispatches")
+        .fetch_one(&store.sqlite().pool)
+        .await
+        .unwrap();
     assert_eq!(count, 0);
 }
 
@@ -553,18 +470,11 @@ async fn expired_dispatch_purge_waits_for_any_agent_provider_uninstall() {
 #[cfg(test)]
 async fn dispatch_count(store: &Store, session_id: &str) -> i64 {
     let query = "SELECT COUNT(*) FROM prompt_dispatches WHERE session_id = $1";
-    match &store.backend {
-        StorageBackend::Postgres(db) => sql::query_scalar(query)
-            .bind(session_id)
-            .fetch_one(&db.pool)
-            .await
-            .unwrap(),
-        StorageBackend::Sqlite(db) => sql::query_scalar(query)
-            .bind(session_id)
-            .fetch_one(&db.pool)
-            .await
-            .unwrap(),
-    }
+    sql::query_scalar(query)
+        .bind(session_id)
+        .fetch_one(&store.sqlite().pool)
+        .await
+        .unwrap()
 }
 
 #[cfg(test)]

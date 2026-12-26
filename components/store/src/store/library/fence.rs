@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 
 use anyhow::{Context as _, Result, bail, ensure};
 
-use super::{StorageBackend, Store, import::Library, rows::LibraryTables, sql};
+use super::{Store, import::Library, rows::LibraryTables, sql};
 use crate::{
     actor_ledger::{Connection, CoreTx, Ledger, WriteClass},
     store::draft_documents::FolderTrashOnlyReceiptPayload,
@@ -33,205 +33,9 @@ pub struct Returned {
 }
 
 macro_rules! main {
-    ($store:expr, $db:ident, $body:expr) => {
-        match &$store.backend {
-            StorageBackend::Postgres($db) => $body,
-            StorageBackend::Sqlite($db) => $body,
-        }
-    };
-}
-
-/// Every row of the library, in place of those that are there.
-macro_rules! put_back {
-    ($tx:ident, $library:ident, $time:literal, $created:literal, $updated:literal,
-     $deleted:literal) => {{
-        for table in [
-            "session_folders",
-            "draft_documents",
-            "draft_document_operations",
-            "draft_document_history",
-            "draft_document_trash_meta",
-            "draft_document_tombstones",
-            "draft_document_purged_ops",
-            "draft_workspace_folder_imports",
-            "folder_trash_only_receipts",
-        ] {
-            sql::query(&format!("DELETE FROM {table}"))
-                .execute(&mut *$tx)
-                .await?;
-        }
-        for row in &$library.folders.folders {
-            sql::query(concat!(
-                "INSERT INTO session_folders (id,owner_user_id,name,parent_id,project,position,\
-                 defaults_json,trashed_at_ms,folder_revision,",
-                $created,
-                ",",
-                $updated,
-                ") VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,",
-                $time
-            ))
-            .bind(&row.id)
-            .bind(&row.owner_user_id)
-            .bind(&row.name)
-            .bind(&row.parent_id)
-            .bind(&row.project)
-            .bind(row.position)
-            .bind(&row.defaults_json)
-            .bind(row.trashed_at_ms)
-            .bind(row.folder_revision)
-            .bind(row.created_at_ms)
-            .bind(row.updated_at_ms)
-            .execute(&mut *$tx)
-            .await?;
-        }
-        // Only what differs. The time of a session stays: no user changed it.
-        let places: Vec<(String, String)> = sql::query_as(concat!(
-            "SELECT id,folder_id FROM sessions WHERE folder_id IS NOT NULL AND ",
-            $deleted,
-            " IS NULL"
-        ))
-        .fetch_all(&mut *$tx)
-        .await?;
-        let before: BTreeSet<_> = places.into_iter().collect();
-        let after: BTreeSet<_> = $library.folders.places.iter().cloned().collect();
-        let cleared = before.difference(&after).map(|(id, _)| (id, None));
-        let set = after
-            .difference(&before)
-            .map(|(id, folder)| (id, Some(folder)));
-        for (session, folder) in cleared.chain(set) {
-            sql::query("UPDATE sessions SET folder_id=$2 WHERE id=$1")
-                .bind(session)
-                .bind(folder)
-                .execute(&mut *$tx)
-                .await?;
-        }
-
-        let rows = $library.drafts.main_rows()?;
-        // Today's writers lock these rows, and some look here for the owners.
-        for owner in &rows.owners {
-            sql::query(
-                "INSERT INTO draft_document_owners (owner_user_id,revision) VALUES ($1,0)
-                 ON CONFLICT (owner_user_id) DO NOTHING",
-            )
-            .bind(owner)
-            .execute(&mut *$tx)
-            .await?;
-        }
-        for (owner, id, value, metadata) in rows.documents {
-            sql::query(
-                "INSERT INTO draft_documents (owner_user_id,id,value,metadata)
-                 VALUES ($1,$2,$3,$4)",
-            )
-            .bind(owner)
-            .bind(id)
-            .bind(value)
-            .bind(metadata)
-            .execute(&mut *$tx)
-            .await?;
-        }
-        for (owner, id, revision, at, source, raw, origin, recovery) in rows.trash {
-            sql::query(
-                "INSERT INTO draft_document_trash_meta (owner_user_id,document_id,revision,
-                   trashed_at_ms,source_session_id,raw_content_json,source_origin_json,
-                   source_is_recovery)
-                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
-            )
-            .bind(owner)
-            .bind(id)
-            .bind(revision)
-            .bind(at)
-            .bind(source)
-            .bind(raw)
-            .bind(origin)
-            .bind(recovery)
-            .execute(&mut *$tx)
-            .await?;
-        }
-        for (owner, id, revision, value) in rows.history {
-            sql::query(
-                "INSERT INTO draft_document_history (owner_user_id,document_id,revision,value)
-                 VALUES ($1,$2,$3,$4)",
-            )
-            .bind(owner)
-            .bind(id)
-            .bind(revision)
-            .bind(value)
-            .execute(&mut *$tx)
-            .await?;
-        }
-        for (owner, operation, hash, id) in rows.operations {
-            sql::query(
-                "INSERT INTO draft_document_operations (owner_user_id,operation_id,request_hash,
-                   document_id)
-                 VALUES ($1,$2,$3,$4)",
-            )
-            .bind(owner)
-            .bind(operation)
-            .bind(hash)
-            .bind(id)
-            .execute(&mut *$tx)
-            .await?;
-        }
-        for (owner, operation, hash, id, revision) in rows.purged {
-            sql::query(
-                "INSERT INTO draft_document_purged_ops (owner_user_id,operation_id,request_hash,
-                   document_id,purged_revision)
-                 VALUES ($1,$2,$3,$4,$5)",
-            )
-            .bind(owner)
-            .bind(operation)
-            .bind(hash)
-            .bind(id)
-            .bind(revision)
-            .execute(&mut *$tx)
-            .await?;
-        }
-        for row in rows.tombstones {
-            sql::query(
-                "INSERT INTO draft_document_tombstones (owner_user_id,document_id,revision,
-                   purged_at_ms,restore_op_id,restored_row_id,restore_session_id,
-                   restore_expected_revision,restore_expected_trashed_at_ms)
-                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
-            )
-            .bind(row.0)
-            .bind(row.1)
-            .bind(row.2)
-            .bind(row.3)
-            .bind(row.4)
-            .bind(row.5)
-            .bind(row.6)
-            .bind(row.7)
-            .bind(row.8)
-            .execute(&mut *$tx)
-            .await?;
-        }
-        for (owner, id, folder) in rows.imports {
-            sql::query(
-                "INSERT INTO draft_workspace_folder_imports (owner_user_id,document_id,folder_id)
-                 VALUES ($1,$2,$3)",
-            )
-            .bind(owner)
-            .bind(id)
-            .bind(folder)
-            .execute(&mut *$tx)
-            .await?;
-        }
-        for (id, payload, undone_at_ms) in &$library.receipts {
-            let receipt: FolderTrashOnlyReceiptPayload = serde_json::from_str(payload)?;
-            sql::query(
-                "INSERT INTO folder_trash_only_receipts (receipt_id,owner_user_id,folder_id,
-                   trashed_at_ms,payload_json,undone_at_ms)
-                 VALUES ($1,$2,$3,$4,$5,$6)",
-            )
-            .bind(id)
-            .bind(receipt.owner)
-            .bind(receipt.folder_id)
-            .bind(receipt.trashed_at_ms)
-            .bind(payload)
-            .bind(undone_at_ms)
-            .execute(&mut *$tx)
-            .await?;
-        }
+    ($store:expr, $db:ident, $body:expr) => {{
+        let $db = $store.sqlite();
+        $body
     }};
 }
 
@@ -310,31 +114,11 @@ impl Store {
         let _turn = self.change_catalog().await?;
         // A read repairs drafts of an earlier release. Later it could not.
         self.main_drafts().await?;
-        match &self.backend {
-            StorageBackend::Postgres(db) => {
-                let mut tx = sql::begin(&db.pool).await?;
-                // A change that has passed its trigger commits before this.
-                sql::query("SET LOCAL lock_timeout='10s'")
-                    .execute(&mut *tx)
-                    .await?;
-                sql::query(
-                    "LOCK TABLE sessions,session_folders,draft_document_owners,draft_documents,
-                       draft_document_operations,draft_document_history,draft_document_trash_meta,
-                       draft_document_tombstones,draft_document_purged_ops,
-                       draft_workspace_folder_imports,folder_trash_only_receipts
-                     IN SHARE MODE",
-                )
-                .execute(&mut *tx)
-                .await
-                .context("a change of the library does not end")?;
-                sql::query(MARK).execute(&mut *tx).await?;
-                sql::commit(tx).await?;
-            }
-            StorageBackend::Sqlite(db) => {
-                let mut tx = sql::immediate(&db.pool, "library::fence").await?;
-                sql::query(MARK).execute(&mut *tx).await?;
-                sql::commit(tx).await?;
-            }
+        {
+            let db = self.sqlite();
+            let mut tx = sql::immediate(&db.pool, "library::fence").await?;
+            sql::query(MARK).execute(&mut *tx).await?;
+            sql::commit(tx).await?;
         }
         Ok(())
     }
@@ -408,57 +192,44 @@ impl Store {
 
     async fn put_library_back(&self, library: &Library) -> Result<()> {
         const MARK: &str = "UPDATE library_moved SET state='returned' WHERE state='moved'";
-        match &self.backend {
-            StorageBackend::Postgres(db) => {
-                let mut tx = sql::begin(&db.pool).await?;
-                let marked = sql::query(MARK).execute(&mut *tx).await?;
-                ensure!(marked.rows_affected() == 1, "the library mark has gone");
-                put_back!(
-                    tx,
-                    library,
-                    "to_timestamp($10::bigint::double precision/1000),\
-                     to_timestamp($11::bigint::double precision/1000))",
-                    "created_at",
-                    "updated_at",
-                    "deleted_at"
-                );
-                #[cfg(any(test, feature = "test-support"))]
-                super::faults::hit("inside the way back")?;
-                sql::commit(tx).await?;
-            }
-            StorageBackend::Sqlite(db) => {
-                let mut tx = sql::immediate(&db.pool, "library::put_back").await?;
-                let marked = sql::query(MARK).execute(&mut *tx).await?;
-                ensure!(marked.rows_affected() == 1, "the library mark has gone");
-                put_back!(
-                    tx,
-                    library,
-                    "$10,$11)",
-                    "created_at_ms",
-                    "updated_at_ms",
-                    "deleted_at_ms"
-                );
-                #[cfg(any(test, feature = "test-support"))]
-                super::faults::hit("inside the way back")?;
-                sql::commit(tx).await?;
-            }
+        {
+            let db = self.sqlite();
+            let mut tx = sql::immediate(&db.pool, "library::put_back").await?;
+            let marked = sql::query(MARK).execute(&mut *tx).await?;
+            ensure!(marked.rows_affected() == 1, "the library mark has gone");
+            {
+                put_folders_back(&mut tx, library).await?;
+
+                put_drafts_back(&mut tx, library).await?;
+                for (id, payload, undone_at_ms) in &library.receipts {
+                    let receipt: FolderTrashOnlyReceiptPayload = serde_json::from_str(payload)?;
+                    sql::query(
+                    "INSERT INTO folder_trash_only_receipts (receipt_id,owner_user_id,folder_id,
+                   trashed_at_ms,payload_json,undone_at_ms)
+                 VALUES ($1,$2,$3,$4,$5,$6)",
+                )
+                .bind(id)
+                .bind(receipt.owner)
+                .bind(receipt.folder_id)
+                .bind(receipt.trashed_at_ms)
+                .bind(payload)
+                .bind(undone_at_ms)
+                .execute(&mut *tx)
+                .await?;
+                }
+            };
+            #[cfg(any(test, feature = "test-support"))]
+            super::faults::hit("inside the way back")?;
+            sql::commit(tx).await?;
         }
         Ok(())
     }
 
     async fn live_sessions(&self) -> Result<BTreeSet<String>> {
-        let rows: Vec<String> = match &self.backend {
-            StorageBackend::Postgres(db) => {
-                sql::query_scalar("SELECT id FROM sessions WHERE deleted_at IS NULL")
-                    .fetch_all(&db.pool)
-                    .await?
-            }
-            StorageBackend::Sqlite(db) => {
-                sql::query_scalar("SELECT id FROM sessions WHERE deleted_at_ms IS NULL")
-                    .fetch_all(&db.pool)
-                    .await?
-            }
-        };
+        let rows: Vec<String> =
+            sql::query_scalar("SELECT id FROM sessions WHERE deleted_at_ms IS NULL")
+                .fetch_all(&self.sqlite().pool)
+                .await?;
         Ok(rows.into_iter().collect())
     }
 }
@@ -473,4 +244,178 @@ async fn read(ledger: &Ledger) -> Result<Library> {
         })
     })
     .await?
+}
+
+/// Empty the tables of the library in Main, then write the folders and where the sessions are.
+async fn put_folders_back(tx: &mut sqlx::SqliteConnection, library: &Library) -> Result<()> {
+    for table in [
+        "session_folders",
+        "draft_documents",
+        "draft_document_operations",
+        "draft_document_history",
+        "draft_document_trash_meta",
+        "draft_document_tombstones",
+        "draft_document_purged_ops",
+        "draft_workspace_folder_imports",
+        "folder_trash_only_receipts",
+    ] {
+        sql::query(&format!("DELETE FROM {table}"))
+            .execute(&mut *tx)
+            .await?;
+    }
+    for row in &library.folders.folders {
+        sql::query(
+            "INSERT INTO session_folders (id,owner_user_id,name,parent_id,project,position,\
+                 defaults_json,trashed_at_ms,folder_revision,created_at_ms,updated_at_ms\
+                    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
+        )
+        .bind(&row.id)
+        .bind(&row.owner_user_id)
+        .bind(&row.name)
+        .bind(&row.parent_id)
+        .bind(&row.project)
+        .bind(row.position)
+        .bind(&row.defaults_json)
+        .bind(row.trashed_at_ms)
+        .bind(row.folder_revision)
+        .bind(row.created_at_ms)
+        .bind(row.updated_at_ms)
+        .execute(&mut *tx)
+        .await?;
+    }
+    // Only what differs. The time of a session stays: no user changed it.
+    let places: Vec<(String, String)> = sql::query_as(
+        "SELECT id,folder_id FROM sessions WHERE folder_id IS NOT NULL AND deleted_at_ms IS NULL",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    let before: BTreeSet<_> = places.into_iter().collect();
+    let after: BTreeSet<_> = library.folders.places.iter().cloned().collect();
+    let cleared = before.difference(&after).map(|(id, _)| (id, None));
+    let set = after
+        .difference(&before)
+        .map(|(id, folder)| (id, Some(folder)));
+    for (session, folder) in cleared.chain(set) {
+        sql::query("UPDATE sessions SET folder_id=$2 WHERE id=$1")
+            .bind(session)
+            .bind(folder)
+            .execute(&mut *tx)
+            .await?;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_lines)]
+async fn put_drafts_back(tx: &mut sqlx::SqliteConnection, library: &Library) -> Result<()> {
+    let rows = library.drafts.main_rows()?;
+    // Today's writers lock these rows, and some look here for the owners.
+    for owner in &rows.owners {
+        sql::query(
+            "INSERT INTO draft_document_owners (owner_user_id,revision) VALUES ($1,0)
+                 ON CONFLICT (owner_user_id) DO NOTHING",
+        )
+        .bind(owner)
+        .execute(&mut *tx)
+        .await?;
+    }
+    for (owner, id, value, metadata) in rows.documents {
+        sql::query(
+            "INSERT INTO draft_documents (owner_user_id,id,value,metadata)
+                 VALUES ($1,$2,$3,$4)",
+        )
+        .bind(owner)
+        .bind(id)
+        .bind(value)
+        .bind(metadata)
+        .execute(&mut *tx)
+        .await?;
+    }
+    for (owner, id, revision, at, source, raw, origin, recovery) in rows.trash {
+        sql::query(
+            "INSERT INTO draft_document_trash_meta (owner_user_id,document_id,revision,
+                   trashed_at_ms,source_session_id,raw_content_json,source_origin_json,
+                   source_is_recovery)
+                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
+        )
+        .bind(owner)
+        .bind(id)
+        .bind(revision)
+        .bind(at)
+        .bind(source)
+        .bind(raw)
+        .bind(origin)
+        .bind(recovery)
+        .execute(&mut *tx)
+        .await?;
+    }
+    for (owner, id, revision, value) in rows.history {
+        sql::query(
+            "INSERT INTO draft_document_history (owner_user_id,document_id,revision,value)
+                 VALUES ($1,$2,$3,$4)",
+        )
+        .bind(owner)
+        .bind(id)
+        .bind(revision)
+        .bind(value)
+        .execute(&mut *tx)
+        .await?;
+    }
+    for (owner, operation, hash, id) in rows.operations {
+        sql::query(
+            "INSERT INTO draft_document_operations (owner_user_id,operation_id,request_hash,
+                   document_id)
+                 VALUES ($1,$2,$3,$4)",
+        )
+        .bind(owner)
+        .bind(operation)
+        .bind(hash)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    }
+    for (owner, operation, hash, id, revision) in rows.purged {
+        sql::query(
+            "INSERT INTO draft_document_purged_ops (owner_user_id,operation_id,request_hash,
+                   document_id,purged_revision)
+                 VALUES ($1,$2,$3,$4,$5)",
+        )
+        .bind(owner)
+        .bind(operation)
+        .bind(hash)
+        .bind(id)
+        .bind(revision)
+        .execute(&mut *tx)
+        .await?;
+    }
+    for row in rows.tombstones {
+        sql::query(
+            "INSERT INTO draft_document_tombstones (owner_user_id,document_id,revision,
+                   purged_at_ms,restore_op_id,restored_row_id,restore_session_id,
+                   restore_expected_revision,restore_expected_trashed_at_ms)
+                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+        )
+        .bind(row.0)
+        .bind(row.1)
+        .bind(row.2)
+        .bind(row.3)
+        .bind(row.4)
+        .bind(row.5)
+        .bind(row.6)
+        .bind(row.7)
+        .bind(row.8)
+        .execute(&mut *tx)
+        .await?;
+    }
+    for (owner, id, folder) in rows.imports {
+        sql::query(
+            "INSERT INTO draft_workspace_folder_imports (owner_user_id,document_id,folder_id)
+                 VALUES ($1,$2,$3)",
+        )
+        .bind(owner)
+        .bind(id)
+        .bind(folder)
+        .execute(&mut *tx)
+        .await?;
+    }
+    Ok(())
 }

@@ -1,6 +1,6 @@
 use super::*;
 use crate::store::{
-    ProductDeviceRefreshToken, StorageBackend,
+    ProductDeviceRefreshToken,
     fixtures::{SqliteMainContention, session},
     observed_sql as sql,
 };
@@ -264,9 +264,7 @@ impl Fixture {
     }
 
     fn pool(&self) -> &sqlx::SqlitePool {
-        let StorageBackend::Sqlite(db) = &self.store.backend else {
-            panic!("SQLite fixture")
-        };
+        let db = self.store.sqlite();
         &db.pool
     }
 }
@@ -289,9 +287,7 @@ async fn sqlite_read_reservation_progress_before_writer_release() {
 }
 
 fn reservations(store: &Store) -> &ReadReservations {
-    let StorageBackend::Sqlite(db) = &store.backend else {
-        panic!("SQLite fixture")
-    };
+    let db = store.sqlite();
     db.reservations.as_deref().expect("file-backed reserves")
 }
 
@@ -582,9 +578,7 @@ async fn sqlite_read_reservation_memory_and_explicit_read_only_keep_one_handle()
         .await
         .unwrap();
     for store in [&memory, &uri_memory, &reader] {
-        let StorageBackend::Sqlite(db) = &store.backend else {
-            unreachable!()
-        };
+        let db = store.sqlite();
         assert!(db.reservations.is_none());
         assert_eq!(db.pool.options().get_max_connections(), 1);
     }

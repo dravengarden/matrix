@@ -2,7 +2,7 @@
 //! persistence, worst-case bound clamping/reservation, and idempotent replay.
 
 use super::super::admission_shadow::{ActiveSessionAgent, SessionCohort, SessionShadowRecord};
-use super::super::{StorageBackend, Store, observed_sql as sql};
+use super::super::{Store, observed_sql as sql};
 use super::types::{
     ADMISSION_COLS, AdmissionRow, NewP10AdmissionRecord, NewP10Reservation, P10AdmissionDecision,
     P10AdmissionRecord, P10AtomicLegacyAdmissionOutcome, P10AtomicLegacyAdmissionRequest,
@@ -118,7 +118,7 @@ pub(super) fn decode_tx_session(
 }
 
 macro_rules! read_shadow_session_tx {
-    ($tx:expr, $_dialect:expr, $owner:expr, $session_id:expr) => {{
+    ($tx:expr, $owner:expr, $session_id:expr) => {{
         let session_sql = $crate::store::admission_ledger::atomic::SQLITE_SESSION_SQL;
         let agent_sql = $crate::store::admission_ledger::atomic::SQLITE_ACTIVE_AGENT_SQL;
         let row: Option<$crate::store::admission_ledger::atomic::TxSessionRow> =
@@ -466,10 +466,10 @@ impl Store {
         let freeze_pairs = collect_freeze_pairs(req.freeze_scopes, req.freeze_capabilities)?;
         let freeze_keys_json = encode_freeze_pairs(&freeze_pairs)?;
 
-        let outcome = write_backend!(self, "p10_admission_ledger::atomic_admit", tx, _dialect, {
+        let outcome = write_backend!(self, "p10_admission_ledger::atomic_admit", tx, {
             ensure_unfrozen_pairs_tx!(tx, &freeze_pairs);
 
-            let shadow = read_shadow_session_tx!(tx, _dialect, req.owner_user_id, req.session_id)
+            let shadow = read_shadow_session_tx!(tx, req.owner_user_id, req.session_id)
                 .context("legacy session not found")?;
             let (expected_adm, clamped, derived_maximum) = prepare_atomic_plan(req, &shadow)?;
             let batch = prepare_reservation_batch(req.owner_user_id, &clamped)?;
