@@ -104,7 +104,10 @@ impl Store {
             );
             missing.extend(grant_missing(&receipt, &grant));
         }
-        append_browser_missing(&receipt, plan, &mut missing);
+        if !plan.browsers.is_empty() {
+            let busy = self.busy_machines(owner, operation, &receipt).await?;
+            append_browser_missing(&receipt, plan, &busy, &mut missing);
+        }
         missing.extend(
             super::account_removals::missing(&receipt)
                 .into_iter()
@@ -126,7 +129,7 @@ impl Store {
     }
 }
 
-async fn agent_session_missing(
+pub(super) async fn agent_session_missing(
     store: &Store,
     owner: &str,
     operation: &str,
@@ -259,11 +262,18 @@ pub(super) fn session_missing(
     missing
 }
 
-fn append_browser_missing(receipt: &Receipt, plan: &super::Plan, missing: &mut Vec<Missing>) {
+fn append_browser_missing(
+    receipt: &Receipt,
+    plan: &super::Plan,
+    busy: &super::busy_machines::BusyMachines,
+    missing: &mut Vec<Missing>,
+) {
     for target in &plan.browsers {
         if !receipt.browser_revocations.contains_key(&target.machine_id) {
             missing.push(Missing {
-                kind: "browser_revocation",
+                kind: busy
+                    .reason(&target.machine_id)
+                    .unwrap_or("browser_revocation"),
                 target: target.machine_id.clone(),
             });
         }

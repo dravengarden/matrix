@@ -27,9 +27,14 @@ pub async fn run(state: &Arc<AppState>, owner: &str, operation: &str) -> Result<
         .provider_account_receipt(owner, operation)
         .await?
         .context("revocation operation missing")?;
-    let plan = receipt.revocation.context("revocation plan missing")?;
-    // An agent that nobody knows can still use the profile.
-    let wait = plan.has_unknown_agents();
+    let plan = receipt
+        .revocation
+        .as_ref()
+        .context("revocation plan missing")?;
+    if plan.browsers.is_empty() {
+        return Ok(Vec::new());
+    }
+    let busy = store.busy_machines(owner, operation, &receipt).await?;
     let mut results = Vec::new();
     for target in &plan.browsers {
         if let Some(saved) = receipt.browser_revocations.get(&target.machine_id) {
@@ -37,9 +42,12 @@ pub async fn run(state: &Arc<AppState>, owner: &str, operation: &str) -> Result<
                 .push(json!({"machine": target.machine_id, "state": "revoked", "evidence": saved}));
             continue;
         }
-        if wait {
-            results
-                .push(json!({"machine": target.machine_id, "state": "pending", "evidence": null}));
+        // Whatever still runs there can use the profile. The next pass asks again.
+        if let Some(reason) = busy.reason(&target.machine_id) {
+            results.push(
+                json!({"machine": target.machine_id, "state": "pending", "evidence": null,
+                "reason": reason}),
+            );
             continue;
         }
         let outcome = revoke_one(
