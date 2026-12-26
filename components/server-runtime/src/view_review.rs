@@ -25,6 +25,7 @@ pub struct Vote {
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Review {
+    purpose: String,
     pub commit: String,
     pub base: String,
     pub tree: String,
@@ -43,15 +44,19 @@ fn oid(s: &str) -> bool {
 impl Review {
     pub fn check(&self, commit: &str, base: &str) -> Result<()> {
         let [a, b] = &self.votes;
+        let digest = a.revision.strip_prefix("sha256:").unwrap_or(&a.revision);
         ensure!(
-            oid(commit)
+            self.purpose == "view_release"
+                && oid(commit)
                 && oid(base)
                 && oid(&self.tree)
                 && self.commit == commit
                 && self.base == base
                 && a.call != b.call
                 && !same_family(&a.provider, &b.provider)
-                && a.revision == b.revision,
+                && a.revision == b.revision
+                && digest.len() == 64
+                && digest.bytes().all(|c| c.is_ascii_hexdigit()),
             "two different reviewers on the same revision required"
         );
         for vote in &self.votes {
@@ -76,6 +81,7 @@ impl Review {
 
 #[derive(Serialize, Deserialize)]
 struct Start {
+    purpose: String,
     commit: String,
     tree: String,
     base: String,
@@ -268,6 +274,7 @@ impl<'a> Journal<'a> {
             1
         };
         self.history.starts.push(Start {
+            purpose: "view_release".into(),
             commit: commit.into(),
             tree: tree.into(),
             base: base.into(),
@@ -324,7 +331,8 @@ impl<'a> Journal<'a> {
         let previous = self.history.refusals.len();
         let vote = |s: &Start| -> Result<Vote> {
             ensure!(
-                s.tree == first.tree
+                s.purpose == first.purpose
+                    && s.tree == first.tree
                     && s.base == first.base
                     && s.epoch == epoch
                     && s.previous == previous,
@@ -336,6 +344,7 @@ impl<'a> Journal<'a> {
             Ok(v.clone())
         };
         let review = Review {
+            purpose: first.purpose.clone(),
             commit: commit.into(),
             base: first.base.clone(),
             tree: first.tree.clone(),

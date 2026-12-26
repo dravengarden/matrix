@@ -567,6 +567,7 @@ mod tests {
             assert!(request(invalid.as_bytes()).is_err());
         }
         for (pointer, value) in [
+            ("/purpose", json!("review")),
             ("/votes/0/text", json!("{}")),
             ("/votes/1/provider", json!("codex-other")),
             ("/votes/0/account", json!("")),
