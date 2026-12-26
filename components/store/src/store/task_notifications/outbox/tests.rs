@@ -842,3 +842,69 @@ async fn purge_list_covers_both_outbox_tables_and_both_ends_of_delegation() -> R
         })
         .await
 }
+
+#[tokio::test]
+async fn return_after_choosing_home_archives_sessions_unknown_to_older_main() -> Result<()> {
+    use crate::store::Keep;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path();
+    let h = Host::new(path).await?;
+    h.copy("old")?;
+    let mut later = session("later");
+    later.owner_user_id = Some("owner".into());
+    h.store.insert_session(&later).await?;
+    let mut item = Occurrence::permission("later", 4);
+    item.marker = "retain this text\nincluding quotes \"".into();
+    h.store.record_occurrence(&item, 30).await?;
+    h.store
+        .write_route_receipt("second", "later", "delegation", &json!({"advice":"keep"}))
+        .await?;
+    h.move_to(DomainPlace::Home).await?;
+    drop(h);
+
+    let h = restore(path).await?;
+    assert!(h.locate().await.is_err());
+    let shown = h.store.outbox_difference().await?.unwrap();
+    h.store
+        .settle::<Outbox>(Keep::Home, shown["accept"].as_str().unwrap(), &None)
+        .await?;
+    let original = h.ledger.read(Outbox::read)?;
+    let intent = original
+        .intents
+        .iter()
+        .find(|row| row["session_id"] == "later")
+        .unwrap();
+    let receipt = original
+        .receipts
+        .iter()
+        .find(|row| row["execution_id"] == "second")
+        .unwrap();
+    assert_eq!(intent["marker"], item.marker);
+    let choice = h.store.last_choice::<Outbox>().await?.unwrap();
+    let before = PathBuf::from(choice["both_sides"].as_str().unwrap());
+    h.move_to(DomainPlace::Main).await?;
+    drop(h);
+
+    let h = Host::open(path).await?;
+    assert_eq!(h.locate().await?, DomainPlace::Main);
+    assert!(h.store.due_intents(i64::MAX, 10).await?.is_empty());
+    assert!(!h.store.record_occurrence_inserted(&item, 50).await?);
+    assert_eq!(h.store.route_receipt("second", "later").await?, None);
+    assert_eq!(
+        h.store.route_receipt("child", "parent").await?,
+        Some(json!({"choice":1}))
+    );
+    let rows = Outbox::read_main(&h.store).await?;
+    assert_eq!(rows.intents.len(), 1);
+    assert_eq!(rows.intents[0]["dedupe_key"], occurrence(1).dedupe_key);
+    let copy = std::fs::read_dir(before.parent().unwrap())?
+        .filter_map(|file| file.ok().map(|f| f.path()))
+        .find(|file| file != &before)
+        .context("missing return evidence")?;
+    let evidence: serde_json::Value = serde_json::from_slice(&std::fs::read(copy)?)?;
+    assert_eq!(evidence["loses"]["intents"], json!([item.dedupe_key]));
+    assert_eq!(evidence["loses"]["receipts"], json!(["second"]));
+    assert_eq!(evidence["home"]["intents"], json!([intent]));
+    assert_eq!(evidence["home"]["receipts"], json!([receipt]));
+    Ok(())
+}
