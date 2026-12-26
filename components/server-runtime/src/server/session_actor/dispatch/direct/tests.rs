@@ -744,7 +744,11 @@ async fn only_codex_of_all_provider_manifests_reaches_admission_and_handoff() ->
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
     let mut providers = std::collections::BTreeSet::new();
     for plugin in fs::read_dir(root)? {
-        let manifest = plugin?.path().join("provider.json");
+        let path = plugin?.path();
+        if !fs::metadata(&path)?.is_dir() {
+            continue;
+        }
+        let manifest = path.join("provider.json");
         if !manifest.try_exists()? {
             continue;
         }
