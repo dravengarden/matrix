@@ -2,7 +2,6 @@
 //! No configuration or persisted row selects a release.
 
 use super::StoredSession;
-use crate::transcript::import::Gate;
 
 #[derive(Clone, Copy, Debug)]
 pub enum Candidate {
@@ -20,7 +19,7 @@ pub enum Candidate {
 }
 
 impl Candidate {
-    const fn providers(self) -> &'static [&'static str] {
+    pub(crate) const fn providers(self) -> &'static [&'static str] {
         match self {
             Self::Antigravity => &["antigravity"],
             Self::PiOpenAi => &["matrix-pi-openai"],
@@ -33,12 +32,6 @@ impl Candidate {
     #[must_use]
     pub fn name(self) -> &'static str {
         self.providers()[0]
-    }
-
-    /// Keep the ordinary reader floor and the protected-provider veto.
-    #[must_use]
-    pub fn transcript(self, gate: Gate) -> Gate {
-        gate.moving(self.providers())
     }
 
     /// Only a Hub with a resumable conversation can supply this evidence.
