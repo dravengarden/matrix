@@ -4588,6 +4588,26 @@ are changed, the code has five names for it, `NOTICES` to `WORKFLOWS`.
 - **The way back is not built.** It is one for all five, an export into the main Store,
   and has to be decided before this format is written.
 
+##### Revoking an account of a session with an actor
+
+The agents of a session are in the ledger while an actor has its state, and on the way
+back. Its row in `sessions` still has the owner and the Machine.
+
+- A revocation, and each stop of it, reads those agents from the ledger. It does so in
+  its transaction, after the lock of the owner's account registry. Whoever adds an agent
+  there or changes its account holds the same lock, and never waits for the main Store
+  while it writes the ledger.
+- An agent counts by its own account. A session without agents in the ledger has agent 1
+  with the account of its row.
+- If the ledger is not open, contradicts the mark of a session, or has rows that cannot
+  be read, nothing of the revocation is stored. It can be tried again.
+- A revocation is refused while an advance to the account is pending. An actor must not
+  begin one until that advance is seen here as well.
+- Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::an_agent_that_only_the_ledger_knows_is_in_the_plan_and_is_stopped`
+- Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::a_moved_session_without_agents_has_the_one_of_its_row`
+- Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::nothing_is_revoked_while_the_agents_of_a_session_are_unknown`
+- Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::a_session_whose_agents_are_here_gives_the_same_plan`
+
 ##### The actor `notices:<session>`
 
 Built, and not in use: no Home has it, and no release reads or writes `NOTICES`

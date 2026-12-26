@@ -1,7 +1,10 @@
 //! User-owned subscription metadata, independent of Machine placement and secrets.
 use super::{StorageBackend, Store};
 use crate::provider_account::{NativeIdentity, ProviderAccountId};
-use crate::store::observed_sql as sql;
+use crate::store::{
+    observed_sql as sql,
+    session_marks::agents::{KNOWN, Moved},
+};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -550,6 +553,11 @@ impl Store {
                     return Ok(MutationResult::Invalid("session_agent_advance_pending"));
                 }
             }
+            // After the lock of the registry, so that no agent changes there any more.
+            let moved = if matches!(input.change, Change::BeginRevocation { .. }) {
+                let known = format!("{KNOWN} WHERE COALESCE(s.owner_user_id,CASE WHEN s.required_policy_schema=1 THEN 'local' END)=$1");
+                self.moved_agents(sql::query_as(&known).bind(owner).fetch_all(&mut *tx).await?).await?
+            } else { Moved::default() };
             let account_id = match registry.apply(&input.change) {
                 Ok(id) => id, Err(code) => return Ok(MutationResult::Invalid(code)),
             };
@@ -567,8 +575,13 @@ impl Store {
                     .bind(owner).bind(account_id.as_str()).fetch_all(&mut *tx).await?;
                 let grants: Vec<(String, String)> = sql::query_as(concat!("SELECT operation_id,value FROM provider_account_grants WHERE owner_user_id=$1 AND ", $grant_account, "=$2 ORDER BY operation_id"))
                     .bind(owner).bind(account_id.as_str()).fetch_all(&mut *tx).await?;
-                let sessions: Vec<(String, Option<String>, i32)> = sql::query_as("SELECT s.id,s.machine_id,a.agent_no FROM sessions s JOIN session_agents a ON a.session_id=s.id WHERE COALESCE(s.owner_user_id,CASE WHEN s.required_policy_schema=1 THEN 'local' END)=$1 AND a.provider_account_id=$2 UNION SELECT s.id,s.machine_id,1 FROM sessions s WHERE COALESCE(s.owner_user_id,CASE WHEN s.required_policy_schema=1 THEN 'local' END)=$1 AND s.provider_account_id=$2 AND NOT EXISTS(SELECT 1 FROM session_agents a WHERE a.session_id=s.id) ORDER BY 1,3")
+                let mut sessions: Vec<(String, Option<String>, i32)> = sql::query_as("SELECT s.id,s.machine_id,a.agent_no FROM sessions s JOIN session_agents a ON a.session_id=s.id WHERE COALESCE(s.owner_user_id,CASE WHEN s.required_policy_schema=1 THEN 'local' END)=$1 AND a.provider_account_id=$2 UNION SELECT s.id,s.machine_id,1 FROM sessions s WHERE COALESCE(s.owner_user_id,CASE WHEN s.required_policy_schema=1 THEN 'local' END)=$1 AND s.provider_account_id=$2 AND NOT EXISTS(SELECT 1 FROM session_agents a WHERE a.session_id=s.id) ORDER BY 1,3")
                     .bind(owner).bind(account_id.as_str()).fetch_all(&mut *tx).await?;
+                // An agent counts by its own account, also if the session has another one.
+                sessions.retain(|(session, ..)| moved.agents(session).is_none());
+                for (session, machine, agent) in moved.of_account(account_id.as_str()) {
+                    sessions.push((session.clone(), machine.clone(), i32::try_from(agent.agent_no)?));
+                }
                 let browsers: Vec<(String, String)> = sql::query_as("SELECT machine_id,instance_id FROM browser_placements WHERE owner_user_id=$1 AND account_id=$2 ORDER BY machine_id")
                     .bind(owner).bind(account_id.as_str()).fetch_all(&mut *tx).await?;
                 let portable = registry.accounts.iter().any(|account| account.id == account_id && account.portable_credentials);
@@ -605,7 +618,7 @@ impl Store {
             let receipt = Receipt { registry, account_id, revocation, revocation_completed: false, remote_wipes: BTreeMap::new(), local_wipes: BTreeMap::new(), login_stops: BTreeMap::new(), browser_revocations: BTreeMap::new(), browser_share_id: None, ..Receipt::default() };
             sql::query("INSERT INTO provider_account_operations (owner_user_id,operation_id,request_hash,result) VALUES ($1,$2,$3,$4)")
                 .bind(owner).bind(operation).bind(&hash).bind(serde_json::to_string(&receipt)?).execute(&mut *tx).await?;
-            $capture(&mut tx, owner, operation, &receipt).await?;
+            $capture(&mut tx, owner, operation, &receipt, &moved).await?;
             sql::commit(tx).await?;
             MutationResult::Applied(receipt)
         }}; }

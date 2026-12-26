@@ -163,10 +163,12 @@ macro_rules! journal {
             if let Some(owner)=owner {
                 let operations: Vec<(String,String)>=sql::query_as("SELECT operation_id,result FROM provider_account_operations WHERE owner_user_id=$1").bind(&owner).fetch_all(&mut **tx).await?;
                 for (operation,receipt) in operations {
-                    let receipt: crate::store::provider_accounts::Receipt=serde_json::from_str(&receipt)?;
+                    let mut receipt: crate::store::provider_accounts::Receipt=serde_json::from_str(&receipt)?;
                     ensure!(receipt.revocation_completed || receipt.account_id.as_str()!=to.provider_account_id || receipt.revocation.is_none(), "target account revocation pending");
                     if !receipt.revocation_completed && receipt.account_id.as_str()==from.provider_account_id && receipt.revocation.as_ref().is_some_and(|plan| plan.sessions.iter().any(|target| target.session_id==key.session_id() && target.agent_nos.contains(&from.agent_no))) {
-                        ($capture)(tx,&owner,&operation,&receipt).await?;
+                        // The agents of the other ones can be in the ledger.
+                        if let Some(plan)=&mut receipt.revocation { plan.sessions.retain(|target| target.session_id==key.session_id()); }
+                        ($capture)(tx,&owner,&operation,&receipt,&crate::store::session_marks::agents::Moved::default()).await?;
                     }
                 }
             }

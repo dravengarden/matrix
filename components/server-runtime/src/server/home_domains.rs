@@ -193,6 +193,7 @@ pub async fn connect(
         deliveries: Arc::clone(deliveries),
         home: Arc::downgrade(home),
     });
+    parts.store.connect_moved_agents(&parts.ledger);
     for domain in Domain::ALL {
         if domain == Domain::Notifications {
             // Delivery starts with it, so `notifications::connect` does it later.

@@ -2,7 +2,10 @@
 //! for protocol-72 agent 1; recorded retired proof never dispatches a stop.
 use super::{SessionTarget, stops::Evidence};
 use crate::session_agent_key::SessionAgentKey;
-use crate::store::{StorageBackend, Store, observed_sql as sql, provider_accounts::Receipt};
+use crate::store::{
+    StorageBackend, Store, observed_sql as sql, provider_accounts::Receipt,
+    session_marks::agents::Moved,
+};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
@@ -35,12 +38,35 @@ pub fn current_evidence<'a>(current: &'a Evidence, legacy: Option<&'a Evidence>)
         .unwrap_or(current)
 }
 
+/// The number and the account of the active agent, and whether the session has any agent.
+macro_rules! current_agent {
+    ($store:expr, $db:expr, $session:expr) => {{
+        let known = format!("{} WHERE s.id=$1", crate::store::session_marks::agents::KNOWN);
+        let known = sql::query_as(&known).bind($session).fetch_all($db).await?;
+        let moved = $store.moved_agents(known).await?;
+        if let Some(agents) = moved.agents($session) {
+            let active = agents.iter().find(|agent| agent.active);
+            let active = active.map(|agent| anyhow::Ok((i32::try_from(agent.agent_no)?, agent.account.clone())));
+            (active.transpose()?, true)
+        } else {
+            let active: Option<(i32, Option<String>)> = sql::query_as("SELECT agent_no,provider_account_id FROM session_agents WHERE session_id=$1 AND state='active'").bind($session).fetch_optional($db).await?;
+            let any: bool = sql::query_scalar("SELECT EXISTS(SELECT 1 FROM session_agents WHERE session_id=$1)").bind($session).fetch_one($db).await?;
+            (active, any)
+        }
+    }};
+}
+pub(super) use current_agent;
+
 macro_rules! capture {
     ($name:ident, $db:ty) => {
-        pub(in crate::store) async fn $name(tx:&mut sqlx::Transaction<'_, $db>, owner:&str, operation:&str, receipt:&Receipt) -> Result<()> {
+        pub(in crate::store) async fn $name(tx:&mut sqlx::Transaction<'_, $db>, owner:&str, operation:&str, receipt:&Receipt, moved:&Moved) -> Result<()> {
             let Some(plan)=&receipt.revocation else {return Ok(())};
-            let rows: Vec<(String,i32,Option<serde_json::Value>)>=sql::query_as("SELECT a.session_id,a.agent_no,a.exit_evidence FROM session_agents a JOIN sessions s ON s.id=a.session_id WHERE COALESCE(s.owner_user_id,CASE WHEN s.required_policy_schema=1 THEN 'local' END)=$1 AND a.provider_account_id=$2 AND a.state='retired'")
+            let mut rows: Vec<(String,i32,Option<serde_json::Value>)>=sql::query_as("SELECT a.session_id,a.agent_no,a.exit_evidence FROM session_agents a JOIN sessions s ON s.id=a.session_id WHERE COALESCE(s.owner_user_id,CASE WHEN s.required_policy_schema=1 THEN 'local' END)=$1 AND a.provider_account_id=$2 AND a.state='retired'")
                 .bind(owner).bind(receipt.account_id.as_str()).fetch_all(&mut **tx).await?;
+            rows.retain(|(session,..)| moved.agents(session).is_none());
+            for (session,_,agent) in moved.of_account(receipt.account_id.as_str()).filter(|(..,agent)| !agent.active) {
+                rows.push((session.clone(),i32::try_from(agent.agent_no)?,agent.exit.clone()));
+            }
             for (session,number,exit) in rows {
                 if !plan.sessions.iter().any(|target| target.session_id==session && u32::try_from(number).is_ok_and(|n| target.agent_nos.contains(&n))) { continue; }
                 if let Some(exit)=exit {
@@ -107,24 +133,13 @@ impl Store {
         target: &SessionTarget,
         account: &crate::provider_account::ProviderAccountId,
     ) -> Result<SessionAgentKey> {
-        let query = "SELECT agent_no,provider_account_id FROM session_agents WHERE session_id=$1 AND state='active'";
-        let row: Option<(i32, String)> = match &self.backend {
-            StorageBackend::Postgres(db) => {
-                sql::query_as(query)
-                    .bind(&target.session_id)
-                    .fetch_optional(&db.pool)
-                    .await?
-            }
-            StorageBackend::Sqlite(db) => {
-                sql::query_as(query)
-                    .bind(&target.session_id)
-                    .fetch_optional(&db.pool)
-                    .await?
-            }
+        let (active, _): (Option<(i32, Option<String>)>, bool) = match &self.backend {
+            StorageBackend::Postgres(db) => current_agent!(self, &db.pool, &target.session_id),
+            StorageBackend::Sqlite(db) => current_agent!(self, &db.pool, &target.session_id),
         };
-        let number = if let Some((number, current_account)) = row {
+        let number = if let Some((number, current_account)) = active {
             anyhow::ensure!(
-                current_account == account.as_str(),
+                current_account.as_deref() == Some(account.as_str()),
                 "stop_requires_current_agent"
             );
             u32::try_from(number)?

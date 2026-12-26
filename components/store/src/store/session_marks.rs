@@ -33,6 +33,7 @@ use super::{
 use crate::{actor_ledger::Ledger, ledger_format};
 use hold::Look;
 
+pub(in crate::store) mod agents;
 pub mod births;
 mod hold;
 mod settle;
@@ -68,6 +69,8 @@ pub enum LeftOut {
 #[derive(Default)]
 pub(super) struct AtStart {
     left_out: parking_lot::RwLock<Option<BTreeMap<String, LeftOut>>>,
+    /// The open ledger, for [`agents`].
+    ledger: std::sync::OnceLock<Ledger>,
     /// This Controller runs the actors of sessions.
     runs_actors: AtomicBool,
     /// Why no session at all may act, see [`hold`].
@@ -124,23 +127,23 @@ fn read_owners(home: &Path) -> Result<Option<(Owners, bool)>> {
 /// The owner in the open ledger, and how often the session has moved to it.
 async fn ask(ledger: &Ledger, session_id: &str) -> Result<(Owner, u64)> {
     let (ledger, id) = (ledger.clone(), session_id.to_owned());
-    let row: Option<(String, u64)> = spawn_blocking(move || {
-        ledger.read(|db| {
-            if !has_owners(db)? {
-                return Ok(None);
-            }
-            let query = "SELECT owner, generation FROM core_session_owners WHERE session_id=?";
-            Ok(db
-                .query_row(query, [&id], |row| Ok((row.get(0)?, row.get(1)?)))
-                .optional()?)
-        })
-    })
-    .await?
-    .context("ask the ledger who has the session")?;
-    let Some((owner, generation)) = row else {
-        return Ok((Owner::Hub, 0));
-    };
-    Ok((owner_of((owner, generation))?, generation))
+    let row = spawn_blocking(move || ledger.read(|db| owner_in(db, &id)))
+        .await?
+        .context("ask the ledger who has the session")?;
+    Ok(row.unwrap_or((Owner::Hub, 0)))
+}
+
+/// `None` when the ledger does not know the session.
+fn owner_in(db: &Connection, session_id: &str) -> Result<Option<(Owner, u64)>> {
+    if !has_owners(db)? {
+        return Ok(None);
+    }
+    let query = "SELECT owner, generation FROM core_session_owners WHERE session_id=?";
+    let row: Option<(String, u64)> = db
+        .query_row(query, [session_id], |row| Ok((row.get(0)?, row.get(1)?)))
+        .optional()?;
+    row.map(|(owner, generation)| Ok((owner_of((owner, generation))?, generation)))
+        .transpose()
 }
 
 /// What the start does with a mark.

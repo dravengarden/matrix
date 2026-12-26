@@ -157,8 +157,8 @@ impl Store {
             let key: Option<String> = sql::query_scalar("SELECT encryption_public_key FROM machines WHERE id=$1")
                 .bind(&scope.machine_id).fetch_one(&mut *tx).await?;
             anyhow::ensure!(key.is_some_and(|key| crate::digest::hex_sha256(key.as_bytes()) == scope.recipient_fingerprint), "machine_enrollment_changed");
-            let active: Option<i32> = sql::query_scalar("SELECT agent_no FROM session_agents WHERE session_id=$1 AND state='active' AND provider_account_id=$2").bind(&scope.session_id).bind(scope.account_id.as_str()).fetch_optional(&mut *tx).await?;
-            let any_agent: bool = sql::query_scalar("SELECT EXISTS(SELECT 1 FROM session_agents WHERE session_id=$1)").bind(&scope.session_id).fetch_one(&mut *tx).await?;
+            let (active, any_agent): (Option<(i32, Option<String>)>, bool) = super::agent_stops::current_agent!(self, &mut *tx, &scope.session_id);
+            let active = active.filter(|(_, account)| account.as_deref() == Some(scope.account_id.as_str())).map(|(number, _)| number);
             let legacy_only=receipt.revocation.as_ref().is_some_and(|plan|plan.sessions.iter().any(|target|target.session_id==scope.session_id&&target.agent_nos==[1]));
             anyhow::ensure!(active==Some(agent_no) || agent_no==1 && !any_agent && legacy_only, "stop_requires_current_agent_protocol_73");
             enqueue()?;
@@ -312,8 +312,8 @@ impl Store {
                 .bind(&evidence.machine_id).fetch_one(&mut *tx).await?;
             anyhow::ensure!(key.is_some_and(|key| crate::digest::hex_sha256(key.as_bytes()) == evidence.recipient_fingerprint), "machine_enrollment_changed");
             anyhow::ensure!(connection_is_current(), "machine_connection_changed");
-            let active: Option<i32> = sql::query_scalar("SELECT agent_no FROM session_agents WHERE session_id=$1 AND state='active' AND provider_account_id=$2").bind(&evidence.session_id).bind(evidence.account_id.as_str()).fetch_optional(&mut *tx).await?;
-            let any_agent: bool = sql::query_scalar("SELECT EXISTS(SELECT 1 FROM session_agents WHERE session_id=$1)").bind(&evidence.session_id).fetch_one(&mut *tx).await?;
+            let (active, any_agent): (Option<(i32, Option<String>)>, bool) = super::agent_stops::current_agent!(self, &mut *tx, &evidence.session_id);
+            let active = active.filter(|(_, account)| account.as_deref() == Some(evidence.account_id.as_str())).map(|(number, _)| number);
             let legacy_only=receipt.revocation.as_ref().is_some_and(|plan|plan.sessions.iter().any(|target|target.session_id==evidence.session_id&&target.agent_nos==[1]));
             anyhow::ensure!(active==Some(agent_no) || agent_no==1 && !any_agent && legacy_only, "stop_requires_current_agent_protocol_73");
             }

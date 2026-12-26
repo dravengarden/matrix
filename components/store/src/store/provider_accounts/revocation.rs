@@ -14,6 +14,8 @@ mod grant_admission;
 #[cfg(test)]
 pub mod grant_tests;
 pub mod login_stops;
+#[cfg(test)]
+mod moved_tests;
 mod readiness;
 pub mod remote_wipes;
 
