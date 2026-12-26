@@ -3,10 +3,13 @@
 The first Controller release goes through the complete Rust and product gate,
 independent review and owner approval. It installs the trusted executable,
 fixed data descriptor and preflight, the sandboxed build script, and the
-operator-only Service settings. The default mode is `off`. Linux only.
+host policy reader. The default mode is `off`. Linux only.
 No agent or HTTP method can issue a release or change these settings.
 
 ## Build one signed release
+
+The command exists. The dedicated signing unit and its access controls
+still need to be built and tested before provisioning a credential.
 
 The operator verifies review and records the approved full 40-character
 commit ID as `approved_commit`. Only the operator may submit that ID to
@@ -31,7 +34,7 @@ host revision on main. Provision the pinned actor dependencies once with
 supplying any credential. Run one signer job at a time. Keep replacement
 refs, user Git configuration and local hooks out of this account. The service
 fetches main itself. A caller cannot supply the tree, ref or artifact.
-Use a reviewed, protected main branch and the normal review requirement.
+Main can move without review. Never derive the approval from its current tip.
 
 The embedded script fetches main and checks ancestry and the entire tree
 difference from the approved host. It accepts only regular, unchanged-mode
@@ -64,29 +67,35 @@ Never move that ref just to get a change through.
 
 ## Switch or return
 
-Provision an operator-controlled absolute directory with the raw hybrid
-public key `release.pub` and trusted `workerd` executable. The operator owns
-the selection journal under `home/`. Use a separate unprivileged Controller
-user. Give it only read and traversal access and permission to execute
-the worker. The Controller refuses paths it owns or can write, including
-all parent directories. Use real directories and regular files. Only
-`workerd` may be a single link to an absolute, fully resolved executable.
-The journal creates `home/` with mode 0755 and publishes its public records
-with mode 0644. Keep them on durable storage protected against restoring
-older selections.
+Both Controller and operator read **only** `/etc/matrix/upgrade-view.toml`.
+There are no Service settings for this. Example host file:
 
-Protect the Service TOML and its parents the same way. Changes to mode,
-root and floor apply live. The operator must enforce those permissions
-before startup and on every replacement. In the Service TOML set
-`views.upgrade_root` and `views.upgrade_floor`. The same file and pin must be
-used by the running Controller and operator. Keep the host and artifact
-receipts together. The operator runs each command separately.
+```toml
+mode = "off"
+public_key = "/etc/matrix/overview.pub"
+release_dir = "/var/lib/matrix-views/overview-v1"
+workerd = "/opt/matrix-views/bin/workerd"
+floor = 1
+```
+
+Supply an existing release directory, raw hybrid public key and executable.
+Use real, absolute paths. Root must own the file, inputs, journal and all
+parent directories. No links or group/other writes. Publish the complete
+file by atomic rename. An absent file keeps Rust active. An invalid file
+refuses product reads. Use a separate unprivileged Controller with only
+read, traversal and worker execution access. It rejects writable paths.
+The root operator creates `home/` (0755) and atomically publishes its
+public records (0644). Protect durable storage from restoring old records.
+
+Run these commands separately as root. Preflight starts the configured
+worker under the command's identity. Protect the executable and review
+its isolation before any live use.
 
 ```sh
-"$controller" view-release init "$service" 0 < baseline.json
-"$controller" view-release status "$service"
-"$controller" view-release switch "$service" 1 < release-42.json
-"$controller" view-release rollback "$service" 2
+"$controller" view-release init 0 < baseline.json
+"$controller" view-release status
+"$controller" view-release switch 1 < release-42.json
+"$controller" view-release rollback 2
 ```
 
 Each write needs the current selection generation from the previous JSON
@@ -112,17 +121,19 @@ Keep the previous host, its directory, public pin, floor and receipts
 intact. Rehearse the return before switching. A new contract in the old
 directory would leave the old Controller without a usable signed release.
 
-**First set `views.upgrade_mode = "off"` and verify Rust answers before
+**First set `mode = "off"` and verify Rust answers before
 rolling back the Controller.** Restore the previous host and its matching
 directory and floor while off. Verify status and an authenticated shadow
 comparison before resuming service. Never restore a revoked pin or a
 disallowed version. Keep Rust active if the old pair is unsafe. Before
-retiring Rust, prove a rollback that works without the off-mode projection.
+retiring Rust, retain and test a signed rollback version compatible with
+the new contract in its own Home, and rehearse returning to the previous
+host with its signed version. Both returns must work without Rust.
 
 ## First cutover
 
 1. Leave the Rust reader, scope, redaction, admission and cursor authority in
-   place. After approval set `views.upgrade_mode = "shadow"`. Signed-in
+   place. After approval set `mode = "shadow"`. Signed-in
    product requests see Rust while a bounded background comparison runs
    on the same cached fleet, history page, offers, unresolved rows and fences.
    The admin-cookie path stays in Rust.
@@ -134,7 +145,8 @@ retiring Rust, prove a rollback that works without the off-mode projection.
    observation period again after a change. Never log user facts or answers.
 3. After acceptance and the owner's go-ahead set the mode to `serve`.
    With both slots occupied, another reader gets HTTP 429 and
-   `Retry-After: 2`. A failed view returns HTTP 503 with no stored response. The dashboard
+   `Retry-After: 2`. The dashboard shows **Busy · retry in 2s** and keeps
+   any previous snapshot visible. A failed view returns HTTP 503 with no stored response. The dashboard
    clears previous evidence and shows **Could not read upgrade evidence**
    with **Upgrade evidence unavailable (HTTP 503).** Use Refresh after
    recovery. Roll back the selection or set the mode to `off` to use Rust.
