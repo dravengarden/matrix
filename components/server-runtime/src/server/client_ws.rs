@@ -874,7 +874,9 @@ pub async fn handle_command(
             folder_ids,
         } => session_trash::trash_as(state, principal, caller, folder_ids, session_ids).await,
         _ => {
+            let removed = session_trash::Removed::for_command(state, caller, &cmd).await;
             return handle_synchronous_command(
+                &removed,
                 state,
                 principal,
                 caller,
@@ -891,6 +893,7 @@ pub async fn handle_command(
 
 #[allow(clippy::too_many_arguments)]
 fn handle_synchronous_command(
+    removed: &session_trash::Removed,
     state: &Arc<AppState>,
     principal: &ProductPrincipal,
     caller: &crate::prompt_origin::RequestCaller,
@@ -963,7 +966,7 @@ fn handle_synchronous_command(
                 option_id,
             },
         ),
-        Inbound::DeleteSession { session_id } => session_trash::delete_as(state, &session_id, caller),
+        Inbound::DeleteSession { session_id } => session_trash::delete_as(state, &session_id, caller, removed),
         Inbound::RestoreItems {
             session_ids,
             folder_ids,
@@ -971,7 +974,7 @@ fn handle_synchronous_command(
         Inbound::PurgeItems {
             session_ids,
             folder_ids,
-        } => session_trash::purge(state, principal, caller, &folder_ids, &session_ids),
+        } => session_trash::purge(state, principal, caller, &folder_ids, &session_ids,removed),
         Inbound::RenameSession { session_id, title } => {
             // Empty title is a UI bug; reject server-side so the toast lands.
             crate::core::Hub::clean_title(&title).map(|title| {

@@ -1420,7 +1420,11 @@ pub(super) fn project_snapshot_with_protocol(
         acknowledge_pending_ensure_from_snapshot(shared, &worker);
         notice_recovery::spawn_record_snapshot_worker_epoch_if_notice(shared, &worker);
     }
-    if let Some(session) = repaired {
+    if shared.hub.session_is_trashed(&worker.session_id) {
+        if applied {
+            super::trash::observed(shared, &worker.session_id);
+        }
+    } else if let Some(session) = repaired {
         resend_declaration(shared, session, &worker.worker_epoch);
     }
     applied
@@ -1431,6 +1435,9 @@ pub(super) fn codex_full_access_permission(
     session_id: &str,
     event: &RuntimeEvent,
 ) -> Option<(String, String)> {
+    if shared.hub.session_is_trashed(session_id) {
+        return None;
+    }
     let RuntimeEvent::PermissionRequest {
         request_id,
         options,
@@ -1474,27 +1481,6 @@ pub(super) fn codex_config_is_full_access(options: &serde_json::Value) -> bool {
                     == Some("agent-full-access")
         })
     })
-}
-
-pub(super) fn queue_permission(
-    shared: &Shared,
-    session_id: &str,
-    request_id: String,
-    option_id: String,
-) {
-    let value = shared.command_counter.fetch_add(1, Ordering::Relaxed);
-    let command_id = format!("permission-{}-{value}", std::process::id());
-    shared.sent.lock().remove(&command_id);
-    shared.pending.lock().insert(
-        command_id.clone(),
-        super::CoreCommand::Permission {
-            session_id: session_id.to_owned(),
-            command_id,
-            request_id,
-            option_id: Some(option_id),
-        },
-    );
-    let _ = shared.notify.send(());
 }
 
 #[cfg(test)]

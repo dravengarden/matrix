@@ -293,6 +293,7 @@ async fn pause_auto_delete_survives_restart_and_keeps_unknown_trash_and_alerts()
             assert_eq!(old, state.hub.session_info(id).unwrap().meta.trashed_at_ms);
         }
     }
+    session_trash::tests::empty_inventory(state, "retired");
     session_trash::delete_now(state, "retired").unwrap();
     assert!(state.hub.session_info("retired").is_none());
     writer.finish().await;

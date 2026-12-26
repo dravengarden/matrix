@@ -13,14 +13,17 @@ mod custody;
 pub mod handoff;
 mod inventory;
 mod snapshot;
-use declarations::{resend_declaration, snapshot_satisfies_ensure, update_declaration};
+mod trash;
+use declarations::{
+    resend_declaration, send_declarations, snapshot_satisfies_ensure, update_declaration,
+};
 use inventory::{merge_worker_snapshots_with_protocol, update_worker_snapshots};
 pub use reset_lifecycle::ReloadFenceGuard;
 use reset_lifecycle::{begin_reset, reset_after_workspace_replacement};
 #[cfg(test)]
 use snapshot::apply_snapshot;
+use snapshot::project_snapshot;
 pub use snapshot::{CrashedWorkerObservation, CrashedWorkerSighting};
-use snapshot::{project_snapshot, queue_permission};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -165,6 +168,7 @@ pub struct Shared {
     /// for another Machine's session. `None` only in test harnesses.
     machine_id: Option<String>,
     hub: Hub,
+    trash_reports: Mutex<HashSet<String>>,
     inventory_seen: AtomicBool,
     pending_inventory: Mutex<HashMap<String, (WorkerSnapshot, u16, bool)>>,
     pending_tail_reads: Mutex<HashSet<String>>,
@@ -387,6 +391,7 @@ impl RemoteRuntime {
                 socket,
                 machine_id: Some(machine_id),
                 hub,
+                trash_reports: Mutex::default(),
                 inventory_seen: AtomicBool::new(false),
                 pending_inventory: Mutex::new(HashMap::new()),
                 pending_tail_reads: Mutex::new(HashSet::new()),
@@ -486,6 +491,7 @@ impl RemoteRuntime {
                 socket: bootstrap.socket.clone(),
                 machine_id: None,
                 hub,
+                trash_reports: Mutex::default(),
                 inventory_seen: AtomicBool::new(false),
                 pending_inventory: Mutex::new(HashMap::new()),
                 pending_tail_reads: Mutex::new(HashSet::new()),
@@ -2073,6 +2079,7 @@ async fn connection_manager(
         {
             tracing::warn!(error = %error, "Machine broker connection dropped");
         }
+        shared.trash_reports.lock().clear();
         shared.inventory_seen.store(false, Ordering::Release);
         shared.pending_worker_events.lock().clear();
         shared.withheld_events.lock().clear();
@@ -2127,6 +2134,8 @@ async fn connected(
         return Ok(());
     }
     pump_observation::observe_phase!(pump, "send_pending", send_pending(shared, &mut writer))?;
+    let mut trash = trash::Sent::default();
+    trash.report(shared, &mut writer).await?;
     let mut heartbeat = tokio::time::interval(Duration::from_secs(10));
     let mut btw = btw::Attached::new(shared);
     let mut handoffs = handoff::Attached::new(shared);
@@ -2179,6 +2188,7 @@ async fn connected(
         }
         // Only once everything the Machine said is read.
         if !ingress.has_backlog() {
+            trash.report(shared, &mut writer).await?;
             interrupted_reload::settle_when_asked(shared, &mut reload_waits);
         }
     }
@@ -2450,37 +2460,20 @@ fn command_priority(command: &CoreCommand) -> (u8, u8, String) {
     }
 }
 
-async fn send_declarations<W: tokio::io::AsyncWrite + Unpin + Send>(
-    shared: &Shared,
-    writer: &mut W,
-) -> Result<()> {
-    let mut declarations: Vec<_> = shared.declarations.lock().values().cloned().collect();
-    declarations.sort_by(|a, b| a.session_id.cmp(&b.session_id));
-    for mut session in declarations {
-        if !shared.hub.accepts_runtime_projection(&session.session_id) {
-            continue;
-        }
-        session.adopt_only = true;
-        if let Some(reason) = command_unsupported_reason(
-            shared,
-            &CoreCommand::EnsureSession {
-                session: session.clone(),
-            },
-        ) {
-            shared
-                .hub
-                .broadcast_error(Some(session.session_id.clone()), reason.to_owned());
-            continue;
-        }
-        let declared = session.clone();
-        if native_admission::send(shared, writer, None, CoreCommand::EnsureSession { session })
-            .await?
-            != native_admission::SendOutcome::Sent
-        {
-            native_admission::declaration_denied(shared, &declared);
-        }
-    }
-    Ok(())
+fn queue_permission(shared: &Shared, session_id: &str, request_id: String, option_id: String) {
+    let value = shared.command_counter.fetch_add(1, Ordering::Relaxed);
+    let command_id = format!("permission-{}-{value}", std::process::id());
+    shared.sent.lock().remove(&command_id);
+    shared.pending.lock().insert(
+        command_id.clone(),
+        CoreCommand::Permission {
+            session_id: session_id.to_owned(),
+            command_id,
+            request_id,
+            option_id: Some(option_id),
+        },
+    );
+    let _ = shared.notify.send(());
 }
 
 fn acknowledge_pending_ensure_from_snapshot(shared: &Shared, worker: &WorkerSnapshot) {

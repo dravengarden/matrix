@@ -13,9 +13,11 @@ use std::collections::HashSet;
 mod blocking;
 pub(super) mod origin;
 mod startup_failures;
+mod workers;
 mod worktree_cleanup;
 pub(super) use blocking::blocking_work;
 pub(super) use startup_failures::reap_startup_failures;
+pub(crate) use workers::Removed;
 
 pub const TRASHED_REFUSAL: &str = crate::core::TRASHED_SESSION_REFUSAL;
 
@@ -227,9 +229,20 @@ async fn trash_with_mode(
 
 fn release_trashed(state: &AppState, trashed: &crate::core::Trashed) {
     for session_id in &trashed.sessions {
-        // Best effort: a refusal only means the worker stays idle until the
-        // permanent deletion stops it; nothing can wake it meanwhile.
-        if state.supervisor.has_live_worker(session_id)
+        let Some(meta) = state.hub.session_row(session_id) else {
+            continue;
+        };
+        if meta.execution_binding.is_none()
+            || meta
+                .execution_binding
+                .as_ref()
+                .is_some_and(|b| b.is_colocated())
+                && meta.require_colocated_admission().is_ok()
+        {
+            if let Some(runtime) = state.runtime_router.runtime(&meta.machine_id) {
+                runtime.release_trashed_worker(session_id);
+            }
+        } else if state.supervisor.has_live_worker(session_id)
             && let Err(reason) = state.supervisor.hibernate_session(session_id)
         {
             tracing::info!(session = %session_id, %reason, "trashed session kept its idle worker");
@@ -430,12 +443,13 @@ pub fn restore_as(
 
 /// Delete trashed items now. Folders go once their sessions are gone; a
 /// remote session whose stop is unconfirmed keeps its folder for a retry.
-pub fn purge(
+pub(crate) fn purge(
     state: &Arc<AppState>,
     principal: &ProductPrincipal,
     caller: &RequestCaller,
     folder_ids: &[String],
     session_ids: &[String],
+    removed: &Removed,
 ) -> Result<(), String> {
     let actor = trash_actor(state, principal)?;
     let access = CascadeAccess::new(state, caller)?;
@@ -483,6 +497,7 @@ pub fn purge(
     // All or nothing: a folder must not lose only some of its sessions.
     for id in &doomed {
         state.hub.check_trash_deletion(id)?;
+        removed.batch(state, id)?;
     }
     let mut first_error = None;
     for session_id in &doomed {
@@ -492,7 +507,7 @@ pub fn purge(
             });
             continue;
         }
-        if let Err(error) = delete_claimed(state, session_id, None, &access) {
+        if let Err(error) = delete_claimed(state, session_id, None, &access, removed) {
             first_error.get_or_insert(error);
         }
     }
@@ -539,6 +554,7 @@ fn delete_claimed(
     session_id: &str,
     expected_trashed_at_ms: Option<i64>,
     access: &CascadeAccess,
+    removed: &Removed,
 ) -> Result<(), String> {
     let members = state.hub.trashed_cascade_members(session_id);
     if handoff_cancel_pinned(state, session_id)
@@ -551,6 +567,12 @@ fn delete_claimed(
     let root = state.hub.session_info(session_id).map(|info| info.meta);
     let batch: Vec<_> = root.iter().chain(&members).collect();
     let is_meant = |at| root.as_ref().and_then(|root| root.trashed_at_ms) == Some(at);
+    if expected_trashed_at_ms.is_none_or(is_meant) {
+        state.hub.check_trash_deletion(session_id)?;
+        for meta in &batch {
+            removed.check(state, meta)?;
+        }
+    }
     let ids: Vec<_> = batch.iter().map(|meta| meta.id.clone()).collect();
     if deleting::is_early(state, &ids) && expected_trashed_at_ms.is_none_or(is_meant) {
         for meta in &batch {
@@ -566,6 +588,14 @@ fn delete_claimed(
             .claim_trash_deletion_batch(session_id, expected_trashed_at_ms, |meta| {
                 access.admit(meta, true)
             })?;
+    for id in &claimed {
+        if let Some(meta) = state.hub.session_row(id)
+            && let Err(reason) = removed.check(state, &meta)
+        {
+            release_deletion_claims(state, &claimed);
+            return Err(reason);
+        }
+    }
     // Re-check after claiming, fencing concurrent Restore and handoffs.
     if claimed.iter().any(|id| handoff_cancel_pinned(state, id)) {
         release_deletion_claims(state, &claimed);
@@ -588,7 +618,13 @@ pub(super) fn delete_returned(
     trashed_at_ms: Option<i64>,
 ) -> Result<(), String> {
     match trashed_at_ms {
-        Some(_) => delete_claimed(state, session_id, trashed_at_ms, &CascadeAccess::default()),
+        Some(_) => delete_claimed(
+            state,
+            session_id,
+            trashed_at_ms,
+            &CascadeAccess::default(),
+            &Removed::default(),
+        ),
         None => delete_one(state, session_id),
     }
 }
@@ -603,13 +639,19 @@ fn release_deletion_claims(state: &AppState, claimed: &[String]) {
 /// batch. A live session skipping Trash keeps the existing single-row
 /// lifecycle; live descendants have not consented to a Trash cascade.
 pub fn delete_now(state: &Arc<AppState>, session_id: &str) -> Result<(), String> {
-    delete_as(state, session_id, &RequestCaller::Person)
+    delete_as(
+        state,
+        session_id,
+        &RequestCaller::Person,
+        &Removed::default(),
+    )
 }
 
-pub fn delete_as(
+pub(crate) fn delete_as(
     state: &Arc<AppState>,
     session_id: &str,
     caller: &RequestCaller,
+    removed: &Removed,
 ) -> Result<(), String> {
     let access = CascadeAccess::new(state, caller)?;
     // Serialize this admission with an in-progress reversible Trash commit.
@@ -621,7 +663,7 @@ pub fn delete_as(
         .session_info(session_id)
         .is_some_and(|info| info.meta.trashed_at_ms.is_some())
     {
-        delete_claimed(state, session_id, None, &access)
+        delete_claimed(state, session_id, None, &access, removed)
     } else {
         delete_one(state, session_id)
     }
@@ -846,7 +888,13 @@ pub async fn retention_pass(state: &Arc<AppState>, now_ms: i64) {
     deleting::retry(state);
     let due = due(state, now_ms).await;
     for (id, at) in due.sessions {
-        if let Err(error) = delete_claimed(state, &id, Some(at), &CascadeAccess::default()) {
+        if let Err(error) = delete_claimed(
+            state,
+            &id,
+            Some(at),
+            &CascadeAccess::default(),
+            &Removed::default(),
+        ) {
             tracing::warn!(session = %id, %error, "Trash retention could not delete session");
         }
     }
@@ -930,6 +978,7 @@ pub(crate) fn execute_guarded_purge(
     actor: &FolderActor,
     expected_folders: &[(String, i64)],
     expected_sessions: &[(String, i64)],
+    removed: &Removed,
 ) -> Result<(), String> {
     let mut first_error = None;
     for (session_id, expected_ts) in expected_sessions {
@@ -944,6 +993,7 @@ pub(crate) fn execute_guarded_purge(
             session_id,
             Some(*expected_ts),
             &CascadeAccess::default(),
+            removed,
         ) {
             first_error.get_or_insert(error);
         }
@@ -961,7 +1011,7 @@ pub(crate) fn execute_guarded_purge(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     mod returning_worker_tests;
     use super::*;
     use crate::core::{SessionOrigin, SessionRegistration};
@@ -1070,6 +1120,15 @@ mod tests {
         assert_eq!(restored.sessions, ["root", "grandchild"]);
     }
 
+    pub(crate) fn empty_inventory(state: &AppState, id: &str) {
+        let runtime = crate::remote_runtime::RemoteRuntime::for_test(state.hub.clone(), vec![]);
+        runtime.connect_for_test();
+        runtime.await_inventory_for_test(false);
+        state
+            .runtime_router
+            .install(state.hub.session_machine_id(id).unwrap(), runtime);
+    }
+
     #[tokio::test]
     async fn all_session_purge_paths_delete_only_the_remaining_original_batch() {
         for path in ["delete", "purge", "guarded", "retention"] {
@@ -1097,6 +1156,7 @@ mod tests {
                 .hub
                 .restore_items(&FolderActor::local(), &[], &["keep".into()])
                 .unwrap();
+            empty_inventory(state, "root");
             match path {
                 "delete" => delete_now(state, "root").unwrap(),
                 "purge" => purge(
@@ -1105,12 +1165,17 @@ mod tests {
                     &RequestCaller::Person,
                     &[],
                     &["root".into()],
+                    &Removed::default(),
                 )
                 .unwrap(),
-                "guarded" => {
-                    execute_guarded_purge(state, &FolderActor::local(), &[], &[("root".into(), at)])
-                        .unwrap()
-                }
+                "guarded" => execute_guarded_purge(
+                    state,
+                    &FolderActor::local(),
+                    &[],
+                    &[("root".into(), at)],
+                    &Removed::default(),
+                )
+                .unwrap(),
                 _ => retention_pass(state, at + 31 * 86_400_000).await,
             }
             assert!(state.hub.session_info("root").is_none(), "{path}");
@@ -1134,16 +1199,31 @@ mod tests {
             .await
             .unwrap();
 
+        empty_inventory(state, "other");
         let refused = delete_now(state, "kept").unwrap_err();
         assert!(refused.ends_with("Restore it first, then delete it."));
         let both = ["other".into(), "kept".into()];
-        purge(state, &owner(), &RequestCaller::Person, &[], &both).unwrap_err();
+        purge(
+            state,
+            &owner(),
+            &RequestCaller::Person,
+            &[],
+            &both,
+            &Removed::default(),
+        )
+        .unwrap_err();
         let (sessions, _) = state.hub.trash_contents();
         let seen: Vec<_> = sessions.into_iter().map(|(id, _, at)| (id, at)).collect();
         validate_purge_sessions(state, &owner(), &seen).unwrap_err();
         assert!(state.hub.session_info("other").is_some());
-        execute_guarded_purge(state, &FolderActor::local(), &[], &[("kept".into(), 1)])
-            .unwrap_err();
+        execute_guarded_purge(
+            state,
+            &FolderActor::local(),
+            &[],
+            &[("kept".into(), 1)],
+            &Removed::default(),
+        )
+        .unwrap_err();
         retention_pass(state, i64::MAX).await;
         assert!(state.hub.session_info("other").is_none());
         assert!(state.hub.session_is_trashed("kept"));

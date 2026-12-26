@@ -411,6 +411,12 @@ pub async fn purge_trash_plan(
             Ok(pair) => pair,
             Err((status, msg)) => return error(status, &msg),
         };
+    let removed = super::super::session_trash::Removed::for_person(&state).await;
+    for (id, _) in &session_list {
+        if let Err(msg) = removed.batch(&state, id) {
+            return error(StatusCode::CONFLICT, &msg);
+        }
+    }
     for target in &request.drafts {
         if let Ok(Some(doc)) = store.draft_document(owner, &target.id).await
             && !doc.deleted
@@ -454,6 +460,7 @@ pub async fn purge_trash_plan(
         &actor,
         &expected_folders,
         &session_list,
+        &removed,
     ) {
         return error(StatusCode::CONFLICT, &msg);
     }

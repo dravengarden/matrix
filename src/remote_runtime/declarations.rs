@@ -1,6 +1,9 @@
 //! The adopt-only declarations the Controller caches from worker reports and
 //! re-sends on every Machine (re)connect.
-use super::{CoreCommand, Shared, StartSession, WorkerSnapshot, WorkerState, snapshot};
+use super::{
+    CoreCommand, Shared, StartSession, WorkerSnapshot, WorkerState, command_unsupported_reason,
+    native_admission, snapshot,
+};
 
 /// Cache the worker's launch as its adopt-only declaration. Returns that
 /// declaration when the Machine needs it sent again (see below).
@@ -109,4 +112,39 @@ pub(super) fn snapshot_satisfies_ensure(worker: &WorkerSnapshot, session: &Start
     worker.state == WorkerState::Busy
         || worker.current_turn_id.is_some()
         || !worker.pending_permissions.is_empty()
+}
+
+pub(super) async fn send_declarations<W: tokio::io::AsyncWrite + Unpin + Send>(
+    shared: &Shared,
+    writer: &mut W,
+) -> anyhow::Result<()> {
+    let mut declarations: Vec<_> = shared.declarations.lock().values().cloned().collect();
+    declarations.sort_by(|a, b| a.session_id.cmp(&b.session_id));
+    for mut session in declarations {
+        if shared.hub.session_is_trashed(&session.session_id)
+            || !shared.hub.accepts_runtime_projection(&session.session_id)
+        {
+            continue;
+        }
+        session.adopt_only = true;
+        if let Some(reason) = command_unsupported_reason(
+            shared,
+            &CoreCommand::EnsureSession {
+                session: session.clone(),
+            },
+        ) {
+            shared
+                .hub
+                .broadcast_error(Some(session.session_id.clone()), reason.to_owned());
+            continue;
+        }
+        let declared = session.clone();
+        if native_admission::send(shared, writer, None, CoreCommand::EnsureSession { session })
+            .await?
+            != native_admission::SendOutcome::Sent
+        {
+            native_admission::declaration_denied(shared, &declared);
+        }
+    }
+    Ok(())
 }

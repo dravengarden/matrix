@@ -481,6 +481,7 @@ impl HubController {
             MACHINE_PROTOCOL_VERSION,
             recipient,
         );
+        runtime.set_hibernation_epoch_supported(true);
         runtime.attach_highwaters(state.runtime_router.highwaters_for(MACHINE, "key"));
         runtime.attach_adoption_catalog(Arc::clone(&state.provider_catalog));
         runtime.attach_native_admission(MACHINE.into(), store.clone());

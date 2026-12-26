@@ -298,6 +298,7 @@ pub(super) fn update_snapshot_from_event(
     )
     .then(|| worker.clone());
     drop(workers);
+    super::trash::observed(shared, session_id);
     if let Some(exited_worker) = exited_worker {
         snapshot::observe_departing_cleanup_snapshot(shared, &exited_worker);
     }
@@ -522,6 +523,7 @@ pub(super) async fn send_stored_acks<W: AsyncWrite + Unpin + Send>(
         if shared.shutdown.load(Ordering::Acquire) {
             return Ok(());
         }
+        super::trash::observed(shared, &session_id);
         let ack = Frame::Ack {
             session_id,
             worker_epoch,
