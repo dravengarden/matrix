@@ -12,8 +12,10 @@ mod automation;
 mod broken;
 mod cases;
 mod cleared;
+mod clock;
 mod continued_run;
 mod crash_loop;
+mod cut_sends;
 mod hub;
 mod interrupt;
 mod interrupted;
@@ -43,6 +45,7 @@ mod unreadable;
 mod unreadable_rows;
 mod wakeups;
 mod with_incidents;
+mod without_worker;
 
 use std::path::Path;
 

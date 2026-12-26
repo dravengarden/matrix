@@ -158,13 +158,11 @@ impl Store {
         ensure!(valid_id(owner_user_id), "invalid_owner");
 
         let machines = self.stable_machine_rows().await?;
+        let reg_rev = self
+            .account_registry(owner_user_id)
+            .await?
+            .map(|row| row.revision);
         let raw = {
-            let reg_rev = sql::query_scalar(
-                "SELECT MAX(revision) FROM provider_account_registries WHERE owner_user_id=$1",
-            )
-            .bind(owner_user_id)
-            .fetch_one(&self.sqlite().pool)
-            .await?;
             let offerings = sql::query_as(
                 "SELECT id, MAX(revision) FROM offerings \
              WHERE owner_user_id=$1 GROUP BY id ORDER BY id ASC",

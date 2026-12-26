@@ -623,14 +623,16 @@ impl Store {
         &self,
         facts: &[ExperimentMcpCallFact],
     ) -> Result<FactBatchIngestResult> {
+        let place = self.turn_facts().await?.writer();
         self.sqlite()
-            .insert_experiment_mcp_call_facts_batch(facts)
+            .insert_experiment_mcp_call_facts_batch(place, facts)
             .await
     }
 
     pub async fn prune_experiment_mcp_call_facts(&self, retention_days: i64) -> Result<u64> {
+        let place = self.turn_facts().await?.writer();
         self.sqlite()
-            .prune_experiment_mcp_call_facts(retention_days)
+            .prune_experiment_mcp_call_facts(place, retention_days)
             .await
     }
 
@@ -683,8 +685,10 @@ impl Store {
         }
         .ok_or_else(|| anyhow::anyhow!("not_found"))?;
         let cutoff = cutoff_ms.unwrap_or_else(now_ms);
+        let place = self.turn_facts().await?.readers();
         self.sqlite()
             .compute_experiment_metrics_report(
+                place,
                 definition,
                 mode,
                 provider_filter,

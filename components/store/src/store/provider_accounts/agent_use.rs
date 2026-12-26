@@ -2,7 +2,7 @@
 //!
 //! The Controller evaluates this at admission, never in prompts. The rule is
 //! pure so every entry point resolves it identically.
-use cowboy_provider_sdk::{
+pub(super) use cowboy_provider_sdk::{
     ProviderManifest,
     backend::{BackendMethod, CredentialKind, Custody},
 };

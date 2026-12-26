@@ -194,7 +194,8 @@ impl Queue {
     /// The jobs of the last [`Next::Commit`] have their answer.
     fn committed(&self, jobs: Committed) {
         let mut waiting = self.waiting.lock();
-        let more = !waiting.urgent.is_empty() || !waiting.background.is_empty();
+        let more =
+            waiting.now.is_some() || !waiting.urgent.is_empty() || !waiting.background.is_empty();
         waiting.progress.committed(jobs, more);
     }
 

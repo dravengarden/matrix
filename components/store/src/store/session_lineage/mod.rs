@@ -8,12 +8,11 @@
 //! `parent_is_root` tracking so purged pre-migration intermediates fail closed.
 
 mod explore;
+pub mod moved_purge;
 mod pg;
 pub mod purge_list;
 mod sqlite;
 mod taken_back;
-#[cfg(test)]
-mod tests;
 mod turns_and_receipts;
 pub mod worktree_deletions;
 

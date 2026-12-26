@@ -25,13 +25,32 @@ use crate::session_rows::Gate as SessionGate;
 use crate::store::fixtures::leave_one_connection;
 use crate::store::preferences::faults::{KILL_AT, failing_at};
 
+use super::super::clock::drive;
+
+// One directory, Machine and succession of real Controller lifetimes per
+// test. The runner schedules independent crash points, never their restarts.
+macro_rules! session_cases {
+    ($name:ident, $check:ident, $($case:ident => ($($arg:expr),*)),+ $(,)?) => {
+        mod $name {
+            $(
+                #[test]
+                fn $case() {
+                    super::$check($($arg),*);
+                }
+            )+
+        }
+    };
+}
+
 mod beginnings;
 mod births;
+mod disabled_account;
 mod held;
 mod held_change;
 mod prompts;
 mod restored;
 mod settled;
+mod trash_marks;
 mod unreadable;
 mod widgets;
 
@@ -402,60 +421,80 @@ fn in_pairs<T: Send>(cases: impl IntoIterator<Item = T>, run: impl Fn(T) + Sync)
     }
 }
 
-/// Whatever step a kill hits, one side has the session with everything in it,
-/// nothing is sent, and the same move works afterwards.
-#[test]
-fn a_kill_at_any_step_of_a_move_leaves_a_whole_session() {
-    // The step, and whether the actor has the session after it.
-    let there = [
-        ("after the session mark", false),
-        ("after the session commit", true),
-    ];
-    let back = [
-        ("after the session export", true),
-        ("after the return mark", true),
-        ("after the return commit", false),
-    ];
-    let steps = there.map(|step| ("home", step)).into_iter();
-    let steps = steps.chain(back.map(|step| ("main", step)));
-    in_pairs(steps, |(to, (point, actor))| {
-        let directory = tempfile::tempdir().unwrap();
-        let (dir, machine) = (directory.path(), Machine::default());
-        process(seeded(dir, &machine));
-        process(prepared(dir, &machine, true));
-        if to == "main" {
-            process(async {
-                let controller = runs(dir, &machine).await;
-                shifts(&controller, dir, "home").await;
-                controller.end(End::Release).await;
-            });
-        }
-        gone(dir);
-        killed(dir, to, point);
-        for start in 0..2 {
-            gone(dir);
-            process(async {
-                let controller = runs(dir, &machine).await;
-                let hub = controller.hub();
-                let case = format!("{to}, {point}, start {start}");
-                assert_eq!(hub.is_actor_session(MOVED), actor, "{case}");
-                assert!(!hub.is_left_out(MOVED), "{case}");
-                assert_eq!(items(&controller), waiting(), "{case}");
-                nothing_leaves(&machine, 0).await;
-                controller.end(End::Crash).await;
-            });
-        }
-        gone(dir);
+// Whatever step a kill hits, one side has the session with everything in it,
+// nothing is sent, and the same move works afterwards.
+mod a_kill_at_any_step_of_a_move_leaves_a_whole_session {
+    #[test]
+    fn after_the_session_mark() {
+        super::check_move("home", "after the session mark", false);
+    }
+
+    #[test]
+    fn after_the_session_commit() {
+        super::check_move("home", "after the session commit", true);
+    }
+
+    #[test]
+    fn after_the_session_export() {
+        super::check_move("main", "after the session export", true);
+    }
+
+    #[test]
+    fn after_the_return_mark() {
+        super::check_move("main", "after the return mark", true);
+    }
+
+    #[test]
+    fn after_the_return_commit() {
+        super::check_move("main", "after the return commit", false);
+    }
+}
+
+fn check_move(to: &str, point: &str, actor: bool) {
+    let directory = tempfile::tempdir().unwrap();
+    let (dir, machine) = (directory.path(), Machine::default());
+    process(seeded(dir, &machine));
+    process(prepared(dir, &machine, true));
+    if to == "main" {
         process(async {
             let controller = runs(dir, &machine).await;
-            let other = if actor { "main" } else { "home" };
-            shifts(&controller, dir, other).await;
-            assert_eq!(items(&controller), waiting());
-            nothing_leaves(&machine, 0).await;
+            shifts(&controller, dir, "home").await;
             controller.end(End::Release).await;
         });
+    }
+    gone(dir);
+    killed(dir, to, point);
+    for start in 0..2 {
         gone(dir);
+        observed_process(async {
+            let controller = runs(dir, &machine).await;
+            let hub = controller.hub();
+            let case = format!("{to}, {point}, start {start}");
+            assert_eq!(hub.is_actor_session(MOVED), actor, "{case}");
+            assert!(!hub.is_left_out(MOVED), "{case}");
+            assert_eq!(items(&controller), waiting(), "{case}");
+            drive(nothing_leaves(&machine, 0)).await;
+            assert!(
+                machine.after_actor_drive().await.is_empty(),
+                "{case}: late send"
+            );
+            controller.end(End::Crash).await;
+        });
+    }
+    gone(dir);
+    observed_process(async {
+        let controller = runs(dir, &machine).await;
+        let other = if actor { "main" } else { "home" };
+        shifts(&controller, dir, other).await;
+        assert_eq!(items(&controller), waiting());
+        drive(nothing_leaves(&machine, 0)).await;
+        assert!(
+            machine.after_actor_drive().await.is_empty(),
+            "sent after move"
+        );
+        controller.end(End::Release).await;
     });
+    gone(dir);
 }
 
 /// Ask for the draft as a client does. Whether it has moved.
@@ -663,7 +702,9 @@ fn a_session_in_the_trash_moves_restarts_and_comes_back_without_a_send() {
         session_trash::trash(controller.state(), &owner(), &[], &gone)
             .await
             .unwrap();
+        assert!(trash_marks::deliberate(&controller));
         shifts(&controller, dir, "home").await;
+        assert!(trash_marks::deliberate(&controller));
         assert!(hub.is_actor_session(MOVED) && hub.session_is_trashed(MOVED));
         assert!(scheduled(&controller));
         controller.end(End::Crash).await;
@@ -677,6 +718,7 @@ fn a_session_in_the_trash_moves_restarts_and_comes_back_without_a_send() {
             let controller = runs(dir, &machine).await;
             let hub = controller.hub();
             assert!(hub.is_actor_session(MOVED) && hub.session_is_trashed(MOVED));
+            assert!(trash_marks::deliberate(&controller));
             until("it is kept", async || !scheduled(&controller)).await;
             assert_eq!(items(&controller), kept);
             nothing_leaves(&machine, 0).await;
@@ -703,6 +745,7 @@ fn a_session_in_the_trash_moves_restarts_and_comes_back_without_a_send() {
             .unwrap();
         shifts(&controller, dir, "main").await;
         assert!(!hub.is_actor_session(MOVED) && hub.session_is_trashed(MOVED));
+        assert!(trash_marks::deliberate(&controller));
         assert_eq!(items(&controller), kept);
         assert!(!scheduled(&controller));
         nothing_leaves(&machine, 0).await;

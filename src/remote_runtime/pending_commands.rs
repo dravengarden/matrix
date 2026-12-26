@@ -4,7 +4,7 @@
 //! ensures removal (`remove`, `retain`, `clear`, `drain_commands`) frees its
 //! version entry automatically with zero leak and zero lock-order overhead.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Index;
 
 use crate::runtime_wire::CoreCommand;
@@ -13,6 +13,8 @@ use crate::runtime_wire::CoreCommand;
 pub(in crate::remote_runtime) struct PendingCommands {
     next_version: u64,
     entries: HashMap<String, (u64, CoreCommand)>,
+    /// The notices whose worker was replaced before the Machine answered.
+    superseded: HashSet<String>,
 }
 
 impl PendingCommands {
@@ -74,6 +76,23 @@ impl PendingCommands {
 
     pub(in crate::remote_runtime) fn contains_key(&self, key: &str) -> bool {
         self.entries.contains_key(key)
+    }
+
+    pub(in crate::remote_runtime) fn note_superseded(
+        &mut self,
+        is_superseded: impl Fn(&str, &CoreCommand) -> bool,
+    ) {
+        let entries = &self.entries;
+        self.superseded.retain(|key| entries.contains_key(key));
+        for (key, (_, command)) in entries {
+            if is_superseded(key, command) {
+                self.superseded.insert(key.clone());
+            }
+        }
+    }
+
+    pub(in crate::remote_runtime) fn was_superseded(&self, key: &str) -> bool {
+        self.superseded.contains(key)
     }
 
     pub(in crate::remote_runtime) fn is_empty(&self) -> bool {

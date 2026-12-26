@@ -64,7 +64,7 @@ impl Store {
     /// Give it the open ledger. Until then nobody knows the agents of a session with a
     /// mark.
     pub fn connect_moved_agents(&self, ledger: &Ledger) {
-        let _ = self.moved.sessions.ledger.set(ledger.clone());
+        let _ = self.moved.sessions.agents_ledger.set(ledger.clone());
     }
 
     /// Whoever decides by them calls it in his transaction, after he has taken the lock of
@@ -81,7 +81,7 @@ impl Store {
         }
         let marked = known.iter().filter(|(.., mark)| mark.is_some());
         let marked: BTreeSet<_> = marked.map(|(id, ..)| id.clone()).collect();
-        let read = match self.moved.sessions.ledger.get().cloned() {
+        let read = match self.moved.sessions.agents_ledger.get().cloned() {
             Some(ledger) => spawn_blocking(move || read(&ledger, known))
                 .await
                 .map_err(Into::into)

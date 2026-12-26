@@ -11,7 +11,8 @@
 use crate::provider_account::ProviderAccountId;
 use crate::store::Store;
 use crate::store::observed_sql as sql;
-use crate::store::provider_accounts::{Receipt, Registry};
+use crate::store::provider_accounts::Receipt;
+use crate::store::provider_accounts::registry_rows::{RegistryRow, RegistryRows as _};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -120,9 +121,12 @@ impl Store {
     ) -> Result<Evidence> {
         Ok({
             let mut tx = sql::begin(&self.sqlite().pool).await?;
-            let locked = sqlite_observe::query_origin("provider_accounts::account_removals", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
-            .bind(owner).execute(&mut *tx)).await?;
-            ensure!(locked.rows_affected() == 1, "account_unavailable");
+            let locked = sqlite_observe::query_origin(
+                "provider_accounts::account_removals",
+                tx.lock_registry(owner),
+            )
+            .await?;
+            ensure!(locked, "account_unavailable");
             let value: String = sql::query_scalar("SELECT result FROM provider_account_operations WHERE owner_user_id=$1 AND operation_id=$2")
             .bind(owner).bind(revocation).fetch_one(&mut *tx).await?;
             let mut receipt: Receipt = serde_json::from_str(&value)?;
@@ -181,13 +185,7 @@ impl Store {
                     "machine_enrollment_changed"
                 );
             }
-            let value: String = sql::query_scalar(
-                "SELECT value FROM provider_account_registries WHERE owner_user_id=$1",
-            )
-            .bind(owner)
-            .fetch_one(&mut *tx)
-            .await?;
-            let registry: Registry = serde_json::from_str(&value)?;
+            let registry = RegistryRow::found(tx.registry_row(owner).await?)?.registry()?;
             ensure!(
                 registry
                     .accounts

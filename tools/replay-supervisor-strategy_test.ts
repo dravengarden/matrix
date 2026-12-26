@@ -1,9 +1,9 @@
 import { test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { assert, assertEquals } from "./test-assert.ts";
+import { assert, assertEquals, assertThrows } from "./test-assert.ts";
 import { extractHawkQuotaWindows, runOfflineReplay } from "./replay-supervisor-strategy.ts";
 
 test("offline replay extracts deduplicated quota windows from a read-only SQLite copy and enforces R0 gates", () => {
@@ -12,7 +12,11 @@ test("offline replay extracts deduplicated quota windows from a read-only SQLite
   try {
     const db = new Database(dbPath);
     db.run(
-      `CREATE TABLE sessions (id TEXT PRIMARY KEY, provider TEXT, last_usage TEXT);
+      `CREATE TABLE _sqlx_migrations(version INTEGER, success INTEGER);
+       INSERT INTO _sqlx_migrations VALUES (123,1);
+       CREATE TABLE agent_api_operations(owner_user_id TEXT);
+       CREATE TABLE settings(key TEXT);
+       CREATE TABLE sessions (id TEXT PRIMARY KEY, provider TEXT, last_usage TEXT);
        CREATE TABLE runtime_incidents (
          id TEXT PRIMARY KEY, occurred_at_ms INTEGER, recovered_at_ms INTEGER,
          classification TEXT, summary TEXT, session_id TEXT
@@ -45,6 +49,7 @@ test("offline replay extracts deduplicated quota windows from a read-only SQLite
     );
     db.close();
 
+    const before = readFileSync(dbPath);
     const windows = extractHawkQuotaWindows(dbPath);
     assertEquals(windows.length, 2);
     assertEquals(windows[0]!.providerId, "antigravity");
@@ -67,6 +72,25 @@ test("offline replay extracts deduplicated quota windows from a read-only SQLite
     assert(!wire.includes("sess-r0"));
     assert(!wire.includes("acct-ag-1"));
     assert(!wire.includes("acct-codex-1"));
+
+    assertEquals(readFileSync(dbPath), before);
+    const other = join(dir, "other.sqlite");
+    for (const change of [
+      "INSERT INTO agent_api_operations VALUES ('matrix.moved')",
+      "INSERT INTO settings VALUES ('transcript_ledger:session:deleted')",
+      "UPDATE _sqlx_migrations SET version=124",
+      "DROP TABLE _sqlx_migrations",
+    ]) {
+      copyFileSync(dbPath, other);
+      const fixture = new Database(other);
+      try {
+        fixture.run(change);
+      } finally {
+        fixture.close();
+      }
+      assertThrows(() => runOfflineReplay(other), Error, "pre-ledger snapshot");
+    }
+    assertThrows(() => runOfflineReplay(join(dir, "missing.sqlite")), Error, "pre-ledger snapshot");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
