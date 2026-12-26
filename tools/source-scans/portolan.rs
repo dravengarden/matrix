@@ -7,8 +7,8 @@ use std::{collections::BTreeSet, fs};
 fn code(mut sql: &str) -> String {
     let mut out = String::new();
     while let Some(first) = sql.chars().next() {
-        let end = if sql.starts_with("/*") {
-            sql[2..].find("*/").map(|at| at + 4)
+        let end = if let Some(comment) = sql.strip_prefix("/*") {
+            comment.find("*/").map(|at| at + 4)
         } else if sql.starts_with("--") {
             Some(sql.find('\n').unwrap_or(sql.len()))
         } else if first == '\'' {
