@@ -54,7 +54,7 @@ run)
     git -C "$work/tree" checkout -q --detach "$revision"
     # env!("CARGO_MANIFEST_DIR"), OUT_DIR and absolute dep-info must resolve
     # to this branch throughout compilation AND test execution.
-    exec bwrap --bind / / --bind "$work/tree" "$anchor" --chdir "$anchor" \
+    exec bwrap --bind / / --dev-bind /dev /dev --bind "$work/tree" "$anchor" --chdir "$anchor" \
         --setenv PWD "$anchor" -- "$@"
     ;;
 *) die 'expected save or run' ;;
