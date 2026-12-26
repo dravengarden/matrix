@@ -767,3 +767,88 @@ fn retirement_slot_survives_either_registry_choice() -> Result<()> {
         ]),
     )
 }
+
+#[tokio::test]
+async fn later_reset_survives_both_choices_without_a_revision_change() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (store, ledger) = start::<Tables>(dir.path()).await;
+    let key = share_key(OWNER, ID);
+    store
+        .execute_for_test(&format!(
+            "INSERT INTO provider_account_registries VALUES('{OWNER}',1,'{}')",
+            accounts(1, true, false)
+        ))
+        .await?;
+    store.execute_for_test(&format!(
+        "INSERT INTO provider_browser_shares VALUES('{OWNER}','{ID}','{}','test',1,1,NULL,NULL)",key.as_str()
+    )).await?;
+    store
+        .begin_share_reset(OWNER, (ID, 1), (MACHINE, 0), ("reset-a", 20))
+        .await?
+        .map_err(anyhow::Error::msg)?;
+    let main = Tables::read_main(&store).await?;
+    move_out::<Tables>(dir.path(), &store, &ledger).await;
+    let handle = Handle::acquire(&store).await?;
+    handle
+        .write(async { bail!("unexpected Main") }, |tx| {
+            assert_eq!(finish_reset::<Fake>(tx, OWNER, ID, "reset-a", false)?, None);
+            Ok(())
+        })
+        .await?;
+    handle
+        .write(async { bail!("unexpected Main") }, |tx| {
+            begin_profile_reset(tx, OWNER, (ID, 1), (MACHINE, 0), "reset-b", 30, |_| false)
+        })
+        .await?;
+    let home = handle
+        .read(async { bail!("unexpected Main") }, Tables::read)
+        .await?;
+    let table = "provider_browser_shares";
+    assert_eq!(
+        main["provider_account_registries"],
+        home["provider_account_registries"]
+    );
+    assert_eq!(main[table][0][5], home[table][0][5]);
+    assert_ne!(main[table][0][7], home[table][0][7]);
+    for (selected, other) in [(&main, &home), (&home, &main)] {
+        let mut joined = selected.clone();
+        reconcile_owners(&mut joined, other, &BTreeSet::new())?;
+        assert_eq!(joined[table], home[table]);
+        check_displaced(&main, &home, &joined)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn reset_ties_follow_owner_selection_and_unreadable_text_wins() -> Result<()> {
+    let table = "provider_browser_shares";
+    let snapshot_with = |operation: &str| -> Result<Rows> {
+        let mut rows = snapshot(OWNER, 1);
+        rows.get_mut(table).unwrap()[0][7] = json!(serde_json::to_string(&PendingReset {
+            operation_id: operation.into(),
+            machine_id: MACHINE.into(),
+            expected_profile_revision: 0,
+            started_ms: 20,
+            released: Vec::new(),
+        })?);
+        Ok(rows)
+    };
+    let main = snapshot_with("reset-a")?;
+    let mut home = snapshot_with("reset-b")?;
+    for (selected, other) in [(&main, &home), (&home, &main)] {
+        for replace in [BTreeSet::new(), BTreeSet::from([OWNER.to_owned()])] {
+            let mut joined = selected.clone();
+            reconcile_owners(&mut joined, other, &replace)?;
+            assert_eq!(&joined, if replace.is_empty() { selected } else { other });
+            check_displaced(&main, &home, &joined)?;
+        }
+    }
+    home.get_mut(table).unwrap()[0][7] = json!(" unreadable reset ");
+    for (selected, other) in [(&main, &home), (&home, &main)] {
+        let mut joined = selected.clone();
+        reconcile_owners(&mut joined, other, &BTreeSet::new())?;
+        assert_eq!(joined, home);
+        check_displaced(&main, &home, &joined)?;
+    }
+    Ok(())
+}
