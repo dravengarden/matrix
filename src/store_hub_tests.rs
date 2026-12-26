@@ -9,3 +9,4 @@ mod core_security;
 mod native_sessions;
 mod subagent_events;
 mod telemetry_bindings;
+mod transcript_reducer;
