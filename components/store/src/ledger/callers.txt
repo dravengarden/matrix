@@ -134,6 +134,9 @@ components/server-runtime/src/server/work_commands/tests.rs
 components/server-runtime/src/server/work_commands/tests/startup.rs
 components/server/src/server/session_marks_tests.rs
 components/store/src/file_origin_tests.rs
+components/store/src/home_start.rs
+components/store/src/home_start/recovery.rs
+components/store/src/home_start/tests.rs
 components/store/src/ledger_format_tests.rs
 components/store/src/lib.rs
 components/store/src/placement_record.rs
@@ -203,6 +206,8 @@ components/store/src/store/managed_calls/ledger/approval_reads.rs
 components/store/src/store/managed_calls/ledger/reads.rs
 components/store/src/store/managed_calls/ledger/tests.rs
 components/store/src/store/managed_calls/place.rs
+components/store/src/store/native_conversation_purges/children.rs
+components/store/src/store/native_conversation_purges/tests/ledger.rs
 components/store/src/store/notices/asked.rs
 components/store/src/store/notices/asked_tests.rs
 components/store/src/store/notices/handoffs.rs
@@ -224,6 +229,7 @@ components/store/src/store/preferences/rows.rs
 components/store/src/store/preferences/screen_records.rs
 components/store/src/store/preferences/source.rs
 components/store/src/store/provider_accounts/home.rs
+components/store/src/store/provider_accounts/home/settle/same_revision_tests.rs
 components/store/src/store/provider_accounts/revocation/moved_tests.rs
 components/store/src/store/quota_admission.rs
 components/store/src/store/quota_admission/tests.rs
@@ -231,6 +237,7 @@ components/store/src/store/runtime_incidents/ledger.rs
 components/store/src/store/runtime_incidents/tests.rs
 components/store/src/store/runtime_incidents/with_rows.rs
 components/store/src/store/session_lineage/moved_purge.rs
+components/store/src/store/session_lineage/moved_purge/birth.rs
 components/store/src/store/session_lineage/moved_purge_tests.rs
 components/store/src/store/session_lineage/purge_list.rs
 components/store/src/store/session_lineage/purge_list/reached.rs
