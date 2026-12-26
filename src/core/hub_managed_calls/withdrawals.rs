@@ -5,15 +5,31 @@ use super::types::{DeferredPendingFlush, affected_row_ids, apply_withdrawal_to_l
 use super::*;
 use crate::core::hub_queue::LateCancel;
 
+/// Whether the transcript has the prompt `cmid`.
+fn is_shown(s: &Session, cmid: &str) -> bool {
+    (s.dispatched_cmids.iter()).any(|seen| seen.cmid == cmid && seen.echoed)
+        || (s.log.iter())
+            .any(|entry| entry.cmid.as_deref() == Some(cmid) && is_user_message_chunk(entry))
+}
+
+/// Whether this notice no longer depends on `command`: it is queued, or claimed by another
+/// command, whose own end keeps it.
+fn is_elsewhere(s: &Session, claims: &NoticeClaims, key: &(String, String), command: &str) -> bool {
+    (s.queue.iter()).any(|row| row.cmid.as_deref() == Some(key.1.as_str()))
+        || (claims.active.get(key)).is_some_and(|(_, current)| current != command)
+}
+
 impl Hub {
     /// Preview parking one or more unacknowledged `call-notice:` prompts as
     /// plain drafts (`cmid: None`) with `execution_recovery_parked`, fence the
     /// session's pending snapshots, and enqueue the atomic FIFO
-    /// `StoreWrite::UpdatePending` UNDER `sessions.lock()`.
+    /// `StoreWrite::UpdatePending` UNDER `sessions.lock()`. Each prompt comes with its
+    /// command. One that the transcript shows, or that is queued, has left again or is a
+    /// draft since, gets no draft.
     pub fn preview_park_recovery_notices(
         &self,
         session_id: &str,
-        prompts: &[(String, Vec<serde_json::Value>, String)],
+        prompts: &[(String, String, Vec<serde_json::Value>, String)],
     ) -> Option<(PendingRecoveryPark, StoreAckRx)> {
         if prompts.is_empty() {
             return None;
@@ -24,7 +40,17 @@ impl Hub {
         let mut drafts = s.drafts.clone();
         let mut added_drafts = Vec::with_capacity(prompts.len());
         let mut settled_notices = Vec::with_capacity(prompts.len());
-        for (text, content, cid) in prompts {
+        for (command, text, content, cid) in prompts {
+            let key = (session_id.to_owned(), cid.clone());
+            // Its wait for an answer may have ended while this waited for its turn.
+            let kept = (self.inner.lost_drafts.lock().get(&key))
+                .is_some_and(|made| s.drafts.iter().any(|draft| draft.id == made.id));
+            if kept
+                || is_shown(s, cid)
+                || is_elsewhere(s, &self.inner.notice_claims.lock(), &key, command)
+            {
+                continue;
+            }
             let draft = QueuedMessage {
                 id: self.next_qid(),
                 text: text.clone(),
@@ -523,11 +549,24 @@ impl Hub {
         content: Vec<serde_json::Value>,
         cmid: Option<String>,
     ) {
+        self.park_dispatched_draft(session_id, text, content, cmid, None);
+    }
+
+    /// The same for the prompt of `command`. False when no draft is needed: the
+    /// transcript shows this notice, or it is back in the queue or has left again since.
+    pub(crate) fn park_dispatched_draft(
+        &self,
+        session_id: &str,
+        text: String,
+        content: Vec<serde_json::Value>,
+        cmid: Option<String>,
+        command: Option<&str>,
+    ) -> bool {
         if let Some(id) = cmid.as_deref() {
             let reason = "nobody knows whether the prompt reached the agent".to_owned();
             let end = ActorPromptEnd::Unconfirmed { reason };
             if self.end_actor_prompt(session_id, Of::Message(id, None), end) {
-                return;
+                return true;
             }
         }
         let Some(notice_cid) = cmid
@@ -551,16 +590,25 @@ impl Hub {
             if let Some(cmid) = cmid.filter(|cmid| self.forget_cancel(session_id, cmid)) {
                 self.report_uncertain_cancel(session_id, &cmid);
             }
-            return;
+            return true;
         };
         {
             let mut sessions = self.inner.sessions.lock();
             let Some(s) = sessions.get_mut(session_id) else {
-                return;
+                return true;
             };
-            let id = self.next_qid();
-            s.drafts.push(QueuedMessage {
-                id,
+            let mut claims = self.inner.notice_claims.lock();
+            let key = (session_id.to_owned(), notice_cid.clone());
+            if is_shown(s, &notice_cid)
+                || command.is_some_and(|command| {
+                    // On its way into the queue or to the owner.
+                    claims.withdrawing.contains(&key) || is_elsewhere(s, &claims, &key, command)
+                })
+            {
+                return false;
+            }
+            let draft = QueuedMessage {
+                id: self.next_qid(),
                 text,
                 content,
                 cmid: None,
@@ -568,9 +616,9 @@ impl Hub {
                 origin: Some(crate::prompt_origin::DeliveryOrigin::cowboy("managed_call")),
                 initiator: None,
                 explicit: None,
-            });
-            let mut claims = self.inner.notice_claims.lock();
-            let key = (session_id.to_owned(), notice_cid.clone());
+            };
+            self.note_lost_draft(session_id, s, &notice_cid, &draft, false);
+            s.drafts.push(draft);
             claims.active.remove(&key);
             claims.pending_releases.remove(&key);
         }
@@ -579,6 +627,7 @@ impl Hub {
             vec![(notice_cid, "execution_recovery_parked".to_owned())],
             Vec::new(),
         );
+        true
     }
 
     /// The browser parks a timed-out send using the deterministic draft cmid
@@ -667,10 +716,7 @@ impl Hub {
                 // A late client timeout cannot create a draft of an already
                 // accepted queue row or echoed prompt. Confirm both operations
                 // so even a missed original receipt stops local recovery.
-                if s.dispatched_cmids.iter().any(|p| p.cmid == cid && p.echoed)
-                    || s.log
-                        .iter()
-                        .any(|env| env.cmid.as_deref() == Some(cid) && is_user_message_chunk(env))
+                if is_shown(s, cid)
                     || (client_park
                         && s.queue
                             .iter()
