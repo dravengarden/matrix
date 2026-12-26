@@ -303,7 +303,7 @@ fn saved_view(
                     .is_ok_and(|admission| admission.current(policies, hub).is_ok())
             })
     });
-    let launch_prepared = policy_current && hub.resolve_mcp_launch(meta).is_ok();
+    let launch_prepared = policy_current && hub.mcp_launch().resolve(meta).is_ok();
     json!({"schema":1,"epoch":stored.as_ref().map(|s| &s.epoch),"policy_current":policy_current,"launch_prepared":launch_prepared,
         "bindings":stored.as_ref().map_or(&[][..], |s| s.bindings.as_slice()),
         "apps":stored.as_ref().map(|s| s.apps.clone()).unwrap_or_default(),
@@ -450,7 +450,7 @@ pub fn launch_mcp(
     if stored.bindings.is_empty() {
         return Ok(None);
     }
-    hub.resolve_mcp_launch(session).map(Some)
+    hub.mcp_launch().resolve(session).map(Some)
 }
 
 #[cfg(test)]

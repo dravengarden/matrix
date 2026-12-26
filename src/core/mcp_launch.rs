@@ -1,20 +1,27 @@
-//! A Controller-owned resolver shared by supervisor and runtime delivery.
-use super::{Hub, SessionMeta};
+//! Controller-local MCP launch preparation shared by supervisor and runtime delivery.
+use super::SessionMeta;
 use crate::mcp_binding::NativeLaunchPlan;
+use parking_lot::Mutex;
 use std::sync::Arc;
 
-pub type Resolver = dyn Fn(&SessionMeta) -> anyhow::Result<Box<NativeLaunchPlan>> + Send + Sync;
+type Resolver = dyn Fn(&SessionMeta) -> anyhow::Result<Box<NativeLaunchPlan>> + Send + Sync;
 
-impl Hub {
-    pub fn set_mcp_launch_resolver(&self, resolver: Arc<Resolver>) {
-        *self.inner.mcp_launch.lock() = Some(resolver);
+/// Clones share the installed callback. Each Controller starts with an empty service.
+#[derive(Clone, Default)]
+pub struct McpLaunchResolver {
+    current: Arc<Mutex<Option<Arc<Resolver>>>>,
+}
+
+impl McpLaunchResolver {
+    pub fn install(&self, resolver: Arc<Resolver>) {
+        *self.current.lock() = Some(resolver);
     }
 
-    pub fn resolve_mcp_launch(
-        &self,
-        session: &SessionMeta,
-    ) -> anyhow::Result<Box<NativeLaunchPlan>> {
-        let resolver = self.inner.mcp_launch.lock().clone().ok_or_else(|| {
+    /// # Errors
+    /// Returns the preparation error unchanged, or refuses until installation.
+    pub fn resolve(&self, session: &SessionMeta) -> anyhow::Result<Box<NativeLaunchPlan>> {
+        // Snapshot the callback and release the lock before consulting Controller state.
+        let resolver = self.current.lock().clone().ok_or_else(|| {
             anyhow::anyhow!("MCP launch preparation is not ready for this session")
         })?;
         resolver(session)

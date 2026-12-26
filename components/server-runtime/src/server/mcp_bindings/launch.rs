@@ -385,7 +385,7 @@ mod recovery;
 pub fn start(state: &Arc<AppState>) {
     recovery::start(state);
     let weak = Arc::downgrade(state);
-    state.hub.set_mcp_launch_resolver(Arc::new(move |meta| {
+    state.hub.mcp_launch().install(Arc::new(move |meta| {
         let state = weak.upgrade().context("Controller is stopping")?;
         state
             .extensions

@@ -434,7 +434,7 @@ async fn controller_hook_delivers_owned_plan_and_refuses_connection_replacement(
     result.unwrap();
     let weak = Arc::downgrade(&f);
     let owners = Arc::downgrade(&launches);
-    f.hub.set_mcp_launch_resolver(Arc::new(move |meta| {
+    f.hub.mcp_launch().install(Arc::new(move |meta| {
         let f = weak.upgrade().context("fixture stopped")?;
         owners
             .upgrade()
@@ -471,7 +471,7 @@ async fn fresh_supervisor_launch_carries_the_owned_plan_and_extensions() {
     .unwrap();
     let weak = Arc::downgrade(&f);
     let owners = Arc::downgrade(&launches);
-    f.hub.set_mcp_launch_resolver(Arc::new(move |meta| {
+    f.hub.mcp_launch().install(Arc::new(move |meta| {
         let f = weak.upgrade().context("fixture stopped")?;
         owners
             .upgrade()
@@ -635,4 +635,77 @@ async fn grant_epoch_requires_exact_authority_and_never_survives_revocation() {
             .grant_epoch_context(&context, &f.meta, &authority)
             .is_none()
     );
+}
+
+#[tokio::test]
+async fn resolver_is_local_and_passes_through_the_selected_plan_and_errors() {
+    use crate::core::McpLaunchResolver;
+
+    let (_, meta, _, _, _root) = fixture().await;
+    let service = McpLaunchResolver::default();
+    let caller = service.clone();
+    let separate = McpLaunchResolver::default();
+    let expected = crate::mcp_binding::NativeLaunchPlan {
+        schema: 1,
+        command: LOCAL_CLI.into(),
+        bindings: vec![],
+    };
+    let plan = expected.clone();
+    let id = meta.id.clone();
+    service.install(Arc::new(move |session| {
+        assert_eq!(session.id, id);
+        Ok(Box::new(plan.clone()))
+    }));
+    assert_eq!(*caller.resolve(&meta).unwrap(), expected);
+    assert_eq!(
+        separate.resolve(&meta).unwrap_err().to_string(),
+        "MCP launch preparation is not ready for this session"
+    );
+    service.install(Arc::new(|_| anyhow::bail!("Controller is stopping")));
+    assert_eq!(
+        caller.resolve(&meta).unwrap_err().to_string(),
+        "Controller is stopping"
+    );
+}
+
+#[tokio::test]
+async fn resolver_runs_only_for_current_views_and_configured_launches() {
+    use super::super::{launch_mcp, view};
+
+    let (hub, meta, policies, store, _root) = fixture().await;
+    let (record, calls) = std::sync::mpsc::channel();
+    hub.mcp_launch().install(Arc::new(move |_| {
+        record.send(()).unwrap();
+        anyhow::bail!("private fixture detail")
+    }));
+    assert!(launch_mcp(&hub, &meta).unwrap().is_none());
+    assert_eq!(view(&policies, &hub, &meta)["launch_prepared"], false);
+    assert!(calls.try_recv().is_err());
+
+    let stored = policies
+        .replace(&hub, &store, &meta, update(None, vec![binding()]))
+        .await
+        .unwrap();
+    let current = view(&policies, &hub, &meta);
+    assert_eq!(current["policy_current"], true);
+    assert_eq!(current["launch_prepared"], false);
+    assert!(!current.to_string().contains("private fixture detail"));
+    calls.try_recv().unwrap();
+    assert_eq!(
+        launch_mcp(&hub, &meta).unwrap_err().to_string(),
+        "private fixture detail"
+    );
+    calls.try_recv().unwrap();
+
+    policies
+        .replace(&hub, &store, &meta, update(Some(stored.epoch), vec![]))
+        .await
+        .unwrap();
+    assert!(launch_mcp(&hub, &meta).unwrap().is_none());
+    hub.load_settings(vec![(super::super::key(&meta.id), json!({"bindings":[]}))]);
+    assert_eq!(
+        launch_mcp(&hub, &meta).unwrap_err().to_string(),
+        "invalid stored MCP policy"
+    );
+    assert!(calls.try_recv().is_err());
 }
