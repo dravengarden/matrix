@@ -6,7 +6,7 @@
 
 use super::transcripts::{MovedAnchor, Row};
 use super::{
-    PostgresStorage, SqliteStorage, StorageBackend, Store,
+    SqliteStorage, StorageBackend, Store,
     ledger_place::from_place,
     managed_calls::ledger::{CallTables, reads},
 };
@@ -26,10 +26,7 @@ const ANCHOR_PAGE_ROWS: usize = 500;
 
 macro_rules! dispatch {
     ($store:expr, $method:ident($($arg:expr),* $(,)?)) => {
-        match &$store.backend {
-            StorageBackend::Postgres(db) => db.$method($($arg),*).await,
-            StorageBackend::Sqlite(db) => db.$method($($arg),*).await,
-        }
+        $store.sqlite().$method($($arg),*).await
     };
 }
 
@@ -347,218 +344,229 @@ impl Store {
     }
 }
 
-macro_rules! implementation {
-    ($backend:ty, $subagent_rows_filter:literal, $begin:literal) => {
-        impl $backend {
-            async fn transcript_anchor(&self, session_id: &str, key: &str) -> Result<Option<u64>> {
-                let seq: Option<i64> = sql::query_scalar(
-                    "SELECT seq FROM transcript_anchors WHERE session_id = $1 AND anchor_key = $2",
-                )
-                .bind(session_id)
-                .bind(key)
-                .fetch_optional(&self.pool)
-                .await
-                .context("SELECT transcript anchor")?;
-                Ok(seq.and_then(|seq| u64::try_from(seq).ok()))
-            }
+impl SqliteStorage {
+    async fn transcript_anchor(&self, session_id: &str, key: &str) -> Result<Option<u64>> {
+        let seq: Option<i64> = sql::query_scalar(
+            "SELECT seq FROM transcript_anchors WHERE session_id = $1 AND anchor_key = $2",
+        )
+        .bind(session_id)
+        .bind(key)
+        .fetch_optional(&self.pool)
+        .await
+        .context("SELECT transcript anchor")?;
+        Ok(seq.and_then(|seq| u64::try_from(seq).ok()))
+    }
 
-            /// The old anchors of a session with a mark no longer count.
-            async fn recent_transcript_anchors(
-                &self,
-                limit: usize,
-            ) -> Result<Vec<(i64, AnchorWrite)>> {
-                let rows: Vec<(i64, String, String, i64)> = sql::query_as(
-                    "SELECT a.created_at_ms, a.session_id, a.anchor_key, a.seq FROM transcript_anchors a \
+    /// The old anchors of a session with a mark no longer count.
+    async fn recent_transcript_anchors(&self, limit: usize) -> Result<Vec<(i64, AnchorWrite)>> {
+        let rows: Vec<(i64, String, String, i64)> = sql::query_as(
+            "SELECT a.created_at_ms, a.session_id, a.anchor_key, a.seq FROM transcript_anchors a \
                      WHERE a.anchor_key <> $1 AND NOT EXISTS (SELECT 1 FROM settings \
                        WHERE key = 'transcript_ledger:session:' || a.session_id) \
                      ORDER BY a.created_at_ms DESC LIMIT $2",
-                )
-                .bind(BACKFILL_SENTINEL)
-                .bind(i64::try_from(limit).unwrap_or(i64::MAX))
-                .fetch_all(&self.pool)
-                .await
-                .context("SELECT recent transcript anchors")?;
-                Ok(rows
-                    .into_iter()
-                    .filter_map(|(at_ms, session_id, key, seq)| {
-                        let seq = u64::try_from(seq).ok()?;
-                        Some((at_ms, AnchorWrite { session_id, key, seq, rebase: false }))
-                    })
-                    .collect())
-            }
-
-            async fn backfill_subagent_anchors(&self, session_id: &str) -> Result<Option<usize>> {
-                // Reads before it writes: a SQLite snapshot upgraded after another
-                // commit fails at once, whatever the busy timeout says.
-                let mut tx = sql::labeled_begin(&self.pool, $begin, "transcript_anchors::backfill_subagent_anchors").await.context("begin anchor backfill")?;
-                let done: bool = sql::query_scalar(
-                    "SELECT EXISTS(SELECT 1 FROM transcript_anchors WHERE session_id = $1 AND anchor_key = $2)",
-                )
-                .bind(session_id)
-                .bind(BACKFILL_SENTINEL)
-                .fetch_one(&mut *tx)
-                .await
-                .context("SELECT anchor backfill sentinel")?;
-                if done {
-                    return Ok(None);
-                }
-                let exists: bool = sql::query_scalar("SELECT EXISTS(SELECT 1 FROM sessions WHERE id = $1)")
-                    .bind(session_id)
-                    .fetch_one(&mut *tx)
-                    .await?;
-                if !exists {
-                    return Ok(Some(0));
-                }
-                let rows: Vec<(i64, serde_json::Value)> = sql::query_as(concat!(
-                    "SELECT seq, payload FROM events WHERE session_id = $1 AND ",
-                    $subagent_rows_filter, " ORDER BY seq"
+        )
+        .bind(BACKFILL_SENTINEL)
+        .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+        .fetch_all(&self.pool)
+        .await
+        .context("SELECT recent transcript anchors")?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(at_ms, session_id, key, seq)| {
+                let seq = u64::try_from(seq).ok()?;
+                Some((
+                    at_ms,
+                    AnchorWrite {
+                        session_id,
+                        key,
+                        seq,
+                        rebase: false,
+                    },
                 ))
-                .bind(session_id)
-                .bind(SUBAGENT_UPDATE)
-                .fetch_all(&mut *tx)
-                .await
-                .context("SELECT legacy subagent rows")?;
-                // child -> (earliest seq, seq of the newest snapshot, its order)
-                let mut children: BTreeMap<String, (i64, i64, (u64, u64))> = BTreeMap::new();
-                for (seq, payload) in &rows {
-                    let Some(update) = payload.get("update") else { continue };
-                    let Some(child) = update
-                        .get("sessionId")
-                        .and_then(serde_json::Value::as_str)
-                        .filter(|child| crate::transcript_anchors::valid_id(child))
-                    else {
-                        continue;
-                    };
-                    let order = snapshot_order(update);
-                    children
-                        .entry(child.to_owned())
-                        .and_modify(|(_, newest, best)| {
-                            if order >= *best {
-                                *newest = *seq;
-                                *best = order;
-                            }
-                        })
-                        .or_insert((*seq, *seq, order));
-                }
-                let created = now_ms();
-                let mut found = 0;
-                for (child, (anchor, newest, _)) in children {
-                    let inserted = sql::query(
-                        "INSERT INTO transcript_anchors(session_id, anchor_key, seq, created_at_ms, agent_no) \
-                         VALUES ($1, $2, $3, $4, COALESCE((SELECT agent_no FROM session_agent_segments WHERE session_id=$1 AND start_seq<=$3 ORDER BY start_seq DESC LIMIT 1),1)) ON CONFLICT(session_id, anchor_key) DO NOTHING",
-                    )
-                    .bind(session_id)
-                    .bind(format!("{SUBAGENT_PREFIX}{child}"))
-                    .bind(anchor)
-                    .bind(created)
-                    .execute(&mut *tx)
-                    .await
-                    .context("INSERT backfilled anchor")?;
-                    if inserted.rows_affected() != 1 {
-                        continue;
+            })
+            .collect())
+    }
+
+    async fn backfill_subagent_anchors(&self, session_id: &str) -> Result<Option<usize>> {
+        // Reads before it writes: a SQLite snapshot upgraded after another
+        // commit fails at once, whatever the busy timeout says.
+        let mut tx = sql::labeled_begin(
+            &self.pool,
+            "BEGIN IMMEDIATE",
+            "transcript_anchors::backfill_subagent_anchors",
+        )
+        .await
+        .context("begin anchor backfill")?;
+        let done: bool = sql::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM transcript_anchors WHERE session_id = $1 AND anchor_key = $2)",
+        )
+        .bind(session_id)
+        .bind(BACKFILL_SENTINEL)
+        .fetch_one(&mut *tx)
+        .await
+        .context("SELECT anchor backfill sentinel")?;
+        if done {
+            return Ok(None);
+        }
+        let exists: bool = sql::query_scalar("SELECT EXISTS(SELECT 1 FROM sessions WHERE id = $1)")
+            .bind(session_id)
+            .fetch_one(&mut *tx)
+            .await?;
+        if !exists {
+            return Ok(Some(0));
+        }
+        let rows: Vec<(i64, serde_json::Value)> = sql::query_as(
+            "SELECT seq, payload FROM events WHERE session_id = $1 AND \
+            json_extract(payload, '$.update.sessionUpdate') = $2 ORDER BY seq",
+        )
+        .bind(session_id)
+        .bind(SUBAGENT_UPDATE)
+        .fetch_all(&mut *tx)
+        .await
+        .context("SELECT legacy subagent rows")?;
+        // child -> (earliest seq, seq of the newest snapshot, its order)
+        let mut children: BTreeMap<String, (i64, i64, (u64, u64))> = BTreeMap::new();
+        for (seq, payload) in &rows {
+            let Some(update) = payload.get("update") else {
+                continue;
+            };
+            let Some(child) = update
+                .get("sessionId")
+                .and_then(serde_json::Value::as_str)
+                .filter(|child| crate::transcript_anchors::valid_id(child))
+            else {
+                continue;
+            };
+            let order = snapshot_order(update);
+            children
+                .entry(child.to_owned())
+                .and_modify(|(_, newest, best)| {
+                    if order >= *best {
+                        *newest = *seq;
+                        *best = order;
                     }
-                    found += 1;
-                    if newest != anchor {
-                        sql::query(
-                            "UPDATE events SET payload = \
+                })
+                .or_insert((*seq, *seq, order));
+        }
+        let created = now_ms();
+        let mut found = 0;
+        for (child, (anchor, newest, _)) in children {
+            let inserted = sql::query(
+                "INSERT INTO transcript_anchors(session_id, anchor_key, seq, created_at_ms, agent_no) \
+                         VALUES ($1, $2, $3, $4, COALESCE((SELECT agent_no FROM session_agent_segments WHERE session_id=$1 AND start_seq<=$3 ORDER BY start_seq DESC LIMIT 1),1)) ON CONFLICT(session_id, anchor_key) DO NOTHING",
+            )
+            .bind(session_id)
+            .bind(format!("{SUBAGENT_PREFIX}{child}"))
+            .bind(anchor)
+            .bind(created)
+            .execute(&mut *tx)
+            .await
+            .context("INSERT backfilled anchor")?;
+            if inserted.rows_affected() != 1 {
+                continue;
+            }
+            found += 1;
+            if newest != anchor {
+                sql::query(
+                    "UPDATE events SET payload = \
                              (SELECT newest.payload FROM events newest \
                               WHERE newest.session_id = $1 AND newest.seq = $2) \
                              WHERE session_id = $1 AND seq = $3",
-                        )
-                        .bind(session_id)
-                        .bind(newest)
-                        .bind(anchor)
-                        .execute(&mut *tx)
-                        .await
-                        .context("UPDATE backfilled anchor row")?;
-                    }
-                }
-                sql::query(
-                    "INSERT INTO transcript_anchors(session_id, anchor_key, seq, created_at_ms) \
-                     VALUES ($1, $2, 0, $3) ON CONFLICT(session_id, anchor_key) DO NOTHING",
                 )
                 .bind(session_id)
-                .bind(BACKFILL_SENTINEL)
-                .bind(created)
+                .bind(newest)
+                .bind(anchor)
                 .execute(&mut *tx)
                 .await
-                .context("INSERT anchor backfill sentinel")?;
-                sql::commit(tx).await.context("commit anchor backfill")?;
-                Ok(Some(found))
+                .context("UPDATE backfilled anchor row")?;
             }
+        }
+        sql::query(
+            "INSERT INTO transcript_anchors(session_id, anchor_key, seq, created_at_ms) \
+                     VALUES ($1, $2, 0, $3) ON CONFLICT(session_id, anchor_key) DO NOTHING",
+        )
+        .bind(session_id)
+        .bind(BACKFILL_SENTINEL)
+        .bind(created)
+        .execute(&mut *tx)
+        .await
+        .context("INSERT anchor backfill sentinel")?;
+        sql::commit(tx).await.context("commit anchor backfill")?;
+        Ok(Some(found))
+    }
 
-            async fn subagent_anchor_page(
-                &self,
-                session_id: &str,
-                after: i64,
-                limit: usize,
-            ) -> Result<Vec<(String, i64, serde_json::Value)>> {
-                sql::query_as(
-                    "SELECT a.anchor_key, a.seq, e.payload FROM transcript_anchors a \
+    async fn subagent_anchor_page(
+        &self,
+        session_id: &str,
+        after: i64,
+        limit: usize,
+    ) -> Result<Vec<(String, i64, serde_json::Value)>> {
+        sql::query_as(
+            "SELECT a.anchor_key, a.seq, e.payload FROM transcript_anchors a \
                      JOIN events e ON e.session_id = a.session_id AND e.seq = a.seq \
                      WHERE a.session_id = $1 AND a.anchor_key LIKE $2 AND a.seq > $3 \
                      ORDER BY a.seq LIMIT $4",
-                )
-                .bind(session_id)
-                .bind(format!("{SUBAGENT_PREFIX}%"))
-                .bind(after)
-                .bind(i64::try_from(limit).unwrap_or(i64::MAX))
-                .fetch_all(&self.pool)
-                .await
-                .context("SELECT anchored subagent rows")
-            }
+        )
+        .bind(session_id)
+        .bind(format!("{SUBAGENT_PREFIX}%"))
+        .bind(after)
+        .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+        .fetch_all(&self.pool)
+        .await
+        .context("SELECT anchored subagent rows")
+    }
 
-            async fn subagent_anchor_row(
-                &self,
-                session_id: &str,
-                key: &str,
-            ) -> Result<Option<(i64, serde_json::Value)>> {
-                sql::query_as(
-                    "SELECT a.seq, e.payload FROM transcript_anchors a \
+    async fn subagent_anchor_row(
+        &self,
+        session_id: &str,
+        key: &str,
+    ) -> Result<Option<(i64, serde_json::Value)>> {
+        sql::query_as(
+            "SELECT a.seq, e.payload FROM transcript_anchors a \
                      JOIN events e ON e.session_id = a.session_id AND e.seq = a.seq \
                      WHERE a.session_id = $1 AND a.anchor_key = $2",
-                )
-                .bind(session_id)
-                .bind(key)
-                .fetch_optional(&self.pool)
-                .await
-                .context("SELECT anchored subagent row")
-            }
+        )
+        .bind(session_id)
+        .bind(key)
+        .fetch_optional(&self.pool)
+        .await
+        .context("SELECT anchored subagent row")
+    }
 
-            async fn recent_subagent_snapshots(
-                &self,
-                limit: usize,
-            ) -> Result<Vec<(i64, String, String, i64, serde_json::Value)>> {
-                sql::query_as(
-                    "SELECT a.created_at_ms, a.session_id, a.anchor_key, a.seq, e.payload \
+    async fn recent_subagent_snapshots(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<(i64, String, String, i64, serde_json::Value)>> {
+        sql::query_as(
+            "SELECT a.created_at_ms, a.session_id, a.anchor_key, a.seq, e.payload \
                      FROM transcript_anchors a \
                      JOIN events e ON e.session_id = a.session_id AND e.seq = a.seq \
                      WHERE a.anchor_key LIKE $1 AND NOT EXISTS (SELECT 1 FROM settings \
                        WHERE key = 'transcript_ledger:session:' || a.session_id) ORDER BY a.created_at_ms DESC LIMIT $2",
-                )
-                .bind(format!("{SUBAGENT_PREFIX}%"))
-                .bind(i64::try_from(limit).unwrap_or(i64::MAX))
-                .fetch_all(&self.pool)
-                .await
-                .context("SELECT recent subagent snapshots")
-            }
+        )
+        .bind(format!("{SUBAGENT_PREFIX}%"))
+        .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+        .fetch_all(&self.pool)
+        .await
+        .context("SELECT recent subagent snapshots")
+    }
 
-            async fn managed_call_admission_high_water(&self) -> Result<i64> {
-                sql::query_scalar("SELECT COALESCE(MAX(admission_order), 0) FROM managed_agent_calls")
-                    .fetch_one(&self.pool)
-                    .await
-                    .context("SELECT managed call admission high water")
-            }
+    async fn managed_call_admission_high_water(&self) -> Result<i64> {
+        sql::query_scalar("SELECT COALESCE(MAX(admission_order), 0) FROM managed_agent_calls")
+            .fetch_one(&self.pool)
+            .await
+            .context("SELECT managed call admission high water")
+    }
 
-            async fn calls_missing_anchor(
-                &self,
-                since_admission: i64,
-                after: i64,
-                limit: usize,
-            ) -> Result<Vec<(i64, String, String, bool)>> {
-                // The old anchors of a parent with a mark tell nothing.
-                sql::query_as(
-                    "SELECT c.admission_order, c.parent_session_id, c.call_id, m.key IS NOT NULL \
+    async fn calls_missing_anchor(
+        &self,
+        since_admission: i64,
+        after: i64,
+        limit: usize,
+    ) -> Result<Vec<(i64, String, String, bool)>> {
+        // The old anchors of a parent with a mark tell nothing.
+        sql::query_as(
+            "SELECT c.admission_order, c.parent_session_id, c.call_id, m.key IS NOT NULL \
                      FROM managed_agent_calls c \
                      JOIN sessions s ON s.id = c.parent_session_id \
                      LEFT JOIN settings m ON m.key = 'transcript_ledger:session:' || c.parent_session_id \
@@ -568,29 +576,16 @@ macro_rules! implementation {
                        AND (m.key IS NOT NULL OR NOT EXISTS (SELECT 1 FROM transcript_anchors a \
                          WHERE a.session_id = c.parent_session_id AND a.anchor_key = $1 || c.call_id)) \
                      ORDER BY c.admission_order LIMIT $3",
-                )
-                .bind(CALL_PREFIX)
-                .bind(since_admission)
-                .bind(i64::try_from(limit).unwrap_or(i64::MAX))
-                .bind(after)
-                .fetch_all(&self.pool)
-                .await
-                .context("SELECT calls missing transcript anchors")
-            }
-        }
-    };
+        )
+        .bind(CALL_PREFIX)
+        .bind(since_admission)
+        .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+        .bind(after)
+        .fetch_all(&self.pool)
+        .await
+        .context("SELECT calls missing transcript anchors")
+    }
 }
-
-implementation!(
-    PostgresStorage,
-    "payload->'update'->>'sessionUpdate' = $2",
-    "BEGIN"
-);
-implementation!(
-    SqliteStorage,
-    "json_extract(payload, '$.update.sessionUpdate') = $2",
-    "BEGIN IMMEDIATE"
-);
 
 #[cfg(test)]
 mod tests {

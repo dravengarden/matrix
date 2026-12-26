@@ -11,7 +11,7 @@
 //! receipt in the same transaction: a replay with the same request hash
 //! answers the stored result, a different one is `operation_reused`.
 use super::{
-    StorageBackend, Store,
+    Store,
     ledger_place::from_place,
     tasks::{TaskTables, browsers as rows, steps::Change},
 };
@@ -241,18 +241,10 @@ impl Store {
         let query = format!(
             "SELECT {COLUMNS} FROM standalone_browsers WHERE owner_user_id=$1 ORDER BY created_ms,browser_id"
         );
-        macro_rules! read {
-            ($db:expr) => {
-                sql::query_as::<_, Row>(&query)
-                    .bind(owner)
-                    .fetch_all(&$db.pool)
-                    .await?
-            };
-        }
-        let rows = match &self.backend {
-            StorageBackend::Postgres(db) => read!(db),
-            StorageBackend::Sqlite(db) => read!(db),
-        };
+        let rows = sql::query_as::<_, Row>(&query)
+            .bind(owner)
+            .fetch_all(&self.sqlite().pool)
+            .await?;
         Ok(rows.into_iter().map(decode).collect())
     }
 
@@ -278,19 +270,11 @@ impl Store {
         let query = format!(
             "SELECT {COLUMNS} FROM standalone_browsers WHERE owner_user_id=$1 AND browser_id=$2"
         );
-        macro_rules! read {
-            ($db:expr) => {
-                sql::query_as::<_, Row>(&query)
-                    .bind(owner)
-                    .bind(browser_id)
-                    .fetch_optional(&$db.pool)
-                    .await?
-            };
-        }
-        let row = match &self.backend {
-            StorageBackend::Postgres(db) => read!(db),
-            StorageBackend::Sqlite(db) => read!(db),
-        };
+        let row = sql::query_as::<_, Row>(&query)
+            .bind(owner)
+            .bind(browser_id)
+            .fetch_optional(&self.sqlite().pool)
+            .await?;
         Ok(row.map(decode))
     }
 
@@ -313,14 +297,8 @@ impl Store {
         &self,
         machine_id: &str,
     ) -> Result<Vec<(String, String)>> {
-        macro_rules! read { ($db:expr) => {
-            sql::query_as::<_, (String, String)>("SELECT owner_user_id,browser_id FROM standalone_browsers WHERE machine_id=$1 ORDER BY owner_user_id,browser_id")
-                .bind(machine_id).fetch_all(&$db.pool).await?
-        }; }
-        Ok(match &self.backend {
-            StorageBackend::Postgres(db) => read!(db),
-            StorageBackend::Sqlite(db) => read!(db),
-        })
+        Ok(sql::query_as::<_, (String, String)>("SELECT owner_user_id,browser_id FROM standalone_browsers WHERE machine_id=$1 ORDER BY owner_user_id,browser_id")
+            .bind(machine_id).fetch_all(&self.sqlite().pool).await?)
     }
 
     /// Every browser key placed on `machine_id`, `(owner, key)`: account and
@@ -349,14 +327,8 @@ impl Store {
     }
 
     pub(in crate::store) async fn browsers_pending_in_main(&self) -> Result<Vec<(String, String)>> {
-        macro_rules! read { ($db:expr) => {
-            sql::query_as::<_, (String, String)>("SELECT owner_user_id,browser_id FROM standalone_browsers WHERE deleting_ms IS NOT NULL OR pending_reset_request_id IS NOT NULL ORDER BY owner_user_id,browser_id")
-                .fetch_all(&$db.pool).await?
-        }; }
-        Ok(match &self.backend {
-            StorageBackend::Postgres(db) => read!(db),
-            StorageBackend::Sqlite(db) => read!(db),
-        })
+        Ok(sql::query_as::<_, (String, String)>("SELECT owner_user_id,browser_id FROM standalone_browsers WHERE deleting_ms IS NOT NULL OR pending_reset_request_id IS NOT NULL ORDER BY owner_user_id,browser_id")
+            .fetch_all(&self.sqlite().pool).await?)
     }
 
     /// Create a browser under the owner's serialization, the per-owner
@@ -391,27 +363,27 @@ impl Store {
                 .bind(owner).bind(operation_id).bind(request_hash).bind(serde_json::to_string($result)?).bind(now_ms)
                 .execute(&mut *$tx).await?;
         }} }
-        macro_rules! write { ($tx:expr) => {{
-            let mut tx = $tx;
-            if let Some(done) = receipt!(tx) { return Ok(done); }
-            let count: i64 = sql::query_scalar("SELECT COUNT(*) FROM standalone_browsers WHERE owner_user_id=$1")
-                .bind(owner).fetch_one(&mut *tx).await?;
+        {
+            let mut tx = sql::immediate(&self.sqlite().pool, "standalone_browsers").await?;
+            if let Some(done) = receipt!(tx) {
+                return Ok(done);
+            }
+            let count: i64 = sql::query_scalar(
+                "SELECT COUNT(*) FROM standalone_browsers WHERE owner_user_id=$1",
+            )
+            .bind(owner)
+            .fetch_one(&mut *tx)
+            .await?;
             if usize::try_from(count).unwrap_or(usize::MAX) >= MAX_BROWSERS {
                 return Ok(Mutated::Refused("browser_limit"));
             }
             sql::query("INSERT INTO standalone_browsers (owner_user_id,browser_id,label,machine_id,instance_id,start_url,folder_id,position,profile_revision,created_ms,revision) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,0,$9,1)")
-                .bind(owner).bind(&row.browser_id).bind(&row.label).bind(&row.machine_id).bind(&row.instance_id)
-                .bind(&row.start_url).bind(&row.folder_id).bind(row.position).bind(now_ms)
-                .execute(&mut *tx).await?;
+            .bind(owner).bind(&row.browser_id).bind(&row.label).bind(&row.machine_id).bind(&row.instance_id)
+            .bind(&row.start_url).bind(&row.folder_id).bind(row.position).bind(now_ms)
+            .execute(&mut *tx).await?;
             record!(tx, &result);
             sql::commit(tx).await?;
-        }} }
-        match &self.backend {
-            StorageBackend::Postgres(db) => write!(pg_owner_tx(&db.pool, owner).await?),
-            StorageBackend::Sqlite(db) => {
-                write!(sql::immediate(&db.pool, "standalone_browsers").await?);
-            }
-        }
+        };
         Ok(Mutated::Done(result))
     }
 
@@ -486,48 +458,49 @@ impl Store {
         let select = format!(
             "SELECT {COLUMNS} FROM standalone_browsers WHERE owner_user_id=$1 AND browser_id=$2"
         );
-        macro_rules! write { ($tx:expr) => {{
-            let mut tx = $tx;
-            sql::query("DELETE FROM standalone_browser_operations WHERE owner_user_id=$1 AND created_ms<$2")
-                .bind(owner).bind(now_ms.saturating_sub(RECEIPT_RETENTION_MS)).execute(&mut *tx).await?;
-            let old: Option<(String, String)> = sql::query_as("SELECT request_hash,result FROM standalone_browser_operations WHERE owner_user_id=$1 AND operation_id=$2")
-                .bind(owner).bind(operation_id).fetch_optional(&mut *tx).await?;
-            if let Some((hash, stored)) = old {
-                return Ok(if hash == request_hash {
-                    Mutated::Done(serde_json::from_str(&stored).unwrap_or(Value::Null))
-                } else {
-                    Mutated::Refused("operation_reused")
-                });
-            }
-            let Some(row) = sql::query_as::<_, Row>(&select).bind(owner).bind(browser_id)
-                .fetch_optional(&mut *tx).await? else {
-                return Ok(Mutated::Refused("browser_not_found"));
-            };
-            let mut row = decode(row);
-            if row.revision != expected_revision {
-                return Ok(Mutated::Conflict(row));
-            }
-            if let Err(code) = change(&mut row) {
-                return Ok(Mutated::Refused(code));
-            }
-            row.revision = row.revision.saturating_add(1);
-            sql::query("UPDATE standalone_browsers SET label=$3,folder_id=$4,position=$5,revision=$6,deleting_ms=$7,revoke_operation_id=$8 WHERE owner_user_id=$1 AND browser_id=$2")
-                .bind(owner).bind(browser_id).bind(&row.label).bind(&row.folder_id).bind(row.position)
-                .bind(signed(row.revision)).bind(row.deleting_ms).bind(&row.revoke_operation_id)
-                .execute(&mut *tx).await?;
-            let result = row_value(&row);
-            sql::query("INSERT INTO standalone_browser_operations (owner_user_id,operation_id,request_hash,result,created_ms) VALUES ($1,$2,$3,$4,$5)")
-                .bind(owner).bind(operation_id).bind(request_hash).bind(serde_json::to_string(&result)?).bind(now_ms)
-                .execute(&mut *tx).await?;
-            sql::commit(tx).await?;
-            Ok(Mutated::Done(result))
-        }} }
-        match &self.backend {
-            StorageBackend::Postgres(db) => write!(pg_owner_tx(&db.pool, owner).await?),
-            StorageBackend::Sqlite(db) => {
-                write!(sql::immediate(&db.pool, "standalone_browsers").await?)
-            }
+        let mut tx = sql::immediate(&self.sqlite().pool, "standalone_browsers").await?;
+        sql::query(
+            "DELETE FROM standalone_browser_operations WHERE owner_user_id=$1 AND created_ms<$2",
+        )
+        .bind(owner)
+        .bind(now_ms.saturating_sub(RECEIPT_RETENTION_MS))
+        .execute(&mut *tx)
+        .await?;
+        let old: Option<(String, String)> = sql::query_as("SELECT request_hash,result FROM standalone_browser_operations WHERE owner_user_id=$1 AND operation_id=$2")
+            .bind(owner).bind(operation_id).fetch_optional(&mut *tx).await?;
+        if let Some((hash, stored)) = old {
+            return Ok(if hash == request_hash {
+                Mutated::Done(serde_json::from_str(&stored).unwrap_or(Value::Null))
+            } else {
+                Mutated::Refused("operation_reused")
+            });
         }
+        let Some(row) = sql::query_as::<_, Row>(&select)
+            .bind(owner)
+            .bind(browser_id)
+            .fetch_optional(&mut *tx)
+            .await?
+        else {
+            return Ok(Mutated::Refused("browser_not_found"));
+        };
+        let mut row = decode(row);
+        if row.revision != expected_revision {
+            return Ok(Mutated::Conflict(row));
+        }
+        if let Err(code) = change(&mut row) {
+            return Ok(Mutated::Refused(code));
+        }
+        row.revision = row.revision.saturating_add(1);
+        sql::query("UPDATE standalone_browsers SET label=$3,folder_id=$4,position=$5,revision=$6,deleting_ms=$7,revoke_operation_id=$8 WHERE owner_user_id=$1 AND browser_id=$2")
+            .bind(owner).bind(browser_id).bind(&row.label).bind(&row.folder_id).bind(row.position)
+            .bind(signed(row.revision)).bind(row.deleting_ms).bind(&row.revoke_operation_id)
+            .execute(&mut *tx).await?;
+        let result = row_value(&row);
+        sql::query("INSERT INTO standalone_browser_operations (owner_user_id,operation_id,request_hash,result,created_ms) VALUES ($1,$2,$3,$4,$5)")
+            .bind(owner).bind(operation_id).bind(request_hash).bind(serde_json::to_string(&result)?).bind(now_ms)
+            .execute(&mut *tx).await?;
+        sql::commit(tx).await?;
+        Ok(Mutated::Done(result))
     }
 
     /// Remove a deleted browser once the Machine confirmed the revocation
@@ -545,14 +518,8 @@ impl Store {
             return Ok(this);
         }
         let _here = self.change_in_main::<TaskTables>().await?;
-        macro_rules! write { ($db:expr) => {
-            sql::query("DELETE FROM standalone_browsers WHERE owner_user_id=$1 AND browser_id=$2 AND deleting_ms IS NOT NULL AND revoke_operation_id=$3")
-                .bind(owner).bind(browser_id).bind(revoke_operation_id).execute(&$db.pool).await?
-        }; }
-        let done = match &self.backend {
-            StorageBackend::Postgres(db) => write!(db).rows_affected(),
-            StorageBackend::Sqlite(db) => write!(db).rows_affected(),
-        };
+        let done = sql::query("DELETE FROM standalone_browsers WHERE owner_user_id=$1 AND browser_id=$2 AND deleting_ms IS NOT NULL AND revoke_operation_id=$3")
+            .bind(owner).bind(browser_id).bind(revoke_operation_id).execute(&self.sqlite().pool).await?.rows_affected();
         Ok(done == 1)
     }
 
@@ -572,19 +539,9 @@ impl Store {
             return Ok(answer);
         }
         let _here = self.change_in_main::<TaskTables>().await?;
-        macro_rules! write { ($db:expr) => {
-            sql::query("UPDATE standalone_browsers SET pending_reset_request_id=$3,pending_reset_expected_revision=$4 WHERE owner_user_id=$1 AND browser_id=$2 AND deleting_ms IS NULL AND pending_reset_request_id IS NULL")
-                .bind(owner).bind(browser_id).bind(request_id).bind(signed(expected_revision))
-                .execute(&$db.pool).await?
-        }; }
-        match &self.backend {
-            StorageBackend::Postgres(db) => {
-                write!(db);
-            }
-            StorageBackend::Sqlite(db) => {
-                write!(db);
-            }
-        }
+        sql::query("UPDATE standalone_browsers SET pending_reset_request_id=$3,pending_reset_expected_revision=$4 WHERE owner_user_id=$1 AND browser_id=$2 AND deleting_ms IS NULL AND pending_reset_request_id IS NULL")
+            .bind(owner).bind(browser_id).bind(request_id).bind(signed(expected_revision))
+            .execute(&self.sqlite().pool).await?;
         let Some(row) = self.browser_in_main(owner, browser_id).await? else {
             return Ok(Err("browser_not_found"));
         };
@@ -615,19 +572,9 @@ impl Store {
             return Ok(());
         }
         let _here = self.change_in_main::<TaskTables>().await?;
-        macro_rules! write { ($db:expr) => {
-            sql::query("UPDATE standalone_browsers SET pending_reset_request_id=NULL,pending_reset_expected_revision=NULL,profile_revision=COALESCE($4,profile_revision) WHERE owner_user_id=$1 AND browser_id=$2 AND pending_reset_request_id=$3")
-                .bind(owner).bind(browser_id).bind(request_id).bind(profile_revision.map(signed))
-                .execute(&$db.pool).await?
-        }; }
-        match &self.backend {
-            StorageBackend::Postgres(db) => {
-                write!(db);
-            }
-            StorageBackend::Sqlite(db) => {
-                write!(db);
-            }
-        }
+        sql::query("UPDATE standalone_browsers SET pending_reset_request_id=NULL,pending_reset_expected_revision=NULL,profile_revision=COALESCE($4,profile_revision) WHERE owner_user_id=$1 AND browser_id=$2 AND pending_reset_request_id=$3")
+            .bind(owner).bind(browser_id).bind(request_id).bind(profile_revision.map(signed))
+            .execute(&self.sqlite().pool).await?;
         Ok(())
     }
 
@@ -645,19 +592,9 @@ impl Store {
             return Ok(());
         }
         let _here = self.change_in_main::<TaskTables>().await?;
-        macro_rules! write { ($db:expr) => {
-            sql::query("UPDATE standalone_browsers SET profile_revision=$3 WHERE owner_user_id=$1 AND browser_id=$2")
-                .bind(owner).bind(browser_id).bind(signed(profile_revision))
-                .execute(&$db.pool).await?
-        }; }
-        match &self.backend {
-            StorageBackend::Postgres(db) => {
-                write!(db);
-            }
-            StorageBackend::Sqlite(db) => {
-                write!(db);
-            }
-        }
+        sql::query("UPDATE standalone_browsers SET profile_revision=$3 WHERE owner_user_id=$1 AND browser_id=$2")
+            .bind(owner).bind(browser_id).bind(signed(profile_revision))
+            .execute(&self.sqlite().pool).await?;
         Ok(())
     }
 
@@ -674,14 +611,8 @@ impl Store {
             return Ok(first);
         }
         let _here = self.change_in_main::<TaskTables>().await?;
-        macro_rules! write { ($db:expr) => {
-            sql::query("UPDATE standalone_browsers SET start_navigation_ms=$3 WHERE owner_user_id=$1 AND browser_id=$2 AND start_url IS NOT NULL AND start_navigation_ms IS NULL AND deleting_ms IS NULL")
-                .bind(owner).bind(browser_id).bind(now_ms).execute(&$db.pool).await?
-        }; }
-        let claimed = match &self.backend {
-            StorageBackend::Postgres(db) => write!(db).rows_affected(),
-            StorageBackend::Sqlite(db) => write!(db).rows_affected(),
-        };
+        let claimed = sql::query("UPDATE standalone_browsers SET start_navigation_ms=$3 WHERE owner_user_id=$1 AND browser_id=$2 AND start_url IS NOT NULL AND start_navigation_ms IS NULL AND deleting_ms IS NULL")
+            .bind(owner).bind(browser_id).bind(now_ms).execute(&self.sqlite().pool).await?.rows_affected();
         Ok(claimed == 1)
     }
 }

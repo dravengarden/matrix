@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use anyhow::{Context as _, Result, bail};
 use futures::TryStreamExt as _;
 
-use super::{SqliteStorage, StorageBackend, Store, sql};
+use super::{SqliteStorage, Store, sql};
 
 /// The Providers whose sessions this release may move. A session counts with
 /// every Provider that it ever used. A later release adds the next one.
@@ -87,10 +87,7 @@ impl Store {
     }
 
     pub(super) fn transcript_source(&self) -> Result<&SqliteStorage> {
-        match &self.backend {
-            StorageBackend::Sqlite(db) => Ok(db),
-            StorageBackend::Postgres(_) => bail!("the ledger takes transcripts only from SQLite"),
-        }
+        Ok(self.sqlite())
     }
 
     /// Every session, with what a move of it would have to copy. Reads only.

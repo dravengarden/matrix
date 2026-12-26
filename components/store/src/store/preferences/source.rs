@@ -6,7 +6,7 @@ use super::rows::{Command, Owed, PreferenceTables, Reply};
 use crate::{
     actor_ledger::Ledger,
     store::{
-        StorageBackend, Store,
+        Store,
         ledger_place::{NO_WITNESS, open_read_only, says},
         observed_sql as sql,
     },
@@ -79,14 +79,6 @@ impl Part {
         match self {
             Self::Value => "p.value",
             Self::SuperagentProjects => "json_extract(p.value, '$.values.configuration.projects')",
-        }
-    }
-    const fn postgres(self) -> &'static str {
-        match self {
-            Self::Value => "p.value",
-            Self::SuperagentProjects => {
-                "(p.value::jsonb #> '{values,configuration,projects}')::text"
-            }
         }
     }
 }
@@ -202,12 +194,10 @@ impl Place {
 
 /// Run one query on either kind of main Store.
 macro_rules! main {
-    ($store:expr, $db:ident, $body:expr) => {
-        match &$store.backend {
-            StorageBackend::Postgres($db) => $body,
-            StorageBackend::Sqlite($db) => $body,
-        }
-    };
+    ($store:expr, $db:ident, $body:expr) => {{
+        let $db = $store.sqlite();
+        $body
+    }};
 }
 pub(super) use main;
 
@@ -228,10 +218,7 @@ impl Store {
         // Held while reading, so a move waits for this answer.
         match &*self.place().stay().await {
             Source::Main => {
-                let column = match &self.backend {
-                    StorageBackend::Postgres(_) => part.postgres(),
-                    StorageBackend::Sqlite(_) => part.sqlite(),
-                };
+                let column = part.sqlite();
                 let query = format!(
                     "SELECT p.scope, {column}, m.revision FROM (SELECT 1 AS one) o \
                      LEFT JOIN user_preferences p ON p.owner_user_id=$1 AND p.scope=$2 \

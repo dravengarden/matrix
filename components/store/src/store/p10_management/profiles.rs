@@ -9,7 +9,7 @@ use super::types::{
 };
 use crate::digest::hex_sha256;
 use crate::store::{
-    StorageBackend, Store, observed_sql as sql,
+    Store, observed_sql as sql,
     portolan::{BlueprintCommit, Edit},
 };
 use anyhow::{Context as _, Result, ensure};
@@ -95,12 +95,10 @@ pub(in crate::store) const CURRENT_PROFILES: &str = "SELECT p.owner_user_id, p.k
                      ORDER BY p.owner_user_id, p.kind, p.slug";
 
 macro_rules! read_backend {
-    ($store:expr, $db:ident, $body:expr) => {
-        match &$store.backend {
-            StorageBackend::Postgres($db) => $body,
-            StorageBackend::Sqlite($db) => $body,
-        }
-    };
+    ($store:expr, $db:ident, $body:expr) => {{
+        let $db = $store.sqlite();
+        $body
+    }};
 }
 
 macro_rules! check_profile_dependencies_tx {
@@ -195,154 +193,6 @@ macro_rules! ensure_only_document_tx {
     }};
 }
 
-macro_rules! put_profile_tx {
-    ($db:expr, $tx:expr, $is_pg:expr, $req:expr, $deps:expr, $deps_json:expr, $commit:expr, $capture:expr) => {{
-        if $is_pg {
-            let lock_key = format!(
-                "matrix:p10:profile:{}:{}:{}",
-                $req.owner_user_id,
-                $req.kind.as_str(),
-                // Documents of one project compete, whatever their slugs.
-                if $req.kind == P10ProfileKind::ProjectEnvironment {
-                    ""
-                } else {
-                    $req.slug.as_str()
-                }
-            );
-            sql::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-                .bind(&lock_key)
-                .execute(&mut *$tx)
-                .await?;
-        }
-        let existing_op: Option<ProfileRow> = sql::query_as(&format!(
-            "SELECT {PROFILE_COLS} FROM p10_management_profiles \
-             WHERE owner_user_id=$1 AND operation_id=$2"
-        ))
-        .bind(&$req.owner_user_id)
-        .bind(&$req.operation_id)
-        .fetch_optional(&mut *$tx)
-        .await?;
-        if let Some(prev) = existing_op {
-            let rec = prev.into_record()?;
-            ensure!(
-                rec.kind == $req.kind
-                    && rec.slug == $req.slug
-                    && rec.payload_digest == $req.payload_digest
-                    && rec.archived == $req.archived
-                    && rec.actor_id == $req.actor_id,
-                "operation_reused"
-            );
-            P10ProfileWriteOutcome::Replayed(rec)
-        } else {
-            let current_rev: i64 = sql::query_scalar(
-                "SELECT COALESCE(MAX(revision), 0) FROM p10_management_profiles \
-                 WHERE owner_user_id=$1 AND kind=$2 AND slug=$3",
-            )
-            .bind(&$req.owner_user_id)
-            .bind($req.kind.as_str())
-            .bind(&$req.slug)
-            .fetch_one(&mut *$tx)
-            .await?;
-            if current_rev != $req.expected_revision {
-                P10ProfileWriteOutcome::Conflict {
-                    current_revision: current_rev,
-                }
-            } else {
-                let next_rev = current_rev.checked_add(1).context("revision_overflow")?;
-                if $req.archived {
-                    ensure!(current_rev > 0, "profile_not_found");
-                    ensure_profile_unreferenced_tx!(
-                        $tx,
-                        &$req.owner_user_id,
-                        $req.kind,
-                        &$req.slug
-                    );
-                } else {
-                    check_profile_dependencies_tx!(
-                        $tx,
-                        &$req.owner_user_id,
-                        $req.kind,
-                        &$req.slug,
-                        &$deps
-                    );
-                    if $req.kind == P10ProfileKind::ProjectEnvironment {
-                        ensure_only_document_tx!($tx, $req);
-                    }
-                }
-                if let Some(bc) = $commit {
-                    if $req.privileged {
-                        $db.confirm_step_up(&mut $tx, &$req.owner_user_id, &$req.operation_id, bc)
-                            .await?;
-                    }
-                } else {
-                    ensure!(!$req.privileged, "missing_step_up_confirmation");
-                }
-                sql::query(
-                    "INSERT INTO p10_management_profiles \
-                     (owner_user_id,kind,slug,revision,payload_json,dependencies_json,\
-                      payload_digest,archived,actor_id,created_at_ms,operation_id) \
-                     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
-                )
-                .bind(&$req.owner_user_id)
-                .bind($req.kind.as_str())
-                .bind(&$req.slug)
-                .bind(next_rev)
-                .bind(&$req.payload_json)
-                .bind(&$deps_json)
-                .bind(&$req.payload_digest)
-                .bind($req.archived)
-                .bind(&$req.actor_id)
-                .bind($req.now_ms)
-                .bind(&$req.operation_id)
-                .execute(&mut *$tx)
-                .await
-                .context("INSERT p10_management_profiles")?;
-                if $capture || $commit.is_some() {
-                    let projection = portolan_profile_projection(
-                        $req.kind,
-                        &$req.slug,
-                        &$req.payload_json,
-                        &$deps,
-                        $req.archived,
-                    )?;
-                    let digest = $req
-                        .portolan_digest
-                        .clone()
-                        .or_else(|| $commit.map(|c| c.digest.to_owned()))
-                        .unwrap_or_else(|| hex_sha256(projection.as_bytes()));
-                    let base = $req
-                        .portolan_base
-                        .or_else(|| $commit.map(|c| c.base).filter(|b| *b > 0));
-                    $db.append_portolan(
-                        &mut $tx,
-                        Edit {
-                            owner: &$req.owner_user_id,
-                            operation: &$req.operation_id,
-                            digest: &digest,
-                            agent_session: $req.agent_session.as_deref(),
-                            base,
-                            projection,
-                            privileged: $req.privileged,
-                        },
-                    )
-                    .await?;
-                }
-                let row: ProfileRow = sql::query_as(&format!(
-                    "SELECT {PROFILE_COLS} FROM p10_management_profiles \
-                     WHERE owner_user_id=$1 AND kind=$2 AND slug=$3 AND revision=$4"
-                ))
-                .bind(&$req.owner_user_id)
-                .bind($req.kind.as_str())
-                .bind(&$req.slug)
-                .bind(next_rev)
-                .fetch_one(&mut *$tx)
-                .await?;
-                P10ProfileWriteOutcome::Applied(row.into_record()?)
-            }
-        }
-    }};
-}
-
 macro_rules! verify_binding_target_tx {
     ($tx:expr, $owner:expr, $kind:expr, $id:expr, $rev:expr) => {{
         let exists: Option<i64> = match $kind {
@@ -382,146 +232,6 @@ macro_rules! verify_binding_target_tx {
             }
         };
         ensure!(exists.is_some(), "target_revision_not_found");
-    }};
-}
-
-macro_rules! bind_profile_tx {
-    ($db:expr, $tx:expr, $is_pg:expr, $req:expr, $commit:expr, $capture:expr) => {{
-        if $is_pg {
-            let lock_key = format!(
-                "matrix:p10:bind:{}:{}:{}",
-                $req.owner_user_id,
-                $req.target_kind.as_str(),
-                $req.target_id
-            );
-            sql::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-                .bind(&lock_key)
-                .execute(&mut *$tx)
-                .await?;
-        }
-        verify_binding_target_tx!(
-            $tx,
-            &$req.owner_user_id,
-            $req.target_kind,
-            &$req.target_id,
-            $req.target_revision
-        );
-        let profile: ProfileRow = sql::query_as(&format!(
-            "SELECT {PROFILE_COLS} FROM p10_management_profiles \
-             WHERE owner_user_id=$1 AND kind=$2 AND slug=$3 AND revision=$4"
-        ))
-        .bind(&$req.owner_user_id)
-        .bind($req.profile_kind.as_str())
-        .bind(&$req.profile_slug)
-        .bind($req.profile_revision)
-        .fetch_optional(&mut *$tx)
-        .await?
-        .context("profile_revision_not_found")?;
-        ensure!(
-            !profile.archived && profile.payload_digest == $req.payload_digest,
-            "profile_binding_mismatch"
-        );
-        let head_archived: bool = sql::query_scalar(
-            "SELECT archived FROM p10_management_profiles \
-             WHERE owner_user_id=$1 AND kind=$2 AND slug=$3 \
-             ORDER BY revision DESC LIMIT 1",
-        )
-        .bind(&$req.owner_user_id)
-        .bind($req.profile_kind.as_str())
-        .bind(&$req.profile_slug)
-        .fetch_optional(&mut *$tx)
-        .await?
-        .unwrap_or(true);
-        ensure!(!head_archived, "profile_archived");
-        if !$req.privileged {
-            let prior_digest: Option<String> = sql::query_scalar(
-                "SELECT payload_digest FROM p10_profile_bindings \
-                 WHERE owner_user_id=$1 AND target_kind=$2 AND target_id=$3 \
-                   AND profile_kind=$4 AND target_revision < $5 \
-                 ORDER BY target_revision DESC LIMIT 1",
-            )
-            .bind(&$req.owner_user_id)
-            .bind($req.target_kind.as_str())
-            .bind(&$req.target_id)
-            .bind($req.profile_kind.as_str())
-            .bind($req.target_revision)
-            .fetch_optional(&mut *$tx)
-            .await?;
-            ensure!(
-                prior_digest.is_some() && prior_digest == $req.expected_prior_digest,
-                "binding_prior_drift"
-            );
-        }
-        if let Some(bc) = $commit {
-            if $req.privileged {
-                $db.confirm_step_up(&mut $tx, &$req.owner_user_id, &$req.operation_id, bc)
-                    .await?;
-            }
-        } else {
-            ensure!(!$req.privileged, "missing_step_up_confirmation");
-        }
-        sql::query(
-            "INSERT INTO p10_profile_bindings \
-             (owner_user_id,target_kind,target_id,target_revision,\
-              profile_kind,profile_slug,profile_revision,payload_digest,created_at_ms) \
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
-        )
-        .bind(&$req.owner_user_id)
-        .bind($req.target_kind.as_str())
-        .bind(&$req.target_id)
-        .bind($req.target_revision)
-        .bind($req.profile_kind.as_str())
-        .bind(&$req.profile_slug)
-        .bind($req.profile_revision)
-        .bind(&$req.payload_digest)
-        .bind($req.now_ms)
-        .execute(&mut *$tx)
-        .await
-        .context("INSERT p10_profile_bindings")?;
-        if $capture || $commit.is_some() {
-            let deps: Vec<P10ProfileDependency> = serde_json::from_str(&profile.dependencies_json)?;
-            let projection = portolan_profile_projection(
-                $req.profile_kind,
-                &$req.profile_slug,
-                &profile.payload_json,
-                &deps,
-                false,
-            )?;
-            let digest = $req
-                .portolan_digest
-                .clone()
-                .or_else(|| $commit.map(|c| c.digest.to_owned()))
-                .unwrap_or_else(|| hex_sha256(projection.as_bytes()));
-            let base = $req
-                .portolan_base
-                .or_else(|| $commit.map(|c| c.base).filter(|b| *b > 0));
-            $db.append_portolan(
-                &mut $tx,
-                Edit {
-                    owner: &$req.owner_user_id,
-                    operation: &$req.operation_id,
-                    digest: &digest,
-                    agent_session: $req.agent_session.as_deref(),
-                    base,
-                    projection,
-                    privileged: $req.privileged,
-                },
-            )
-            .await?;
-        }
-        let out: BindingRow = sql::query_as(&format!(
-            "SELECT {BINDING_COLS} FROM p10_profile_bindings \
-             WHERE owner_user_id=$1 AND target_kind=$2 AND target_id=$3 \
-               AND target_revision=$4 AND profile_kind=$5"
-        ))
-        .bind(&$req.owner_user_id)
-        .bind($req.target_kind.as_str())
-        .bind(&$req.target_id)
-        .bind($req.target_revision)
-        .bind($req.profile_kind.as_str())
-        .fetch_one(&mut *$tx)
-        .await?;
-        out
     }};
 }
 
@@ -680,23 +390,161 @@ impl Store {
         let deps_json = serde_json::to_string(&deps)?;
         let guard = self.portolan.admit().await?;
         let capture = guard.enabled;
-        let outcome = match &self.backend {
-            StorageBackend::Postgres(db) => {
-                let mut tx = sql::begin(&db.pool).await?;
-                sql::query("SET LOCAL synchronous_commit = on")
-                    .execute(&mut *tx)
-                    .await
-                    .context("SET LOCAL synchronous_commit = on")?;
-                let out = put_profile_tx!(db, tx, true, req, deps, deps_json, commit, capture);
-                sql::commit(tx).await?;
-                out
-            }
-            StorageBackend::Sqlite(db) => {
-                let mut tx = sql::immediate(&db.pool, "p10_management::put_profile").await?;
-                let out = put_profile_tx!(db, tx, false, req, deps, deps_json, commit, capture);
-                sql::commit(tx).await?;
-                out
-            }
+        let outcome = {
+            let db = self.sqlite();
+            let mut tx = sql::immediate(&db.pool, "p10_management::put_profile").await?;
+            let out = {
+                if false {
+                    let lock_key = format!(
+                        "matrix:p10:profile:{}:{}:{}",
+                        req.owner_user_id,
+                        req.kind.as_str(),
+                        // Documents of one project compete, whatever their slugs.
+                        if req.kind == P10ProfileKind::ProjectEnvironment {
+                            ""
+                        } else {
+                            req.slug.as_str()
+                        }
+                    );
+                    sql::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+                        .bind(&lock_key)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+                let existing_op: Option<ProfileRow> = sql::query_as(&format!(
+                    "SELECT {PROFILE_COLS} FROM p10_management_profiles \
+             WHERE owner_user_id=$1 AND operation_id=$2"
+                ))
+                .bind(&req.owner_user_id)
+                .bind(&req.operation_id)
+                .fetch_optional(&mut *tx)
+                .await?;
+                if let Some(prev) = existing_op {
+                    let rec = prev.into_record()?;
+                    ensure!(
+                        rec.kind == req.kind
+                            && rec.slug == req.slug
+                            && rec.payload_digest == req.payload_digest
+                            && rec.archived == req.archived
+                            && rec.actor_id == req.actor_id,
+                        "operation_reused"
+                    );
+                    P10ProfileWriteOutcome::Replayed(rec)
+                } else {
+                    let current_rev: i64 = sql::query_scalar(
+                        "SELECT COALESCE(MAX(revision), 0) FROM p10_management_profiles \
+                 WHERE owner_user_id=$1 AND kind=$2 AND slug=$3",
+                    )
+                    .bind(&req.owner_user_id)
+                    .bind(req.kind.as_str())
+                    .bind(&req.slug)
+                    .fetch_one(&mut *tx)
+                    .await?;
+                    if current_rev != req.expected_revision {
+                        P10ProfileWriteOutcome::Conflict {
+                            current_revision: current_rev,
+                        }
+                    } else {
+                        let next_rev = current_rev.checked_add(1).context("revision_overflow")?;
+                        if req.archived {
+                            ensure!(current_rev > 0, "profile_not_found");
+                            ensure_profile_unreferenced_tx!(
+                                tx,
+                                &req.owner_user_id,
+                                req.kind,
+                                &req.slug
+                            );
+                        } else {
+                            check_profile_dependencies_tx!(
+                                tx,
+                                &req.owner_user_id,
+                                req.kind,
+                                &req.slug,
+                                &deps
+                            );
+                            if req.kind == P10ProfileKind::ProjectEnvironment {
+                                ensure_only_document_tx!(tx, req);
+                            }
+                        }
+                        if let Some(bc) = commit {
+                            if req.privileged {
+                                db.confirm_step_up(
+                                    &mut tx,
+                                    &req.owner_user_id,
+                                    &req.operation_id,
+                                    bc,
+                                )
+                                .await?;
+                            }
+                        } else {
+                            ensure!(!req.privileged, "missing_step_up_confirmation");
+                        }
+                        sql::query(
+                            "INSERT INTO p10_management_profiles \
+                     (owner_user_id,kind,slug,revision,payload_json,dependencies_json,\
+                      payload_digest,archived,actor_id,created_at_ms,operation_id) \
+                     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
+                        )
+                        .bind(&req.owner_user_id)
+                        .bind(req.kind.as_str())
+                        .bind(&req.slug)
+                        .bind(next_rev)
+                        .bind(&req.payload_json)
+                        .bind(&deps_json)
+                        .bind(&req.payload_digest)
+                        .bind(req.archived)
+                        .bind(&req.actor_id)
+                        .bind(req.now_ms)
+                        .bind(&req.operation_id)
+                        .execute(&mut *tx)
+                        .await
+                        .context("INSERT p10_management_profiles")?;
+                        if capture || commit.is_some() {
+                            let projection = portolan_profile_projection(
+                                req.kind,
+                                &req.slug,
+                                &req.payload_json,
+                                &deps,
+                                req.archived,
+                            )?;
+                            let digest = req
+                                .portolan_digest
+                                .clone()
+                                .or_else(|| commit.map(|c| c.digest.to_owned()))
+                                .unwrap_or_else(|| hex_sha256(projection.as_bytes()));
+                            let base = req
+                                .portolan_base
+                                .or_else(|| commit.map(|c| c.base).filter(|b| *b > 0));
+                            db.append_portolan(
+                                &mut tx,
+                                Edit {
+                                    owner: &req.owner_user_id,
+                                    operation: &req.operation_id,
+                                    digest: &digest,
+                                    agent_session: req.agent_session.as_deref(),
+                                    base,
+                                    projection,
+                                    privileged: req.privileged,
+                                },
+                            )
+                            .await?;
+                        }
+                        let row: ProfileRow = sql::query_as(&format!(
+                            "SELECT {PROFILE_COLS} FROM p10_management_profiles \
+                     WHERE owner_user_id=$1 AND kind=$2 AND slug=$3 AND revision=$4"
+                        ))
+                        .bind(&req.owner_user_id)
+                        .bind(req.kind.as_str())
+                        .bind(&req.slug)
+                        .bind(next_rev)
+                        .fetch_one(&mut *tx)
+                        .await?;
+                        P10ProfileWriteOutcome::Applied(row.into_record()?)
+                    }
+                }
+            };
+            sql::commit(tx).await?;
+            out
         };
         drop(guard);
         if matches!(outcome, P10ProfileWriteOutcome::Applied(_)) && (capture || commit.is_some()) {
@@ -901,22 +749,149 @@ impl Store {
         let capture = guard.enabled;
         // The target is one of the catalog.
         let _copy = self.catalog_copy().await?;
-        let row: BindingRow = match &self.backend {
-            StorageBackend::Postgres(db) => {
-                let mut tx = sql::begin(&db.pool).await?;
-                sql::query("SET LOCAL synchronous_commit = on")
-                    .execute(&mut *tx)
+        let row: BindingRow = {
+            let db = self.sqlite();
+            let mut tx = sql::immediate(&db.pool, "p10_management::bind_profile").await?;
+            let out = {
+                if false {
+                    let lock_key = format!(
+                        "matrix:p10:bind:{}:{}:{}",
+                        req.owner_user_id,
+                        req.target_kind.as_str(),
+                        req.target_id
+                    );
+                    sql::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+                        .bind(&lock_key)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+                verify_binding_target_tx!(
+                    tx,
+                    &req.owner_user_id,
+                    req.target_kind,
+                    &req.target_id,
+                    req.target_revision
+                );
+                let profile: ProfileRow = sql::query_as(&format!(
+                    "SELECT {PROFILE_COLS} FROM p10_management_profiles \
+             WHERE owner_user_id=$1 AND kind=$2 AND slug=$3 AND revision=$4"
+                ))
+                .bind(&req.owner_user_id)
+                .bind(req.profile_kind.as_str())
+                .bind(&req.profile_slug)
+                .bind(req.profile_revision)
+                .fetch_optional(&mut *tx)
+                .await?
+                .context("profile_revision_not_found")?;
+                ensure!(
+                    !profile.archived && profile.payload_digest == req.payload_digest,
+                    "profile_binding_mismatch"
+                );
+                let head_archived: bool = sql::query_scalar(
+                    "SELECT archived FROM p10_management_profiles \
+             WHERE owner_user_id=$1 AND kind=$2 AND slug=$3 \
+             ORDER BY revision DESC LIMIT 1",
+                )
+                .bind(&req.owner_user_id)
+                .bind(req.profile_kind.as_str())
+                .bind(&req.profile_slug)
+                .fetch_optional(&mut *tx)
+                .await?
+                .unwrap_or(true);
+                ensure!(!head_archived, "profile_archived");
+                if !req.privileged {
+                    let prior_digest: Option<String> = sql::query_scalar(
+                        "SELECT payload_digest FROM p10_profile_bindings \
+                 WHERE owner_user_id=$1 AND target_kind=$2 AND target_id=$3 \
+                   AND profile_kind=$4 AND target_revision < $5 \
+                 ORDER BY target_revision DESC LIMIT 1",
+                    )
+                    .bind(&req.owner_user_id)
+                    .bind(req.target_kind.as_str())
+                    .bind(&req.target_id)
+                    .bind(req.profile_kind.as_str())
+                    .bind(req.target_revision)
+                    .fetch_optional(&mut *tx)
                     .await?;
-                let out = bind_profile_tx!(db, tx, true, req, commit, capture);
-                sql::commit(tx).await?;
+                    ensure!(
+                        prior_digest.is_some() && prior_digest == req.expected_prior_digest,
+                        "binding_prior_drift"
+                    );
+                }
+                if let Some(bc) = commit {
+                    if req.privileged {
+                        db.confirm_step_up(&mut tx, &req.owner_user_id, &req.operation_id, bc)
+                            .await?;
+                    }
+                } else {
+                    ensure!(!req.privileged, "missing_step_up_confirmation");
+                }
+                sql::query(
+                    "INSERT INTO p10_profile_bindings \
+             (owner_user_id,target_kind,target_id,target_revision,\
+              profile_kind,profile_slug,profile_revision,payload_digest,created_at_ms) \
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+                )
+                .bind(&req.owner_user_id)
+                .bind(req.target_kind.as_str())
+                .bind(&req.target_id)
+                .bind(req.target_revision)
+                .bind(req.profile_kind.as_str())
+                .bind(&req.profile_slug)
+                .bind(req.profile_revision)
+                .bind(&req.payload_digest)
+                .bind(req.now_ms)
+                .execute(&mut *tx)
+                .await
+                .context("INSERT p10_profile_bindings")?;
+                if capture || commit.is_some() {
+                    let deps: Vec<P10ProfileDependency> =
+                        serde_json::from_str(&profile.dependencies_json)?;
+                    let projection = portolan_profile_projection(
+                        req.profile_kind,
+                        &req.profile_slug,
+                        &profile.payload_json,
+                        &deps,
+                        false,
+                    )?;
+                    let digest = req
+                        .portolan_digest
+                        .clone()
+                        .or_else(|| commit.map(|c| c.digest.to_owned()))
+                        .unwrap_or_else(|| hex_sha256(projection.as_bytes()));
+                    let base = req
+                        .portolan_base
+                        .or_else(|| commit.map(|c| c.base).filter(|b| *b > 0));
+                    db.append_portolan(
+                        &mut tx,
+                        Edit {
+                            owner: &req.owner_user_id,
+                            operation: &req.operation_id,
+                            digest: &digest,
+                            agent_session: req.agent_session.as_deref(),
+                            base,
+                            projection,
+                            privileged: req.privileged,
+                        },
+                    )
+                    .await?;
+                }
+                let out: BindingRow = sql::query_as(&format!(
+                    "SELECT {BINDING_COLS} FROM p10_profile_bindings \
+             WHERE owner_user_id=$1 AND target_kind=$2 AND target_id=$3 \
+               AND target_revision=$4 AND profile_kind=$5"
+                ))
+                .bind(&req.owner_user_id)
+                .bind(req.target_kind.as_str())
+                .bind(&req.target_id)
+                .bind(req.target_revision)
+                .bind(req.profile_kind.as_str())
+                .fetch_one(&mut *tx)
+                .await?;
                 out
-            }
-            StorageBackend::Sqlite(db) => {
-                let mut tx = sql::immediate(&db.pool, "p10_management::bind_profile").await?;
-                let out = bind_profile_tx!(db, tx, false, req, commit, capture);
-                sql::commit(tx).await?;
-                out
-            }
+            };
+            sql::commit(tx).await?;
+            out
         };
         drop(guard);
         if capture || commit.is_some() {

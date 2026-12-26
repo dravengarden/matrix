@@ -22,7 +22,7 @@ use super::{
     steps::{Command, Reply, Step},
 };
 use crate::store::{
-    StorageBackend, Store,
+    Store,
     child_capacity::{check_account_active_pg, check_account_active_sqlite},
     ledger_place::{Home, Stay, main},
     observed_sql as sql,
@@ -424,17 +424,11 @@ const ROOM_LATER: [&str; 3] = [
 /// Whether the account may do more work now. A revocation that begins later finds
 /// the agent in the ledger, and refuses its prompt.
 async fn may_work(store: &Store, owner: &str, account: &str) -> Result<bool> {
-    macro_rules! check {
-        ($db:expr, $check:path) => {{
-            let mut tx = sql::begin(&$db.pool).await?;
-            let may = $check(&mut tx, owner, account).await?;
-            sql::rollback(tx).await?;
-            may
-        }};
-    }
-    Ok(match &store.backend {
-        StorageBackend::Postgres(db) => check!(db, check_account_active_pg),
-        StorageBackend::Sqlite(db) => check!(db, check_account_active_sqlite),
+    Ok({
+        let mut tx = sql::begin(&store.sqlite().pool).await?;
+        let may = check_account_active_sqlite(&mut tx, owner, account).await?;
+        sql::rollback(tx).await?;
+        may
     })
 }
 

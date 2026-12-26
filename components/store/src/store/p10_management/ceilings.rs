@@ -7,8 +7,7 @@
 
 use super::types::{P10AuthoritativeCeilings, valid_id};
 use crate::store::{
-    StorageBackend, Store, machines::StableMachineRow, observed_sql as sql,
-    preferences::source::Part,
+    Store, machines::StableMachineRow, observed_sql as sql, preferences::source::Part,
 };
 use anyhow::{Result, bail, ensure};
 use sha2::{Digest, Sha256};
@@ -148,29 +147,6 @@ struct RawCeilingRows {
     offerings: Vec<(String, i64)>,
 }
 
-macro_rules! fetch_ceilings_backend {
-    ($db:expr, $owner:expr, $machines:expr) => {{
-        let reg_rev = sql::query_scalar(
-            "SELECT MAX(revision) FROM provider_account_registries WHERE owner_user_id=$1",
-        )
-        .bind($owner)
-        .fetch_one(&$db.pool)
-        .await?;
-        let offerings = sql::query_as(
-            "SELECT id, MAX(revision) FROM offerings \
-             WHERE owner_user_id=$1 GROUP BY id ORDER BY id ASC",
-        )
-        .bind($owner)
-        .fetch_all(&$db.pool)
-        .await?;
-        RawCeilingRows {
-            machines: $machines,
-            reg_rev,
-            offerings,
-        }
-    }};
-}
-
 impl Store {
     /// Load durable host, owner, and user ceiling snapshots for `owner_user_id`.
     /// Fails closed if no active enrolled host exists or if stored user ceiling
@@ -182,9 +158,25 @@ impl Store {
         ensure!(valid_id(owner_user_id), "invalid_owner");
 
         let machines = self.stable_machine_rows().await?;
-        let raw = match &self.backend {
-            StorageBackend::Postgres(db) => fetch_ceilings_backend!(db, owner_user_id, machines),
-            StorageBackend::Sqlite(db) => fetch_ceilings_backend!(db, owner_user_id, machines),
+        let raw = {
+            let reg_rev = sql::query_scalar(
+                "SELECT MAX(revision) FROM provider_account_registries WHERE owner_user_id=$1",
+            )
+            .bind(owner_user_id)
+            .fetch_one(&self.sqlite().pool)
+            .await?;
+            let offerings = sql::query_as(
+                "SELECT id, MAX(revision) FROM offerings \
+             WHERE owner_user_id=$1 GROUP BY id ORDER BY id ASC",
+            )
+            .bind(owner_user_id)
+            .fetch_all(&self.sqlite().pool)
+            .await?;
+            RawCeilingRows {
+                machines: machines,
+                reg_rev,
+                offerings,
+            }
         };
 
         let limits = self

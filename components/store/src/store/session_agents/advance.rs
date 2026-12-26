@@ -1,6 +1,6 @@
 //! Durable Controller-side advance state machine. Initiation is reserved for the
 //! protocol-73 harness until the owner switch release.
-use super::super::{StorageBackend, Store, observed_sql as sql};
+use super::super::{Store, observed_sql as sql};
 use crate::session_agent_key::SessionAgentKey;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -212,20 +212,12 @@ macro_rules! write {
     ($name:ident, $pg:ident, $sqlite:ident, $($arg:ident: $ty:ty),*) => {
         impl Store {
             async fn $name(&self, $($arg:$ty),*) -> Result<()> {
-                match &self.backend {
-                    StorageBackend::Postgres(db) => {
-                        let mut tx=sql::begin(&db.pool).await?;
-                        sql::query("LOCK TABLE plugin_uninstall_operations, plugin_install_operations, plugin_install_staging_resolutions IN SHARE ROW EXCLUSIVE MODE").execute(&mut *tx).await?;
-                        sql::query("LOCK TABLE provider_account_registries IN SHARE ROW EXCLUSIVE MODE").execute(&mut *tx).await?;
-                        $pg(&mut tx,$($arg),*).await?;
-                        sql::commit(tx).await?;
-                    }
-                    StorageBackend::Sqlite(db) => {
-                        let mut tx=sql::immediate(&db.pool,"session_agents::advance").await?;
-                        $sqlite(&mut tx,$($arg),*).await?;
-                        sql::commit(tx).await?;
-                    }
-                }
+                {
+let db = self.sqlite();
+let mut tx=sql::immediate(&db.pool,"session_agents::advance").await?;
+                    $sqlite(&mut tx,$($arg),*).await?;
+                    sql::commit(tx).await?;
+}
                 Ok(())
             }
         }
@@ -340,32 +332,18 @@ impl Store {
     pub async fn retained_agent_binding(&self, key: &SessionAgentKey) -> Result<Option<Value>> {
         let query = "SELECT execution_binding FROM session_agents WHERE session_id=$1 AND agent_no=$2 AND state='retired' AND uninstalled_at_ms IS NULL";
         let number = i32::try_from(key.agent_no())?;
-        let row: Option<Option<Value>> = match &self.backend {
-            StorageBackend::Postgres(db) => {
-                sql::query_scalar(query)
-                    .bind(key.session_id())
-                    .bind(number)
-                    .fetch_optional(&db.pool)
-                    .await?
-            }
-            StorageBackend::Sqlite(db) => {
-                sql::query_scalar(query)
-                    .bind(key.session_id())
-                    .bind(number)
-                    .fetch_optional(&db.pool)
-                    .await?
-            }
-        };
+        let row: Option<Option<Value>> = sql::query_scalar(query)
+            .bind(key.session_id())
+            .bind(number)
+            .fetch_optional(&self.sqlite().pool)
+            .await?;
         Ok(row.flatten())
     }
 
     /// Restore the durable reservation before any runtime or session mutation ingress.
     pub async fn pending_agent_advances(&self) -> Result<Vec<(String, String)>> {
         let query = "SELECT session_id,operation_id FROM session_agent_advances WHERE phase NOT IN ('committed','aborted')";
-        Ok(match &self.backend {
-            StorageBackend::Postgres(db) => sql::query_as(query).fetch_all(&db.pool).await?,
-            StorageBackend::Sqlite(db) => sql::query_as(query).fetch_all(&db.pool).await?,
-        })
+        Ok(sql::query_as(query).fetch_all(&self.sqlite().pool).await?)
     }
 
     pub async fn load_agent_advance(
@@ -374,22 +352,11 @@ impl Store {
         op: &str,
     ) -> Result<Option<AdvanceRecord>> {
         let query = "SELECT from_agent,to_agent,phase,receipt FROM session_agent_advances WHERE session_id=$1 AND operation_id=$2";
-        let row: Option<(Value, Value, String, Option<Value>)> = match &self.backend {
-            StorageBackend::Postgres(db) => {
-                sql::query_as(query)
-                    .bind(session)
-                    .bind(op)
-                    .fetch_optional(&db.pool)
-                    .await?
-            }
-            StorageBackend::Sqlite(db) => {
-                sql::query_as(query)
-                    .bind(session)
-                    .bind(op)
-                    .fetch_optional(&db.pool)
-                    .await?
-            }
-        };
+        let row: Option<(Value, Value, String, Option<Value>)> = sql::query_as(query)
+            .bind(session)
+            .bind(op)
+            .fetch_optional(&self.sqlite().pool)
+            .await?;
         let Some((from, to, phase, receipt)) = row else {
             return Ok(None);
         };

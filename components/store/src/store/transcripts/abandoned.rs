@@ -12,7 +12,7 @@ use std::collections::HashSet;
 
 use anyhow::{Context as _, Result, ensure};
 
-use super::{StorageBackend, Store, has_transcripts, sql};
+use super::{Store, has_transcripts, sql};
 
 fn abandoned_key(session_id: &str) -> String {
     format!("transcript_ledger:abandoned:{session_id}")
@@ -37,9 +37,7 @@ impl Store {
     /// # Errors
     /// When the main Store cannot be written.
     pub async fn take_held_notes(&self) -> Result<HashSet<String>> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            return Ok(HashSet::new());
-        };
+        let db = self.sqlite();
         let prefix = held_key("");
         let keys: Vec<String> = sql::query_scalar(
             "DELETE FROM settings WHERE substr(key, 1, length($1)) = $1 RETURNING key",
@@ -100,9 +98,7 @@ impl Store {
     /// # Errors
     /// When the main Store cannot be written.
     pub async fn keep_after_all(&self, session_id: Option<&str>) -> Result<()> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            return Ok(());
-        };
+        let db = self.sqlite();
         sql::query(
             "DELETE FROM settings WHERE key IN ( \
                  SELECT $1 || id FROM sessions \
@@ -117,9 +113,7 @@ impl Store {
     }
 
     pub(in crate::store) async fn is_abandoned(&self, session_id: &str) -> Result<bool> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            return Ok(false);
-        };
+        let db = self.sqlite();
         sql::query_scalar("SELECT EXISTS(SELECT 1 FROM settings WHERE key = $1)")
             .bind(abandoned_key(session_id))
             .fetch_one(&db.pool)

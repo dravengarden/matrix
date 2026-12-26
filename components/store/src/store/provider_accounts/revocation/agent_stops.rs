@@ -2,7 +2,7 @@
 //! for protocol-72 agent 1; recorded retired proof never dispatches a stop.
 use super::{SessionTarget, stops::Evidence};
 use crate::session_agent_key::SessionAgentKey;
-use crate::store::{StorageBackend, Store, observed_sql as sql, provider_accounts::Receipt};
+use crate::store::{Store, observed_sql as sql, provider_accounts::Receipt};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
@@ -78,26 +78,13 @@ impl Store {
     ) -> Result<Option<AgentStop>> {
         let query = "SELECT value FROM provider_account_agent_stops WHERE owner_user_id=$1 AND operation_id=$2 AND session_id=$3 AND agent_no=$4";
         let number = i32::try_from(key.agent_no())?;
-        let value: Option<String> = match &self.backend {
-            StorageBackend::Postgres(db) => {
-                sql::query_scalar(query)
-                    .bind(owner)
-                    .bind(operation)
-                    .bind(key.session_id())
-                    .bind(number)
-                    .fetch_optional(&db.pool)
-                    .await?
-            }
-            StorageBackend::Sqlite(db) => {
-                sql::query_scalar(query)
-                    .bind(owner)
-                    .bind(operation)
-                    .bind(key.session_id())
-                    .bind(number)
-                    .fetch_optional(&db.pool)
-                    .await?
-            }
-        };
+        let value: Option<String> = sql::query_scalar(query)
+            .bind(owner)
+            .bind(operation)
+            .bind(key.session_id())
+            .bind(number)
+            .fetch_optional(&self.sqlite().pool)
+            .await?;
         Ok(value
             .map(|value| serde_json::from_str(&value))
             .transpose()?)
@@ -108,20 +95,10 @@ impl Store {
         account: &crate::provider_account::ProviderAccountId,
     ) -> Result<SessionAgentKey> {
         let query = "SELECT agent_no,provider_account_id FROM session_agents WHERE session_id=$1 AND state='active'";
-        let row: Option<(i32, String)> = match &self.backend {
-            StorageBackend::Postgres(db) => {
-                sql::query_as(query)
-                    .bind(&target.session_id)
-                    .fetch_optional(&db.pool)
-                    .await?
-            }
-            StorageBackend::Sqlite(db) => {
-                sql::query_as(query)
-                    .bind(&target.session_id)
-                    .fetch_optional(&db.pool)
-                    .await?
-            }
-        };
+        let row: Option<(i32, String)> = sql::query_as(query)
+            .bind(&target.session_id)
+            .fetch_optional(&self.sqlite().pool)
+            .await?;
         let number = if let Some((number, current_account)) = row {
             anyhow::ensure!(
                 current_account == account.as_str(),
@@ -248,14 +225,8 @@ pub(in crate::store::provider_accounts) async fn seed_stop_fixture(
         }
     };
     let legacy = if current { &strong } else { &weak };
-    macro_rules! seed {($db:expr)=>{{
-        sql::query("UPDATE provider_account_operations SET result=$3 WHERE owner_user_id=$1 AND operation_id=$2").bind(owner).bind(operation).bind(serde_json::to_string(&receipt).unwrap()).execute(&$db.pool).await.unwrap();
-        sql::query("INSERT INTO provider_account_stops(owner_user_id,operation_id,session_id,value) VALUES ($1,$2,$3,$4)").bind(owner).bind(operation).bind(&weak.session_id).bind(serde_json::to_string(legacy).unwrap()).execute(&$db.pool).await.unwrap();
-        sql::query("INSERT INTO provider_account_agent_stops(owner_user_id,operation_id,session_id,agent_no,value) VALUES ($1,$2,$3,1,$4)").bind(owner).bind(operation).bind(&weak.session_id).bind(serde_json::to_string(&agent).unwrap()).execute(&$db.pool).await.unwrap();
-    }};}
-    match &store.backend {
-        StorageBackend::Postgres(db) => seed!(db),
-        StorageBackend::Sqlite(db) => seed!(db),
-    }
+    sql::query("UPDATE provider_account_operations SET result=$3 WHERE owner_user_id=$1 AND operation_id=$2").bind(owner).bind(operation).bind(serde_json::to_string(&receipt).unwrap()).execute(&store.sqlite().pool).await.unwrap();
+    sql::query("INSERT INTO provider_account_stops(owner_user_id,operation_id,session_id,value) VALUES ($1,$2,$3,$4)").bind(owner).bind(operation).bind(&weak.session_id).bind(serde_json::to_string(legacy).unwrap()).execute(&store.sqlite().pool).await.unwrap();
+    sql::query("INSERT INTO provider_account_agent_stops(owner_user_id,operation_id,session_id,agent_no,value) VALUES ($1,$2,$3,1,$4)").bind(owner).bind(operation).bind(&weak.session_id).bind(serde_json::to_string(&agent).unwrap()).execute(&store.sqlite().pool).await.unwrap();
     (weak, strong)
 }

@@ -2,89 +2,35 @@
 //! atomic worst-case budget reservation & receipt ledger, and Class B rollback
 //! assessment across PostgreSQL and SQLite (`chg-m084ea`, `req-v2a101`..`req-v2a107`).
 
-use super::{StorageBackend, Store, observed_sql as sql};
+use super::{Store, observed_sql as sql};
 use anyhow::{Context as _, Result, ensure};
 use std::collections::BTreeSet;
 
 macro_rules! read_backend {
-    ($store:expr, $db:ident, $body:expr) => {
-        match &$store.backend {
-            StorageBackend::Postgres($db) => $body,
-            StorageBackend::Sqlite($db) => $body,
-        }
-    };
+    ($store:expr, $db:ident, $body:expr) => {{
+        let $db = $store.sqlite();
+        $body
+    }};
 }
 
 macro_rules! read_snapshot_backend {
-    ($store:expr, $tx:ident, $body:block) => {
-        match &$store.backend {
-            StorageBackend::Postgres(db) => {
-                let mut $tx = sql::begin(&db.pool).await?;
-                sql::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-                    .execute(&mut *$tx)
-                    .await
-                    .context("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")?;
-                let out = { $body };
-                sql::commit($tx).await?;
-                out
-            }
-            StorageBackend::Sqlite(db) => {
-                let mut $tx = sql::begin(&db.pool).await?;
-                let out = { $body };
-                sql::commit($tx).await?;
-                out
-            }
-        }
-    };
+    ($store:expr, $tx:ident, $body:block) => {{
+        let db = $store.sqlite();
+        let mut $tx = sql::begin(&db.pool).await?;
+        let out = { $body };
+        sql::commit($tx).await?;
+        out
+    }};
 }
 
 macro_rules! write_backend {
-    ($store:expr, $label:literal, $tx:ident, $is_pg:ident, $body:block) => {
-        match &$store.backend {
-            StorageBackend::Postgres(db) => {
-                let mut $tx = sql::begin(&db.pool).await?;
-                sql::query("SET LOCAL synchronous_commit = on")
-                    .execute(&mut *$tx)
-                    .await
-                    .context("SET LOCAL synchronous_commit = on")?;
-                let $is_pg = true;
-                let out = { $body };
-                sql::commit($tx).await?;
-                out
-            }
-            StorageBackend::Sqlite(db) => {
-                let mut $tx = sql::immediate(&db.pool, $label).await?;
-                let $is_pg = false;
-                let out = { $body };
-                sql::commit($tx).await?;
-                out
-            }
-        }
-    };
-}
-
-macro_rules! pg_lock_key {
-    ($is_pg:expr, $tx:expr, $key:expr) => {
-        if $is_pg {
-            sql::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-                .bind($key)
-                .execute(&mut *$tx)
-                .await?;
-        }
-    };
-}
-
-macro_rules! pg_lock_shared_keys {
-    ($is_pg:expr, $tx:expr, $keys:expr) => {
-        if $is_pg {
-            for key in $keys {
-                sql::query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))")
-                    .bind(key)
-                    .execute(&mut *$tx)
-                    .await?;
-            }
-        }
-    };
+    ($store:expr, $label:literal, $tx:ident, $body:block) => {{
+        let db = $store.sqlite();
+        let mut $tx = sql::immediate(&db.pool, $label).await?;
+        let out = { $body };
+        sql::commit($tx).await?;
+        out
+    }};
 }
 
 macro_rules! ensure_unfrozen_pairs_tx {
@@ -277,9 +223,7 @@ impl Store {
                 && req.now_ms > 0,
             "invalid freeze request"
         );
-        let lock_key = format!("matrix:p10:freeze:{}:{}", req.scope, req.capability);
-        let row: FreezeRow = write_backend!(self, "p10_admission_ledger::freeze", tx, is_pg, {
-            pg_lock_key!(is_pg, tx, &lock_key);
+        let row: FreezeRow = write_backend!(self, "p10_admission_ledger::freeze", tx, {
             if req.in_flight_drained {
                 let in_flight: i64 = sql::query_scalar(
                     "SELECT COUNT(*) FROM p10_reservation_ledger \
@@ -292,10 +236,9 @@ impl Store {
                     "cannot mark freeze drained while {in_flight} prepared/dispatched reservations remain"
                 );
             }
-            let lock = if is_pg { " FOR UPDATE" } else { "" };
             let existing: Option<FreezeRow> = sql::query_as(&format!(
                 "SELECT {FREEZE_COLS} FROM p10_admission_freezes \
-                 WHERE scope = $1 AND capability = $2{lock}"
+                 WHERE scope = $1 AND capability = $2"
             ))
             .bind(&req.scope)
             .bind(&req.capability)
@@ -359,9 +302,7 @@ impl Store {
             valid_text(scope) && valid_text(capability) && now_ms > 0,
             "invalid drain request"
         );
-        let lock_key = format!("matrix:p10:freeze:{scope}:{capability}");
-        let row: FreezeRow = write_backend!(self, "p10_admission_ledger::drain", tx, is_pg, {
-            pg_lock_key!(is_pg, tx, &lock_key);
+        let row: FreezeRow = write_backend!(self, "p10_admission_ledger::drain", tx, {
             let in_flight: i64 = sql::query_scalar(
                 "SELECT COUNT(*) FROM p10_reservation_ledger \
                  WHERE state IN ('prepared', 'dispatched')",
@@ -417,13 +358,10 @@ impl Store {
             (0..MAX_UNFREEZE_EVIDENCE_AGE_MS).contains(&age),
             "unfreeze evidence is stale"
         );
-        let lock_key = format!("matrix:p10:freeze:{}:{}", req.scope, req.capability);
-        let row: FreezeRow = write_backend!(self, "p10_admission_ledger::unfreeze", tx, is_pg, {
-            pg_lock_key!(is_pg, tx, &lock_key);
-            let lock = if is_pg { " FOR UPDATE" } else { "" };
+        let row: FreezeRow = write_backend!(self, "p10_admission_ledger::unfreeze", tx, {
             let existing: FreezeRow = sql::query_as(&format!(
                 "SELECT {FREEZE_COLS} FROM p10_admission_freezes \
-                 WHERE scope=$1 AND capability=$2{lock}"
+                 WHERE scope=$1 AND capability=$2"
             ))
             .bind(&req.scope)
             .bind(&req.capability)
@@ -546,15 +484,11 @@ impl Store {
         validate_admission_input(req)?;
         let freeze_pairs = collect_freeze_pairs(&req.freeze_scopes, &req.freeze_capabilities)?;
         let freeze_keys_json = encode_freeze_pairs(&freeze_pairs)?;
-        let freeze_locks = freeze_lock_keys(&freeze_pairs);
-        let lock_key = format!("matrix:p10:ledger:{}", req.owner_user_id);
-        let row: AdmissionRow = write_backend!(self, "p10_admission_ledger::record", tx, is_pg, {
-            pg_lock_key!(is_pg, tx, &lock_key);
-            pg_lock_shared_keys!(is_pg, tx, &freeze_locks);
+        let row: AdmissionRow = write_backend!(self, "p10_admission_ledger::record", tx, {
             ensure_unfrozen_pairs_tx!(tx, &freeze_pairs);
             if req.verify_legacy_session {
                 let shadow =
-                    atomic::read_shadow_session_tx!(tx, is_pg, &req.owner_user_id, &req.session_id)
+                    atomic::read_shadow_session_tx!(tx, &req.owner_user_id, &req.session_id)
                         .context("legacy session not found")?;
                 verify_legacy_session_cohort(req, &shadow)?;
             }
@@ -692,13 +626,9 @@ impl Store {
     ) -> Result<Vec<P10ReservationRecord>> {
         let freeze_pairs = collect_freeze_pairs(freeze_scopes, freeze_capabilities)?;
         let freeze_keys_json = encode_freeze_pairs(&freeze_pairs)?;
-        let freeze_locks = freeze_lock_keys(&freeze_pairs);
         let ordered = prepare_reservation_batch(owner_user_id, reqs)?;
-        let lock_key = format!("matrix:p10:ledger:{owner_user_id}");
         let rows: Vec<ReservationRow> =
-            write_backend!(self, "p10_admission_ledger::reserve", tx, is_pg, {
-                pg_lock_key!(is_pg, tx, &lock_key);
-                pg_lock_shared_keys!(is_pg, tx, &freeze_locks);
+            write_backend!(self, "p10_admission_ledger::reserve", tx, {
                 ensure_unfrozen_pairs_tx!(tx, &freeze_pairs);
                 let mut out = Vec::with_capacity(ordered.len());
                 for (req, bound) in &ordered {
@@ -727,65 +657,54 @@ impl Store {
                 && now_ms > 0,
             "invalid reservation transition key"
         );
-        let lock_key = format!("matrix:p10:ledger:{}", key.owner_user_id);
-        let row: ReservationRow = write_backend!(
-            self,
-            "p10_admission_ledger::transition",
-            tx,
-            is_pg,
-            {
-                pg_lock_key!(is_pg, tx, &lock_key);
-                let lock = if is_pg { " FOR UPDATE" } else { "" };
-                let current_row: ReservationRow = sql::query_as(&format!(
-                    "SELECT {RESERVATION_COLS} FROM p10_reservation_ledger {RESERVATION_WHERE}{lock}"
-                ))
-                .bind(&key.owner_user_id)
-                .bind(&key.operation_id)
-                .bind(&key.effect_id)
-                .bind(&key.pool)
-                .bind(&key.window_id)
-                .bind(key.kind.as_str())
-                .fetch_one(&mut *tx)
-                .await
-                .context("missing reservation ledger row")?;
-                let existing = current_row.into_record()?;
-                if matches!(transition, P10ReservationTransition::MarkDispatched) {
-                    let freeze_locks = freeze_lock_keys(&existing.freeze_keys);
-                    pg_lock_shared_keys!(is_pg, tx, &freeze_locks);
-                    ensure_unfrozen_pairs_tx!(tx, &existing.freeze_keys);
-                }
-                let (next_state, next_dispatched, next_charged, next_receipt) =
-                    next_reservation_state(&existing, transition)?;
-                sql::query(&format!(
-                    "UPDATE p10_reservation_ledger SET state=$7, dispatched=$8, \
-                     charged_amount=$9, receipt_ref=$10, updated_at_ms=$11 {RESERVATION_WHERE}"
-                ))
-                .bind(&key.owner_user_id)
-                .bind(&key.operation_id)
-                .bind(&key.effect_id)
-                .bind(&key.pool)
-                .bind(&key.window_id)
-                .bind(key.kind.as_str())
-                .bind(next_state.as_str())
-                .bind(next_dispatched)
-                .bind(next_charged)
-                .bind(&next_receipt)
-                .bind(now_ms)
-                .execute(&mut *tx)
-                .await?;
-                sql::query_as(&format!(
-                    "SELECT {RESERVATION_COLS} FROM p10_reservation_ledger {RESERVATION_WHERE}"
-                ))
-                .bind(&key.owner_user_id)
-                .bind(&key.operation_id)
-                .bind(&key.effect_id)
-                .bind(&key.pool)
-                .bind(&key.window_id)
-                .bind(key.kind.as_str())
-                .fetch_one(&mut *tx)
-                .await?
+        let row: ReservationRow = write_backend!(self, "p10_admission_ledger::transition", tx, {
+            let current_row: ReservationRow = sql::query_as(&format!(
+                "SELECT {RESERVATION_COLS} FROM p10_reservation_ledger {RESERVATION_WHERE}"
+            ))
+            .bind(&key.owner_user_id)
+            .bind(&key.operation_id)
+            .bind(&key.effect_id)
+            .bind(&key.pool)
+            .bind(&key.window_id)
+            .bind(key.kind.as_str())
+            .fetch_one(&mut *tx)
+            .await
+            .context("missing reservation ledger row")?;
+            let existing = current_row.into_record()?;
+            if matches!(transition, P10ReservationTransition::MarkDispatched) {
+                ensure_unfrozen_pairs_tx!(tx, &existing.freeze_keys);
             }
-        );
+            let (next_state, next_dispatched, next_charged, next_receipt) =
+                next_reservation_state(&existing, transition)?;
+            sql::query(&format!(
+                "UPDATE p10_reservation_ledger SET state=$7, dispatched=$8, \
+                     charged_amount=$9, receipt_ref=$10, updated_at_ms=$11 {RESERVATION_WHERE}"
+            ))
+            .bind(&key.owner_user_id)
+            .bind(&key.operation_id)
+            .bind(&key.effect_id)
+            .bind(&key.pool)
+            .bind(&key.window_id)
+            .bind(key.kind.as_str())
+            .bind(next_state.as_str())
+            .bind(next_dispatched)
+            .bind(next_charged)
+            .bind(&next_receipt)
+            .bind(now_ms)
+            .execute(&mut *tx)
+            .await?;
+            sql::query_as(&format!(
+                "SELECT {RESERVATION_COLS} FROM p10_reservation_ledger {RESERVATION_WHERE}"
+            ))
+            .bind(&key.owner_user_id)
+            .bind(&key.operation_id)
+            .bind(&key.effect_id)
+            .bind(&key.pool)
+            .bind(&key.window_id)
+            .bind(key.kind.as_str())
+            .fetch_one(&mut *tx)
+            .await?
+        });
         row.into_record()
     }
 

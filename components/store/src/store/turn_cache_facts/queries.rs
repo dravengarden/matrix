@@ -39,7 +39,7 @@ use crate::agent_model::{Event, TurnUsage};
 use crate::model::Envelope;
 use crate::store::transcript_steps::{SEGMENTS, Segments, TURN_END};
 use crate::store::transcripts::{Find, Within};
-use crate::store::{PostgresStorage, SqliteStorage, StorageBackend, Store};
+use crate::store::{PostgresStorage, SqliteStorage, Store};
 
 /// Older turns get no fact.
 fn retained_since() -> i64 {
@@ -1129,10 +1129,7 @@ impl Store {
     /// overwriting live-projected facts.
     pub async fn begin_turn_cache_reconcile(&self) -> Result<()> {
         *self.turn_cache_backfill().lock() = BackfillState::default();
-        match &self.backend {
-            StorageBackend::Postgres(db) => db.repair_unmetered_cache_writes().await,
-            StorageBackend::Sqlite(db) => db.repair_unmetered_cache_writes().await,
-        }
+        self.sqlite().repair_unmetered_cache_writes().await
     }
 
     /// Run one bounded keyset-paginated backfill batch from `events` into
@@ -1142,24 +1139,14 @@ impl Store {
         scan_limit: usize,
         retention_days: i64,
     ) -> Result<BackfillProgress> {
-        match &self.backend {
-            StorageBackend::Postgres(db) => {
-                db.backfill_turn_cache_facts_batch(self, scan_limit, retention_days)
-                    .await
-            }
-            StorageBackend::Sqlite(db) => {
-                db.backfill_turn_cache_facts_batch(self, scan_limit, retention_days)
-                    .await
-            }
-        }
+        self.sqlite()
+            .backfill_turn_cache_facts_batch(self, scan_limit, retention_days)
+            .await
     }
 
     /// Delete `turn_cache_facts` older than `retention_days`.
     pub async fn prune_turn_cache_facts(&self, retention_days: i64) -> Result<u64> {
-        match &self.backend {
-            StorageBackend::Postgres(db) => db.prune_turn_cache_facts(retention_days).await,
-            StorageBackend::Sqlite(db) => db.prune_turn_cache_facts(retention_days).await,
-        }
+        self.sqlite().prune_turn_cache_facts(retention_days).await
     }
 
     /// Read SQL-aggregated turn-level cache efficiency metrics strictly scoped
@@ -1174,32 +1161,17 @@ impl Store {
         window: &str,
     ) -> Result<AccountCacheMetrics> {
         let backfill = self.turn_cache_backfill().lock().clone();
-        match &self.backend {
-            StorageBackend::Postgres(db) => {
-                db.account_cache_metrics(
-                    &backfill,
-                    owner_user_id,
-                    provider,
-                    provider_account_id,
-                    from_ms,
-                    to_ms,
-                    window,
-                )
-                .await
-            }
-            StorageBackend::Sqlite(db) => {
-                db.account_cache_metrics(
-                    &backfill,
-                    owner_user_id,
-                    provider,
-                    provider_account_id,
-                    from_ms,
-                    to_ms,
-                    window,
-                )
-                .await
-            }
-        }
+        self.sqlite()
+            .account_cache_metrics(
+                &backfill,
+                owner_user_id,
+                provider,
+                provider_account_id,
+                from_ms,
+                to_ms,
+                window,
+            )
+            .await
     }
 
     /// Read SQL-aggregated turn-level cache efficiency metrics and bounded
@@ -1214,29 +1186,15 @@ impl Store {
         recent_turn_limit: usize,
     ) -> Result<SessionCacheMetrics> {
         let backfill = self.turn_cache_backfill().lock().clone();
-        match &self.backend {
-            StorageBackend::Postgres(db) => {
-                db.session_cache_metrics(
-                    &backfill,
-                    session_id,
-                    owner_user_id,
-                    provider,
-                    provider_account_id,
-                    recent_turn_limit,
-                )
-                .await
-            }
-            StorageBackend::Sqlite(db) => {
-                db.session_cache_metrics(
-                    &backfill,
-                    session_id,
-                    owner_user_id,
-                    provider,
-                    provider_account_id,
-                    recent_turn_limit,
-                )
-                .await
-            }
-        }
+        self.sqlite()
+            .session_cache_metrics(
+                &backfill,
+                session_id,
+                owner_user_id,
+                provider,
+                provider_account_id,
+                recent_turn_limit,
+            )
+            .await
     }
 }

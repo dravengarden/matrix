@@ -2,7 +2,9 @@
 //! commit together. Separate content/metadata clocks let moving a document
 //! coexist with writing it, while two writers never silently overwrite.
 
-use super::{StorageBackend, Store};
+#[cfg(test)]
+use super::StorageBackend;
+use super::Store;
 use crate::store::observed_sql as sql;
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
@@ -432,29 +434,20 @@ impl Store {
         include_deleted: bool,
     ) -> Result<Vec<DraftDocument>> {
         anyhow::ensure!((1..=200).contains(&limit), "invalid document page limit");
-        macro_rules! read {
-            ($db:expr, $deleted:literal) => {
-                sql::query_as::<_, (String, Option<i64>, Option<i64>, Option<String>)>(concat!(
-                    "SELECT d.metadata, m.revision, m.trashed_at_ms, m.source_session_id \
+        let rows = sql::query_as::<_, (String, Option<i64>, Option<i64>, Option<String>)>(
+            "SELECT d.metadata, m.revision, m.trashed_at_ms, m.source_session_id \
                      FROM draft_documents d \
                      LEFT JOIN draft_document_trash_meta m \
                        ON m.owner_user_id = d.owner_user_id AND m.document_id = d.id \
-                     WHERE d.owner_user_id = $1 AND d.id > $2 AND ($3 OR ",
-                    $deleted,
-                    ") ORDER BY d.id LIMIT $4"
-                ))
-                .bind(owner)
-                .bind(after.unwrap_or(""))
-                .bind(include_deleted)
-                .bind(limit)
-                .fetch_all(&$db.pool)
-                .await?
-            };
-        }
-        let rows = match &self.backend {
-            StorageBackend::Postgres(db) => read!(db, "(d.metadata::jsonb->>'deleted') = 'false'"),
-            StorageBackend::Sqlite(db) => read!(db, "json_extract(d.metadata, '$.deleted') = 0"),
-        };
+                     WHERE d.owner_user_id = $1 AND d.id > $2 AND ($3 OR \
+            json_extract(d.metadata, '$.deleted') = 0) ORDER BY d.id LIMIT $4",
+        )
+        .bind(owner)
+        .bind(after.unwrap_or(""))
+        .bind(include_deleted)
+        .bind(limit)
+        .fetch_all(&self.sqlite().pool)
+        .await?;
         let mut docs: Vec<DraftDocument> = Vec::with_capacity(rows.len());
         let mut meta_revs: Vec<Option<i64>> = Vec::with_capacity(rows.len());
         for (raw, meta_rev, trashed_at, source_session) in rows {
@@ -477,24 +470,16 @@ impl Store {
         &self,
         owner: &str,
     ) -> Result<Vec<DraftDocument>> {
-        macro_rules! read {
-            ($db:expr) => {
-                sql::query_as::<_, (String, Option<i64>, Option<i64>, Option<String>)>(
-                    "SELECT d.metadata, m.revision, m.trashed_at_ms, m.source_session_id \
+        let rows = sql::query_as::<_, (String, Option<i64>, Option<i64>, Option<String>)>(
+            "SELECT d.metadata, m.revision, m.trashed_at_ms, m.source_session_id \
                      FROM draft_documents d \
                      LEFT JOIN draft_document_trash_meta m \
                        ON m.owner_user_id = d.owner_user_id AND m.document_id = d.id \
                      WHERE d.owner_user_id = $1 ORDER BY d.id",
-                )
-                .bind(owner)
-                .fetch_all(&$db.pool)
-                .await?
-            };
-        }
-        let rows = match &self.backend {
-            StorageBackend::Postgres(db) => read!(db),
-            StorageBackend::Sqlite(db) => read!(db),
-        };
+        )
+        .bind(owner)
+        .fetch_all(&self.sqlite().pool)
+        .await?;
         let mut docs: Vec<DraftDocument> = Vec::with_capacity(rows.len());
         let mut meta_revs: Vec<Option<i64>> = Vec::with_capacity(rows.len());
         for (raw, meta_rev, trashed_at, source_session) in rows {
@@ -518,25 +503,17 @@ impl Store {
         owner: &str,
         id: &str,
     ) -> Result<Option<DraftDocument>> {
-        macro_rules! read {
-            ($db:expr) => {
-                sql::query_as::<_, (String, Option<i64>, Option<i64>, Option<String>)>(
-                    "SELECT d.value, m.revision, m.trashed_at_ms, m.source_session_id \
+        let row = sql::query_as::<_, (String, Option<i64>, Option<i64>, Option<String>)>(
+            "SELECT d.value, m.revision, m.trashed_at_ms, m.source_session_id \
                      FROM draft_documents d \
                      LEFT JOIN draft_document_trash_meta m \
                        ON m.owner_user_id = d.owner_user_id AND m.document_id = d.id \
                      WHERE d.owner_user_id = $1 AND d.id = $2",
-                )
-                .bind(owner)
-                .bind(id)
-                .fetch_optional(&$db.pool)
-                .await?
-            };
-        }
-        let row = match &self.backend {
-            StorageBackend::Postgres(db) => read!(db),
-            StorageBackend::Sqlite(db) => read!(db),
-        };
+        )
+        .bind(owner)
+        .bind(id)
+        .fetch_optional(&self.sqlite().pool)
+        .await?;
         let Some((raw, meta_rev, trashed_at, source_session)) = row else {
             return Ok(None);
         };
@@ -572,14 +549,8 @@ impl Store {
         id: &str,
         revision: i64,
     ) -> Result<Option<DraftDocument>> {
-        macro_rules! read { ($db:expr) => {
-            sql::query_scalar::<_, String>("SELECT value FROM draft_document_history WHERE owner_user_id = $1 AND document_id = $2 AND revision = $3")
-                .bind(owner).bind(id).bind(revision).fetch_optional(&$db.pool).await?
-        }; }
-        let value = match &self.backend {
-            StorageBackend::Postgres(db) => read!(db),
-            StorageBackend::Sqlite(db) => read!(db),
-        };
+        let value = sql::query_scalar::<_, String>("SELECT value FROM draft_document_history WHERE owner_user_id = $1 AND document_id = $2 AND revision = $3")
+            .bind(owner).bind(id).bind(revision).fetch_optional(&self.sqlite().pool).await?;
         value
             .map(|v| serde_json::from_str(&v).map_err(Into::into))
             .transpose()
@@ -590,14 +561,8 @@ impl Store {
         owner: &str,
         id: &str,
     ) -> Result<Vec<DraftDocument>> {
-        macro_rules! read { ($db:expr) => {
-            sql::query_scalar::<_, String>("SELECT value FROM draft_document_history WHERE owner_user_id = $1 AND document_id = $2 ORDER BY revision DESC LIMIT $3")
-                .bind(owner).bind(id).bind(HISTORY_LIMIT).fetch_all(&$db.pool).await?
-        }; }
-        let values = match &self.backend {
-            StorageBackend::Postgres(db) => read!(db),
-            StorageBackend::Sqlite(db) => read!(db),
-        };
+        let values = sql::query_scalar::<_, String>("SELECT value FROM draft_document_history WHERE owner_user_id = $1 AND document_id = $2 ORDER BY revision DESC LIMIT $3")
+            .bind(owner).bind(id).bind(HISTORY_LIMIT).fetch_all(&self.sqlite().pool).await?;
         values
             .iter()
             .map(|v| serde_json::from_str(v).map_err(Into::into))
@@ -636,14 +601,8 @@ impl Store {
         owner: &str,
         operation: &str,
     ) -> Result<Option<String>> {
-        macro_rules! read { ($db:expr) => {
-            sql::query_scalar::<_,String>("SELECT document_id FROM draft_document_operations WHERE owner_user_id = $1 AND operation_id = $2")
-                .bind(owner).bind(operation).fetch_optional(&$db.pool).await
-        }; }
-        Ok(match &self.backend {
-            StorageBackend::Postgres(db) => read!(db)?,
-            StorageBackend::Sqlite(db) => read!(db)?,
-        })
+        Ok((sql::query_scalar::<_,String>("SELECT document_id FROM draft_document_operations WHERE owner_user_id = $1 AND operation_id = $2")
+            .bind(owner).bind(operation).fetch_optional(&self.sqlite().pool).await)?)
     }
 
     pub async fn mutate_draft_document_in_workspace(
@@ -691,126 +650,174 @@ impl Store {
             Some(override_hash) => override_hash.to_owned(),
             None => crate::digest::hex_sha256(&serde_json::to_vec(mutation)?),
         };
-        macro_rules! write { ($db:expr, $newest_snapshot_at:expr, $insert_folder_sql:literal) => {{
-            let mut tx = sql::begin(&$db.pool).await?;
+        Ok({
+            let mut tx = sql::begin(&self.sqlite().pool).await?;
             sql::query("INSERT INTO draft_document_owners (owner_user_id, revision) VALUES ($1, 1) ON CONFLICT (owner_user_id) DO UPDATE SET revision = draft_document_owners.revision + 1")
-                .bind(owner).execute(&mut *tx).await?;
+            .bind(owner).execute(&mut *tx).await?;
             if let Some((purged_hash, purged_id, purged_rev)) = sql::query_as::<_, (String, String, i64)>(
-                "SELECT request_hash, document_id, purged_revision FROM draft_document_purged_ops WHERE owner_user_id = $1 AND operation_id = $2",
-            )
-            .bind(owner).bind(&mutation.operation_id).fetch_optional(&mut *tx).await?
-            {
-                if purged_hash != request_hash {
-                    return Ok(DraftMutationOutcome { result: DraftResult::Invalid("Operation id was already used for different content".to_owned()), imported_folder: None });
-                }
-                return Ok(DraftMutationOutcome { result: DraftResult::Purged { id: purged_id, revision: purged_rev }, imported_folder: None });
+            "SELECT request_hash, document_id, purged_revision FROM draft_document_purged_ops WHERE owner_user_id = $1 AND operation_id = $2",
+        )
+        .bind(owner).bind(&mutation.operation_id).fetch_optional(&mut *tx).await?
+        {
+            if purged_hash != request_hash {
+                return Ok(DraftMutationOutcome { result: DraftResult::Invalid("Operation id was already used for different content".to_owned()), imported_folder: None });
             }
+            return Ok(DraftMutationOutcome { result: DraftResult::Purged { id: purged_id, revision: purged_rev }, imported_folder: None });
+        }
             let previous: Option<(String, String)> = sql::query_as("SELECT request_hash, document_id FROM draft_document_operations WHERE owner_user_id = $1 AND operation_id = $2")
-                .bind(owner).bind(&mutation.operation_id).fetch_optional(&mut *tx).await?;
+            .bind(owner).bind(&mutation.operation_id).fetch_optional(&mut *tx).await?;
             let rows: Vec<(String, Option<i64>, Option<i64>, Option<String>)> = sql::query_as(
-                "SELECT d.metadata, m.revision, m.trashed_at_ms, m.source_session_id FROM draft_documents d LEFT JOIN draft_document_trash_meta m ON m.owner_user_id = d.owner_user_id AND m.document_id = d.id WHERE d.owner_user_id = $1",
-            ).bind(owner).fetch_all(&mut *tx).await?;
-            let mut entries: Vec<DraftDocument> = rows.into_iter().map(|(v, mrev, ts, src)| {
-                let mut doc: DraftDocument = serde_json::from_str(&v)?;
-                if doc.deleted && mrev == Some(doc.revision) { doc.trashed_at_ms = ts; doc.source_session_id = src; }
-                Ok::<_, anyhow::Error>(doc)
-            }).collect::<Result<_>>()?;
+            "SELECT d.metadata, m.revision, m.trashed_at_ms, m.source_session_id FROM draft_documents d LEFT JOIN draft_document_trash_meta m ON m.owner_user_id = d.owner_user_id AND m.document_id = d.id WHERE d.owner_user_id = $1",
+        ).bind(owner).fetch_all(&mut *tx).await?;
+            let mut entries: Vec<DraftDocument> = rows
+                .into_iter()
+                .map(|(v, mrev, ts, src)| {
+                    let mut doc: DraftDocument = serde_json::from_str(&v)?;
+                    if doc.deleted && mrev == Some(doc.revision) {
+                        doc.trashed_at_ms = ts;
+                        doc.source_session_id = src;
+                    }
+                    Ok::<_, anyhow::Error>(doc)
+                })
+                .collect::<Result<_>>()?;
             let target: Option<(String, Option<i64>, Option<i64>, Option<String>, Option<String>)> = sql::query_as(
-                "SELECT d.value, m.revision, m.trashed_at_ms, m.source_session_id, m.raw_content_json FROM draft_documents d LEFT JOIN draft_document_trash_meta m ON m.owner_user_id = d.owner_user_id AND m.document_id = d.id WHERE d.owner_user_id = $1 AND d.id = $2",
-            ).bind(owner).bind(&mutation.document_id).fetch_optional(&mut *tx).await?;
+            "SELECT d.value, m.revision, m.trashed_at_ms, m.source_session_id, m.raw_content_json FROM draft_documents d LEFT JOIN draft_document_trash_meta m ON m.owner_user_id = d.owner_user_id AND m.document_id = d.id WHERE d.owner_user_id = $1 AND d.id = $2",
+        ).bind(owner).bind(&mutation.document_id).fetch_optional(&mut *tx).await?;
             let mut target_raw_content: Option<String> = None;
             if let Some((raw, mrev, ts, src, raw_blocks)) = target {
                 let mut doc: DraftDocument = serde_json::from_str(&raw)?;
                 let pre_rev = doc.revision;
-                if let Some(healed) = trash::reconcile_doc_tombstone_tx!(tx, owner, &mutation.document_id) {
+                if let Some(healed) =
+                    trash::reconcile_doc_tombstone_tx!(tx, owner, &mutation.document_id)
+                {
                     doc.revision = doc.revision.max(healed.revision);
                     doc.body_revision = doc.body_revision.max(healed.body_revision);
                     doc.metadata_revision = doc.metadata_revision.max(healed.metadata_revision);
                 }
                 if doc.deleted && mrev == Some(pre_rev) {
-                    doc.trashed_at_ms = ts; doc.source_session_id = src; target_raw_content = raw_blocks;
+                    doc.trashed_at_ms = ts;
+                    doc.source_session_id = src;
+                    target_raw_content = raw_blocks;
                 }
-                if let Some(entry) = entries.iter_mut().find(|d| d.id == doc.id) { *entry = doc; }
+                if let Some(entry) = entries.iter_mut().find(|d| d.id == doc.id) {
+                    *entry = doc;
+                }
             }
             if let Some((hash, id)) = previous {
-                if hash != request_hash { return Ok(DraftMutationOutcome { result: DraftResult::Invalid("Operation id was already used for different content".to_owned()), imported_folder: None }); }
+                if hash != request_hash {
+                    return Ok(DraftMutationOutcome {
+                        result: DraftResult::Invalid(
+                            "Operation id was already used for different content".to_owned(),
+                        ),
+                        imported_folder: None,
+                    });
+                }
                 if let Some(document) = entries.iter().find(|d| d.id == id) {
-                    return Ok(DraftMutationOutcome { result: DraftResult::Applied(document.clone()), imported_folder: None });
+                    return Ok(DraftMutationOutcome {
+                        result: DraftResult::Applied(document.clone()),
+                        imported_folder: None,
+                    });
                 }
                 if let Some(tomb_rev) = sql::query_scalar::<_, i64>("SELECT revision FROM draft_document_tombstones WHERE owner_user_id = $1 AND document_id = $2")
-                    .bind(owner).bind(&id).fetch_optional(&mut *tx).await?
-                {
-                    return Ok(DraftMutationOutcome { result: DraftResult::Purged { id, revision: tomb_rev }, imported_folder: None });
-                }
+                .bind(owner).bind(&id).fetch_optional(&mut *tx).await?
+            {
+                return Ok(DraftMutationOutcome { result: DraftResult::Purged { id, revision: tomb_rev }, imported_folder: None });
+            }
                 bail!("draft operation lost its document");
             }
             if matches!(mutation.change, DraftChange::Create { .. })
-                && let Some(tomb_rev) = sql::query_scalar::<_, i64>("SELECT revision FROM draft_document_tombstones WHERE owner_user_id = $1 AND document_id = $2")
-                    .bind(owner).bind(&mutation.document_id).fetch_optional(&mut *tx).await?
-            {
-                return Ok(DraftMutationOutcome { result: DraftResult::Purged { id: mutation.document_id.clone(), revision: tomb_rev }, imported_folder: None });
-            }
+            && let Some(tomb_rev) = sql::query_scalar::<_, i64>("SELECT revision FROM draft_document_tombstones WHERE owner_user_id = $1 AND document_id = $2")
+                .bind(owner).bind(&mutation.document_id).fetch_optional(&mut *tx).await?
+        {
+            return Ok(DraftMutationOutcome { result: DraftResult::Purged { id: mutation.document_id.clone(), revision: tomb_rev }, imported_folder: None });
+        }
             if matches!(mutation.change, DraftChange::Restore)
                 && let Some(curr) = entries.iter().find(|d| {
                     d.id == mutation.document_id
                         && d.deleted
                         && d.revision == mutation.expected_revision
                 })
-                && trash::has_unrepresented_acp_blocks(target_raw_content.as_deref(), &curr.body, &curr.attachments)
+                && trash::has_unrepresented_acp_blocks(
+                    target_raw_content.as_deref(),
+                    &curr.body,
+                    &curr.attachments,
+                )
             {
                 return Ok(DraftMutationOutcome {
-                    result: DraftResult::Invalid("This session draft contains session-only attachments (such as resource links). Use \"Restore to session\" instead.".to_owned()),
-                    imported_folder: None,
-                });
+                result: DraftResult::Invalid("This session draft contains session-only attachments (such as resource links). Use \"Restore to session\" instead.".to_owned()),
+                imported_folder: None,
+            });
             }
             let mut mapped = mutation.clone();
-            let parent = match &mut mapped.change { DraftChange::Create { parent_id, .. } | DraftChange::Move { parent_id } => Some(parent_id), _ => None };
+            let parent = match &mut mapped.change {
+                DraftChange::Create { parent_id, .. } | DraftChange::Move { parent_id } => {
+                    Some(parent_id)
+                }
+                _ => None,
+            };
             if let Some(Some(parent)) = parent {
                 let destination: Option<String> = sql::query_scalar("SELECT folder_id FROM draft_workspace_folder_imports WHERE owner_user_id=$1 AND document_id=$2").bind(owner).bind(&*parent).fetch_optional(&mut *tx).await?;
-                if let Some(destination) = destination { *parent = destination; }
+                if let Some(destination) = destination {
+                    *parent = destination;
+                }
             }
             let (db_folder_map, effective_shared) = trash::resolve_tx_folders!(tx, owner, shared);
             let now = chrono::Utc::now().timestamp_millis();
             let mut result = apply(&entries, &mapped, now, &effective_shared);
-            if matches!(mapped.change, DraftChange::Restore) && let DraftResult::Applied(ref mut next) = result {
-                next.parent_id = trash::resolve_live_restore_parent(next.parent_id.clone(), &db_folder_map, &effective_shared);
+            if matches!(mapped.change, DraftChange::Restore)
+                && let DraftResult::Applied(ref mut next) = result
+            {
+                next.parent_id = trash::resolve_live_restore_parent(
+                    next.parent_id.clone(),
+                    &db_folder_map,
+                    &effective_shared,
+                );
             }
             let mut imported_folder = None;
             if let DraftResult::Applied(ref next) = result {
-                if let Some(prev) = entries.iter().find(|d| d.id == next.id && (d.body != next.body || d.attachments != next.attachments) && d.kind == DraftKind::Document) {
-                    let newest: Option<i64> = sql::query_scalar($newest_snapshot_at).bind(owner).bind(&next.id).fetch_optional(&mut *tx).await?;
+                if let Some(prev) = entries.iter().find(|d| {
+                    d.id == next.id
+                        && (d.body != next.body || d.attachments != next.attachments)
+                        && d.kind == DraftKind::Document
+                }) {
+                    let newest: Option<i64> = sql::query_scalar("SELECT json_extract(value, '$.updated_at_ms') FROM draft_document_history WHERE owner_user_id = $1 AND document_id = $2 ORDER BY revision DESC LIMIT 1").bind(owner).bind(&next.id).fetch_optional(&mut *tx).await?;
                     if keeps_snapshot(now, prev.updated_at_ms, newest) {
                         let stored_prev = legacy_stored(prev);
                         sql::query("INSERT INTO draft_document_history (owner_user_id, document_id, revision, value) VALUES ($1, $2, $3, $4)")
-                            .bind(owner).bind(&next.id).bind(prev.revision).bind(serde_json::to_string(&stored_prev)?).execute(&mut *tx).await?;
+                        .bind(owner).bind(&next.id).bind(prev.revision).bind(serde_json::to_string(&stored_prev)?).execute(&mut *tx).await?;
                         sql::query("DELETE FROM draft_document_history WHERE owner_user_id = $1 AND document_id = $2 AND revision NOT IN (SELECT revision FROM draft_document_history WHERE owner_user_id = $1 AND document_id = $2 ORDER BY revision DESC LIMIT $3)")
-                            .bind(owner).bind(&next.id).bind(HISTORY_LIMIT).execute(&mut *tx).await?;
+                        .bind(owner).bind(&next.id).bind(HISTORY_LIMIT).execute(&mut *tx).await?;
                     }
                 }
                 let stored_next = legacy_stored(next);
                 let mut metadata = serde_json::to_value(&stored_next)?;
-                metadata.as_object_mut().expect("document object").remove("body");
-                metadata.as_object_mut().expect("document object").remove("attachments");
+                metadata
+                    .as_object_mut()
+                    .expect("document object")
+                    .remove("body");
+                metadata
+                    .as_object_mut()
+                    .expect("document object")
+                    .remove("attachments");
                 sql::query("INSERT INTO draft_documents (owner_user_id, id, value, metadata) VALUES ($1, $2, $3, $4) ON CONFLICT (owner_user_id, id) DO UPDATE SET value = excluded.value, metadata = excluded.metadata")
-                    .bind(owner).bind(&next.id).bind(serde_json::to_string(&stored_next)?).bind(serde_json::to_string(&metadata)?).execute(&mut *tx).await?;
-                imported_folder = trash::sync_trash_meta_tx!(tx, owner, next, mapped.change, now, opts, $insert_folder_sql);
+                .bind(owner).bind(&next.id).bind(serde_json::to_string(&stored_next)?).bind(serde_json::to_string(&metadata)?).execute(&mut *tx).await?;
+                imported_folder = trash::sync_trash_meta_tx!(
+                    tx,
+                    owner,
+                    next,
+                    mapped.change,
+                    now,
+                    opts,
+                    "INSERT INTO session_folders (id, owner_user_id, name, parent_id, position, created_at_ms, updated_at_ms) VALUES ($1, $2, $3, $4, $5, $6, $6) ON CONFLICT (id) DO NOTHING"
+                );
                 sql::query("INSERT INTO draft_document_operations (owner_user_id, operation_id, request_hash, document_id) VALUES ($1, $2, $3, $4)")
-                    .bind(owner).bind(&mutation.operation_id).bind(&request_hash).bind(&next.id).execute(&mut *tx).await?;
+                .bind(owner).bind(&mutation.operation_id).bind(&request_hash).bind(&next.id).execute(&mut *tx).await?;
                 sql::commit(tx).await?;
             }
-            DraftMutationOutcome { result, imported_folder }
-        }}; }
-        Ok(match &self.backend {
-            StorageBackend::Postgres(db) => write!(
-                db,
-                "SELECT (value::json->>'updated_at_ms')::bigint FROM draft_document_history WHERE owner_user_id = $1 AND document_id = $2 ORDER BY revision DESC LIMIT 1",
-                "INSERT INTO session_folders (id, owner_user_id, name, parent_id, position, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, to_timestamp($6::bigint::double precision / 1000), to_timestamp($6::bigint::double precision / 1000)) ON CONFLICT (id) DO NOTHING"
-            ),
-            StorageBackend::Sqlite(db) => write!(
-                db,
-                "SELECT json_extract(value, '$.updated_at_ms') FROM draft_document_history WHERE owner_user_id = $1 AND document_id = $2 ORDER BY revision DESC LIMIT 1",
-                "INSERT INTO session_folders (id, owner_user_id, name, parent_id, position, created_at_ms, updated_at_ms) VALUES ($1, $2, $3, $4, $5, $6, $6) ON CONFLICT (id) DO NOTHING"
-            ),
+            DraftMutationOutcome {
+                result,
+                imported_folder,
+            }
         })
     }
 }

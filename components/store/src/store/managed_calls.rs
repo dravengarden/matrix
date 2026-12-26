@@ -8,7 +8,7 @@ pub(in crate::store) use notice_delivery::joined_a_turn;
 mod peer_approval_notices;
 pub mod rules;
 mod wait_observation;
-use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
+use super::{SqliteStorage, Store};
 use crate::managed_calls::Request;
 use crate::managed_calls::lifecycle::{Record, State};
 use crate::store::observed_sql as sql;
@@ -109,10 +109,7 @@ pub struct Leased<'a> {
 
 macro_rules! dispatch {
     ($store:expr, $method:ident($($arg:expr),* $(,)?)) => {
-        match &$store.backend {
-            StorageBackend::Postgres(db) => db.$method($($arg),*).await,
-            StorageBackend::Sqlite(db) => db.$method($($arg),*).await,
-        }
+        $store.sqlite().$method($($arg),*).await
     };
 }
 
@@ -120,291 +117,377 @@ macro_rules! dispatch {
 pub(in crate::store) mod place;
 pub use place::CallCommands;
 
-macro_rules! implementation {
-    ($backend:ty, $begin:literal, $for_share:literal) => {
-        impl $backend {
-            async fn review_input_source(&self, parent: &str, call: &str) -> Result<Option<Record>> {
-                let owner: Option<(String,)> = sql::query_as("SELECT source_call_id FROM managed_review_sources WHERE parent_session_id = $1 AND call_id = $2")
-                    .bind(parent).bind(call).fetch_optional(&self.pool).await?;
-                match owner {
-                    Some((owner,)) => Ok(Some(self.managed_call(parent, &owner).await?
-                        .ok_or_else(|| anyhow::anyhow!("review source missing"))?)),
-                    None => Ok(None),
-                }
-            }
+impl SqliteStorage {
+    async fn review_input_source(&self, parent: &str, call: &str) -> Result<Option<Record>> {
+        let owner: Option<(String,)> = sql::query_as("SELECT source_call_id FROM managed_review_sources WHERE parent_session_id = $1 AND call_id = $2")
+            .bind(parent).bind(call).fetch_optional(&self.pool).await?;
+        match owner {
+            Some((owner,)) => Ok(Some(
+                self.managed_call(parent, &owner)
+                    .await?
+                    .ok_or_else(|| anyhow::anyhow!("review source missing"))?,
+            )),
+            None => Ok(None),
+        }
+    }
 
-            async fn reserve_review_input(&self, record: &Record, identity: &str) -> Result<Record> {
-                let parent = &record.placement.parent_session_id;
-                if let Some(original) = self.review_input_source(parent, &record.call_id).await? {
-                    return Ok(original);
-                }
-                let mut identity = identity.to_owned();
-                // Retain failed owners too. Replacing their reservation would
-                // silently redirect existing waiters to a later retry.
-                for _ in 0..rules::MAX_ATTEMPTS {
-                    sql::query("INSERT INTO managed_review_inputs (parent_session_id, input_identity, call_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING")
-                        .bind(parent).bind(&identity).bind(&record.call_id).execute(&self.pool).await?;
-                    let (owner,): (String,) = sql::query_as("SELECT call_id FROM managed_review_inputs WHERE parent_session_id = $1 AND input_identity = $2")
-                        .bind(parent).bind(&identity).fetch_one(&self.pool).await?;
-                    let original = self.managed_call(parent, &owner).await?
-                        .ok_or_else(|| anyhow::anyhow!("review input owner missing"))?;
-                    if rules::takes_from(&original, record) {
-                        sql::query("INSERT INTO managed_review_sources (parent_session_id, call_id, source_call_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING")
-                            .bind(parent).bind(&record.call_id).bind(&owner).execute(&self.pool).await?;
-                        return self.review_input_source(parent, &record.call_id).await?
-                            .ok_or_else(|| anyhow::anyhow!("review source missing"));
-                    }
-                    identity = rules::next_input(&identity, &owner);
-                }
-                anyhow::bail!("review retry history limit")
+    async fn reserve_review_input(&self, record: &Record, identity: &str) -> Result<Record> {
+        let parent = &record.placement.parent_session_id;
+        if let Some(original) = self.review_input_source(parent, &record.call_id).await? {
+            return Ok(original);
+        }
+        let mut identity = identity.to_owned();
+        // Retain failed owners too. Replacing their reservation would
+        // silently redirect existing waiters to a later retry.
+        for _ in 0..rules::MAX_ATTEMPTS {
+            sql::query("INSERT INTO managed_review_inputs (parent_session_id, input_identity, call_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING")
+                .bind(parent).bind(&identity).bind(&record.call_id).execute(&self.pool).await?;
+            let (owner,): (String,) = sql::query_as("SELECT call_id FROM managed_review_inputs WHERE parent_session_id = $1 AND input_identity = $2")
+                .bind(parent).bind(&identity).fetch_one(&self.pool).await?;
+            let original = self
+                .managed_call(parent, &owner)
+                .await?
+                .ok_or_else(|| anyhow::anyhow!("review input owner missing"))?;
+            if rules::takes_from(&original, record) {
+                sql::query("INSERT INTO managed_review_sources (parent_session_id, call_id, source_call_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING")
+                    .bind(parent).bind(&record.call_id).bind(&owner).execute(&self.pool).await?;
+                return self
+                    .review_input_source(parent, &record.call_id)
+                    .await?
+                    .ok_or_else(|| anyhow::anyhow!("review source missing"));
             }
+            identity = rules::next_input(&identity, &owner);
+        }
+        anyhow::bail!("review retry history limit")
+    }
 
-            async fn managed_call_dismissed(&self, parent: &str, id: &str) -> Result<bool> {
-                let dismissed: Option<bool> = sql::query_scalar("SELECT dismissed FROM managed_agent_calls WHERE parent_session_id = $1 AND call_id = $2")
-                    .bind(parent).bind(id).fetch_optional(&self.pool).await?;
-                Ok(dismissed.unwrap_or(false))
-            }
+    async fn managed_call_dismissed(&self, parent: &str, id: &str) -> Result<bool> {
+        let dismissed: Option<bool> = sql::query_scalar("SELECT dismissed FROM managed_agent_calls WHERE parent_session_id = $1 AND call_id = $2")
+            .bind(parent).bind(id).fetch_optional(&self.pool).await?;
+        Ok(dismissed.unwrap_or(false))
+    }
 
-            async fn dismiss_managed_call(&self, parent: &str, id: &str, dismissed: bool) -> Result<bool> {
-                let result = sql::query("UPDATE managed_agent_calls SET dismissed = $3 WHERE parent_session_id = $1 AND call_id = $2 AND state IN ('completed', 'failed', 'cancelled')")
-                    .bind(parent).bind(id).bind(dismissed).execute(&self.pool).await?;
-                Ok(result.rows_affected() == 1)
+    async fn dismiss_managed_call(&self, parent: &str, id: &str, dismissed: bool) -> Result<bool> {
+        let result = sql::query("UPDATE managed_agent_calls SET dismissed = $3 WHERE parent_session_id = $1 AND call_id = $2 AND state IN ('completed', 'failed', 'cancelled')")
+            .bind(parent).bind(id).bind(dismissed).execute(&self.pool).await?;
+        Ok(result.rows_affected() == 1)
+    }
+    async fn managed_child(&self, parent: &str, child: &str) -> Result<Option<Record>> {
+        sql::query_as::<_, Row>("SELECT call_id, parent_session_id, request_id, request_document, child_session_id, state, revision, document, document_sha256 FROM managed_agent_calls WHERE parent_session_id = $1 AND child_session_id = $2 ORDER BY admission_order DESC LIMIT 1")
+            .bind(parent).bind(child).fetch_optional(&self.pool).await?
+            .map(|row| row.decode().map(|(record, _)| record)).transpose()
+    }
+    async fn managed_child_first(&self, parent: &str, child: &str) -> Result<Option<Record>> {
+        sql::query_as::<_, Row>("SELECT call_id, parent_session_id, request_id, request_document, child_session_id, state, revision, document, document_sha256 FROM managed_agent_calls WHERE parent_session_id = $1 AND child_session_id = $2 ORDER BY admission_order ASC LIMIT 1")
+            .bind(parent).bind(child).fetch_optional(&self.pool).await?
+            .map(|row| row.decode().map(|(record, _)| record)).transpose()
+    }
+    async fn managed_child_rounds(&self, parent: &str, child: &str) -> Result<u64> {
+        let (rounds,): (i64,) = sql::query_as("SELECT COUNT(*) FROM managed_agent_calls WHERE parent_session_id = $1 AND child_session_id = $2 AND state = 'completed'")
+            .bind(parent).bind(child).fetch_one(&self.pool).await?;
+        Ok(u64::try_from(rounds)?)
+    }
+    async fn managed_turn_reviews(&self, parent: &str, owner_turn: i64) -> Result<Vec<Record>> {
+        let rows = sql::query_as::<_, Row>("SELECT call_id, parent_session_id, request_id, request_document, child_session_id, state, revision, document, document_sha256 FROM managed_agent_calls WHERE parent_session_id = $1 AND owner_turn = $2 AND state NOT IN ('failed', 'cancelled') ORDER BY admission_order ASC")
+            .bind(parent).bind(owner_turn).fetch_all(&self.pool).await?;
+        let mut reviews = Vec::new();
+        for row in rows {
+            let (record, _) = row.decode()?;
+            if record.purpose.is_review() && record.summary().reused_from.is_none() {
+                reviews.push(record);
             }
-            async fn managed_child(&self, parent: &str, child: &str) -> Result<Option<Record>> {
-                sql::query_as::<_, Row>("SELECT call_id, parent_session_id, request_id, request_document, child_session_id, state, revision, document, document_sha256 FROM managed_agent_calls WHERE parent_session_id = $1 AND child_session_id = $2 ORDER BY admission_order DESC LIMIT 1")
-                    .bind(parent).bind(child).fetch_optional(&self.pool).await?
-                    .map(|row| row.decode().map(|(record, _)| record)).transpose()
-            }
-            async fn managed_child_first(&self, parent: &str, child: &str) -> Result<Option<Record>> {
-                sql::query_as::<_, Row>("SELECT call_id, parent_session_id, request_id, request_document, child_session_id, state, revision, document, document_sha256 FROM managed_agent_calls WHERE parent_session_id = $1 AND child_session_id = $2 ORDER BY admission_order ASC LIMIT 1")
-                    .bind(parent).bind(child).fetch_optional(&self.pool).await?
-                    .map(|row| row.decode().map(|(record, _)| record)).transpose()
-            }
-            async fn managed_child_rounds(&self, parent: &str, child: &str) -> Result<u64> {
-                let (rounds,): (i64,) = sql::query_as("SELECT COUNT(*) FROM managed_agent_calls WHERE parent_session_id = $1 AND child_session_id = $2 AND state = 'completed'")
-                    .bind(parent).bind(child).fetch_one(&self.pool).await?;
-                Ok(u64::try_from(rounds)?)
-            }
-            async fn managed_turn_reviews(&self, parent: &str, owner_turn: i64) -> Result<Vec<Record>> {
-                let rows = sql::query_as::<_, Row>("SELECT call_id, parent_session_id, request_id, request_document, child_session_id, state, revision, document, document_sha256 FROM managed_agent_calls WHERE parent_session_id = $1 AND owner_turn = $2 AND state NOT IN ('failed', 'cancelled') ORDER BY admission_order ASC")
-                    .bind(parent).bind(owner_turn).fetch_all(&self.pool).await?;
-                let mut reviews = Vec::new();
-                for row in rows {
-                    let (record, _) = row.decode()?;
-                    if record.purpose.is_review() && record.summary().reused_from.is_none() {
-                        reviews.push(record);
-                    }
-                }
-                Ok(reviews)
-            }
-            async fn managed_call(&self, parent: &str, id: &str) -> Result<Option<Record>> {
-                sql::query_as::<_, Row>("SELECT call_id, parent_session_id, request_id, request_document, child_session_id, state, revision, document, document_sha256 FROM managed_agent_calls WHERE parent_session_id = $1 AND call_id = $2")
-                    .bind(parent).bind(id).fetch_optional(&self.pool).await?
-                    .map(|row| row.decode().map(|(record, _)| record)).transpose()
-            }
+        }
+        Ok(reviews)
+    }
+    async fn managed_call(&self, parent: &str, id: &str) -> Result<Option<Record>> {
+        sql::query_as::<_, Row>("SELECT call_id, parent_session_id, request_id, request_document, child_session_id, state, revision, document, document_sha256 FROM managed_agent_calls WHERE parent_session_id = $1 AND call_id = $2")
+            .bind(parent).bind(id).fetch_optional(&self.pool).await?
+            .map(|row| row.decode().map(|(record, _)| record)).transpose()
+    }
 
-            async fn managed_call_of(&self, session: &str, id: &str) -> Result<Option<Record>> {
-                sql::query_as::<_, Row>("SELECT call_id, parent_session_id, request_id, request_document, child_session_id, state, revision, document, document_sha256 FROM managed_agent_calls WHERE call_id = $2 AND (parent_session_id = $1 OR child_session_id = $1)")
-                    .bind(session).bind(id).fetch_optional(&self.pool).await?
-                    .map(|row| row.decode().map(|(record, _)| record)).transpose()
-            }
+    async fn managed_call_of(&self, session: &str, id: &str) -> Result<Option<Record>> {
+        sql::query_as::<_, Row>("SELECT call_id, parent_session_id, request_id, request_document, child_session_id, state, revision, document, document_sha256 FROM managed_agent_calls WHERE call_id = $2 AND (parent_session_id = $1 OR child_session_id = $1)")
+            .bind(session).bind(id).fetch_optional(&self.pool).await?
+            .map(|row| row.decode().map(|(record, _)| record)).transpose()
+    }
 
-            async fn managed_call_input(&self, parent: &str, id: &str) -> Result<Option<Request>> {
-                sql::query_as::<_, Row>("SELECT call_id, parent_session_id, request_id, request_document, child_session_id, state, revision, document, document_sha256 FROM managed_agent_calls WHERE parent_session_id = $1 AND call_id = $2")
-                    .bind(parent).bind(id).fetch_optional(&self.pool).await?
-                    .map(|row| row.decode().map(|(_, request)| request)).transpose()
-            }
+    async fn managed_call_input(&self, parent: &str, id: &str) -> Result<Option<Request>> {
+        sql::query_as::<_, Row>("SELECT call_id, parent_session_id, request_id, request_document, child_session_id, state, revision, document, document_sha256 FROM managed_agent_calls WHERE parent_session_id = $1 AND call_id = $2")
+            .bind(parent).bind(id).fetch_optional(&self.pool).await?
+            .map(|row| row.decode().map(|(_, request)| request)).transpose()
+    }
 
-            async fn managed_call_request(&self, parent: &str, request: &str) -> Result<Option<Record>> {
-                sql::query_as::<_, Row>("SELECT call_id, parent_session_id, request_id, request_document, child_session_id, state, revision, document, document_sha256 FROM managed_agent_calls WHERE parent_session_id = $1 AND request_id = $2")
-                    .bind(parent).bind(request).fetch_optional(&self.pool).await?
-                    .map(|row| row.decode().map(|(record, _)| record)).transpose()
-            }
+    async fn managed_call_request(&self, parent: &str, request: &str) -> Result<Option<Record>> {
+        sql::query_as::<_, Row>("SELECT call_id, parent_session_id, request_id, request_document, child_session_id, state, revision, document, document_sha256 FROM managed_agent_calls WHERE parent_session_id = $1 AND request_id = $2")
+            .bind(parent).bind(request).fetch_optional(&self.pool).await?
+            .map(|row| row.decode().map(|(record, _)| record)).transpose()
+    }
 
-            async fn managed_calls(&self, parent: &str, before: Option<&str>) -> Result<Vec<Record>> {
-                sql::query_as::<_, Row>("SELECT call_id, parent_session_id, request_id, request_document, child_session_id, state, revision, document, document_sha256 FROM managed_agent_calls WHERE parent_session_id = $1 AND dismissed = FALSE AND ($2 IS NULL OR admission_order < (SELECT admission_order FROM managed_agent_calls WHERE parent_session_id = $1 AND call_id = $2)) ORDER BY admission_order DESC LIMIT 100")
-                    .bind(parent).bind(before).fetch_all(&self.pool).await?
-                    .into_iter().map(|row| row.decode().map(|(record, _)| record)).collect()
-            }
+    async fn managed_calls(&self, parent: &str, before: Option<&str>) -> Result<Vec<Record>> {
+        sql::query_as::<_, Row>("SELECT call_id, parent_session_id, request_id, request_document, child_session_id, state, revision, document, document_sha256 FROM managed_agent_calls WHERE parent_session_id = $1 AND dismissed = FALSE AND ($2 IS NULL OR admission_order < (SELECT admission_order FROM managed_agent_calls WHERE parent_session_id = $1 AND call_id = $2)) ORDER BY admission_order DESC LIMIT 100")
+            .bind(parent).bind(before).fetch_all(&self.pool).await?
+            .into_iter().map(|row| row.decode().map(|(record, _)| record)).collect()
+    }
 
-            async fn managed_call_counts(&self, parent: &str) -> Result<(u64, u64)> {
-                let (active, total): (i64, i64) = sql::query_as("SELECT COALESCE(SUM(CASE WHEN state IN ('queued', 'starting', 'running', 'waiting_input', 'stopping') THEN 1 ELSE 0 END), 0), COUNT(*) FROM managed_agent_calls WHERE parent_session_id = $1")
-                    .bind(parent).fetch_one(&self.pool).await?;
-                Ok((u64::try_from(active)?, u64::try_from(total)?))
-            }
+    async fn managed_call_counts(&self, parent: &str) -> Result<(u64, u64)> {
+        let (active, total): (i64, i64) = sql::query_as("SELECT COALESCE(SUM(CASE WHEN state IN ('queued', 'starting', 'running', 'waiting_input', 'stopping') THEN 1 ELSE 0 END), 0), COUNT(*) FROM managed_agent_calls WHERE parent_session_id = $1")
+            .bind(parent).fetch_one(&self.pool).await?;
+        Ok((u64::try_from(active)?, u64::try_from(total)?))
+    }
 
-            async fn managed_call_turn_count(&self, parent: &str, owner_turn: i64) -> Result<u64> {
-                let count: i64 = sql::query_scalar("SELECT COUNT(*) FROM managed_agent_calls WHERE parent_session_id = $1 AND owner_turn = $2")
-                    .bind(parent).bind(owner_turn).fetch_one(&self.pool).await?;
-                Ok(u64::try_from(count)?)
-            }
+    async fn managed_call_turn_count(&self, parent: &str, owner_turn: i64) -> Result<u64> {
+        let count: i64 = sql::query_scalar("SELECT COUNT(*) FROM managed_agent_calls WHERE parent_session_id = $1 AND owner_turn = $2")
+            .bind(parent).bind(owner_turn).fetch_one(&self.pool).await?;
+        Ok(u64::try_from(count)?)
+    }
 
-            async fn active_managed_calls(&self) -> Result<Vec<Record>> {
-                sql::query_as::<_, Row>("SELECT call_id, parent_session_id, request_id, request_document, child_session_id, state, revision, document, document_sha256 FROM managed_agent_calls WHERE state IN ('queued', 'starting', 'running', 'waiting_input', 'stopping') ORDER BY admission_order LIMIT 1000")
-                    .fetch_all(&self.pool).await?
-                    .into_iter().map(|row| row.decode().map(|(record, _)| record)).collect()
-            }
+    async fn active_managed_calls(&self) -> Result<Vec<Record>> {
+        sql::query_as::<_, Row>("SELECT call_id, parent_session_id, request_id, request_document, child_session_id, state, revision, document, document_sha256 FROM managed_agent_calls WHERE state IN ('queued', 'starting', 'running', 'waiting_input', 'stopping') ORDER BY admission_order LIMIT 1000")
+            .fetch_all(&self.pool).await?
+            .into_iter().map(|row| row.decode().map(|(record, _)| record)).collect()
+    }
 
-            async fn managed_call_owner_turn(&self, parent: &str, call_id: &str) -> Result<Option<i64>> {
-                let row: Option<(Option<i64>,)> = sql::query_as(
-                    "SELECT owner_turn FROM managed_agent_calls WHERE parent_session_id = $1 AND call_id = $2",
-                )
-                .bind(parent)
-                .bind(call_id)
-                .fetch_optional(&self.pool)
-                .await?;
-                Ok(row.and_then(|(turn,)| turn))
-            }
+    async fn managed_call_owner_turn(&self, parent: &str, call_id: &str) -> Result<Option<i64>> {
+        let row: Option<(Option<i64>,)> = sql::query_as(
+            "SELECT owner_turn FROM managed_agent_calls WHERE parent_session_id = $1 AND call_id = $2",
+        )
+        .bind(parent)
+        .bind(call_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.and_then(|(turn,)| turn))
+    }
 
-            async fn find_managed_call_for_escalation(
-                &self,
-                parent: &str,
-                ref_id: &str,
-            ) -> Result<Option<(Record, Option<i64>)>> {
-                let row: Option<(String, String, String, String, String, String, i64, String, String, Option<i64>)> = sql::query_as(
-                    "SELECT call_id, parent_session_id, request_id, request_document, child_session_id, state, revision, document, document_sha256, owner_turn \
+    async fn find_managed_call_for_escalation(
+        &self,
+        parent: &str,
+        ref_id: &str,
+    ) -> Result<Option<(Record, Option<i64>)>> {
+        let row: Option<(String, String, String, String, String, String, i64, String, String, Option<i64>)> = sql::query_as(
+            "SELECT call_id, parent_session_id, request_id, request_document, child_session_id, state, revision, document, document_sha256, owner_turn \
                      FROM managed_agent_calls \
                      WHERE parent_session_id = $1 AND (call_id = $2 OR child_session_id = $2 OR request_id = $2) \
                      ORDER BY admission_order DESC LIMIT 1",
-                )
-                .bind(parent)
-                .bind(ref_id)
-                .fetch_optional(&self.pool)
-                .await?;
-                row.map(|(call_id, parent_session_id, request_id, request_document, child_session_id, state, revision, document, document_sha256, owner_turn)| {
-                    let base = Row { call_id, parent_session_id, request_id, request_document, child_session_id, state, revision, document, document_sha256 };
-                    base.decode().map(|(record, _)| (record, owner_turn))
-                }).transpose()
-            }
+        )
+        .bind(parent)
+        .bind(ref_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(
+            |(
+                call_id,
+                parent_session_id,
+                request_id,
+                request_document,
+                child_session_id,
+                state,
+                revision,
+                document,
+                document_sha256,
+                owner_turn,
+            )| {
+                let base = Row {
+                    call_id,
+                    parent_session_id,
+                    request_id,
+                    request_document,
+                    child_session_id,
+                    state,
+                    revision,
+                    document,
+                    document_sha256,
+                };
+                base.decode().map(|(record, _)| (record, owner_turn))
+            },
+        )
+        .transpose()
+    }
 
-            async fn terminal_managed_calls_for_reconciliation(
-                &self,
-                limit: i64,
-            ) -> Result<Vec<(Record, Option<i64>)>> {
-                let rows: Vec<(String, String, String, String, String, String, i64, String, String, Option<i64>)> = sql::query_as(
-                    "SELECT call_id, parent_session_id, request_id, request_document, child_session_id, state, revision, document, document_sha256, owner_turn \
+    async fn terminal_managed_calls_for_reconciliation(
+        &self,
+        limit: i64,
+    ) -> Result<Vec<(Record, Option<i64>)>> {
+        let rows: Vec<(String, String, String, String, String, String, i64, String, String, Option<i64>)> = sql::query_as(
+            "SELECT call_id, parent_session_id, request_id, request_document, child_session_id, state, revision, document, document_sha256, owner_turn \
                      FROM managed_agent_calls \
                      WHERE state IN ('completed', 'failed', 'cancelled') \
                      ORDER BY admission_order DESC LIMIT $1",
-                )
-                .bind(limit.max(1))
-                .fetch_all(&self.pool)
-                .await?;
-                rows.into_iter()
-                    .map(|(call_id, parent_session_id, request_id, request_document, child_session_id, state, revision, document, document_sha256, owner_turn)| {
-                        let base = Row { call_id, parent_session_id, request_id, request_document, child_session_id, state, revision, document, document_sha256 };
-                        base.decode().map(|(record, _)| (record, owner_turn))
-                    })
-                    .collect()
-            }
+        )
+        .bind(limit.max(1))
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter()
+            .map(
+                |(
+                    call_id,
+                    parent_session_id,
+                    request_id,
+                    request_document,
+                    child_session_id,
+                    state,
+                    revision,
+                    document,
+                    document_sha256,
+                    owner_turn,
+                )| {
+                    let base = Row {
+                        call_id,
+                        parent_session_id,
+                        request_id,
+                        request_document,
+                        child_session_id,
+                        state,
+                        revision,
+                        document,
+                        document_sha256,
+                    };
+                    base.decode().map(|(record, _)| (record, owner_turn))
+                },
+            )
+            .collect()
+    }
 
-            async fn managed_call_parent_owner(&self, parent: &str) -> Result<Option<String>> {
-                let row: Option<(Option<String>,)> = sql::query_as(
-                    "SELECT owner_user_id FROM sessions WHERE id = $1",
-                )
+    async fn managed_call_parent_owner(&self, parent: &str) -> Result<Option<String>> {
+        let row: Option<(Option<String>,)> =
+            sql::query_as("SELECT owner_user_id FROM sessions WHERE id = $1")
                 .bind(parent)
                 .fetch_optional(&self.pool)
                 .await?;
-                Ok(row.and_then(|(owner,)| owner))
-            }
+        Ok(row.and_then(|(owner,)| owner))
+    }
 
-            async fn admit_managed_call(&self, record: &Record, request: &Request, owner_turn: Option<i64>, leased: Leased<'_>) -> Result<Record> {
-                let document = serde_json::to_string(record)?;
-                let request_document = serde_json::to_string(request)?;
-                Request::parse(request_document.as_bytes())?;
-                // A duplicate continuation also hits the active-child index.
-                // Observe by the original parent/request after any uniqueness
-                // conflict; another request owning that child yields no match.
-                let request_notify_parent = request
-                    .labels
-                    .get(crate::managed_calls::review::NOTIFY)
-                    .is_some_and(|value| value == "parent");
-                let mut tx = sql::labeled_begin(&self.pool, $begin, "managed_calls::admit_managed_call").await?;
-                let state: Option<Option<i64>> = sql::query_scalar(concat!(
-                    "SELECT trashed_at_ms FROM sessions WHERE id = $1", $for_share,
-                )).bind(&record.placement.parent_session_id).fetch_optional(&mut *tx).await?;
-                ensure!(leased.parent || state.flatten().is_none(), "parent session is in Trash");
-                let mut fences = Vec::with_capacity(2);
-                for (session, leased, refusal) in [
-                    (&record.placement.parent_session_id, leased.parent, HAS_MOVED),
-                    (&record.child_session_id, leased.child, "managed child unavailable or incompatible"),
-                ] {
-                    let pass = Self::pass_fence(&mut tx, session, leased).await?;
-                    ensure!(!matches!(pass, Pass::Refused), refusal);
-                    fences.push((session, pass));
-                }
-                if let Some(approval) = leased.approval {
-                    let stands: bool = sql::query_scalar(approvals::STANDS)
-                        .bind(approval).bind(&record.placement.parent_session_id).bind(&record.request_id)
-                        .fetch_one(&mut *tx).await?;
-                    ensure!(stands, approvals::WITHDRAWN);
-                }
-                sql::query("INSERT INTO managed_agent_calls (call_id, parent_session_id, request_id, revision, document, document_sha256, request_document, child_session_id, state, owner_turn, request_notify_parent) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) ON CONFLICT DO NOTHING")
-                    .bind(&record.call_id).bind(&record.placement.parent_session_id).bind(&record.request_id)
-                    .bind(i64::try_from(record.revision)?).bind(&document).bind(checksum(&document))
-                    .bind(&request_document).bind(&record.child_session_id).bind(record.state.code())
-                    .bind(owner_turn)
-                    .bind(request_notify_parent)
-                    .execute(&mut *tx).await?;
-                for (session, pass) in fences {
-                    Self::fence_again(&mut tx, session, pass).await?;
-                }
-                sql::commit(tx).await?;
-                let existing = self.managed_call_request(&record.placement.parent_session_id, &record.request_id)
-                    .await?.ok_or_else(|| anyhow::anyhow!("managed call admission missing"))?;
-                ensure!(rules::same_request(&existing, record), "managed call request conflict");
-                Ok(existing)
-            }
-
-            async fn advance_managed_call_through(&self, previous: &Record, steps: &[Record]) -> Result<bool> {
-                let mut tx = sql::begin(&self.pool).await?;
-                let mut current = previous;
-                for next in steps {
-                    let old_document = serde_json::to_string(current)?;
-                    let document = serde_json::to_string(next)?;
-                    let notice_finished = rules::notice_finished_at(next);
-                    let result = sql::query("UPDATE managed_agent_calls SET revision = $1, document = $2, document_sha256 = $3, state = $8, notice_finished_at_ms = $9, notice_parent = $10, dismissed = CASE WHEN $10 THEN FALSE ELSE dismissed END WHERE call_id = $4 AND parent_session_id = $5 AND revision = $6 AND document_sha256 = $7")
-                        .bind(i64::try_from(next.revision)?).bind(&document).bind(checksum(&document))
-                        .bind(&current.call_id).bind(&current.placement.parent_session_id)
-                        .bind(i64::try_from(current.revision)?).bind(checksum(&old_document))
-                        .bind(next.state.code()).bind(notice_finished).bind(notice_finished.is_some())
-                        .execute(&mut *tx).await?;
-                    if result.rows_affected() != 1 {
-                        // Dropping the transaction rolls back every earlier step.
-                        return Ok(false);
-                    }
-                    if let Some(finished_at) = notice_finished {
-                        let completion_id = notice_delivery::completion_id_for_call(&next.call_id);
-                        sql::query(notice_delivery::INSERT_ENQUEUED)
-                            .bind(&completion_id)
-                            .bind(&next.call_id)
-                            .bind(&next.placement.parent_session_id)
-                            .bind(finished_at)
-                            .execute(&mut *tx)
-                            .await?;
-                    }
-                    if let Some(occurrence) = rules::occurrence(next) {
-                        let now = chrono::Utc::now().timestamp_millis();
-                        let category = occurrence.category;
-                        sql::query(crate::store::task_notifications::INSERT_INTENT)
-                            .bind(&occurrence.dedupe_key).bind(category.code())
-                            .bind(&occurrence.destination).bind(&occurrence.marker)
-                            .bind(now.saturating_add(category.delay_ms()))
-                            .bind(now.saturating_add(category.ttl_ms()))
-                            .bind(now).bind(&occurrence.session_id)
-                            .execute(&mut *tx).await?;
-                    }
-                    current = next;
-                }
-                sql::commit(tx).await?;
-                Ok(true)
-            }
+    async fn admit_managed_call(
+        &self,
+        record: &Record,
+        request: &Request,
+        owner_turn: Option<i64>,
+        leased: Leased<'_>,
+    ) -> Result<Record> {
+        let document = serde_json::to_string(record)?;
+        let request_document = serde_json::to_string(request)?;
+        Request::parse(request_document.as_bytes())?;
+        // A duplicate continuation also hits the active-child index.
+        // Observe by the original parent/request after any uniqueness
+        // conflict; another request owning that child yields no match.
+        let request_notify_parent = request
+            .labels
+            .get(crate::managed_calls::review::NOTIFY)
+            .is_some_and(|value| value == "parent");
+        let mut tx = sql::labeled_begin(
+            &self.pool,
+            "BEGIN IMMEDIATE",
+            "managed_calls::admit_managed_call",
+        )
+        .await?;
+        let state: Option<Option<i64>> =
+            sql::query_scalar("SELECT trashed_at_ms FROM sessions WHERE id = $1")
+                .bind(&record.placement.parent_session_id)
+                .fetch_optional(&mut *tx)
+                .await?;
+        ensure!(
+            leased.parent || state.flatten().is_none(),
+            "parent session is in Trash"
+        );
+        let mut fences = Vec::with_capacity(2);
+        for (session, leased, refusal) in [
+            (
+                &record.placement.parent_session_id,
+                leased.parent,
+                HAS_MOVED,
+            ),
+            (
+                &record.child_session_id,
+                leased.child,
+                "managed child unavailable or incompatible",
+            ),
+        ] {
+            let pass = Self::pass_fence(&mut tx, session, leased).await?;
+            ensure!(!matches!(pass, Pass::Refused), refusal);
+            fences.push((session, pass));
         }
-    };
-}
+        if let Some(approval) = leased.approval {
+            let stands: bool = sql::query_scalar(approvals::STANDS)
+                .bind(approval)
+                .bind(&record.placement.parent_session_id)
+                .bind(&record.request_id)
+                .fetch_one(&mut *tx)
+                .await?;
+            ensure!(stands, approvals::WITHDRAWN);
+        }
+        sql::query("INSERT INTO managed_agent_calls (call_id, parent_session_id, request_id, revision, document, document_sha256, request_document, child_session_id, state, owner_turn, request_notify_parent) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) ON CONFLICT DO NOTHING")
+            .bind(&record.call_id).bind(&record.placement.parent_session_id).bind(&record.request_id)
+            .bind(i64::try_from(record.revision)?).bind(&document).bind(checksum(&document))
+            .bind(&request_document).bind(&record.child_session_id).bind(record.state.code())
+            .bind(owner_turn)
+            .bind(request_notify_parent)
+            .execute(&mut *tx).await?;
+        for (session, pass) in fences {
+            Self::fence_again(&mut tx, session, pass).await?;
+        }
+        sql::commit(tx).await?;
+        let existing = self
+            .managed_call_request(&record.placement.parent_session_id, &record.request_id)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("managed call admission missing"))?;
+        ensure!(
+            rules::same_request(&existing, record),
+            "managed call request conflict"
+        );
+        Ok(existing)
+    }
 
-implementation!(PostgresStorage, "BEGIN", " FOR SHARE");
-implementation!(SqliteStorage, "BEGIN IMMEDIATE", "");
+    async fn advance_managed_call_through(
+        &self,
+        previous: &Record,
+        steps: &[Record],
+    ) -> Result<bool> {
+        let mut tx = sql::begin(&self.pool).await?;
+        let mut current = previous;
+        for next in steps {
+            let old_document = serde_json::to_string(current)?;
+            let document = serde_json::to_string(next)?;
+            let notice_finished = rules::notice_finished_at(next);
+            let result = sql::query("UPDATE managed_agent_calls SET revision = $1, document = $2, document_sha256 = $3, state = $8, notice_finished_at_ms = $9, notice_parent = $10, dismissed = CASE WHEN $10 THEN FALSE ELSE dismissed END WHERE call_id = $4 AND parent_session_id = $5 AND revision = $6 AND document_sha256 = $7")
+                .bind(i64::try_from(next.revision)?).bind(&document).bind(checksum(&document))
+                .bind(&current.call_id).bind(&current.placement.parent_session_id)
+                .bind(i64::try_from(current.revision)?).bind(checksum(&old_document))
+                .bind(next.state.code()).bind(notice_finished).bind(notice_finished.is_some())
+                .execute(&mut *tx).await?;
+            if result.rows_affected() != 1 {
+                // Dropping the transaction rolls back every earlier step.
+                return Ok(false);
+            }
+            if let Some(finished_at) = notice_finished {
+                let completion_id = notice_delivery::completion_id_for_call(&next.call_id);
+                sql::query(notice_delivery::INSERT_ENQUEUED)
+                    .bind(&completion_id)
+                    .bind(&next.call_id)
+                    .bind(&next.placement.parent_session_id)
+                    .bind(finished_at)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            if let Some(occurrence) = rules::occurrence(next) {
+                let now = chrono::Utc::now().timestamp_millis();
+                let category = occurrence.category;
+                sql::query(crate::store::task_notifications::INSERT_INTENT)
+                    .bind(&occurrence.dedupe_key)
+                    .bind(category.code())
+                    .bind(&occurrence.destination)
+                    .bind(&occurrence.marker)
+                    .bind(now.saturating_add(category.delay_ms()))
+                    .bind(now.saturating_add(category.ttl_ms()))
+                    .bind(now)
+                    .bind(&occurrence.session_id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            current = next;
+        }
+        sql::commit(tx).await?;
+        Ok(true)
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -691,12 +774,6 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert_eq!(settled.result, terminal.result);
-            match &store.backend {
-                StorageBackend::Postgres(db) if id != "not_requested" => {
-                    assert_postgres_notice_backfill(db, &terminal).await;
-                }
-                _ => {}
-            }
         }
         let observe = || store.reconcile_call_notice_echoes(200, 300);
         let counts = observe().await.unwrap();
@@ -732,45 +809,6 @@ mod tests {
                 .terminal_calls,
             0
         );
-    }
-
-    async fn assert_postgres_notice_backfill(db: &PostgresStorage, terminal: &Record) {
-        let mut tx = sql::begin(&db.pool).await.unwrap();
-        // Shadow the production-shaped tables with an isolated pre-0086
-        // fixture. Run the exact migration on a checksummed legacy document.
-        sqlx::raw_sql(
-            "CREATE TEMP TABLE managed_agent_calls (call_id TEXT, state TEXT, document TEXT,
-                 document_sha256 TEXT) ON COMMIT DROP;
-             CREATE TEMP TABLE events (session_id TEXT, seq BIGINT, payload JSONB) ON COMMIT DROP;",
-        )
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-        let document = serde_json::to_string(terminal).unwrap();
-        let digest = checksum(&document);
-        sql::query("INSERT INTO managed_agent_calls VALUES ($1, $2, $3, $4)")
-            .bind(&terminal.call_id)
-            .bind(terminal.state.code())
-            .bind(&document)
-            .bind(&digest)
-            .execute(&mut *tx)
-            .await
-            .unwrap();
-        sqlx::raw_sql(include_str!(
-            "../../../../migrations/0086_wait_cache_observation.sql"
-        ))
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-        let row: (String, String, i64, bool) = sql::query_as(
-            "SELECT document, document_sha256, notice_finished_at_ms, notice_parent
-             FROM managed_agent_calls",
-        )
-        .fetch_one(&mut *tx)
-        .await
-        .unwrap();
-        assert_eq!(row, (document, digest, 250, true));
-        sql::rollback(tx).await.unwrap();
     }
 
     #[allow(clippy::too_many_lines)] // One durable timeline covers concurrent owners, failure and retry.

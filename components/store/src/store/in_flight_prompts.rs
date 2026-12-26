@@ -9,7 +9,7 @@ use crate::store::observed_sql as sql;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-use super::{PostgresStorage, SqliteStorage, StorageBackend, Store, strip_nul};
+use super::{SqliteStorage, Store, strip_nul};
 use crate::model::QueuedMessage;
 
 pub const MAX_PERSISTED_IN_FLIGHT_PER_SESSION: usize = 32;
@@ -183,16 +183,9 @@ impl Store {
         op: &InFlightPromptOp,
     ) -> Result<bool> {
         let now = chrono::Utc::now().timestamp_millis();
-        match &self.backend {
-            StorageBackend::Postgres(pg) => {
-                pg.update_pending_with_in_flight_op(session_id, queue, drafts, op, now)
-                    .await
-            }
-            StorageBackend::Sqlite(sq) => {
-                sq.update_pending_with_in_flight_op(session_id, queue, drafts, op, now)
-                    .await
-            }
-        }
+        self.sqlite()
+            .update_pending_with_in_flight_op(session_id, queue, drafts, op, now)
+            .await
     }
 
     pub async fn mutate_in_flight_prompts(
@@ -201,24 +194,16 @@ impl Store {
         mutation: &InFlightPromptMutation,
     ) -> Result<()> {
         let now = chrono::Utc::now().timestamp_millis();
-        match &self.backend {
-            StorageBackend::Postgres(pg) => {
-                pg.mutate_in_flight_prompts(session_id, mutation, now).await
-            }
-            StorageBackend::Sqlite(sq) => {
-                sq.mutate_in_flight_prompts(session_id, mutation, now).await
-            }
-        }
+        self.sqlite()
+            .mutate_in_flight_prompts(session_id, mutation, now)
+            .await
     }
 
     pub async fn load_in_flight_prompt_state(
         &self,
         session_id: &str,
     ) -> Result<PersistedInFlightState> {
-        match &self.backend {
-            StorageBackend::Postgres(pg) => pg.load_in_flight_prompt_state(session_id).await,
-            StorageBackend::Sqlite(sq) => sq.load_in_flight_prompt_state(session_id).await,
-        }
+        self.sqlite().load_in_flight_prompt_state(session_id).await
     }
 
     pub async fn in_flight_prompt_receipt_seen(
@@ -231,162 +216,133 @@ impl Store {
     }
 }
 
-macro_rules! in_flight_impl {
-    (
-        $backend:ty,
-        $begin_sql:literal,
-        $select_sql:literal,
-        $upsert_setting_sql:literal,
-        $bind_now_for_setting:expr,
-        $update_session_sql:literal,
-        $bind_now_for_session:expr
-    ) => {
-        impl $backend {
-            async fn load_in_flight_prompt_state(
-                &self,
-                session_id: &str,
-            ) -> Result<PersistedInFlightState> {
-                let key = persisted_in_flight_key(session_id);
-                let row: Option<(serde_json::Value,)> =
-                    sql::query_as("SELECT value FROM settings WHERE key = $1")
-                        .bind(&key)
-                        .fetch_optional(&self.pool)
-                        .await
-                        .with_context(|| format!("SELECT in-flight prompt state {key}"))?;
-                Ok(parse_persisted_in_flight_state(row.as_ref().map(|(v,)| v)))
-            }
+impl SqliteStorage {
+    async fn load_in_flight_prompt_state(
+        &self,
+        session_id: &str,
+    ) -> Result<PersistedInFlightState> {
+        let key = persisted_in_flight_key(session_id);
+        let row: Option<(serde_json::Value,)> =
+            sql::query_as("SELECT value FROM settings WHERE key = $1")
+                .bind(&key)
+                .fetch_optional(&self.pool)
+                .await
+                .with_context(|| format!("SELECT in-flight prompt state {key}"))?;
+        Ok(parse_persisted_in_flight_state(row.as_ref().map(|(v,)| v)))
+    }
 
-            async fn update_pending_with_in_flight_op(
-                &self,
-                session_id: &str,
-                queue: &[QueuedMessage],
-                drafts: &[QueuedMessage],
-                op: &InFlightPromptOp,
-                now_ms: i64,
-            ) -> Result<bool> {
-                let key = persisted_in_flight_key(session_id);
-                let mut tx = sql::labeled_begin(
-                    &self.pool,
-                    $begin_sql,
-                    "in_flight_prompts::update_pending_with_in_flight_op",
-                )
-                .await?;
-                let existing: Option<(serde_json::Value,)> = sql::query_as($select_sql)
-                    .bind(&key)
-                    .fetch_optional(&mut *tx)
-                    .await
-                    .with_context(|| format!("SELECT in-flight prompt state {key}"))?;
-                let mut state = parse_persisted_in_flight_state(existing.as_ref().map(|(v,)| v));
-                if !apply_op_to_state(&mut state, op) {
-                    sql::commit(tx).await?;
-                    return Ok(false);
-                }
-                let mut encoded = encode_persisted_in_flight_state(&state);
-                strip_nul(&mut encoded);
-                let setting_query = sql::query($upsert_setting_sql).bind(&key).bind(&encoded);
-                let setting_query = if $bind_now_for_setting {
-                    setting_query.bind(now_ms)
-                } else {
-                    setting_query
-                };
-                setting_query
-                    .execute(&mut *tx)
-                    .await
-                    .with_context(|| format!("UPSERT in-flight prompt state {key}"))?;
-
-                let should_update_pending = match op {
-                    InFlightPromptOp::Upsert {
-                        update_pending_queue,
-                        ..
-                    } => *update_pending_queue,
-                    InFlightPromptOp::Salvage { .. } => true,
-                };
-                if should_update_pending {
-                    let mut queue_json = serde_json::to_value(queue).context("serialize queue")?;
-                    let mut drafts_json =
-                        serde_json::to_value(drafts).context("serialize drafts")?;
-                    strip_nul(&mut queue_json);
-                    strip_nul(&mut drafts_json);
-                    let session_query = sql::query($update_session_sql)
-                        .bind(&queue_json)
-                        .bind(&drafts_json);
-                    let session_query = if $bind_now_for_session {
-                        session_query.bind(now_ms).bind(session_id)
-                    } else {
-                        session_query.bind(session_id)
-                    };
-                    session_query
-                        .execute(&mut *tx)
-                        .await
-                        .with_context(|| format!("UPDATE session pending {session_id}"))?;
-                }
-                sql::commit(tx).await?;
-                Ok(true)
-            }
-
-            async fn mutate_in_flight_prompts(
-                &self,
-                session_id: &str,
-                mutation: &InFlightPromptMutation,
-                now_ms: i64,
-            ) -> Result<()> {
-                let key = persisted_in_flight_key(session_id);
-                let mut tx = sql::labeled_begin(
-                    &self.pool,
-                    $begin_sql,
-                    "in_flight_prompts::mutate_in_flight_prompts",
-                )
-                .await?;
-                let existing: Option<(serde_json::Value,)> = sql::query_as($select_sql)
-                    .bind(&key)
-                    .fetch_optional(&mut *tx)
-                    .await
-                    .with_context(|| format!("SELECT in-flight prompt state {key}"))?;
-                let mut state = parse_persisted_in_flight_state(existing.as_ref().map(|(v,)| v));
-                if !apply_mutation_to_state(&mut state, mutation) {
-                    sql::commit(tx).await?;
-                    return Ok(());
-                }
-                let mut encoded = encode_persisted_in_flight_state(&state);
-                strip_nul(&mut encoded);
-                let setting_query = sql::query($upsert_setting_sql).bind(&key).bind(&encoded);
-                let setting_query = if $bind_now_for_setting {
-                    setting_query.bind(now_ms)
-                } else {
-                    setting_query
-                };
-                setting_query
-                    .execute(&mut *tx)
-                    .await
-                    .with_context(|| format!("UPSERT in-flight prompt state {key}"))?;
-                sql::commit(tx).await?;
-                Ok(())
-            }
+    async fn update_pending_with_in_flight_op(
+        &self,
+        session_id: &str,
+        queue: &[QueuedMessage],
+        drafts: &[QueuedMessage],
+        op: &InFlightPromptOp,
+        now_ms: i64,
+    ) -> Result<bool> {
+        let key = persisted_in_flight_key(session_id);
+        let mut tx = sql::labeled_begin(
+            &self.pool,
+            "BEGIN IMMEDIATE",
+            "in_flight_prompts::update_pending_with_in_flight_op",
+        )
+        .await?;
+        let existing: Option<(serde_json::Value,)> =
+            sql::query_as("SELECT value FROM settings WHERE key = ?1")
+                .bind(&key)
+                .fetch_optional(&mut *tx)
+                .await
+                .with_context(|| format!("SELECT in-flight prompt state {key}"))?;
+        let mut state = parse_persisted_in_flight_state(existing.as_ref().map(|(v,)| v));
+        if !apply_op_to_state(&mut state, op) {
+            sql::commit(tx).await?;
+            return Ok(false);
         }
-    };
+        let mut encoded = encode_persisted_in_flight_state(&state);
+        strip_nul(&mut encoded);
+        let setting_query = sql::query("INSERT INTO settings(key, value, updated_at_ms) VALUES (?1, ?2, ?3) \
+     ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at_ms = excluded.updated_at_ms").bind(&key).bind(&encoded);
+        let setting_query = if true {
+            setting_query.bind(now_ms)
+        } else {
+            setting_query
+        };
+        setting_query
+            .execute(&mut *tx)
+            .await
+            .with_context(|| format!("UPSERT in-flight prompt state {key}"))?;
+
+        let should_update_pending = match op {
+            InFlightPromptOp::Upsert {
+                update_pending_queue,
+                ..
+            } => *update_pending_queue,
+            InFlightPromptOp::Salvage { .. } => true,
+        };
+        if should_update_pending {
+            let mut queue_json = serde_json::to_value(queue).context("serialize queue")?;
+            let mut drafts_json = serde_json::to_value(drafts).context("serialize drafts")?;
+            strip_nul(&mut queue_json);
+            strip_nul(&mut drafts_json);
+            let session_query = sql::query(
+                "UPDATE sessions SET queue = ?1, drafts = ?2, updated_at_ms = ?3 WHERE id = ?4",
+            )
+            .bind(&queue_json)
+            .bind(&drafts_json);
+            let session_query = if true {
+                session_query.bind(now_ms).bind(session_id)
+            } else {
+                session_query.bind(session_id)
+            };
+            session_query
+                .execute(&mut *tx)
+                .await
+                .with_context(|| format!("UPDATE session pending {session_id}"))?;
+        }
+        sql::commit(tx).await?;
+        Ok(true)
+    }
+
+    async fn mutate_in_flight_prompts(
+        &self,
+        session_id: &str,
+        mutation: &InFlightPromptMutation,
+        now_ms: i64,
+    ) -> Result<()> {
+        let key = persisted_in_flight_key(session_id);
+        let mut tx = sql::labeled_begin(
+            &self.pool,
+            "BEGIN IMMEDIATE",
+            "in_flight_prompts::mutate_in_flight_prompts",
+        )
+        .await?;
+        let existing: Option<(serde_json::Value,)> =
+            sql::query_as("SELECT value FROM settings WHERE key = ?1")
+                .bind(&key)
+                .fetch_optional(&mut *tx)
+                .await
+                .with_context(|| format!("SELECT in-flight prompt state {key}"))?;
+        let mut state = parse_persisted_in_flight_state(existing.as_ref().map(|(v,)| v));
+        if !apply_mutation_to_state(&mut state, mutation) {
+            sql::commit(tx).await?;
+            return Ok(());
+        }
+        let mut encoded = encode_persisted_in_flight_state(&state);
+        strip_nul(&mut encoded);
+        let setting_query = sql::query("INSERT INTO settings(key, value, updated_at_ms) VALUES (?1, ?2, ?3) \
+     ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at_ms = excluded.updated_at_ms").bind(&key).bind(&encoded);
+        let setting_query = if true {
+            setting_query.bind(now_ms)
+        } else {
+            setting_query
+        };
+        setting_query
+            .execute(&mut *tx)
+            .await
+            .with_context(|| format!("UPSERT in-flight prompt state {key}"))?;
+        sql::commit(tx).await?;
+        Ok(())
+    }
 }
-
-in_flight_impl!(
-    PostgresStorage,
-    "BEGIN",
-    "SELECT value FROM settings WHERE key = $1 FOR UPDATE",
-    "INSERT INTO settings(key, value, updated_at) VALUES ($1, $2, now()) \
-     ON CONFLICT (key) DO UPDATE SET value = $2, updated_at = now()",
-    false,
-    "UPDATE sessions SET queue = $1, drafts = $2, updated_at = now() WHERE id = $3",
-    false
-);
-
-in_flight_impl!(
-    SqliteStorage,
-    "BEGIN IMMEDIATE",
-    "SELECT value FROM settings WHERE key = ?1",
-    "INSERT INTO settings(key, value, updated_at_ms) VALUES (?1, ?2, ?3) \
-     ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at_ms = excluded.updated_at_ms",
-    true,
-    "UPDATE sessions SET queue = ?1, drafts = ?2, updated_at_ms = ?3 WHERE id = ?4",
-    true
-);
 
 #[cfg(test)]
 mod tests {

@@ -1,8 +1,8 @@
 //! Admission for local vault cleanup, not remote credential delivery.
 use super::LocalWipe;
+use crate::store::Store;
 use crate::store::observed_sql as sql;
 use crate::store::provider_accounts::{Receipt, Registry, grants};
-use crate::store::{StorageBackend, Store};
 use anyhow::{Result, ensure};
 
 impl Store {
@@ -92,59 +92,112 @@ impl Store {
         replay: &mut (dyn FnMut(&LocalWipe) -> bool + Send),
         cleanup: &mut (dyn FnMut(&grants::Receipt) -> Result<Option<LocalWipe>> + Send),
     ) -> Result<()> {
-        macro_rules! revoke { ($db:expr, $satisfied:path) => {{
-            let mut tx = sql::begin(&$db.pool).await?;
+        {
+            let mut tx = sql::begin(&self.sqlite().pool).await?;
             let locked = sqlite_observe::query_origin("provider_accounts::grant_admission", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
-                .bind(owner).execute(&mut *tx)).await?;
+            .bind(owner).execute(&mut *tx)).await?;
             ensure!(locked.rows_affected() == 1, "account_unavailable");
             let value: String = sql::query_scalar("SELECT result FROM provider_account_operations WHERE owner_user_id=$1 AND operation_id=$2")
-                .bind(owner).bind(operation).fetch_one(&mut *tx).await?;
+            .bind(owner).bind(operation).fetch_one(&mut *tx).await?;
             let mut revocation: Receipt = serde_json::from_str(&value)?;
-            let target = revocation.revocation.as_ref().and_then(|plan| plan.grants.iter()
-                .find(|target| target.operation_id == grant_operation)).ok_or_else(|| anyhow::anyhow!("grant_revocation_scope_mismatch"))?;
+            let target = revocation
+                .revocation
+                .as_ref()
+                .and_then(|plan| {
+                    plan.grants
+                        .iter()
+                        .find(|target| target.operation_id == grant_operation)
+                })
+                .ok_or_else(|| anyhow::anyhow!("grant_revocation_scope_mismatch"))?;
             let value: String = sql::query_scalar("SELECT value FROM provider_account_grants WHERE owner_user_id=$1 AND operation_id=$2")
-                .bind(owner).bind(grant_operation).fetch_one(&mut *tx).await?;
+            .bind(owner).bind(grant_operation).fetch_one(&mut *tx).await?;
             let grant: grants::Receipt = serde_json::from_str(&value)?;
-            ensure!(grant.operation_id == grant_operation && grant.account_id == revocation.account_id
-                && grant.machine_id == target.machine_id && !grant.account_id.is_default(), "grant_revocation_scope_mismatch");
-            let value: String = sql::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
-                .bind(owner).fetch_one(&mut *tx).await?;
+            ensure!(
+                grant.operation_id == grant_operation
+                    && grant.account_id == revocation.account_id
+                    && grant.machine_id == target.machine_id
+                    && !grant.account_id.is_default(),
+                "grant_revocation_scope_mismatch"
+            );
+            let value: String = sql::query_scalar(
+                "SELECT value FROM provider_account_registries WHERE owner_user_id=$1",
+            )
+            .bind(owner)
+            .fetch_one(&mut *tx)
+            .await?;
             let registry: Registry = serde_json::from_str(&value)?;
-            ensure!(registry.accounts.iter().any(|account| account.id == grant.account_id
-                && account.provider_id == grant.provider_id && account.revoking && !account.enabled), "account_not_revoking");
-            ensure!(!matches!(grant.phase, grants::Phase::Prepared), "grant_cancellation_required");
+            ensure!(
+                registry
+                    .accounts
+                    .iter()
+                    .any(|account| account.id == grant.account_id
+                        && account.provider_id == grant.provider_id
+                        && account.revoking
+                        && !account.enabled),
+                "account_not_revoking"
+            );
+            ensure!(
+                !matches!(grant.phase, grants::Phase::Prepared),
+                "grant_cancellation_required"
+            );
             if let Some(evidence) = revocation.local_wipes.get(grant_operation)
-                && replay(evidence) {
+                && replay(evidence)
+            {
                 sql::commit(tx).await?;
                 return Ok(());
             }
-            let plan = revocation.revocation.as_ref().ok_or_else(|| anyhow::anyhow!("revocation_plan_missing"))?;
-            ensure!($satisfied(&mut tx, owner, operation, &revocation, plan).await?, "session_tree_exit_unconfirmed");
+            let plan = revocation
+                .revocation
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("revocation_plan_missing"))?;
+            ensure!(
+                super::agent_stops::all_satisfied_sqlite(
+                    &mut tx,
+                    owner,
+                    operation,
+                    &revocation,
+                    plan
+                )
+                .await?,
+                "session_tree_exit_unconfirmed"
+            );
             for target in &plan.logins {
                 let value: String = sql::query_scalar("SELECT value FROM provider_login_operations WHERE owner_user_id=$1 AND operation_id=$2")
-                    .bind(owner).bind(&target.operation_id).fetch_one(&mut *tx).await?;
+                .bind(owner).bind(&target.operation_id).fetch_one(&mut *tx).await?;
                 let login = serde_json::from_str(&value)?;
                 validate_login_cleanup(&revocation, target, &login, operation)?;
             }
             let evidence = cleanup(&grant)?;
             if let Some(evidence) = evidence {
-                ensure!(match (&grant.phase, &evidence) {
-                    (grants::Phase::Committed { generation }, LocalWipe::Wiped { generation: wiped }) =>
-                        grant.expected_generation.checked_add(1) == Some(*generation) && wiped > generation && *wiped < u64::MAX,
-                    (grants::Phase::Cancelled, LocalWipe::CancelledDiscarded) => true,
-                    _ => false,
-                }, "local_wipe_scope_mismatch");
-                ensure!(revocation.local_wipes.get(grant_operation).is_none_or(|old| old == &evidence), "local_wipe_conflict");
-                revocation.local_wipes.insert(grant_operation.into(), evidence);
+                ensure!(
+                    match (&grant.phase, &evidence) {
+                        (
+                            grants::Phase::Committed { generation },
+                            LocalWipe::Wiped { generation: wiped },
+                        ) =>
+                            grant.expected_generation.checked_add(1) == Some(*generation)
+                                && wiped > generation
+                                && *wiped < u64::MAX,
+                        (grants::Phase::Cancelled, LocalWipe::CancelledDiscarded) => true,
+                        _ => false,
+                    },
+                    "local_wipe_scope_mismatch"
+                );
+                ensure!(
+                    revocation
+                        .local_wipes
+                        .get(grant_operation)
+                        .is_none_or(|old| old == &evidence),
+                    "local_wipe_conflict"
+                );
+                revocation
+                    .local_wipes
+                    .insert(grant_operation.into(), evidence);
                 sql::query("UPDATE provider_account_operations SET result=$3 WHERE owner_user_id=$1 AND operation_id=$2")
-                    .bind(owner).bind(operation).bind(serde_json::to_string(&revocation)?).execute(&mut *tx).await?;
+                .bind(owner).bind(operation).bind(serde_json::to_string(&revocation)?).execute(&mut *tx).await?;
             }
             sql::commit(tx).await?;
-        }}; }
-        match &self.backend {
-            StorageBackend::Postgres(db) => revoke!(db, super::agent_stops::all_satisfied_pg),
-            StorageBackend::Sqlite(db) => revoke!(db, super::agent_stops::all_satisfied_sqlite),
-        }
+        };
         Ok(())
     }
 }

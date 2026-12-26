@@ -41,9 +41,7 @@ impl<'a> ReadView<'a> {
     }
 
     fn reserved(store: &'a Store, lane: PoolLane) -> Self {
-        let StorageBackend::Sqlite(db) = &store.backend else {
-            return Self::primary(store);
-        };
+        let db = store.sqlite();
         let Some(reservations) = &db.reservations else {
             return Self::primary(store);
         };
@@ -189,9 +187,7 @@ impl Store {
 
     #[cfg(any(test, feature = "test-support"))]
     pub async fn close_control_reads_for_test(&self) {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            panic!("file-backed SQLite fixture required");
-        };
+        let db = self.sqlite();
         db.reservations
             .as_ref()
             .expect("file-backed read reservations")

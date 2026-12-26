@@ -11,7 +11,7 @@
 
 use anyhow::{Context as _, Result, bail, ensure};
 
-use super::{Find, Kind, Snapshot, StorageBackend, Store, Stored, Transcript};
+use super::{Find, Kind, Snapshot, Store, Stored, Transcript};
 use super::{bound, content, decoded, sql};
 use crate::file_origin::DataFile;
 use crate::model::Envelope;
@@ -130,9 +130,7 @@ impl Store {
     }
 
     async fn applied_through(&self, session_id: &str) -> Result<u64> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            bail!("the ledger takes transcripts only from SQLite");
-        };
+        let db = self.sqlite();
         let next: Option<Option<i64>> =
             sql::query_scalar("SELECT next_seq FROM sessions WHERE id = $1")
                 .bind(session_id)
@@ -146,9 +144,7 @@ impl Store {
     /// Whether the main Store was restored since the session was last brought
     /// up to date at a start. The owner may have heard of its new rows then.
     pub async fn restored_behind_ledger(&self, session_id: &str) -> Result<bool> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            bail!("the ledger takes transcripts only from SQLite");
-        };
+        let db = self.sqlite();
         let dealt: Option<String> = sql::query_scalar("SELECT value FROM settings WHERE key = $1")
             .bind(restore_key(session_id))
             .fetch_optional(&db.pool)
@@ -160,9 +156,7 @@ impl Store {
 
     /// The session is up to date at a start without any new row.
     pub async fn settle_restore(&self, session_id: &str) -> Result<()> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            bail!("the ledger takes transcripts only from SQLite");
-        };
+        let db = self.sqlite();
         let mut tx = sql::immediate(&db.pool, "settings::settle_restore").await?;
         self.note_restore(&mut tx, session_id).await?;
         sql::commit(tx).await.context("note the restore")
@@ -202,9 +196,7 @@ impl Store {
         now_ms: i64,
         at_start: bool,
     ) -> Result<()> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            bail!("the ledger takes transcripts only from SQLite");
-        };
+        let db = self.sqlite();
         let (from, to) = (i64::try_from(rows.from)?, i64::try_from(rows.to)?);
         let mut tx = sql::immediate(&db.pool, "sessions::settle_new_rows")
             .await
@@ -259,9 +251,7 @@ impl Store {
         session_id: &str,
         children: &[String],
     ) -> Result<Vec<String>> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            bail!("only a session in SQLite can move");
-        };
+        let db = self.sqlite();
         let mut purging = Vec::new();
         for child in children {
             let found: bool = sql::query_scalar(
@@ -340,9 +330,7 @@ impl Store {
     /// The sessions of this Store that have moved, for the catch-up at start.
     pub async fn moved_sessions(&self) -> Result<Vec<String>> {
         let marks = self.transcript_marks().await?;
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            return Ok(Vec::new());
-        };
+        let db = self.sqlite();
         if marks.is_empty() {
             return Ok(Vec::new());
         }

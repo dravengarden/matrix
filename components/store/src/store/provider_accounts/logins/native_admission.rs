@@ -1,8 +1,6 @@
 //! Current binding checks under the same locks as cancellation and revocation.
 use super::{NativeCompletion, Receipt, Registry, Result, StorageBackend, Store};
-use crate::store::native_conversation_purges::writers::{
-    track_agent_session_id_change_pg as track_pg, track_agent_session_id_change_sqlite as track_sq,
-};
+use crate::store::native_conversation_purges::writers::track_agent_session_id_change_sqlite as track_sq;
 use crate::store::observed_sql as sql;
 
 enum BindingUse<'a> {
@@ -796,16 +794,20 @@ impl Store {
         {
             return sqlite_existing(&db.pool, owner, operation, completion, usage, action).await;
         }
-        macro_rules! admit { ($db:expr, $generation_expr:literal, $revoked:literal, $track_root_release:path, $enroll_fn:path, $created_column:literal, $created_expr:literal, $mirror:path) => {{
-            let mut tx = sql::begin(&$db.pool).await?;
+        {
+            let mut tx = sql::begin(&self.sqlite().pool).await?;
             let locked = sqlite_observe::query_origin("provider_accounts::native_admission", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
-                .bind(owner).execute(&mut *tx)).await?;
+            .bind(owner).execute(&mut *tx)).await?;
             anyhow::ensure!(locked.rows_affected() == 1, "account_unavailable");
             if let BindingUse::TransitionCommit(operation, _, commit) = usage {
                 let old: Option<String> = sql::query_scalar("SELECT value FROM provider_session_transition_commits WHERE owner_user_id=$1 AND operation_id=$2")
-                    .bind(owner).bind(operation).fetch_optional(&mut *tx).await?;
+                .bind(owner).bind(operation).fetch_optional(&mut *tx).await?;
                 if let Some(old) = old {
-                    anyhow::ensure!(serde_json::from_str::<super::super::transitions::BindingCommit>(&old)? == *commit, "transition_commit_conflict");
+                    anyhow::ensure!(
+                        serde_json::from_str::<super::super::transitions::BindingCommit>(&old)?
+                            == *commit,
+                        "transition_commit_conflict"
+                    );
                     let result = action(None).await?;
                     sql::commit(tx).await?;
                     return Ok(result);
@@ -813,38 +815,69 @@ impl Store {
             }
             if let BindingUse::Transition(operation, intent) = usage {
                 let old: Option<String> = sql::query_scalar("SELECT value FROM provider_session_transitions WHERE owner_user_id=$1 AND operation_id=$2")
-                    .bind(owner).bind(operation).fetch_optional(&mut *tx).await?;
+                .bind(owner).bind(operation).fetch_optional(&mut *tx).await?;
                 if let Some(old) = old {
-                    anyhow::ensure!(serde_json::from_str::<super::super::transitions::Intent>(&old)? == *intent, "operation_reused");
+                    anyhow::ensure!(
+                        serde_json::from_str::<super::super::transitions::Intent>(&old)? == *intent,
+                        "operation_reused"
+                    );
                     let result = action(None).await?;
                     sql::commit(tx).await?;
                     return Ok(result);
                 }
             }
             let value: String = sql::query_scalar("SELECT value FROM provider_login_operations WHERE owner_user_id=$1 AND operation_id=$2")
-                .bind(owner).bind(operation).fetch_one(&mut *tx).await?;
-            let (receipt,revision)=checked_receipt(&value,completion)?;
+            .bind(owner).bind(operation).fetch_one(&mut *tx).await?;
+            let (receipt, revision) = checked_receipt(&value, completion)?;
             let generation: i64 = sql::query_scalar("SELECT generation FROM provider_native_generations WHERE owner_user_id=$1 AND account_id=$2 AND machine_id=$3")
-                .bind(owner).bind(profile.account_id.as_str()).bind(&completion.machine_id).fetch_one(&mut *tx).await?;
+            .bind(owner).bind(profile.account_id.as_str()).bind(&completion.machine_id).fetch_one(&mut *tx).await?;
             let latest = u64::try_from(generation)?;
             // New sessions use the effective generation: abandoned newer
             // replacements (cancelled or refused, never completed) do not
             // supersede the previous working login; pending ones still do.
-            let receipts=admission_receipts!(tx,owner,usage,$generation_expr);
-            check_generation(&usage,&receipts,completion,latest)?;
-            let machine = sql::query(concat!("UPDATE machines SET encryption_public_key=encryption_public_key WHERE id=$1 AND ", $revoked, " IS NULL"))
-                .bind(&completion.machine_id).execute(&mut *tx).await?;
+            let receipts = admission_receipts!(
+                tx,
+                owner,
+                usage,
+                "CAST(json_extract(value, '$.native_generation') AS TEXT)"
+            );
+            check_generation(&usage, &receipts, completion, latest)?;
+            let machine = sql::query(
+                "UPDATE machines SET encryption_public_key=encryption_public_key WHERE id=$1 AND \
+            revoked_at_ms IS NULL",
+            )
+            .bind(&completion.machine_id)
+            .execute(&mut *tx)
+            .await?;
             anyhow::ensure!(machine.rows_affected() == 1, "machine_unavailable");
-            let recipient: Option<String> = sql::query_scalar("SELECT encryption_public_key FROM machines WHERE id=$1")
-                .bind(&completion.machine_id).fetch_one(&mut *tx).await?;
-            anyhow::ensure!(recipient.as_ref().is_some_and(|key| crate::digest::hex_sha256(key.as_bytes()) == completion.recipient_fingerprint), "machine_enrollment_changed");
-            let value: String = sql::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
-                .bind(owner).fetch_one(&mut *tx).await?;
+            let recipient: Option<String> =
+                sql::query_scalar("SELECT encryption_public_key FROM machines WHERE id=$1")
+                    .bind(&completion.machine_id)
+                    .fetch_one(&mut *tx)
+                    .await?;
+            anyhow::ensure!(
+                recipient
+                    .as_ref()
+                    .is_some_and(|key| crate::digest::hex_sha256(key.as_bytes())
+                        == completion.recipient_fingerprint),
+                "machine_enrollment_changed"
+            );
+            let value: String = sql::query_scalar(
+                "SELECT value FROM provider_account_registries WHERE owner_user_id=$1",
+            )
+            .bind(owner)
+            .fetch_one(&mut *tx)
+            .await?;
             let registry: Registry = serde_json::from_str(&value)?;
-            anyhow::ensure!(registry.accounts.iter().any(|account|
-                account.admits_binding(revision, registry.revision) &&
-                account.id == profile.account_id && account.provider_id == profile.provider_id && account.available()
-                && account.identity_fingerprint.as_ref() == Some(&fingerprint)), "native_binding_changed");
+            anyhow::ensure!(
+                registry.accounts.iter().any(|account| account
+                    .admits_binding(revision, registry.revision)
+                    && account.id == profile.account_id
+                    && account.provider_id == profile.provider_id
+                    && account.available()
+                    && account.identity_fingerprint.as_ref() == Some(&fingerprint)),
+                "native_binding_changed"
+            );
             let resolved_donor = resolve_donor_for_usage(
                 &usage, &receipts, &registry, &receipt, completion, latest,
             )?;
@@ -852,70 +885,85 @@ impl Store {
                 // Lock the exact persisted binding, including against concurrent
                 // deletion or edits. A Hub snapshot alone cannot authorize reuse.
                 let row = sql::query("UPDATE sessions SET id=id WHERE id=$1 AND COALESCE(owner_user_id,CASE WHEN required_policy_schema=1 THEN 'local' END)=$2 AND provider_account_id=$3 AND machine_id=$4 AND provider=$5 AND provider_version=$6 AND provider_generation_digest=$7 AND provider_auth_generation=$8")
-                    .bind(id).bind(owner).bind(profile.account_id.as_str()).bind(&completion.machine_id)
-                    .bind(&profile.provider_id).bind(version).bind(digest)
-                    .bind(i64::try_from(profile.generation)?).execute(&mut *tx).await?;
+                .bind(id).bind(owner).bind(profile.account_id.as_str()).bind(&completion.machine_id)
+                .bind(&profile.provider_id).bind(version).bind(digest)
+                .bind(i64::try_from(profile.generation)?).execute(&mut *tx).await?;
                 anyhow::ensure!(row.rows_affected() == 1, "native_session_binding_changed");
             }
             if let BindingUse::TransitionFinish(transition, id) = usage {
                 let changed = sql::query("UPDATE provider_session_transitions SET finished=TRUE WHERE owner_user_id=$1 AND operation_id=$2 AND session_id=$3 AND EXISTS (SELECT 1 FROM provider_session_transition_commits c WHERE c.owner_user_id=$1 AND c.operation_id=$2)")
-                    .bind(owner).bind(transition).bind(id).execute(&mut *tx).await?;
+                .bind(owner).bind(transition).bind(id).execute(&mut *tx).await?;
                 anyhow::ensure!(changed.rows_affected() == 1, "transition_commit_missing");
             }
-            if let BindingUse::Transition(operation, intent) | BindingUse::TransitionStop(operation, intent, _) | BindingUse::TransitionDispatch(operation, intent) | BindingUse::TransitionCommit(operation, intent, _) = usage {
+            if let BindingUse::Transition(operation, intent)
+            | BindingUse::TransitionStop(operation, intent, _)
+            | BindingUse::TransitionDispatch(operation, intent)
+            | BindingUse::TransitionCommit(operation, intent, _) = usage
+            {
                 let r = &intent.request;
                 let row = sql::query("UPDATE sessions SET id=id WHERE id=$1 AND COALESCE(owner_user_id,CASE WHEN required_policy_schema=1 THEN 'local' END)=$2 AND provider_account_id=$3 AND machine_id=$4 AND provider=$5 AND provider_version=$6 AND provider_generation_digest=$7 AND provider_auth_generation=$8")
-                    .bind(&r.session_id).bind(owner).bind(r.account_id.as_str()).bind(&r.machine_id)
-                    .bind(&r.provider).bind(&r.from_version).bind(&r.from_digest)
-                    .bind(i64::try_from(r.from_generation)?).execute(&mut *tx).await?;
+                .bind(&r.session_id).bind(owner).bind(r.account_id.as_str()).bind(&r.machine_id)
+                .bind(&r.provider).bind(&r.from_version).bind(&r.from_digest)
+                .bind(i64::try_from(r.from_generation)?).execute(&mut *tx).await?;
                 anyhow::ensure!(row.rows_affected() == 1, "native_session_binding_changed");
-                if matches!(usage, BindingUse::TransitionStop(..) | BindingUse::TransitionDispatch(..) | BindingUse::TransitionCommit(..)) {
+                if matches!(
+                    usage,
+                    BindingUse::TransitionStop(..)
+                        | BindingUse::TransitionDispatch(..)
+                        | BindingUse::TransitionCommit(..)
+                ) {
                     let current: (String, bool) = sql::query_as("SELECT value,finished FROM provider_session_transitions WHERE owner_user_id=$1 AND operation_id=$2")
-                        .bind(owner).bind(operation).fetch_one(&mut *tx).await?;
-                    anyhow::ensure!(!current.1 && serde_json::from_str::<super::super::transitions::Intent>(&current.0)? == *intent, "transition_changed");
-                    commit_native_transition!(usage, tx, owner, operation, r, completion, profile, $track_root_release, $mirror);
+                    .bind(owner).bind(operation).fetch_one(&mut *tx).await?;
+                    anyhow::ensure!(
+                        !current.1
+                            && serde_json::from_str::<super::super::transitions::Intent>(
+                                &current.0
+                            )? == *intent,
+                        "transition_changed"
+                    );
+                    commit_native_transition!(
+                        usage,
+                        tx,
+                        owner,
+                        operation,
+                        r,
+                        completion,
+                        profile,
+                        track_sq,
+                        crate::store::session_agents::mirror_sqlite
+                    );
                     if let BindingUse::TransitionStop(_, _, evidence) = usage {
                         let old: Option<String> = sql::query_scalar("SELECT value FROM provider_session_transition_stops WHERE owner_user_id=$1 AND operation_id=$2").bind(owner).bind(operation).fetch_optional(&mut *tx).await?;
-                        if let Some(old) = old { anyhow::ensure!(serde_json::from_str::<super::super::revocation::stops::Evidence>(&old)? == *evidence, "transition_stop_conflict"); }
-                        else { sql::query("INSERT INTO provider_session_transition_stops(owner_user_id,operation_id,value) VALUES ($1,$2,$3)").bind(owner).bind(operation).bind(serde_json::to_string(evidence)?).execute(&mut *tx).await?; }
+                        if let Some(old) = old {
+                            anyhow::ensure!(
+                                serde_json::from_str::<super::super::revocation::stops::Evidence>(
+                                    &old
+                                )? == *evidence,
+                                "transition_stop_conflict"
+                            );
+                        } else {
+                            sql::query("INSERT INTO provider_session_transition_stops(owner_user_id,operation_id,value) VALUES ($1,$2,$3)").bind(owner).bind(operation).bind(serde_json::to_string(evidence)?).execute(&mut *tx).await?;
+                        }
                     }
                 } else {
                     sql::query("INSERT INTO provider_session_transitions(owner_user_id,operation_id,session_id,value) VALUES ($1,$2,$3,$4)")
-                        .bind(owner).bind(operation).bind(&r.session_id).bind(serde_json::to_string(intent)?)
-                        .execute(&mut *tx).await?;
+                    .bind(owner).bind(operation).bind(&r.session_id).bind(serde_json::to_string(intent)?)
+                    .execute(&mut *tx).await?;
                 }
             }
-            insert_enrolled_native_session!(usage, profile, tx, $enroll_fn, $created_column, $created_expr, $mirror);
+            insert_enrolled_native_session!(
+                usage,
+                profile,
+                tx,
+                crate::store::experiments::enroll_session_in_tx_sqlite,
+                "created_at_ms",
+                "COALESCE($19, CAST(strftime('%s', 'now') AS INTEGER) * 1000)",
+                crate::store::session_agents::mirror_sqlite
+            );
             let result = action(resolved_donor).await?;
             sql::commit(tx).await?;
             result
-        }}; }
-        match &self.backend {
-            StorageBackend::Postgres(db) => {
-                admit!(
-                    db,
-                    "value::jsonb ->> 'native_generation'",
-                    "revoked_at",
-                    track_pg,
-                    crate::store::experiments::enroll_session_in_tx_pg,
-                    "created_at",
-                    "COALESCE(to_timestamp($19::bigint::double precision / 1000), now())",
-                    crate::store::session_agents::mirror_pg
-                );
-            }
-            StorageBackend::Sqlite(db) => {
-                admit!(
-                    db,
-                    "CAST(json_extract(value, '$.native_generation') AS TEXT)",
-                    "revoked_at_ms",
-                    track_sq,
-                    crate::store::experiments::enroll_session_in_tx_sqlite,
-                    "created_at_ms",
-                    "COALESCE($19, CAST(strftime('%s', 'now') AS INTEGER) * 1000)",
-                    crate::store::session_agents::mirror_sqlite
-                );
-            }
-        }
+        };
         Ok(())
     }
 }

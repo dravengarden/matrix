@@ -1,6 +1,6 @@
 //! Session-agent projection maintenance. The sessions row remains authoritative
 //! until a later release switches authority to the agent table.
-use super::{StorageBackend, Store, observed_sql as sql};
+use super::{Store, observed_sql as sql};
 use anyhow::Result;
 
 // Keep the scope predicates static. A nullable OR filter forces SQLite to
@@ -111,19 +111,12 @@ impl Store {
     pub(super) async fn reconcile_session_agents(&self) -> Result<()> {
         self.recover_creations().await?;
         self.discard_abandoned_intents().await?;
-        let repaired = match &self.backend {
-            StorageBackend::Postgres(db) => {
-                let mut tx = sql::begin(&db.pool).await?;
-                let repaired = reconcile_pg(&mut tx, None).await?;
-                sql::commit(tx).await?;
-                repaired
-            }
-            StorageBackend::Sqlite(db) => {
-                let mut tx = sql::immediate(&db.pool, "session_agents::reconcile").await?;
-                let repaired = reconcile_sqlite(&mut tx, None).await?;
-                sql::commit(tx).await?;
-                repaired
-            }
+        let repaired = {
+            let db = self.sqlite();
+            let mut tx = sql::immediate(&db.pool, "session_agents::reconcile").await?;
+            let repaired = reconcile_sqlite(&mut tx, None).await?;
+            sql::commit(tx).await?;
+            repaired
         };
         if repaired != 0 {
             tracing::warn!(repaired, "reconciled session agent projection");
@@ -192,9 +185,7 @@ mod tests {
     async fn sqlite_single_session_plans_use_index_searches() -> Result<()> {
         use crate::store::policy_profiles::fence::{PENDING_SESSION, evidence};
         let (_dir, store) = fixture("sqlite::memory:").await;
-        let StorageBackend::Sqlite(db) = &store.backend else {
-            unreachable!()
-        };
+        let db = store.sqlite();
         let [insert, segments, repair] = sqlite_statements(true);
         for (statement, aliases) in [
             (insert, &["s", "a", "i"][..]),
@@ -263,9 +254,7 @@ mod tests {
         store
             .execute_for_test("UPDATE sessions SET agent_session_id='new' WHERE id='replacement'")
             .await?;
-        let StorageBackend::Sqlite(db) = &store.backend else {
-            unreachable!()
-        };
+        let db = store.sqlite();
         let mut tx = sql::begin(&db.pool).await?;
         mirror_sqlite(&mut tx, "replacement").await?;
         let partial = projection(&mut tx).await?;
@@ -303,10 +292,7 @@ mod tests {
             .update_config_preferences("mirror", &json!({"model":"fixture"}))
             .await
             .unwrap();
-        let count: i64=match &store.backend {
-            StorageBackend::Postgres(db)=>sql::query_scalar("SELECT COUNT(*) FROM session_agents WHERE session_id='mirror' AND agent_session_id='native' AND config_preferences->>'model'='fixture'").fetch_one(&db.pool).await.unwrap(),
-            StorageBackend::Sqlite(db)=>sql::query_scalar("SELECT COUNT(*) FROM session_agents WHERE session_id='mirror' AND agent_session_id='native' AND json_extract(config_preferences,'$.model')='fixture'").fetch_one(&db.pool).await.unwrap(),
-        };
+        let count: i64=sql::query_scalar("SELECT COUNT(*) FROM session_agents WHERE session_id='mirror' AND agent_session_id='native' AND json_extract(config_preferences,'$.model')='fixture'").fetch_one(&store.sqlite().pool).await.unwrap();
         assert_eq!(count, 1);
         assert_eq!(
             store.load_restore_index().await.unwrap()[0]
@@ -334,10 +320,7 @@ mod tests {
             .await
             .unwrap();
         store.reconcile_session_agents().await.unwrap();
-        let count:i64=match &store.backend {
-            StorageBackend::Postgres(db)=>sql::query_scalar("SELECT COUNT(*) FROM session_agents WHERE session_id='missing' OR agent_session_id='predecessor'").fetch_one(&db.pool).await.unwrap(),
-            StorageBackend::Sqlite(db)=>sql::query_scalar("SELECT COUNT(*) FROM session_agents WHERE session_id='missing' OR agent_session_id='predecessor'").fetch_one(&db.pool).await.unwrap(),
-        };
+        let count:i64=sql::query_scalar("SELECT COUNT(*) FROM session_agents WHERE session_id='missing' OR agent_session_id='predecessor'").fetch_one(&store.sqlite().pool).await.unwrap();
         assert_eq!(count, 2);
         store.reconcile_session_agents().await.unwrap();
     }
@@ -365,20 +348,12 @@ mod tests {
         let meta = &store.load_restore_index().await.unwrap()[0].meta;
         assert_eq!(meta.active_agent_no, 1);
         assert_eq!(meta.agent_session_id.as_deref(), Some("native-one"));
-        let count: i64 = match &store.backend {
-            StorageBackend::Postgres(db) => sql::query_scalar(
-                "SELECT COUNT(*) FROM session_agent_segments WHERE session_id='advance'",
-            )
-            .fetch_one(&db.pool)
-            .await
-            .unwrap(),
-            StorageBackend::Sqlite(db) => sql::query_scalar(
-                "SELECT COUNT(*) FROM session_agent_segments WHERE session_id='advance'",
-            )
-            .fetch_one(&db.pool)
-            .await
-            .unwrap(),
-        };
+        let count: i64 = sql::query_scalar(
+            "SELECT COUNT(*) FROM session_agent_segments WHERE session_id='advance'",
+        )
+        .fetch_one(&store.sqlite().pool)
+        .await
+        .unwrap();
         assert_eq!(count, 3);
 
         // Force a marker collision after the transaction has retired the

@@ -1,5 +1,5 @@
 //! User-owned subscription metadata, independent of Machine placement and secrets.
-use super::{StorageBackend, Store};
+use super::Store;
 use crate::provider_account::{NativeIdentity, ProviderAccountId};
 use crate::store::observed_sql as sql;
 use anyhow::Result;
@@ -454,20 +454,12 @@ impl Registry {
 
 impl Store {
     pub async fn provider_accounts(&self, owner: &str) -> Result<Registry> {
-        macro_rules! read {
-            ($db:expr) => {
-                sql::query_scalar::<_, String>(
-                    "SELECT value FROM provider_account_registries WHERE owner_user_id=$1",
-                )
-                .bind(owner)
-                .fetch_optional(&$db.pool)
-                .await?
-            };
-        }
-        let value = match &self.backend {
-            StorageBackend::Postgres(db) => read!(db),
-            StorageBackend::Sqlite(db) => read!(db),
-        };
+        let value = sql::query_scalar::<_, String>(
+            "SELECT value FROM provider_account_registries WHERE owner_user_id=$1",
+        )
+        .bind(owner)
+        .fetch_optional(&self.sqlite().pool)
+        .await?;
         Ok(value
             .map(|value| serde_json::from_str(&value))
             .transpose()?
@@ -479,14 +471,8 @@ impl Store {
         owner: &str,
         operation: &str,
     ) -> Result<Option<Receipt>> {
-        macro_rules! read { ($db:expr) => {
-            sql::query_scalar::<_, String>("SELECT result FROM provider_account_operations WHERE owner_user_id=$1 AND operation_id=$2")
-                .bind(owner).bind(operation).fetch_optional(&$db.pool).await?
-        }; }
-        let value = match &self.backend {
-            StorageBackend::Postgres(db) => read!(db),
-            StorageBackend::Sqlite(db) => read!(db),
-        };
+        let value = sql::query_scalar::<_, String>("SELECT result FROM provider_account_operations WHERE owner_user_id=$1 AND operation_id=$2")
+            .bind(owner).bind(operation).fetch_optional(&self.sqlite().pool).await?;
         Ok(value
             .map(|value| serde_json::from_str(&value))
             .transpose()?)
@@ -498,14 +484,8 @@ impl Store {
         owner: &str,
         operation: &str,
     ) -> Result<Option<(String, Receipt)>> {
-        macro_rules! read { ($db:expr) => {
-            sql::query_as::<_, (String, String)>("SELECT request_hash,result FROM provider_account_operations WHERE owner_user_id=$1 AND operation_id=$2")
-                .bind(owner).bind(operation).fetch_optional(&$db.pool).await?
-        }; }
-        let value = match &self.backend {
-            StorageBackend::Postgres(db) => read!(db),
-            StorageBackend::Sqlite(db) => read!(db),
-        };
+        let value = sql::query_as::<_, (String, String)>("SELECT request_hash,result FROM provider_account_operations WHERE owner_user_id=$1 AND operation_id=$2")
+            .bind(owner).bind(operation).fetch_optional(&self.sqlite().pool).await?;
         value
             .map(|(hash, result)| Ok((hash, serde_json::from_str(&result)?)))
             .transpose()
@@ -609,24 +589,14 @@ impl Store {
             sql::commit(tx).await?;
             MutationResult::Applied(receipt)
         }}; }
-        Ok(match &self.backend {
-            StorageBackend::Postgres(db) => write!(
-                db,
-                "UPDATE provider_login_operations SET value=jsonb_set(value::jsonb, '{cancel_requested}', 'true'::jsonb)::text WHERE owner_user_id=$1 AND value::jsonb #>> '{input,account_id}'=$2",
-                "UPDATE provider_account_grants SET value=jsonb_set(value::jsonb, '{phase}', '{\"state\":\"cancelled\"}'::jsonb)::text WHERE owner_user_id=$1 AND value::jsonb ->> 'account_id'=$2 AND value::jsonb #>> '{phase,state}'='prepared'",
-                "value::jsonb #>> '{input,account_id}'",
-                "value::jsonb ->> 'account_id'",
-                revocation::agent_stops::capture_retired_pg
-            ),
-            StorageBackend::Sqlite(db) => write!(
-                db,
-                "UPDATE provider_login_operations SET value=json_set(value, '$.cancel_requested', json('true')) WHERE owner_user_id=$1 AND json_extract(value, '$.input.account_id')=$2",
-                "UPDATE provider_account_grants SET value=json_set(value, '$.phase', json('{\"state\":\"cancelled\"}')) WHERE owner_user_id=$1 AND json_extract(value, '$.account_id')=$2 AND json_extract(value, '$.phase.state')='prepared'",
-                "json_extract(value, '$.input.account_id')",
-                "json_extract(value, '$.account_id')",
-                revocation::agent_stops::capture_retired_sqlite
-            ),
-        })
+        Ok(write!(
+            self.sqlite(),
+            "UPDATE provider_login_operations SET value=json_set(value, '$.cancel_requested', json('true')) WHERE owner_user_id=$1 AND json_extract(value, '$.input.account_id')=$2",
+            "UPDATE provider_account_grants SET value=json_set(value, '$.phase', json('{\"state\":\"cancelled\"}')) WHERE owner_user_id=$1 AND json_extract(value, '$.account_id')=$2 AND json_extract(value, '$.phase.state')='prepared'",
+            "json_extract(value, '$.input.account_id')",
+            "json_extract(value, '$.account_id')",
+            revocation::agent_stops::capture_retired_sqlite
+        ))
     }
 }
 
@@ -929,22 +899,11 @@ mod tests {
     async fn seed_deleted_revocation_session(store: &Store, account: &ProviderAccountId) {
         let owner = "revocation-owner";
         let query = "INSERT INTO users (id,username,password_algo,password_hash) VALUES ($1,$1,'fixture','fixture')";
-        match &store.backend {
-            StorageBackend::Postgres(db) => {
-                sql::query(query)
-                    .bind(owner)
-                    .execute(&db.pool)
-                    .await
-                    .unwrap();
-            }
-            StorageBackend::Sqlite(db) => {
-                sql::query(query)
-                    .bind(owner)
-                    .execute(&db.pool)
-                    .await
-                    .unwrap();
-            }
-        }
+        sql::query(query)
+            .bind(owner)
+            .execute(&store.sqlite().pool)
+            .await
+            .unwrap();
         let machine = store
             .list_machines()
             .await
@@ -1102,24 +1061,12 @@ mod tests {
 
     async fn set_stop_fixture_key(store: &Store, machine: &str, key: &str) {
         let query = "UPDATE machines SET encryption_public_key=$2 WHERE id=$1";
-        match &store.backend {
-            StorageBackend::Postgres(db) => {
-                sql::query(query)
-                    .bind(machine)
-                    .bind(key)
-                    .execute(&db.pool)
-                    .await
-                    .unwrap();
-            }
-            StorageBackend::Sqlite(db) => {
-                sql::query(query)
-                    .bind(machine)
-                    .bind(key)
-                    .execute(&db.pool)
-                    .await
-                    .unwrap();
-            }
-        }
+        sql::query(query)
+            .bind(machine)
+            .bind(key)
+            .execute(&store.sqlite().pool)
+            .await
+            .unwrap();
     }
 
     async fn stop_evidence_contract(store: &Store) -> revocation::stops::Evidence {
@@ -1811,9 +1758,7 @@ mod tests {
             meta.machine_id.clone_from(&machine_id);
             store.insert_session(&meta).await.unwrap();
         }
-        let StorageBackend::Sqlite(db) = &store.backend else {
-            unreachable!()
-        };
+        let db = store.sqlite();
         sql::query("UPDATE sessions SET provider_account_id='../default' WHERE id='invalid'")
             .execute(&db.pool)
             .await
