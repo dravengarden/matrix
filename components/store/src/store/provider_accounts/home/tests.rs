@@ -39,6 +39,28 @@ async fn registry_uses_shared_choice_and_survives_interrupted_settlement() {
     .await;
 }
 
+async fn registry_mark(store: &Store) -> String {
+    assert_eq!(Tables::NAME, "account_registry");
+    let handle = handle::Handle::acquire(store).await.unwrap();
+    let generation: String = handle
+        .read(async { bail!("expected Home") }, |db| {
+            Ok(db.query_row(
+                "SELECT generation FROM core_account_registry_moved WHERE singleton=1",
+                [],
+                |row| row.get(0),
+            )?)
+        })
+        .await
+        .unwrap();
+    assert!(!generation.is_empty() && !generation.contains(':'));
+    let mark = format!("moved:{generation}");
+    assert_eq!(
+        store.mark("account_registry").await.unwrap().as_ref(),
+        Some(&mark)
+    );
+    mark
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn registry_witness_orders_supply_and_return_and_preserves_unknown_agents() {
     let dir = tempfile::tempdir().unwrap();
@@ -53,6 +75,7 @@ async fn registry_witness_orders_supply_and_return_and_preserves_unknown_agents(
     assert_eq!(before.len(), 23);
     assert!(Supply::condition(&store).await.is_err());
     move_out::<Tables>(root, &store, &ledger).await;
+    let first = registry_mark(&store).await;
     let handle = handle::Handle::acquire(&store).await.unwrap();
     let moved = handle
         .read(async { bail!("unexpected Main read") }, Tables::read)
@@ -81,6 +104,36 @@ async fn registry_witness_orders_supply_and_return_and_preserves_unknown_agents(
     store.return_domain::<Supply>(&ledger).await.unwrap();
     store.return_domain::<Tables>(&ledger).await.unwrap();
     assert!(Supply::condition(&store).await.is_err());
+    assert_eq!(before, Tables::read_main(&store).await.unwrap());
+    assert!(store.mark("account_registry").await.unwrap().is_none());
+    move_out::<Tables>(root, &store, &ledger).await;
+    let second = registry_mark(&store).await;
+    assert_ne!(first, second);
+    store
+        .set_mark("account_registry", Some(&first))
+        .await
+        .unwrap();
+    let floor = root.join("floor");
+    let stale = store
+        .move_domain::<Supply>(
+            &root.join("home"),
+            &ledger,
+            &floor,
+            &[ledger_format::SUPPLY_PORTOLAN],
+        )
+        .await;
+    assert!(format!("{:#}", stale.unwrap_err()).contains("another move"));
+    assert_eq!(
+        store.place_of::<Supply>().await,
+        crate::store::DomainPlace::Main
+    );
+    store
+        .set_mark("account_registry", Some(&second))
+        .await
+        .unwrap();
+    move_out::<Supply>(root, &store, &ledger).await;
+    store.return_domain::<Supply>(&ledger).await.unwrap();
+    store.return_domain::<Tables>(&ledger).await.unwrap();
     assert_eq!(before, Tables::read_main(&store).await.unwrap());
 }
 
