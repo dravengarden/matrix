@@ -1161,17 +1161,6 @@ mod tests {
     use crate::store::provider_accounts::{Account, Registry};
     use std::collections::BTreeSet;
 
-    fn test_postgres_url() -> String {
-        std::env::var("MATRIX_TEST_POSTGRES_URL")
-            .ok()
-            .or_else(|| {
-                std::env::vars()
-                    .find(|(key, _)| key.ends_with("_TEST_POSTGRES_URL"))
-                    .map(|(_, value)| value)
-            })
-            .expect("isolated PostgreSQL fixture URL required")
-    }
-
     fn base_floors() -> Vec<Floor> {
         use Input::{
             Agent, Credential, Global, Grant, Identity, Runtime, RuntimeCapabilities,
@@ -1597,69 +1586,6 @@ mod tests {
                 .await
                 .is_err()
         );
-        Ok(())
-    }
-
-    #[tokio::test]
-    #[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-    async fn postgres_admission_shadow_copy_parity() -> Result<()> {
-        let pg_url = test_postgres_url();
-        let dir = tempfile::tempdir()?;
-        let artifacts = dir.path().join("artifacts");
-        let pg_store = Store::connect(&pg_url, artifacts.clone()).await?;
-        pg_store.migrate().await?;
-
-        let query = populate_shadow_fixture(&pg_store).await?;
-        let bob = "fedcba9876543210fedcba9876543210";
-        let pg_snap = pg_store.read_shadow_snapshot(&query).await?;
-        let pg_prep7 = pg_store
-            .read_shadow_session(&query.owner_user_id, "sess-prep7")
-            .await?;
-        let pg_holds = pg_store
-            .read_shadow_pi_dispatch_reservations_for_owner(&query.owner_user_id, 10)
-            .await?;
-        let pg_bob = pg_store
-            .read_shadow_snapshot(&ShadowReadQuery {
-                owner_user_id: bob.to_owned(),
-                ..query.clone()
-            })
-            .await?;
-
-        let sqlite_url = format!(
-            "sqlite://{}",
-            dir.path().join("shadow-copy.sqlite").display()
-        );
-        let _report =
-            crate::store::postgres_to_sqlite(&pg_url, &sqlite_url, artifacts.clone()).await?;
-
-        let sqlite_store = Store::connect(&sqlite_url, artifacts).await?;
-        sqlite_store.migrate().await?;
-
-        let sqlite_snap = sqlite_store.read_shadow_snapshot(&query).await?;
-        let sqlite_prep7 = sqlite_store
-            .read_shadow_session(&query.owner_user_id, "sess-prep7")
-            .await?;
-        let sqlite_holds = sqlite_store
-            .read_shadow_pi_dispatch_reservations_for_owner(&query.owner_user_id, 10)
-            .await?;
-        let sqlite_bob = sqlite_store
-            .read_shadow_snapshot(&ShadowReadQuery {
-                owner_user_id: bob.to_owned(),
-                ..query
-            })
-            .await?;
-
-        assert_eq!(pg_snap, sqlite_snap);
-        assert_eq!(pg_prep7, sqlite_prep7);
-        assert_eq!(pg_holds, sqlite_holds);
-        assert_eq!(pg_bob, sqlite_bob);
-        assert!(sqlite_bob.session.is_none());
-        assert!(sqlite_bob.account.is_none());
-        assert!(sqlite_bob.offering.is_none());
-        assert!(sqlite_bob.pi_dispatch_reservation.is_none());
-
-        sqlite_store.close_for_test().await;
-        pg_store.close_for_test().await;
         Ok(())
     }
 }

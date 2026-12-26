@@ -6,7 +6,7 @@
 
 use crate::store::{Store, observed_sql as sql};
 
-use super::super::{EvalLedger, read_ledger};
+use super::super::read_ledger;
 
 macro_rules! read_source {
     ($store:expr, |$pool:ident, $postgres:ident| $body:expr) => {

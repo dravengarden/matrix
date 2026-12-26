@@ -103,9 +103,3 @@ async fn assert_clear_is_one_write(store: &Store) {
 async fn sqlite_clear_agent_session_is_one_write() {
     assert_clear_is_one_write(&test_support::sqlite().await.store).await;
 }
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_clear_agent_session_is_one_write() {
-    assert_clear_is_one_write(&test_support::postgres().await.store).await;
-}

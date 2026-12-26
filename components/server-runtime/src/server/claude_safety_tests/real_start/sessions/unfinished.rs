@@ -39,12 +39,13 @@ fn nothing() -> [Vec<String>; 2] {
 
 #[test]
 fn a_change_that_the_ledger_could_not_end_is_finished_by_the_next_request() {
-    for (step, next) in [
+    let cases = [
         ("ended", "again"),
         ("ended", "back"),
         ("end", "again"),
         ("end", "back"),
-    ] {
+    ];
+    in_pairs(cases, |(step, next)| {
         let case = format!("{step}, {next}");
         let (directory, machine) = new_one();
         let dir = directory.path();
@@ -86,17 +87,18 @@ fn a_change_that_the_ledger_could_not_end_is_finished_by_the_next_request() {
             controller.end(End::Release).await;
         });
         gone(dir);
-    }
+    });
 }
 
 #[test]
 fn a_way_back_that_the_ledger_could_not_end_is_finished_by_the_next_request() {
-    for (step, next) in [
+    let cases = [
         ("ended", "again"),
         ("ended", "send"),
         ("end", "again"),
         ("end", "send"),
-    ] {
+    ];
+    in_pairs(cases, |(step, next)| {
         let case = format!("{step}, {next}");
         let directory = tempfile::tempdir().unwrap();
         let (dir, machine) = (directory.path(), Machine::default());
@@ -131,7 +133,7 @@ fn a_way_back_that_the_ledger_could_not_end_is_finished_by_the_next_request() {
             controller.end(End::Release).await;
         });
         gone(dir);
-    }
+    });
 }
 
 /// Whoever writes to a held session is refused, and by that it comes free. Only a new
