@@ -1,5 +1,7 @@
 # Native-First Capability Exposure, Code Intelligence, and Cross-Provider Delegation Plan
 
+> Historical plan. The Service now ignores the old managed subagent and workflow selectors. See [configuration](../configuration.md) for current capabilities.
+
 > **Historical rollout record and remaining native-first acceptance tracker.** Current normative requirements: [req-g10007](../../specs/domains/agent-api/skills-and-bindings.md#req-g10007-native-first-capability-exposure), [req-md6j3y](../../specs/domains/agent-api/skills-and-bindings.md#req-md6j3y-native-first-defaults-are-not-new-capability-grants), [req-2e2834](../../specs/domains/execution/worker-and-machine-lifecycle.md#req-2e2834-native-background-activity-is-an-independent-retention-pin). The retained plan below records historical design/task evidence and outstanding acceptance work; historical defaults and task instructions are not a second normative contract. No new activation or acceptance is asserted.
 
 **Status:** Revision 2 (2026-12-05), decision-complete. Revision 1 (Gemini
@@ -132,9 +134,7 @@ resident prompt text, and refused with a pointer to the native tool if called.
 | Capability | `codex*` (both modes) | `claude*` (both modes) | `antigravity:remote` | `antigravity:native` | Other |
 |---|---|---|---|---|---|
 | `commands.*` | off → `exec_command` + `write_stdin` | off → `Bash run_in_background` | **on** | off → `run_command` | off |
-| `subagents.*` + proxy `Subagent` | off → native multi-agent (runs on target, E3-B) | off → `Agent` | **on** | off → `invoke_subagent` | off |
 | `swarm.*` + proxy `Swarm`/`SwarmBoard` | off | off | off | off | off |
-| `workflows.*` + proxy `RunWorkflow`/`StopWorkflow` | off | off | off | off | off |
 | `code.diagnostics` / `hover` / `summary` | on (on demand) | on | on | on | on |
 | `code.search` / `outline` / `symbols` / `checks` / `check` | off | off | off | off | off |
 | Post-edit diagnostics | shadow | shadow | shadow (inline wait 0) | shadow | shadow |
@@ -192,9 +192,7 @@ resident prompt text, and refused with a pointer to the native tool if called.
   | Key | Default | Meaning |
   |---|---|---|
   | `capabilities.commands` | `["antigravity:remote"]` | Matrix background commands |
-  | `capabilities.subagents` | `["antigravity:remote"]` | Matrix subagents (incl. proxy `Subagent`) |
   | `capabilities.swarm` | `[]` | Swarm |
-  | `capabilities.workflows` | `[]` | Workflows |
   | `capabilities.code_reads` | `["*:*"]` | `code.diagnostics`/`hover`/`summary` |
   | `capabilities.code_extras` | `[]` | `code.search`/`outline`/`symbols`/`checks`/`check` |
   | `capabilities.post_edit_observe` | `["*:*"]` | post-edit observation (shadow) |

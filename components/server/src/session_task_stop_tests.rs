@@ -312,7 +312,9 @@ async fn mcp_stop(state: &Arc<AppState>, store: Store, target: &SubagentStopTarg
             },
         )
         .await;
-    assert_eq!(reply["error"]["code"], "stale", "{reply}");
+    // Agents lost this action with managed subagents. HTTP, WebSocket and Plan
+    // mode can still stop a saved child, and only the exact turn.
+    assert_eq!(reply["error"]["code"], "orchestration_removed", "{reply}");
 }
 
 async fn turn_scoped_stop_entrypoints(url: &str) {

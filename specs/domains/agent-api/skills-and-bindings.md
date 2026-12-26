@@ -119,8 +119,7 @@ Source: `src/agent_mcp.rs`, `src/agent_mcp/discovery.rs`,
 
 ### req-md6j3y: Native-first defaults are not new capability grants
 
-Default compensation is minimal: commands and subagents enabled for the
-exact Antigravity remote lane, disabled elsewhere; Swarm, workflows,
+Commands default on for the exact Antigravity remote lane only. Swarm,
 code reads/extras and post-edit checks default off. A supported explicit
 Service/session configuration can narrow or opt into the available
 capabilities, never widen a hard runtime fence. Disabled capabilities are
@@ -134,7 +133,7 @@ Source: `components/server-runtime/src/server/capability_exposure.rs`,
 
 - Verified-by: `test:components/server-runtime/src/server/capability_exposure/tests.rs::default_matrix_matches_exact_provider_and_run_mode`
 - Verified-by: `test:components/server-runtime/src/server/capability_exposure/tests.rs::commands_cannot_widen_beyond_antigravity_remote`
-- Verified-by: `test:components/server-runtime/src/server/capability_exposure/tests.rs::hard_invariants_override_all_four_creation_switches_only`
+- Verified-by: `test:components/server-runtime/src/server/capability_exposure/tests.rs::hard_invariants_override_creation_switches_only`
 
 ### req-v2p701: Bind independent revisioned resources to Agents
 

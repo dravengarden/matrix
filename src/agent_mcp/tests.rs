@@ -277,10 +277,7 @@ async fn discovery_uses_the_controller_and_older_machines_keep_only_read_tools()
         actions: false,
         commands: false,
         orchestrator_accepted: false,
-        subagents_enabled: false,
-        subagents_worktrees: false,
         swarm_enabled: false,
-        workflows_enabled: false,
         launch_profile: LaunchProfile::default(),
     };
     let init_old = handle("initialize", &json!({}), old.clone()).await.unwrap();
@@ -293,19 +290,7 @@ async fn discovery_uses_the_controller_and_older_machines_keep_only_read_tools()
         false
     );
     assert_eq!(
-        init_old["capabilities"]["experimental"]["cowboySubagents"]["enabled"],
-        false
-    );
-    assert_eq!(
-        init_old["capabilities"]["experimental"]["cowboySubagents"]["worktrees"],
-        false
-    );
-    assert_eq!(
         init_old["capabilities"]["experimental"]["cowboySwarm"]["enabled"],
-        false
-    );
-    assert_eq!(
-        init_old["capabilities"]["experimental"]["cowboyWorkflows"]["enabled"],
         false
     );
     let with_cmd = startup_surface(&json!({
@@ -319,10 +304,7 @@ async fn discovery_uses_the_controller_and_older_machines_keep_only_read_tools()
     }));
     assert!(with_cmd.commands);
     assert!(with_cmd.orchestrator_accepted);
-    assert!(with_cmd.subagents_enabled);
-    assert!(with_cmd.subagents_worktrees);
     assert!(with_cmd.swarm_enabled);
-    assert!(with_cmd.workflows_enabled);
     let init_cmd = handle("initialize", &json!({}), with_cmd).await.unwrap();
     assert_eq!(
         init_cmd["capabilities"]["experimental"]["cowboyCommands"]["enabled"],
@@ -333,21 +315,13 @@ async fn discovery_uses_the_controller_and_older_machines_keep_only_read_tools()
         true
     );
     assert_eq!(
-        init_cmd["capabilities"]["experimental"]["cowboySubagents"]["enabled"],
-        true
-    );
-    assert_eq!(
-        init_cmd["capabilities"]["experimental"]["cowboySubagents"]["worktrees"],
-        true
-    );
-    assert_eq!(
         init_cmd["capabilities"]["experimental"]["cowboySwarm"]["enabled"],
         true
     );
-    assert_eq!(
-        init_cmd["capabilities"]["experimental"]["cowboyWorkflows"]["enabled"],
-        true
-    );
+    for key in ["cowboySubagents", "cowboyWorkflows"] {
+        assert!(init_old["capabilities"]["experimental"].get(key).is_none());
+        assert!(init_cmd["capabilities"]["experimental"].get(key).is_none());
+    }
     let list = handle("tools/list", &Value::Null, old.clone())
         .await
         .unwrap();

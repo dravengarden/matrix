@@ -449,31 +449,6 @@ impl PendingEventBatch {
     }
 
     async fn flush(&mut self, store: &Store, reducer: &mut EventReducer) -> BatchFlushOutcome {
-        let workflow_turn_ends: Vec<(String, u64, String)> = self
-            .events
-            .values()
-            .filter_map(|env| match &env.event {
-                crate::agent_model::Event::TurnEnd { stop_reason, .. } => {
-                    Some((env.session_id.clone(), env.seq, stop_reason.clone()))
-                }
-                _ => None,
-            })
-            .collect();
-        let workflow_prompt_echoes: Vec<(String, u64)> = self
-            .events
-            .values()
-            .filter_map(|env| match &env.event {
-                crate::agent_model::Event::Update { update }
-                    if update
-                        .get("sessionUpdate")
-                        .and_then(serde_json::Value::as_str)
-                        == Some("user_message_chunk") =>
-                {
-                    Some((env.session_id.clone(), env.seq))
-                }
-                _ => None,
-            })
-            .collect();
         let outcome = flush_event_batch_classified(
             store,
             reducer,
@@ -485,14 +460,6 @@ impl PendingEventBatch {
         .await;
         if outcome == BatchFlushOutcome::Committed {
             passive::committed(store, std::mem::take(&mut self.quotas)).await;
-            if !workflow_prompt_echoes.is_empty() {
-                super::super::workflows::reconcile::notify_prompt_echoes_committed(
-                    workflow_prompt_echoes,
-                );
-            }
-            if !workflow_turn_ends.is_empty() {
-                super::super::workflows::reconcile::notify_turn_ends_committed(workflow_turn_ends);
-            }
         }
         if self.events.is_empty() {
             self.event_bytes.clear();
@@ -1036,7 +1003,9 @@ pub async fn run_store_writer_with_floors(
     initial_freeze_floors: Vec<(String, u64)>,
     lane: Option<MovedLane>,
 ) {
-    write_until_closed(
+    // On the heap: each scope around the writer moves this future on its stack, several
+    // times in an unoptimised build.
+    Box::pin(write_until_closed(
         store,
         rx,
         health,
@@ -1044,7 +1013,7 @@ pub async fn run_store_writer_with_floors(
         acks,
         initial_freeze_floors,
         lane,
-    )
+    ))
     .await;
 }
 

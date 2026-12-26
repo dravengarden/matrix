@@ -29,9 +29,6 @@ const OLD: &str = "
     INSERT INTO background_command_notices(completion_id,command_id,parent_session_id,
         clear_generation,state,reason,notice_text,created_at_ms,updated_at_ms)
     VALUES ('bg-command-notice:c','c','s',4,'consumed','result_read','done \"c\"',3,4);
-    INSERT INTO workflow_notices(completion_id,workflow_id,parent_session_id,
-        clear_generation,state,reason,notice_text,created_at_ms,updated_at_ms)
-    VALUES ('workflow-notice:w','w','s',0,'unknown','dispatch_unconfirmed','',3,4);
     INSERT INTO peer_notices(completion_id,parent_session_id,notice_kind,state,echo_seq,
         reason,notice_text,delivery_cmid,created_at_ms,updated_at_ms)
     VALUES ('session-notice:p','s','single','unknown',8,'worker_stopped','x',
@@ -95,7 +92,7 @@ async fn settled_notices_move_with_every_column() {
     let host = Host::new().await;
     host.move_there().await.unwrap();
     let rows = host.ledger.read(NoticeTables::read).unwrap();
-    assert_eq!(rows.len(), 5);
+    assert_eq!(rows.len(), 4);
     let peer = rows
         .iter()
         .find(|row| row.notice == "session-notice:p")
@@ -133,10 +130,7 @@ async fn settled_notices_move_with_every_column() {
     // The actor finds those that a late echo or end of a turn can settle.
     let following = host.ledger.read(|db| following(db, "s")).unwrap();
     let ids: Vec<&str> = following.iter().map(|entry| entry.id.as_str()).collect();
-    assert_eq!(
-        ids,
-        ["call-notice:b", "workflow-notice:w", "session-notice:p"]
-    );
+    assert_eq!(ids, ["call-notice:b", "session-notice:p"]);
     let other = host.ledger.read(|db| one(db, "other", "call-notice:b"));
     assert_eq!(other.unwrap(), None);
 
@@ -160,7 +154,6 @@ async fn an_open_notice_keeps_all_in_the_main_store() {
              WHERE call_id='a'",
         "UPDATE managed_call_notices SET state='accepted', reason=NULL WHERE call_id='a'",
         "UPDATE background_command_notices SET state='enqueued', reason=NULL",
-        "UPDATE workflow_notices SET state='pending_sync', reason=NULL",
         "UPDATE peer_notices SET state='enqueued', reason=NULL, echo_seq=NULL",
     ] {
         let host = Host::new().await;
@@ -211,7 +204,7 @@ async fn a_move_that_fails_leaves_the_main_store_as_it_was() {
         .await
         .unwrap();
     assert_eq!(host.writable(), [false, false]);
-    assert_eq!(host.ledger.read(NoticeTables::read).unwrap().len(), 5);
+    assert_eq!(host.ledger.read(NoticeTables::read).unwrap().len(), 4);
 }
 
 #[tokio::test]
@@ -224,5 +217,42 @@ async fn this_release_does_not_move_them() {
         .move_notices(&host.hold, &home, &host.ledger, &floor)
         .await;
     assert!(format!("{:#}", moved.unwrap_err()).contains("rollback_release_unverified"));
+    assert_eq!(host.writable(), [true, true]);
+}
+
+#[tokio::test]
+async fn retired_orchestration_loads_old_notices_but_refuses_to_move_workflows() {
+    let host = Host::new().await;
+    host.db
+        .execute_batch(
+            "
+        INSERT INTO workflow_notices(completion_id,workflow_id,parent_session_id,
+            clear_generation,state,reason,notice_text,created_at_ms,updated_at_ms)
+        VALUES ('workflow-notice:w','w','s',0,'unknown','dispatch_unconfirmed','legacy',3,4);
+        INSERT INTO subagent_notices(completion_id,subagent_id,turn_seq,parent_session_id,
+            clear_generation,state,notice_text,created_at_ms,updated_at_ms)
+        VALUES ('subagent-notice:s:1','s',1,'s',0,'enqueued','done',3,4);",
+        )
+        .unwrap();
+    assert!(
+        host.store
+            .subagent_notice("s", "subagent-notice:s:1")
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let stored = host
+        .store
+        .legacy_workflow_notice("s", "workflow-notice:w")
+        .await
+        .unwrap();
+    assert_eq!(stored, Some((State::Unknown, "legacy".to_owned())));
+    let rows = NoticeTables::read_main(&host.store).await.unwrap();
+    assert!(rows.iter().any(|row| row.notice == "workflow-notice:w"));
+    let error = host.move_there().await.unwrap_err();
+    assert!(
+        format!("{error:#}").contains("workflow_notices"),
+        "{error:#}"
+    );
     assert_eq!(host.writable(), [true, true]);
 }
