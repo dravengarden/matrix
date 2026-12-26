@@ -227,6 +227,7 @@ pub(super) fn restored_busy(id: &str) -> RestoredSession {
             resource_wait: None,
             resource_wait_kind: None,
             resource_wait_action: None,
+            prompts_held_mark: None,
             next_schedule_ms: None,
             owner_user_id: None,
             owner_username: None,
@@ -302,7 +303,7 @@ fn placeholder_cannot_settle_restored_busy_turn() {
     hub.restore_reconciling_runtime(vec![restored_busy("session-1")]);
 
     assert_eq!(hub.status("session-1"), Some(Status::Busy));
-    assert!(!hub.accept_runtime_snapshot(&worker_snapshot("session-1", "broker-session-1")));
+    assert!(!hub.accept_runtime_snapshot(&worker_snapshot("session-1", "broker-session-1"), false));
     assert_eq!(hub.status("session-1"), Some(Status::Busy));
 
     assert_eq!(
@@ -318,7 +319,7 @@ fn connected_worker_adopts_restored_busy_turn() {
     let hub = Hub::new();
     hub.restore_reconciling_runtime(vec![restored_busy("session-2")]);
 
-    assert!(hub.accept_runtime_snapshot(&worker_snapshot("session-2", "worker-epoch-2")));
+    assert!(hub.accept_runtime_snapshot(&worker_snapshot("session-2", "worker-epoch-2"), false));
     assert!(hub.finalize_runtime_reconciliation().is_empty());
     assert_eq!(hub.status("session-2"), Some(Status::Busy));
 }
@@ -331,7 +332,7 @@ fn idle_worker_cannot_silently_settle_a_restored_busy_turn() {
     idle.state = WorkerState::Running;
     idle.current_turn_id = None;
 
-    assert!(hub.accept_runtime_snapshot(&idle));
+    assert!(hub.accept_runtime_snapshot(&idle, false));
     assert_eq!(hub.status("session-idle"), Some(Status::Interrupted));
     assert!(!hub.session_has_in_flight_prompt("session-idle"));
     let (log, _) = hub.snapshot("session-idle").expect("snapshot");
@@ -448,7 +449,9 @@ fn a_restored_turn_waits_for_its_own_machine_before_it_is_judged() {
     assert_eq!(hub.status("session-late"), Some(Status::Busy));
     assert!(hub.runtime_reconciliation_pending());
 
-    assert!(hub.accept_runtime_snapshot(&worker_snapshot("session-late", "worker-epoch-late")));
+    assert!(
+        hub.accept_runtime_snapshot(&worker_snapshot("session-late", "worker-epoch-late"), false)
+    );
     assert!(
         hub.finalize_settled_runtime_reconciliation(|machine| machine == "hawk")
             .is_empty()
@@ -505,7 +508,7 @@ fn persisted_completion_only_settles_its_own_restored_turn() {
             let mut idle = worker_snapshot(id, "epoch");
             idle.state = WorkerState::Running;
             idle.current_turn_id = None;
-            assert!(hub.accept_runtime_snapshot(&idle));
+            assert!(hub.accept_runtime_snapshot(&idle, false));
         } else {
             hub.finalize_runtime_reconciliation();
         }

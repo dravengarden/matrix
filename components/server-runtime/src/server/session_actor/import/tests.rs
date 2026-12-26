@@ -54,6 +54,7 @@ mod account;
 mod at_rest;
 mod delegation;
 mod editing;
+mod held_prompts;
 mod holds;
 mod trash;
 mod wakeups;

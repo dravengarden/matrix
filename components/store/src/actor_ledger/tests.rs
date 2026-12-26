@@ -18,9 +18,11 @@ use std::{
 };
 use tempfile::tempdir;
 
+mod alarms;
 mod core_rows;
 mod delivery;
 mod end_actor;
+mod guard;
 mod history;
 mod regressions;
 mod writer;

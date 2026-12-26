@@ -553,6 +553,14 @@ impl MachineControl {
             .map(|connection| connection.connected_at.elapsed())
     }
 
+    /// As if the current connection had begun earlier.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn age_connection(&self, machine_id: &str, by: std::time::Duration) {
+        let mut live = self.live.write();
+        let connection = live.connections.get_mut(machine_id).expect("connected");
+        connection.connected_at = connection.connected_at.checked_sub(by).unwrap();
+    }
+
     pub fn remove_if_current(&self, token: &ConnectionToken) {
         let mut live = self.live.write();
         if live.is_current(token) {

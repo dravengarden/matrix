@@ -52,14 +52,16 @@ test("a refused start says why and that a reload helps, in the list too", () => 
     ...refused,
   };
   const html = render(h(SessionUpdateBadge, { session }));
-  const dot = render(
-    h(StatusDot, {
-      status: "exited",
-      resourceWait: refused.resource_wait,
-      resourceWaitAction: refused.resource_wait_action,
-    }),
-  );
-  for (const shown of [html, dot]) {
+  // Also while it starts, which would look like progress otherwise.
+  const dot = (status: "exited" | "starting") =>
+    render(
+      h(StatusDot, {
+        status,
+        resourceWait: refused.resource_wait,
+        resourceWaitAction: refused.resource_wait_action,
+      }),
+    );
+  for (const shown of [html, dot("exited"), dot("starting")]) {
     assert.match(shown, new RegExp(RELOAD_HELP));
     assert.doesNotMatch(shown, /resources/);
   }

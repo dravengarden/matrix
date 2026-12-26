@@ -75,6 +75,8 @@ struct Worker {
 #[derive(Default)]
 struct State {
     workers: BTreeMap<String, Worker>,
+    /// They run, but the broker does not know them.
+    unregistered: BTreeMap<String, Worker>,
     /// What a session's worker is started from when the Controller resets it,
     /// as after a new sign-in or a crash. Kept without a worker too.
     staged: BTreeMap<String, StartSession>,
@@ -397,6 +399,15 @@ impl Machine {
         self.0.lock().event(session, event);
     }
 
+    /// The agent of `session` asks to be woken in a minute.
+    pub(super) fn ask_wakeup(&self, session: &str, text: &str) {
+        let event = RuntimeEvent::ScheduleWakeup {
+            delay_seconds: 60,
+            prompt: text.into(),
+        };
+        self.0.lock().event(session, event);
+    }
+
     /// The worker of `session` repeats the prompt that it runs.
     pub(super) fn echo(&self, session: &str, id: &str, text: &str) {
         let update = json!({
@@ -431,6 +442,13 @@ impl Machine {
         state.send(Frame::Snapshot {
             worker: Box::new(state.snapshot(session)),
         });
+    }
+
+    /// The worker of `session` is of `release`, whoever started it.
+    pub(super) fn is_of_release(&self, session: &str, release: &str) {
+        let mut state = self.0.lock();
+        let worker = state.workers.get_mut(session).unwrap();
+        worker.launch.as_mut().unwrap().provider_version = release.into();
     }
 
     /// Lose the last event of `session`, as a worker's damaged buffer would.
@@ -481,6 +499,24 @@ impl Machine {
         let mut state = self.0.lock();
         state.workers.clear();
         state.staged.clear();
+    }
+
+    /// The broker starts anew and knows nothing. Its workers go on.
+    pub(super) fn restart_broker(&self) {
+        let mut state = self.0.lock();
+        state.unregistered = std::mem::take(&mut state.workers);
+        state.staged.clear();
+    }
+
+    /// Those workers have found the new broker.
+    pub(super) fn register_workers(&self) {
+        let mut state = self.0.lock();
+        for (session, worker) in std::mem::take(&mut state.unregistered) {
+            assert!(!state.workers.contains_key(&session), "a second worker");
+            state.workers.insert(session.clone(), worker);
+            let worker = Box::new(state.snapshot(&session));
+            state.send(Frame::Snapshot { worker });
+        }
     }
 
     pub(super) fn asked_to_start(&self) -> Vec<(String, Instant)> {
