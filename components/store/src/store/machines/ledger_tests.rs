@@ -19,6 +19,8 @@ use crate::{
     },
 };
 
+mod settle_tests;
+
 const KEY: &str = "ssh-ed25519 YWxwaGE=";
 const NEXT_KEY: &str = "ssh-ed25519 YmV0YQ==";
 /// The public key of the X25519 base point.
