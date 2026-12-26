@@ -25,17 +25,6 @@ async fn pre_dispatch_refusal_needs_no_machine_exit_evidence() {
     assert!(store.provider_accounts("owner").await.unwrap().accounts[0].revoking);
 }
 
-#[tokio::test]
-#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
-async fn postgres_pre_dispatch_refusal_completion_inventory() {
-    let dir = tempfile::tempdir().unwrap();
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap();
-    let store = Store::connect(&url, dir.path().join("artifacts"))
-        .await
-        .unwrap();
-    refusal_contract(&store).await;
-}
-
 async fn refusal_contract(store: &Store) {
     use crate::store::provider_accounts::{
         MutationResult,

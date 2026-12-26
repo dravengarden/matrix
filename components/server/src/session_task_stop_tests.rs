@@ -373,12 +373,6 @@ async fn sqlite_turn_scoped_stop_entrypoints() {
     turn_scoped_stop_entrypoints("sqlite::memory:").await;
 }
 
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres"]
-async fn postgres_turn_scoped_stop_entrypoints() {
-    turn_scoped_stop_entrypoints(&std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap()).await;
-}
-
 mod promotion_tests {
     use super::*;
     use crate::admin::AdminRole;

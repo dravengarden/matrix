@@ -101,7 +101,9 @@ impl Evidence {
         let open = view.way.filter(|way| match way.stage {
             // The lane still decides about it.
             Stage::Leaving => false,
-            Stage::Delivered => !compared && !hub.holds_slot(id),
+            Stage::Delivered => {
+                Self::left(from, session, settled, way).unwrap_or(!compared && !hub.holds_slot(id))
+            }
             Stage::Unconfirmed => true,
         });
         let mut done = true;
@@ -127,6 +129,21 @@ impl Evidence {
             || from.hub.misses_output(&session.id)
             || runtime.is_some_and(|runtime| runtime.has_pending_prompt(&session.id))
             || owner(from.router, settled, session).may_have_any()
+    }
+
+    /// Whether the worker that had this very prompt is gone, with nothing more to
+    /// come from it. None: no worker of this process is known to have left it. The
+    /// turn of the prompt can still seem to run then.
+    fn left(
+        from: &Sources<'_>,
+        session: &SessionMeta,
+        settled: &impl Fn(&str) -> bool,
+        way: &ActorWay,
+    ) -> Option<bool> {
+        let lost = from.hub.lost_actor_handoffs(&session.id);
+        let lost = (lost.iter()).find(|lost| lost.is_left() && lost.is_attempt(&way.sought))?;
+        let owner = owner(from.router, settled, session);
+        Some(!from.hub.lost_handoff_waits(lost, &owner))
     }
 
     /// The message IDs under which an echo would be that of this prompt. Its own
@@ -179,6 +196,13 @@ impl Evidence {
         Some(false)
     }
 
+    /// The prompt has a draft now. An echo that came meanwhile did not find it.
+    async fn look_again(&mut self, from: &Sources<'_>, session: &str, left_as: &[String]) {
+        if self.found(from, session, left_as).await == Some(true) {
+            from.hub.withdraw_echoed_drafts(session, left_as);
+        }
+    }
+
     async fn look_for(
         &mut self,
         from: &Sources<'_>,
@@ -186,7 +210,11 @@ impl Evidence {
         settled: &impl Fn(&str) -> bool,
         way: &ActorWay,
     ) -> bool {
-        if Self::waits(from, session, settled) {
+        let waits = || {
+            let left = Self::left(from, session, settled, way);
+            left.map_or_else(|| Self::waits(from, session, settled), |left| !left)
+        };
+        if waits() {
             return false;
         }
         let Ok(ids) = Self::its_ids(from, &session.id, way).await else {
@@ -196,13 +224,14 @@ impl Evidence {
             return false;
         };
         // The worker may have spoken while the transcript was read.
-        if Self::waits(from, session, settled) {
+        if waits() {
             return false;
         }
-        let heard = from.hub.settle_actor_prompt(&session.id, way, found);
+        let heard = from.hub.settle_actor_prompt(&session.id, way, &ids, found);
         if !stored(heard).await {
             return false;
         }
+        self.look_again(from, &session.id, &ids).await;
         for lost in from.hub.lost_actor_handoffs(&session.id) {
             if lost.is_attempt(&way.sought) {
                 from.hub.retire_lost_handoff(&lost);
@@ -245,6 +274,9 @@ impl Evidence {
                 Some(true) => true,
                 Some(false) => stored(from.hub.park_actor_handoff(&lost)).await,
             };
+            if over && found == Some(false) {
+                self.look_again(from, &session.id, &lost.left_as()).await;
+            }
             if over {
                 from.hub.retire_lost_handoff(&lost);
             }

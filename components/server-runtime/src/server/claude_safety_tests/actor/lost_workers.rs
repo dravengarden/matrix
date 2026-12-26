@@ -1,0 +1,275 @@
+//! The same for a session with an actor: a prompt that a worker accepted and never
+//! showed, and a late echo.
+use super::{
+    evidence::{listen, look, settle, shown, text},
+    renamed::take,
+    *,
+};
+use crate::{
+    actor_runtime::Line, core::attempt_cmid, matrix_session_rules::session::Kind,
+    server::session_actor::evidence::Evidence,
+};
+
+async fn begun(directory: &Path, machine: &Machine) -> Actors {
+    let (mut actors, told) = shown(directory, machine).await;
+    actors.add_session("s").await;
+    (actors.hub.hub()).mark_session("s", crate::core::SessionMark::Moved);
+    maintain(&actors);
+    listen(&mut actors, told);
+    actors
+}
+
+fn kept(actors: &Actors) -> Vec<(Kind, Option<String>)> {
+    let state = state(&actors.host, "s");
+    let rows = state.drafts.iter();
+    rows.map(|item| (item.kind, text(actors, &item.id)))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_prompt_whose_worker_is_gone_becomes_one_draft_unless_the_agent_showed_it() {
+    for echoed in [false, true] {
+        for next in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let machine = Machine::default();
+            let actors = begun(directory.path(), &machine).await;
+            give(&actors.host, "s", "work", &submit("a")).await;
+            actors.stage("s", Some(Stage::Delivered)).await;
+            if echoed {
+                machine.echo("s", "a", "a");
+            }
+            machine.settled().await;
+            assert_eq!(kept(&actors), []);
+            machine.lose_worker("s");
+            actors.stage("s", None).await;
+            if next {
+                // It has a new worker before anybody looks.
+                give(&actors.host, "s", "next", &submit("b")).await;
+                assert!(machine.wait_for(2).await, "{}", actors.hub.explain().await);
+                machine.settled().await;
+            }
+            settle(&actors).await;
+            let case = format!("echoed {echoed}, next {next}");
+            let draft = vec![(Kind::Recovery, Some("a".to_owned()))];
+            let expected = if echoed { Vec::new() } else { draft };
+            assert_eq!(kept(&actors), expected, "{case}");
+            actors.end(End::Crash).await;
+            machine.lose_worker("s");
+            let (mut actors, told) = shown(directory.path(), &machine).await;
+            maintain(&actors);
+            listen(&mut actors, told);
+            settle(&actors).await;
+            let of_a = |rows: Vec<(Kind, Option<String>)>| -> Vec<_> {
+                let mut rows = rows;
+                rows.retain(|(_, text)| text.as_deref() == Some("a"));
+                rows
+            };
+            assert_eq!(of_a(kept(&actors)), expected, "{case}, after a restart");
+            let sent = machine.settled().await;
+            assert_eq!(sent.iter().filter(|one| one.id == "a").count(), 1, "{case}");
+            actors.end(End::Release).await;
+        }
+    }
+}
+
+/// Nobody could tell whether the prompt arrived, and its draft was made too early.
+#[tokio::test]
+async fn a_late_echo_takes_back_the_draft_that_nobody_changed() {
+    for edited in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let machine = Machine::default();
+        let actors = begun(directory.path(), &machine).await;
+        give(&actors.host, "s", "work", &submit("a")).await;
+        actors.stage("s", Some(Stage::Delivered)).await;
+        machine.settled().await;
+        let epoch = state(&actors.host, "s").sent.unwrap().epoch;
+        let absent = actors.hub.hub().actor_view("s").unwrap().way.unwrap();
+        let absent = absent.sought;
+        let gone = decide(
+            Rule::NoTrace {
+                epoch,
+                own: absent.clone(),
+                absent,
+            },
+            None,
+        );
+        give(&actors.host, "s", "gone", &gone).await;
+        let id = state(&actors.host, "s").drafts[0].id.clone();
+        if edited {
+            let edit = Rule::EditDraft {
+                id,
+                text: crate::matrix_session_rules::session::Text::Given,
+                by: Origin::Owner,
+            };
+            give(&actors.host, "s", "edit", &decide(edit, Some("better"))).await;
+        }
+        machine.echo("s", "a", "a");
+        machine.settled().await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let better = vec![(Kind::Recovery, Some("better".to_owned()))];
+        let expected = if edited { better } else { Vec::new() };
+        assert_eq!(kept(&actors), expected);
+        assert_eq!(machine.settled().await.len(), 1, "sent again");
+        actors.end(End::Release).await;
+    }
+}
+
+/// The handler under the name of another provider: the lane does not offer it a Claude
+/// prompt yet.
+struct Offered(Prompts);
+
+impl EffectHandler for Offered {
+    fn session_places(&self) -> Option<Arc<Semaphore>> {
+        self.0.session_places()
+    }
+
+    fn line(&self, request: &EffectRequest) -> Option<Line> {
+        let line = self.0.line(request)?;
+        Some(Line {
+            provider: PROVIDER.to_owned(),
+            ..line
+        })
+    }
+
+    fn dispatch(&self, request: EffectRequest) -> BoxFuture<'_, anyhow::Result<EffectReply>> {
+        self.0.dispatch(request)
+    }
+
+    fn dispatch_from(
+        &self,
+        request: EffectRequest,
+        place: OwnedSemaphorePermit,
+    ) -> BoxFuture<'_, anyhow::Result<EffectReply>> {
+        self.0.dispatch_from(request, place)
+    }
+}
+
+async fn offer_all(actors: &mut Actors) {
+    actors.stop.send_replace(true);
+    for task in std::mem::take(&mut actors.tasks) {
+        task.await.unwrap();
+    }
+    actors.stop = watch::channel(false).0;
+    actors.run_with(Offered(handler(&actors.hub, &actors.host)));
+}
+
+/// Somebody has looked at the session before, and the Machine tells nothing of its
+/// end: the worker is only missing.
+#[tokio::test]
+async fn a_prompt_whose_worker_is_missing_after_a_reconnect_becomes_one_draft() {
+    for claude in [true, false] {
+        for missing in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let machine = Machine::default();
+            let (mut actors, told) = shown(directory.path(), &machine).await;
+            if claude {
+                actors.hub.start_without_gap();
+                actors.hub.add_session("s").await;
+                offer_all(&mut actors).await;
+            } else {
+                actors.hub.add_session_of(PROVIDER, "s").await;
+            }
+            begin(&actors.host, "s").await;
+            (actors.hub.hub()).mark_session("s", crate::core::SessionMark::Moved);
+            maintain(&actors);
+            listen(&mut actors, told);
+            let mut evidence = Evidence::default();
+            while look(&actors, &mut evidence).await {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            give(&actors.host, "s", "work", &submit("a")).await;
+            actors.stage("s", Some(Stage::Delivered)).await;
+            actors.hub.disconnect();
+            if missing {
+                machine.part_worker("s");
+            }
+            actors.hub.reconnect(&machine).await;
+            for _ in 0..100 {
+                look(&actors, &mut evidence).await;
+                if !kept(&actors).is_empty() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            let draft = vec![(Kind::Recovery, Some("a".to_owned()))];
+            let expected = if missing { draft } else { Vec::new() };
+            assert_eq!(
+                kept(&actors),
+                expected,
+                "claude {claude}, missing {missing}"
+            );
+            give(&actors.host, "s", "client/again", &drain()).await;
+            assert_eq!(
+                machine.settled().await.len(),
+                1,
+                "claude {claude}: sent again"
+            );
+            if claude {
+                forget_dispatches(&actors);
+            }
+            // The worker was there after all.
+            if missing {
+                machine.rejoin_worker("s");
+            }
+            machine.echo("s", "a", "a");
+            until_kept(&actors, &[]).await;
+            assert_eq!(machine.settled().await.len(), 1, "claude {claude}");
+            actors.end(End::Release).await;
+        }
+    }
+}
+
+/// So many prompts left since then that the Hub knows none of before.
+fn forget_dispatches(actors: &Actors) {
+    let (hub, by) = (
+        actors.hub.hub(),
+        crate::prompt_origin::DeliveryOrigin::Owner,
+    );
+    for n in 0.. {
+        if hub.prompt_dispatch_record("s", "a").is_none() {
+            return;
+        }
+        hub.record_prompt_dispatch("s", format!("later-{n}"), by.clone(), by.clone(), n);
+    }
+}
+
+async fn until_kept(actors: &Actors, expected: &[(Kind, Option<String>)]) {
+    for _ in 0..250 {
+        if kept(actors) == expected {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(kept(actors), expected);
+}
+
+/// Its message ID belonged to another prompt, so it left under that of the attempt.
+#[tokio::test]
+async fn a_late_echo_under_the_id_of_the_attempt_takes_back_the_draft() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let actors = begun(directory.path(), &machine).await;
+    take(&actors.hub, "s", "a").await;
+    give(&actors.host, "s", "work", &submit("a")).await;
+    actors.stage("s", Some(Stage::Delivered)).await;
+    let sent = machine.settled().await;
+    let epoch = state(&actors.host, "s").sent.unwrap().epoch;
+    let attempt = attempt_cmid("s", 1, epoch);
+    assert_eq!(sent[0].id, attempt);
+    let absent = actors.hub.hub().actor_view("s").unwrap().way.unwrap();
+    let absent = absent.sought;
+    let gone = decide(
+        Rule::NoTrace {
+            epoch,
+            own: absent.clone(),
+            absent,
+        },
+        None,
+    );
+    give(&actors.host, "s", "gone", &gone).await;
+    assert_eq!(kept(&actors).len(), 1);
+    machine.echo("s", &attempt, "a");
+    until_kept(&actors, &[]).await;
+    assert_eq!(machine.settled().await.len(), 1, "sent again");
+    actors.end(End::Release).await;
+}

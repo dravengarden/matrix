@@ -316,7 +316,7 @@ list and the affected paths, and give a reason for `high`.
 - Web app-shell primitives and the Bun/Vite builder are owned by Matrix under
   `components/app-shell` and `nix/`; fresh worktrees must build without
   links to another repository.
-- The consolidated PostgreSQL and SQLite SQLx baselines are immutable after
+- The consolidated SQLx baselines are immutable after
   deployment, including comments and whitespace because their exact bytes are
   checksummed. Add a new migration;
   never edit an applied file or alter stored checksum records. If startup

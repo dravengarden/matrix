@@ -1,7 +1,7 @@
 import { validateIdentifier, validateNonnegativeInteger } from "../transition.ts";
 
 export const DEFAULT_RATE_LIMIT_MS = 3_600_000;
-export const MAX_QUOTA_RESET_MS = 8 * 86_400_000;
+export const MAX_QUOTA_RESET_MS: number = 8 * 86_400_000;
 
 /** One actor per account. Keep expired deadlines until the first probe confirms recovery. */
 export interface QuotaHoldState {
@@ -29,7 +29,7 @@ export function normalizeResetAtMs(nowMs: number, reportedResetAtMs?: number | n
 
 function groupDeadline(state: QuotaHoldState, group: string): number | null {
   validateIdentifier("quotaGroup", group);
-  return Object.hasOwn(state.holds, group) ? state.holds[group] : null;
+  return Object.hasOwn(state.holds, group) ? (state.holds[group] ?? null) : null;
 }
 
 export function recordGroupRateLimit(
@@ -96,6 +96,6 @@ export function onPostExpiryDispatchResult(
   const deadline = group === null ? state.accountWideHoldUntilMs : groupDeadline(state, group);
   if (deadline === null || deadline > nowMs) return state;
   if (group === null) return { ...state, accountWideHoldUntilMs: null };
-  const { [group]: expired, ...holds } = state.holds;
+  const { [group]: _expired, ...holds } = state.holds;
   return { ...state, holds };
 }

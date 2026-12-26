@@ -105,6 +105,16 @@ impl<B: PoolBackend, E: ActorPackExecutor> OpenedHomeAdmission<B, E> {
             .expect("query home ledger scalar")
     }
 
+    /// Switch the storm guard on, as the first attempt to move a session does.
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) async fn guard(&self) {
+        let ledger = self.service.ledger().await.expect("a Home with a ledger");
+        let enforce = |home: &mut crate::actor_ledger::HomeWriter| home.enforce_guard();
+        ledger
+            .write(crate::actor_ledger::WriteClass::Control, enforce)
+            .expect("switch the guard on");
+    }
+
     pub async fn shutdown(&self) -> Result<()> {
         if let Some(DrainOutcome::ForcedAfterTimeout { remaining_leases }) =
             self.service.shutdown().await?

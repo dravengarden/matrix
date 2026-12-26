@@ -1,3 +1,4 @@
+import { present } from "./fixtures.ts";
 import { test } from "bun:test";
 import { assert, assertEquals, assertThrows } from "../../tools/test-assert.ts";
 import {
@@ -56,12 +57,12 @@ test("K1 detaches proposals and records a single log entry per revision", () => 
   const t = builder.build();
   builder.appendLog("later");
   payload.text = "after";
-  assertEquals(t.objects[0].sha256, digest);
+  assertEquals(present(t.objects[0]).sha256, digest);
   assertEquals(h.commit(t), { version: 1, opId: "send", replay: false });
   assertEquals(h.snapshot, { actorId: "a", version: 1, state: 1 });
   assertEquals(h.log, [{ version: 1, opId: "send", atMs: 0, events: [{ text: "before" }] }]);
   assertEquals(h.budget.reservedMinor, 3);
-  assertEquals(h.listUnreleasedResources()[0].ownerActorId, "a");
+  assertEquals(present(h.listUnreleasedResources()[0]).ownerActorId, "a");
   assertEquals(h.deliverPendingMessages(), [{ recipient: "b", payload: { text: "before" } }]);
   assertEquals(h.deliverPendingMessages(), []);
 });
@@ -119,10 +120,11 @@ test("optional undefined fields replay as omitted while JSON payloads stay stric
     undefined,
   );
   invalid(
-    () =>
-      propose()
-        .appendLog(undefined as unknown as null)
-        .build(),
+    () => {
+      const invalidEvent = propose().appendLog(null).build();
+      Object.defineProperty(invalidEvent.events, 0, { value: undefined });
+      h.commit(invalidEvent);
+    },
     "events[0]",
     undefined,
   );
@@ -131,7 +133,7 @@ test("optional undefined fields replay as omitted while JSON payloads stay stric
 test("K2 retry admission distinguishes reconciliation from a lost unsent attempt", () => {
   const h = harness();
   h.commit(hold(0, "send", 10).build());
-  const base = h.effects[0];
+  const base = present(h.effects[0]);
   const reconciled = {
     idempotent: "unknown",
     authoritative: "not_applied",
@@ -188,17 +190,17 @@ test("reconciliation keeps the send flag and fences delayed attempts and receipt
     h.commit(hold(0, "send", 10, kind).build());
     const first = h.dispatchEffect("send", 0);
     h.workerLost("send", first);
-    assert(!canAutoRetryEffect(h.effects[0]));
+    assert(!canAutoRetryEffect(present(h.effects[0])));
     invalid(() => h.dispatchEffect("send", first), "execution", "worker_lost");
     h.reconcileRetry("send", first, kind === "authoritative" ? "not_applied" : "idempotent");
-    assert(canAutoRetryEffect(h.effects[0]));
-    assert(h.effects[0].mayHaveSent);
+    assert(canAutoRetryEffect(present(h.effects[0])));
+    assert(present(h.effects[0]).mayHaveSent);
     assertEquals(h.budget.reservedMinor, 10);
     const second = h.dispatchEffect("send", first);
     invalid(() => h.settleEffect("send", first, "applied", 5), "attemptGeneration", first);
     h.settleEffect("send", second, "partially_applied", 0);
-    assert(isEffectTerminal(h.effects[0]));
-    assert(h.effects[0].mayHaveSent);
+    assert(isEffectTerminal(present(h.effects[0])));
+    assert(present(h.effects[0]).mayHaveSent);
     invalid(() => h.settleEffect("send", second, "applied", 5), "effectId", "send");
     assertEquals(h.budget.settledMinor, 0);
   }
@@ -209,7 +211,7 @@ test("Class 3 abandonment holds funds across midnight until evidence arrives", (
   h.commit(hold(0, "send", 10, "unverifiable").build());
   h.dispatchEffect("send", 0);
   h.workerLost("send", 1);
-  const effect = h.effects[0];
+  const effect = present(h.effects[0]);
   assertEquals(effect.execution, "abandoned");
   assert(isEffectAmbiguous(effect) && !isEffectTerminal(effect) && !canAutoRetryEffect(effect));
   invalid(() => h.reconcileRetry("send", 1, "idempotent"), "proof", "idempotent");
@@ -226,7 +228,7 @@ test("settlement releases the full reservation and records actual overruns", () 
     [2, 8, 0],
     [10, 0, 0],
     [14, 0, 4],
-  ]) {
+  ] as const) {
     const h = harness();
     h.commit(hold(0, "send", 10).build());
     h.dispatchEffect("send", 0);
@@ -237,7 +239,7 @@ test("settlement releases the full reservation and records actual overruns", () 
       overrunMinor,
     });
     assertEquals(h.budget, { dailyCapMinor: 10, reservedMinor: 0, settledMinor: actualMinor });
-    if (refundMinor) h.commit(hold(1, "next", refundMinor).build());
+    if (refundMinor > 0) h.commit(hold(1, "next", refundMinor).build());
     else invalid(() => h.commit(hold(1, "next", 1).build()), "reservedMinor", 1);
   }
 });
@@ -263,7 +265,9 @@ test("only known unprivileged first-party TypeScript artifacts classify as norma
       heldCapabilities: ["read", c],
     })),
   ]) {
-    assertEquals(classifyPackDeploy({ ...pack, ...change } as PackManifest), "cardea_approved");
+    const malformed = { ...pack };
+    Object.assign(malformed, change);
+    assertEquals(classifyPackDeploy(malformed), "cardea_approved");
   }
   assert(isRollbackExempt(digest, digest, true));
   assert(!isRollbackExempt(digest, digest, false));
@@ -375,7 +379,7 @@ test("K3 resource generations fence stale cleanup across scope changes and relea
   h.commit(release);
   assert(h.commit(release).replay);
   assertEquals(h.listUnreleasedResources(), []);
-  assert(h.resources[0].released);
+  assert(present(h.resources[0]).released);
   h.commit(propose(3, "rebind").bindResource(replacement).build());
-  assertEquals(h.listUnreleasedResources()[0].generation, 3);
+  assertEquals(present(h.listUnreleasedResources()[0]).generation, 3);
 });
