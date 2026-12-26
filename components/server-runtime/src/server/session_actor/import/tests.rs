@@ -55,6 +55,7 @@ mod delegation;
 mod editing;
 mod held_prompts;
 mod holds;
+mod providers;
 mod trash;
 mod wakeups;
 
@@ -143,17 +144,21 @@ pub(in crate::server) struct Seed {
 
 impl Desk {
     pub async fn new(seed: Seed) -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        let desk = Self::for_provider(tempfile::tempdir().unwrap(), "codex").await;
+        desk.seed(seed).await;
+        desk
+    }
+
+    async fn for_provider(dir: tempfile::TempDir, provider: &str) -> Self {
         let store = store(dir.path()).await;
         let machine = "INSERT OR IGNORE INTO
             machines(id,display_name,connection_mode,platform,architecture)
             VALUES ('local','Local','outbound_wss','linux','x86_64')";
         store.execute_for_test(machine).await.unwrap();
         let desk = Self::open(store, dir).await;
-        desk.create(S, "codex").await;
+        desk.create(S, provider).await;
         let runtime = RemoteRuntime::for_test(desk.hub.clone(), vec![worker(S, "running")]);
         desk.router.install("local".into(), runtime);
-        desk.seed(seed).await;
         desk
     }
 

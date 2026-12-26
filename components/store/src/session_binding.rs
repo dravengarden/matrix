@@ -7,6 +7,7 @@ use serde_json::Value;
 
 use crate::model::settings_keys as keys;
 
+pub mod rows;
 pub mod workers;
 
 /// The columns of `sessions` that belong to it.
@@ -110,6 +111,11 @@ pub enum Change<'a> {
         login: Login,
     },
     Native(Option<String>),
+    /// A Clear discards the conversation. `discarded` are the native IDs of all Clears
+    /// that are still known.
+    Clear {
+        discarded: Value,
+    },
 }
 
 impl Binding {
@@ -159,8 +165,19 @@ impl Binding {
                 next.reload_rollback = None;
             }
             Change::Native(id) => next.native_id = id,
+            Change::Clear { discarded } => {
+                next.native_id = None;
+                next.cleared_natives = Some(discarded);
+            }
         }
         Some(next)
+    }
+
+    /// Whether a Clear discarded this conversation.
+    #[must_use]
+    pub fn has_discarded(&self, native: &str) -> bool {
+        let ids = self.cleared_natives.as_ref().and_then(Value::as_array);
+        ids.is_some_and(|ids| ids.iter().any(|id| id.as_str() == Some(native)))
     }
 }
 
