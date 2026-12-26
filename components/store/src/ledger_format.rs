@@ -53,6 +53,11 @@ pub const CATALOG: u32 = 11;
 pub const INCIDENTS: u32 = 12;
 /// Sessions are actors. Its reader runs them, and gives a session back to the Hub.
 pub const SESSIONS: u32 = 13;
+/// The storm guard holds and slows lanes of actors. Until this is in use it only
+/// counts, because an older release would let go what waits. It is put in use by the
+/// first attempt to move a session, also if that one is refused or cut short, and no
+/// session moves without it.
+pub const GUARD: u32 = 14;
 /// Formats from here on have no reader in any release, so their numbers mean
 /// nothing outside this source and may change. A release that reads one of
 /// these kinds completely gives it the number `READER + 1`, and raises `READER`
@@ -84,13 +89,14 @@ const KINDS: &[u32] = &[
     CATALOG,
     INCIDENTS,
     SESSIONS,
+    GUARD,
     ACKNOWLEDGEMENTS,
     WORK,
     WIDGETS,
 ];
 
 /// The newest format this release reads.
-pub const READER: u32 = SESSIONS;
+pub const READER: u32 = GUARD;
 /// The formats this release puts in use. A newer one does not imply an older.
 pub const WRITES: &[u32] = &[
     PREFERENCES,
@@ -104,6 +110,7 @@ pub const WRITES: &[u32] = &[
     PINS,
     INCIDENTS,
     SESSIONS,
+    GUARD,
 ];
 /// The newest of `WRITES`; 0 while there is none.
 pub const WRITER: u32 = newest(WRITES);

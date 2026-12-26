@@ -541,7 +541,7 @@ pub(super) fn project_worker_outcome(
         return None;
     }
     super::mark_projected_provider_auth_expired(shared, session_id, &event);
-    super::prompt_tracking::observe_worker_event(shared, session_id, &event);
+    let shown = super::prompt_tracking::Shown::observe(shared, session_id, &event);
     let deferred =
         super::divert(&shared.hub, key, runtime_seq, event).and_then(|event| match event {
             RuntimeEvent::UndeliveredPrompt {
@@ -587,10 +587,11 @@ pub(super) fn project_worker_outcome(
                 },
             )),
             other => {
-                super::apply_event(&shared.hub, session_id, other);
+                super::wakeups::apply(&shared.hub, key, runtime_seq, other);
                 None
             }
         });
+    shown.withdraw_draft(shared, session_id);
     super::reconcile_idle_guard(shared, session_id, idle_guard);
     deferred
 }

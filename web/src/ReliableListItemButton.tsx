@@ -52,7 +52,9 @@ export const ReliableListItemButton = forwardRef<
       ref={ref}
       sx={[
         {
-          touchAction: "manipulation",
+          // No `touchAction` here: iOS WebKit unites the touch region of every
+          // row that has one each time the list repaints. The page already
+          // turns double-tap zoom off.
           // iOS WebKit synthesizes and latches :hover after a finger
           // touch. Keep real mouse/keyboard feedback, but let touch
           // rows return to their normal selected/unselected material.

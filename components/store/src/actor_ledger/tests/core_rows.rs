@@ -51,7 +51,7 @@ fn core_rows_commit_with_their_message_or_not_at_all() -> Result<()> {
     assert!(
         home.core::<Notes, _>(|tx| {
             add(tx, 1)?;
-            ensure!(tx.send(&message("user"))?);
+            ensure!(tx.send(&message("user"))? == CoreSent::Queued);
             add(tx, 1)
         })
         .is_err()
@@ -61,7 +61,7 @@ fn core_rows_commit_with_their_message_or_not_at_all() -> Result<()> {
 
     home.core::<Notes, _>(|tx| {
         add(tx, 1)?;
-        ensure!(tx.send(&message("user"))?);
+        ensure!(tx.send(&message("user"))? == CoreSent::Queued);
         Ok(())
     })?;
     drop(home);
@@ -90,6 +90,7 @@ fn core_rows_commit_with_their_message_or_not_at_all() -> Result<()> {
             component: Some("pack"),
             delivery: Some(due[0].id),
             record: Some(b"{}"),
+            ..TurnMeta::default()
         },
     )?;
     assert_eq!(home.prune()?.receipts, 1, "the message's own receipt");
@@ -130,14 +131,15 @@ fn core_messages_respect_scope_deletion_and_reserved_senders() -> Result<()> {
         add(tx, 1)?;
         tx.send(&message("gone"))
     })?;
-    assert!(!sent);
+    assert_eq!(sent, CoreSent::Deleted);
     assert_eq!(scalar(&home, "SELECT count(*) FROM core_notes_rows"), 1);
     let foreign = CoreMessage {
         owner_scope: "other",
         ..message("user")
     };
     assert!(home.core::<Notes, _>(|tx| tx.send(&foreign)).is_err());
-    home.core::<Notes, _>(|tx| tx.send(&message("user")))?;
+    let sent = home.core::<Notes, _>(|tx| tx.send(&message("user")))?;
+    assert_eq!(sent, CoreSent::Queued);
     let core = "matrix.core/4/pack/owner/session";
     assert_eq!(
         scalar(
@@ -222,7 +224,8 @@ fn each_scope_and_component_has_a_core_sender_of_its_own() -> Result<()> {
         payload: b"1",
     };
     for pair in pairs {
-        assert!(home.core::<Notes, _>(|tx| tx.send(&to(pair)))?);
+        let sent = home.core::<Notes, _>(|tx| tx.send(&to(pair)))?;
+        assert_eq!(sent, CoreSent::Queued);
     }
     let due = home.due_deliveries(now_ms(), 10)?;
     let seen: Vec<_> = due
@@ -248,7 +251,8 @@ fn each_scope_and_component_has_a_core_sender_of_its_own() -> Result<()> {
         assert!(home.core::<Notes, _>(|tx| tx.send(&to(pairs[1]))).is_err());
         home.db.execute(back, [])?;
     }
-    assert!(home.core::<Notes, _>(|tx| tx.send(&to(pairs[1])))?);
+    let sent = home.core::<Notes, _>(|tx| tx.send(&to(pairs[1])))?;
+    assert_eq!(sent, CoreSent::Queued);
     Ok(())
 }
 

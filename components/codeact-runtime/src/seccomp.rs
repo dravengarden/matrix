@@ -361,6 +361,9 @@ mod tests {
             unsafe {
                 let errno = || *libc::__errno_location();
                 let mut fail: i32 = 0;
+                // A service with `LockPersonality=` may not even ask.
+                let query = || libc::syscall(libc::SYS_personality, 0xffff_ffffu32 as libc::c_long);
+                let may_query = query() >= 0;
                 if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0
                     || libc::prctl(
                         libc::PR_SET_SECCOMP,
@@ -432,7 +435,7 @@ mod tests {
                 } else {
                     libc::close(s);
                 }
-                if libc::syscall(libc::SYS_personality, 0xffff_ffffu32 as libc::c_long) < 0 {
+                if may_query && query() < 0 {
                     fail |= 1 << 12;
                 }
                 if libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, pair.as_mut_ptr()) != 0 {

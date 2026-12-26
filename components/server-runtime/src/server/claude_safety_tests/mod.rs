@@ -23,6 +23,7 @@ mod left_out;
 mod library;
 mod live_move;
 mod login;
+mod lost_workers;
 mod machine;
 mod moved_session;
 mod not_stored;
@@ -37,6 +38,9 @@ mod returned_draft;
 mod settled_pause;
 mod trashed_move;
 mod turn;
+mod unreadable;
+mod unreadable_rows;
+mod wakeups;
 mod with_incidents;
 
 use std::path::Path;
@@ -66,6 +70,9 @@ trait Controller: Sized {
     async fn cancel(&self, session: &str, id: &str);
     /// The agent asked to be woken, and that time has already passed.
     async fn store_overdue_wakeup(&self, session: &str, text: &str);
+    /// A person scheduled this message, and that time has already passed. Call it
+    /// before anything else of the session is queued.
+    async fn store_overdue_draft(&self, session: &str, text: &str);
     /// A wakeup and a scheduled draft of the session, both due at `at_ms`.
     async fn set_timers(&self, session: &str, at_ms: i64);
     /// Move the session to the Trash, or restore it, and store that.

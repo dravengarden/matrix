@@ -153,7 +153,7 @@ All retire with Stages 7 and 8. The code is deleted in Stage 11.
 
 | Fields | Target | Stage |
 | --- | --- | --- |
-| `sessions`, `reserved_session_ids`, `clear_epochs`, `context_edits`, `config_in_flight`, `restart_interrupted`, `lost_execution`, `lost_drafts` | `session` | 7 |
+| `sessions`, `reserved_session_ids`, `clear_epochs`, `context_edits`, `config_in_flight`, `restart_interrupted`, `lost_execution`, `lost_drafts`, `left_handoffs` | `session` | 7 |
 | `residency_store`, `residency_metrics`, `memory_ceilings` | Committed state in memory; the residency loader ends | 7 |
 | `moved` | Not needed: the ledger position and hold of a moved session, which the `session` actor reads itself | 7 |
 | `agent_advance_reservations`, `agent_advance_gates` | Effect of `session` | 7 |

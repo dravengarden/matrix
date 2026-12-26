@@ -1393,13 +1393,15 @@ fn finalize_cancelled_reset(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::{Frame, Hub, RemoteRuntime, read_frame, send_pending};
     use super::*;
 
     async fn wire(runtime: &RemoteRuntime) -> Vec<CoreCommand> {
         let mut bytes = Vec::new();
-        send_pending(&runtime.shared, &mut bytes).await.unwrap();
+        Box::pin(send_pending(&runtime.shared, &mut bytes))
+            .await
+            .unwrap();
         let mut input = bytes.as_slice();
         let mut commands = Vec::new();
         while let Some(Frame::CoreCommand { command }) = read_frame(&mut input).await.unwrap() {
@@ -1999,7 +2001,7 @@ mod tests {
         );
     }
 
-    fn named_reload_fixture(
+    pub(crate) fn named_reload_fixture(
         id: &str,
         store_sink: Option<crate::core::StoreSink>,
     ) -> (
@@ -3495,5 +3497,107 @@ mod tests {
             .await,
             crate::core::StopAttemptOutcome::Confirmed
         ));
+    }
+
+    /// Who waits for storage before a stop leaves finds that its reload is over by
+    /// then, and perhaps that another one has begun. That one keeps its record.
+    #[tokio::test]
+    async fn a_stop_does_not_bring_back_the_record_of_its_ended_reload() {
+        use crate::core::{ReloadCommitOutcome, StopAttemptOutcome, StoreWrite};
+        const S: &str = "s";
+        const NEW: (&str, &str) = ("3.6.58", "sha256:new");
+        const NEWER: (&str, &str) = ("3.6.59", "sha256:newer");
+        for (next, stop_is_written) in [
+            (None, false),
+            (Some(NEW), false),
+            (Some(NEWER), false),
+            (None, true),
+            (Some(NEW), true),
+            (Some(NEWER), true),
+        ] {
+            let case = format!("{next:?} {stop_is_written}");
+            let health = std::sync::Arc::new(crate::core::PersistenceHealth::default());
+            let (sink, mut writes) = crate::core::StoreSink::channel(64, health);
+            let (hub, _runtime, _worker, _, behavior) = named_reload_fixture(S, Some(sink));
+            let begin = |(version, digest): (&str, &str)| {
+                let expected = hub.session_info(S).unwrap().meta;
+                let carry = crate::core::NamedReleaseCarry {
+                    session_id: S.into(),
+                    auth_generation: 2,
+                    version: version.into(),
+                    digest: digest.into(),
+                };
+                hub.begin_provider_reload(
+                    &expected,
+                    version,
+                    digest,
+                    &behavior,
+                    false,
+                    Some(&carry),
+                )
+                .unwrap();
+            };
+            let mut asked = |stop: bool| loop {
+                match writes.try_recv().ok()? {
+                    StoreWrite::ReloadProviderWithRollback { ack_id, .. } if !stop => {
+                        return ack_id;
+                    }
+                    StoreWrite::MarkReloadStopAttempted { ack_id, .. } if stop => return ack_id,
+                    _ => {}
+                }
+            };
+            let acks = hub.store_ack_sink();
+            let wait = Duration::from_secs(5);
+            begin(NEW);
+            let written = asked(false).unwrap();
+            let stop = hub.persist_reload_stop_attempted(S, "reset-1", wait);
+            tokio::pin!(stop);
+            assert!(futures::poll!(&mut stop).is_pending(), "{case}");
+            let mut stop_written = None;
+            if stop_is_written {
+                acks.complete(written, Ok(true));
+                assert!(futures::poll!(&mut stop).is_pending(), "{case}");
+                stop_written = Some(asked(true).expect("the stop is written"));
+            }
+            // The reload ends, and a person may begin another.
+            hub.set_status(S, Status::Running, None);
+            assert!(!hub.has_provider_reload_rollback(S), "{case}");
+            if let Some(next) = next {
+                begin(next);
+            }
+            let key = Hub::rollback_setting_key(S);
+            let known = hub.setting(&key);
+            assert_eq!(
+                known.as_ref().is_some_and(|it| !it.is_null()),
+                next.is_some()
+            );
+            let next_written = asked(false);
+
+            acks.complete(stop_written.unwrap_or(written), Ok(true));
+            let stop = stop.await;
+            // The stop is not for whatever the session has now.
+            assert!(
+                matches!(stop, StopAttemptOutcome::DefinitivelyRejected(_)),
+                "{case}"
+            );
+            if !stop_is_written {
+                assert!(asked(true).is_none(), "{case}: nothing is written for it");
+            }
+            assert_eq!(hub.setting(&key), known, "{case}");
+            let Some(next) = next else {
+                assert!(!hub.has_provider_reload_rollback(S), "{case}");
+                continue;
+            };
+            // Storage refuses the other one, and that is what it hears.
+            acks.complete(next_written.unwrap(), Ok(false));
+            let outcome = hub.confirm_provider_reload_committed_with_wake(S, next, wait, None);
+            assert!(
+                matches!(
+                    outcome.await,
+                    ReloadCommitOutcome::DefinitivelyRejected { .. }
+                ),
+                "{case}"
+            );
+        }
     }
 }

@@ -420,6 +420,13 @@ two, a second move is refused meanwhile, and a repeat after a lost answer does n
 if the domain is there. The way back does not lower the mark of the ledger: releases
 that cannot read the format stay refused.
 
+**The receipts, the experiments, the pinned documents and the incidents have no way
+back.** `--to main` refuses and changes nothing. A row that is deleted while the way back
+runs could come back with it, and an end that is not noted leaves the ledger as their
+place after it was emptied. The five kinds of work have a fence and an end in one commit
+against this, which these four lack. No release needs their way back: the mark of the
+ledger already refuses every release that cannot read the format, also after a way back.
+
 If the process ends during a move, the next start settles it: the ledger commit
 decides, and the domain is served from the place that commit left it in. A regular
 stop refuses new requests of the operator and waits for a move that runs, up to the
@@ -433,6 +440,7 @@ because nothing uses them before the Home is open, and no way back
 - Verified-by: `test:components/server-runtime/src/server/home_domains/tests.rs::every_mix_of_places_is_served_over_restarts`
 - Verified-by: `test:components/server-runtime/src/server/home_domains/tests/startup.rs::a_controller_start_finds_each_domain_where_it_is`
 - Verified-by: `test:components/server-runtime/src/server/home_domains/tests/startup.rs::a_controller_start_finds_the_waiting_pushes_where_they_are`
+- Verified-by: `test:components/server-runtime/src/server/home_domains/tests.rs::a_refused_way_back_changes_nothing_while_the_domain_is_in_use`
 - Verified-by: `test:components/server-runtime/src/server/home_domains/tests.rs::only_what_this_release_writes_can_move`
 - Verified-by: `test:components/server-runtime/src/server/home_domains/tests.rs::a_caller_who_goes_away_does_not_cut_a_move`
 - Verified-by: `test:components/server-runtime/src/server/home_domains/tests.rs::a_stop_during_a_move_is_settled_by_the_next_start`
@@ -673,12 +681,11 @@ admitted before the move gets its answer in the ledger.
 | `SELECT reader FROM ledger_use` | 3 | 4 |
 | Journal | | `the receipts are in the Home ledger` with the counts, `a domain was moved` |
 
-**Command**, and the way back at any time:
+**Command**. There is [no way back](#built-and-what-a-release-does):
 
     $M home-domains --domain receipts --to home
-    $M home-domains --domain receipts --to main
 
-The way back takes along every receipt written since. The old rows stay in the main
+The old rows stay in the main
 Store after the move, but the mark closes them.
 
 **If the ledger cannot be read** after the move, a request that needs a receipt is
@@ -714,13 +721,9 @@ move itself could cope, but nothing should be assigned while a person compares.
 | `SELECT reader FROM ledger_use` | | At least 5 |
 | The experiments in the app | | As before |
 
-**Command**, and the way back at any time:
+**Command**. There is [no way back](#built-and-what-a-release-does):
 
     $M home-domains --domain experiments --to home
-    $M home-domains --domain experiments --to main
-
-The way back takes along every change made since. It does not ask whether an experiment
-runs.
 
 **If the ledger cannot be read** after the move, the start goes on, and sessions are
 created as before from the copy. Reading or changing an experiment is refused until the
@@ -1015,6 +1018,12 @@ is served is in `spec.md`, "Moving the catalog".
    (`real_rows_move_unchanged`). The number of rows changes with each release that
    brings Skills.
 
+7. **A move that nothing can disturb.** Not built yet. The move and the way back need
+   what the five kinds of work have: a number for each move, a fence against deletions
+   while one runs, and an end in one commit. **Until a release with this serves, nobody
+   uses `--domain catalog --to home` on a live host**, also if the status says that the
+   catalog may move.
+
 Then, as for the placement: the reader release is activated and accepted, and only a
 later one adds 11 to `WRITES`.
 
@@ -1029,7 +1038,9 @@ run on this host, also if nothing ever moves.
 
 **Preconditions**
 
-1. The floor is 11, and the release with 11 in `WRITES` serves.
+1. The floor is 11, and the release with 11 in `WRITES` serves. It has
+   everything under [Before `WRITES` may have the format](#before-writes-may-have-the-format),
+   also item 7.
 2. The newest backup set is complete and younger than a day, with the main Store and
    the ledger in it.
 3. Nobody edits Agents, routes, resources or defaults meanwhile, and no Agent is being
@@ -1204,13 +1215,9 @@ it. The activation raises the floor to 10. While the floor is lower, the command
 | `SELECT count(*) FROM core_pins_documents` in the ledger, read-only | No such table | As in `session_pinned_docs` |
 | The pinned documents in the app | | As before, with their texts |
 
-**Command**, and the way back at any time:
+**Command**. There is [no way back](#built-and-what-a-release-does):
 
     $M home-domains --domain pinned_documents --to home
-    $M home-domains --domain pinned_documents --to main
-
-The way back first removes the documents of purged sessions and takes along every change
-made since. If a session is purged at that moment it is refused, and can be repeated.
 
 **If it says `pins_differ_after_restore`**, the main Store and the ledger are from
 different times. Nothing is removed. Restore the two files of one backup set, or accept

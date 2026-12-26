@@ -43,12 +43,17 @@ mod context_fence_tests;
 mod declarations;
 mod deferred_notice_receipts;
 #[cfg(test)]
+mod late_echo_tests;
+#[cfg(test)]
 mod moved_output_tests;
+#[cfg(test)]
+mod restart_replay_tests;
 pub use deferred_notice_receipts::reconcile_deferred_undelivered_notices_for_machine;
 mod cache_events;
 mod departing_cleanup;
 mod hibernation;
 mod highwaters;
+mod interrupted_reload;
 mod subagent_delivery;
 #[cfg(test)]
 mod undelivered_replay_tests;
@@ -65,11 +70,15 @@ mod prompt_tracking;
 mod protocol_gate;
 pub mod pump_observation;
 mod refused_start;
+mod repeats;
 mod reset_admission;
+#[cfg(test)]
+pub(crate) use reset_admission::tests::named_reload_fixture;
 mod reset_lifecycle;
 pub mod session_agent_advance;
 mod startup_watch;
 pub mod turn_end;
+mod wakeups;
 mod worker_authority;
 mod wrap_up;
 use crate::runtime_wire::{
@@ -260,6 +269,7 @@ pub struct Shared {
     /// sequence whose admission or call-notice settlement was retryable/unresolved.
     unresolved_highwater_floors: Mutex<HashMap<(String, String), u64>>,
     snapshot_admission: native_admission::SnapshotAdmission,
+    interrupted_reloads: interrupted_reload::Interrupted,
     notify: mpsc::UnboundedSender<()>,
     pump_observation: pump_observation::PumpObservation,
     command_counter: AtomicU64,
@@ -420,6 +430,7 @@ impl RemoteRuntime {
                 highwaters: Mutex::new(Arc::new(RuntimeHighwaters::new())),
                 unresolved_highwater_floors: Mutex::new(HashMap::new()),
                 snapshot_admission: native_admission::SnapshotAdmission::default(),
+                interrupted_reloads: interrupted_reload::Interrupted::default(),
                 notify,
                 pump_observation: pump_observation::PumpObservation::default(),
                 command_counter: AtomicU64::new(seed_counter()),
@@ -532,6 +543,7 @@ impl RemoteRuntime {
                 highwaters: Mutex::new(Arc::new(RuntimeHighwaters::new())),
                 unresolved_highwater_floors: Mutex::new(HashMap::new()),
                 snapshot_admission: native_admission::SnapshotAdmission::default(),
+                interrupted_reloads: interrupted_reload::Interrupted::default(),
                 notify,
                 pump_observation: pump_observation::PumpObservation::default(),
                 command_counter: AtomicU64::new(seed_counter()),
@@ -670,10 +682,24 @@ impl RemoteRuntime {
                     return;
                 }
                 runtime.recover_stalled_startups(&mut watch, tokio::time::Instant::now());
+                runtime.settle_interrupted_reloads(Duration::ZERO);
                 runtime.refresh_pending_delivery();
                 runtime.refresh_wrap_up_steering();
             }
         });
+    }
+
+    /// Have the pump look at them, as if `later` had passed already. See
+    /// [`interrupted_reload`].
+    pub fn settle_interrupted_reloads(&self, later: Duration) {
+        self.shared.interrupted_reloads.ask(later);
+        let _ = self.shared.notify.send(());
+    }
+
+    /// Whether the pump has not looked yet.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn interrupted_reloads_asked(&self) -> bool {
+        self.shared.interrupted_reloads.asked()
     }
 
     /// Content-free reader-stage evidence when the local runtime tunnel stalls.
@@ -1130,15 +1156,15 @@ impl RemoteRuntime {
     pub async fn snapshot_native_test(&self, worker: WorkerSnapshot) -> bool {
         self.shared.workers.lock().clear();
         let id = worker.session_id.clone();
-        handle_frame(
+        let mut out = Vec::new();
+        let handled = handle_frame(
             &self.shared,
             Frame::Snapshot {
                 worker: Box::new(worker),
             },
-            &mut Vec::new(),
-        )
-        .await
-        .unwrap();
+            &mut out,
+        );
+        Box::pin(handled).await.unwrap();
         self.shared.workers.lock().contains_key(&id)
     }
 
@@ -2048,6 +2074,7 @@ async fn connection_manager(
         shared.withheld_events.lock().clear();
         shared.stored_acks.lock().clear();
         shared.pending_inventory.lock().clear();
+        shared.interrupted_reloads.disconnected();
         notice_recovery::set_connected(&shared, false);
         if shared.shutdown.load(Ordering::Acquire) {
             return;
@@ -2098,6 +2125,7 @@ async fn connected(
     pump_observation::observe_phase!(pump, "send_pending", send_pending(shared, &mut writer))?;
     let mut heartbeat = tokio::time::interval(Duration::from_secs(10));
     let mut btw = btw::Attached::new(shared);
+    let mut reload_waits = interrupted_reload::Waits::default();
     let mut last_broker_frame = tokio::time::Instant::now();
     loop {
         tokio::select! {
@@ -2139,6 +2167,10 @@ async fn connected(
                 pump_observation::observe_phase!(pump, "send_pending", send_pending(shared, &mut writer))?;
                 pump_observation::observe_phase!(pump, "heartbeat_write", write_broker_frame(&mut writer, &Frame::Heartbeat))?;
             }
+        }
+        // Only once everything the Machine said is read.
+        if !ingress.has_backlog() {
+            interrupted_reload::settle_when_asked(shared, &mut reload_waits);
         }
     }
 }
@@ -2995,13 +3027,7 @@ fn apply_event(hub: &Hub, session_id: &str, event: RuntimeEvent) {
         } => {
             hub.set_agent_session_id(session_id, agent_session_id);
         }
-        RuntimeEvent::ScheduleWakeup {
-            delay_seconds,
-            prompt,
-        } if hub.session_info(session_id).is_some() => {
-            hub.schedule_wakeup(session_id, delay_seconds, prompt);
-        }
-        // A session ID nobody owns yet must not hold a future turn for its owner.
+        // `wakeups::apply` takes it, which also knows where it was asked.
         RuntimeEvent::ScheduleWakeup { .. } => {}
         RuntimeEvent::UndeliveredPrompt {
             command_id,
@@ -5227,7 +5253,9 @@ pub(crate) mod tests {
 
     async fn pending_wire_commands(runtime: &RemoteRuntime) -> Vec<CoreCommand> {
         let mut bytes = Vec::new();
-        send_pending(&runtime.shared, &mut bytes).await.unwrap();
+        Box::pin(send_pending(&runtime.shared, &mut bytes))
+            .await
+            .unwrap();
         let mut input = bytes.as_slice();
         let mut commands = Vec::new();
         while let Some(frame) = read_frame(&mut input).await.unwrap() {

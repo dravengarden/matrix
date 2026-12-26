@@ -1,8 +1,8 @@
 //! Welcome inventory admission and terminal placeholder reconciliation.
 use super::{
     Arc, Duration, Frame, HashSet, Ordering, Shared, WorkerSnapshot, WorkerState, foreign_session,
-    highwaters, native_admission, notice_recovery, reject_foreign_frame, snapshot, worker_status,
-    worker_tasks,
+    highwaters, interrupted_reload, native_admission, notice_recovery, reject_foreign_frame,
+    snapshot, worker_status, worker_tasks,
 };
 use snapshot::{project_snapshot, project_snapshot_with_protocol};
 
@@ -14,6 +14,7 @@ pub(super) async fn update_worker_snapshots(
     let workers: Vec<_> = workers
         .into_iter()
         .filter(|worker| {
+            interrupted_reload::named(shared, worker);
             shared
                 .hub
                 .matches_runtime_agent(&worker.session_id, worker.agent_no)
@@ -62,6 +63,7 @@ pub(super) fn defer_or_skip_snapshot(
     protocol: u16,
     welcome: bool,
 ) -> bool {
+    interrupted_reload::named(shared, worker);
     let _projection = shared.hub.runtime_projection_guard();
     if !shared
         .hub
@@ -283,6 +285,10 @@ pub(super) async fn merge_worker_snapshots_with_protocol(
     workers: Vec<WorkerSnapshot>,
     runtime_protocol: u16,
 ) {
+    let running: HashSet<_> = (workers.iter())
+        .filter(|worker| !matches!(worker.state, WorkerState::Exited | WorkerState::Crashed))
+        .map(|worker| worker.session_id.clone())
+        .collect();
     shared.inventory_seen.store(false, Ordering::Release);
     for worker in workers {
         if shared.shutdown.load(Ordering::Acquire) {
@@ -297,6 +303,11 @@ pub(super) async fn merge_worker_snapshots_with_protocol(
         }
         project_welcome_snapshot(shared, &worker, runtime_protocol).await;
         shared.pending_inventory.lock().remove(&worker.session_id);
+    }
+    for session in shared.hub.session_list() {
+        if !running.contains(&session.id) && !foreign_session(shared, &session.id) {
+            super::prompt_tracking::worker_left(shared, &session.id);
+        }
     }
     shared.inventory_seen.store(true, Ordering::Release);
 }

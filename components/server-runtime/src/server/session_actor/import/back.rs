@@ -54,6 +54,11 @@ pub fn refusals(state: &State) -> Vec<Refusal> {
     open.map(|(_, name)| Refusal::Hub(name)).collect()
 }
 
+/// The Hub knows no hold of the storm guard. What waits here would leave there.
+pub fn holds_prompts(held: bool) -> Option<Refusal> {
+    held.then_some(Refusal::Hub("automatic_prompts_held"))
+}
+
 /// An unconfirmed prompt becomes a draft that only a person can send. The rules
 /// do it, as if a search had found nothing.
 fn park(session: &str, generation: u64, state: &State, now_ms: i64) -> Result<State> {
@@ -62,6 +67,7 @@ fn park(session: &str, generation: u64, state: &State, now_ms: i64) -> Result<St
     };
     let no_trace = Rule::NoTrace {
         epoch: sent.epoch,
+        own: Vec::new(),
         absent: sought(session, generation, sent),
     };
     let state = decided(state, no_trace, now_ms)?;
@@ -72,6 +78,7 @@ fn park(session: &str, generation: u64, state: &State, now_ms: i64) -> Result<St
 /// What the rules make of the state, while nothing can leave.
 fn decided(state: &State, command: Rule, now_ms: i64) -> Result<State> {
     let facts = Facts {
+        prompts_held: false,
         open: false,
         unread: true,
         context: Context::Held { except: None },

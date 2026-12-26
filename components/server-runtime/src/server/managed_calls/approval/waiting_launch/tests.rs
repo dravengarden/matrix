@@ -228,7 +228,7 @@ async fn a_person_can_take_a_waiting_launch_back_and_nothing_else() {
     for _ in 0..2 {
         follow_all(case.state()).await;
     }
-    assert_eq!(case.queued().len(), 1);
+    assert_eq!(case.told().await.len(), 1);
     assert_eq!(case.leases(), 0);
 }
 

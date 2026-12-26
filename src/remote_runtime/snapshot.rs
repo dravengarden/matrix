@@ -1,8 +1,8 @@
 use super::{
     Ordering, RuntimeEvent, Shared, Status, WorkerSnapshot, WorkerState,
     acknowledge_pending_ensure_from_snapshot, fail_config_startup, idle_snapshot_guard,
-    notice_recovery, reconcile_idle_guard, recoverable_live_worker_error, resend_declaration,
-    sync_config_for_worker, update_declaration, worker_status,
+    notice_recovery, reconcile_idle_guard, recoverable_live_worker_error, repeats,
+    resend_declaration, sync_config_for_worker, update_declaration, worker_status,
 };
 
 /// The session accepts runtime projection and `worker` belongs to its current
@@ -100,9 +100,13 @@ pub(super) fn apply_snapshot(shared: &Shared, worker: &WorkerSnapshot) -> bool {
     // session's owner whose release differs from the recorded one, which is
     // exactly the divergence this reconciliation repairs.
     shared.hub.reconcile_provider_release(worker);
-    if !shared.hub.accept_runtime_snapshot(worker) {
+    if !shared
+        .hub
+        .accept_runtime_snapshot(worker, repeats::pending(shared, worker))
+    {
         return false;
     }
+    repeats::judge_in_time(shared, &worker.session_id);
     shared.optimistic_revivals.lock().remove(&worker.session_id);
     let draining_delivery = worker.draining_current_turn_supported();
     shared.hub.set_current_turn_support(
@@ -1388,6 +1392,11 @@ pub(super) fn project_snapshot_with_protocol(
         );
         raw_wrap = preserved_raw;
         worker = merged;
+    }
+    if matches!(worker.state, WorkerState::Exited | WorkerState::Crashed)
+        && admits_worker(shared, &worker)
+    {
+        super::prompt_tracking::worker_left(shared, &worker.session_id);
     }
     let applied = apply_snapshot(shared, &worker);
     let repaired = update_declaration(shared, &worker);
