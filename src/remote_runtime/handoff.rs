@@ -355,8 +355,14 @@ fn encoded(prompt: Handoff, echo_artifacts: bool) -> Result<Vec<u8>, NotWritten>
         expected_worker_epoch: Some(prompt.worker_epoch),
         acknowledged_uncertain_sequence: None,
     };
-    let payload = serde_json::to_vec(&Frame::CoreCommand { command }).map_err(|_| UNFIT)?;
-    let length = u32::try_from(payload.len()).map_err(|_| UNFIT)?;
+    let payload = serde_json::to_vec(&Frame::CoreCommand { command }).map_err(|error| {
+        tracing::warn!(%error, "a prompt cannot be put into a frame");
+        UNFIT
+    })?;
+    let length = u32::try_from(payload.len()).map_err(|error| {
+        tracing::warn!(%error, "a prompt is too long for a frame");
+        UNFIT
+    })?;
     if payload.len() > MAX_FRAME_BYTES {
         return Err(UNFIT);
     }
