@@ -450,6 +450,33 @@ fn a_worker_of_an_earlier_login_gets_no_prompt() {
     assert_eq!(workers.connected("one", Fit::Untold), Seen::Outdated);
 }
 
+/// The default account has no generation that counts, but a directory all the same.
+#[test]
+fn a_sign_in_of_the_default_account_leaves_its_worker_and_another_directory_does_not() {
+    let mut home = Home::new();
+    let default = Launch {
+        login: Login::Default,
+        ..launch()
+    };
+    let report = Report {
+        launch: Some(default),
+        ..report("one")
+    };
+    assert_eq!(home.one(1, &report), None);
+    for (change, expected) in [
+        ("provider_auth_generation=5", Seen::Current),
+        ("cwd='/elsewhere'", Seen::Outdated),
+    ] {
+        home.rows(|tx| {
+            tx.execute(&format!("UPDATE core_session_bindings SET {change}"), [])?;
+            Ok(())
+        });
+        home = home.restart();
+        let mut workers = home.rows(|tx| rows::workers(tx, S));
+        assert_eq!(workers.connected("one", Fit::Untold), expected, "{change}");
+    }
+}
+
 /// The Clear is stored while an event of the worker it ends is gathered.
 #[test]
 fn a_gathered_event_of_a_worker_that_a_clear_ends_is_not_stored() {
