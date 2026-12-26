@@ -40,6 +40,10 @@ pub async fn create(
         "actor births unavailable"
     );
     let store = state.store.as_ref().context("missing Store")?;
+    ensure!(
+        !store.restored_work_waits(),
+        "actor births wait: restored sessions are held"
+    );
     let source = &state.session_maintenance.births;
     source.check()?;
     ensure!(

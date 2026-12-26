@@ -32,7 +32,7 @@ const DECISION: &str = "session_ledger:decision:";
 /// The key in `settings` of a session that a person left to its actor. The
 /// session ID follows, and the value is the time of the decision. The actor
 /// pauses before it does anything else.
-const PAUSE: &str = "session_ledger:pause_actor:";
+pub(super) const PAUSE: &str = "session_ledger:pause_actor:";
 
 /// Whose rows are the right ones.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,7 +120,11 @@ pub(super) async fn forget_pause(db: &mut sqlx::SqliteConnection, session: &str)
 /// person asked before anybody knew what the actor has sent, so it only waits in
 /// the queue now, like the others. A client that repeats its command hears that
 /// it has ended, and sends nothing.
-async fn end_requests(db: &mut sqlx::SqliteConnection, session: &str, at_ms: i64) -> Result<()> {
+pub(super) async fn end_requests(
+    db: &mut sqlx::SqliteConnection,
+    session: &str,
+    at_ms: i64,
+) -> Result<()> {
     let read = |key: String| sql::query_scalar("SELECT value FROM settings WHERE key=$1").bind(key);
     let wait_key = format!("{SESSION_RESOURCE_WAIT_PREFIX}{session}");
     let ended_key = format!("{SESSION_HELD_SENDS_PREFIX}{session}");
@@ -163,7 +167,7 @@ async fn end_requests(db: &mut sqlx::SqliteConnection, session: &str, at_ms: i64
     put(db, &ended_key, &json!(ended).to_string()).await
 }
 
-async fn put(db: &mut sqlx::SqliteConnection, key: &str, value: &str) -> Result<()> {
+pub(super) async fn put(db: &mut sqlx::SqliteConnection, key: &str, value: &str) -> Result<()> {
     let query = "INSERT INTO settings (key, value) VALUES ($1, $2) \
                  ON CONFLICT(key) DO UPDATE SET value=excluded.value";
     sql::query(query).bind(key).bind(value).execute(db).await?;

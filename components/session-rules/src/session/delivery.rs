@@ -83,6 +83,10 @@ impl Turn<'_> {
         if self.s.unresolved.is_some() && !by_person {
             return Err(Refusal::NotCurrent);
         }
+        // After a restore what waits may have been sent, so the release sends nothing.
+        if operation.starts_with("restore:") {
+            self.wait_for_person();
+        }
         self.s.delivery_hold = None;
         if let Some(row) = self.s.unresolved.take().and_then(|of| of.row) {
             self.park(&row);

@@ -228,6 +228,11 @@ impl Origins {
         file == DataFile::Main || self.dir.get().is_some()
     }
 
+    /// The Home's state directory, where the witness is.
+    pub(crate) fn directory(&self) -> Option<&Path> {
+        self.dir.get().map(PathBuf::as_path)
+    }
+
     /// Whether the main Store is unobserved only because something else had it
     /// locked. That says nothing about a restore.
     #[must_use]
@@ -601,6 +606,13 @@ pub(crate) fn ledger_restored_since(
     // Nothing has ever observed it.
     let unknown = file.start.is_none() && matches!(known, Known::NoEntry { .. });
     Ok(file.marked || !unknown && matches!(judge(&file, &known), Finding::Restored(_)))
+}
+
+/// Whether an earlier start has observed a ledger in `dir`. Also when nobody can read
+/// what the witness says.
+pub(crate) fn had_ledger(dir: &Path) -> Result<bool> {
+    let (_, known) = read(dir, DataFile::Ledger)?;
+    Ok(!matches!(known, Known::NoEntry { .. }))
 }
 
 /// Whether the witness in `dir` can come from before the first start of a new

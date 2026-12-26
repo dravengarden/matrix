@@ -3499,7 +3499,7 @@ impl Hub {
         let (changed, revive_hibernated) = {
             let mut sessions = self.inner.sessions.lock();
             match sessions.get_mut(session_id) {
-                Some(s) if s.pause_needs_person && !by_person => (false, false),
+                Some(s) if s.keeps_pause(paused, by_person) => (false, false),
                 Some(s) if s.meta.paused != paused => {
                     s.meta.paused = paused;
                     self.set_setting(

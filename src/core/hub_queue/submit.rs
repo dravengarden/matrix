@@ -223,7 +223,9 @@ impl Hub {
             } else {
                 s.queue.insert(0, row);
                 self.save_pending_locked(session_id, s, PendingSave::default());
-                interrupt = interrupt_on_busy && context_allows && forced;
+                // Behind a delivery hold it only waits, so the running turn goes on.
+                interrupt =
+                    interrupt_on_busy && context_allows && forced && s.delivery_hold.is_none();
             }
         }
         if let Some(cmid) = duplicate {

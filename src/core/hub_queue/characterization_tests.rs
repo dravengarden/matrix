@@ -1063,3 +1063,59 @@ fn a_dropped_dispatch_frees_only_its_own_slot() {
     hub.drop_dispatch(&second.ownership);
     assert_eq!(sent(&mut rx).text, "c");
 }
+
+/// After a restore nobody passes the hold, and its release sends nothing either.
+#[test]
+fn delivery_a5_a_restored_session_sends_only_what_a_person_resumes_after_the_release() {
+    let (hub, mut rx) = wired();
+    let person = RequestCaller::Person;
+    send(&hub, "old");
+    hub.publish_delivery_hold(S, Some("restore:1".into()));
+    hub.set_status(S, Status::Running, None);
+    send(&hub, "new");
+    let first = |interrupt| {
+        let (text, id) = ("first".to_owned(), Some("first".to_owned()));
+        hub.force_submit_once(S, text, vec![], id, interrupt, &person)
+    };
+    // It waits, so it ends no turn.
+    assert_eq!(first(true), Some(false));
+    hub.request_send_queued_as(S, &row_id(&hub, "new"), &person, Some("now"));
+    hub.resume_for_person(S);
+    hub.set_paused(S, false);
+    hub.drain_now(S, &person);
+    hub.schedule_wakeup_at(S, 0, "wake".into());
+    poke(&hub);
+    nothing_sent(&mut rx);
+    assert_eq!(hub.delivery_hold(S).as_deref(), Some("restore:1"));
+    assert!(hub.held_after_restore(S));
+
+    let before = queued(&hub);
+    hub.end_restore_hold(S, None);
+    poke(&hub);
+    hub.retry_explicit_wait(S);
+    hub.retry_connected_wait(S);
+    nothing_sent(&mut rx);
+    assert_eq!(hub.delivery_hold(S), None);
+    assert!(hub.waits_for_person(S));
+    assert_eq!(queued(&hub), before);
+    hub.set_paused(S, false);
+    nothing_sent(&mut rx);
+    hub.resume_for_person(S);
+    assert_eq!(sent(&mut rx).text, before[0]);
+}
+
+/// The hold of a message that ended a turn is there again after the release.
+#[test]
+fn delivery_a5_an_earlier_hold_stays_after_the_release() {
+    let (hub, mut rx) = wired();
+    send(&hub, "old");
+    hub.publish_delivery_hold(S, Some("restore:1".into()));
+    hub.set_status(S, Status::Running, None);
+    hub.end_restore_hold(S, Some("interrupt".into()));
+    hub.resume_for_person(S);
+    poke(&hub);
+    nothing_sent(&mut rx);
+    assert_eq!(hub.delivery_hold(S).as_deref(), Some("interrupt"));
+    hub.publish_delivery_hold(S, None);
+    assert_eq!(sent(&mut rx).text, "old");
+}

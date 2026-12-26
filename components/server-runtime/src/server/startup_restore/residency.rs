@@ -33,6 +33,13 @@ fn add_setting_pins(hub: &Hub, pins: &mut HashSet<String>) {
             .iter()
             .find_map(|prefix| key.strip_prefix(prefix))
         {
+            // After a restore every session has one of these, and nothing runs in it.
+            if value
+                .as_str()
+                .is_some_and(crate::store::session_marks::delivery_hold::is_restore_hold)
+            {
+                continue;
+            }
             pins.insert(id.to_owned());
         }
         // A bounded replay receipt is historical evidence, not active work.
@@ -429,6 +436,53 @@ mod tests {
             hub.residency_prometheus()
                 .contains("cowboy_hub_hydrations_total{reason=\"test\"} 1")
         );
+    }
+
+    /// After a restore every session has a hold, and none of them is loaded for it.
+    #[tokio::test]
+    async fn delivery_a5_held_sessions_stay_cold_at_a_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::connect("sqlite::memory:", dir.path().join("artifacts"))
+            .await
+            .unwrap();
+        store.migrate().await.unwrap();
+        let mut events = Vec::new();
+        let mut highwaters = HashMap::new();
+        for index in 0..64 {
+            let id = format!("cold-{index}");
+            let mut meta = crate::store::fixtures::session(&id);
+            meta.status = Status::Exited;
+            store.insert_session(&meta).await.unwrap();
+            events.push(Envelope { session_id: id.clone(), seq: 0, cmid: None,
+                event: Event::Update { update: serde_json::json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":id}}) } });
+            let key = format!("{}{id}", keys::SESSION_DELIVERY_HOLD_PREFIX);
+            // The message of the last one may have arrived, as before.
+            let hold = if index == 63 {
+                "interrupt"
+            } else {
+                "restore:1"
+            };
+            let hold = serde_json::json!(hold);
+            store.put_setting(&key, &hold).await.unwrap();
+            highwaters.insert(id, 1);
+        }
+        store
+            .upsert_event_batch(&events, &highwaters)
+            .await
+            .unwrap();
+        let hub = Hub::new();
+        super::super::restore_hub_from_store(&store, &hub)
+            .await
+            .unwrap();
+        for index in 0..64 {
+            let id = format!("cold-{index}");
+            assert_eq!(hub.session_is_cold(&id), index != 63, "{id}");
+            assert!(hub.delivery_hold(&id).is_some(), "{id}");
+        }
+        // Somebody looks at one and releases it, whether it was loaded or not.
+        hub.end_restore_hold("cold-0", None);
+        assert_eq!(hub.delivery_hold("cold-0"), None);
+        assert!(hub.waits_for_person("cold-0"));
     }
 
     #[tokio::test]

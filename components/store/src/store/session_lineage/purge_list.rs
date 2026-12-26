@@ -142,7 +142,7 @@ impl Store {
     /// # Errors
     /// When either database cannot be read or written. The next call goes on.
     pub async fn forget_purged_session_rows(&self) -> Result<usize> {
-        if self.every_session_held().is_some() {
+        if self.every_session_held().is_some() || self.restored_work_waits() {
             // This main Store is perhaps not the one that belongs to the ledger.
             return Ok(0);
         }

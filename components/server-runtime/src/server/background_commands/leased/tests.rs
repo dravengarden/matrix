@@ -450,6 +450,26 @@ async fn nobody_starts_or_tells_anything_while_every_session_is_held() {
     assert_eq!(case.machine.starts(), 1);
 }
 
+/// An old copy can say that a command has not started yet. It never starts again, and
+/// while restored sessions wait nobody asks the Machine to clean up after it.
+#[tokio::test]
+async fn delivery_a5_a_restored_command_is_neither_started_nor_cleaned_up() {
+    let case = Case::new(Says::Started).await;
+    case.running().await;
+    assert_eq!(case.machine.starts(), 1);
+    let old = "UPDATE background_commands SET state='starting'";
+    case.store().execute_for_test(old).await.unwrap();
+    let before = case.rows().await;
+    case.store().suppose_restored(&[ACTOR]);
+    case.next_process().await;
+    assert_eq!(case.machine.starts(), 1);
+    assert_eq!(case.rows().await, before);
+    // Somebody has released all of it, and it is still not started.
+    case.store().suppose_restored(&[]);
+    case.next_process().await;
+    assert_eq!(case.machine.starts(), 1);
+}
+
 #[tokio::test]
 async fn a_result_that_was_read_takes_the_notice_back() {
     let case = Case::new(Says::Started).await;

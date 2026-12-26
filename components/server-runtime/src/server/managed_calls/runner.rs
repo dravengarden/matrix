@@ -55,6 +55,14 @@ pub fn ensure_runner(state: &Arc<AppState>, record: &Record) {
     if record.state.terminal() {
         return;
     }
+    // It may have run before a restore, and it could prompt again. It stays as it is
+    // until a person cancels it. Then the runner only stops what still runs.
+    if record.cancel_requested_at_ms.is_none()
+        && (state.store.as_ref())
+            .is_some_and(|store| store.accepted_before_a_restore(record.created_at_ms))
+    {
+        return;
+    }
     if !state
         .managed_calls
         .runners
@@ -71,6 +79,19 @@ pub fn ensure_runner(state: &Arc<AppState>, record: &Record) {
         state.managed_calls.runners.lock().remove(&call);
         state.managed_calls.notify();
     });
+}
+
+/// Whether a call that somebody asks to go on gets a runner.
+#[cfg(test)]
+pub(in crate::server) async fn gets_a_runner(
+    state: &Arc<AppState>,
+    parent: &str,
+    call: &str,
+) -> bool {
+    let store = state.store.as_ref().unwrap();
+    let record = store.managed_call(parent, call).await.unwrap().unwrap();
+    ensure_runner(state, &record);
+    state.managed_calls.runners.lock().contains(call)
 }
 
 fn now_ms() -> i64 {

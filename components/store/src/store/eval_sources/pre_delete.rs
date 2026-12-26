@@ -252,7 +252,7 @@ impl Store {
     /// purged set, so no cross-statement snapshot can strand or drop them.
     pub async fn purge_deleted(&self, retention_days: i64) -> Result<u64> {
         // The actor of a deleted session may be in a ledger that is not here.
-        if self.every_session_held().is_some() {
+        if self.every_session_held().is_some() || self.restored_work_waits() {
             return Ok(0);
         }
         self.settle_deleted_status().await?;
