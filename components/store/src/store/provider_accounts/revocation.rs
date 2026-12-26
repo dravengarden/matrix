@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 pub mod account_removals;
 pub mod agent_stops;
 pub mod browser_revocations;
+pub mod busy_machines;
 mod completion;
 pub mod discovery;
 mod grant_admission;

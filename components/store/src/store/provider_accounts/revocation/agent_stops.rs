@@ -218,23 +218,13 @@ pub(in crate::store::provider_accounts) async fn all_satisfied_sqlite(
             let evidence: Option<AgentStop> = value
                 .map(|value| serde_json::from_str(&value))
                 .transpose()?;
-            let missing = match evidence {
-                Some(e) if e.retired() => vec![],
-                Some(AgentStop::Current { evidence }) => super::readiness::session_missing(
-                    receipt,
-                    target,
-                    Some(current_evidence(
-                        &evidence,
-                        if *agent == 1 { stopped.as_ref() } else { None },
-                    )),
-                ),
-                Some(AgentStop::Retired { .. }) => return Ok(false),
-                None => super::readiness::session_missing(
-                    receipt,
-                    target,
-                    if *agent == 1 { stopped.as_ref() } else { None },
-                ),
-            };
+            let missing = super::readiness::agent_missing(
+                receipt,
+                target,
+                *agent,
+                evidence.as_ref(),
+                stopped.as_ref(),
+            );
             if !missing.is_empty() {
                 return Ok(false);
             }

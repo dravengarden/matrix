@@ -494,6 +494,76 @@ async fn run_swarm_worker_tests(store: &Store, suffix: &str) {
     assert!(completed().await, "nothing else holds the account");
 }
 
+/// A person ends the wait for each of them. Only one that is to stop becomes killed.
+#[tokio::test]
+async fn one_that_failed_stays_failed_when_a_person_ends_it() {
+    let store = open_store("sqlite::memory:").await;
+    insert_session(&store, "parent").await;
+    for failed in [true, false] {
+        let (id, child) = (format!("sub-{failed}"), format!("child-{failed}"));
+        insert_session(&store, &child).await;
+        let start = start_req(&id, "parent", &child, &format!("op-{failed}"), "far");
+        store.admit_subagent_start(start).await.unwrap();
+        let running = store.mark_subagent_running(&id, 1, Some("/w"), None, 1_100_000);
+        running.await.unwrap().expect("running");
+        assert!(!store.end_subagent_by_hand(&id, 2_000_000).await.unwrap());
+        let outcome = SettleSubagentTurn {
+            subagent_id: id.clone(),
+            expected_turn_seq: 1,
+            next_session_state: SubagentState::Failed,
+            turn_state: SubagentTurnState::Failed,
+            report: None,
+            error: Some("child crashed".to_owned()),
+            notice_text: Some("it crashed".to_owned()),
+            current_parent_clear_generation: 0,
+            now_ms: 1_100_100,
+        };
+        store.settle_subagent_turn(outcome).await.unwrap().unwrap();
+        if !failed {
+            let stopping = store.mark_subagent_stopping("parent", &id, 1_100_200);
+            stopping.await.unwrap().expect("stopping");
+        }
+        assert!(store.end_subagent_by_hand(&id, 2_000_000).await.unwrap());
+        assert!(!store.end_subagent_by_hand(&id, 2_000_000).await.unwrap());
+        let ended = store.subagent_session_by_id(&id).await.unwrap().unwrap();
+        assert_eq!(ended.cleanup_state, SubagentCleanupState::Confirmed);
+        assert_eq!(ended.last_error.as_deref(), Some("child crashed"));
+        assert_eq!(ended.state == SubagentState::Failed, failed);
+        let completion = completion_id_for_subagent_turn(&id, 1);
+        let notice = store.subagent_notice("parent", &completion).await.unwrap();
+        let waits = notice.unwrap().state == NoticeDeliveryState::Enqueued;
+        assert_eq!(waits, failed, "the parent still hears of a failure");
+    }
+}
+
+/// Its Machine confirms the end of a failed one while a person ends it.
+#[tokio::test]
+async fn a_failure_that_is_confirmed_meanwhile_is_not_made_a_kill() {
+    use crate::store::observed_sql as sql;
+    let dir = tempfile::tempdir().unwrap();
+    let url = format!("sqlite://{}?mode=rwc", dir.path().join("main").display());
+    let store = open_store(&url).await;
+    for id in ["parent", "child"] {
+        insert_session(&store, id).await;
+    }
+    let start = start_req("sub", "parent", "child", "op", "far");
+    store.admit_subagent_start(start).await.unwrap();
+    let stopping = store.mark_subagent_stopping("parent", "sub", 1_100_200);
+    stopping.await.unwrap().expect("stopping");
+    let mut tx = sql::immediate(&store.sqlite().pool, "test").await.unwrap();
+    let confirms = "UPDATE subagent_sessions SET state='failed',cleanup_state='confirmed'";
+    sql::query(confirms).execute(&mut *tx).await.unwrap();
+    let by_hand = store.end_subagent_by_hand("sub", 2_000_000);
+    let confirmed = async {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        sql::commit(tx).await.unwrap();
+    };
+    let (ended, ()) = tokio::join!(by_hand, confirmed);
+    assert!(!ended.unwrap(), "it had ended already");
+    let row = store.subagent_session_by_id("sub").await.unwrap().unwrap();
+    assert_eq!(row.state, SubagentState::Failed);
+}
+
 async fn run_conformance(url: &str) {
     let store = open_store(url).await;
     let suffix = uuid::Uuid::new_v4().simple().to_string();

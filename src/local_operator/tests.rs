@@ -152,6 +152,18 @@ fn a_broken_session_is_deleted_only_with_the_confirmation() {
 }
 
 #[test]
+fn a_subagent_is_ended_only_with_the_confirmation() {
+    let verb = ["operator", "end-subagent", "--subagent", "s"];
+    assert!(TestCli::try_parse_from(verb).is_err());
+    let args = verb.iter().chain(&["--it-has-ended"]);
+    let args = TestCli::try_parse_from(args).unwrap().args;
+    assert!(matches!(
+        args.command,
+        OperatorCommand::EndSubagent { subagent, it_has_ended: true } if subagent == "s"
+    ));
+}
+
+#[test]
 fn old_copies_are_erased_only_with_their_number() {
     let command = |args: &[&str]| {
         let args = ["operator"].iter().chain(args);

@@ -58,7 +58,7 @@ async fn fixture_with_pins(root: &std::path::Path, pins: &[String]) -> (Arc<Acco
     .with_config(service_config.clone());
     let (_shutdown_tx, shutdown) = watch::channel(false);
     let state = Arc::new(AccountsState {
-        service_id: "svc-test".into(),
+        service_id: "service-test".into(),
         service_config_path: config_path,
         service_config,
         hub,
@@ -377,18 +377,22 @@ async fn standalone_and_account_browsers_never_resolve_each_other() {
     );
 }
 
+/// The profile stays only where something of the account can still run.
 #[tokio::test]
-async fn a_profile_of_an_account_stays_while_the_agents_of_a_session_are_unknown() {
+async fn a_profile_of_an_account_stays_where_an_agent_can_still_run() {
     let root = tempfile::tempdir().unwrap();
     let (state, store) = fixture_state(root.path()).await;
-    let script = machine(&state, "far", 1);
+    let far = machine(&state, "far", 1);
+    let near = machine(&state, "near", 1);
     let account = add_account(&store).await;
-    let placement = format!(
-        "INSERT INTO browser_placements(owner_user_id,account_id,machine_id,instance_id,\
-         profile_revision,last_open_ms) VALUES('{OWNER}','{}','far','one',0,1)",
-        account.as_str()
-    );
-    store.execute_for_test(&placement).await.unwrap();
+    for place in ["far", "near"] {
+        let placement = format!(
+            "INSERT INTO browser_placements(owner_user_id,account_id,machine_id,instance_id,\
+             profile_revision,last_open_ms) VALUES('{OWNER}','{}','{place}','{place}',0,1)",
+            account.as_str()
+        );
+        store.execute_for_test(&placement).await.unwrap();
+    }
     let revision = store.provider_accounts(OWNER).await.unwrap().revision;
     let revoke = Mutation {
         expected_revision: revision,
@@ -397,17 +401,51 @@ async fn a_profile_of_an_account_stays_while_the_agents_of_a_session_are_unknown
     let begun = store.mutate_provider_accounts(OWNER, "revoke", &revoke);
     assert!(matches!(begun.await.unwrap(), MutationResult::Applied(_)));
     let unknown = crate::server::provider_accounts::UNKNOWN_SESSION;
-    for (sessions, asked) in [(unknown, 0), ("[]", 1)] {
-        let change = format!(
+    let known = r#"[{"session_id":"one","agent_nos":[2],"machine_id":"far"}]"#;
+    let ended = format!(
+        "INSERT INTO provider_account_agent_stops(owner_user_id,operation_id,session_id,\
+         agent_no,value) VALUES('{OWNER}','revoke','one',2,'{}')",
+        r#"{"kind":"retired","exit":{"tree_exited":true,"stops_settled":true,"admission_released":true}}"#
+    );
+    let sessions = |sessions: &str| {
+        format!(
             "UPDATE provider_account_operations SET \
              result=json_set(result,'$.revocation.sessions',json('{sessions}')) \
              WHERE operation_id='revoke'"
-        );
+        )
+    };
+    let waits = |machine: &str, reason: &str| {
+        serde_json::json!({"machine": machine, "state": "pending", "evidence": null,
+            "reason": reason})
+    };
+    // This pass could not read the subagents: the next one asks again.
+    let none = store.execute_for_test(&sessions("[]")).await;
+    none.unwrap();
+    let results = account_browser::revocation::run(&state, OWNER, "revoke", false).await;
+    let unread = "browser_waits_for_unknown_subagents";
+    let all = [waits("far", unread), waits("near", unread)];
+    assert_eq!(results.unwrap(), all);
+    let unnamed = "browser_waits_for_unknown_agents";
+    let agent = "browser_waits_for_session_agent";
+    for (change, asked, waiting) in [
+        (
+            sessions(unknown),
+            [0, 0],
+            vec![waits("far", unnamed), waits("near", unnamed)],
+        ),
+        (sessions(known), [0, 1], vec![waits("far", agent)]),
+        // The answer of the other one was not noted, as it is not enrolled: it is asked again.
+        (ended, [1, 2], vec![]),
+    ] {
         store.execute_for_test(&change).await.unwrap();
-        account_browser::revocation::run(&state, OWNER, "revoke")
+        let results = account_browser::revocation::run(&state, OWNER, "revoke", true)
             .await
             .unwrap();
-        assert_eq!(script.commands.lock().len(), asked, "{sessions}");
+        let count = [&far, &near].map(|script| script.commands.lock().len());
+        assert_eq!(count, asked, "{change}");
+        let mut results = results;
+        results.retain(|one| !one["reason"].is_null());
+        assert_eq!(results, waiting, "{change}");
     }
 }
 

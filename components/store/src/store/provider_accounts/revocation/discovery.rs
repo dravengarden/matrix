@@ -36,14 +36,18 @@ pub struct Cursor {
 
 pub struct Page {
     pub operations: Vec<Cursor>,
-    /// Advance across examined rows, including historical/inactive operations.
-    pub next: Option<Cursor>,
+    /// The last examined row, also when it is historical, inactive or cannot be read.
+    pub next: Option<i64>,
 }
 
-/// A newer release can have written a plan that this one cannot read. Only that revocation
-/// stops; its account stays off.
-fn readable(owner: &str, operation: Option<&str>, value: &str) -> Option<Receipt> {
-    serde_json::from_str(value)
+/// A newer release can have written a plan or a registry that this one cannot read. Only its
+/// revocations stop; the account stays off.
+fn readable<T: serde::de::DeserializeOwned>(
+    owner: &str,
+    operation: Option<&str>,
+    value: &[u8],
+) -> Option<T> {
+    serde_json::from_slice(value)
         .inspect_err(|error| {
             tracing::error!(owner, operation, %error, "an account revocation cannot be read");
         })
@@ -92,14 +96,14 @@ impl Store {
         &self,
         owner: &str,
     ) -> Result<Vec<crate::provider_account::ProviderAccountId>> {
-        let rows = sql::query_scalar::<_, String>("SELECT result FROM provider_account_operations WHERE owner_user_id=$1 AND \
+        let rows = sql::query_scalar::<_, Vec<u8>>("SELECT CAST(result AS BLOB) FROM provider_account_operations WHERE owner_user_id=$1 AND \
             COALESCE(CASE WHEN json_valid(result) THEN json_type(result, '$.revocation') ELSE 'unreadable' END, 'null') <> 'null'")
         .bind(owner)
         .fetch_all(&self.sqlite().pool)
         .await?;
         let mut accounts = Vec::new();
         for row in rows {
-            let Some(receipt) = readable(owner, None, &row) else {
+            let Some(receipt) = readable::<Receipt>(owner, None, &row) else {
                 continue;
             };
             if receipt.revocation.is_some()
@@ -114,24 +118,27 @@ impl Store {
 
     /// Scan at most 32 journal rows per page. Replay locators carry no vault,
     /// process-exit or remote-dispatch authority. Each stage rechecks admission.
-    pub async fn provider_account_revocations(&self, after: Option<&Cursor>) -> Result<Page> {
-        let owner = after.map_or("", |cursor| cursor.owner.as_str());
-        let operation = after.map_or("", |cursor| cursor.operation.as_str());
-        let rows = sql::query_as::<_, (String, String, String, String)>("SELECT o.owner_user_id,o.operation_id,o.result,r.value FROM provider_account_operations o \
+    pub async fn provider_account_revocations(&self, after: Option<i64>) -> Result<Page> {
+        let rows = sql::query_as::<_, (i64, Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>)>("SELECT o.rowid,CAST(o.owner_user_id AS BLOB),CAST(o.operation_id AS BLOB),CAST(o.result AS BLOB),CAST(r.value AS BLOB) FROM provider_account_operations o \
             JOIN provider_account_registries r ON r.owner_user_id=o.owner_user_id WHERE \
             COALESCE(CASE WHEN json_valid(o.result) THEN json_type(o.result, '$.revocation') ELSE 'unreadable' END, 'null') <> 'null' \
-            AND (o.owner_user_id > $1 OR (o.owner_user_id=$1 AND o.operation_id > $2)) \
-            ORDER BY o.owner_user_id,o.operation_id LIMIT 33")
-            .bind(owner).bind(operation).fetch_all(&self.sqlite().pool).await?;
+            AND ($1 IS NULL OR o.rowid > $1) ORDER BY o.rowid LIMIT 33")
+            .bind(after).fetch_all(&self.sqlite().pool).await?;
         let more = rows.len() > 32;
         let mut operations = Vec::new();
         let mut last = None;
-        for (owner, operation, receipt, registry) in rows.into_iter().take(32) {
-            let receipt = readable(&owner, Some(&operation), &receipt);
-            let registry: Registry = serde_json::from_str(&registry)?;
-            let cursor = Cursor { owner, operation };
-            let Some(receipt) = receipt else {
-                last = Some(cursor);
+        let mut unnamed = 0;
+        for (row, owner, operation, receipt, registry) in rows.into_iter().take(32) {
+            last = Some(row);
+            let (Ok(owner), Ok(operation)) =
+                (String::from_utf8(owner), String::from_utf8(operation))
+            else {
+                unnamed += 1;
+                continue;
+            };
+            let receipt = readable::<Receipt>(&owner, Some(&operation), &receipt);
+            let registry = readable::<Registry>(&owner, Some(&operation), &registry);
+            let (Some(receipt), Some(registry)) = (receipt, registry) else {
                 continue;
             };
             if receipt.revocation.is_some()
@@ -140,9 +147,11 @@ impl Store {
                     account.id == receipt.account_id && account.revoking && !account.enabled
                 })
             {
-                operations.push(cursor.clone());
+                operations.push(Cursor { owner, operation });
             }
-            last = Some(cursor);
+        }
+        if unnamed > 0 {
+            tracing::error!(unnamed, "account revocations without a readable name");
         }
         Ok(Page {
             operations,

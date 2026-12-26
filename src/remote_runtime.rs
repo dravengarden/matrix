@@ -59,6 +59,8 @@ mod interrupted_reload;
 mod subagent_delivery;
 #[cfg(test)]
 mod undelivered_replay_tests;
+mod worker_end;
+pub use worker_end::StopAnswer;
 mod worker_tasks;
 pub use highwaters::RuntimeHighwaters;
 #[cfg(test)]
@@ -206,6 +208,8 @@ pub struct Shared {
     /// registry claims, not pending commands: absence never authorizes Machine broker
     /// to spawn while surviving workers are still converging.
     declarations: Mutex<HashMap<String, StartSession>>,
+    /// The Machine's answer to the last stop of a session. Each connection begins with none.
+    stop_answers: Mutex<HashMap<String, bool>>,
     /// The worker epoch each session's declaration repair was last sent for:
     /// a Machine acknowledges with the worker's own report, which still lacks
     /// the switches, so a repair goes once per worker.
@@ -391,6 +395,7 @@ impl RemoteRuntime {
                 pending_inventory: Mutex::new(HashMap::new()),
                 pending_tail_reads: Mutex::new(HashSet::new()),
                 pending_worker_events: Mutex::new(HashMap::new()),
+                stop_answers: Mutex::new(HashMap::new()),
                 withheld_events: Mutex::new(HashSet::new()),
                 cleared_workers: Mutex::default(),
                 stored_acks: Mutex::default(),
@@ -490,6 +495,7 @@ impl RemoteRuntime {
                 pending_inventory: Mutex::new(HashMap::new()),
                 pending_tail_reads: Mutex::new(HashSet::new()),
                 pending_worker_events: Mutex::new(HashMap::new()),
+                stop_answers: Mutex::new(HashMap::new()),
                 withheld_events: Mutex::new(HashSet::new()),
                 cleared_workers: Mutex::default(),
                 stored_acks: Mutex::default(),
@@ -626,6 +632,7 @@ impl RemoteRuntime {
         self.shared
             .account_stop_epoch
             .fetch_add(1, Ordering::AcqRel);
+        self.shared.stop_answers.lock().clear();
         self.shared.connected.store(true, Ordering::Release);
     }
 
@@ -818,26 +825,6 @@ impl RemoteRuntime {
             && self.shared.inventory_seen.load(Ordering::Acquire)
             && self.shared.pending_inventory.lock().is_empty()
             && self.shared.pending_worker_events.lock().is_empty()
-    }
-
-    /// Whether the Machine has said that it has no worker for this session.
-    /// Before its first inventory is read, after it connects, a missing worker
-    /// only means that nobody asked yet.
-    #[must_use]
-    pub fn reports_no_worker(&self, session_id: &str) -> bool {
-        self.connected()
-            && self.shared.inventory_seen.load(Ordering::Acquire)
-            && !self
-                .shared
-                .pending_inventory
-                .lock()
-                .contains_key(session_id)
-            && !self
-                .shared
-                .pending_worker_events
-                .lock()
-                .contains_key(session_id)
-            && !self.has_worker(session_id)
     }
 
     /// The state between a connection and the Machine's first inventory.
@@ -1583,6 +1570,7 @@ impl RemoteRuntime {
         );
         self.shared.declarations.lock().remove(session_id);
         self.shared.config_sync_epochs.lock().remove(session_id);
+        self.shared.stop_answers.lock().remove(session_id);
         let command_id = self.next_id("stop");
         self.queue(
             command_id.clone(),
@@ -2063,6 +2051,7 @@ async fn connection_manager(
         let connected_at = tokio::time::Instant::now();
         shared.protocol.store(protocol, Ordering::Release);
         shared.account_stop_epoch.fetch_add(1, Ordering::AcqRel);
+        shared.stop_answers.lock().clear();
         notice_recovery::set_connected_if_active(&shared);
         shared.sent.lock().clear();
         shared.sent_ensure_versions.lock().clear();
@@ -2708,6 +2697,7 @@ async fn handle_frame<W: tokio::io::AsyncWrite + Unpin + Send>(
                 .await;
                 return Ok(());
             }
+            worker_end::note_stop_answer(shared, &session_id, &command_id, accepted);
             let Some((command, parked_ambiguous)) = notice_recovery::take_acked_command(
                 shared,
                 &session_id,

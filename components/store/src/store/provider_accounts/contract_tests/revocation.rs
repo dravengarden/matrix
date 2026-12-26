@@ -514,9 +514,9 @@ pub(super) async fn granted(book: &mut Book<'_>) {
     }
     book.readiness(SECOND).await;
     book.found(SECOND, &account).await;
-    let all = store.provider_account_revocations(None).await.unwrap();
-    let after = all.operations.last().cloned();
-    let page = store.provider_account_revocations(after.as_ref()).await;
+    let last = sql::query_scalar("SELECT MAX(rowid) FROM provider_account_operations");
+    let last: i64 = last.fetch_one(&store.sqlite().pool).await.unwrap();
+    let page = store.provider_account_revocations(Some(last)).await;
     book.note(
         "revocations after the last one",
         page.map(|page| page.operations.len()),

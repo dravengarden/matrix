@@ -21,15 +21,29 @@ pub fn machine_operation_id(operation: &str) -> String {
     )
 }
 
-pub async fn run(state: &Arc<AppState>, owner: &str, operation: &str) -> Result<Vec<Value>> {
+/// `subagents_known` is false when this pass could not read the subagents of the account.
+pub async fn run(
+    state: &Arc<AppState>,
+    owner: &str,
+    operation: &str,
+    subagents_known: bool,
+) -> Result<Vec<Value>> {
     let store = state.store.as_ref().context("store unavailable")?;
     let receipt = store
         .provider_account_receipt(owner, operation)
         .await?
         .context("revocation operation missing")?;
-    let plan = receipt.revocation.context("revocation plan missing")?;
-    // An agent that nobody knows can still use the profile.
-    let wait = plan.has_unknown_agents();
+    let plan = receipt
+        .revocation
+        .as_ref()
+        .context("revocation plan missing")?;
+    if plan.browsers.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut busy = store.busy_machines(owner, operation, &receipt).await?;
+    if !subagents_known {
+        busy.subagents_unknown();
+    }
     let mut results = Vec::new();
     for target in &plan.browsers {
         if let Some(saved) = receipt.browser_revocations.get(&target.machine_id) {
@@ -37,9 +51,12 @@ pub async fn run(state: &Arc<AppState>, owner: &str, operation: &str) -> Result<
                 .push(json!({"machine": target.machine_id, "state": "revoked", "evidence": saved}));
             continue;
         }
-        if wait {
-            results
-                .push(json!({"machine": target.machine_id, "state": "pending", "evidence": null}));
+        // Whatever still runs there can use the profile. The next pass asks again.
+        if let Some(reason) = busy.reason(&target.machine_id) {
+            results.push(
+                json!({"machine": target.machine_id, "state": "pending", "evidence": null,
+                "reason": reason}),
+            );
             continue;
         }
         let outcome = revoke_one(

@@ -200,7 +200,14 @@ async fn a_domain_is_shown_and_moved_only_with_a_grant() {
             .ask("deleted-drafts", "deleted-drafts/erase", body)
             .await
     };
+    // The end of a subagent has no list of its own.
+    let end = async |ended: bool| {
+        let body = serde_json::json!({"it_has_ended": ended});
+        let to = "subagents/none/end";
+        operator.ask("deleted-drafts", to, body).await.1
+    };
     let refused = (StatusCode::FORBIDDEN, StatusCode::FORBIDDEN);
+    assert_eq!(end(true).await, StatusCode::FORBIDDEN);
     assert_eq!(ask("placement", "main").await, refused);
     assert_eq!(drafts().await, refused);
     operator.grant();
@@ -209,6 +216,8 @@ async fn a_domain_is_shown_and_moved_only_with_a_grant() {
     assert_eq!(ask("placement", "main").await, (no_home, no_home));
     // Its library has not moved, so there is nothing to count.
     assert_eq!(drafts().await, (no_home, no_home));
+    assert_eq!(end(false).await, StatusCode::CONFLICT);
+    assert_eq!(end(true).await, StatusCode::CONFLICT);
     let unknown = (no_home, StatusCode::BAD_REQUEST);
     assert_eq!(ask("transcripts", "home").await, unknown);
     let unknown = (no_home, StatusCode::UNPROCESSABLE_ENTITY);

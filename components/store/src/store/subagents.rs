@@ -294,6 +294,16 @@ impl Store {
         dispatch!(self, non_terminal_or_unconfirmed_subagents())
     }
 
+    /// A person says that this one has ended, because no Machine can tell. Only one that is
+    /// to stop anyway; `false` when there is no such one. One that failed stays failed, and
+    /// its notices still go to the parent.
+    ///
+    /// # Errors
+    /// When it cannot be read or written.
+    pub async fn end_subagent_by_hand(&self, subagent_id: &str, now_ms: i64) -> Result<bool> {
+        dispatch!(self, end_subagent_by_hand(subagent_id, now_ms))
+    }
+
     pub async fn active_or_unconfirmed_subagents_for_account(
         &self,
         account_id: &str,

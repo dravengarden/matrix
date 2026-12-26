@@ -19,6 +19,26 @@ pub struct Missing {
 }
 
 impl Store {
+    async fn subagents_missing(&self, account: &str) -> Vec<Missing> {
+        let subagents = self.active_or_unconfirmed_subagents_for_account(account);
+        match subagents.await {
+            Ok(subagents) => subagents
+                .into_iter()
+                .map(|one| Missing {
+                    kind: "subagent_end",
+                    target: one.subagent_id,
+                })
+                .collect(),
+            Err(error) => {
+                tracing::warn!(%error, "the subagents of an account are unknown");
+                vec![Missing {
+                    kind: "subagents_unreadable",
+                    target: account.to_owned(),
+                }]
+            }
+        }
+    }
+
     /// Read immutable plan locators and durable historical evidence. Concurrent
     /// progress may make this inventory conservative; it never authorizes work.
     pub async fn provider_revocation_readiness(
@@ -51,45 +71,7 @@ impl Store {
                 .provider_login_receipt(owner, &target.operation_id)
                 .await?
                 .context("login_operation_missing")?;
-            let cleanup_valid =
-                grant_admission::validate_login_cleanup(&receipt, target, &login, operation)
-                    .is_ok();
-            if !cleanup_valid {
-                missing.push(Missing {
-                    kind: "login_cleanup",
-                    target: target.operation_id.clone(),
-                });
-            }
-            // A leader-exit receipt and native logout command success do not
-            // cover descendants. Never silently upgrade those existing proofs.
-            let never_spawned = cleanup_valid
-                && (login.never_dispatched()
-                    || receipt
-                        .login_stops
-                        .get(&target.operation_id)
-                        .is_some_and(|e| {
-                            !e.observation.process_started
-                                && !e.observation.leader_exited
-                                && e.observation.candidate_removed
-                        }));
-            let native_trees_exited = cleanup_valid
-                && login
-                    .native_logout
-                    .as_ref()
-                    .is_some_and(|e| e.observation.process_trees_exited);
-            let portable_tree_exited = cleanup_valid
-                && receipt
-                    .login_stops
-                    .get(&target.operation_id)
-                    .is_some_and(|e| {
-                        e.observation.process_tree_exited && e.observation.leader_exited
-                    });
-            if !never_spawned && !native_trees_exited && !portable_tree_exited {
-                missing.push(Missing {
-                    kind: "login_process_tree_exit",
-                    target: target.operation_id.clone(),
-                });
-            }
+            missing.extend(login_missing(&receipt, target, &login, operation));
         }
         for target in &plan.grants {
             let grant = self
@@ -104,7 +86,11 @@ impl Store {
             );
             missing.extend(grant_missing(&receipt, &grant));
         }
-        append_browser_missing(&receipt, plan, &mut missing);
+        missing.extend(self.subagents_missing(receipt.account_id.as_str()).await);
+        if !plan.browsers.is_empty() {
+            let busy = self.busy_machines(owner, operation, &receipt).await?;
+            append_browser_missing(&receipt, plan, &busy, &mut missing);
+        }
         missing.extend(
             super::account_removals::missing(&receipt)
                 .into_iter()
@@ -126,7 +112,53 @@ impl Store {
     }
 }
 
-async fn agent_session_missing(
+fn login_missing(
+    receipt: &Receipt,
+    target: &super::OperationTarget,
+    login: &crate::store::provider_accounts::logins::Receipt,
+    operation: &str,
+) -> Vec<Missing> {
+    let mut missing = Vec::new();
+    let cleanup_valid =
+        grant_admission::validate_login_cleanup(receipt, target, login, operation).is_ok();
+    if !cleanup_valid {
+        missing.push(Missing {
+            kind: "login_cleanup",
+            target: target.operation_id.clone(),
+        });
+    }
+    // A leader-exit receipt and native logout command success do not
+    // cover descendants. Never silently upgrade those existing proofs.
+    let never_spawned = cleanup_valid
+        && (login.never_dispatched()
+            || receipt
+                .login_stops
+                .get(&target.operation_id)
+                .is_some_and(|e| {
+                    !e.observation.process_started
+                        && !e.observation.leader_exited
+                        && e.observation.candidate_removed
+                }));
+    let native_trees_exited = cleanup_valid
+        && login
+            .native_logout
+            .as_ref()
+            .is_some_and(|e| e.observation.process_trees_exited);
+    let portable_tree_exited = cleanup_valid
+        && receipt
+            .login_stops
+            .get(&target.operation_id)
+            .is_some_and(|e| e.observation.process_tree_exited && e.observation.leader_exited);
+    if !never_spawned && !native_trees_exited && !portable_tree_exited {
+        missing.push(Missing {
+            kind: "login_process_tree_exit",
+            target: target.operation_id.clone(),
+        });
+    }
+    missing
+}
+
+pub(super) async fn agent_session_missing(
     store: &Store,
     owner: &str,
     operation: &str,
@@ -149,27 +181,36 @@ async fn agent_session_missing(
                 &crate::session_agent_key::SessionAgentKey::new(&target.session_id, *agent),
             )
             .await?;
-        match evidence {
-            Some(e) if e.retired() => {}
-            Some(super::agent_stops::AgentStop::Current { evidence }) => {
-                missing.extend(session_missing(
-                    receipt,
-                    target,
-                    Some(super::agent_stops::current_evidence(
-                        &evidence,
-                        stopped.as_ref(),
-                    )),
-                ));
-            }
-            _ => missing.extend(session_missing(
-                receipt,
-                target,
-                if *agent == 1 { stopped.as_ref() } else { None },
-            )),
-        }
+        missing.extend(agent_missing(
+            receipt,
+            target,
+            *agent,
+            evidence.as_ref(),
+            stopped.as_ref(),
+        ));
     }
 
     Ok(missing)
+}
+
+/// What is missing until this agent has ended. The stop of the whole session is of the agent
+/// that was noted last, and counts only for agent 1: an older release noted only that.
+pub(super) fn agent_missing(
+    receipt: &Receipt,
+    target: &super::SessionTarget,
+    agent: u32,
+    evidence: Option<&super::agent_stops::AgentStop>,
+    session: Option<&super::stops::Evidence>,
+) -> Vec<Missing> {
+    use super::agent_stops::{AgentStop, current_evidence};
+    let session = session.filter(|_| agent == 1);
+    let stopped = match evidence {
+        Some(evidence) if evidence.retired() => return Vec::new(),
+        Some(AgentStop::Retired { .. }) => None,
+        Some(AgentStop::Current { evidence }) => Some(current_evidence(evidence, session)),
+        None => session,
+    };
+    session_missing(receipt, target, agent, stopped)
 }
 
 #[cfg(test)]
@@ -221,9 +262,10 @@ pub(super) fn grant_missing(receipt: &Receipt, grant: &grants::Receipt) -> Vec<M
     missing
 }
 
-pub(super) fn session_missing(
+fn session_missing(
     receipt: &Receipt,
     target: &super::SessionTarget,
+    agent: u32,
     stopped: Option<&super::stops::Evidence>,
 ) -> Vec<Missing> {
     let mut missing = Vec::new();
@@ -248,6 +290,7 @@ pub(super) fn session_missing(
             .is_some_and(|tree| {
                 tree.request.account_id == receipt.account_id
                     && tree.request.session_id == target.session_id
+                    && tree.request.agent_no.unwrap_or(1) == agent
                     && !tree.launch_id.is_nil()
             })
     {
@@ -259,11 +302,18 @@ pub(super) fn session_missing(
     missing
 }
 
-fn append_browser_missing(receipt: &Receipt, plan: &super::Plan, missing: &mut Vec<Missing>) {
+fn append_browser_missing(
+    receipt: &Receipt,
+    plan: &super::Plan,
+    busy: &super::busy_machines::BusyMachines,
+    missing: &mut Vec<Missing>,
+) {
     for target in &plan.browsers {
         if !receipt.browser_revocations.contains_key(&target.machine_id) {
             missing.push(Missing {
-                kind: "browser_revocation",
+                kind: busy
+                    .reason(&target.machine_id)
+                    .unwrap_or("browser_revocation"),
                 target: target.machine_id.clone(),
             });
         }

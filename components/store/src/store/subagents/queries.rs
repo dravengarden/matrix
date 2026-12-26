@@ -743,47 +743,9 @@ impl SqliteStorage {
             "subagents::confirm_subagent_killed",
         )
         .await?;
-        let sql = format!(
-            "UPDATE subagent_sessions \
-                     SET state = 'killed', cleanup_state = 'confirmed', \
-                         snapshot_revision = snapshot_revision + 1, \
-                         killed_at_ms = COALESCE(killed_at_ms, $2), \
-                         updated_at_ms = MAX(updated_at_ms + 1, $2) \
-                     WHERE subagent_id = $1 \
-                       AND NOT (state = 'failed' AND cleanup_state = 'confirmed') \
-                     RETURNING {SESSION_COLS}"
-        );
-        let Some(row) = sql::query_as::<_, SessionRow>(&sql)
-            .bind(subagent_id)
-            .bind(now_ms)
-            .fetch_optional(&mut *tx)
-            .await?
-        else {
-            sql::rollback(tx).await?;
-            return Ok(None);
-        };
-        sql::query(
-            "UPDATE subagent_turns SET state = 'stopped', finished_at_ms = COALESCE(finished_at_ms, $2) \
-                     WHERE subagent_id = $1 AND state IN ('starting', 'running')",
-        )
-        .bind(subagent_id)
-        .bind(now_ms)
-        .execute(&mut *tx)
-        .await?;
-        sql::query(
-            "UPDATE subagent_notices \
-                         SET state = 'consumed', reason = 'subagent_killed', \
-                             dispatch_started_at_ms = NULL, dispatch_command_id = NULL, \
-                             dispatch_worker_epoch = NULL, \
-                             updated_at_ms = MAX(updated_at_ms + 1, $2) \
-                         WHERE subagent_id = $1 AND state = 'enqueued'",
-        )
-        .bind(subagent_id)
-        .bind(now_ms)
-        .execute(&mut *tx)
-        .await?;
+        let killed = kill_confirmed(&mut tx, subagent_id, now_ms).await?;
         sql::commit(tx).await?;
-        Ok(Some(row.decode()?))
+        Ok(killed)
     }
 
     pub(super) async fn mark_subagent_failed_confirmed(
@@ -798,37 +760,47 @@ impl SqliteStorage {
             "subagents::mark_subagent_failed_confirmed",
         )
         .await?;
-        let cleaned_error = sanitize_store_text(error, ERROR_MAX_BYTES);
-        let sql = format!(
-            "UPDATE subagent_sessions \
-                     SET state = 'failed', cleanup_state = 'confirmed', \
-                         last_error = $2, snapshot_revision = snapshot_revision + 1, \
-                         updated_at_ms = MAX(updated_at_ms + 1, $3) \
-                     WHERE subagent_id = $1 AND state <> 'killed' \
-                     RETURNING {SESSION_COLS}"
-        );
-        let Some(row) = sql::query_as::<_, SessionRow>(&sql)
-            .bind(subagent_id)
-            .bind(&cleaned_error)
-            .bind(now_ms)
-            .fetch_optional(&mut *tx)
-            .await?
-        else {
-            sql::rollback(tx).await?;
-            return Ok(None);
-        };
-        sql::query(
-            "UPDATE subagent_turns \
-                     SET state = 'failed', error = $2, finished_at_ms = COALESCE(finished_at_ms, $3) \
-                     WHERE subagent_id = $1 AND state IN ('starting', 'running')",
-        )
-        .bind(subagent_id)
-        .bind(&cleaned_error)
-        .bind(now_ms)
-        .execute(&mut *tx)
-        .await?;
+        let failed = fail_confirmed(&mut tx, subagent_id, error, now_ms).await?;
         sql::commit(tx).await?;
-        Ok(Some(row.decode()?))
+        Ok(failed)
+    }
+
+    /// What the row says is read in the transaction that ends it: its Machine can confirm
+    /// the end at the same time.
+    pub(super) async fn end_subagent_by_hand(
+        &self,
+        subagent_id: &str,
+        now_ms: i64,
+    ) -> Result<bool> {
+        let mut tx = sql::labeled_begin(
+            &self.pool,
+            "BEGIN IMMEDIATE",
+            "subagents::end_subagent_by_hand",
+        )
+        .await?;
+        let sql = format!("SELECT {SESSION_COLS} FROM subagent_sessions WHERE subagent_id = $1");
+        let row = sql::query_as::<_, SessionRow>(&sql)
+            .bind(subagent_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+        let Some(found) = row.map(SessionRow::decode).transpose()? else {
+            return Ok(false);
+        };
+        if found.cleanup_state == SubagentCleanupState::Confirmed {
+            return Ok(false);
+        }
+        let ended = match found.state {
+            SubagentState::Failed => {
+                let error = found.last_error.as_deref().unwrap_or("subagent failed");
+                fail_confirmed(&mut tx, subagent_id, error, now_ms).await?
+            }
+            SubagentState::Stopping | SubagentState::Killed => {
+                kill_confirmed(&mut tx, subagent_id, now_ms).await?
+            }
+            _ => None,
+        };
+        sql::commit(tx).await?;
+        Ok(ended.is_some())
     }
 
     pub(super) async fn subagent_session(
@@ -1003,4 +975,87 @@ impl SqliteStorage {
             .await?;
         rows.into_iter().map(SessionRow::decode).collect()
     }
+}
+
+async fn kill_confirmed(
+    tx: &mut sqlx::SqliteConnection,
+    subagent_id: &str,
+    now_ms: i64,
+) -> Result<Option<SubagentSessionRecord>> {
+    let sql = format!(
+        "UPDATE subagent_sessions \
+                 SET state = 'killed', cleanup_state = 'confirmed', \
+                     snapshot_revision = snapshot_revision + 1, \
+                     killed_at_ms = COALESCE(killed_at_ms, $2), \
+                     updated_at_ms = MAX(updated_at_ms + 1, $2) \
+                 WHERE subagent_id = $1 \
+                   AND NOT (state = 'failed' AND cleanup_state = 'confirmed') \
+                 RETURNING {SESSION_COLS}"
+    );
+    let Some(row) = sql::query_as::<_, SessionRow>(&sql)
+        .bind(subagent_id)
+        .bind(now_ms)
+        .fetch_optional(&mut *tx)
+        .await?
+    else {
+        return Ok(None);
+    };
+    sql::query(
+        "UPDATE subagent_turns SET state = 'stopped', finished_at_ms = COALESCE(finished_at_ms, $2) \
+                 WHERE subagent_id = $1 AND state IN ('starting', 'running')",
+    )
+    .bind(subagent_id)
+    .bind(now_ms)
+    .execute(&mut *tx)
+    .await?;
+    sql::query(
+        "UPDATE subagent_notices \
+                     SET state = 'consumed', reason = 'subagent_killed', \
+                         dispatch_started_at_ms = NULL, dispatch_command_id = NULL, \
+                         dispatch_worker_epoch = NULL, \
+                         updated_at_ms = MAX(updated_at_ms + 1, $2) \
+                     WHERE subagent_id = $1 AND state = 'enqueued'",
+    )
+    .bind(subagent_id)
+    .bind(now_ms)
+    .execute(&mut *tx)
+    .await?;
+    Ok(Some(row.decode()?))
+}
+
+async fn fail_confirmed(
+    tx: &mut sqlx::SqliteConnection,
+    subagent_id: &str,
+    error: &str,
+    now_ms: i64,
+) -> Result<Option<SubagentSessionRecord>> {
+    let cleaned_error = sanitize_store_text(error, ERROR_MAX_BYTES);
+    let sql = format!(
+        "UPDATE subagent_sessions \
+                 SET state = 'failed', cleanup_state = 'confirmed', \
+                     last_error = $2, snapshot_revision = snapshot_revision + 1, \
+                     updated_at_ms = MAX(updated_at_ms + 1, $3) \
+                 WHERE subagent_id = $1 AND state <> 'killed' \
+                 RETURNING {SESSION_COLS}"
+    );
+    let Some(row) = sql::query_as::<_, SessionRow>(&sql)
+        .bind(subagent_id)
+        .bind(&cleaned_error)
+        .bind(now_ms)
+        .fetch_optional(&mut *tx)
+        .await?
+    else {
+        return Ok(None);
+    };
+    sql::query(
+        "UPDATE subagent_turns \
+                 SET state = 'failed', error = $2, finished_at_ms = COALESCE(finished_at_ms, $3) \
+                 WHERE subagent_id = $1 AND state IN ('starting', 'running')",
+    )
+    .bind(subagent_id)
+    .bind(&cleaned_error)
+    .bind(now_ms)
+    .execute(&mut *tx)
+    .await?;
+    Ok(Some(row.decode()?))
 }

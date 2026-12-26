@@ -313,6 +313,18 @@ enum OperatorCommand {
         #[arg(long, required = true)]
         lose_unstored_output: bool,
     },
+    /// Say that a subagent has ended of which no Machine can tell any more. Its
+    /// id is in the readiness report of the revocation of its account. This ends
+    /// only the wait for the subagent: the revocation still waits for the proof
+    /// that the session of the subagent has stopped. One that still works is refused.
+    EndSubagent {
+        #[arg(long)]
+        subagent: String,
+        /// Confirm that neither its worker nor its tools run on any Machine:
+        /// the browser profile of its account can be deleted after this.
+        #[arg(long, required = true)]
+        it_has_ended: bool,
+    },
     /// Show what the main Store and the ledger have of a session that a start
     /// left out because they contradict each other. With --keep, settle it:
     /// nothing is sent, and it comes back at the next start. Nothing is deleted
@@ -678,15 +690,14 @@ pub async fn run(args: OperatorArgs) -> Result<()> {
             stop,
             begin,
         } => begins(&begin)?.unwrap_or_else(|| moves("session-moves", to, sessions, count, stop)),
-        OperatorCommand::DeleteBrokenSession {
+        OperatorCommand::DeleteBrokenSession { session, .. } => confirmed_end(
+            ["sessions", "delete-broken"],
             session,
-            lose_unstored_output,
-        } => (
-            reqwest::Method::POST,
-            vec!["sessions".into(), session, "delete-broken".into()],
-            Some(json!({"lose_unstored_output": lose_unstored_output})),
-            None,
+            "lose_unstored_output",
         ),
+        OperatorCommand::EndSubagent { subagent, .. } => {
+            confirmed_end(["subagents", "end"], subagent, "it_has_ended")
+        }
         OperatorCommand::HeldSession { session, keep } => held_session(session, keep),
         OperatorCommand::SessionHold { keep } => shown_or_kept(vec!["session-hold".into()], keep),
         OperatorCommand::ProjectPolicies => (
@@ -927,6 +938,17 @@ fn home_domains(domain: Option<String>, to: Option<String>, accept: Option<Strin
         body["accept"] = accept.into();
     }
     (reqwest::Method::POST, path, Some(body), None)
+}
+
+/// The command line refuses these without the flag that confirms them.
+fn confirmed_end([kind, end]: [&str; 2], id: String, confirmed: &str) -> Request {
+    let path = vec![kind.into(), id, end.into()];
+    (
+        reqwest::Method::POST,
+        path,
+        Some(json!({confirmed: true})),
+        None,
+    )
 }
 
 fn held_session(session: String, keep: Option<String>) -> Request {

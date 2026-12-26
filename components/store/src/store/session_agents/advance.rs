@@ -1,5 +1,9 @@
 //! Test fixtures for stores with historical multi-agent sessions.
-use super::super::{Store, observed_sql as sql};
+use super::super::{
+    Store, observed_sql as sql,
+    provider_accounts::{Receipt, Registry},
+};
+use crate::provider_account::ProviderAccountId;
 use crate::session_agent_key::SessionAgentKey;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -46,18 +50,58 @@ impl ExitProof {
 const MOVED_AWAY: &str =
     "SELECT EXISTS(SELECT 1 FROM settings WHERE key='transcript_ledger:session:'||$1)";
 
-/// The receipt, if it can be of one of these accounts. One of another account can come from
-/// a newer release, and says nothing here.
-fn receipt_of(
-    json: &str,
+async fn registry_of(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    owner: Option<&str>,
+) -> Result<Registry> {
+    let registry: Option<String> =
+        sql::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
+            .bind(owner)
+            .fetch_optional(&mut **tx)
+            .await?;
+    let registry = registry.as_deref().map(serde_json::from_str).transpose()?;
+    Ok(registry.unwrap_or_default())
+}
+
+/// The operations that can be of one of these accounts. One of another account can come from
+/// a newer release or be damaged, and says nothing here. A damaged one does not name its
+/// account, so no revocation of these accounts may be missing among the others.
+async fn operations_of(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    owner: &str,
     accounts: &[&str],
-) -> Result<Option<crate::store::provider_accounts::Receipt>> {
-    let receipt: Value = serde_json::from_str(json)?;
-    let other = |account: &str| !accounts.contains(&account);
-    if receipt["account_id"].as_str().is_some_and(other) {
-        return Ok(None);
+) -> Result<Vec<(String, Receipt)>> {
+    let rows: Vec<(String, String)> = sql::query_as(
+        "SELECT operation_id,result FROM provider_account_operations WHERE owner_user_id=$1",
+    )
+    .bind(owner)
+    .fetch_all(&mut **tx)
+    .await?;
+    let mut operations = Vec::<(String, Receipt)>::new();
+    let mut damaged = false;
+    for (operation, json) in rows {
+        let Ok(receipt) = serde_json::from_str::<Value>(&json) else {
+            tracing::error!(owner, operation, "an account operation cannot be read");
+            damaged = true;
+            continue;
+        };
+        let account = receipt["account_id"].as_str();
+        if account.is_none_or(|account| accounts.contains(&account)) {
+            operations.push((operation, serde_json::from_value(receipt)?));
+        }
     }
-    Ok(Some(serde_json::from_value(receipt)?))
+    if damaged {
+        let found = |account: &ProviderAccountId| {
+            let mut all = operations.iter();
+            all.any(|(_, one)| &one.account_id == account && one.revocation.is_some())
+        };
+        let registry = registry_of(tx, Some(owner)).await?;
+        let missing = registry.accounts.iter().any(|account| {
+            account.revoking && accounts.contains(&account.id.as_str()) && !found(&account.id)
+        });
+        ensure!(!missing, "account revocation unreadable");
+    }
+    Ok(operations)
 }
 
 async fn ensure_native_is_free(
@@ -139,16 +183,7 @@ async fn plan_sqlite(
         );
     }
     if let Some(owner) = owner {
-        let receipts: Vec<String> = sql::query_scalar(
-            "SELECT result FROM provider_account_operations WHERE owner_user_id=$1",
-        )
-        .bind(&owner)
-        .fetch_all(&mut **tx)
-        .await?;
-        for receipt in receipts {
-            let Some(receipt) = receipt_of(&receipt, &[&to.provider_account_id])? else {
-                continue;
-            };
+        for (_, receipt) in operations_of(tx, &owner, &[&to.provider_account_id]).await? {
             ensure!(
                 receipt.revocation_completed
                     || receipt.account_id.as_str() != to.provider_account_id
@@ -220,15 +255,7 @@ async fn phase_sqlite(
         // Nothing was asked of the Machine yet. It would start an agent of an account that
         // is off, so this advance can only be aborted.
         let (owner,target): (Option<String>,Value)=sql::query_as("SELECT COALESCE(s.owner_user_id,CASE WHEN s.required_policy_schema=1 THEN 'local' END),a.to_agent FROM session_agent_advances a JOIN sessions s ON s.id=a.session_id WHERE a.session_id=$1 AND a.operation_id=$2").bind(key.session_id()).bind(op).fetch_one(&mut **tx).await?;
-        let registry: Option<String> = sql::query_scalar(
-            "SELECT value FROM provider_account_registries WHERE owner_user_id=$1",
-        )
-        .bind(owner)
-        .fetch_optional(&mut **tx)
-        .await?;
-        let registry: Option<crate::store::provider_accounts::Registry> =
-            registry.as_deref().map(serde_json::from_str).transpose()?;
-        let registry = registry.unwrap_or_default();
+        let registry = registry_of(tx, owner.as_deref()).await?;
         ensure!(
             !registry
                 .accounts
@@ -261,20 +288,8 @@ async fn note_in_revocations(
     from: &AgentRef,
     to: &AgentRef,
 ) -> Result<()> {
-    let operations: Vec<(String, String)> = sql::query_as(
-        "SELECT operation_id,result FROM provider_account_operations WHERE owner_user_id=$1",
-    )
-    .bind(owner)
-    .fetch_all(&mut **tx)
-    .await?;
-    for (operation, receipt) in operations {
-        let Some(mut receipt) = receipt_of(
-            &receipt,
-            &[&from.provider_account_id, &to.provider_account_id],
-        )?
-        else {
-            continue;
-        };
+    let accounts = [&*from.provider_account_id, &*to.provider_account_id];
+    for (operation, mut receipt) in operations_of(tx, owner, &accounts).await? {
         // The revocation came later and waits for the end of this advance.
         let waits = receipt
             .revocation

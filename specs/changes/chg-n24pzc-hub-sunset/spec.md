@@ -4810,7 +4810,7 @@ back. Its row in `sessions` still has the owner and the Machine.
 - An agent counts by its own account. A session without agents in the ledger has agent 1
   with the account of its row.
 - If the ledger is not open, contradicts the mark of a session, or has rows that cannot
-  be read, the account is off all the same, for new prompts, starts and leases, and stays
+  be read, or while every session is held, the account is off all the same, for new prompts, starts and leases, and stays
   off after a restart. The plan names each such session with an agent number that no agent has,
   so a release without this rule can read the plan and does not end it. The agents that are known
   are stopped. Until those sessions are settled the revocation is unfinished, and
@@ -4820,6 +4820,32 @@ back. Its row in `sessions` still has the owner and the Machine.
   stays open, because nobody can prove any more that its worker has ended.
 - No step that erases something on a Machine begins while one of them is open. This is also
   true for the browser profile of the account.
+- The profile stays only on a Machine where an agent, a subagent or a background command of
+  the account can still run. On all others it goes at once. The report says what it waits
+  for, and the next pass after the confirmed end of that removes it. No time limit does.
+  If the subagents or the commands cannot be read, all of its Machines wait.
+- The end of one agent proves nothing for another one of the same session.
+- A subagent has ended when the Machine of its environment and the Machine of its worker
+  have both said so, or when its session was never registered, so that no Machine got it.
+  If one of them is away, or the Hub does not have the session, it stays open and the report
+  names it. The same is true for a registered session of which nothing says where its
+  environment is. The worker has ended when its Machine took the stop: a refused stop or a
+  session that the broker only knows proves no end. If the Machine connects again before it
+  has answered, it gets the stop again, and only the answer on the new connection counts.
+- A Machine that took the stop starts nothing more for the session, but the process can still
+  be ending, for about half a minute at most. So this ends only the wait for the subagent.
+  Its session stays in the plan, also when it is deleted, and the profile, the native sign-out
+  and the end of the revocation wait for the Machine's proof that its processes are gone.
+  Outside of a revocation nobody has that proof.
+- `matrix operator end-subagent --subagent ID --it-has-ended` is for a person who
+  knows that it has ended. Nothing does this by itself. It ends only the wait for the
+  subagent, not for the stop of its session. One that failed stays failed, and its parent
+  still hears of it.
+- A registry or a plan that cannot be read, also as text, stops the recovery of its own
+  revocations only.
+- Not live: agents change in `session_agents/advance.rs`, which is compiled only for tests.
+  There a damaged operation of another account does not stop the change of an agent. If it
+  can be the revocation of an account of that change, the change is refused.
 - **Order of the move:** a release with this rule has to be live for one full release
   before a session with a named account moves to an actor. The release before
   it does not look for agents in the ledger, so it would leave them out of a new plan. The
@@ -4836,8 +4862,21 @@ back. Its row in `sessions` still has the owner and the Machine.
 - Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::a_pending_change_to_the_account_stops_it_at_once_and_ends_the_revocation_later`
 - Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::a_deleted_session_with_unknown_agents_is_named`
 - Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::agents_in_a_ledger_that_does_not_fit_the_mark_are_unknown`
-- Verified-by: `test:components/server-accounts/src/server/standalone_browsers/lifecycle_tests.rs::a_profile_of_an_account_stays_while_the_agents_of_a_session_are_unknown`
+- Verified-by: `test:components/server-accounts/src/server/standalone_browsers/lifecycle_tests.rs::a_profile_of_an_account_stays_where_an_agent_can_still_run`
+- Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::a_machine_is_busy_with_whatever_runs_there`
+- Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::the_agents_of_all_sessions_are_unknown_while_every_session_is_held`
+- Verified-by: `test:src/remote_runtime/worker_end.rs::a_worker_has_ended_only_when_the_machine_took_the_stop`
+- Verified-by: `test:components/store/src/store/subagents/tests.rs::one_that_failed_stays_failed_when_a_person_ends_it`
+- Verified-by: `test:components/store/src/store/subagents/tests.rs::a_failure_that_is_confirmed_meanwhile_is_not_made_a_kill`
+- Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::a_child_that_took_its_stop_still_needs_the_proof_of_its_exit`
+- Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::names_that_cannot_be_read_do_not_hide_the_revocations_after_them`
+- Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::a_mark_counts_also_when_the_ledger_has_no_parts`
+- Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::no_agent_changes_to_an_account_whose_revocation_is_damaged`
 - Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::a_plan_that_cannot_be_read_does_not_hold_up_the_others`
+- Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::the_end_of_one_agent_does_not_free_the_machine_of_another`
+- Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::subagents_that_cannot_be_read_hold_every_machine_and_are_named`
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/revocation.rs::a_subagent_is_not_over_before_its_machine_says_so`
+- Verified-by: `test:components/server-runtime/src/server/subagents/reconcile.rs::a_child_is_not_over_before_its_machines_say_so`
 - Verified-by: `test:components/server-accounts/src/server/provider_accounts/revocation/sandbox/tests.rs::no_sandbox_is_removed_while_the_agents_of_a_session_are_unknown`
 - Verified-by: `test:components/server-accounts/src/server/provider_accounts/revocation.rs::no_cleanup_begins_while_the_agents_of_a_session_are_unknown`
 - Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::a_session_whose_agents_are_here_gives_the_same_plan`

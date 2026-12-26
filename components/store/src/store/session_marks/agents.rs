@@ -71,6 +71,14 @@ impl Store {
     /// the owner's account registry: whoever changes an agent in the ledger holds that lock
     /// as well.
     pub(in crate::store) async fn moved_agents(&self, known: Vec<Known>) -> Moved {
+        // Marks can be missing then, so any session may have its agents elsewhere.
+        if let Some(reason) = self.every_session_held() {
+            tracing::warn!(reason, "the agents of all sessions are unknown");
+            return Moved {
+                there: BTreeMap::new(),
+                unknown: known.into_iter().map(|(id, ..)| id).collect(),
+            };
+        }
         let marked = known.iter().filter(|(.., mark)| mark.is_some());
         let marked: BTreeSet<_> = marked.map(|(id, ..)| id.clone()).collect();
         let read = match self.moved.sessions.agents_ledger.get().cloned() {
@@ -96,11 +104,9 @@ fn read(ledger: &Ledger, known: Vec<Known>) -> Result<Moved> {
     let cas = ledger.cas().clone();
     ledger.read(|db| {
         let mut moved = Moved::default();
-        if !has_table(db, "core_session_parts")? {
-            return Ok(moved);
-        }
+        let has_parts = has_table(db, "core_session_parts")?;
         for (id, machine, account, mark) in known {
-            let found = is_there(db, &id, mark.as_deref())
+            let found = is_there(db, &id, mark.as_deref(), has_parts)
                 .and_then(|there| there.then(|| numbered(db, &cas, &id)).transpose());
             match found {
                 Ok(None) => {}
@@ -129,8 +135,8 @@ fn read(ledger: &Ledger, known: Vec<Known>) -> Result<Moved> {
 
 /// Whether the ledger has the agents of the session. Only one that agrees with the mark can
 /// say who has them.
-fn is_there(db: &Connection, session: &str, mark: Option<&str>) -> Result<bool> {
-    let there = part(db, session)?.place != Place::Main;
+fn is_there(db: &Connection, session: &str, mark: Option<&str>, has_parts: bool) -> Result<bool> {
+    let there = has_parts && part(db, session)?.place != Place::Main;
     let mark: Option<Mark> = mark.map(serde_json::from_str).transpose()?;
     let owner = owner_in(db, session)?.map(|(owner, _)| owner);
     match compare(mark.as_ref(), owner).left_out {
