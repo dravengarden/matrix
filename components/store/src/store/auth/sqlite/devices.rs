@@ -332,15 +332,18 @@ impl SqliteStorage {
         &self,
         device_id: &str,
     ) -> Result<bool> {
-        sql::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM user_devices WHERE id = ?1 AND revoked_at_ms IS NOT NULL) \
-             AND NOT EXISTS (SELECT 1 FROM user_device_refresh_tokens \
-             WHERE device_id = ?1 AND revoked_at_ms IS NULL)",
+        let confirmed = sql::query_scalar::<_, bool>(
+            "SELECT revoked_at_ms IS NOT NULL AND NOT EXISTS \
+             (SELECT 1 FROM user_device_refresh_tokens \
+             WHERE device_id = ?1 AND revoked_at_ms IS NULL) \
+             FROM user_devices WHERE id = ?1",
         )
         .bind(device_id)
-        .fetch_one(&self.pool)
+        .fetch_optional(&self.pool)
         .await
-        .context("confirming SQLite device revocation")
+        .context("confirming SQLite device revocation")?;
+        anyhow::ensure!(confirmed != Some(false), "device revocation incomplete");
+        Ok(confirmed.is_some())
     }
 
     pub(in crate::store) async fn revoke_user_devices_for_user(

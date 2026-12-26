@@ -30,10 +30,8 @@ async fn persist(state: &AppState, id: &str, publish: &mut bool) -> anyhow::Resu
     let changed = store
         .revoke_user_device(id, chrono::Utc::now().timestamp_millis())
         .await?;
-    anyhow::ensure!(
-        machine? || changed == 1 || store.user_device_revocation_confirmed(id).await?,
-        "no record confirms peer revocation"
-    );
+    let device = changed == 1 || store.user_device_revocation_confirmed(id).await?;
+    anyhow::ensure!(machine? || device, "no record confirms peer revocation");
     Ok(())
 }
 
