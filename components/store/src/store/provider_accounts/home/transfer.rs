@@ -22,9 +22,7 @@ async fn collect(db: &mut SqliteConnection) -> Result<Rows> {
 }
 
 pub(super) async fn main(store: &Store) -> Result<Rows> {
-    let StorageBackend::Sqlite(db) = &store.backend else {
-        bail!("the registry requires SQLite")
-    };
+    let db = store.sqlite();
     let mut tx = sql::begin(&db.pool).await?;
     let rows = collect(&mut tx).await?;
     sql::commit(tx).await?;
@@ -144,9 +142,7 @@ pub(super) async fn return_rows(store: &Store, rows: &Rows) -> Result<()> {
             .is_some_and(|g| !g.is_empty() && !g.contains(':')),
         "uncertain registry generation"
     );
-    let StorageBackend::Sqlite(db) = &store.backend else {
-        bail!("the registry requires SQLite")
-    };
+    let db = store.sqlite();
     let mut tx = sql::immediate(&db.pool, "account_registry::return_rows").await?;
     let old = collect(&mut tx).await?;
     if old != *rows {

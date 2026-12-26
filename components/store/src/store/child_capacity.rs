@@ -2,13 +2,7 @@
 //! across Stage 2 durable Tier B subagents (`subagent_sessions`) and Stage 3
 //! Cowboy-hosted Swarm workers (`swarm_members`).
 //!
-//! Global PostgreSQL lock order for EVERY admission transaction in both
-//! `subagents/queries.rs` and `swarms/queries.rs`:
-//! 1. `lock_runtime_machine_cap_tx` (`pg_advisory_xact_lock` on PG; `BEGIN IMMEDIATE` on SQLite)
-//! 2. `check_account_active_tx` (`provider_account_registries` row lock + control state check)
-//! 3. Parent/Swarm/Member row locks (`sessions` / `swarms` / `swarm_members` `FOR UPDATE`)
-//! 4. Unified cap counts (`check_machine_child_caps_tx`) and state mutation.
-//!
+//! SQLite serializes admissions with BEGIN IMMEDIATE.
 //! Once the workflows are in the Home ledger, no transaction covers all children.
 //! Then `Admission` comes first, for the admissions in both places, and is held
 //! until the commit.
@@ -49,33 +43,6 @@ pub async fn lock_runtime_machine_cap_sqlite(
     _runtime_machine_id: &str,
 ) -> Result<()> {
     Ok(())
-}
-
-/// Step 2 of the global lock order (PostgreSQL): lock `provider_account_registries`
-/// and confirm `provider_account_id` is enabled, not revoking, and not stopped by
-/// `provider_account_controls`.
-#[cfg(test)]
-pub async fn check_account_active_pg(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    owner_user_id: &str,
-    provider_account_id: &str,
-) -> Result<bool> {
-    if provider_account_id.is_empty() {
-        return Ok(true);
-    }
-    if !tx.lock_registry(owner_user_id).await? {
-        return Ok(false);
-    }
-    let registry = RegistryRow::found(tx.registry_row(owner_user_id).await?)?.registry()?;
-    let active = registry
-        .accounts
-        .iter()
-        .any(|acc| acc.id.as_str() == provider_account_id && acc.enabled && !acc.revoking);
-    if !active {
-        return Ok(false);
-    }
-    let hold = tx.hold_shared(provider_account_id).await?;
-    Ok(hold.refuses_units().is_none())
 }
 
 /// Step 2 of the global lock order (SQLite).

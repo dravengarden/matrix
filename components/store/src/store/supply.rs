@@ -787,7 +787,7 @@ macro_rules! impl_grant_from_row {
         }
     };
 }
-impl_grant_from_row!(sqlx::postgres::PgRow);
+
 impl_grant_from_row!(sqlx::sqlite::SqliteRow);
 
 fn valid_text(v: &str) -> bool {

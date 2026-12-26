@@ -14,7 +14,7 @@ use super::file::{AuthFile, Place};
 use crate::{
     file_origin::DataFile,
     ledger_format,
-    store::{DomainPlace, StorageBackend, Store},
+    store::{DomainPlace, Store},
 };
 
 /// The note, beside the mark of the sign-ins.
@@ -139,9 +139,9 @@ impl Store {
     }
 
     fn auth_main_path(&self) -> Option<std::path::PathBuf> {
-        match &self.backend {
-            StorageBackend::Sqlite(db) => db.database_path.clone(),
-            StorageBackend::Postgres(_) => None,
+        {
+            let db = self.sqlite();
+            db.database_path.clone()
         }
     }
 

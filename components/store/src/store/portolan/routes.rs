@@ -1,6 +1,6 @@
 //! Revisioned maintenance of existing Route candidates. Membership can
 //! narrow in original order. P5 remains responsible for new routing choices.
-use super::{BlueprintCommit, Edit, StorageBackend, Store, sql};
+use super::{BlueprintCommit, Edit, Store, sql};
 pub use crate::store::agents::rules::narrowing;
 use crate::store::agents::{home, rules};
 use anyhow::{Context as _, Result, ensure};

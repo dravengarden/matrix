@@ -4,7 +4,7 @@
 //! directory nor a missing ledger identifies the authoritative generation.
 use super::*;
 use crate::ledger_format::IMAGES;
-use crate::store::{StorageBackend, observed_sql as sql};
+use crate::store::observed_sql as sql;
 use ledger_place::{Back, Domain, DomainPlace, Place, Table};
 use std::sync::Arc;
 
@@ -22,16 +22,9 @@ const DIRECTORY: &str = "images_directory";
 #[cfg(test)]
 use crate::store::preferences::faults::hit;
 
-fn sqlite(store: &Store) -> Result<&crate::store::SqliteStorage> {
-    let StorageBackend::Sqlite(db) = &store.backend else {
-        anyhow::bail!("images move only on SQLite")
-    };
-    Ok(db)
-}
-
 // The shared whole-table fence would also disable every unrelated setting.
 async fn fence(store: &Store) -> Result<()> {
-    let db = sqlite(store)?;
+    let db = store.sqlite();
     for (name, statement) in fences() {
         sql::query(&statement.replace("CREATE TRIGGER ", "CREATE TRIGGER IF NOT EXISTS "))
             .execute(&db.pool)
@@ -181,7 +174,7 @@ pub(in crate::store::ledger_images) async fn install(store: &Store) -> Result<()
         "CREATE TABLE IF NOT EXISTS images_directory (
         singleton INTEGER PRIMARY KEY CHECK(singleton=1), directory TEXT, witness TEXT) STRICT",
     )
-    .execute(&sqlite(store)?.pool)
+    .execute(&store.sqlite().pool)
     .await?;
     Ok(())
 }
@@ -189,7 +182,7 @@ pub(in crate::store::ledger_images) async fn install(store: &Store) -> Result<()
 async fn pointer(store: &Store) -> Result<Pointer> {
     let row: Option<(Option<String>, Option<String>)> =
         sql::query_as("SELECT directory,witness FROM images_directory WHERE singleton=1")
-            .fetch_optional(&sqlite(store)?.pool)
+            .fetch_optional(&store.sqlite().pool)
             .await?;
     let (directory, witness) = row.unwrap_or_default();
     Ok(Pointer {
@@ -436,7 +429,6 @@ impl ImageReader {
     /// Offline, with the old directory quiescent. The shared locator checks
     /// the generation and the record of an import that had only begun.
     pub async fn open(store: &Store, ledger: &Ledger, home: &Path) -> Result<Self> {
-        sqlite(store)?;
         let moved = store.moved_mark::<Images>().await?;
         let found = ledger.read(place)?;
         let used = moved.is_some()
@@ -444,7 +436,7 @@ impl ImageReader {
             || sql::query_scalar::<sqlx::Sqlite, bool>(
                 "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='images_directory')",
             )
-            .fetch_one(&sqlite(store)?.pool)
+            .fetch_one(&store.sqlite().pool)
             .await?;
         if used {
             install(store).await?;

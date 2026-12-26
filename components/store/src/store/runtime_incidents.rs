@@ -14,8 +14,8 @@ pub use with_rows::{IncidentChange, RowIncident};
 
 use super::ledger_place::Stay;
 use super::{
-    DiagnosticLogFilter, DiagnosticLogSummary, PostgresStorage, RuntimeIncident,
-    RuntimeIncidentWrite, SqliteStorage, Store, observed_sql as sql, strip_nul, strip_nul_str,
+    DiagnosticLogFilter, DiagnosticLogSummary, RuntimeIncident, RuntimeIncidentWrite,
+    SqliteStorage, Store, observed_sql as sql, strip_nul, strip_nul_str,
 };
 
 fn merge_jsonb_values(
@@ -251,24 +251,6 @@ impl Store {
 }
 
 // Still used by the diagnostic detail reader in store.rs.
-impl PostgresStorage {
-    pub(super) async fn runtime_incident(&self, id: &str) -> Result<Option<RuntimeIncident>> {
-        sql::query_as(
-            "SELECT id, (extract(epoch FROM occurred_at) * 1000)::bigint AS occurred_at_ms, \
-                 (extract(epoch FROM updated_at) * 1000)::bigint AS updated_at_ms, source, \
-                 classification, severity, state, summary, fingerprint, session_id, client_id, \
-                 machine_id, trace_id, build, \
-                 (extract(epoch FROM evidence_start) * 1000)::bigint AS evidence_start_ms, \
-                 (extract(epoch FROM evidence_end) * 1000)::bigint AS evidence_end_ms, detail, \
-                 (extract(epoch FROM recovered_at) * 1000)::bigint AS recovered_at_ms, \
-                 recovery_outcome FROM runtime_incidents WHERE id = $1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await
-        .context("load runtime diagnostic detail")
-    }
-}
 
 impl SqliteStorage {
     async fn runtime_incidents_between(

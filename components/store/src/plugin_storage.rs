@@ -1,7 +1,4 @@
-//! Plugin-owned storage on the controller database backend.
-//!
-//! `PostgreSQL`: one schema `plugin_<id>` per plugin, `search_path` locked, no
-//! access to `public`. `SQLite`: one file under `plugins/live/<id>/state/`.
+//! Plugin-owned SQLite files under `plugins/live/<id>/state/`.
 //! Core `SQLx` migrations are never used. A plugin migration failure rejects
 //! the candidate runtime; an explicitly selected host must activate at startup.
 
@@ -18,14 +15,14 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, ensure};
 use sha2::{Digest as _, Sha256};
-use sqlx::postgres::PgPool;
+
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
-use sqlx::{Executor as _, Row as _, SqlitePool};
+use sqlx::{Row as _, SqlitePool};
 
 use crate::plugin_dir::PluginDir;
 use crate::plugin_host::{
-    PluginSqlMigrations, PluginStorageSpec, postgres_schema_name, split_sql_statements,
-    validate_plugin_id, validate_plugin_sql,
+    PluginSqlMigrations, PluginStorageSpec, split_sql_statements, validate_plugin_id,
+    validate_plugin_sql,
 };
 
 const MIGRATION_TABLE: &str = "_cowboy_plugin_migrations";
@@ -33,14 +30,13 @@ const MIGRATION_TABLE: &str = "_cowboy_plugin_migrations";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PluginStorageKind {
-    Postgres,
     Sqlite,
 }
 
 #[derive(Clone)]
 pub struct PluginStorage {
     kind: PluginStorageKind,
-    postgres: Option<PgPool>,
+
     plugin_dir: PluginDir,
     core_store: Option<crate::store::Store>,
 }
@@ -53,7 +49,6 @@ pub struct PluginNamespace {
 
 #[derive(Clone)]
 pub enum NamespaceBackend {
-    Postgres { pool: PgPool, schema: String },
     Sqlite(SqlitePool),
 }
 
@@ -62,17 +57,7 @@ impl PluginStorage {
     pub fn sqlite_files(plugin_dir: PluginDir) -> Self {
         Self {
             kind: PluginStorageKind::Sqlite,
-            postgres: None,
-            plugin_dir,
-            core_store: None,
-        }
-    }
 
-    #[must_use]
-    pub fn postgres(pool: PgPool, plugin_dir: PluginDir) -> Self {
-        Self {
-            kind: PluginStorageKind::Postgres,
-            postgres: Some(pool),
             plugin_dir,
             core_store: None,
         }
@@ -140,18 +125,7 @@ impl PluginStorage {
             );
         }
         self.plugin_dir.ensure_state_dir(plugin_id)?;
-        let namespace = match self.kind {
-            PluginStorageKind::Postgres => {
-                let pool = self
-                    .postgres
-                    .clone()
-                    .context("plugin PostgreSQL pool is missing")?;
-                migrate_postgres(&pool, plugin_id, &storage.postgres).await
-            }
-            PluginStorageKind::Sqlite => {
-                migrate_sqlite(&self.plugin_dir, plugin_id, &storage.sqlite).await
-            }
-        }?;
+        let namespace = { migrate_sqlite(&self.plugin_dir, plugin_id, &storage.sqlite).await }?;
         let applied = namespace
             .fetch_i64(&format!("SELECT COUNT(*) FROM {MIGRATION_TABLE}"))
             .await
@@ -169,10 +143,7 @@ impl PluginNamespace {
 
     #[must_use]
     pub fn schema_name(&self) -> Option<&str> {
-        match &self.backend {
-            NamespaceBackend::Postgres { schema, .. } => Some(schema.as_str()),
-            NamespaceBackend::Sqlite(_) => None,
-        }
+        None
     }
 
     /// Execute a single guarded statement inside the plugin namespace.
@@ -180,32 +151,20 @@ impl PluginNamespace {
     /// # Errors
     /// Returns when the statement is forbidden or the backend rejects it.
     pub async fn execute(&self, sql: &str) -> Result<()> {
-        let dialect = match self.backend {
-            NamespaceBackend::Postgres { .. } => "postgres",
-            NamespaceBackend::Sqlite(_) => "sqlite",
-        };
+        let dialect = "sqlite";
         validate_plugin_sql(dialect, sql)?;
         let statements = split_sql_statements(sql)?;
         ensure!(
             statements.len() == 1,
             "plugin namespace execute is one statement"
         );
-        match &self.backend {
-            NamespaceBackend::Postgres { pool, schema } => {
-                let mut transaction = pool.begin().await.context("begin plugin SQL")?;
-                set_postgres_search_path(&mut transaction, schema).await?;
-                sqlx::query(sqlx::AssertSqlSafe(statements[0].as_str()))
-                    .execute(&mut *transaction)
-                    .await
-                    .context("execute plugin PostgreSQL")?;
-                transaction.commit().await.context("commit plugin SQL")?;
-            }
-            NamespaceBackend::Sqlite(pool) => {
-                sqlx::query(sqlx::AssertSqlSafe(statements[0].as_str()))
-                    .execute(pool)
-                    .await
-                    .context("execute plugin SQLite")?;
-            }
+        {
+            let NamespaceBackend::Sqlite(pool) = &self.backend;
+
+            sqlx::query(sqlx::AssertSqlSafe(statements[0].as_str()))
+                .execute(pool)
+                .await
+                .context("execute plugin SQLite")?;
         }
         Ok(())
     }
@@ -215,103 +174,16 @@ impl PluginNamespace {
     /// # Errors
     /// Returns when the query fails or does not yield one integer.
     pub async fn fetch_i64(&self, sql: &str) -> Result<i64> {
-        let dialect = match self.backend {
-            NamespaceBackend::Postgres { .. } => "postgres",
-            NamespaceBackend::Sqlite(_) => "sqlite",
-        };
+        let dialect = "sqlite";
         validate_plugin_sql(dialect, sql)?;
-        match &self.backend {
-            NamespaceBackend::Postgres { pool, schema } => {
-                let mut transaction = pool.begin().await.context("begin plugin fetch")?;
-                set_postgres_search_path(&mut transaction, schema).await?;
-                let value: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
-                    .fetch_one(&mut *transaction)
-                    .await
-                    .context("fetch plugin PostgreSQL")?;
-                transaction.commit().await.context("commit plugin fetch")?;
-                Ok(value)
-            }
-            NamespaceBackend::Sqlite(pool) => sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        {
+            let NamespaceBackend::Sqlite(pool) = &self.backend;
+            sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
                 .fetch_one(pool)
                 .await
-                .context("fetch plugin SQLite"),
+                .context("fetch plugin SQLite")
         }
     }
-}
-
-async fn migrate_postgres(
-    pool: &PgPool,
-    plugin_id: &str,
-    migrations: &PluginSqlMigrations,
-) -> Result<PluginNamespace> {
-    migrations.validate("postgres")?;
-    let schema = postgres_schema_name(plugin_id)?;
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "CREATE SCHEMA IF NOT EXISTS {schema}"
-    )))
-    .execute(pool)
-    .await
-    .with_context(|| format!("creating plugin schema {schema}"))?;
-    let mut transaction = pool.begin().await.context("begin plugin migrations")?;
-    set_postgres_search_path(&mut transaction, &schema).await?;
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "CREATE TABLE IF NOT EXISTS {MIGRATION_TABLE} (
-            version TEXT PRIMARY KEY,
-            checksum TEXT NOT NULL,
-            applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
-        )"
-    )))
-    .execute(&mut *transaction)
-    .await
-    .context("creating plugin migration ledger")?;
-    let applied = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT version, checksum FROM {MIGRATION_TABLE} ORDER BY version"
-    )))
-    .fetch_all(&mut *transaction)
-    .await
-    .context("reading plugin migration ledger")?;
-    let mut applied_map = std::collections::BTreeMap::new();
-    for row in applied {
-        let version: String = row.try_get("version")?;
-        let checksum: String = row.try_get("checksum")?;
-        applied_map.insert(version, checksum);
-    }
-    validate_applied_migrations(plugin_id, "PostgreSQL", migrations, &applied_map)?;
-    for migration in &migrations.migrations {
-        let checksum = sql_checksum(&migration.sql);
-        if !applied_map.contains_key(&migration.version) {
-            for statement in split_sql_statements(&migration.sql)? {
-                sqlx::query(sqlx::AssertSqlSafe(statement))
-                    .execute(&mut *transaction)
-                    .await
-                    .with_context(|| {
-                        format!(
-                            "applying plugin {plugin_id} PostgreSQL migration {}",
-                            migration.version
-                        )
-                    })?;
-            }
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                "INSERT INTO {MIGRATION_TABLE} (version, checksum) VALUES ($1, $2)"
-            )))
-            .bind(&migration.version)
-            .bind(&checksum)
-            .execute(&mut *transaction)
-            .await
-            .context("recording plugin PostgreSQL migration")?;
-        }
-    }
-    transaction
-        .commit()
-        .await
-        .context("commit plugin PostgreSQL migrations")?;
-    Ok(PluginNamespace {
-        plugin_id: plugin_id.to_owned(),
-        backend: NamespaceBackend::Postgres {
-            pool: pool.clone(),
-            schema,
-        },
-    })
 }
 
 async fn migrate_sqlite(
@@ -422,26 +294,6 @@ fn validate_applied_migrations(
             "plugin {plugin_id} {dialect} migration {version} checksum mismatch"
         );
     }
-    Ok(())
-}
-
-pub async fn set_postgres_search_path(
-    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    schema: &str,
-) -> Result<()> {
-    ensure!(
-        schema.starts_with("plugin_")
-            && schema
-                .bytes()
-                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_'),
-        "refusing to set search_path to {schema}"
-    );
-    transaction
-        .execute(sqlx::AssertSqlSafe(format!(
-            "SET LOCAL search_path TO {schema}, pg_temp"
-        )))
-        .await
-        .context("setting plugin search_path")?;
     Ok(())
 }
 

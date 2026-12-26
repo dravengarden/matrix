@@ -4,7 +4,8 @@
 pub mod acknowledgements;
 pub mod ledger;
 pub mod outbox;
-use outbox::{Outbox, access};
+use super::ledger_place::Home;
+use outbox::{Outbox, access, handover};
 
 pub use super::push_subscriptions::StoredSubscription;
 use super::{SqliteStorage, Store};
@@ -57,7 +58,25 @@ pub(super) const INSERT_INTENT: &str = "INSERT INTO notification_intents(dedupe_
      WHERE s.id = $8 AND s.owner_user_id IS NOT NULL AND s.system = FALSE \
      ON CONFLICT(dedupe_key) DO NOTHING";
 
+/// Keep the place through the cause commit. A batch without occurrences
+/// is independent of availability of the notification domain.
+pub(super) struct Writer<'a>(Option<super::ledger_place::Stay<'a>>);
+
+impl Writer<'_> {
+    pub(super) fn home(&self) -> Option<&Home> {
+        self.0.as_ref()?.home().map(AsRef::as_ref)
+    }
+}
+
 impl Store {
+    pub(super) async fn outbox_for(&self, needed: bool) -> Result<Writer<'_>> {
+        Ok(Writer(if needed {
+            Some(self.stay::<Outbox>().await?)
+        } else {
+            None
+        }))
+    }
+
     /// Record an occurrence once. A system or unowned session writes nothing.
     pub async fn record_occurrence(&self, occurrence: &Occurrence, now_ms: i64) -> Result<()> {
         let _ = self.record_occurrence_inserted(occurrence, now_ms).await?;
@@ -72,15 +91,21 @@ impl Store {
         now_ms: i64,
     ) -> Result<bool> {
         let place = self.stay::<Outbox>().await?;
-        if let Some(home) = place.home() {
-            return access::record(self, home, occurrence, now_ms).await;
-        }
-        dispatch!(self, record_occurrence_inserted(occurrence, now_ms))
+        self.sqlite()
+            .record_occurrence_inserted(
+                None,
+                place.home().map(AsRef::as_ref),
+                occurrence,
+                &occurrence.session_id,
+                now_ms,
+            )
+            .await
     }
 
     pub async fn due_intents(&self, now_ms: i64, limit: i64) -> Result<Vec<Intent>> {
         let place = self.stay::<Outbox>().await?;
         if let Some(home) = place.home() {
+            handover::complete(&self.sqlite().pool, home).await?;
             return access::due(home, now_ms, limit).await;
         }
         dispatch!(self, due_intents(now_ms, limit))
@@ -89,6 +114,7 @@ impl Store {
     pub async fn finish_intent(&self, dedupe_key: &str, state: &str) -> Result<()> {
         let place = self.stay::<Outbox>().await?;
         if let Some(home) = place.home() {
+            handover::complete(&self.sqlite().pool, home).await?;
             return access::finish(home, dedupe_key, state).await;
         }
         dispatch!(self, finish_intent(dedupe_key, state))
@@ -104,6 +130,7 @@ impl Store {
         let place = self.stay::<Outbox>().await?;
         if let Some(home) = place.home() {
             anyhow::ensure!(endpoints.is_empty(), "the delivery actor owns the audience");
+            handover::complete(&self.sqlite().pool, home).await?;
             return access::taken(home, dedupe_key, now_ms).await;
         }
         dispatch!(self, freeze_audience(dedupe_key, endpoints, now_ms))
@@ -144,6 +171,7 @@ impl Store {
         let place = self.stay::<Outbox>().await?;
         if let Some(home) = place.home() {
             anyhow::ensure!(!deliveries, "the delivery actor owns deliveries");
+            handover::complete(&self.sqlite().pool, home).await?;
             return access::oldest(home).await;
         }
         dispatch!(self, oldest_due_notification(deliveries))
@@ -217,13 +245,25 @@ impl Store {
 }
 
 impl SqliteStorage {
-    async fn record_occurrence_inserted(
+    pub(super) async fn record_occurrence_inserted(
         &self,
+        cause: Option<&mut sqlx::SqliteConnection>,
+        home: Option<&Home>,
         occurrence: &Occurrence,
+        session_id: &str,
         now_ms: i64,
     ) -> Result<bool> {
         let category = occurrence.category;
-        let res = sql::query(INSERT_INTENT)
+        if let (Some(home), None) = (home, cause.as_ref()) {
+            handover::complete(&self.pool, home).await?;
+            return access::record(&self.pool, home, occurrence, now_ms).await;
+        }
+        let statement = if home.is_some() {
+            handover::OWED
+        } else {
+            INSERT_INTENT
+        };
+        let query = sql::query(statement)
             .bind(&occurrence.dedupe_key)
             .bind(category.code())
             .bind(&occurrence.destination)
@@ -231,10 +271,16 @@ impl SqliteStorage {
             .bind(now_ms.saturating_add(category.delay_ms()))
             .bind(now_ms.saturating_add(category.ttl_ms()))
             .bind(now_ms)
-            .bind(&occurrence.session_id)
-            .execute(&self.pool)
-            .await
-            .context("INSERT notification intent")?;
+            .bind(session_id);
+        let res = match cause {
+            Some(db) => query.execute(db).await,
+            None => query.execute(&self.pool).await,
+        }
+        .context("INSERT notification intent")?;
+        #[cfg(test)]
+        if home.is_some() {
+            super::preferences::faults::hit("outbox before cause commit")?;
+        }
         Ok(res.rows_affected() > 0)
     }
 

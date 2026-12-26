@@ -30,7 +30,7 @@ use crate::{
 
 /// The key in `settings` of what a person decided; the session ID and the time
 /// follow.
-const DECISION: &str = "session_ledger:decision:";
+pub(in crate::store) const DECISION: &str = "session_ledger:decision:";
 
 /// The key in `settings` of a session that a person left to its actor. The
 /// session ID follows, and the value is the time of the decision. The actor
@@ -177,7 +177,7 @@ async fn put(db: &mut sqlx::SqliteConnection, key: &str, value: &str) -> Result<
 
 impl Store {
     async fn in_main_store(&self, session: &str) -> Result<Value> {
-        let db = &self.marks_in()?.pool;
+        let db = &self.sqlite().pool;
         let row: Option<(i64, i64, String)> = sql::query_as(
             "SELECT json_array_length(queue), json_array_length(drafts), status \
              FROM sessions WHERE id=$1 AND deleted_at_ms IS NULL",
@@ -240,7 +240,7 @@ impl Store {
         sql::query("DELETE FROM settings WHERE key = $1 AND value = $2")
             .bind(format!("{PAUSE}{session}"))
             .bind(request)
-            .execute(&self.marks_in()?.pool)
+            .execute(&self.sqlite().pool)
             .await?;
         Ok(())
     }
@@ -272,10 +272,16 @@ impl Store {
     pub async fn show_held_session(&self, ledger: &Ledger, session: &str) -> Result<Value> {
         let deleted =
             self.is_purged_in(ledger, session).await? || self.purged_here(session).await?.is_some();
-        let (ledger, id) = (ledger.clone(), session.to_owned());
-        let actor = spawn_blocking(move || ledger.read(|db| in_ledger(db, &id)));
+        let (reads, id) = (ledger.clone(), session.to_owned());
+        let actor = spawn_blocking(move || reads.read(|db| in_ledger(db, &id)));
         let (actor, _) = actor.await?.context("read the session in the ledger")?;
         let left_out = self.left_out_sessions().await?.remove(session);
+        // What the person who says "deleted" has to know of, and can copy.
+        let unread = if deleted {
+            self.unread_at_purge(ledger, session).await?
+        } else {
+            Value::Null
+        };
         Ok(json!({
             "session_id": session,
             "held": match left_out {
@@ -286,6 +292,7 @@ impl Store {
             "deleted_for_good": deleted,
             "hub": self.in_main_store(session).await?,
             "actor": actor,
+            "unread": unread,
         }))
     }
 
@@ -319,7 +326,9 @@ impl Store {
             });
         }
         if purged {
-            let seen = self.show_held_session(ledger, session).await?;
+            let mut seen = self.show_held_session(ledger, session).await?;
+            // They stand in the note once, so that they can go again.
+            seen["unread"].take();
             if let Some(decision) = receipt {
                 self.purge_again(ledger, session, decision).await?;
                 #[cfg(any(test, feature = "test-support"))]
@@ -365,7 +374,7 @@ impl Store {
         faults::hit("after the settled owner")?;
         let at_ms = now_ms();
         let decision = json!({"at_ms": at_ms, "by": by, "kept": keep, "seen": seen});
-        let mut tx = begin(self.marks_in()?).await?;
+        let mut tx = begin(self.sqlite()).await?;
         write_mark(&mut tx, session, mark.as_ref()).await?;
         let mut settings = vec![(format!("{DECISION}{session}:{at_ms}"), decision.to_string())];
         if keep == Side::Hub {

@@ -8,15 +8,14 @@ use anyhow::Result;
 use super::{
     ActiveClientAdmission, ActiveClientClaim, ActiveClientLease, ActiveClientRelease,
     OidcBackchannelLogout, PasskeySnapshot, ProductApiToken, ProductDevice, ProductDeviceAdmission,
-    ProductDeviceRefreshToken, ProductSessionAdmission, ProductUser, ProductUserSession,
-    StorageBackend, Store,
+    ProductDeviceRefreshToken, ProductSessionAdmission, ProductUser, ProductUserSession, Store,
 };
 
 mod admin;
 pub mod drill;
 pub mod file;
 pub mod place;
-pub(super) mod postgres;
+
 pub(super) mod push;
 pub(super) mod sqlite;
 pub mod switch;

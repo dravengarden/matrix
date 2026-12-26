@@ -197,6 +197,7 @@ impl Store {
         at_start: bool,
     ) -> Result<()> {
         let db = self.sqlite();
+        let outbox = self.outbox_for(!occurrences.is_empty()).await?;
         let (from, to) = (i64::try_from(rows.from)?, i64::try_from(rows.to)?);
         let mut tx = sql::immediate(&db.pool, "sessions::settle_new_rows")
             .await
@@ -207,18 +208,15 @@ impl Store {
             if expires <= now_ms {
                 continue;
             }
-            sql::query(crate::store::task_notifications::INSERT_INTENT)
-                .bind(&occurrence.dedupe_key)
-                .bind(category.code())
-                .bind(&occurrence.destination)
-                .bind(&occurrence.marker)
-                .bind(at_ms.saturating_add(category.delay_ms()))
-                .bind(expires)
-                .bind(at_ms)
-                .bind(session_id)
-                .execute(&mut *tx)
-                .await
-                .context("record a notification of a new row")?;
+            db.record_occurrence_inserted(
+                Some(&mut tx),
+                outbox.home(),
+                occurrence,
+                session_id,
+                *at_ms,
+            )
+            .await
+            .context("record a notification of a new row")?;
         }
         let moved = sql::query(
             "UPDATE sessions SET next_seq = $1, updated_at_ms = $2 \

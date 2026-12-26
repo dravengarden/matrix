@@ -1897,7 +1897,36 @@ Hub first. That stays until a session can have its details and its binding in th
   `hub` and `actor` are refused for a purged session. One commit removes the rows here,
   writes the receipt and records that no worktree may go. Neither a worktree nor a
   conversation at the Provider follows, because it is not certain which are meant. Open
-  work of the session refuses it. Later starts do not ask again.
+  work of the session in the main Store refuses it. Later starts do not ask again.
+- **Open work in an older ledger** does not refuse it if the main Store has the receipt:
+  the session was at rest when it was purged. Its actor ends, nothing is sent, every open
+  effect closes as unknown, and a draft on its way shows in the Trash.
+- **Texts that nobody had read.** The messages to and from the session, the payloads of its
+  open effects, its queue and its drafts in that ledger are kept, in the note of the purge
+  and in that of the decision. A purge is a wish for permanent deletion, so they are never
+  hidden and can really go:
+  - `held-session` shows them before the decision, with sender and recipient, and they can
+    be read and copied before and after it.
+  - No timer and no clean-up removes them. They stay until a person removes them with one
+    explicit action, separate from the decision, which names how many texts were shown.
+  - That action removes them from both notes and overwrites them there, and removes the
+    session from the files in `before-choices`. The rest of the notes stays. When those
+    files cannot be reached, it removes nothing and says so. Copies in backups of the
+    databases go with those backups, and the log files of both databases may have the old
+    pages until they are written over. A sender keeps the message that came back to it. The
+    history and the messages of the ended session in the ledger go with the normal clean-up,
+    which does not overwrite them. The answer to the person names all of this.
+  - A note that cannot be read shows its session as unreadable. It hides nothing of the
+    others, and only the texts of that session cannot be removed until it is repaired.
+  - Nothing calls the action until the owner has decided what a person may erase. It has
+    to be reachable, together with the list of these sessions, before anything calls
+    `purge_moved`.
+- **Subagents.** Their conversations stay at the Provider, because the ledger does not name
+  them. Before anything calls `purge_moved`, the person is told so at the purge.
+- Verified-by: `test:components/store/src/store/session_lineage/moved_purge_tests.rs::open_work_in_an_older_ledger_does_not_keep_a_purged_session`
+- Verified-by: `test:components/store/src/store/session_lineage/moved_purge_tests.rs::a_draft_on_its_way_in_an_older_ledger_shows_in_the_trash`
+- Verified-by: `test:components/store/src/store/session_lineage/moved_purge_tests.rs::kept_texts_of_a_purged_session_go_only_by_the_word_of_a_person`
+- Verified-by: `test:components/store/src/store/session_lineage/moved_purge_tests.rs::an_unreadable_note_hides_only_its_own_texts`
 - **Clean-up of worktrees.** While a session has a mark of any kind, its worktree stays.
   This is no longer only a matter of the ledger's purge: before, a session that the start had
   put aside could lose the worktree that its old row names.
@@ -5942,11 +5971,13 @@ loses, and `accept`. The choice is
   one until a person has chosen. The file witness beside the ledger tells: a backup has
   a mark, and any other copy an older start. Not noticed: a copy without the mark that is
   taken after a start and put back before the next one. The backups all have the mark.
-- Each read and write compares the generation of the move in its own transaction. A
+- Each read and write asks this, and compares the generation of the move, in its own
+  transaction, so a connection that opens later uses no backup in the place of the
+  ledger. A
   ledger that takes the place of the right one later is refused, and once the Home opens
-  with it, the domain is in doubt. So is one whose rows cannot be read later. An older copy
-  is looked for until the Home is open. Not noticed: a file that is replaced under the
-  running Controller.
+  with it, the domain is in doubt. So is one whose rows cannot be read later. The
+  connections that are open keep the file that they have. Not noticed: a copy of this
+  run without the mark that takes the place of the ledger under the running Controller.
 - After 30 seconds in doubt the owner gets an alarm: kind `domain_unavailable`, priority
   P1, reason `holds_unavailable` or `machines_unavailable`. It goes through the list that
   the host program reads, and needs neither a ledger nor an open Home. What was told is in

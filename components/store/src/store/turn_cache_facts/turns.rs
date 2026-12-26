@@ -20,10 +20,6 @@ pub(super) struct Scan {
     pub(super) completed: bool,
 }
 
-pub(super) const KNOWN_PG: &str = "SELECT f.turn_end_seq FROM turn_cache_facts f \
-     JOIN sessions s ON s.id = f.session_id \
-     WHERE s.id = $1 AND f.session_created_at_ms = \
-     round(extract(epoch FROM s.created_at) * 1000)::bigint";
 const KNOWN_SQLITE: &str = "SELECT turn_end_seq FROM turn_cache_facts \
      WHERE session_id = $1 AND session_created_at_ms = $2";
 

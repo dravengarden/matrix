@@ -515,7 +515,6 @@ async fn read_history_page_in_tx(
     })
 }
 
-/// See `seal_lineage_on_clear_pg`.
 pub(in crate::store) async fn seal_lineage_on_clear_sqlite(
     tx: &mut Transaction<'_, Sqlite>,
     session_id: &str,
@@ -578,7 +577,6 @@ pub(in crate::store) async fn seal_lineage_on_clear_sqlite(
     gc_unreferenced_segments_sqlite(tx).await
 }
 
-/// See `seal_lineage_on_delete_pg`.
 pub(in crate::store) async fn seal_lineage_on_delete_sqlite(
     tx: &mut Transaction<'_, Sqlite>,
     session_id: &str,
@@ -848,7 +846,7 @@ pub(super) async fn delete_decided_sqlite(
     gc_lineage_edges_sqlite(tx).await
 }
 
-/// See `purge_deleted_pg`. Uses `BEGIN IMMEDIATE` so WAL write upgrades never
+/// Uses `BEGIN IMMEDIATE` so WAL write upgrades never
 /// fail with `SQLITE_BUSY_SNAPSHOT` under ordinary concurrent writes.
 pub(in crate::store) async fn purge_deleted_sqlite(
     store: &crate::store::Store,
@@ -992,7 +990,7 @@ async fn prune_sqlite_artifacts(
         );
     }
     drop(rows);
-    // Live widget documents are parsed here, like on PostgreSQL, so no
+    // Live widget documents are parsed here, so no
     // stored widget can fail the sweep.
     crate::store::session_widgets::collect_live_widget_references_sqlite(
         &storage.pool,

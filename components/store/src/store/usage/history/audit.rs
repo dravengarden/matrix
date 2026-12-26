@@ -1,7 +1,7 @@
 //! Read beside a serving Controller. The audit cannot run startup recovery,
 //! so an unfinished usage move must wait for the Controller to settle it.
-use crate::store::{StorageBackend, Store, ledger_place};
-use anyhow::{Result, bail, ensure};
+use crate::store::{Store, ledger_place};
+use anyhow::{Result, ensure};
 use rusqlite::OptionalExtension as _;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -109,9 +109,7 @@ fn in_home(
 impl Store {
     /// Only the request measurements used by the offline model audit.
     pub async fn audit_usage(&self, home: &Path, provider: &str, since: i64) -> Result<Vec<Value>> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            bail!("usage audit requires SQLite")
-        };
+        let db = self.sqlite();
         let marks = async || -> Result<_> {
             Ok((
                 self.mark("usage").await?,

@@ -2,7 +2,7 @@
 use std::path::{Path, PathBuf};
 
 use super::{
-    NoticeDeliveryState, StorageBackend, Store,
+    NoticeDeliveryState, Store,
     ledger_place::{Back, Domain, Place, Stay, Table},
     observed_sql as sql,
     subagents::{
@@ -58,10 +58,6 @@ pub struct WorkersView {
 
 impl Store {
     async fn worker_place(&self) -> Result<Stay<'_>> {
-        ensure!(
-            matches!(self.backend, StorageBackend::Sqlite(_)),
-            "workers require SQLite"
-        );
         let stay = self.stay::<Workers>().await?;
         if stay.home().is_none() {
             self.still_in_main::<Workers>().await?;

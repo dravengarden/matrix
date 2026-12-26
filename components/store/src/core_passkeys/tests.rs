@@ -28,9 +28,7 @@ pub fn unlock_fixture_directories(path: &Path) {
 
 /// Returns the store and its fixture root so the base crate can check the
 /// bootstrap runtime hosts (`store_hub_tests::core_passkeys`) and clean up.
-pub async fn assert_passkey_plugin_round_trip_and_import(
-    postgres_url: Option<&str>,
-) -> (Store, std::path::PathBuf) {
+pub async fn assert_passkey_plugin_round_trip_and_import() -> (Store, std::path::PathBuf) {
     let root = std::env::temp_dir().join(format!(
         "cowboy-plugin-passkeys-{}-{}",
         std::process::id(),
@@ -39,7 +37,7 @@ pub async fn assert_passkey_plugin_round_trip_and_import(
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     let sqlite_url = format!("sqlite://{}", root.join("core.sqlite3").display());
-    let store = Store::connect(postgres_url.unwrap_or(&sqlite_url), root.join("artifacts"))
+    let store = Store::connect(&sqlite_url, root.join("artifacts"))
         .await
         .unwrap();
     store.migrate().await.unwrap();
@@ -169,7 +167,7 @@ fn core_owns_the_exact_passkey_schema_for_both_dialects() {
 
 #[tokio::test]
 async fn sqlite_core_passkey_storage_failure_contract() {
-    assert_core_storage_failure_contract(None).await;
+    assert_core_storage_failure_contract().await;
 }
 
 async fn namespace(storage: &crate::plugin_storage::PluginStorage, id: &str) -> PluginNamespace {
@@ -203,18 +201,15 @@ async fn assert_rows(
     }
 }
 
-async fn assert_core_storage_failure_contract(postgres_url: Option<&str>) {
+async fn assert_core_storage_failure_contract() {
     let root = tempfile::Builder::new()
         .prefix("cowboy-core-passkeys-")
         .tempdir()
         .unwrap();
     let sqlite_url = format!("sqlite://{}", root.path().join("core.sqlite3").display());
-    let mut store = Store::connect(
-        postgres_url.unwrap_or(&sqlite_url),
-        root.path().join("artifacts"),
-    )
-    .await
-    .unwrap();
+    let mut store = Store::connect(&sqlite_url, root.path().join("artifacts"))
+        .await
+        .unwrap();
     store.migrate().await.unwrap();
     let storage = store.plugin_storage(PluginDir::open(root.path()).unwrap());
     assert_ceremony_isolation(&store, &storage).await;

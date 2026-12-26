@@ -9,8 +9,10 @@ use super::lineage::{NEXT, PARENT, edge, rows};
 use super::{text, turn_end};
 use crate::agent_model::Event;
 use crate::model::Envelope;
+use crate::session_import;
 use crate::store::Store;
 use crate::store::fixtures::{SqliteWriteLatch, TranscriptHome, session};
+use crate::store::session_export::Refusal;
 use crate::store::transcripts::Find;
 use crate::transcript::import::{Pace, Returned, Returning, Unsealed, copies, drop_copy, is_moved};
 use crate::transcript::sqlite;
@@ -108,6 +110,7 @@ impl World {
 
 const RETURNED: &str = "transcript_ledger:returned:parenttrue";
 const MOVED: &str = "transcript_ledger:session:parent\"moved\"";
+const MOVING: &str = "transcript_ledger:session:parent\"moving\"";
 
 #[tokio::test]
 async fn a_transcript_comes_back_with_the_rows_that_came_later() {
@@ -234,6 +237,56 @@ async fn a_stop_during_the_return_leaves_the_transcript_with_one() {
             world.give_back().await.unwrap();
             assert_eq!(world.shown().await, before);
         }
+    }
+}
+
+/// The process stops while the transcript moves again and its return is forgotten.
+#[tokio::test]
+async fn a_stop_while_the_second_move_is_marked_forgets_the_return() {
+    let world = World::new().await;
+    world.give_back().await.unwrap();
+    drop_copy(&Pace::default(), &world.home.ledger, PARENT)
+        .await
+        .unwrap();
+    let latch = SqliteWriteLatch::new("transcript::moved_mark");
+    {
+        let again = latch.scope(world.home.take(world.store(), PARENT, &[]));
+        tokio::select! {
+            () = again => panic!("the move did not stop"),
+            () = latch.reached() => {}
+        }
+    }
+    assert!(world.moved());
+    assert_eq!(world.marks().await, [RETURNED, MOVING]);
+    world.store().settle_transcript_marks().await.unwrap();
+    assert_eq!(world.marks().await, [MOVED]);
+}
+
+/// What a stop of an earlier release left does not keep the session from moving.
+#[tokio::test]
+async fn a_start_forgets_a_return_from_before_the_last_move() {
+    let world = World::new().await;
+    let store = world.store();
+    let left = "INSERT INTO settings(key,value) VALUES
+                ('transcript_ledger:returned:parent','true'),
+                ('transcript_ledger:returned:fork','true')";
+    world.old.db.execute(left, []).unwrap();
+    assert_eq!(world.marks().await, [RETURNED, MOVED]);
+    let unknown = async || {
+        let stored = store.stored_session(PARENT).await.unwrap().unwrap();
+        let refusals = session_import::refusals(&stored);
+        refusals
+            .iter()
+            .any(|refusal| matches!(refusal, Refusal::UnknownSetting(_)))
+    };
+    assert!(unknown().await);
+    for _ in 0..2 {
+        store.settle_transcript_marks().await.unwrap();
+        assert_eq!(world.marks().await, [MOVED]);
+        assert!(!unknown().await);
+        // The other one is with the main Store, and an older ledger must not take it.
+        let fork = "SELECT value FROM settings WHERE key='transcript_ledger:returned:fork'";
+        assert_eq!(store.texts(fork).await, ["true"]);
     }
 }
 

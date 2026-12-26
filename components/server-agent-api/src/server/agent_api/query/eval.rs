@@ -440,3 +440,6 @@ pub(super) fn execute(scope: &str, p: &Plan, data: &[Snapshot]) -> Result<Value>
     }
     Ok(result)
 }
+
+#[cfg(test)]
+mod view_edges;

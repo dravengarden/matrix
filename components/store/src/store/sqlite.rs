@@ -1054,6 +1054,7 @@ impl SqliteStorage {
         highwaters: &HashMap<String, u64>,
         anchors: &[crate::transcript_anchors::AnchorWrite],
         occurrences: &[crate::task_notifications::Occurrence],
+        home: Option<&super::ledger_place::Home>,
     ) -> Result<Vec<super::turn_cache_facts::ReadyFact>> {
         let mut prepared = Vec::with_capacity(events.len());
         for envelope in events {
@@ -1116,18 +1117,15 @@ impl SqliteStorage {
                 })?;
         }
         for occurrence in occurrences {
-            sql::query(super::task_notifications::INSERT_INTENT)
-                .bind(&occurrence.dedupe_key)
-                .bind(occurrence.category.code())
-                .bind(&occurrence.destination)
-                .bind(&occurrence.marker)
-                .bind(timestamp.saturating_add(occurrence.category.delay_ms()))
-                .bind(timestamp.saturating_add(occurrence.category.ttl_ms()))
-                .bind(timestamp)
-                .bind(&occurrence.session_id)
-                .execute(&mut *transaction)
-                .await
-                .context("INSERT SQLite notification intent")?;
+            self.record_occurrence_inserted(
+                Some(&mut transaction),
+                home,
+                occurrence,
+                &occurrence.session_id,
+                timestamp,
+            )
+            .await
+            .context("INSERT SQLite notification intent")?;
         }
         super::managed_calls::project_events_sqlite(&mut transaction, events, now_ms(), None)
             .await?;
@@ -1854,6 +1852,7 @@ mod event_batch_tests {
                     &HashMap::from([("s".into(), next)]),
                     &anchors,
                     std::slice::from_ref(&intent),
+                    None,
                 )
                 .await?;
             let facts: Vec<_> = ready
@@ -1902,7 +1901,7 @@ mod event_batch_tests {
         let events = [image()];
         let highwaters = HashMap::from([("s".into(), 66)]);
         let anchors = [anchor(u64::MAX, false)];
-        let write = latch.scope(db.upsert_event_batch(&events, &highwaters, &anchors, &[]));
+        let write = latch.scope(db.upsert_event_batch(&events, &highwaters, &anchors, &[], None));
         tokio::pin!(write);
         tokio::select! {
             () = latch.reached() => (),
@@ -1941,7 +1940,7 @@ mod event_batch_tests {
         let mut missing = image();
         missing.session_id = "missing".into();
         let error = db
-            .upsert_event_batch(&[missing], &HashMap::new(), &[], &[])
+            .upsert_event_batch(&[missing], &HashMap::new(), &[], &[], None)
             .await
             .unwrap_err();
         assert!(is_foreign_key_violation_error(&error), "{error:#}");
@@ -1960,7 +1959,7 @@ mod event_batch_tests {
         );
         let highwaters = HashMap::from([("s".into(), 66)]);
         let error = db
-            .upsert_event_batch(&[image(), child], &highwaters, &[], &[])
+            .upsert_event_batch(&[image(), child], &highwaters, &[], &[], None)
             .await
             .unwrap_err();
         assert_eq!(
@@ -1970,7 +1969,7 @@ mod event_batch_tests {
         let root = dir.path().join("images");
         std::fs::remove_dir(root)?;
         let error = db
-            .upsert_event_batch(&[image()], &highwaters, &[], &[])
+            .upsert_event_batch(&[image()], &highwaters, &[], &[], None)
             .await
             .unwrap_err();
         assert!(error.to_string().contains("creating artifact"), "{error:#}");
@@ -1993,7 +1992,7 @@ mod event_batch_tests {
         missing.session_id = "missing".into();
         let events = [missing];
         let highwaters = HashMap::new();
-        let probe = db.upsert_event_batch(&events, &highwaters, &[], &[]);
+        let probe = db.upsert_event_batch(&events, &highwaters, &[], &[], None);
         let release = async {
             tokio::time::sleep(Duration::from_millis(50)).await;
             sql::rollback(holder).await

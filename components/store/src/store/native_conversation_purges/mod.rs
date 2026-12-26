@@ -24,7 +24,7 @@ use chrono::Utc;
 use sha2::Digest as _;
 use std::collections::BTreeSet;
 
-use super::{StorageBackend, Store};
+use super::Store;
 use crate::model::settings_keys::SESSION_FORK_PREFIX;
 
 pub(in crate::store) mod children;
@@ -237,20 +237,6 @@ pub fn purge_operation_id(
     id
 }
 
-/// Deterministic 64-bit PostgreSQL transaction advisory lock key for one
-/// canonical native conversation UUID, serializing transactional claims against
-/// all reference writers (including unscoped staging fork records).
-#[must_use]
-pub(super) fn uuid_advisory_lock_key(native_conversation_id: &str) -> i64 {
-    let mut hasher = sha2::Sha256::new();
-    hasher.update(b"cowboy-native-purge-uuid-v1:");
-    hasher.update(native_conversation_id.as_bytes());
-    let digest = hasher.finalize();
-    i64::from_be_bytes([
-        digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], digest[6], digest[7],
-    ])
-}
-
 pub(in crate::store) fn supports_native_conversation_purge(
     provider_id: &str,
     account_id: &str,
@@ -375,9 +361,9 @@ impl Store {
     pub async fn count_native_conversation_purges(
         &self,
     ) -> Result<Vec<NativeConversationPurgeCount>> {
-        match &self.backend {
-            StorageBackend::Postgres(pg) => queries::count_by_class_pg(&pg.pool).await,
-            StorageBackend::Sqlite(db) => queries::count_by_class_sqlite(&db.pool).await,
+        {
+            let db = self.sqlite();
+            queries::count_by_class_sqlite(&db.pool).await
         }
     }
 
@@ -390,26 +376,9 @@ impl Store {
         now_ms: i64,
         limit: i64,
     ) -> Result<Vec<NativeConversationPurgeRecord>> {
-        let rows: Vec<PurgeTuple> = match &self.backend {
-            StorageBackend::Postgres(pg) => sql::query_as(
-                "SELECT operation_id, machine_id, provider_id, account_id, source_session_id, \
-                        native_conversation_id, state, attempts, last_detail, \
-                        next_attempt_at_ms, created_at_ms, updated_at_ms \
-                 FROM (SELECT *, ROW_NUMBER() OVER (\
-                           PARTITION BY machine_id, provider_id, account_id \
-                           ORDER BY next_attempt_at_ms, created_at_ms, operation_id) AS turn \
-                       FROM native_conversation_purges \
-                       WHERE state IN ('pending', 'deferred', 'purging') \
-                         AND next_attempt_at_ms <= $1) AS due \
-                 ORDER BY turn, next_attempt_at_ms, created_at_ms, operation_id \
-                 LIMIT $2",
-            )
-            .bind(now_ms)
-            .bind(limit)
-            .fetch_all(&pg.pool)
-            .await
-            .context("list due PG native_conversation_purges")?,
-            StorageBackend::Sqlite(db) => sql::query_as(
+        let rows: Vec<PurgeTuple> = {
+            let db = self.sqlite();
+            sql::query_as(
                 "SELECT operation_id, machine_id, provider_id, account_id, source_session_id, \
                         native_conversation_id, state, attempts, last_detail, \
                         next_attempt_at_ms, created_at_ms, updated_at_ms \
@@ -426,7 +395,7 @@ impl Store {
             .bind(limit)
             .fetch_all(&db.pool)
             .await
-            .context("list due SQLite native_conversation_purges")?,
+            .context("list due SQLite native_conversation_purges")?
         };
         Ok(rows.into_iter().map(tuple_to_record).collect())
     }
@@ -443,31 +412,18 @@ impl Store {
         source_session_id: &str,
         native_conversation_id: &str,
     ) -> Result<NativeConversationReferenceState> {
-        match &self.backend {
-            StorageBackend::Postgres(pg) => {
-                let mut tx = sql::begin(&pg.pool).await?;
-                queries::check_references_pg_tx(
-                    &mut tx,
-                    machine_id,
-                    provider_id,
-                    account_id,
-                    source_session_id,
-                    native_conversation_id,
-                )
-                .await
-            }
-            StorageBackend::Sqlite(db) => {
-                let target = children::Target {
-                    machine: machine_id.to_owned(),
-                    provider: provider_id.to_owned(),
-                    account: account_id.to_owned(),
-                    conversation: native_conversation_id.to_owned(),
-                };
-                let moved = self.moved_references(&target, source_session_id).await?;
-                let mut tx = sql::begin(&db.pool).await?;
-                queries::check_references_sqlite_tx(&mut tx, &target, source_session_id, &moved)
-                    .await
-            }
+        {
+            let db = self.sqlite();
+
+            let target = children::Target {
+                machine: machine_id.to_owned(),
+                provider: provider_id.to_owned(),
+                account: account_id.to_owned(),
+                conversation: native_conversation_id.to_owned(),
+            };
+            let moved = self.moved_references(&target, source_session_id).await?;
+            let mut tx = sql::begin(&db.pool).await?;
+            queries::check_references_sqlite_tx(&mut tx, &target, source_session_id, &moved).await
         }
     }
 
@@ -480,13 +436,10 @@ impl Store {
         now_ms: i64,
         lease_ms: i64,
     ) -> Result<NativeConversationPurgeClaim> {
-        match &self.backend {
-            StorageBackend::Postgres(pg) => {
-                queries::claim_pg(pg, operation_id, now_ms, lease_ms).await
-            }
-            StorageBackend::Sqlite(db) => {
-                queries::claim_with_ledger(self, db, operation_id, now_ms, lease_ms).await
-            }
+        {
+            let db = self.sqlite();
+
+            queries::claim_with_ledger(self, db, operation_id, now_ms, lease_ms).await
         }
     }
 
@@ -609,26 +562,9 @@ impl Store {
         // in `sessions` or `session_native_conversations`, so a later hard
         // delete cannot re-enqueue the same operation_id with attempts reset
         // to zero below a still-running Machine's attempt fence.
-        let rows = match &self.backend {
-            StorageBackend::Postgres(pg) => sql::query(
-                "DELETE FROM native_conversation_purges p \
-                 WHERE p.state = 'completed' AND p.updated_at_ms <= $1 \
-                   AND NOT EXISTS ( \
-                     SELECT 1 FROM session_native_conversations snc \
-                     WHERE snc.session_id = p.source_session_id \
-                       AND snc.native_conversation_id = p.native_conversation_id \
-                   ) \
-                   AND NOT EXISTS ( \
-                     SELECT 1 FROM sessions s \
-                     WHERE s.id = p.source_session_id \
-                   )",
-            )
-            .bind(cutoff)
-            .execute(&pg.pool)
-            .await
-            .context("prune PG completed native_conversation_purges")?
-            .rows_affected(),
-            StorageBackend::Sqlite(db) => sql::query(
+        let rows = {
+            let db = self.sqlite();
+            sql::query(
                 "DELETE FROM native_conversation_purges \
                  WHERE state = 'completed' AND updated_at_ms <= ?1 \
                    AND NOT EXISTS ( \
@@ -645,7 +581,7 @@ impl Store {
             .execute(&db.pool)
             .await
             .context("prune SQLite completed native_conversation_purges")?
-            .rows_affected(),
+            .rows_affected()
         };
         Ok(rows)
     }

@@ -1,0 +1,40 @@
+{
+  "component": "agent-api-views",
+  "prefix": "agent-views:",
+  "active": "b58806555db60fba072238b4c27bb280aab2c1adb78ed965afa53e26b0307682",
+  "previous": "b58806555db60fba072238b4c27bb280aab2c1adb78ed965afa53e26b0307682",
+  "baseline": "b58806555db60fba072238b4c27bb280aab2c1adb78ed965afa53e26b0307682",
+  "previousHost": "b58806555db60fba072238b4c27bb280aab2c1adb78ed965afa53e26b0307682",
+  "rows": [
+    {
+      "kind": "state",
+      "body": {
+        "text": "type SessionFacet={\"position\":\"number\",\"status\":\"string\"}\n// stream take 1..32, 8192 bytes"
+      }
+    },
+    {
+      "kind": "queued",
+      "body": {
+        "nowMs": 1,
+        "tag": "plan",
+        "catalog": [
+          {
+            "name": "session",
+            "links": [],
+            "facets": [
+              "stream"
+            ],
+            "facts": [],
+            "sections": []
+          }
+        ],
+        "query": {
+          "refs": [
+            "session:a"
+          ],
+          "source": "main"
+        }
+      }
+    }
+  ]
+}

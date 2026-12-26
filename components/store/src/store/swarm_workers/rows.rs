@@ -1,6 +1,6 @@
 use super::{
-    Back, Connection, CoreTables, CoreTx, Domain, Place, Result, StorageBackend, Store, Table,
-    Workers, WorkersView, ensure, ledger_format, recovery, sql,
+    Back, Connection, CoreTables, CoreTx, Domain, Place, Result, Store, Table, Workers,
+    WorkersView, ensure, ledger_format, recovery, sql,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -16,9 +16,7 @@ pub(super) const MAIN: [&str; 5] = [
 /// Only a host opening this dark domain needs the fallback for parents that
 /// do not exist in the restored file. Create it before installing guards.
 pub(super) async fn prepare(store: &Store) -> Result<()> {
-    let StorageBackend::Sqlite(db) = &store.backend else {
-        anyhow::bail!("workers require SQLite")
-    };
+    let db = store.sqlite();
     sql::query(
         "CREATE TABLE IF NOT EXISTS swarm_worker_cleanup(
         identity TEXT PRIMARY KEY, entry TEXT NOT NULL) STRICT",
@@ -151,9 +149,7 @@ impl Domain for Workers {
     }
 
     async fn read_main(store: &Store) -> Result<WorkersView> {
-        let StorageBackend::Sqlite(db) = &store.backend else {
-            anyhow::bail!("workers require SQLite")
-        };
+        let db = store.sqlite();
         let mut tx = sql::begin(&db.pool).await?;
         let rows = WorkersView {
             history: sql::query_scalar::<_, String>("SELECT entry FROM swarm_worker_history")

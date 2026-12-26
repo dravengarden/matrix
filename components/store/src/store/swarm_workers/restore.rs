@@ -1,8 +1,8 @@
 //! Shared restore choice and session purge. Never put prompts, reports,
 //! operation hashes or dispatch credentials into the operator's evidence.
 use super::{
-    Back, Connection, CoreTx, Result, Session, StorageBackend, Store, Workers, WorkersView,
-    history, recovery, rows, rules, sql,
+    Back, Connection, CoreTx, Result, Session, Store, Workers, WorkersView, history, recovery,
+    rows, rules, sql,
 };
 use crate::store::{Keep, ledger_place::Settle, session_lineage::purge_list::SessionRows};
 use serde_json::{Value, json};
@@ -140,9 +140,7 @@ impl SessionRows for Workers {
 
 impl Store {
     async fn worker_parents(&self) -> Result<BTreeSet<String>> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            anyhow::bail!("workers require SQLite")
-        };
+        let db = self.sqlite();
         let ids: Vec<String> = sql::query_scalar("SELECT id FROM sessions")
             .fetch_all(&db.pool)
             .await?;

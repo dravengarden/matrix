@@ -2,8 +2,6 @@
 //! commit together. Separate content/metadata clocks let moving a document
 //! coexist with writing it, while two writers never silently overwrite.
 
-#[cfg(test)]
-use super::StorageBackend;
 use super::Store;
 use crate::store::observed_sql as sql;
 use anyhow::{Result, bail};

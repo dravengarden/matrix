@@ -179,6 +179,7 @@ components/store/src/store/ledger_images/cas/movement/settlement.rs
 components/store/src/store/ledger_images/cas/tests.rs
 components/store/src/store/ledger_place.rs
 components/store/src/store/ledger_place/choice_tests.rs
+components/store/src/store/ledger_place/copy_tests.rs
 components/store/src/store/ledger_place/missing_tests.rs
 components/store/src/store/ledger_place/settle.rs
 components/store/src/store/ledger_place/together_back.rs
@@ -240,6 +241,8 @@ components/store/src/store/runtime_incidents/tests.rs
 components/store/src/store/runtime_incidents/with_rows.rs
 components/store/src/store/session_lineage/moved_purge.rs
 components/store/src/store/session_lineage/moved_purge/birth.rs
+components/store/src/store/session_lineage/moved_purge/kept.rs
+components/store/src/store/session_lineage/moved_purge/older.rs
 components/store/src/store/session_lineage/moved_purge_tests.rs
 components/store/src/store/session_lineage/purge_list.rs
 components/store/src/store/session_lineage/purge_list/reached.rs

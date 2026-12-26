@@ -95,7 +95,6 @@ impl Store {
     }
 }
 
-/// Like `hold_live_pg`. The transaction has the write lock of the database.
 pub(in crate::store) async fn hold_live_sqlite(
     tx: &mut Transaction<'_, Sqlite>,
     owner: &str,

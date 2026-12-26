@@ -16,7 +16,7 @@ fn baseline() -> &'static str {
 
 impl PasskeyStorage {
     pub async fn validate_adoption(backend: &NamespaceBackend) -> Result<()> {
-        let pool = Self::sqlite_pool(backend)?;
+        let pool = Self::sqlite_pool(backend);
         Self::validate_ledger(pool).await?;
         let sql = "SELECT COUNT(*) FROM _cowboy_import WHERE name = $1";
         let count: i64 = sqlx::query_scalar(sql)
@@ -47,7 +47,7 @@ impl PasskeyStorage {
         checkpoint: &impl Fn(crate::store::HandoffPoint) -> Result<()>,
     ) -> Result<Self> {
         // Reserve the single writer before reading schema or receipts.
-        let pool = Self::sqlite_pool(&backend)?;
+        let pool = Self::sqlite_pool(&backend);
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
         let tables: Vec<String> = sqlx::query_scalar(
             "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",

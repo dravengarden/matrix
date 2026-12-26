@@ -17,12 +17,12 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, bail, ensure};
-use rusqlite::{OptionalExtension as _, params};
+use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::task::spawn_blocking;
 
-use super::{StorageBackend, Store, purge_list, worktree_deletions::Worktree};
+use super::{Store, purge_list, worktree_deletions::Worktree};
 #[cfg(any(test, feature = "test-support"))]
 use crate::store::preferences::faults;
 use crate::{
@@ -42,6 +42,7 @@ pub(super) mod birth;
 #[cfg(any(test, feature = "test-support"))]
 pub mod fixtures;
 mod found;
+mod kept;
 mod older;
 
 /// The format of the rest of a session's state, with the notes of purges: an older release
@@ -226,10 +227,27 @@ fn note(tx: &Tx<'_>, purge: &Decided, rest: Option<&Rest>, at_ms: i64) -> Result
             at_ms
         ],
     )?;
-    session_rows::forget(&tx.of::<SessionTables>(), id)?;
-    forget_state(&tx.of::<SessionTables>(), id)?;
-    birth::forget(tx, id)?;
-    purge_list::forget(tx, id)
+    overwriting(tx, || {
+        session_rows::forget(&tx.of::<SessionTables>(), id)?;
+        forget_state(&tx.of::<SessionTables>(), id)?;
+        birth::forget(tx, id)?;
+        purge_list::forget(tx, id)
+    })
+}
+
+/// Overwrite in the ledger what `delete` takes out of it. Without this the text stays in the
+/// file until its pages are used again. The setting is that of the connection.
+fn overwriting<T>(tx: &Tx<'_>, delete: impl FnOnce() -> Result<T>) -> Result<T> {
+    let set = |on: i64| {
+        tx.query_row(&format!("PRAGMA secure_delete={on}"), [], |row| {
+            row.get::<_, i64>(0)
+        })
+    };
+    let before: i64 = tx.query_row("PRAGMA secure_delete", [], |row| row.get(0))?;
+    ensure!(set(1)? == 1, "the ledger would keep the text");
+    let done = delete();
+    set(before)?;
+    done
 }
 
 /// The rest of its state, once a release makes these tables.
@@ -355,9 +373,7 @@ impl Store {
         retention_days: i64,
         at_rest: impl FnOnce(&Tx<'_>, u64) -> Result<i64> + Send + 'static,
     ) -> Result<bool> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            bail!("only a SQLite Store has a ledger")
-        };
+        let db = self.sqlite();
         ensure!(
             self.every_session_held().is_none(),
             "all sessions are held, so none is purged"
@@ -474,9 +490,7 @@ impl Store {
     }
 
     async fn go_on(&self, ledger: &Ledger, purge: &Decided) -> Result<()> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            bail!("only a SQLite Store has a ledger")
-        };
+        let db = self.sqlite();
         let now_ms = chrono::Utc::now().timestamp_millis();
         let mut tx = sql::begin(&db.pool).await?;
         let found = left(&mut tx, purge).await?;
@@ -522,9 +536,7 @@ impl Store {
     /// The decision that this main Store has carried out, if it has nothing else of the
     /// session. An older ledger does not know it.
     pub(in crate::store) async fn purged_here(&self, session: &str) -> Result<Option<String>> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            return Ok(None);
-        };
+        let db = self.sqlite();
         let receipt: Option<String> = sql::query_scalar(
             "SELECT value FROM settings WHERE key=$1 \
              AND NOT EXISTS(SELECT 1 FROM sessions WHERE id=$2)",
@@ -567,7 +579,8 @@ impl Store {
             };
             note(tx, &purge, None, now_ms)?;
             let keep = "UPDATE core_purge_sessions SET unread=? WHERE session_id=?";
-            tx.execute(keep, params![unread.to_string(), purge.session])?;
+            let unread = (!unread.is_null()).then(|| unread.to_string());
+            tx.execute(keep, params![unread, purge.session])?;
             if let Some(generation) = owned {
                 session_rows::disown(&tx.of::<SessionTables>(), &purge.session, generation)?;
             }
@@ -575,24 +588,6 @@ impl Store {
         };
         let done = ledger.core::<PurgeTables, _>(WriteClass::Control, commit);
         done.await.context("note a purge in an older ledger")
-    }
-
-    /// What nobody had read when [`Self::purge_again`] ended the session.
-    pub(in crate::store) async fn unread_at_purge(
-        &self,
-        ledger: &Ledger,
-        session: &str,
-    ) -> Result<Value> {
-        let session = session.to_owned();
-        let unread = read(ledger, move |db| {
-            let query = "SELECT unread FROM core_purge_sessions WHERE session_id=?";
-            let unread = db
-                .query_row(query, [session], |row| row.get(0))
-                .optional()?;
-            Ok(unread.flatten())
-        });
-        let unread: Option<String> = unread.await?;
-        unread.map_or(Ok(Value::Null), |unread| Ok(serde_json::from_str(&unread)?))
     }
 
     /// A person says that a session stays deleted, although this main Store is another
@@ -609,9 +604,7 @@ impl Store {
         session: &str,
         note: (&str, &Value),
     ) -> Result<()> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            bail!("only a SQLite Store has a ledger")
-        };
+        let db = self.sqlite();
         let purge = read(ledger, purged).await?.remove(session);
         let purge = purge.context("the ledger has not deleted this session for good")?;
         let now_ms = chrono::Utc::now().timestamp_millis();

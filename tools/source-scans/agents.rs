@@ -56,7 +56,6 @@ fn only_these_files_name_the_catalog_tables() {
             // The reads outside a change, but for those named here.
             "store/agents/source.rs",
             "store/agents/stable.rs",
-            "store/copy.rs",
             // The target of a binding.
             "store/p10_management/profiles.rs",
             "store/p10_management/tests.rs",
@@ -71,6 +70,7 @@ fn only_these_files_name_the_catalog_tables() {
             "store/quota_admission/tests.rs",
             // The revision that a new session is bound to.
             "store/session_agents.rs",
+            "store/storage_contract_tests/binding_readers.rs",
             // The agent that a shortlist or a tool grant is for.
             "store/supply.rs",
             // Checks that Main has each shortlisted agent revision before a Supply restore choice.

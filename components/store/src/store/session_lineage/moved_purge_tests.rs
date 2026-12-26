@@ -14,7 +14,7 @@ use crate::{
     ledger_format::LedgerState,
     store::{
         by_session::{Places, model_tests::NoteTables},
-        ledger_place::model_tests::ModelTables,
+        ledger_place::{model_tests::ModelTables, write_copy},
         library::{documents, rows::LibraryTables},
         preferences::faults::KILL_AT,
         session_lineage::worktree_deletions::Evidence,
@@ -100,9 +100,7 @@ async fn start(dir: &Path) -> Store {
 
 /// The process ends. Its files may be replaced after that.
 async fn stop(store: Store) {
-    let StorageBackend::Sqlite(db) = &store.backend else {
-        panic!("SQLite")
-    };
+    let db = store.sqlite();
     db.pool.close().await;
 }
 
@@ -178,9 +176,7 @@ async fn seed(dir: &Path) {
         // A binding of an earlier time.
         let native = "INSERT INTO session_native_conversations\
              (session_id,native_conversation_id,created_at_ms,agent_no) VALUES($1,$2,1,1)";
-        let StorageBackend::Sqlite(db) = &store.backend else {
-            panic!("SQLite")
-        };
+        let db = store.sqlite();
         sql::query(native)
             .bind(id)
             .bind(uuid('9'))
@@ -859,9 +855,12 @@ async fn open_work_in_an_older_ledger_does_not_keep_a_purged_session() {
             assert_eq!(texts.map(|it| &it["payload"]["text"]), ["e1", "e3"]);
         } else {
             let from = format!("session:{OTHER}");
-            let of = |id: i64| json!({"of": from, "payload": {"text": format!("hello {id}")}});
-            assert_eq!(unread["messages"], json!([of(1), of(2)]));
-            assert_eq!(unread["sent"], json!([of(3)]));
+            let of = |id: i64, from: &str, to: &str| {
+                let (from, to) = (format!("session:{from}"), format!("session:{to}"));
+                json!({"from": from, "to": to, "payload": {"text": format!("hello {id}")}})
+            };
+            let all = [of(1, OTHER, S), of(2, OTHER, S), of(3, S, OTHER)];
+            assert_eq!(unread["messages"], json!(all));
             // Its sender hears that nobody took them, and gets nothing of the session.
             let told = "SELECT recipient, CAST(payload AS TEXT) FROM deliveries \
                         WHERE kind='message' ORDER BY id";
@@ -919,6 +918,170 @@ async fn a_draft_on_its_way_in_an_older_ledger_shows_in_the_trash() {
         assert_eq!(shown.unwrap().unwrap().body, "the text");
         assert!(open.read(documents::transfers).unwrap().is_empty());
     }
+}
+
+/// A purge was a wish for permanent deletion. So nothing hides what is kept in spite of
+/// it, nothing removes it by itself, and a person can really remove it.
+#[tokio::test(flavor = "multi_thread")]
+async fn kept_texts_of_a_purged_session_go_only_by_the_word_of_a_person() {
+    const TEXT: &str = "a very rare sentence";
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let open_work = format!(
+        r#"UPDATE core_session_items SET body='{{"text":"{TEXT}"}}' WHERE session_id='{S}'"#
+    );
+    older_ledger(dir, &open_work).await;
+    let (store, open) = (start(dir).await, ledger(dir).await);
+    let before = store.show_held_session(&open, S).await.unwrap();
+    assert!(before["unread"]["items"][0].to_string().contains(TEXT));
+    assert!(store.kept_texts(&open).await.unwrap().is_empty());
+    stop(store).await;
+    drop(open);
+    settle_deleted(dir).await;
+
+    let now = chrono::Utc::now().timestamp_millis();
+    let copy = |home: &Path| {
+        let copy = json!({"at_ms": now, "main": [[S, TEXT], [OTHER, "stays"]]});
+        write_copy(home, "x", copy).unwrap()
+    };
+    let by = json!("person");
+    for failing in [true, false] {
+        let (store, open) = (start(dir).await, ledger(dir).await);
+        store.connect_by_session(&open, &state(dir));
+        store.forget_purged_session_rows().await.unwrap();
+        let kept = store.kept_texts(&open).await.unwrap();
+        assert_eq!(kept.keys().collect::<Vec<_>>(), [S]);
+        assert_eq!(kept[S].texts, 1);
+        assert_eq!(kept[S].notes, [before["unread"].clone()]);
+        let file = copy(&state(dir));
+        for (session, texts) in [(S, 0), (S, 2), (OTHER, 0), (OTHER, 1)] {
+            let wrong = store.remove_kept_texts(&open, session, texts, &by).await;
+            assert!(wrong.is_err(), "{session} {texts}");
+        }
+        assert_eq!(store.kept_texts(&open).await.unwrap(), kept);
+        let removal = store.remove_kept_texts(&open, S, 1, &by);
+        if failing {
+            let point = "after the ledger forgot kept texts";
+            assert!(faults::failing_at(point, removal).await.is_err());
+            std::fs::remove_file(file).unwrap();
+        } else {
+            let answer = removal.await.unwrap();
+            assert!(answer.contains("log files") && answer.contains("backups"));
+            let left = std::fs::read_to_string(file).unwrap();
+            assert!(!left.contains(TEXT) && left.contains("stays"));
+            assert!(store.kept_texts(&open).await.unwrap().is_empty());
+        }
+        stop(store).await;
+        drop(open);
+    }
+    // The decision itself stays, and so nobody asks again.
+    let decision = decision(dir);
+    assert_eq!(decision["kept"], "deleted");
+    assert_eq!(decision["unread"]["by"], "person");
+    drop(ledger(dir).await);
+    let text = TEXT.as_bytes();
+    for file in ["main.sqlite", "home/home.sqlite3"] {
+        for end in ["", "-wal"] {
+            let bytes = std::fs::read(dir.join(format!("{file}{end}"))).unwrap_or_default();
+            assert_eq!(
+                bytes.is_empty(),
+                !end.is_empty(),
+                "{file}{end}: all was closed"
+            );
+            assert!(
+                !bytes.windows(text.len()).any(|at| at == text),
+                "{file}{end}"
+            );
+        }
+    }
+    let (store, open) = (start(dir).await, ledger(dir).await);
+    let left = store.left_out_sessions().await.unwrap();
+    assert_eq!(left.keys().collect::<Vec<_>>(), [OTHER]);
+    let unread = "SELECT session_id, unread IS NULL FROM core_purge_sessions";
+    let unread: (String, bool) = open
+        .read(|db| Ok(db.query_row(unread, [], |row| Ok((row.get(0)?, row.get(1)?)))?))
+        .unwrap();
+    assert_eq!(unread, (S.to_owned(), true));
+}
+
+/// The answer to the person says what the removal does not reach: here a sender has its
+/// message again. The text of an effect is gone from the file.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_answer_of_a_removal_names_what_it_does_not_reach() {
+    let (effect, message) = ("text of an effect", "text of a message");
+    // Long enough for pages of its own. A short one is written over by chance.
+    let long = format!("{effect} ").repeat(2_000);
+    let open_work = format!(
+        r#"INSERT INTO actor_components VALUES('session:{S}','matrix.session');
+           INSERT INTO log(receipt,actor,revision,state) VALUES(901,'session:{S}',7,x'');
+           INSERT INTO log(receipt,actor,revision,state) VALUES(902,'session:{OTHER}',7,x'');
+           INSERT INTO budget VALUES(1,2,0);
+           INSERT INTO effects(effect_id,receipt,class,payload,day,cost)
+               VALUES('e1',901,1,CAST('{{"kind":"prompt","text":"{long}"}}' AS BLOB),1,2);
+           INSERT INTO deliveries(epoch,kind,receipt,recipient,payload,at_ms,due_at_ms,parked)
+               SELECT epoch,'message',902,'session:{S}',
+                   CAST('{{"text":"{message}"}}' AS BLOB),0,0,0 FROM home;"#
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    older_ledger(dir, &open_work).await;
+    settle_deleted(dir).await;
+    let (store, open) = (start(dir).await, ledger(dir).await);
+    store.connect_by_session(&open, &state(dir));
+    let kept = store.kept_texts(&open).await.unwrap().remove(S).unwrap();
+    let shown = json!(kept.notes).to_string();
+    assert!(shown.contains(effect) && shown.contains(message), "{shown}");
+    let by = json!("person");
+    let removal = store.remove_kept_texts(&open, S, kept.texts, &by);
+    let answer = removal.await.unwrap();
+    for place in ["a sender", "clean-up", "log files", "backups"] {
+        assert!(answer.contains(place), "{answer}");
+    }
+    stop(store).await;
+    drop(open);
+    drop(ledger(dir).await);
+    let has = |file: &str, text: &str| {
+        let bytes = std::fs::read(dir.join(file)).unwrap();
+        bytes.windows(text.len()).any(|at| at == text.as_bytes())
+    };
+    for text in [effect, message] {
+        assert!(!has("main.sqlite", text), "{text}");
+    }
+    assert!(!has("home/home.sqlite3", effect), "it is overwritten");
+    assert!(has("home/home.sqlite3", message), "its sender has it");
+}
+
+/// A damaged note hides nothing of the other sessions, and stops only the removal of its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unreadable_note_hides_only_its_own_texts() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let body =
+        format!(r#"UPDATE core_session_items SET body='{{"text":"one"}}' WHERE session_id='{S}'"#);
+    older_ledger(dir, &body).await;
+    settle_deleted(dir).await;
+    // The table takes only JSON, but this is a number that nothing here can read.
+    let damaged = format!(
+        "INSERT INTO settings(key, value, updated_at_ms) \
+         VALUES('session_ledger:decision:{OTHER}:1', '{{\"unread\":1e999}}', 1)"
+    );
+    main_db(dir).execute(&damaged, []).unwrap();
+    let (store, open) = (start(dir).await, ledger(dir).await);
+    let by = json!("person");
+    let early = store.remove_kept_texts(&open, S, 1, &by).await;
+    let early = early.unwrap_err().to_string();
+    assert!(early.contains("cannot be reached"), "{early}");
+    store.connect_by_session(&open, &state(dir));
+    let kept = store.kept_texts(&open).await.unwrap();
+    assert_eq!(kept.keys().collect::<Vec<_>>(), [OTHER, S]);
+    assert!(kept[S].unreadable.is_empty() && kept[S].texts == 1);
+    assert!(kept[OTHER].unreadable[0].starts_with("session_ledger:decision:"));
+    let refused = store.remove_kept_texts(&open, OTHER, 0, &by).await;
+    assert!(refused.unwrap_err().to_string().contains("cannot be read"));
+    store.remove_kept_texts(&open, S, 1, &by).await.unwrap();
+    let kept = store.kept_texts(&open).await.unwrap();
+    assert_eq!(kept.keys().collect::<Vec<_>>(), [OTHER]);
+    stop(store).await;
 }
 
 /// What the main Store keeps of the word of a person.

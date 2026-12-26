@@ -2,7 +2,7 @@
 //! dealt with, in the Home ledger. Core writes them itself, each change in one commit.
 use std::sync::Arc;
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result};
 use rusqlite::{OptionalExtension as _, Params, Row as Found, params};
 
 use super::{
@@ -18,7 +18,7 @@ use crate::{
     ledger_format,
     provider_account::AccountFenceAction,
     store::{
-        StorageBackend, Store,
+        Store,
         ledger_place::{Domain, Home, Place},
         observed_sql as sql,
     },
@@ -227,9 +227,7 @@ impl Domain for HoldTables {
     }
 
     async fn read_main(store: &Store) -> Result<Rows> {
-        let StorageBackend::Sqlite(db) = &store.backend else {
-            bail!("the ledger takes holds only from SQLite")
-        };
+        let db = store.sqlite();
         // One transaction, so that a hold and its fences are of the same commit.
         let mut tx = sql::begin(&db.pool).await?;
         let controls =

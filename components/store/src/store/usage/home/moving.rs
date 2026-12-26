@@ -36,9 +36,7 @@ impl Store {
 
     /// Resolve both copies before opening any usage reader. No fallback on uncertainty.
     pub(super) async fn locate_usage(&self, home: &Path, ledger: &Ledger) -> Result<DomainPlace> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            bail!("usage requires SQLite")
-        };
+        let db = self.sqlite();
         *db.usage.write() = Access::Closed;
 
         let result = self.resolve_usage(home, ledger).await;
@@ -66,9 +64,7 @@ impl Store {
     }
 
     async fn open_usage_access(&self, home: &Path, place: DomainPlace) -> Result<()> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            bail!("usage requires SQLite")
-        };
+        let db = self.sqlite();
         let access = if place == DomainPlace::Home {
             let mark = self.moved_mark::<Usage>().await?.context("no usage mark")?;
             let generation = mark.strip_prefix("moved:").context("invalid usage mark")?;
@@ -92,9 +88,7 @@ impl Store {
         if self.locate_usage(home, ledger).await? == DomainPlace::Home {
             return Ok(());
         }
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            bail!("usage requires SQLite")
-        };
+        let db = self.sqlite();
         self.machines_for_usage(ledger).await?;
         ledger_place::may_move::<Usage>(floor, writes)?;
         *db.usage.write() = Access::Closed;
@@ -109,9 +103,7 @@ impl Store {
             return Ok(());
         }
         let returning = self.go_back::<Usage>().await?;
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            bail!("usage requires SQLite")
-        };
+        let db = self.sqlite();
         *db.usage.write() = Access::Closed;
         let result = self
             .return_together(
@@ -185,9 +177,7 @@ impl Store {
         ledger: Option<&Ledger>,
         floor: Option<&Path>,
     ) {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            return;
-        };
+        let db = self.sqlite();
         *db.usage.write() = Access::Closed;
         let start = async {
             if ledger.is_none() {

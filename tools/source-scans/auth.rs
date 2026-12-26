@@ -1,15 +1,9 @@
-const ALLOWED: [&str; 29] = [
+const ALLOWED: [&str; 21] = [
     // Core passkeys, their own source.
     "components/store/src/core_passkeys.rs",
     // The move into a file of its own.
     "components/store/src/store/auth/file.rs",
     "components/store/src/store/auth/place.rs",
-    "components/store/src/store/auth/postgres/clients.rs",
-    "components/store/src/store/auth/postgres/devices.rs",
-    "components/store/src/store/auth/postgres/passkeys.rs",
-    "components/store/src/store/auth/postgres/sessions.rs",
-    "components/store/src/store/auth/postgres/tokens.rs",
-    "components/store/src/store/auth/postgres/users.rs",
     "components/store/src/store/auth/sqlite/clients.rs",
     "components/store/src/store/auth/sqlite/devices.rs",
     "components/store/src/store/auth/sqlite/passkeys.rs",
@@ -22,8 +16,6 @@ const ALLOWED: [&str; 29] = [
     "components/store/src/store/browser_devices.rs",
     "components/store/src/store/cardea_operations.rs",
     "components/store/src/store/cardea_v4.rs",
-    // The copy from PostgreSQL to SQLite.
-    "components/store/src/store/copy.rs",
     "components/store/src/store/core_security.rs",
     // A passkey proof raises the sign-in in one transaction.
     "components/store/src/store/passkey_step_up.rs",
@@ -32,7 +24,6 @@ const ALLOWED: [&str; 29] = [
     "components/store/src/store/portolan.rs",
     "components/store/src/store/push_subscriptions.rs",
     // Join a session with the name of its owner.
-    "components/store/src/store/restore.rs",
     // Names of the tables only. The move of a session leaves them alone.
     "components/store/src/store/session_export.rs",
     "components/store/src/store/sqlite/startup/index_reads.rs",

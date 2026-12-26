@@ -263,8 +263,8 @@ keys, owner isolation and lossless store copy. No registry rewrite or
 automatic population occurs. Existing closed records remain decodable
 by the predecessor.
 
-- Verified-by: test:components/store/src/store/copy.rs::copy_contract_covers_the_complete_migrated_schema
-- Verified-by: test:components/store/src/store/copy.rs::reader_floor_preserves_binding_rows
+- Verified-by: test:components/store/src/store/storage_contract_tests/schema.rs::copy_contract_covers_the_complete_migrated_schema
+- Verified-by: test:components/store/src/store/storage_contract_tests/binding_readers.rs::reader_floor_preserves_binding_rows
 
 ### req-kymd04: Durable Cardea replay and effect admission
 

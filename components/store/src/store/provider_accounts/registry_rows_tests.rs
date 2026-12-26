@@ -53,9 +53,9 @@ macro_rules! in_one_transaction {
 }
 
 async fn contract(store: &Store) {
-    match &store.backend {
-        StorageBackend::Postgres(db) => in_one_transaction!(db),
-        StorageBackend::Sqlite(db) => in_one_transaction!(db),
+    {
+        let db = store.sqlite();
+        in_one_transaction!(db);
     }
     let stored = store.account_registry(OWNER).await.unwrap().unwrap();
     assert_eq!(
@@ -82,51 +82,4 @@ async fn opened(url: &str) -> (Store, tempfile::TempDir) {
 async fn sqlite_registry_rows() {
     let (store, _root) = opened("sqlite::memory:").await;
     contract(&store).await;
-}
-
-/// The two reads that lock really keep others out until the transaction ends.
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_registry_rows() {
-    let (_, url) = std::env::vars()
-        .find(|(key, _)| key.ends_with("_TEST_POSTGRES_URL"))
-        .expect("the PostgreSQL gate names an isolated empty database");
-    let (store, _root) = opened(&url).await;
-    contract(&store).await;
-    let StorageBackend::Postgres(db) = &store.backend else {
-        panic!("not PostgreSQL");
-    };
-    for how in ["lock", "open", "lock at", "read for change", "read"] {
-        let mut first = sql::begin(&db.pool).await.unwrap();
-        match how {
-            "lock" => assert!(first.lock_registry(OWNER).await.unwrap()),
-            "open" => first.open_registry(OWNER).await.unwrap(),
-            "lock at" => assert!(first.lock_registry_at(OWNER, 4).await.unwrap().is_some()),
-            "read for change" => {
-                assert!(
-                    first
-                        .registry_row_for_change(OWNER)
-                        .await
-                        .unwrap()
-                        .is_some()
-                );
-            }
-            _ => assert!(first.registry_row(OWNER).await.unwrap().is_some()),
-        }
-        let mut second = sql::begin(&db.pool).await.unwrap();
-        sql::query("SET LOCAL lock_timeout='200ms'")
-            .execute(&mut *second)
-            .await
-            .unwrap();
-        // Another owner is free, and a plain read never waits.
-        assert!(second.lock_registry(OTHER).await.unwrap(), "{how}");
-        assert!(second.registry_row(OWNER).await.unwrap().is_some(), "{how}");
-        assert_eq!(
-            second.lock_registry(OWNER).await.is_ok(),
-            how == "read",
-            "{how}"
-        );
-        second.rollback().await.unwrap();
-        first.rollback().await.unwrap();
-    }
 }

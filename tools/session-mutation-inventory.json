@@ -94,12 +94,8 @@
     "call:delete_session": 4,
     "call:mark_subagent_failed_confirmed": 1,
     "call:mark_subagent_stopping": 2,
-    "call:mark_workflow_target_cleanup_confirmed": 1,
-    "call:mark_workflows_cancelling_for_account": 1,
     "call:record_provider_account_agent_stop": 1,
-    "call:set_closing": 2,
-    "call:settle_workflow_terminal": 1,
-    "call:update_workflow_agent_cleanup_flags": 1
+    "call:set_closing": 2
   },
   "components/server-accounts/src/server/provider_accounts/revocation/native.rs": {
     "call:record_native_logout_completion": 1
@@ -1338,7 +1334,6 @@
   "components/server-runtime/src/server/subagents.rs": {
     "call:admit_subagent_start": 1,
     "call:admit_subagent_turn": 1,
-    "call:clear_all_notice_claims": 1,
     "call:mark_all_subagents_stopping_for_parent": 2,
     "call:mark_call_notice_unknown": 1,
     "call:mark_subagent_running": 1,
@@ -1346,14 +1341,10 @@
     "call:push": 1,
     "call:set_config_preference": 1,
     "call:set_setting": 1,
-    "call:set_subagent_identity": 1,
     "call:set_swarm_identity": 1,
     "call:stop_target": 2,
     "call:submit_automatic": 3,
-    "call:upsert_subagent_definition": 1,
-    "call:withdraw_queued_by_cmid": 1,
-    "call:withdraw_subagent_notices_up_to": 1,
-    "ordering:pending_commit_lock": 2,
+    "ordering:pending_commit_lock": 1,
     "ordering:sessions": 1,
     "setting:SESSION_CONTEXT_PREFIX": 1
   },
@@ -1410,55 +1401,6 @@
   "components/server-runtime/src/server/usage_api.rs": {
     "call:delete_provider_reset": 1,
     "call:upsert_provider_reset": 1
-  },
-  "components/server-runtime/src/server/workflow_actor.rs": {
-    "call:admit_agent": 1,
-    "call:admit_turn": 1,
-    "call:cancel_rpc": 1,
-    "call:release_lost": 1
-  },
-  "components/server-runtime/src/server/workflows.rs": {
-    "call:admit_workflow": 1,
-    "call:mark_call_notice_unknown": 1,
-    "call:mark_workflow_cancelling": 4,
-    "call:mark_workflow_running": 1,
-    "call:mark_workflow_target_cleanup_confirmed": 2,
-    "call:mark_workflows_cancelling_for_account": 1,
-    "call:mark_workflows_cancelling_for_parent": 3,
-    "call:release_sync_wait_and_enqueue": 1,
-    "call:settle_workflow_terminal": 6,
-    "call:submit_automatic": 1,
-    "ordering:pending_commit_lock": 1
-  },
-  "components/server-runtime/src/server/workflows/reconcile.rs": {
-    "call:mark_workflow_cancelling": 1,
-    "call:mark_workflow_target_cleanup_confirmed": 1,
-    "call:mark_workflow_target_purged": 1,
-    "call:settle_workflow_terminal": 1
-  },
-  "components/server-runtime/src/server/workflows/rpc.rs": {
-    "call:admit_workflow_agent_run": 1,
-    "call:admit_workflow_agent_turn": 1,
-    "call:cancel_workflow_rpc": 1,
-    "call:mark_workflow_agent_running": 1,
-    "call:record_workflow_agent_finish": 1,
-    "call:record_workflow_event": 1,
-    "call:settle_workflow_agent_turn_end": 3,
-    "call:settle_workflow_rpc_failure": 2
-  },
-  "components/server-runtime/src/server/workflows/spawn.rs": {
-    "call:delete_session": 3,
-    "call:put_setting": 2,
-    "call:record_workflow_agent_dispatch": 1,
-    "call:set_closing": 2,
-    "call:set_config_preference": 1,
-    "call:set_setting": 1,
-    "call:set_workflow_agent_identity": 2,
-    "call:update_workflow_agent_cleanup_flags": 1,
-    "ordering:sessions": 1,
-    "setting:SESSION_CONTEXT_PREFIX": 1,
-    "setting:SESSION_WORKFLOW_AGENT_IDENTITY_PREFIX": 1,
-    "setting:SESSION_WORKFLOW_AGENT_POLICY_PREFIX": 1
   },
   "components/server-runtime/src/server/workspace_preparation.rs": {
     "call:set_status": 2,
@@ -1664,21 +1606,12 @@
   },
   "components/store/src/store.rs": {
     "call:clear_conversation": 1,
-    "call:insert_session_idempotent": 1,
-    "call:insert_session_idempotent_with_enrollment": 1,
     "call:mark_session_dirty": 1,
     "call:note_rows_for_notices": 1,
-    "call:project_events_pg": 2,
-    "call:put_fork_setting_pg": 1,
-    "call:remove_session_opt_in_pg": 1,
     "call:set_sessions_trashed_with_cascade": 1,
     "call:update_pending_with_notice_ops": 1,
     "call:upsert_event_batch_with_anchors": 1,
-    "call:upsert_event_row_pg": 1,
-    "call:write_ready_facts": 1,
-    "setting:SESSION_FORK_PREFIX": 2,
-    "sql:insert_into:settings": 2,
-    "sql:update:sessions": 10
+    "call:write_ready_facts": 1
   },
   "components/store/src/store/account_controls.rs": {
     "sql:delete_from:provider_account_restores": 1,
@@ -1942,11 +1875,6 @@
     "main:update:sessions:SqliteStorage::prepare_colocated_binding:0084b98f58563369": 1,
     "main:update:sessions:SqliteStorage::prepare_colocated_binding:e4e5ea9f8171c0b9": 1
   },
-  "components/store/src/store/copy.rs": {
-    "call:begin_conn": 2,
-    "main:insert into:{table}:sqlite_insert_sql:4c99b062ce5fc719": 1,
-    "main:delete from:{}:copy_snapshot:b403f546250bce6e": 1
-  },
   "components/store/src/store/creation_receipts.rs": {
     "call:cancel_session_policy": 1,
     "sql:insert_into:settings": 1,
@@ -2093,7 +2021,6 @@
   "components/store/src/store/eval_sources/pre_delete.rs": {
     "call:project_eval_session": 1,
     "call:project_missing_turns": 2,
-    "call:purge_deleted_pg": 1,
     "call:purge_deleted_sqlite": 1,
     "call:purge_orphaned_prompt_dispatches": 1,
     "call:release_fork_rows": 1,
@@ -2172,9 +2099,6 @@
     "sql:insert_into:settings": 1,
     "main:insert into:settings:Store::expect_ledger_images:f167edd1c4e303ca": 1
   },
-  "components/store/src/store/ledger_images/cas.rs": {
-    "call:put_bytes_for": 1
-  },
   "components/store/src/store/ledger_images/cas/movement.rs": {
     "call:close_domain": 1,
     "call:move_domain": 1,
@@ -2198,7 +2122,7 @@
     "main:delete from:agent_api_operations:Store::set_marks:5e7e3bc95cd49822": 1
   },
   "components/store/src/store/ledger_place/fences.rs": {
-    "call:set_moved_mark": 2,
+    "call:set_moved_mark": 1,
     "main:create trigger if not exists:{prefix}:guards:ebc07ed53c1c17c2": 1,
     "main:create trigger if not exists:{table}:moving:e61f4478807dca3f": 1
   },
@@ -2393,7 +2317,7 @@
     "main:update:prompt_dispatches:SqliteStorage::update_pending_with_notice_ops:4e5915bff4912c0b": 1
   },
   "components/store/src/store/managed_calls/notice_delivery/projection.rs": {
-    "sql:update:managed_call_notices": 2,
+    "sql:update:managed_call_notices": 1,
     "main:update:managed_call_notices:clear_calls_on_transcript_clear_sqlite:57be51fc37a660c0": 1,
     "main:update:managed_agent_calls:clear_calls_on_transcript_clear_sqlite:8e03a66ab91af8a5": 1,
     "main:update:{table}:project_events_fn!:ff1e6df7d5f69479": 1,
@@ -2403,13 +2327,6 @@
     "main:update:{table}:project_events_fn!:43dd00a38e5801e5": 1,
     "main:update:{table}:project_events_fn!:3085527946712835": 1,
     "main:update:{table}:project_events_fn!:03ad92f3a1dad5bd": 1,
-    "main:update:{table}:project_events_pg:f20abfc2e34f4a99": 1,
-    "main:update:{table}:project_events_pg:e742dd0ada174be3": 1,
-    "main:update:{table}:project_events_pg:2c26e2cbb195cc0d": 1,
-    "main:update:{table}:project_events_pg:b5b758068799824d": 1,
-    "main:update:{table}:project_events_pg:dc62ec80b3f73619": 1,
-    "main:update:{table}:project_events_pg:fc694e7ce73d6356": 1,
-    "main:update:{table}:project_events_pg:21030669fd97f3f0": 1,
     "main:update:{table}:project_events_sqlite:f20abfc2e34f4a99": 1,
     "main:update:{table}:project_events_sqlite:e742dd0ada174be3": 1,
     "main:update:{table}:project_events_sqlite:2c26e2cbb195cc0d": 1,
@@ -2446,20 +2363,18 @@
     "main:update:settings:run:912de015b5520570": 1
   },
   "components/store/src/store/native_conversation_purges/mod.rs": {
-    "call:claim_pg": 1,
     "call:claim_with_ledger": 1,
     "call:release_claim_to_pending": 1,
     "call:settle_completed": 1,
     "setting:SESSION_FORK_PREFIX": 2,
     "sql:delete_from:sessions": 1,
-    "main:delete from:native_conversation_purges:Store::prune_settled_native_conversation_purges:bcf25804c2cdfb28": 1,
     "main:delete from:native_conversation_purges:Store::prune_settled_native_conversation_purges:6cf6acd7e46bef0e": 1
   },
   "components/store/src/store/native_conversation_purges/writers.rs": {
-    "setting:SESSION_FORK_PREFIX": 3,
-    "sql:insert_into:session_native_conversations": 6,
-    "sql:insert_into:settings": 4,
-    "sql:update:session_agents": 2,
+    "setting:SESSION_FORK_PREFIX": 2,
+    "sql:insert_into:session_native_conversations": 3,
+    "sql:insert_into:settings": 2,
+    "sql:update:session_agents": 1,
     "main:insert into:native_conversation_purges:enqueue_one_and_rearm_sqlite:f4afbf38836a4cb0": 1,
     "main:update:native_conversation_purges:rearm_deferred_sqlite:7fa1f5918c68d901": 1,
     "main:insert into:session_native_conversations:track_agent_session_id_change_sqlite:15a1e99eb706ec79": 1,
@@ -2855,14 +2770,14 @@
     "main:update:provider_account_operations:Store::find_revoked_agents:db873be23f6152be": 1
   },
   "components/store/src/store/provider_reload.rs": {
-    "call:mark_reload_stop_attempted": 2,
-    "call:reload_provider_with_rollback": 3,
-    "call:rollback_provider_reload": 2,
+    "call:mark_reload_stop_attempted": 1,
+    "call:reload_provider_with_rollback": 2,
+    "call:rollback_provider_reload": 1,
     "setting:SESSION_PROVIDER_RELOAD_ROLLBACK_PREFIX": 1,
-    "sql:delete_from:settings": 2,
-    "sql:insert_into:settings": 2,
-    "sql:update:sessions": 4,
-    "sql:update:settings": 2,
+    "sql:delete_from:settings": 1,
+    "sql:insert_into:settings": 1,
+    "sql:update:sessions": 2,
+    "sql:update:settings": 1,
     "main:update:sessions:SqliteStorage::reload_provider_with_rollback:663bf9b26ef205a6": 1,
     "main:insert into:settings:SqliteStorage::reload_provider_with_rollback:70dfbb9a9e96a05b": 1,
     "main:update:settings:SqliteStorage::mark_reload_stop_attempted:a0b7003fd08f44c8": 1,
@@ -2973,8 +2888,6 @@
     "main:insert into:session_agents:projection_queries!:ef6ea51c4ad808a7": 2,
     "main:insert into:session_agent_segments:projection_queries!:98e0f5a060a0c01a": 2,
     "main:update:session_agents:projection_queries!:6b6be2a7316e0cc6": 2,
-    "main:update:session_agents:mirror_pg:ef0f30d1cb4b29ed": 1,
-    "main:delete from:session_policy_intents:mirror_pg:aed948f5273c3f11": 1,
     "main:update:session_agents:mirror_sqlite:ef0f30d1cb4b29ed": 1,
     "main:delete from:session_policy_intents:mirror_sqlite:aed948f5273c3f11": 1
   },
@@ -3031,17 +2944,6 @@
     "sql:insert_into:settings": 1,
     "main:insert into:session_purges:Store::stay_deleted:a6b20638e7b3dc90": 1,
     "main:insert into:settings:put_setting:40344ea10a043630": 1
-  },
-  "components/store/src/store/session_lineage/pg.rs": {
-    "call:enqueue_purged_session_scope_pg": 1,
-    "call:project_missing_for_session_pg": 1,
-    "call:purge_session_pins_pg": 1,
-    "sql:delete_from:prompt_dispatches": 1,
-    "sql:delete_from:session_lineage_edges": 3,
-    "sql:delete_from:session_turn_completions": 1,
-    "sql:delete_from:sessions": 1,
-    "sql:update:session_duplicate_receipts": 3,
-    "sql:update:session_lineage_edges": 3
   },
   "components/store/src/store/session_lineage/purge_list.rs": {
     "ordering:sessions": 3
@@ -3159,21 +3061,11 @@
     "main:delete from:settings:Store::actor_has_paused:11ba99d94d0dfede": 1
   },
   "components/store/src/store/session_metadata.rs": {
-    "call:apply_session_metadata_batch": 2,
-    "call:clear_calls_on_transcript_clear_pg": 1,
-    "call:clear_conversation_inner": 4,
-    "call:clear_on_transcript_clear_pg": 3,
-    "call:clear_transcript_projections_pg": 1,
-    "call:enqueue_released_on_clear_pg": 1,
+    "call:apply_session_metadata_batch": 1,
+    "call:clear_conversation_inner": 2,
     "call:finish_work_clears": 1,
-    "call:insert_session_idempotent_with_enrollment": 1,
-    "call:project_missing_for_session_pg": 1,
     "call:release_fork_rows": 1,
-    "call:update_session_usage": 2,
-    "sql:delete_from:events": 1,
-    "sql:insert_into:sessions": 1,
-    "sql:insert_into:settings": 1,
-    "sql:update:sessions": 4
+    "call:update_session_usage": 1
   },
   "components/store/src/store/session_pinned_docs.rs": {
     "call:create_or_update_pinned_doc_preview": 1
@@ -3186,7 +3078,7 @@
     "call:put_snapshot_tx": 3,
     "call:update_placement": 1,
     "call:update_presentation": 1,
-    "sql:delete_from:session_doc_snapshots": 3,
+    "sql:delete_from:session_doc_snapshots": 2,
     "sql:delete_from:session_pinned_docs": 4,
     "sql:insert_into:session_doc_snapshots": 1,
     "sql:insert_into:session_pinned_docs": 1,
@@ -3205,8 +3097,6 @@
     "main:update:session_pinned_docs:purge_sessions!:fafc0d2e7033d1c4": 1,
     "main:insert into:session_pinned_docs:SqliteStorage::save_doc_tx:98622494be3a8606": 1,
     "main:update:session_pinned_docs:SqliteStorage::save_doc_tx:41175ca0f7cd999f": 1,
-    "main:delete from:session_pinned_docs:purge_session_pins_pg:3590ef759c953d98": 1,
-    "main:update:session_pinned_docs:purge_session_pins_pg:4abb17dcfda47e43": 1,
     "main:delete from:session_pinned_docs:purge_session_pins_sqlite:3590ef759c953d98": 1,
     "main:update:session_pinned_docs:purge_session_pins_sqlite:4abb17dcfda47e43": 1
   },
@@ -3267,7 +3157,7 @@
   },
   "components/store/src/store/session_widgets.rs": {
     "sql:insert_into:session_widgets": 1,
-    "sql:update:session_widgets": 4,
+    "sql:update:session_widgets": 3,
     "main:insert into:session_widgets:Store::publish_session_widget:7a12030801baa0d9": 1,
     "main:update:session_widgets:Store::update_session_widget:73f47ebe977664fd": 1,
     "main:update:session_widgets:BEGIN_WRITE_SQLITE:22b2fa55f94f8de9": 1,
@@ -3293,16 +3183,14 @@
     "main:insert into:session_widget_interactions:Store::record_widget_interaction:8c64b8b5ad8e40e1": 1
   },
   "components/store/src/store/session_widgets/moving.rs": {
-    "call:close_lost": 1,
     "call:move_domain": 1,
     "call:move_widgets_as": 1,
     "ordering:sessions": 1
   },
   "components/store/src/store/session_widgets/moving/settle.rs": {
-    "call:close_lost": 1,
+    "sql:update:session_widget_interactions": 1,
     "main:update:session_widget_interactions:WidgetTables::change_main:a7c1ae489f70fbaf": 1,
-    "main:delete from:{table}:WidgetTables::clear:d682d1eaf2d7e902": 1,
-    "sql:update:session_widget_interactions": 1
+    "main:delete from:{table}:WidgetTables::clear:d682d1eaf2d7e902": 1
   },
   "components/store/src/store/session_widgets/order.rs": {
     "call:admit_widget_write": 1,
@@ -3334,16 +3222,11 @@
     "main:delete from:session_work_leases:Store::reset_work_leases:08f057ceca6e984a": 1
   },
   "components/store/src/store/small_homes/assignments.rs": {
-    "call:put_rows": 1,
     "sql:delete_from:session_experiment_assignments": 1,
     "main:delete from:session_experiment_assignments:Assignments::write_main:4b625e2543ae3b50": 1
   },
-  "components/store/src/store/small_homes/evidence.rs": {
-    "call:put_rows": 1,
-    "main:delete from:{fragment}:$domain::change_main:e364d98c2276eef8": 1,
-    "main:delete from:{name}:$domain::clear:ffa3434e8bf04529": 1
-  },
   "components/store/src/store/sqlite.rs": {
+    "call:record_occurrence_inserted": 1,
     "call:insert_session_idempotent": 1,
     "call:insert_session_idempotent_with_enrollment": 1,
     "call:put_fork_setting_sqlite": 1,
@@ -3383,7 +3266,7 @@
   },
   "components/store/src/store/sqlite/session_metadata.rs": {
     "call:clear_calls_on_transcript_clear_sqlite": 1,
-    "call:clear_on_transcript_clear_sqlite": 3,
+    "call:clear_on_transcript_clear_sqlite": 2,
     "call:clear_transcript_projections_sqlite": 1,
     "call:enqueue_released_on_clear_sqlite": 1,
     "call:insert_session_idempotent_with_enrollment": 1,
@@ -3443,7 +3326,6 @@
   "components/store/src/store/subagents/queries.rs": {
     "call:insert_subagent_start_tx": 1,
     "call:insert_subagent_turn_tx": 1,
-    "main:insert into:subagent_definitions:SqliteStorage::upsert_subagent_definition:6fa3abc3140e138b": 1,
     "main:insert into:subagent_sessions:SqliteStorage::insert_subagent_start_tx:43f6254bd02a7fba": 1,
     "main:insert into:subagent_turns:SqliteStorage::insert_subagent_start_tx:1106e0387ce11777": 1,
     "main:update:subagent_sessions:SqliteStorage::insert_subagent_turn_tx:8d6e4a9f3806876b": 1,
@@ -3459,8 +3341,7 @@
     "main:update:subagent_turns:SqliteStorage::confirm_subagent_killed:593b92caf809808f": 1,
     "main:update:subagent_notices:SqliteStorage::confirm_subagent_killed:7513908daa588001": 1,
     "main:update:subagent_sessions:SqliteStorage::mark_subagent_failed_confirmed:0f41bd764714986e": 1,
-    "main:update:subagent_turns:SqliteStorage::mark_subagent_failed_confirmed:a8ed72003c0fff82": 1,
-    "main:update:subagent_notices:SqliteStorage::withdraw_subagent_notices_up_to:9f0320b5a004b0ec": 1
+    "main:update:subagent_turns:SqliteStorage::mark_subagent_failed_confirmed:a8ed72003c0fff82": 1
   },
   "components/store/src/store/supply/extensions.rs": {
     "call:create_registry": 1,
@@ -3470,19 +3351,24 @@
     "call:move_domain": 1,
     "call:write_main": 1
   },
+  "components/store/src/store/supply/home/rows.rs": {
+    "call:write_copy": 1,
+    "main:delete from:{table}:replace:d682d1eaf2d7e902": 1,
+    "main:insert into:{table}:replace:c1f56d9fb1de52cf": 1
+  },
   "components/store/src/store/swarm_workers/mod.rs": {
     "call:move_domain": 1
   },
   "components/store/src/store/swarm_workers/restore.rs": {
+    "ordering:sessions": 1,
     "main:delete from:{table}:Workers::clear:d682d1eaf2d7e902": 1,
-    "main:delete from:{table}:Workers::forget:7fe9d63d1fc513b6": 1,
-    "ordering:sessions": 1
+    "main:delete from:{table}:Workers::forget:7fe9d63d1fc513b6": 1
   },
   "components/store/src/store/swarm_workers/rules.rs": {
     "call:stop_target": 1
   },
   "components/store/src/store/task_notifications.rs": {
-    "call:record_occurrence_inserted": 1,
+    "call:record_occurrence_inserted": 2,
     "main:insert into:notification_intents:INSERT_INTENT:246010a97fd2515e": 1,
     "main:update:notification_intents:SqliteStorage::finish_intent:0db64296f2340773": 1,
     "main:insert into:notification_deliveries:SqliteStorage::freeze_audience:d7859a4f7d7bdd0d": 1,
@@ -3555,6 +3441,7 @@
     "call:settle_fork_holds": 1
   },
   "components/store/src/store/transcripts/new_rows.rs": {
+    "call:record_occurrence_inserted": 1,
     "call:mark_session_dirty": 1,
     "call:note_restore": 2,
     "sql:insert_into:settings": 1,
@@ -3568,30 +3455,29 @@
     "main:delete from:settings:Store::forget_notes:62cbfb23bd57ce0d": 1
   },
   "components/store/src/store/transcripts/returns.rs": {
-    "sql:delete_from:events": 1,
-    "sql:delete_from:settings": 1,
-    "sql:insert_into:events": 1,
-    "sql:insert_into:settings": 1,
-    "sql:update:settings": 1,
     "main:delete from:events:Store::renew_old_rows:d56bfd1c6b696d1a": 1,
+    "main:delete from:settings:Store::forget_outdated_returns:2216fa457be875ae": 1,
+    "main:delete from:settings:Store::unmark_returned:62cbfb23bd57ce0d": 1,
     "main:insert into:events:Store::renew_old_rows:55621a7acf3832f6": 1,
+    "main:insert into:settings:Store::unmark_returned:b00af33f4c6d317f": 1,
     "main:insert into:transcript_anchors:Store::begin_return:012ae144911d772a": 1,
     "main:update:settings:Store::begin_return:08ef805e745a17ba": 1,
-    "main:insert into:settings:Store::unmark_returned:b00af33f4c6d317f": 1,
-    "main:delete from:settings:Store::unmark_returned:62cbfb23bd57ce0d": 1
+    "sql:delete_from:events": 1,
+    "sql:delete_from:settings": 2,
+    "sql:insert_into:events": 1,
+    "sql:insert_into:settings": 1,
+    "sql:update:settings": 1
   },
   "components/store/src/store/turn_cache_facts/queries.rs": {
     "call:repair_unmetered_cache_writes": 1,
     "call:write_turn_facts": 3,
-    "sql:insert_into:events": 4,
+    "sql:insert_into:events": 2,
     "main:insert into:events:upsert_event_row_sqlite:ee58ed023fcfb9a1": 1,
     "main:insert into:events:upsert_event_row_sqlite:e13c3470cc565b96": 1,
     "main:insert into:turn_cache_facts:impl_turn_cache_backend!:4900b3a10e1eb90e": 1,
     "main:insert into:turn_cache_facts:impl_turn_cache_backend!:1ae1c583f75b14c5": 1,
     "main:update:turn_cache_facts:SqliteStorage::repair_unmetered_cache_writes:935fd9023abc4a1c": 1,
     "main:delete from:turn_cache_facts:SqliteStorage::prune_turn_cache_facts:187e472086d23fdf": 1,
-    "main:insert into:turn_cache_facts:ready_events_pg:2b239df077de2c78": 1,
-    "main:insert into:turn_cache_facts:ready_events_pg:a01dc009424cb16e": 1,
     "main:insert into:turn_cache_facts:ready_events_sqlite:2b239df077de2c78": 1,
     "main:insert into:turn_cache_facts:ready_events_sqlite:a01dc009424cb16e": 1
   },
@@ -3620,9 +3506,6 @@
   "components/store/src/store/usage/home/settle.rs": {
     "call:set_mark": 1
   },
-  "components/store/src/store/usage/postgres.rs": {
-    "call:add_row": 3
-  },
   "components/store/src/store/usage/totals.rs": {
     "call:add_cache_keepalive": 1
   },
@@ -3641,55 +3524,15 @@
     "main:update:session_worker_task_observations:SqliteStorage::observe_worker_tasks:578600527f736073": 1,
     "main:update:session_worker_task_observations:SqliteStorage::retire_superseded_worker_tasks:578600527f736073": 1
   },
-  "components/store/src/store/workflows.rs": {
-    "call:add_agent": 1,
-    "call:add_turn": 1,
-    "call:cancel_rpc": 1,
-    "call:release_lost": 1,
-    "main:update:workflows:clear_on_transcript_clear_sqlite:c9fb5dfa975e7868": 1,
-    "main:update:workflow_agents:clear_on_transcript_clear_sqlite:cc1bb1b78962eff4": 1,
-    "main:update:workflow_notices:clear_on_transcript_clear_sqlite:b5f88a09b6d8d06d": 1,
-    "main:update:workflow_notices:clear_on_transcript_clear_sqlite:f5117018c5351853": 1
-  },
-  "components/store/src/store/workflows/queries.rs": {
-    "call:insert_terminal_notice_tx": 1,
-    "main:insert into:workflows:SqliteStorage::admit_workflow:2208bd323c9104ee": 1,
-    "main:update:workflows:SqliteStorage::mark_workflow_running:33e0b0f37455cd21": 1,
-    "main:insert into:workflow_rpc_receipts:SqliteStorage::record_workflow_event:c45c7749db445313": 1,
-    "main:insert into:workflow_events:SqliteStorage::record_workflow_event:2eba7f06a5a303c2": 1,
-    "main:update:workflows:SqliteStorage::record_workflow_event:12efe48f77e01716": 1,
-    "main:update:workflow_agents:SqliteStorage::settle_workflow_terminal:e2481fe1aa647d17": 1,
-    "main:update:workflows:SqliteStorage::settle_workflow_terminal:06879e8bb4d49298": 1,
-    "main:update:workflows:SqliteStorage::confirm_terminal_target_cleanup_tx:fe7e38193a552508": 1,
-    "main:insert into:workflow_notices:SqliteStorage::insert_terminal_notice_tx:54e0b9da58da10a7": 1,
-    "main:update:workflow_notices:SqliteStorage::try_consume_sync_wait_notice:08528c21aba81946": 1,
-    "main:update:workflows:SqliteStorage::try_consume_sync_wait_notice:19eee86f32ff5f77": 1,
-    "main:update:workflow_notices:SqliteStorage::release_sync_wait_and_enqueue:cf37ed277b89f8c4": 1,
-    "main:update:workflows:SqliteStorage::release_sync_wait_and_enqueue:cf7a7a24471d859e": 1,
-    "main:update:workflows:SqliteStorage::promote_orphaned_pending_sync_notices:25caf05c8eb066e3": 1,
-    "main:update:workflow_notices:SqliteStorage::promote_orphaned_pending_sync_notices:16a826b2154cb8db": 1,
-    "main:update:workflows:SqliteStorage::mark_workflow_cancelling:31040c9ff2e5380b": 1,
-    "main:update:workflow_agents:SqliteStorage::mark_workflow_cancelling:d0f36cecd490d140": 1,
-    "main:update:workflows:SqliteStorage::mark_workflows_cancelling_for_parent:91d6e772f23d21d9": 1,
-    "main:update:workflow_agents:SqliteStorage::mark_workflows_cancelling_for_parent:048ad5e92709e548": 1,
-    "main:update:workflows:SqliteStorage::mark_workflows_cancelling_for_account:144d7ba19499f3f1": 1,
-    "main:update:workflow_agents:SqliteStorage::mark_workflows_cancelling_for_account:e96c0501c1877928": 1,
-    "main:update:workflows:SqliteStorage::mark_workflow_target_cleanup_confirmed:8f73d87008f6d8ad": 1,
-    "main:update:workflows:SqliteStorage::mark_workflow_target_purged:72ddb94318eb7d0b": 1
-  },
-  "components/store/src/store/workflows/rules.rs": {
-    "call:stop_agents": 2
-  },
   "components/store/src/store/workspace_documents.rs": {
     "sql:insert_into:draft_document_trash_meta": 1,
     "sql:insert_into:draft_workspace_folder_imports": 1,
-    "sql:insert_into:session_folders": 2,
+    "sql:insert_into:session_folders": 1,
     "sql:update:draft_document_owners": 1,
     "sql:update:draft_document_trash_meta": 1,
     "sql:update:draft_documents": 2,
     "main:insert into:draft_workspace_folder_imports:Store::integrate_draft_folders:e697f174f1216581": 1,
     "main:update:draft_documents:Store::integrate_draft_folders:097b7131dbace478": 1,
-    "main:insert into:session_folders:Store::integrate_draft_folders:02599ed4b14540d7": 1,
     "main:insert into:session_folders:Store::integrate_draft_folders:4cc4e9db618e3700": 1,
     "main:update:draft_document_owners:reparent_workspace_documents!:62ee86993f946b08": 1,
     "main:update:draft_documents:reparent_workspace_documents!:f3bbc2504528e94a": 1,
@@ -3771,7 +3614,7 @@
     "call:take_rows_as_stored": 1,
     "ordering:folders": 2,
     "ordering:sessions": 39,
-    "ordering:settings": 4,
+    "ordering:settings": 3,
     "setting:SESSION_DELIVERY_HOLD_PREFIX": 1,
     "setting:SESSION_PAUSE_REASON_PREFIX": 1,
     "setting:SESSION_PROVIDER_UPDATE_WHEN_IDLE_PREFIX": 2,
@@ -4139,14 +3982,13 @@
     "setting:SESSION_HIBERNATED_PREFIX": 2
   },
   "src/core/hub_subagents.rs": {
-    "call:set_setting": 7,
-    "ordering:sessions": 11,
+    "call:set_setting": 5,
+    "ordering:sessions": 9,
     "setting:SESSION_SUBAGENT_PARENT_PREFIX": 1,
     "setting:SESSION_SUBAGENT_POLICY_PREFIX": 1,
     "setting:SESSION_SWARM_IDENTITY_PREFIX": 1,
     "setting:SESSION_SWARM_POLICY_PREFIX": 1,
-    "setting:SESSION_WORKFLOW_AGENT_IDENTITY_PREFIX": 1,
-    "setting:SESSION_WORKFLOW_AGENT_POLICY_PREFIX": 1
+    "setting:SESSION_WORKFLOW_AGENT_IDENTITY_PREFIX": 1
   },
   "src/core/hub_superagent.rs": {
     "call:note_dispatched": 1,
@@ -4424,6 +4266,7 @@
     "call:commit_reserved_trash": 1,
     "call:install_trash": 2,
     "call:persist_trash": 3,
+    "call:purge_folders": 3,
     "call:reserve_trash_items": 1,
     "call:reserve_trash_items_inner": 3,
     "call:restore_items_checked": 1,
@@ -4442,14 +4285,13 @@
     "setting:SESSION_TRASHED_WITH_PREFIX": 2,
     "store_write:ReplaceSessionFolders": 1,
     "store_write:SetSessionsTrashed": 1,
-    "store_write:UpdateSessionPlacement": 1,
-    "call:purge_folders": 3
+    "store_write:UpdateSessionPlacement": 1
   },
   "src/core/session_triggers.rs": {
     "call:set_session_trigger": 1,
     "call:set_setting": 2,
     "ordering:sessions": 4,
-    "setting:SESSION_TRIGGER_PREFIX": 2
+    "setting:SESSION_TRIGGER_PREFIX": 1
   },
   "src/core/startup_failure.rs": {
     "call:arm_startup_cleanup": 2,
@@ -4888,6 +4730,7 @@
     "main:delete from:machine_enrollment_tokens:SqliteStorage::revoke_machine:ed56e3305ac75c2c": 1
   },
   "components/store/src/store/managed_calls.rs": {
+    "call:record_occurrence_inserted": 1,
     "main:insert into:managed_review_inputs:SqliteStorage::reserve_review_input:127eaf878f22034c": 1,
     "main:insert into:managed_review_sources:SqliteStorage::reserve_review_input:b54a0c2d613f7d52": 1,
     "main:update:managed_agent_calls:SqliteStorage::dismiss_managed_call:05c4d32df0777fe9": 1,
@@ -4911,19 +4754,12 @@
     "main:update:native_conversation_purges:claim_sqlite:f9f7aa72c22efcfd": 1,
     "main:update:native_conversation_purges:claim_sqlite:9589e4f46b15c03d": 1,
     "main:update:native_conversation_purges:claim_sqlite:c9351d4170f3b2dd": 1,
-    "main:update:native_conversation_purges:settle_completed:18104fa4b4ee890a": 1,
     "main:update:native_conversation_purges:settle_completed:4e69a2d1112c26de": 1,
-    "main:update:native_conversation_purges:defer_entry:102de9178924467e": 1,
-    "main:update:native_conversation_purges:defer_entry:a2f2ce2559ef4e9a": 1,
     "main:update:native_conversation_purges:defer_entry:d12a9a47a8b49a42": 1,
     "main:update:native_conversation_purges:defer_entry:9589e4f46b15c03d": 1,
-    "main:update:native_conversation_purges:release_claim_to_pending:c16365b4e595dffd": 1,
     "main:update:native_conversation_purges:release_claim_to_pending:4b88d79372b6a7f0": 1,
-    "main:update:native_conversation_purges:keep_claim_with_backoff:17ac69471fe233f1": 1,
     "main:update:native_conversation_purges:keep_claim_with_backoff:ef6a07d59f2bfcbc": 1,
-    "main:update:native_conversation_purges:reschedule_pending:4715a7a275cd1be7": 1,
     "main:update:native_conversation_purges:reschedule_pending:d54be8aa468218f3": 1,
-    "main:update:native_conversation_purges:hold_claim_pg:eda6287c56d8b378": 1,
     "main:update:native_conversation_purges:hold_claim_sqlite:eda6287c56d8b378": 1
   },
   "components/store/src/store/p10_management/grants.rs": {
@@ -5032,10 +4868,13 @@
   "components/store/src/store/session_work.rs": {
     "main:insert into:scheduled_wakeups:Store::upsert_wakeup:012147ad04320b29": 1
   },
+  "components/store/src/store/small_homes/evidence.rs": {
+    "main:delete from:{fragment}:$domain::change_main:e364d98c2276eef8": 1,
+    "main:delete from:{name}:$domain::clear:ffa3434e8bf04529": 1
+  },
   "components/store/src/store/subagents.rs": {
     "main:update:subagent_notices:clear_on_transcript_clear_sqlite:b9c76e3b0b270a59": 1,
     "main:update:subagent_notices:clear_on_transcript_clear_sqlite:66f59a5a4431afa1": 1,
-    "main:delete from:subagent_definitions:clear_on_transcript_clear_sqlite:f757d360d1651d31": 1,
     "main:update:subagent_sessions:clear_on_transcript_clear_sqlite:44ac026c05e70067": 1
   },
   "components/store/src/store/supply.rs": {
@@ -5048,11 +4887,6 @@
     "main:insert into:offerings:Store::ingest_catalog_offerings:2c9dba07082247a5": 1,
     "main:insert into:custom_endpoints:Store::bind_custom_endpoint:41902ed1ea5faa50": 1,
     "main:insert into:providers:Store::bind_custom_endpoint:32a761cb5cb7ddf4": 1
-  },
-  "components/store/src/store/supply/home/rows.rs": {
-    "call:write_copy": 1,
-    "main:delete from:{table}:replace:d682d1eaf2d7e902": 1,
-    "main:insert into:{table}:replace:c1f56d9fb1de52cf": 1
   },
   "components/store/src/store/supply/tool_grants.rs": {
     "main:insert into:specialized_tool_grants:Store::issue_tool_grant:2a5328e7d6c1e3d7": 1,
@@ -5079,36 +4913,6 @@
     "main:insert into:provider_usage_events:insert_provider_usage_event:aacc02699c2ed989": 1,
     "main:insert into:provider_usage_producers:SqliteStorage::ingest_provider_usage:9f732b138fefce5c": 1,
     "main:delete from:provider_usage_events:SqliteStorage::purge_provider_usage:22f94b2741daa519": 1
-  },
-  "components/store/src/store/workflows/agent_queries.rs": {
-    "main:insert into:workflow_rpc_receipts:SqliteStorage::check_or_reserve_workflow_rpc:dfc8a491397de502": 1,
-    "main:insert into:workflow_agents:SqliteStorage::admit_workflow_agent_run:bdd76a5e7d5d675e": 1,
-    "main:update:workflow_rpc_receipts:SqliteStorage::admit_workflow_agent_run:07bf47e525471245": 1,
-    "main:update:workflow_agents:SqliteStorage::admit_workflow_agent_turn:5bbe7def3ee4ffbb": 1,
-    "main:update:workflow_rpc_receipts:SqliteStorage::admit_workflow_agent_turn:07bf47e525471245": 1,
-    "main:update:workflow_agents:SqliteStorage::mark_workflow_agent_running:af6d356779761d17": 1,
-    "main:update:workflow_agents:SqliteStorage::record_workflow_agent_dispatch:0da913f6260534a0": 1,
-    "main:update:workflow_agents:SqliteStorage::stamp_workflow_agent_prompt_echo:0ad5b75f316c8c89": 1,
-    "main:update:workflow_agents:SqliteStorage::record_workflow_agent_finish:32d75b26145a8c4a": 1,
-    "main:update:workflow_rpc_receipts:SqliteStorage::settle_workflow_agent_turn_end:52dd5ae2f78c08b6": 1,
-    "main:update:workflow_agents:SqliteStorage::settle_workflow_agent_turn_end:e4e3000545aa65ce": 1,
-    "main:insert into:workflow_rpc_receipts:SqliteStorage::cancel_workflow_rpc:585e48c372210cde": 1,
-    "main:update:workflow_rpc_receipts:SqliteStorage::cancel_workflow_rpc:c11810fbf1dda1ab": 1,
-    "main:update:workflow_agents:SqliteStorage::cancel_workflow_rpc:b561bfed163827c6": 1,
-    "main:update:workflow_agents:SqliteStorage::cancel_workflow_rpc:d981e4ae2295c734": 1,
-    "main:insert into:workflow_rpc_receipts:SqliteStorage::request_workflow_agent_close:343ec0cbc2f0f3cf": 1,
-    "main:update:workflow_agents:SqliteStorage::request_workflow_agent_close:b561bfed163827c6": 1,
-    "main:update:workflow_agents:SqliteStorage::update_workflow_agent_cleanup_flags:a47e7ce448ae4e5e": 1,
-    "main:update:workflows:SqliteStorage::update_workflow_agent_cleanup_flags:a406b0c9bc0163ef": 1,
-    "main:update:workflow_rpc_receipts:SqliteStorage::fail_orphaned_pending_rpc_receipts:7e9bd5c40aafb130": 1,
-    "main:update:workflow_rpc_receipts:SqliteStorage::settle_workflow_rpc_failure:de6c2aeb4a5974a0": 1
-  },
-  "tools/background-tasks-live-repro.ts": {
-    "main:insert into:sessions:<module>:16374c4125115258": 1,
-    "main:insert into:events:<module>:a45a25d139f83705": 1,
-    "main:insert into:events:<module>:6460ad4a829d6f63": 3,
-    "main:update:events:<module>:90bf988f967b180d": 1,
-    "main:update:sessions:<module>:6416542af95d4911": 1
   },
   "migrations/sqlite/0008_baseline.sql": {
     "main:create table:machines:<migration>:7e36a3c57f53d1db": 1,

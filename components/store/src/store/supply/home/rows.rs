@@ -1,7 +1,7 @@
 //! Stable column order, with exact SQL text values (including JSON payloads)
 //! carried as strings. Nothing here parses a descriptor or an approval.
-use super::{CoreTables as _, Set, StorageBackend, Store, hex_sha256, sql};
-use anyhow::{Context as _, Result, bail, ensure};
+use super::{CoreTables as _, Set, Store, hex_sha256, sql};
+use anyhow::{Context as _, Result, ensure};
 use rusqlite::Connection;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -61,9 +61,7 @@ impl References {
         if D::NAME != super::Supply::NAME {
             return Ok(Self::default());
         }
-        let StorageBackend::Sqlite(db) = &store.backend else {
-            bail!("a Home requires SQLite")
-        };
+        let db = store.sqlite();
         let mut tx = sql::begin(&db.pool).await?;
         let agents = sql::query_as("SELECT owner_user_id,agent_id,revision FROM agent_revisions")
             .fetch_all(&mut *tx)
@@ -227,9 +225,7 @@ async fn collect<D: Set>(db: &mut sqlx::SqliteConnection) -> Result<Rows> {
 }
 
 pub(super) async fn main<D: Set>(store: &Store) -> Result<Rows> {
-    let StorageBackend::Sqlite(db) = &store.backend else {
-        bail!("a Home requires SQLite")
-    };
+    let db = store.sqlite();
     let mut tx = sql::begin(&db.pool).await?;
     let rows = collect::<D>(&mut tx).await?;
     sql::commit(tx).await?;
@@ -308,9 +304,7 @@ pub(super) async fn write_main<D: Set + super::Settle<Rows = Rows>>(
             && store.moved_mark::<D>().await?.as_deref() == Some(mark.as_str()),
         "different Home generation"
     );
-    let StorageBackend::Sqlite(db) = &store.backend else {
-        bail!("a Home requires SQLite")
-    };
+    let db = store.sqlite();
     let mut tx = sql::immediate(&db.pool, "supply::home::write_main").await?;
     // A choice archive may have been removed since the decision. Save the
     // exact pair under the write lock before replacing the frozen rows.

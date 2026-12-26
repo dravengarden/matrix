@@ -1616,21 +1616,12 @@ async fn assert_catalog_only_cutover(root: PathBuf, storage: crate::plugin_stora
     );
     assert_eq!(refreshed.public_descriptors().len(), 4);
     let namespace = refreshed.namespace_for_capability("webauthn").unwrap();
-    let count: i64 = match &namespace.backend {
-        crate::plugin_storage::NamespaceBackend::Sqlite(pool) => sqlx::query_scalar(
-            "SELECT COUNT(*) FROM sqlite_master WHERE name = 'future_release_only'",
-        )
-        .fetch_one(pool)
-        .await
-        .unwrap(),
-        crate::plugin_storage::NamespaceBackend::Postgres { pool, schema } => sqlx::query_scalar(
-            "SELECT COUNT(*) FROM information_schema.tables \
-                 WHERE table_schema = $1 AND table_name = 'future_release_only'",
-        )
-        .bind(schema)
-        .fetch_one(pool)
-        .await
-        .unwrap(),
+    let count: i64 = {
+        let crate::plugin_storage::NamespaceBackend::Sqlite(pool) = &namespace.backend;
+        sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_master WHERE name = 'future_release_only'")
+            .fetch_one(pool)
+            .await
+            .unwrap()
     };
     assert_eq!(
         count, 0,

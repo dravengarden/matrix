@@ -10,7 +10,7 @@ mod execution;
 pub mod history;
 pub(super) mod home;
 mod ingest;
-mod postgres;
+
 pub(super) mod sqlite;
 mod totals;
 

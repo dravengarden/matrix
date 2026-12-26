@@ -3,7 +3,7 @@
 //! Each call is one statement on the caller's own transaction. A second connection
 //! could deadlock on `SQLite`. The lock of an owner's registry is the first lock that a
 //! change of an account takes, before Machines, sessions, holds and Agents.
-use super::super::{StorageBackend, Store};
+use super::super::Store;
 use super::Registry;
 use crate::store::observed_sql as sql;
 use anyhow::Result;
@@ -193,12 +193,10 @@ rows!(sqlx::PgConnection, " FOR UPDATE");
 rows!(sqlx::SqliteConnection, "");
 
 macro_rules! read_all {
-    ($store:expr, $query:expr) => {
-        match &$store.backend {
-            StorageBackend::Postgres(db) => sql::query_as($query).fetch_all(&db.pool).await?,
-            StorageBackend::Sqlite(db) => sql::query_as($query).fetch_all(&db.pool).await?,
-        }
-    };
+    ($store:expr, $query:expr) => {{
+        let db = &$store.backend;
+        sql::query_as($query).fetch_all(&db.pool).await?
+    }};
 }
 
 impl Store {
@@ -208,19 +206,13 @@ impl Store {
         owner: &str,
     ) -> Result<Option<RegistryRow>> {
         let read = "SELECT revision,value FROM provider_account_registries WHERE owner_user_id=$1";
-        Ok(match &self.backend {
-            StorageBackend::Postgres(db) => {
-                sql::query_as(read)
-                    .bind(owner)
-                    .fetch_optional(&db.pool)
-                    .await?
-            }
-            StorageBackend::Sqlite(db) => {
-                sql::query_as(read)
-                    .bind(owner)
-                    .fetch_optional(&db.pool)
-                    .await?
-            }
+        Ok({
+            let db = self.sqlite();
+
+            sql::query_as(read)
+                .bind(owner)
+                .fetch_optional(&db.pool)
+                .await?
         })
     }
 

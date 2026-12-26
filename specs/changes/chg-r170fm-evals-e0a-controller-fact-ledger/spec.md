@@ -539,7 +539,7 @@ operational database. Store copy transfers ledger tables into
 `evals.sqlite`, and retained session ids include sessions referenced only by
 ledger facts.
 
-- Verified-by: test:components/store/src/store/copy.rs::copy_contract_covers_the_complete_migrated_schema
+- Verified-by: test:components/store/src/store/storage_contract_tests/schema.rs::copy_contract_covers_the_complete_migrated_schema
 - Verified-by: test:components/store/src/store/eval_facts/tests.rs::every_family_rejects_unknown_dimension_values
 
 ## Verification

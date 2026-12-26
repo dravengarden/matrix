@@ -20,7 +20,7 @@ use crate::{
     digest::hex_sha256,
     ledger_format,
     store::{
-        DomainPlace, Keep, StorageBackend, Store,
+        DomainPlace, Keep, Store,
         ledger_place::{Condition, Domain, Place, Return, Settle},
         observed_sql as sql,
     },

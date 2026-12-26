@@ -1168,3 +1168,32 @@ async fn clear_conversation_atomically_invalidates_un_edged_reserved_duplicate_r
             .is_some()
     );
 }
+
+async fn purge_waits_for_uninstall_of_any_agent_provider_contract(url: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = crate::store::Store::connect(url, dir.path().join("artifacts"))
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    store
+        .insert_session(&crate::store::fixtures::session("guarded"))
+        .await
+        .unwrap();
+    crate::store::fixtures::advance_agent(&store, "guarded", 2, "claude-code", "default", None)
+        .await;
+    store.execute_for_test("INSERT INTO plugin_uninstall_operations(operation_id,service_id,machine_id,plugin_id,intent,intent_sha256,phase,created_at_ms,updated_at_ms) SELECT 'op','svc',machine_id,'codex','{}','digest','prepared',0,0 FROM sessions WHERE id='guarded'").await.unwrap();
+    store.delete_session("guarded").await.unwrap();
+    assert_eq!(store.purge_deleted(-1).await.unwrap(), 0);
+    store
+        .execute_for_test(
+            "UPDATE plugin_uninstall_operations SET phase='completed' WHERE operation_id='op'",
+        )
+        .await
+        .unwrap();
+    assert_eq!(store.purge_deleted(-1).await.unwrap(), 1);
+}
+
+#[tokio::test]
+async fn purge_waits_for_uninstall_of_any_agent_provider() {
+    purge_waits_for_uninstall_of_any_agent_provider_contract("sqlite::memory:").await;
+}

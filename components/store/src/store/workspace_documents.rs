@@ -1,6 +1,6 @@
 //! Workspace navigation metadata. Document bodies remain in their owned replicas.
+use super::Store;
 use super::draft_documents::{DraftDocument, DraftKind};
-use super::{StorageBackend, Store};
 use crate::session_folders::SessionFolder;
 use crate::store::observed_sql as sql;
 use anyhow::Result;
@@ -53,16 +53,12 @@ impl Store {
             }
             sql::commit(tx).await?;
         }}; }
-        match &self.backend {
-            StorageBackend::Postgres(db) => integrate!(
-                sql::begin(&db.pool),
-                "INSERT INTO session_folders (id,owner_user_id,name,parent_id,position,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,to_timestamp($6::bigint::double precision/1000),to_timestamp($6::bigint::double precision/1000))"
-            ),
-            // It reads before it writes, so it has the write lock from its start.
-            StorageBackend::Sqlite(db) => integrate!(
+        {
+            let db = self.sqlite();
+            integrate!(
                 sql::immediate(&db.pool, "workspace_documents::draft_folders"),
                 "INSERT INTO session_folders (id,owner_user_id,name,parent_id,position,created_at_ms,updated_at_ms) VALUES ($1,$2,$3,$4,$5,$6,$6)"
-            ),
+            );
         }
         Ok(())
     }

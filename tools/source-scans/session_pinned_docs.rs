@@ -35,13 +35,13 @@ fn only_these_files_name_the_tables_of_the_pinned_documents() {
             // That a move leaves nothing new there.
             "server-runtime/src/server/principal/tests/pins.rs",
             // PostgreSQL to SQLite.
-            "store/src/store/copy.rs",
             // Names of the tables only. The move of a session leaves them alone.
             "store/src/store/session_export.rs",
             "store/src/store/session_pinned_docs/queries.rs",
             // This list.
             "store/src/store/session_pinned_docs/sequence.rs",
             "store/src/store/session_pinned_docs/tests.rs",
+            "store/src/store/storage_contract_tests/schema.rs",
         ]
     );
 }

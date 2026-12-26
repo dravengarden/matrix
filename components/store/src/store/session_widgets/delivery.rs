@@ -6,12 +6,12 @@ use super::home::{self, WidgetTables};
 use crate::{
     model::QueuedMessage,
     store::{
-        StorageBackend, Store,
+        Store,
         ledger_place::{Home, Stay},
         observed_sql as sql,
     },
 };
-use anyhow::{Result, bail};
+use anyhow::Result;
 
 pub(in crate::store) struct Delivery<'a> {
     owner: Option<Stay<'a>>,
@@ -82,9 +82,7 @@ impl Store {
         session: &str,
         cmid: &str,
     ) -> Result<bool> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            bail!("only SQLite widgets move")
-        };
+        let db = self.sqlite();
         let found: (bool,) = sql::query_as(
             "SELECT EXISTS(
                 SELECT 1 FROM sessions s, json_each(s.queue) q

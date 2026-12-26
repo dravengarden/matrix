@@ -58,9 +58,9 @@ impl Store {
                 .await?
             };
         }
-        Ok(match &self.backend {
-            StorageBackend::Postgres(db) => read!(db, "deleted_at"),
-            StorageBackend::Sqlite(db) => read!(db, "deleted_at_ms"),
+        Ok({
+            let db = self.sqlite();
+            read!(db, "deleted_at_ms")
         })
     }
 }
@@ -180,9 +180,9 @@ impl Store {
 
     async fn read_index(&self) -> Result<Vec<RestoreIndexRow>> {
         self.verify_policy_index().await?;
-        match &self.backend {
-            StorageBackend::Postgres(backend) => backend.load_restore_index().await,
-            StorageBackend::Sqlite(backend) => backend.load_restore_index().await,
+        {
+            let backend = self.sqlite();
+            backend.load_restore_index().await
         }
     }
 
@@ -205,7 +205,8 @@ impl Store {
     }
 
     async fn read_startup_index(&self) -> Result<Vec<RestoreIndexRow>> {
-        if let StorageBackend::Sqlite(backend) = &self.backend {
+        {
+            let backend = self.sqlite();
             let policies =
                 async |mut conn: PoolConnection<Sqlite>| verify_sqlite_policies(&mut conn).await;
             if let Some(index) = backend.load_restore_index_beside(policies).await? {
@@ -230,9 +231,9 @@ impl Store {
         if let Some(tail) = self.moved_restore_tail(id).await? {
             return Ok(tail);
         }
-        match &self.backend {
-            StorageBackend::Postgres(backend) => backend.load_restore_tail(id, event_count).await,
-            StorageBackend::Sqlite(backend) => backend.load_restore_tail(id, event_count).await,
+        {
+            let backend = self.sqlite();
+            backend.load_restore_tail(id, event_count).await
         }
     }
 
@@ -318,167 +319,6 @@ where
     .buffered(4)
     .try_collect()
     .await
-}
-
-impl PostgresStorage {
-    pub(super) async fn load_restore_index(&self) -> Result<Vec<RestoreIndexRow>> {
-        let session_rows: Vec<SessionRow> = sql::query_as::<_, SessionRow>(&format!(
-            "SELECT id, COALESCE((SELECT agent_no FROM session_agents WHERE session_id=sessions.id AND state='active'),1) AS active_agent_no, (SELECT COUNT(*) FROM session_agents WHERE session_id=sessions.id) AS agent_count, round(extract(epoch FROM created_at) * 1000)::bigint AS created_at_ms, provider, provider_version, provider_generation_digest, \
-             provider_account_id, provider_auth_generation, provider_behavior, machine_id, workspace_id, workspace_name, workspace_source_path, \
-             execution_binding, cwd, title, origin, status, agent_session_id, \
-             system, next_seq, queue, drafts, \
-             config_options, config_preferences, mobile_review_state, folder_id, trashed_at_ms, last_usage, \
-             COALESCE(owner_user_id, CASE WHEN required_policy_schema=1 THEN 'local' END) AS owner_user_id, \
-             (SELECT username FROM users WHERE users.id = sessions.owner_user_id) AS owner_username, \
-             (SELECT count(*) FROM events WHERE session_id = sessions.id) AS event_count, \
-             (SELECT min(seq) FROM events WHERE session_id = sessions.id) AS first_event_seq, \
-             (SELECT max(seq) FROM events WHERE session_id = sessions.id) AS last_event_seq, \
-             (SELECT CASE WHEN payload->'update'->>'sessionUpdate' = '{switch_marker}' AND payload->'update'->>'resumesNative' = 'true' THEN 'user_message_chunk' ELSE payload->'update'->>'sessionUpdate' END FROM events \
-              WHERE session_id = sessions.id AND payload->>'kind' = 'update' \
-                AND payload->'update'->>'sessionUpdate' IN ('user_message_chunk','cowboy_fork_origin',{boundaries}) \
-              ORDER BY seq DESC LIMIT 1) AS context_marker, \
-             EXISTS(SELECT 1 FROM events WHERE session_id = sessions.id AND ( \
-                payload->>'kind' IS NULL \
-                OR (payload->>'kind' = 'lifecycle' AND NOT COALESCE(payload->>'status' IN ('starting','running','exited','crashed'), FALSE)) \
-                OR (payload->>'kind' = 'update' AND payload->'update'->>'sessionUpdate' IS NULL))) AS turn_control_evidence, \
-             COALESCE((SELECT COALESCE(strpos(payload->>'detail', 'Provider authentication required - ') > 0, FALSE) \
-              FROM events WHERE session_id = sessions.id AND (payload->>'kind' = 'turn_end' \
-                OR (payload->>'kind' = 'lifecycle' AND payload->>'status' = 'crashed' AND payload->>'detail' IS NOT NULL)) \
-                ORDER BY seq DESC LIMIT 1), FALSE) AS awaiting_provider_recovery, \
-             (SELECT (extract(epoch FROM ts) * 1000)::bigint FROM events \
-              WHERE session_id = sessions.id AND NOT (payload->>'kind' = 'lifecycle' \
-                OR (payload->>'kind' = 'update' AND payload->'update'->>'sessionUpdate' IN ({}))) \
-              ORDER BY seq DESC LIMIT 1) AS last_event_at_ms \
-             FROM sessions WHERE deleted_at IS NULL ORDER BY position ASC NULLS LAST, created_at ASC",
-            crate::model::NON_ACTIVITY_SESSION_UPDATES_SQL,
-            boundaries = crate::context_rollover::boundary_updates_sql(),
-            switch_marker = crate::context_rollover::AGENT_SWITCH_UPDATE,
-        ))
-        .fetch_all(&self.pool)
-        .await
-        .context("SELECT sessions")?;
-
-        let mut out = Vec::with_capacity(session_rows.len());
-        for mut row in session_rows {
-            let id = row.id.clone();
-            let Ok(account_id) = row.provider_account_id.clone().try_into() else {
-                tracing::warn!(session_id = %id, "Skipping session with invalid Provider account identity");
-                continue;
-            };
-            let event_count = u64::try_from(row.event_count).unwrap_or(0);
-            let last_event_at_ms = row.last_event_at_ms;
-            let next_seq = u64::try_from(row.next_seq).unwrap_or(0);
-            let mut columns = columns::Columns::default();
-            let queue = columns.messages("queue", Some(row.queue.take()));
-            let drafts = columns.messages("drafts", Some(row.drafts.take()));
-            let last_usage = columns.usage(row.last_usage.take());
-            let config_options = row.config_options.clone();
-            let config_preferences = if row.config_preferences.is_object() {
-                row.config_preferences.clone()
-            } else {
-                serde_json::json!({})
-            };
-            let mobile_review_state = row.mobile_review_state.clone();
-            let folder_id = row.folder_id.clone();
-            out.push(RestoreIndexRow {
-                context_marker: row.context_marker.clone(),
-                turn_control_evidence: row.turn_control_evidence,
-                awaiting_provider_recovery: row.awaiting_provider_recovery,
-                first_event_seq: row.first_event_seq.and_then(|seq| u64::try_from(seq).ok()),
-                last_event_seq: row.last_event_seq.and_then(|seq| u64::try_from(seq).ok()),
-                behavior_unreadable: session_metadata::is_behavior_unreadable(
-                    row.provider_behavior.as_ref(),
-                ),
-                meta: row.into_meta(account_id, last_usage),
-                event_count,
-                next_seq,
-                queue,
-                drafts,
-                config_options,
-                config_preferences,
-                mobile_review_state,
-                folder_id,
-                last_event_at_ms,
-                unavailable: None,
-                unreadable: columns.unreadable(),
-            });
-        }
-        Ok(out)
-    }
-
-    pub(super) async fn load_restore_tail(
-        &self,
-        id: &str,
-        event_count: u64,
-    ) -> Result<RestoreTail> {
-        let event_rows: Vec<EventRow> = sql::query_as::<_, EventRow>(
-            "WITH recent AS MATERIALIZED ( \
-                     SELECT seq, payload FROM events \
-                     WHERE session_id = $1 ORDER BY seq DESC LIMIT $2 \
-                 ), sized AS ( \
-                     SELECT seq, payload, \
-                            row_number() OVER (ORDER BY seq DESC) AS recent_rank, \
-                            sum(octet_length(payload::text) + $4) \
-                                OVER (ORDER BY seq DESC) AS cumulative_bytes \
-                     FROM recent \
-                 ) \
-                 SELECT sized.seq, sized.payload \
-                 FROM sized \
-                 WHERE sized.recent_rank = 1 OR sized.cumulative_bytes <= $3 \
-                 ORDER BY sized.seq DESC",
-        )
-        .bind(id)
-        .bind(i64::try_from(crate::model::HOT_TAIL).unwrap_or(i64::MAX))
-        .bind(i64::try_from(crate::model::HOT_TAIL_MAX_BYTES).unwrap_or(i64::MAX))
-        .bind(i64::try_from(id.len().saturating_add(64)).unwrap_or(i64::MAX))
-        .fetch_all(&self.pool)
-        .await
-        .with_context(|| format!("SELECT events for {id}"))?;
-
-        let mut reached_start = event_count <= u64::try_from(event_rows.len()).unwrap_or(u64::MAX);
-        let mut events = Vec::with_capacity(event_rows.len());
-        for er in event_rows.into_iter().rev() {
-            let seq_for_log = er.seq;
-            // Degrade a single undecodable event to a SKIP (with a warn), not a
-            // hard error: one corrupt/legacy row must not fail the whole
-            // `load_all` and so block the daemon from starting at all (that
-            // bricks EVERY session — a blank UI for the user). Same
-            // "tolerate one bad row" philosophy as queue/drafts
-            // below. The skipped seq leaves a gap, which the client tolerates.
-            let mut payload = er.payload;
-            // The echoed prompt's cmid survives a restart so the restored
-            // Hub can refuse a resent submit and a reloaded client can retire
-            // its outbox entry from the snapshot.
-            let cmid = crate::persistence::take_persisted_cmid(&mut payload);
-            let event: Event = match serde_json::from_value(payload) {
-                Ok(ev) => ev,
-                Err(e) => {
-                    tracing::warn!(
-                        error = %e,
-                        session = %id,
-                        seq = seq_for_log,
-                        "skipping undecodable event during restore",
-                    );
-                    continue;
-                }
-            };
-            let seq = u64::try_from(er.seq).unwrap_or(0);
-            events.push(Envelope {
-                session_id: id.to_owned(),
-                seq,
-                event,
-                cmid,
-            });
-        }
-        if crate::persistence::bound_restored_hot_log(&mut events) {
-            reached_start = false;
-        }
-        Ok(RestoreTail {
-            events,
-            reached_start,
-            history: None,
-        })
-    }
 }
 
 #[cfg(test)]

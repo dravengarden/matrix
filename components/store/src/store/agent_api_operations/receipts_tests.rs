@@ -1,9 +1,9 @@
-//! The answers of every statement on the receipts, from both backends.
+//! The answers of every statement on the receipts, on SQLite.
 
 use serde_json::{Value, json};
 
 use super::Admission;
-use crate::store::{StorageBackend, Store};
+use crate::store::Store;
 
 const START: (i64, String, String) = (i64::MAX, String::new(), String::new());
 
@@ -54,7 +54,6 @@ async fn contract(url: &str) {
         .await
         .unwrap();
     store.migrate().await.unwrap();
-    let sqlite = matches!(store.backend, StorageBackend::Sqlite(_));
 
     // The session does not have to exist, and each part of the key counts.
     let key = ["owner", "no-such-session", "send:1"];
@@ -91,7 +90,7 @@ async fn contract(url: &str) {
     assert_eq!(receipt(&store, null).await, Some(Some(Value::Null)));
 
     reservations(&store).await;
-    supervisions(&store, sqlite).await;
+    supervisions(&store).await;
 }
 
 /// Only a supervision that is proven unsent is reopened, and only once.
@@ -130,7 +129,7 @@ async fn reservations(store: &Store) {
 }
 
 /// The list goes over all sessions, newest first, and pages without a gap.
-async fn supervisions(store: &Store, sqlite: bool) {
+async fn supervisions(store: &Store) {
     assert_eq!(activity(store, "lister", &START).await, Vec::<Value>::new());
     for (session, operation, at) in [
         ("b", "sa-1", 10),
@@ -165,7 +164,7 @@ async fn supervisions(store: &Store, sqlite: bool) {
         row("b", "sa-1", 10, Value::Null),
         row("a", "sa-1", 10, Value::Null),
     ];
-    if sqlite {
+    {
         // LIKE ignores case there. No code of Matrix makes such an ID.
         expected.push(row("a", "SA-upper", 5, Value::Null));
     }
@@ -186,13 +185,4 @@ async fn supervisions(store: &Store, sqlite: bool) {
 #[tokio::test]
 async fn sqlite_answers() {
     contract("sqlite::memory:").await;
-}
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_answers() {
-    let (_, url) = std::env::vars()
-        .find(|(key, _)| key.ends_with("_TEST_POSTGRES_URL"))
-        .expect("the PostgreSQL gate names an isolated empty database");
-    contract(&url).await;
 }

@@ -6,7 +6,7 @@
 
 use super::transcripts::{MovedAnchor, Row};
 use super::{
-    SqliteStorage, StorageBackend, Store,
+    SqliteStorage, Store,
     ledger_place::from_place,
     managed_calls::ledger::{CallTables, reads},
 };
@@ -142,13 +142,11 @@ impl Store {
         if self.is_in_ledger(session_id).await? {
             return Ok(true);
         }
-        if let StorageBackend::Sqlite(db) = &self.backend {
-            return Ok(db
-                .transcript_anchor(session_id, BACKFILL_SENTINEL)
-                .await?
-                .is_some());
-        }
-        Ok(false)
+        Ok(self
+            .sqlite()
+            .transcript_anchor(session_id, BACKFILL_SENTINEL)
+            .await?
+            .is_some())
     }
 
     pub(super) async fn backfill_missing_subagent_anchors(
@@ -616,9 +614,7 @@ mod tests {
         // The production file-backed pool uses WAL. Give the contender a
         // zero busy timeout so attempting any writer admission fails, rather
         // than using elapsed time as a regression assertion.
-        let StorageBackend::Sqlite(db) = &mut store.backend else {
-            unreachable!();
-        };
+        let db = &mut store.backend;
         let writer_pool = db.pool.clone();
         db.pool = SqlitePoolOptions::new()
             .max_connections(1)

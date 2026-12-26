@@ -258,9 +258,7 @@ async fn copy_only_creation_keys_and_recover_the_pending_claim_once() {
         Some(Store::creation_not_started())
     );
     // The Hub setting allowlist intentionally hides unrelated private keys.
-    let StorageBackend::Sqlite(db) = &p.store.backend else {
-        unreachable!()
-    };
+    let db = p.store.sqlite();
     let unrelated: String = sql::query_scalar("SELECT value FROM settings WHERE key='unrelated'")
         .fetch_one(&db.pool)
         .await

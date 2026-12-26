@@ -11,7 +11,7 @@ use std::sync::OnceLock;
 
 use anyhow::{Context as _, Result, ensure};
 
-use super::{StorageBackend, Store, has_transcripts, sql};
+use super::{Store, has_transcripts, sql};
 use crate::store::session_lineage::{LineageEdge, MAX_MATERIALIZED_HOPS};
 
 /// Rows that a new fork is about to show.
@@ -65,7 +65,7 @@ impl Store {
     /// Store.
     pub(in crate::store) async fn hold_for_fork(&self, edge: &LineageEdge) -> Result<Held<'_>> {
         let home = self.transcripts.0.get();
-        let Some(home) = home.filter(|_| matches!(self.backend, StorageBackend::Sqlite(_))) else {
+        let Some(home) = home else {
             return Ok(Held { _changing: None });
         };
         let changing = home.forks.changing.lock().await;
@@ -125,8 +125,7 @@ impl Store {
     /// of `fork`. Call it for all at start, after the ledger is open. Repeating
     /// it does no harm.
     pub async fn settle_fork_holds(&self, fork: Option<&str>) -> Result<usize> {
-        let (StorageBackend::Sqlite(db), Some(home)) = (&self.backend, self.transcripts.0.get())
-        else {
+        let (db, Some(home)) = (&self.backend, self.transcripts.0.get()) else {
             return Ok(0);
         };
         let Some(ledger) = home.forks.ledger.get() else {

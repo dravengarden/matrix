@@ -391,7 +391,17 @@ impl Store {
         }
         let stay = self.stay::<CallTables>().await?;
         if stay.home().is_none() {
-            return dispatch!(self, advance_managed_call_through(previous, steps));
+            let outbox = self
+                .outbox_for(
+                    steps
+                        .iter()
+                        .any(|step| super::rules::occurrence(step).is_some()),
+                )
+                .await?;
+            return dispatch!(
+                self,
+                advance_managed_call_through(previous, steps, outbox.home())
+            );
         }
         self.moved.calls.commands()?.advance(previous, steps).await
     }
