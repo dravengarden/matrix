@@ -19,6 +19,14 @@ use std::collections::{HashMap, HashSet};
 
 pub mod place;
 
+/// An actor test can keep an admission across a restart just as recovery can.
+#[must_use]
+pub fn recovered(click: &super::home::Undelivered, movement: &str) -> WidgetAdmission {
+    let mut admission = WidgetAdmission::recorded(click.session.clone(), click.generation);
+    admission.movement = Some(movement.to_owned());
+    admission
+}
+
 /// Seed and digest, recorded with the tables of the main Store. A new digest
 /// means that an answer or a stored row changed.
 pub const ANSWERS: [(u64, &str); 3] = [

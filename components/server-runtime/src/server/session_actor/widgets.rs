@@ -167,6 +167,13 @@ impl SessionActor {
         let generation = known.generation.context("the Hub has this session")?;
         let id = session(call.actor)?.to_owned();
         let mut decision = if let Some(command) = write.submit() {
+            // A replay is not a new owner turn that may lift a Stop or pause.
+            let before = self.before(&id, state.clone())?;
+            ensure!(
+                !before.stop_asked && !before.is_paused()
+                    && !before.restart.as_ref().is_some_and(|restart| restart.held),
+                "widget recovery is held"
+            );
             self.apply(call, state, ActorInput::Command(command), known)?
         } else {
             self.before(&id, state)?;

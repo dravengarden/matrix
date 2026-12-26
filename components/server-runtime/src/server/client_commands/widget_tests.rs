@@ -142,3 +142,137 @@ async fn a_click_that_is_given_again_never_sends_twice() {
         }
     }
 }
+
+use crate::{
+    actor_ledger::WriteClass,
+    server::session_actor::widgets::{Action, Write},
+    store::session_widgets::{
+        home::{self, WidgetTables},
+        interactions::StoredInteraction,
+        order::WidgetAdmission,
+    },
+};
+
+async fn pending(desk: &mut Desk) -> WidgetAdmission {
+    let ledger = desk.host.ledger();
+    ledger.install_core::<WidgetTables>().unwrap();
+    ledger.core::<WidgetTables, _>(WriteClass::Control, |tx| {
+        tx.execute("INSERT INTO core_widgets_moved(singleton,generation,at_ms) VALUES(1,'first',1)", [])?;
+        Ok(())
+    }).await.unwrap();
+    let command = |action| Command::Widget(Box::new(Write {
+        movement: "first".into(), admitted: 0, action,
+    }));
+    desk.tell(&command(Action::Publish {
+        id: "w".into(), document: json!({"title":"Continue?"}),
+    })).await;
+    desk.tell(&command(Action::Click {
+        id: "w".into(),
+        record: StoredInteraction {
+            cmid: CLICK.into(), revision: 1, node_id: "n".into(), group_key: "n".into(),
+            signature: "seen".into(), labels: vec!["yes".into()], message: "yes".into(), created_at_ms: 2,
+        },
+    })).await;
+    let clicks = desk.host.ledger().read(|db| home::undelivered(db, 0)).unwrap();
+    assert_eq!(clicks.len(), 1);
+    crate::store::session_widgets::sequence::recovered(&clicks[0], "first")
+}
+
+async fn recover(state: &Arc<AppState>, admission: &WidgetAdmission) -> bool {
+    super::super::recover_widget(state, admission, "yes".into(), CLICK.into()).await
+}
+
+fn one_prompt(host: &Host) {
+    assert_eq!(copies(&state_of(host, ACTOR)), 1);
+    assert_eq!(host.scalar("SELECT count(*) FROM effects"), 1);
+    assert!(host.ledger().read(|db| home::undelivered(db, 0)).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_home_click_recovers_once_through_the_actor() {
+    let mut desk = Desk::new("codex").await;
+    let admission = pending(&mut desk).await;
+    for _ in 0..2 {
+        assert!(recover(&desk.fixture.state, &admission).await);
+        one_prompt(&desk.host);
+    }
+}
+
+#[tokio::test]
+async fn a_home_click_respects_stop_pause_and_provider_fence() {
+    for hold in ["stop", "pause", "fence"] {
+        let mut desk = Desk::new("codex").await;
+        let admission = pending(&mut desk).await;
+        match hold {
+            "stop" => {
+                desk.both(Status::Busy, None, stop::Reason::Other).await;
+                desk.worker(Rule::AskStop { by: crate::matrix_session_rules::session::Origin::Owner }).await;
+                assert!(desk.state().stop_asked);
+            }
+            "pause" => pause(&mut desk, true).await,
+            _ => {
+                let key = provider_fence_key_for_session(desk.hub(), ACTOR).unwrap();
+                desk.fixture.state.plugin_lifecycle_fences.write().insert(key, crate::server::PluginFenceState::Uninstalling);
+            }
+        }
+        let effects = desk.scalar("SELECT count(*) FROM effects");
+        assert!(!recover(&desk.fixture.state, &admission).await, "{hold}");
+        assert_eq!(copies(&desk.state()), 0, "{hold}");
+        assert_eq!(desk.scalar("SELECT count(*) FROM effects"), effects, "{hold}");
+        assert_eq!(desk.host.ledger().read(|db| home::undelivered(db, 0)).unwrap().len(), 1);
+    }
+}
+
+const SAVED: &str = "MATRIX_TEST_WIDGET_ACTOR_HOME";
+
+async fn reopened(path: &std::path::Path) -> (Fixture, Arc<Host>, mpsc::Receiver<DispatchReq>) {
+    let fixture = document_fixture().await;
+    add(&fixture, ACTOR, "codex", ACCOUNT).await;
+    let hub = &fixture.state.hub;
+    hub.mark_session(ACTOR, SessionMark::Moved);
+    let (tx, left) = mpsc::channel(8);
+    hub.set_dispatch_tx(tx);
+    let host = ledger(path, hub).await;
+    let commands = Commands::new(Arc::clone(&host), SCOPE.into(), hub.clone());
+    assert!(fixture.state.session_maintenance.commands.install(Arc::new(commands)));
+    Reports::new(Arc::clone(&host), SCOPE.into(), hub.clone()).show_all().unwrap();
+    (fixture, host, left)
+}
+
+#[tokio::test]
+#[ignore = "killed between the widget commit and its answer"]
+async fn widget_recovery_child() {
+    let Some(path) = std::env::var_os(SAVED) else { return };
+    let (fixture, host, _left) = reopened(std::path::Path::new(&path)).await;
+    let clicks = host.ledger().read(|db| home::undelivered(db, 0)).unwrap();
+    let admission = crate::store::session_widgets::sequence::recovered(&clicks[0], "first");
+    recover(&fixture.state, &admission).await;
+    panic!("recovery returned without the kill");
+}
+
+#[tokio::test]
+async fn a_home_click_survives_a_kill_between_commit_and_answer() {
+    use std::os::unix::process::ExitStatusExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let mut desk = Desk::new("codex").await;
+    let admission = pending(&mut desk).await;
+    desk.host.shutdown().await.unwrap();
+    let home = dir.path().join("home");
+    std::fs::create_dir(&home).unwrap();
+    copy(desk._ledger.path(), &home);
+    drop(desk);
+
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([&format!("{module}::widget_recovery_child"), "--exact", "--ignored"])
+        .env(SAVED, &home)
+        .env("TMPDIR", dir.path())
+        .env(crate::store::preferences::faults::KILL_AT, format!("after {CLICK}"))
+        .status().unwrap();
+    assert_eq!(status.signal(), Some(9));
+    let (fixture, host, _left) = reopened(&home).await;
+    one_prompt(&host);
+    assert!(recover(&fixture.state, &admission).await);
+    one_prompt(&host);
+    host.shutdown().await.unwrap();
+}
