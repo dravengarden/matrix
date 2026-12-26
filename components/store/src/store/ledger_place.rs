@@ -392,6 +392,7 @@ impl<D: Domain> Place<D> {
 
 #[derive(Default)]
 pub(in crate::store) struct Places {
+    pub(super) swarm_workers: Place<super::swarm_workers::Workers>,
     pub(super) receipts: Place<ReceiptTables>,
     pub(super) experiments: Place<ExperimentTables>,
     pub(super) holds: Place<super::account_controls::ledger::HoldTables>,

@@ -69,6 +69,8 @@ pub const ACKNOWLEDGEMENTS: u32 = 1001;
 /// that they send messages to: once the notices are gone, no other row of the main
 /// Store could commit its end.
 pub const WORK: u32 = 1002;
+/// Swarm worker sessions, turns and delivery evidence. Provisional only.
+pub const SWARM_WORKERS: u32 = 1032;
 /// Widgets are in the ledger. All of them move at once, after the last session.
 pub const WIDGETS: u32 = 1003;
 /// The catalog is in the ledger, and each of its moves has a generation. A reader of
@@ -103,6 +105,7 @@ const KINDS: &[u32] = &[
     GUARD,
     ACKNOWLEDGEMENTS,
     WORK,
+    SWARM_WORKERS,
     WIDGETS,
     CATALOG_MOVE,
     MACHINES,
