@@ -204,9 +204,7 @@ pub async fn reconcile(
         |account_id| async move { stop_account_subagents(state, &account_id).await },
     );
     let report = run.await.map_err(|_| "revocation_reconciliation_failed")?;
-    let ready = report.sessions_stopped()
-        && report.background_commands_stopped()
-        && report.subagents_stopped();
+    let ready = report.ready_for_erasure();
     let mut result = serde_json::to_value(report).map_err(|_| "unavailable")?;
     result["worker_trees"] = worker_trees::run(state, owner, operation)
         .await

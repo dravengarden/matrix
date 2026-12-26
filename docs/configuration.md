@@ -123,6 +123,19 @@ Command-line flags and environment variables are wiring inputs. Where a legacy
 flag overlaps a setting during migration (for example `--max-sessions`), the
 explicit flag still wins and the setting's documentation says so.
 
+### Retired workflows
+
+Startup logs the ID of any unfinished workflow or unconfirmed child. It makes
+no changes. Account removal waits for confirmed cleanup. Before upgrading,
+drain these runs on the last workflow-capable release. If a restore brings one
+back, pause the upgrade and check the rollback constraints above. Only with a
+compatible Controller and Machines, use the original parent session’s
+`workflows.stop` action with the reported `workflow_id`. Wait for the target and
+every child to confirm cleanup. Allow normal retention to finish before moving
+WORK. Never mark a process stopped based on a timeout or clear rows by hand.
+If rollback is unsafe or a Machine cannot confirm cleanup, leave the hold in
+place and escalate to the operator responsible for that Machine.
+
 ## Where a setting belongs
 
 Decide in this order; the first match wins.

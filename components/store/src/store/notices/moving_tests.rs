@@ -304,3 +304,31 @@ async fn a_start_finds_them_where_they_are() {
     let places = store.notice_places().await.map(|(_, place)| place);
     assert_eq!(places, [DomainPlace::Lost; 5]);
 }
+
+#[tokio::test]
+async fn retired_orchestration_blocks_erasure_until_run_and_child_are_confirmed() -> Result<()> {
+    let start = Start::new().await;
+    let (store, db) = (&start.store, &start.db);
+    db.execute_batch("INSERT INTO workflows(workflow_id,run_incarnation,parent_session_id,owner_user_id,
+        provider_account_id,runtime_machine_id,target_machine_id,operation_id,args_hash,description,cwd,
+        state,deadline_ms,created_at_ms,updated_at_ms)
+        VALUES('w','i','a','owner','run','m','m','op','hash','old','/','running',0,0,0);
+        INSERT INTO workflow_agents(agent_id,workflow_id,parent_session_id,session_id,owner_user_id,
+        provider_account_id,runtime_machine_id,target_machine_id,create_rpc_id,type_name,workspace_mode,
+        workspace_path,model,state,created_at_ms,updated_at_ms)
+        VALUES('agent','w','a','b','owner','child','m','m','rpc','self','inherit','/','model','waiting',0,0);")?;
+    assert_eq!(store.legacy_workflow_holds(None).await?, ["w"]);
+    assert!(store.legacy_workflow_holds(Some("other")).await?.is_empty());
+    db.execute_batch(
+        "UPDATE workflows SET state='stopped'; UPDATE workflow_agents SET state='killed';",
+    )?;
+    for account in ["run", "child"] {
+        assert_eq!(store.legacy_workflow_holds(Some(account)).await?, ["w"]);
+    }
+    db.execute_batch("UPDATE workflows SET cleanup_state='confirmed';")?;
+    assert!(store.legacy_workflow_holds(Some("run")).await?.is_empty());
+    assert_eq!(store.legacy_workflow_holds(None).await?, ["w"]);
+    db.execute_batch("UPDATE workflow_agents SET cleanup_state='confirmed';")?;
+    assert!(store.legacy_workflow_holds(None).await?.is_empty());
+    Ok(())
+}

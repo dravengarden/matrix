@@ -438,6 +438,22 @@ async fn retired_orchestration_reopens_the_original_work_schema() {
     assert!(size > 0);
     use crate::store::{ledger_place::Back, workflows::ledger::WorkflowTables};
     let db = host.ledger_file();
+    db.execute("INSERT INTO core_workflows_agents VALUES('agent','w',1,'child','rpc','owner','m',1,1,1,'{}')", []).unwrap();
+    assert_eq!(
+        host.store
+            .legacy_workflow_holds(Some("owner"))
+            .await
+            .unwrap(),
+        ["w"]
+    );
+    assert!(
+        host.store
+            .legacy_workflow_holds(Some("other"))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    db.execute("DELETE FROM core_workflows_agents", []).unwrap();
     db.execute("INSERT INTO core_workflows_events VALUES('w', 1, '{}')", [])
         .unwrap();
     assert!(WorkflowTables::for_main(&db).is_err());

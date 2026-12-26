@@ -34,23 +34,19 @@ pub struct Report {
     #[serde(skip)]
     subagents_stopped: bool,
     #[serde(skip)]
+    legacy_workflows_stopped: bool,
     local_grants: Vec<Target>,
     native_logout: State,
 }
 
 impl Report {
-    pub fn sessions_stopped(&self) -> bool {
+    pub(super) fn ready_for_erasure(&self) -> bool {
         self.sessions
             .iter()
             .all(|target| target.state == State::Stopped)
-    }
-
-    pub fn background_commands_stopped(&self) -> bool {
-        self.background_commands_stopped
-    }
-
-    pub fn subagents_stopped(&self) -> bool {
-        self.subagents_stopped
+            && self.background_commands_stopped
+            && self.subagents_stopped
+            && self.legacy_workflows_stopped
     }
 }
 
@@ -146,23 +142,32 @@ where
             },
         })
         .collect();
-    // Do not erase central grant material while a planned session, any Target
-    // Machine background command, or any Swarm worker
-    // still be active or unconfirmed.
-    let ready = sessions.iter().all(|target| target.state == State::Stopped)
-        && bg_stopped
-        && subagents_stopped;
-    let local_grants =
-        revoke_local_grants_step(store, vault, owner, operation, plan, ready).await?;
-    Ok(Report {
+    // A retired runner cannot confirm cleanup. A read failure must also
+    // prevent both local erasure and the later native logout.
+    let legacy_workflows_stopped = store
+        .legacy_workflow_holds(Some(receipt.account_id.as_str()))
+        .await?
+        .is_empty();
+    let mut report = Report {
         status: "revoking",
         logins,
         sessions,
         background_commands_stopped: bg_stopped,
         subagents_stopped,
-        local_grants,
+        legacy_workflows_stopped,
+        local_grants: Vec::new(),
         native_logout: State::Pending,
-    })
+    };
+    report.local_grants = revoke_local_grants_step(
+        store,
+        vault,
+        owner,
+        operation,
+        plan,
+        report.ready_for_erasure(),
+    )
+    .await?;
+    Ok(report)
 }
 
 async fn revoke_local_grants_step(
@@ -235,6 +240,23 @@ fn cleanup_error_state(error: &anyhow::Error) -> State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retired_orchestration_prevents_early_erasure() {
+        let mut report = Report {
+            status: "revoking",
+            logins: vec![],
+            sessions: vec![],
+            background_commands_stopped: true,
+            subagents_stopped: true,
+            legacy_workflows_stopped: false,
+            local_grants: vec![],
+            native_logout: State::Pending,
+        };
+        assert!(!report.ready_for_erasure());
+        report.legacy_workflows_stopped = true;
+        assert!(report.ready_for_erasure());
+    }
 
     #[test]
     fn only_matching_durable_cleanup_suppresses_cancellation() {
