@@ -9,7 +9,8 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 
-pub use history::Scope;
+use crate::matrix_session_rules::proof::Proof;
+pub use history::{Reader, Revision, Scope};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Key {
@@ -17,7 +18,28 @@ pub struct Key {
     pub item: Item,
 }
 
-pub type Page = history::Page<Key, Entry>;
+/// Data from an authorized index. None means the indexed payload failed to decode.
+#[derive(Debug, Clone)]
+pub struct Record {
+    pub owner: String,
+    pub personal_draft: Option<String>,
+    pub entry: Option<Entry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Row {
+    Item {
+        entry: Box<Entry>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        copy: Option<CopyToDraft>,
+    },
+    InconsistentRow {
+        key: Key,
+    },
+}
+
+pub type Page = history::Page<Key, Row>;
 pub type Cursor = history::Cursor<Key>;
 
 /// Query fields for the GET shape. Owner and revision come from the reader.
@@ -45,6 +67,7 @@ pub struct Capabilities {
     pub scope: Scope,
     pub bindings: Vec<Binding>,
     pub producers: Vec<Producer>,
+    pub per_machine_revocation_live: bool,
     pub exact_stop: bool,
     pub recovery_ready: bool,
 }
@@ -66,7 +89,7 @@ pub trait OwnerTransaction {
     /// Return the original receipt on an identical repeat.
     /// # Errors
     /// Refuse changed input under the same operation.
-    fn record_acceptance(&mut self, receipt: Receipt) -> Result<Receipt, Denial>;
+    fn record_acceptance(&mut self, receipt: Receipt) -> Result<Acceptance, Denial>;
 
     /// Record possible delivery before any handoff.
     /// # Errors
@@ -75,7 +98,15 @@ pub trait OwnerTransaction {
 
     /// # Errors
     /// Refuse evidence that cannot be attributed to this attempt.
-    fn record_evidence(&mut self, evidence: Evidence) -> Result<(), Denial>;
+    fn record_evidence(&mut self, report: Report) -> Result<Proof, Denial>;
+
+    /// # Errors
+    /// Refuse an unknown item or a different version.
+    fn park(&mut self, disposition: Park) -> Result<(), Denial>;
+
+    /// # Errors
+    /// Refuse if the exact command is no longer current.
+    fn stop(&mut self, target: &ExactStop) -> Result<(), Denial>;
 
     /// # Errors
     /// Refuse an unverified removal or a copy missing any block or pin.
@@ -137,50 +168,70 @@ pub fn may_enter(_facts: &Capabilities, _route: Route) -> Result<(), Denial> {
     Err(Denial::Closed)
 }
 
-/// Validate the projected row against its index key before returning it.
-///
-/// # Errors
-/// Reject mixed versions, out-of-scope rows and inconsistent projections.
-pub fn read_entry(scope: &Scope, key: &Key, entry: Entry) -> Result<Entry, Denial> {
-    if entry.item != key.item {
-        return Err(Denial::Unavailable);
-    }
-    if entry.accepted_ms != key.accepted_ms
-        || entry.revision > scope.revision
+/// Only index keys authorized by the scan may reach this projection.
+/// Never expose an inconsistent payload or accept a stored action.
+#[must_use]
+pub fn read_entry(scope: &Scope, key: &Key, record: Record) -> Row {
+    let gap = || Row::InconsistentRow { key: key.clone() };
+    let Some(entry) = record.entry else {
+        return gap();
+    };
+    if record.owner != scope.owner
+        || entry.item != key.item
+        || entry.accepted_ms != key.accepted_ms
         || scope.session.as_ref().is_some_and(|(id, incarnation)| {
             *id != entry.item.session || *incarnation != entry.item.incarnation
         })
         || (scope.notices_only && !matches!(entry.producer, Producer::Notice(_)))
+        || entry
+            .evidence
+            .iter()
+            .any(|e| e.attempt.item != entry.item || e.attempt.command_id != e.report.command_id)
     {
-        return Err(Denial::Unavailable);
+        return gap();
     }
-    Ok(entry)
+    let authorized = matches!(&scope.reader, Reader::Person { id, can_copy: true }
+        if id == &scope.owner && record.personal_draft.as_ref() == Some(id));
+    let copy = (authorized
+        && entry.view == View::Kept
+        && entry.producer == Producer::Person
+        && matches!(entry.wording, Wording::Original(_)))
+    .then(|| CopyToDraft {
+        original: entry.item.clone(),
+        expected_revision: entry.revision,
+    });
+    Row::Item {
+        entry: Box::new(entry),
+        copy,
+    }
 }
 
 struct Checked<'a, R>(&'a R);
 
-impl<R: History<Key, Entry>> History<Key, Entry> for Checked<'_, R> {
+impl<R: History<Key, Record>> History<Key, Row> for Checked<'_, R> {
     fn scan(
         &self,
         scope: &Scope,
+        cutoff: Revision,
         after: Option<&Key>,
         count: usize,
-    ) -> Result<Vec<(Key, Entry)>, ReadError> {
-        self.0
-            .scan(scope, after, count)?
+    ) -> Result<Vec<(Key, Row)>, ReadError> {
+        Ok(self
+            .0
+            .scan(scope, cutoff, after, count)?
             .into_iter()
-            .map(|(key, entry)| {
-                let row = read_entry(scope, &key, entry).map_err(|_| ReadError::Unavailable)?;
-                Ok((key, row))
+            .map(|(key, record)| {
+                let row = read_entry(scope, &key, record);
+                (key, row)
             })
-            .collect()
+            .collect())
     }
 }
 
 /// # Errors
 /// A failed read gives no partial page or permission to retry a delivery.
 pub fn history_page(
-    reader: &impl History<Key, Entry>,
+    reader: &impl History<Key, Record>,
     scope: &Scope,
     cursor: Option<&Cursor>,
     limit: u16,
@@ -194,7 +245,7 @@ pub fn history_page(
     )
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub mod fixtures;
 #[cfg(test)]
 mod tests;

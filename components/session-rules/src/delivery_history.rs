@@ -1,7 +1,10 @@
 //! Values exchanged with the owner of delivery history. These live outside
 //! the session snapshot. A source class describes provenance only.
 
-use super::work::NoticeSource;
+use super::{
+    proof::{self, About, Known, Proof, Said, Source},
+    work::NoticeSource,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -122,21 +125,128 @@ pub struct Attempt {
     pub target: Target,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Acceptance {
+    New(Receipt),
+    Repeated(Receipt),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Park {
+    pub item: Item,
+    pub reason: String,
+    pub due_ms: Option<i64>,
+    pub charged: u32,
+}
+
+/// Both queue and transport compare against the current committed attempt.
+/// Construction requires an exact turn. Never fall back to a session cancel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExactStop(Attempt);
+
+impl ExactStop {
+    /// # Errors
+    /// Refuse incomplete command, worker or turn coordinates.
+    pub fn new(attempt: Attempt) -> Result<Self, Denial> {
+        if attempt.command_id.is_empty()
+            || attempt.target.machine.is_empty()
+            || attempt.target.worker.is_empty()
+            || attempt.target.turn.as_deref().is_none_or(str::is_empty)
+        {
+            return Err(Denial::InexactTarget);
+        }
+        Ok(Self(attempt))
+    }
+
+    #[must_use]
+    pub fn matches(&self, current: &Attempt) -> bool {
+        &self.0 == current
+    }
+
+    #[must_use]
+    pub fn attempt(&self) -> &Attempt {
+        &self.0
+    }
+}
+
+/// Observed connection identity, supplied by trusted transport.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Speaker {
+    BeforeWrite,
+    Machine {
+        machine: String,
+    },
+    Worker {
+        machine: String,
+        worker: String,
+        epoch: u64,
+    },
+    Unattributed,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Observation {
-    PossiblySent,
-    NotWritten,
-    ProvedUnused,
+    ReportedUnused,
+    Refused,
     Acknowledged,
     WorkerSettled,
     FullEcho,
+    Silence,
+}
+
+/// No caller supplies a verdict, current binding, or prior knowledge.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Report {
+    pub command_id: String,
+    pub speaker: Speaker,
+    pub observation: Observation,
+}
+
+impl Attempt {
+    /// The owner loads this attempt and its committed facts in one decision.
+    #[must_use]
+    pub fn assess(&self, report: &Report, known: Known) -> Proof {
+        let about = if report.command_id.is_empty() {
+            About::Unknown
+        } else if report.command_id == self.command_id {
+            About::Current
+        } else {
+            About::Another
+        };
+        let target = &self.target;
+        let source = match &report.speaker {
+            Speaker::BeforeWrite => Source::BeforeWrite,
+            Speaker::Machine { machine } if machine == &target.machine => Source::Machine,
+            Speaker::Worker {
+                machine,
+                worker,
+                epoch,
+            } if machine == &target.machine
+                && worker == &target.worker
+                && *epoch == target.epoch =>
+            {
+                Source::ItsWorker
+            }
+            Speaker::Worker { .. } => Source::OtherWorker,
+            Speaker::Unattributed | Speaker::Machine { .. } => Source::Unattributed,
+        };
+        let said = match report.observation {
+            Observation::ReportedUnused => Said::NotUsed,
+            Observation::Refused => Said::Refused,
+            Observation::Acknowledged | Observation::FullEcho => Said::Used,
+            Observation::WorkerSettled | Observation::Silence => Said::Nothing,
+        };
+        proof::prove(about, source, said, known)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Evidence {
     pub attempt: Attempt,
-    pub observation: Observation,
+    pub report: Report,
     pub revision: u64,
 }
 
@@ -145,6 +255,7 @@ pub struct Evidence {
 pub enum Wording {
     Original(Body),
     Reconstructed(Body),
+    MissingAttachments { body: Body, missing: Vec<String> },
     Missing,
     Unreadable { reference: String },
 }
@@ -167,9 +278,6 @@ pub struct Entry {
     pub evidence: Vec<Evidence>,
     pub related: Vec<Item>,
     pub transcript: Option<String>,
-    /// Offered only for an authorized person viewing a kept personal draft.
-    /// Copying into a new draft requires a duplicate warning and grants no send.
-    pub copy: Option<CopyToDraft>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -178,8 +286,8 @@ pub struct CopyToDraft {
     pub expected_revision: u64,
 }
 
-#[cfg(test)]
-pub mod fixtures {
+/// Shared example available to consumers that compile these rules by path.
+pub mod example {
     use super::{Body, Input, Item, Producer, Receipt};
 
     #[must_use]

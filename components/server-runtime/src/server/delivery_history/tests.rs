@@ -56,6 +56,7 @@ fn gate_stays_closed_for_every_source() {
             P::Peer,
             P::Automation,
         ],
+        per_machine_revocation_live: false,
         exact_stop: true,
         recovery_ready: true,
     };
@@ -74,13 +75,194 @@ fn gate_stays_closed_for_every_source() {
 }
 
 #[test]
-fn read_rejects_mixed_versions() {
+fn copy_only_for_own_kept_draft() {
+    let reader = fixtures::snapshot();
+    let (key, _, mut record) = reader.rows[0].clone();
+    let mut scope = reader.scope;
+    let can_copy = |scope: &Scope, row: &Record| {
+        matches!(
+            read_entry(scope, &key, row.clone()),
+            Row::Item { copy: Some(_), .. }
+        )
+    };
+    record.personal_draft = Some(scope.owner.clone());
+    assert!(!can_copy(&scope, &record));
+    record.entry.as_mut().unwrap().view = View::Kept;
+    assert!(can_copy(&scope, &record));
+    for id in [None, Some("other".into())] {
+        assert!(!can_copy(
+            &scope,
+            &Record {
+                personal_draft: id,
+                ..record.clone()
+            }
+        ));
+    }
+    for who in [
+        Reader::Agent("o1".into()),
+        Reader::Delegated("o1".into()),
+        Reader::Person {
+            id: "o1".into(),
+            can_copy: false,
+        },
+        Reader::Person {
+            id: "other".into(),
+            can_copy: true,
+        },
+    ] {
+        scope.reader = who;
+        assert!(!can_copy(&scope, &record));
+    }
+}
+
+#[test]
+fn busy_owner_finishes_both_stores() {
+    use fixtures::Admission::{Home, Main};
     let mut reader = fixtures::snapshot();
-    let page = history_page(&reader, &reader.scope, None, 1).unwrap();
-    assert_eq!(page.rows, [reader.rows[0].1.clone()]);
-    reader.rows[0].0.item.version += 1;
+    for (n, position) in [(2, Home(3)), (3, Main(6)), (4, Home(4)), (5, Main(8))] {
+        let (mut key, _, mut record) = reader.rows[0].clone();
+        key.item.session = format!("s{n}");
+        record.entry.as_mut().unwrap().item = key.item.clone();
+        reader.rows.push((key, position, record));
+    }
+    let mut cursor = None;
+    for n in 1..=3 {
+        let page = history_page(&reader, &reader.scope, cursor.as_ref(), 1).unwrap();
+        assert!(
+            matches!(&page.rows[..], [Row::Item { entry, .. }] if entry.item.session == format!("s{n}"))
+        );
+        assert_eq!(page.revision, reader.scope.revision);
+        cursor = page.next;
+        assert_eq!(cursor.is_some(), n < 3);
+        reader.scope.revision.main += 1;
+        reader.scope.revision.home += 1;
+    }
+}
+
+#[test]
+fn one_gap_keeps_neighbors_and_attachment_text() {
+    let mut reader = fixtures::snapshot();
+    let (mut key, at, mut record) = reader.rows[0].clone();
+    key.item.version += 1;
+    reader.rows.push((key.clone(), at, record.clone()));
+    key.item.version += 1;
+    let entry = record.entry.as_mut().unwrap();
+    entry.item = key.item.clone();
+    let body = example::receipt().input.body;
+    entry.wording = Wording::MissingAttachments {
+        missing: body.pins.clone(),
+        body: body.clone(),
+    };
+    reader.rows.push((key, at, record));
+    for undecodable in [false, true] {
+        if undecodable {
+            reader.rows[1].2.entry = None;
+        }
+        let page = history_page(&reader, &reader.scope, None, 3).unwrap();
+        assert!(
+            matches!(&page.rows[..], [Row::Item { .. }, Row::InconsistentRow { key }, Row::Item { entry, copy: None }]
+            if key == &reader.rows[1].0 && matches!(&entry.wording, Wording::MissingAttachments { body: b, missing } if b == &body && missing == &body.pins))
+        );
+    }
+}
+
+fn admitted() -> fixtures::Fake {
+    let mut fake = fixtures::Fake::default();
+    fake.record_acceptance(example::receipt()).unwrap();
+    fake.record_attempt(fixtures::attempt()).unwrap();
+    fake
+}
+
+#[test]
+fn only_owner_classifies_reports() {
+    let mut fake = admitted();
+    fake.known.written = true;
+    let mut report = Report {
+        command_id: "command1".into(),
+        speaker: Speaker::Worker {
+            machine: "m1".into(),
+            worker: "w1".into(),
+            epoch: 5,
+        },
+        observation: Observation::ReportedUnused,
+    };
+    assert_eq!(fake.record_evidence(report.clone()), Ok(Proof::Nothing));
+    report.speaker = Speaker::Worker {
+        machine: "m1".into(),
+        worker: "w1".into(),
+        epoch: 4,
+    };
+    report.command_id = "other".into();
     assert_eq!(
-        history_page(&reader, &reader.scope, None, 1),
-        Err(Denial::Unavailable)
+        fake.record_evidence(report.clone()),
+        Err(Denial::InexactTarget)
     );
+    report.command_id = "command1".into();
+    assert_eq!(fake.record_evidence(report.clone()), Ok(Proof::NotUsed));
+    assert_eq!(fake.record_evidence(report), Ok(Proof::Nothing));
+}
+
+#[test]
+fn admission_distinguishes_replay() {
+    let mut fake = fixtures::Fake::default();
+    let mut request = example::receipt();
+    assert_eq!(
+        fake.record_acceptance(request.clone()),
+        Ok(Acceptance::New(request.clone()))
+    );
+    let original = request.clone();
+    request.accepted_revision += 1;
+    request.item.id = "item2".into();
+    assert_eq!(
+        fake.record_acceptance(request.clone()),
+        Ok(Acceptance::Repeated(original))
+    );
+    request.input.body.text.push('!');
+    assert_eq!(fake.record_acceptance(request), Err(Denial::ChangedInput));
+}
+
+#[test]
+fn park_preserves_budget_and_stop_is_exact() {
+    let mut fake = admitted();
+    let mut other = fixtures::attempt();
+    other.target.turn = None;
+    assert_eq!(ExactStop::new(other), Err(Denial::InexactTarget));
+    for mutate in 0..3 {
+        let mut other = fixtures::attempt();
+        match mutate {
+            0 => other.target.epoch += 1,
+            1 => other.command_id.push('2'),
+            _ => other.target.turn = Some("other".into()),
+        }
+        assert_eq!(
+            fake.stop(&ExactStop::new(other).unwrap()),
+            Err(Denial::InexactTarget)
+        );
+    }
+    let stop = ExactStop::new(fixtures::attempt()).unwrap();
+    fake.stop(&stop).unwrap();
+    assert_eq!(fake.stopped, Some(stop));
+    let park = Park {
+        item: example::receipt().item,
+        reason: "Waiting for review".into(),
+        due_ms: Some(82),
+        charged: 4,
+    };
+    fake.park(park.clone()).unwrap();
+    assert_eq!(fake.parked, Some(park));
+}
+
+#[test]
+fn shared_example_round_trips_through_fake() {
+    use crate::matrix_session_rules::delivery_history::example::receipt;
+    let fake = admitted();
+    assert_eq!(fake.receipt, Some(receipt()));
+    assert_eq!(fake.current, Some(fixtures::attempt()));
+    assert!(
+        !fake
+            .capabilities_at(&fake.scope)
+            .unwrap()
+            .per_machine_revocation_live
+    );
+    assert!(fake.reports.is_empty());
 }

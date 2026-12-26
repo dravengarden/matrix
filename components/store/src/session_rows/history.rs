@@ -3,11 +3,33 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Derived from authenticated call context. A cursor cannot supply authority.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reader {
+    Person { id: String, can_copy: bool },
+    Agent(String),
+    Delegated(String),
+}
+
+/// Independent committed positions across all sessions in each database.
+/// Never compare one database's position to the other's. A session's own
+/// row revision is local to that session and is independent of both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Revision {
+    pub main: u64,
+    pub home: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Scope {
     pub owner: String,
+    pub reader: Reader,
+    /// Epoch of the selected sessions' ownership and this reader's rights
+    /// across both stores. Change it on transfer or rights changes, never
+    /// for ordinary data changes, new admissions or a newly created session.
     pub generation: u64,
-    pub revision: u64,
+    pub revision: Revision,
     pub session: Option<(String, String)>,
     pub notices_only: bool,
 }
@@ -20,7 +42,7 @@ pub struct Cursor<K> {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Page<K, T> {
-    pub revision: u64,
+    pub revision: Revision,
     pub rows: Vec<T>,
     pub next: Option<Cursor<K>>,
 }
@@ -34,7 +56,10 @@ pub enum ReadError {
 }
 
 /// Implement on a read transaction. Scan only the requested scope, including
-/// closed sessions. Return keys strictly after the supplied key, in order.
+/// closed sessions. Verify current authority in both stores on every page.
+/// Include only admissions at or below the first page's cutoff in their
+/// origin database. Read current dispositions. Return immutable keys strictly
+/// after the supplied key, in order. Keep an undecodable value as a gap.
 /// A missing body has its own row. An unreadable index fails the whole read.
 pub trait History<K, T> {
     /// # Errors
@@ -42,6 +67,7 @@ pub trait History<K, T> {
     fn scan(
         &self,
         scope: &Scope,
+        cutoff: Revision,
         after: Option<&K>,
         count: usize,
     ) -> Result<Vec<(K, T)>, ReadError>;
@@ -60,11 +86,20 @@ pub fn history_page<K: Ord, T>(
     if !(1..=100).contains(&limit) {
         return Err(ReadError::InvalidLimit);
     }
-    if cursor.is_some_and(|c| &c.scope != scope) {
+    let first = cursor.map_or(scope, |c| &c.scope);
+    if first.owner != scope.owner
+        || first.generation != scope.generation
+        || first.reader != scope.reader
+        || first.session != scope.session
+        || first.notices_only != scope.notices_only
+    {
         return Err(ReadError::StaleCursor);
     }
+    if first.revision.main > scope.revision.main || first.revision.home > scope.revision.home {
+        return Err(ReadError::Unavailable);
+    }
     let after = cursor.map(|c| &c.after);
-    let mut rows = reader.scan(scope, after, limit + 1)?;
+    let mut rows = reader.scan(scope, first.revision, after, limit + 1)?;
     if rows.len() > limit + 1
         || rows
             .first()
@@ -84,7 +119,7 @@ pub fn history_page<K: Ord, T>(
         page.rows.push(row);
         if more && page.rows.len() == limit {
             page.next = Some(Cursor {
-                scope: scope.clone(),
+                scope: first.clone(),
                 after: key,
             });
         }
@@ -102,6 +137,7 @@ mod tests {
         fn scan(
             &self,
             _: &Scope,
+            _: Revision,
             _: Option<&u32>,
             count: usize,
         ) -> Result<Vec<(u32, u32)>, ReadError> {
@@ -113,7 +149,11 @@ mod tests {
         Scope {
             owner: "o1".into(),
             generation: 2,
-            revision: 7,
+            reader: Reader::Person {
+                id: "o1".into(),
+                can_copy: true,
+            },
+            revision: Revision { main: 7, home: 2 },
             session: None,
             notices_only: false,
         }
@@ -136,7 +176,7 @@ mod tests {
                 ..scope()
             },
             Scope {
-                revision: 8,
+                reader: Reader::Agent("a".into()),
                 ..scope()
             },
             Scope {
@@ -189,7 +229,7 @@ mod tests {
         );
         let last = history_page(&Rows(vec![3]), &scope(), first.next.as_ref(), 1)?;
         assert_eq!(last.rows, [3]);
-        assert_eq!(last.revision, 7);
+        assert_eq!(last.revision, scope().revision);
         assert_eq!(last.next, None);
         Ok(())
     }
