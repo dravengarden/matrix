@@ -2,10 +2,14 @@
 //! live for one call only. Dropping the future also drops the kill-on-drop child.
 use super::{BODY, DEADLINE, Unavailable};
 use matrix_codeact_runtime::bluegreen_pool::{
-    FrozenWorker, PoolBackend, PoolColor, PoolGenerationSpec, PoolInstance,
-    SystemMultithreadProbe, SystemWorkerdSpawner, WorkerdCommandBuilder, WorkerdLaunchConfig,
+    FrozenWorker, PoolBackend, PoolColor, PoolGenerationSpec, PoolInstance, SystemMultithreadProbe,
+    SystemWorkerdSpawner, WorkerdCommandBuilder, WorkerdLaunchConfig,
 };
-use std::{path::{Path, PathBuf}, sync::Arc, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
 
 const MAX_MEMORY_MB: u32 = 64;
@@ -18,12 +22,23 @@ pub(super) struct Worker {
 }
 
 impl Worker {
-    pub(super) async fn prepare(binary: &Path, module: String, memory_mb: u32) -> Result<Self, Unavailable> {
-        if module.is_empty() || module.len() > MAX_MODULE || !(1..=MAX_MEMORY_MB).contains(&memory_mb) {
+    pub(super) async fn prepare(
+        binary: &Path,
+        module: String,
+        memory_mb: u32,
+    ) -> Result<Self, Unavailable> {
+        if module.is_empty()
+            || module.len() > MAX_MODULE
+            || !(1..=MAX_MEMORY_MB).contains(&memory_mb)
+        {
             return Err(Unavailable);
         }
-        let binary = tokio::fs::canonicalize(binary).await.map_err(|_| Unavailable)?;
-        let probe = SystemMultithreadProbe::new(&binary).await.map_err(|_| Unavailable)?;
+        let binary = tokio::fs::canonicalize(binary)
+            .await
+            .map_err(|_| Unavailable)?;
+        let probe = SystemMultithreadProbe::new(&binary)
+            .await
+            .map_err(|_| Unavailable)?;
         let digest = crate::digest::hex_sha256(module.as_bytes());
         let generation = Arc::new(PoolGenerationSpec {
             generation_id: digest.clone(),
@@ -35,31 +50,55 @@ impl Worker {
             preflight_timeout: DEADLINE,
             extra_args: vec![],
         });
-        let frozen = probe.compile_module(module, memory_mb).await.map_err(|_| Unavailable)?;
-        Ok(Self { binary, generation, frozen })
+        let frozen = probe
+            .compile_module(module, memory_mb)
+            .await
+            .map_err(|_| Unavailable)?;
+        Ok(Self {
+            binary,
+            generation,
+            frozen,
+        })
     }
 
     pub(super) async fn run(&self, body: &[u8]) -> Result<Vec<u8>, Unavailable> {
-        let probe = SystemMultithreadProbe::new(&self.binary).await.map_err(|_| Unavailable)?;
+        let probe = SystemMultithreadProbe::new(&self.binary)
+            .await
+            .map_err(|_| Unavailable)?;
         let instance = PoolInstance {
             generation: self.generation.clone(),
             color: PoolColor::Blue,
             launch_id: 1,
         };
-        let command = WorkerdCommandBuilder(&probe).build(&WorkerdLaunchConfig {
-            generation: &self.generation,
-            max_memory_mb: MAX_MEMORY_MB,
-        }).map_err(|_| Unavailable)?;
+        let command = WorkerdCommandBuilder(&probe)
+            .build(&WorkerdLaunchConfig {
+                generation: &self.generation,
+                max_memory_mb: MAX_MEMORY_MB,
+            })
+            .map_err(|_| Unavailable)?;
         let key = self.generation.bundle_cas_digest.clone();
         let spawner = SystemWorkerdSpawner::new(probe, [(key, self.frozen.clone())].into());
-        spawner.spawn_candidate(&instance, &command).await.map_err(|_| Unavailable)?;
-        spawner.preflight_health(&instance).await.map_err(|_| Unavailable)?;
-        let mut stream = spawner.connect_instance(&instance).await.map_err(|_| Unavailable)?;
+        spawner
+            .spawn_candidate(&instance, &command)
+            .await
+            .map_err(|_| Unavailable)?;
+        spawner
+            .preflight_health(&instance)
+            .await
+            .map_err(|_| Unavailable)?;
+        let mut stream = spawner
+            .connect_instance(&instance)
+            .await
+            .map_err(|_| Unavailable)?;
         let head = format!(
             "POST /view HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n\
-             Content-Length: {}\r\nConnection: close\r\n\r\n", body.len()
+             Content-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
         );
-        stream.write_all(head.as_bytes()).await.map_err(|_| Unavailable)?;
+        stream
+            .write_all(head.as_bytes())
+            .await
+            .map_err(|_| Unavailable)?;
         stream.write_all(body).await.map_err(|_| Unavailable)?;
         response(stream).await
     }
@@ -76,7 +115,9 @@ pub(super) async fn response(stream: impl AsyncRead + Unpin) -> Result<Vec<u8>, 
         }
         head.push(reader.read_u8().await.map_err(|_| Unavailable)?);
     }
-    let mut lines = std::str::from_utf8(&head[..head.len()-4]).map_err(|_| Unavailable)?.split("\r\n");
+    let mut lines = std::str::from_utf8(&head[..head.len() - 4])
+        .map_err(|_| Unavailable)?
+        .split("\r\n");
     if !lines.next().is_some_and(|s| s.starts_with("HTTP/1.1 200 ")) {
         return Err(Unavailable);
     }
@@ -92,16 +133,24 @@ pub(super) async fn response(stream: impl AsyncRead + Unpin) -> Result<Vec<u8>, 
             "connection" if !close && value.eq_ignore_ascii_case("close") => close = true,
             "content-length" if length.is_none() && value.bytes().all(|c| c.is_ascii_digit()) => {
                 let size = value.parse::<usize>().map_err(|_| Unavailable)?;
-                if size > BODY { return Err(Unavailable); }
+                if size > BODY {
+                    return Err(Unavailable);
+                }
                 length = Some(size);
             }
             "content-length" | "connection" => return Err(Unavailable),
             _ => {}
         }
     }
-    if length.is_none() && !close { return Err(Unavailable); }
+    if length.is_none() && !close {
+        return Err(Unavailable);
+    }
     let mut body = Vec::new();
-    reader.take(length.unwrap_or(BODY+1) as u64).read_to_end(&mut body).await.map_err(|_| Unavailable)?;
+    reader
+        .take(length.unwrap_or(BODY + 1) as u64)
+        .read_to_end(&mut body)
+        .await
+        .map_err(|_| Unavailable)?;
     if body.len() > BODY || length.is_some_and(|size| size != body.len()) {
         return Err(Unavailable);
     }

@@ -60,7 +60,11 @@ impl View {
         let worker = timeout(DEADLINE, worker::Worker::prepare(binary, module, memory_mb))
             .await
             .map_err(|_| Unavailable)??;
-        Ok(Self { contract, worker, slots: Semaphore::new(2) })
+        Ok(Self {
+            contract,
+            worker,
+            slots: Semaphore::new(2),
+        })
     }
 
     /// A stopped or unregistered component has no current version. The read
@@ -78,10 +82,14 @@ impl View {
         let _slot = view.slots.try_acquire().map_err(|_| Unavailable)?;
         timeout(DEADLINE, async {
             let rows = read(user).await?;
-            let body = view.contract.command(user, rows, chrono::Utc::now().timestamp_millis())?;
+            let body = view
+                .contract
+                .command(user, rows, chrono::Utc::now().timestamp_millis())?;
             let bytes = view.worker.run(&body).await?;
             view.contract.answer(&bytes)
-        }).await.map_err(|_| Unavailable)?
+        })
+        .await
+        .map_err(|_| Unavailable)?
     }
 }
 
