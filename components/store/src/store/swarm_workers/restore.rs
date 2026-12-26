@@ -96,19 +96,6 @@ impl SessionRows for Workers {
             .collect::<rusqlite::Result<_>>()?)
     }
 
-    fn defer_after_purge(db: &Connection, session: &str) -> Result<bool> {
-        let mut stmt = db.prepare(
-            "SELECT entry FROM core_swarm_workers_sessions
-            WHERE json_extract(entry,'$.parent_session_id')=?",
-        )?;
-        for row in stmt.query_map([session], |r| r.get::<_, String>(0))? {
-            if rules::held(&rows::decode(&row?)?) {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
     fn forget(tx: &CoreTx<'_, Self>, session: &str) -> Result<()> {
         let query = "SELECT entry FROM core_swarm_workers_sessions
                      WHERE json_extract(entry,'$.parent_session_id')=?";
@@ -118,12 +105,21 @@ impl SessionRows for Workers {
             .collect::<rusqlite::Result<Vec<_>>>()?;
         for row in workers {
             let worker: Session = rows::decode(&row)?;
-            ensure!(!rules::held(&worker), "worker cleanup is still open");
-            for table in &Self::TABLES[..3] {
+            let id = worker.subagent_id.clone();
+            if rules::held(&worker) {
+                // Main has already committed its purge. Keep only the cleanup
+                // obligation so returning cannot recreate a missing parent's rows.
+                let worker = recovery::detached(worker);
+                let insert = "INSERT INTO core_swarm_workers_cleanup(identity,entry) VALUES(?,?)
+                              ON CONFLICT(identity) DO UPDATE SET entry=excluded.entry";
                 tx.execute(
-                    &format!("DELETE FROM {table} WHERE id=?"),
-                    [&worker.subagent_id],
+                    insert,
+                    [recovery::identity(&worker), serde_json::to_string(&worker)?],
                 )?;
+                tracing::warn!(session, worker = %worker.subagent_id, "worker still needs cleanup after purge");
+            }
+            for table in &Self::TABLES[..3] {
+                tx.execute(&format!("DELETE FROM {table} WHERE id=?"), [&id])?;
             }
         }
         Ok(())

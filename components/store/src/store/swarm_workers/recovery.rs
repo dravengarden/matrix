@@ -42,7 +42,7 @@ fn merge_progress(s: &mut Session, other: &Session) {
     }
 }
 
-fn detached(mut s: Session) -> Session {
+pub(super) fn detached(mut s: Session) -> Session {
     stop(&mut s);
     s.last_report = None;
     s.last_error = None;

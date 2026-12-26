@@ -23,11 +23,6 @@ use crate::{
 pub(in crate::store) trait SessionRows: Domain {
     /// Every session that has rows here, each once.
     fn sessions(db: &Connection) -> Result<Vec<String>>;
-    /// The Hub has already committed this purge. A pending cleanup may defer
-    /// this session without aborting other sessions or the following domains.
-    fn defer_after_purge(_db: &Connection, _session: &str) -> Result<bool> {
-        Ok(false)
-    }
     /// Remove what only this session has. A row that another one shares stays, or loses
     /// the reference. Repeating it changes nothing. What is still open has to refuse the
     /// purge before, and never ends here.
@@ -41,7 +36,6 @@ struct Entry {
     name: &'static str,
     open: fn(&Store) -> Option<Open<'_>>,
     sessions: fn(&Connection) -> Result<Vec<String>>,
-    defer_after_purge: fn(&Connection, &str) -> Result<bool>,
     forget: fn(&CoreTx<'_, SessionTables>, &str) -> Result<()>,
 }
 
@@ -71,7 +65,6 @@ const fn entry<D: SessionRows>() -> Entry {
                 Ok(Vec::new())
             }
         },
-        defer_after_purge: D::defer_after_purge,
         forget: |tx, session| {
             if has::<D>(tx)? {
                 D::forget(&tx.of::<D>(), session)?;
@@ -134,14 +127,6 @@ impl Store {
                     let mut gone = 0;
                     for session in &purged {
                         if !lives_here(tx, session)? {
-                            if (domain.defer_after_purge)(tx, session)? {
-                                tracing::warn!(
-                                    domain = domain.name,
-                                    session,
-                                    "waiting for cleanup after session purge"
-                                );
-                                continue;
-                            }
                             (domain.forget)(tx, session)?;
                             gone += 1;
                         }

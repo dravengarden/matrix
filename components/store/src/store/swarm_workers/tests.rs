@@ -748,6 +748,16 @@ async fn one_open_cleanup_does_not_roll_back_another_parents_purge() {
         'review','share','killed','confirmed',1,1)",
     )
     .unwrap();
+    // The stale session_work view in Main permits the purge. Only Home
+    // knows the worker may still run and has its unacknowledged result.
+    db.execute_batch(
+        "UPDATE subagent_sessions SET state='killed',cleanup_state='confirmed';
+                      UPDATE subagent_turns SET state='stopped';",
+    )
+    .unwrap();
+    db.execute("INSERT INTO subagent_notices
+        (completion_id,subagent_id,turn_seq,parent_session_id,clear_generation,state,notice_text,created_at_ms,updated_at_ms)
+        VALUES(?,'w',1,'parent',0,'consumed','finished',5,5)",[completion_id_for_subagent_turn("w",1)]).unwrap();
     let ledger = ledger(dir);
     ledger
         .install_core::<crate::session_rows::SessionTables>()
@@ -756,11 +766,41 @@ async fn one_open_cleanup_does_not_roll_back_another_parents_purge() {
         store.delete_session(id).await.unwrap();
     }
     move_in(&store, dir, &ledger).await;
+    let place = store.worker_place().await.unwrap();
+    place
+        .home()
+        .unwrap()
+        .write::<Workers, _>(|tx| {
+            tx.execute(
+                "UPDATE core_swarm_workers_sessions SET entry=json_set(entry,
+                    '$.state','stopping','$.cleanup_state','unconfirmed') WHERE id='w'",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    drop(place);
+    assert_eq!(
+        store
+            .swarm_workers()
+            .await
+            .unwrap()
+            .capacity("runtime")
+            .total,
+        1
+    );
     assert_eq!(store.purge_deleted(-1).await.unwrap(), 2);
-    assert_eq!(store.forget_purged_session_rows().await.unwrap(), 1);
+    assert_eq!(store.forget_purged_session_rows().await.unwrap(), 2);
     assert_eq!(store.forget_purged_session_rows().await.unwrap(), 0);
     let view = store.swarm_workers().await.unwrap();
-    assert!(view.session("done").is_none());
-    assert_eq!(view.for_revocation("account")[0].subagent_id, "w");
-    assert_eq!(view.capacity("runtime").total, 1);
+    assert!(view.sessions.is_empty() && view.turns.is_empty() && view.notices.is_empty());
+    assert_eq!(view.detached.len(), 1);
+    store.return_swarm_workers().await.unwrap();
+    let main = store.swarm_workers().await.unwrap();
+    assert_eq!(main, view);
+    assert_eq!(main.for_revocation("account")[0].subagent_id, "w");
+    assert_eq!(main.capacity("runtime").total, 1);
+    move_in(&store, dir, &ledger).await;
+    assert_eq!(store.swarm_workers().await.unwrap(), main);
 }
