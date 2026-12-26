@@ -79,7 +79,7 @@ const HOLDS: &[(&str, &str, &str, &str)] = &[
     ("H31", "components/server-accounts/src/server/provider_accounts/controls/dispatch.rs", "before_dispatch", "72fee96ea1f7"),
     ("H28", "components/server-accounts/src/server/provider_accounts/controls/claude.rs", "start_wait", "3d95cf965b24"),
     ("H31", "components/server-accounts/src/server/provider_accounts/controls.rs", "unsettled", "97f3f63a5fff"),
-    ("H31", "components/server-accounts/src/server/provider_accounts/controls/claude_restore.rs", "restore_open", "5377b555b89e"),
+    ("H31", "components/server-accounts/src/server/provider_accounts/controls/claude_restore.rs", "restore_open", "a5c2dee6e046"),
     ("H31", "components/server-accounts/src/server/provider_accounts/controls.rs", "gate", "a886d0279da1"),
     ("H28, H31", "components/server-accounts/src/server/provider_accounts/controls.rs", "handoff_refusal", "b419c497fbb3"),
     ("H31", "components/server-accounts/src/server/provider_accounts/controls.rs", "handoff_reason", "c8f51b5fbc3e"),

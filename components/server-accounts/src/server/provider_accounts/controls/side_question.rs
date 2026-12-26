@@ -14,7 +14,7 @@
 //! of none that failed. Nothing here sends or repeats anything.
 use super::*;
 use crate::account_controls::claude_hold::ClaudeRefusal;
-use crate::account_protection::covers;
+use crate::account_protection::{clock_key, covers};
 use crate::agent_model::Status;
 use crate::remote_runtime::btw::{Ended, Ending, Gate as SendGate, Listener};
 use std::collections::VecDeque;
@@ -83,7 +83,7 @@ impl Pace {
 type Account = (Option<String>, String);
 
 fn account(meta: &SessionMeta) -> Account {
-    let id = meta.provider_account_id.as_str().to_owned();
+    let id = clock_key(&meta.provider, &meta.provider_account_id);
     (meta.owner_user_id.clone(), id)
 }
 

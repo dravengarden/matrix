@@ -93,10 +93,13 @@ pub async fn apply(
         .ok_or("account_unavailable")?;
     let requires_admission = crate::provider_account::requires_service_admission(&card.provider_id);
     controls.refresh().await.map_err(|_| "unavailable")?;
-    let control = controls
-        .cache
-        .control(account)
-        .unwrap_or_else(|| initial(account, user, &card.provider_id));
+    let control = controls.cache.control(account);
+    // Only a hold that is there already can be ended.
+    let ends = matches!(request.action, Action::Clear | Action::Unblock);
+    if !keeps_holds(&card.provider_id) && !(ends && control.is_some()) {
+        return Err("account_unavailable");
+    }
+    let control = control.unwrap_or_else(|| initial(account, user, &card.provider_id));
     match request.action {
         Action::Admit | Action::Unadmit => {
             if !requires_admission {

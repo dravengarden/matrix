@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use crate::core::SessionMeta;
+use crate::{account_protection::clock_key, core::SessionMeta};
 
 /// Between the first starts of two sessions.
 pub(super) const GAP: Duration = Duration::from_secs(15);
@@ -96,6 +96,10 @@ impl Recovery {
     }
 }
 
+fn key(meta: &SessionMeta) -> String {
+    clock_key(&meta.provider, &meta.provider_account_id)
+}
+
 impl State {
     fn gap(&self) -> Duration {
         #[cfg(any(test, feature = "test-support"))]
@@ -158,7 +162,7 @@ impl Pace {
     /// takes a turn again when that ends, also if it already had one.
     pub(super) fn cut_off(&self, meta: &SessionMeta, now_ms: i64) {
         let mut state = self.0.lock();
-        let account = state.account(meta.provider_account_id.as_str());
+        let account = state.account(&key(meta));
         let now = Instant::now();
         let recovery = account
             .recovery
@@ -179,7 +183,7 @@ impl Pace {
     /// recovery that is not over goes on.
     pub(super) fn wanted(&self, meta: &SessionMeta) {
         let mut state = self.0.lock();
-        let account = state.account(meta.provider_account_id.as_str());
+        let account = state.account(&key(meta));
         if let Some(recovery) = account.recovery.as_mut().filter(|it| it.open()) {
             recovery.wanted = Instant::now();
         }
@@ -203,7 +207,7 @@ impl Pace {
     ) -> Option<Duration> {
         let mut state = self.0.lock();
         let gap = state.gap();
-        let account = state.account(meta.provider_account_id.as_str());
+        let account = state.account(&key(meta));
         if let Some((revision, at_ms)) = release
             && account
                 .release

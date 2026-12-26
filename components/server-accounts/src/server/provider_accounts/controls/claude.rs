@@ -12,7 +12,7 @@ use super::claude_pace::{Pace, Runs};
 use super::reconcile::TICK;
 use super::*;
 use crate::account_controls::claude_hold::{self, ClaudeRefusal};
-use crate::account_protection::{self, Protection, covers};
+use crate::account_protection::{self, Protection, clock_key, covers};
 use crate::remote_runtime::account_gate::{Admission, Gate as SendGate, Recorder};
 
 /// How long the frame that carries a refusal waits to be acknowledged for the
@@ -54,14 +54,15 @@ pub fn refusal_recorder(state: &Arc<AppState>) -> Recorder {
     })
 }
 
-/// Parks the account of `meta` at once and stores its hold. `None`: it has none.
+/// Parks the account of `meta` at once and stores its hold. `None`: it has none. That of
+/// a Provider which only the table names gets none yet (see [`super::keeps_holds`]).
 pub(super) fn hold_now(
     state: &Arc<AppState>,
     meta: &SessionMeta,
     refusal: ClaudeRefusal,
     generation: Option<u64>,
 ) -> Option<tokio::task::JoinHandle<()>> {
-    if !holds(meta) {
+    if !named_claude(meta) {
         return None;
     }
     let (controls, meta) = (of(state)?, meta.clone());
@@ -145,12 +146,12 @@ pub fn start_wait(
 /// the account waits until it is dropped, and a gap from then on.
 pub struct RunTurn {
     cache: Arc<Cache>,
-    account: ProviderAccountId,
+    account: String,
 }
 
 impl Drop for RunTurn {
     fn drop(&mut self) {
-        self.cache.claude_paces.runs.end(self.account.as_str());
+        self.cache.claude_paces.runs.end(&self.account);
     }
 }
 
@@ -171,16 +172,14 @@ pub fn run_turn(
         return Err(rest);
     }
     let paces = &cache.claude_paces;
-    let sessions = paces.both().map(|pace| pace.before_run(account.as_str()));
+    let account = clock_key(provider, account);
+    let sessions = paces.both().map(|pace| pace.before_run(&account));
     let sessions = sessions.into_iter().max().flatten();
-    match paces
-        .runs
-        .take(account.as_str(), paces.transport.gap(), sessions)
-    {
+    match paces.runs.take(&account, paces.transport.gap(), sessions) {
         Some(wait) => Err(wait),
         None => Ok(Some(RunTurn {
             cache: Arc::clone(cache),
-            account: account.clone(),
+            account,
         })),
     }
 }
@@ -206,12 +205,12 @@ pub fn machine_connects(state: &Arc<AppState>, machine: &str) {
         .sessions()
         .into_iter()
         .filter(|meta| in_turn(meta) && meta.machine_id == machine)
-        .map(|meta| meta.provider_account_id)
+        .map(|meta| clock_key(&meta.provider, &meta.provider_account_id))
         .collect();
     let now = controls.env.now_ms();
     for pace in controls.cache.claude_paces.both() {
         for account in &accounts {
-            pace.recover(account.as_str(), now);
+            pace.recover(account, now);
         }
     }
 }
@@ -224,7 +223,7 @@ pub fn set_start_gap(state: &AppState, gap: std::time::Duration) {
     }
 }
 
-fn named_claude(meta: &SessionMeta) -> bool {
+pub(super) fn named_claude(meta: &SessionMeta) -> bool {
     meta.provider == "claude-code" && !meta.provider_account_id.is_default()
 }
 

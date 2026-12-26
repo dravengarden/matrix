@@ -13,7 +13,6 @@ use crate::account_controls::transition::{self, Stored, bounded};
 use crate::account_controls::{
     AccountState, Control, Fence, FenceState, claude_hold, fence_operation_id,
 };
-use crate::account_protection;
 use crate::file_origin::{DataFile, Origins};
 use crate::provider_account::AccountFenceAction;
 use crate::store::observed_sql as sql;
@@ -182,7 +181,7 @@ impl Store {
     /// accounts that changed.
     pub async fn hold_claude_after_restore(
         &self,
-        used: &[OwnedAccount],
+        used: &[(String, String)],
         now_ms: i64,
     ) -> Result<Vec<String>> {
         dispatch!(
@@ -229,19 +228,11 @@ impl Store {
     }
 }
 
-/// An account with its owner and Provider.
-pub type OwnedAccount = (String, (String, String));
-
-fn held_by_refusals(provider: &str) -> bool {
-    let table = account_protection::of(provider, false).held_by_refusals();
-    account_protection::covers("restored", provider, provider == "claude-code", table)
-}
-
-/// Which accounts a restore holds, each with its owner and Provider.
+/// Which accounts a restore holds, each with its owner.
 fn restored_accounts(
-    used: &[OwnedAccount],
+    used: &[(String, String)],
     registries: Vec<(String, String)>,
-) -> Result<BTreeMap<String, (String, String)>> {
+) -> Result<BTreeMap<String, String>> {
     let mut accounts: BTreeMap<_, _> = used.iter().cloned().collect();
     for (owner, value) in registries {
         let registry: Registry =
@@ -250,13 +241,8 @@ fn restored_accounts(
             registry
                 .accounts
                 .into_iter()
-                .filter(|account| {
-                    !account.id.is_default() && held_by_refusals(&account.provider_id)
-                })
-                .map(|account| {
-                    let id = account.id.as_str().to_owned();
-                    (id, (owner.clone(), account.provider_id))
-                }),
+                .filter(|account| account.provider_id == "claude-code" && !account.id.is_default())
+                .map(|account| (account.id.as_str().to_owned(), owner.clone())),
         );
     }
     Ok(accounts)
@@ -484,7 +470,7 @@ macro_rules! implementation {
             pub(super) async fn hold_claude_after_restore(
                 &self,
                 origins: &Origins,
-                used: &[OwnedAccount],
+                used: &[(String, String)],
                 now_ms: i64,
             ) -> Result<Vec<String>> {
                 let mut tx = sql::labeled_begin(&self.pool, $begin, "account_controls::hold_claude_after_restore").await.context("begin hold after a restore")?;
@@ -524,11 +510,11 @@ macro_rules! implementation {
                 } else {
                     BTreeMap::new()
                 };
-                for (account, (owner, provider)) in accounts {
+                for (account, owner) in accounts {
                     let raise = Raise {
                         account_id: &account,
                         owner_user_id: &owner,
-                        provider_id: &provider,
+                        provider_id: "claude-code",
                         state: (AccountState::VerificationRequired, claude_hold::RESTORED, None),
                         stop_units: false,
                         machines: &[],

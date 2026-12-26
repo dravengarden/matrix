@@ -30,8 +30,7 @@ pub fn files_observed(state: &AppState) {
 
 /// Whether it is still open if a restore holds the accounts of `provider`.
 pub(super) fn usage_open(state: &AppState, provider: &str) -> bool {
-    let table = account_protection::of(provider, false).held_by_refusals();
-    covers("restore", provider, provider == "claude-code", table)
+    provider == "claude-code"
         && !state
             .account_controls
             .restore
@@ -45,7 +44,7 @@ pub(super) fn usage_open(state: &AppState, provider: &str) -> bool {
 impl Controls {
     /// Whether it is still open if a restore holds the Claude account of `meta`.
     pub(super) fn restore_open(&self, meta: &SessionMeta) -> bool {
-        claude::holds(meta)
+        claude::named_claude(meta)
             && !self.cache.restore.settled.load(Ordering::Acquire)
             && self.env.hold_after_restore()
     }
@@ -64,11 +63,10 @@ impl Controls {
             .env
             .sessions()
             .into_iter()
-            .filter(claude::holds)
+            .filter(claude::named_claude)
             .map(|meta| {
                 let account = meta.provider_account_id.as_str().to_owned();
-                let owner = meta.owner_user_id.unwrap_or_default();
-                (account, (owner, meta.provider))
+                (account, meta.owner_user_id.unwrap_or_default())
             })
             .collect();
         let write = self.cache.writes.lock().await;

@@ -52,10 +52,7 @@ async fn state(store: &Store, account: &str) -> Option<(AccountState, String)> {
 
 /// How many accounts changed.
 async fn start(store: &Store) -> usize {
-    let used = [(
-        UNKNOWN.to_owned(),
-        ("other".to_owned(), "claude-code".to_owned()),
-    )];
+    let used = [(UNKNOWN.to_owned(), "other".to_owned())];
     let changed = store.hold_claude_after_restore(&used, 2).await;
     changed.unwrap().len()
 }

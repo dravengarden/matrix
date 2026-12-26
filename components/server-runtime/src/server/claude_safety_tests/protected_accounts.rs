@@ -10,6 +10,7 @@ use super::hub::HubController;
 use super::login::MACHINE;
 use super::machine::Machine;
 use super::{Controller, End};
+use crate::account_controls::{AccountState, Transition};
 use crate::account_protection;
 use crate::core::Status;
 use crate::prompt_origin::RequestCaller;
@@ -33,8 +34,12 @@ const EXPECTED: [(&str, &str, &str); 12] = [
     ("grok", NO_RULE, NO_RULE),
     ("matrix-pi-deepseek", NO_RULE, NO_RULE),
     ("matrix-pi-openai", NO_RULE, NO_RULE),
-    // It has no row.
-    ("invented", "starts runs loop restart aside queue", ALL),
+    // It has no row. A refusal does not hold it yet.
+    (
+        "invented",
+        "starts runs loop restart aside queue",
+        "starts runs loop restart aside queue",
+    ),
 ];
 
 /// Two sessions of the account that was made for this case.
@@ -59,18 +64,19 @@ fn rules(controller: &HubController, [one, two]: &[String; 2]) -> Vec<&'static s
     let gate = controls::send_gate(state);
     let mut rules = Vec::new();
 
+    // Each account has clocks of its own, also the default ones, which share their ID.
+    let account = meta(one).provider_account_id;
+    let run = controls::run_turn(state, &meta(one).provider, &account);
+    assert!(run.is_ok(), "{one} waits for a run of another account");
+    if matches!(run, Ok(Some(_))) {
+        rules.push("runs");
+    }
+    drop(run);
     controls::machine_connects(state, MACHINE);
     let first = gate(&meta(one), true);
     assert_eq!(first, Admission::Open, "{one}");
     if matches!(gate(&meta(two), true), Admission::After(_)) {
         rules.push("starts");
-    }
-    let account = meta(one).provider_account_id;
-    if !matches!(
-        controls::run_turn(state, &meta(one).provider, &account),
-        Ok(None)
-    ) {
-        rules.push("runs");
     }
     if hub.retry_decides_first(one, &RequestCaller::Automation, None) {
         rules.push("restart");
@@ -79,6 +85,7 @@ fn rules(controller: &HubController, [one, two]: &[String; 2]) -> Vec<&'static s
         rules.push("queue");
     }
     let asked = [one, two].map(|id| side_question::begin(state, id, id, id));
+    assert!(asked[0].is_ok(), "{one} waits for another account");
     if asked.iter().any(Result::is_err) {
         rules.push("aside");
     }
@@ -95,6 +102,38 @@ fn rules(controller: &HubController, [one, two]: &[String; 2]) -> Vec<&'static s
         rules.push("refusal");
     }
     rules
+}
+
+/// A later release may have stored such a hold. After going back to this one it still
+/// counts, although none is made here.
+#[tokio::test]
+async fn a_stored_hold_of_a_provider_without_a_row_counts() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let controller = HubController::start(directory.path(), &machine).await;
+    let accounts = &controller.state().accounts;
+    let [one, two] = sessions(&controller, "invented", true).await;
+    let meta = |id: &str| controller.hub().session_info(id).unwrap().meta;
+    let gate = controls::send_gate(accounts);
+    assert!(gate(&meta(&one), false) != Admission::Held);
+    assert_eq!(controls::parked_reason(accounts, &meta(&one)), None);
+    let hold = Transition {
+        state: AccountState::VerificationRequired,
+        reason: "a later release".into(),
+        stop_units: false,
+        until_ms: None,
+    };
+    let account = meta(&one).provider_account_id;
+    let stored = controls::of(accounts).unwrap();
+    let stored = stored.raise(account.as_str(), "owner", "invented", &hold);
+    assert!(stored.await.unwrap());
+    for id in [&one, &two] {
+        assert_eq!(gate(&meta(id), false), Admission::Held);
+        assert!(controls::parked_reason(accounts, &meta(id)).is_some());
+        assert!(controls::revival_gate(accounts, &meta(id)).is_err());
+        assert!(side_question::begin(accounts, id, id, id).is_err());
+    }
+    controller.end(End::Release).await;
 }
 
 #[tokio::test]

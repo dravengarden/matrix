@@ -9,6 +9,8 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
+use crate::provider_account::ProviderAccountId;
+
 /// Between the starts of two sessions of an account, and of two runs.
 pub const START_GAP: Duration = Duration::from_secs(15);
 
@@ -232,6 +234,18 @@ pub fn known(provider: &str) -> bool {
     row(provider).is_some()
 }
 
+/// What the clocks and counters of an account are kept under. The default accounts of
+/// all Providers have the same ID and are different accounts; a named one is itself,
+/// whichever Provider runs it.
+#[must_use]
+pub fn clock_key(provider: &str, account: &ProviderAccountId) -> String {
+    if account.is_default() {
+        format!("{provider} {}", account.as_str())
+    } else {
+        account.as_str().to_owned()
+    }
+}
+
 static DIFFERENCES: parking_lot::Mutex<BTreeSet<(&'static str, String)>> =
     parking_lot::Mutex::new(BTreeSet::new());
 
@@ -336,6 +350,15 @@ mod tests {
             assert!(covers("a loose list", "claude-code", false, true));
             assert_eq!(differences(), before + 2);
         }
+    }
+
+    #[test]
+    fn default_accounts_have_their_own_clocks_and_named_ones_share() {
+        let named = "33333333-3333-4333-8333-333333333333".parse().unwrap();
+        let default = ProviderAccountId::default();
+        let key = |provider, account| clock_key(provider, account);
+        assert_ne!(key("claude-code", &default), key("invented", &default));
+        assert_eq!(key("claude-code", &named), key("invented", &named));
     }
 
     #[test]

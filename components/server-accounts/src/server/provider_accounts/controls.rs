@@ -669,6 +669,13 @@ pub(super) fn has_controls(provider: &str) -> bool {
     covers("named_controls", provider, older, table)
 }
 
+/// Whether holds of its named accounts are stored. Those that only the table names are
+/// read and enforced, but none is made: the release before this one would not see it,
+/// and it must stay possible to go back there.
+fn keeps_holds(provider: &str) -> bool {
+    crate::provider_account::supports_account_controls(provider)
+}
+
 pub fn uncertain_key(session: &str) -> String {
     format!(
         "{}{session}",
@@ -1178,7 +1185,10 @@ impl Controls {
         let sessions = self.env.sessions();
         let accounts = accounts
             .iter()
-            .filter(|(id, provider)| !id.is_default() && has_controls(provider))
+            .filter(|(id, provider)| {
+                let kept = || keeps_holds(provider) || self.cache.control(id.as_str()).is_some();
+                !id.is_default() && has_controls(provider) && kept()
+            })
             .map(|(id, provider)| {
                 let account = id.as_str();
                 let control = self.cache.control(account);

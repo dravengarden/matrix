@@ -273,9 +273,9 @@
       }
     },
     "account-protection": {
-      "reason": "The table has a new property, prompts, with the strict value for each protected account. The other values are unchanged.",
+      "reason": "Clocks and counters of a default account are kept under its Provider too. No row changes",
       "entries": {
-        "components/store/src/account_protection.rs": "eec82286fc8b60d57f5d7055ce2fc0e396744a63dde432f97aa4d7d87adb81f6"
+        "components/store/src/account_protection.rs": "5ccbac2b94a67cc27060df97cb67a2085ea10d8d81553257de7940d4353b71c2"
       }
     }
   }
