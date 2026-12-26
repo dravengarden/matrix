@@ -401,6 +401,7 @@ impl<D: Domain> Place<D> {
 
 #[derive(Default)]
 pub(in crate::store) struct Places {
+    pub(super) retained: Place<super::retained_settings::Tables>,
     pub(super) creations: Place<super::session_marks::births::keyed::Keys>,
     pub(super) dispatch_holds: Place<super::supply::dispatch::Holds>,
     pub(super) usage: Place<super::usage::home::Usage>,
@@ -471,6 +472,11 @@ impl Places {
     #[cfg(any(test, feature = "test-support"))]
     pub(in crate::store) fn write_formats(&self, formats: &'static [u32]) {
         let _ = self.later.set(formats);
+    }
+
+    #[cfg(test)]
+    pub(super) fn write_retained(&self) {
+        self.later.set(&[ledger_format::RETAINED_SETTINGS]).unwrap();
     }
 
     #[cfg(test)]

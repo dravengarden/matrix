@@ -213,7 +213,6 @@
   "components/server-runtime/src/server/claude_safety_tests/login.rs": 1,
   "components/server-runtime/src/server/clear_order_tests.rs": 1,
   "components/server-runtime/src/server/client_commands/open.rs": 4,
-  "components/server-runtime/src/server/code_file_policy_tests.rs": 4,
   "components/server-runtime/src/server/colocated_permission_tests.rs": 6,
   "components/server-runtime/src/server/colocated_preparation.rs": 30,
   "components/server-runtime/src/server/diagnostic_log_query_tests.rs": 1,

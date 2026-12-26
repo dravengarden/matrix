@@ -9,7 +9,7 @@ use crate::provider_service::{
 fn authentication(auth_generation: u64) -> ProviderAuthenticationStatus {
     ProviderAuthenticationStatus {
         provider_id: "codex".to_owned(),
-        account_id: crate::provider_account::ProviderAccountId::default(),
+        account_id: Default::default(),
         recipient_key: None,
         auth_generation,
         authentication_state: ServiceAuthenticationState::Ready,
