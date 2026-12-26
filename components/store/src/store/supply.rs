@@ -6,6 +6,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+pub mod dispatch;
 mod extensions;
 pub mod home;
 pub use extensions::{

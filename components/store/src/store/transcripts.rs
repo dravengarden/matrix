@@ -859,7 +859,7 @@ impl Store {
     /// Every session of this Store that may be in the ledger: with a mark, or
     /// known to the ledger that was located. None when that ledger is missing or keeps no
     /// transcripts.
-    pub(super) async fn sessions_beside_main(&self) -> Result<BTreeSet<String>> {
+    pub async fn sessions_beside_main(&self) -> Result<BTreeSet<String>> {
         let marks = self.transcript_marks().await?;
         let mut sessions: BTreeSet<_> = marks.into_iter().map(|(id, _)| id).collect();
         if let Some(home) = self.transcripts.0.get() {

@@ -79,6 +79,7 @@ impl<'a> ReadView<'a> {
             acknowledgements: store.acknowledgements.clone(),
             incidents: store.incidents.clone(),
             moved: store.moved.clone(),
+            #[cfg(any(test, feature = "test-support"))]
             advance_policy: store.advance_policy.clone(),
             observed_storage_metrics: Arc::clone(&store.observed_storage_metrics),
         };

@@ -1,5 +1,4 @@
-//! Durable Controller-side advance state machine. Initiation is reserved for the
-//! protocol-73 harness until the owner switch release.
+//! Test fixtures for stores with historical multi-agent sessions.
 use super::super::{Store, observed_sql as sql};
 use crate::session_agent_key::SessionAgentKey;
 use anyhow::{Result, ensure};
@@ -443,62 +442,6 @@ impl Store {
     ) -> Result<()> {
         self.phase_agent_advance_inner(key, op, from, to, proof, None)
             .await
-    }
-
-    pub async fn record_machine_agent_advance(
-        &self,
-        key: &SessionAgentKey,
-        op: &str,
-        phase: &str,
-        receipt: &matrix_wire::session_agent_advance::AdvanceReceipt,
-    ) -> Result<()> {
-        let row = self
-            .load_agent_advance(key.session_id(), op)
-            .await?
-            .ok_or_else(|| anyhow::anyhow!("advance missing"))?;
-        ensure!(
-            receipt.operation_id == op
-                && receipt.from.agent_no == row.from.agent_no
-                && receipt.from.provider == row.from.provider
-                && receipt.from.provider_account_id.as_str() == row.from.provider_account_id
-                && receipt.to.agent_no == row.target.identity.agent_no
-                && receipt.to.provider == row.target.identity.provider
-                && receipt.to.provider_account_id.as_str()
-                    == row.target.identity.provider_account_id
-                && receipt.from_exit.complete(),
-            "Machine advance receipt mismatch"
-        );
-        let proof = ExitProof {
-            tree_exited: receipt.from_exit.tree_exited,
-            stops_settled: receipt.from_exit.stops_settled,
-            admission_released: receipt.from_exit.admission_released,
-        };
-        self.phase_agent_advance_inner(
-            key,
-            op,
-            phase,
-            "machine_advanced",
-            Some(&proof),
-            Some(&serde_json::to_value(receipt)?),
-        )
-        .await
-    }
-
-    pub async fn retained_agent_binding(&self, key: &SessionAgentKey) -> Result<Option<Value>> {
-        let query = "SELECT execution_binding FROM session_agents WHERE session_id=$1 AND agent_no=$2 AND state='retired' AND uninstalled_at_ms IS NULL";
-        let number = i32::try_from(key.agent_no())?;
-        let row: Option<Option<Value>> = sql::query_scalar(query)
-            .bind(key.session_id())
-            .bind(number)
-            .fetch_optional(&self.sqlite().pool)
-            .await?;
-        Ok(row.flatten())
-    }
-
-    /// Restore the durable reservation before any runtime or session mutation ingress.
-    pub async fn pending_agent_advances(&self) -> Result<Vec<(String, String)>> {
-        let query = "SELECT session_id,operation_id FROM session_agent_advances WHERE phase NOT IN ('committed','aborted')";
-        Ok(sql::query_as(query).fetch_all(&self.sqlite().pool).await?)
     }
 
     pub async fn load_agent_advance(

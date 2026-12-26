@@ -333,9 +333,6 @@
     "call:rollback_parity": 1,
     "call:set_memory_ceiling": 2
   },
-  "components/server-runtime/src/server/agents/policy/advance.rs": {
-    "call:install_advance_policy": 1
-  },
   "components/server-runtime/src/server/agents/policy/parity.rs": {
     "call:admit_managed_call": 1
   },
@@ -1122,6 +1119,13 @@
     "call:mark_session": 1,
     "call:record_session_error": 1
   },
+  "components/server-runtime/src/server/session_births/kind.rs": {
+    "setting:SESSION_WORKFLOW_AGENT_IDENTITY_PREFIX": 1
+  },
+  "components/server-runtime/src/server/session_births/other.rs": {
+    "call:clear_experiment_debug_pin": 1,
+    "call:stage_experiment_debug_pin": 1
+  },
   "components/server-runtime/src/server/session_configuration.rs": {
     "call:set_config_preference": 1,
     "call:set_dormant_config_choices": 1,
@@ -1257,7 +1261,6 @@
     "call:freeze_lineage_prefix": 3,
     "call:move_asked_library": 1,
     "call:observe_origin": 1,
-    "call:restore_agent_advance_reservations": 1,
     "call:restore_continuations": 1,
     "call:restore_forks": 1,
     "call:restore_reconciling_runtime_with_cold_tails": 1,
@@ -1889,6 +1892,15 @@
     "main:insert into:background_command_notices:SqliteStorage::enqueue_notice_tx:fde4e98266b24884": 1,
     "main:update:background_commands:SqliteStorage::confirm_background_command_cleanup:feb76b8e72cabc0f": 1
   },
+  "components/store/src/store/by_session.rs": {
+    "call:write_main": 1,
+    "ordering:sessions": 2,
+    "main:create trigger:{text}:fence:c55103ccf4120110": 1,
+    "main:drop trigger if exists:{named}:fence:e51bf9639fece36a": 1
+  },
+  "components/store/src/store/by_session/settle.rs": {
+    "call:write_main": 1
+  },
   "components/store/src/store/cache_events.rs": {
     "call:write_retention_ms": 1,
     "sql:delete_from:session_cache_events": 1,
@@ -1927,6 +1939,17 @@
     "sql:update:settings": 1,
     "main:insert into:settings:Store::claim_creation:44e9c0defed8b438": 1,
     "main:update:settings:Store::seal_creation:6f24d49e49f852ae": 1
+  },
+  "components/store/src/store/creation_receipts/home.rs": {
+    "call:close_domain": 1,
+    "call:move_domain": 2,
+    "call:note_found": 1
+  },
+  "components/store/src/store/creation_receipts/home/settle.rs": {
+    "call:set_mark": 1,
+    "sql:insert_into:settings": 1,
+    "main:insert into:settings:Keys::change_main:a5ac64c3f795a473": 1,
+    "main:insert into:pi_dispatch_reservations:Holds::change_main:7158c7d22f722cc6": 1
   },
   "components/store/src/store/doc_translation_cache/ledger.rs": {
     "call:move_doc_translations": 1
@@ -2152,7 +2175,7 @@
   },
   "components/store/src/store/ledger_place/fences.rs": {
     "call:set_moved_mark": 2,
-    "main:create trigger if not exists:{table}:guards:6fb1cab9be376cfc": 1,
+    "main:create trigger if not exists:{prefix}:guards:ebc07ed53c1c17c2": 1,
     "main:create trigger if not exists:{table}:moving:e61f4478807dca3f": 1
   },
   "components/store/src/store/ledger_place/fits.rs": {
@@ -3012,7 +3035,7 @@
     "sql:update:session_lineage_edges": 3
   },
   "components/store/src/store/session_lineage/purge_list.rs": {
-    "ordering:sessions": 2
+    "ordering:sessions": 3
   },
   "components/store/src/store/session_lineage/sqlite.rs": {
     "call:enqueue_purged_session_scope_sqlite": 1,
@@ -3098,7 +3121,7 @@
     "sql:insert_into:session_births": 1,
     "sql:insert_into:settings": 1,
     "main:insert into:settings:Store::begin_at_actors:bd37534661ee09fa": 1,
-    "main:insert into:session_births:Store::plan_birth:87de3d6f8c18deff": 1,
+    "main:insert into:session_births:Store::save_birth:87de3d6f8c18deff": 1,
     "main:delete from:session_births:Store::give_birth:6c29e3c89dfafdbf": 1,
     "main:delete from:session_births:drop_unregistered:6c29e3c89dfafdbf": 1
   },
@@ -4222,9 +4245,7 @@
     "store_write:UpdateStatus": 1
   },
   "src/core/session_agent_advance.rs": {
-    "call:apply_canonical_hot_log": 1,
-    "call:finish_pushed_event": 1,
-    "ordering:sessions": 2
+    "ordering:sessions": 1
   },
   "src/core/session_attention.rs": {
     "ordering:sessions": 4
@@ -4514,13 +4535,6 @@
   "src/remote_runtime/reset_lifecycle.rs": {
     "call:set_status": 3
   },
-  "src/remote_runtime/session_agent_advance.rs": {
-    "call:apply_committed_agent_advance": 1,
-    "call:commit_agent_advance": 1,
-    "call:record_machine_agent_advance": 1,
-    "call:release_agent_advance": 3,
-    "call:restore_agent_advance_reservations": 1
-  },
   "src/remote_runtime/snapshot.rs": {
     "call:clear_recoverable_live_workers_for_machine": 1,
     "call:observe_worker_background_snapshot": 1,
@@ -4592,7 +4606,6 @@
     "call:admit_idle_hibernation": 1
   },
   "src/supervisor/session_agent_advance.rs": {
-    "call:reserve_agent_advance": 1,
     "call:set_status": 1
   },
   "src/supervisor/session_lifecycle.rs": {

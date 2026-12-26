@@ -257,6 +257,57 @@ async fn lost_holds_are_shown_and_settled_without_a_home() {
     let _ = operator.server.await;
 }
 
+/// Nobody can choose a side while both domains are where they always were.
+#[tokio::test]
+async fn holds_and_machines_are_not_settled_without_a_doubt() {
+    let operator = without_a_home().await;
+    let run = async |sql: String| operator.store.execute_for_test(&sql).await.unwrap();
+    run("CREATE TABLE written(at TEXT)".into()).await;
+    for table in [
+        "settings",
+        "agent_api_operations",
+        "provider_account_controls",
+        "provider_account_fences",
+        "machines",
+        "machine_enrollment_tokens",
+    ] {
+        for change in ["INSERT", "UPDATE", "DELETE"] {
+            run(format!(
+                "CREATE TRIGGER seen_{table}_{change} AFTER {change} ON {table} \
+                 BEGIN INSERT INTO written VALUES('{table}'); END"
+            ))
+            .await;
+        }
+    }
+    run("CREATE TABLE no_more(rows INTEGER CHECK(rows=0))".into()).await;
+    run("CREATE TABLE before AS SELECT name,sql FROM sqlite_schema".into()).await;
+    let ask = async |answer| {
+        for domain in ["holds", "machines"] {
+            let to = format!("home-domains/{domain}/move");
+            for side in ["main", "home"] {
+                for body in [
+                    serde_json::json!({"to": side}),
+                    serde_json::json!({"to": side, "accept": "seen"}),
+                ] {
+                    let (_, sent) = operator.ask("home-domains", &to, body).await;
+                    assert_eq!(sent, answer, "{domain} to {side}");
+                }
+            }
+        }
+        // Fails if there is one.
+        run("INSERT INTO no_more SELECT count(*) FROM written".into()).await;
+        run("INSERT INTO no_more SELECT count(*) FROM sqlite_schema \
+             WHERE name<>'before' AND (name,sql) NOT IN (SELECT name,sql FROM before)"
+            .into())
+        .await;
+    };
+    ask(StatusCode::FORBIDDEN).await;
+    operator.grant();
+    ask(StatusCode::CONFLICT).await;
+    operator.server.abort();
+    let _ = operator.server.await;
+}
+
 /// A held session is shown and settled only with a grant, and only when the
 /// person says which side stays.
 #[tokio::test]

@@ -7,6 +7,7 @@
 
 use super::policy_profiles::{EffectivePolicy, Floor, Input, registry::Resource, snapshot::Scope};
 use super::provider_accounts::Registry;
+use super::supply::dispatch::Holds;
 use super::supply::{Card, Evidence, Lineage, Pin, Protocol, Task};
 use super::{Store, observed_sql as sql};
 use anyhow::{Context as _, Result, ensure};
@@ -889,6 +890,26 @@ impl Store {
     ) -> Result<Option<PiDispatchReservationShadowRecord>> {
         ensure_owner(owner)?;
         ensure!(!operation_id.is_empty(), "missing operation_id");
+        let stay = self.stay::<Holds>().await?;
+        if let Some(home) = stay.home() {
+            let (id, op) = (owner.to_owned(), operation_id.to_owned());
+            let row: Option<(String, String)> = home
+                .read::<Holds, _>(move |db| {
+                    use rusqlite::OptionalExtension as _;
+                    Ok(db
+                        .query_row(
+                            "SELECT recipient_digest,dispatch_digest FROM core_dispatch_holds
+                    WHERE owner_user_id=? AND operation_id=?",
+                            [id, op],
+                            |r| Ok((r.get(0)?, r.get(1)?)),
+                        )
+                        .optional()?)
+                })
+                .await?;
+            return row
+                .map(|(r, d)| decode_pi_dispatch_row(owner, operation_id, r, d))
+                .transpose();
+        }
         let row: Option<(String, String)> = read_backend!(
             self,
             db,
@@ -898,6 +919,7 @@ impl Store {
                 .fetch_optional(&db.pool)
                 .await?
         );
+        self.still_in_main::<Holds>().await?;
         row.map(|(r, d)| decode_pi_dispatch_row(owner, operation_id, r, d))
             .transpose()
     }
@@ -910,6 +932,20 @@ impl Store {
     ) -> Result<Vec<PiDispatchReservationShadowRecord>> {
         ensure_owner(owner)?;
         ensure!((1..=1000).contains(&limit), "invalid reservation page size");
+        let stay = self.stay::<Holds>().await?;
+        if let Some(home) = stay.home() {
+            let id = owner.to_owned();
+            let rows:Vec<(String,String,String)> = home.read::<Holds,_>(move |db| {
+                let mut query = db.prepare("SELECT operation_id,recipient_digest,dispatch_digest FROM core_dispatch_holds
+                    WHERE owner_user_id=? ORDER BY operation_id LIMIT ?")?;
+                Ok(query.query_map(rusqlite::params![id,i64::from(limit)],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?
+                    .collect::<rusqlite::Result<_>>()?)
+            }).await?;
+            return rows
+                .into_iter()
+                .map(|(op, r, d)| decode_pi_dispatch_row(owner, &op, r, d))
+                .collect();
+        }
         let rows: Vec<(String, String, String)> = read_backend!(
             self,
             db,
@@ -919,6 +955,7 @@ impl Store {
                 .fetch_all(&db.pool)
                 .await?
         );
+        self.still_in_main::<Holds>().await?;
         rows.into_iter()
             .map(|(op, r, d)| decode_pi_dispatch_row(owner, &op, r, d))
             .collect()
@@ -1071,6 +1108,10 @@ impl Store {
             }
         };
         sql::commit(tx).await?;
+        // A single main-Store snapshot cannot include holds from another database.
+        if query.pi_dispatch_operation_id.is_some() {
+            self.still_in_main::<Holds>().await?;
+        }
         Ok(snapshot)
     }
 }

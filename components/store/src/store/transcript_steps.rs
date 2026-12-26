@@ -30,9 +30,12 @@ impl Row {
         self.payload.pointer(path)?.as_str()
     }
 
+    /// Delivery metadata retained in older transcripts and their audit projections.
+    pub const LEGACY_DELIVERY_FIELD: &str = "cowboyDelivery";
+
     /// Whether this prompt went into a turn that was running.
     pub(super) fn steers(&self) -> bool {
-        self.text("/update/_meta/cowboyDelivery") == Some("current_turn")
+        self.payload["update"]["_meta"][Self::LEGACY_DELIVERY_FIELD] == "current_turn"
     }
 }
 
