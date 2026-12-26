@@ -17,6 +17,10 @@ pub const TELEMETRY_FRONTEND_PERFORMANCE_PILOT: Key<bool> =
 pub const TELEMETRY_FRONTEND_PERFORMANCE_SCOPE: Key<String> =
     Key::new(Scope::Service, "telemetry.frontend_performance_scope");
 
+pub const UPGRADE_VIEW_MODE: Key<String> = Key::new(Scope::Service, "views.upgrade_mode");
+pub const UPGRADE_VIEW_ROOT: Key<String> = Key::new(Scope::Service, "views.upgrade_root");
+pub const UPGRADE_VIEW_FLOOR: Key<i64> = Key::new(Scope::Service, "views.upgrade_floor");
+
 pub const SIGNAL_DIGEST_ENABLED: Key<bool> =
     Key::new(Scope::Service, "diagnostics.signal_digest_enabled");
 pub const SIGNAL_DIGEST_TRIAGE_SESSION: Key<Vec<String>> =
@@ -310,6 +314,27 @@ Requires the pilot switch too. All admits desktop Blink and desktop/mobile WebKi
         default: Value::Path(Cow::Borrowed("")),
         reload: Reload::Live,
         doc: "Host-owned existing diagnostic sources JSON catalog (source names equal Machine ids). Empty reports remote sources unavailable.",
+    },
+    Field {
+        key: "views.upgrade_mode",
+        kind: Kind::Choice(&["off", "shadow", "serve"]),
+        default: Value::Choice("off"),
+        reload: Reload::Live,
+        doc: "Upgrade overview on Linux. Shadow compares privately and keeps the Rust answer.",
+    },
+    Field {
+        key: "views.upgrade_root",
+        kind: Kind::OptionalAbsolutePath,
+        default: Value::Path(Cow::Borrowed("")),
+        reload: Reload::Live,
+        doc: "Operator directory containing the public verification key, workerd and signed view Home.",
+    },
+    Field {
+        key: "views.upgrade_floor",
+        kind: Kind::Integer { min: 1, max: 9_007_199_254_740_991 },
+        default: Value::Integer(1),
+        reload: Reload::Live,
+        doc: "Minimum allowed signed upgrade view release, including rollback.",
     },
     Field {
         key: "usage.provider_window",

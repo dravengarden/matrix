@@ -1030,6 +1030,7 @@ fn experiments_policy_keys_are_operator_host_only_for_writes_and_null_resets() {
         let key = field["key"].as_str().unwrap();
         let expected_class = if key.starts_with("experiments.")
             || key.starts_with("evals.")
+            || key.starts_with("views.")
             || key == "diagnostics.signal_source_catalog"
             || key == "browsers.default_machine"
         {
@@ -1115,4 +1116,26 @@ fn evals_service_settings_gate_modes_and_operator_writes() {
         );
         assert!(!report.is_valid(), "{setting}");
     }
+}
+
+#[test]
+fn view_release_settings_require_an_operator_and_default_to_off() {
+    let config = Config::defaults(Scope::Service);
+    assert_eq!(config.get(&schema::UPGRADE_VIEW_MODE), "off");
+    assert!(config.get(&schema::UPGRADE_VIEW_ROOT).is_empty());
+    for field in Scope::Service
+        .fields()
+        .iter()
+        .filter(|f| f.key.starts_with("views."))
+    {
+        assert_eq!(field.write_class(), ConfigWriteClass::OperatorHostOnly);
+    }
+    assert!(
+        !check_text(
+            Scope::Service,
+            "schema = 1\n[views]\nupgrade_mode = \"yes\"\n",
+            None
+        )
+        .is_valid()
+    );
 }

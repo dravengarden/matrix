@@ -19,6 +19,7 @@ impl super::Field {
     pub fn write_class(&self) -> ConfigWriteClass {
         if self.key.starts_with("experiments.")
             || self.key.starts_with("evals.")
+            || self.key.starts_with("views.")
             || self.key == "diagnostics.signal_source_catalog"
             || self.key == "browsers.default_machine"
         {
