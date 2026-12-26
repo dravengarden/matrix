@@ -310,6 +310,8 @@ impl Store {
             copy["home"] = D::copy(&there.rows)?;
             let write = spawn_blocking(move || write_copy(&home, D::NAME, copy));
             let path = write.await?.context("keep a copy of both sides")?;
+            #[cfg(test)]
+            faults::hit("after the evidence is durable")?;
             choice["both_sides"] = path.display().to_string().into();
         }
         self.note_choice::<D>(choice).await?;
