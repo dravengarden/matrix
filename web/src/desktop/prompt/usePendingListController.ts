@@ -8,7 +8,7 @@ export {
 import { deliveryCaption, requestPromptDelivery, usePromptDestination } from "./nonMainSend";
 import { loadRecoveredDraft } from "../../documents/loadRecoveredDraft";
 import { useEffect, useRef, useState } from "react";
-import { isRecoveryDraftId, MAY_BE_RUNNING } from "../../wrapUpDelivery";
+import { isRecoveryDraftId, recoveryDraftLabel } from "../../wrapUpDelivery";
 import type { DeliveryTarget } from "../../currentTurnDelivery";
 import { canCheckDelivery } from "../../nativeDeliveryState";
 import { rt } from "../../store/state";
@@ -124,7 +124,7 @@ export function queueRowBadges(
       });
   }
   if (index === undefined && isRecoveryDraftId(row.id))
-    badges.push({ label: MAY_BE_RUNNING, tone: "warning" });
+    badges.push({ label: recoveryDraftLabel(row), tone: "warning" });
   if (held) badges.push({ label: "Held (editing)", tone: "warning" });
   if (paused && !row.currentTurn && row.status !== "failed")
     badges.push({ label: "Paused", tone: "neutral" });

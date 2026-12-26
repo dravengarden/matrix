@@ -235,9 +235,17 @@ export function wrapUpQueueAddOptions(
   };
 }
 
-/** Shown on a draft that Matrix or the browser kept because nobody knows
- * whether its prompt was sent. */
-export const MAY_BE_RUNNING = "This may already be running.";
+export function isHeldWidgetDraftId(id: string): boolean {
+  return id.startsWith("recovery-held-widget-");
+}
+
+/** Only the original parked click is known unsent. A later explicit send
+ * can keep the item ID but has a new message ID and may have reached the agent. */
+export function recoveryDraftLabel(row: { readonly id: string; readonly cmid?: string }): string {
+  return isHeldWidgetDraftId(row.id) && row.cmid?.startsWith("recovery-widget-")
+    ? "Not sent"
+    : "This may already be running.";
+}
 
 export function isRecoveryDraftId(id: string): boolean {
   return id.startsWith("recovery-");

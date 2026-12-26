@@ -421,6 +421,13 @@ test("P toggles the drain and Step 1 sends only the actual paused, editable head
   assert.deepEqual(sends, [["session", "head"]]);
 });
 
+test("a held widget draft is unsent until the owner sends it under a new ID", () => {
+  const id = "recovery-held-widget-i1";
+  const badges = (cmid: string) => queueRowBadges(row(id, { cmid }), undefined, false, false);
+  assert.deepEqual(badges("recovery-widget-click"), [{ label: "Not sent", tone: "warning" }]);
+  assert.deepEqual(badges("by-hand"), [{ label: "This may already be running.", tone: "warning" }]);
+});
+
 test("queue badges describe delivery mode, true queue priority, edit holds and pause", () => {
   assert.deepEqual(queueRowBadges(row("receipt", { currentTurn: true }), undefined, true, false), [
     { label: "Steer", tone: "accent" },

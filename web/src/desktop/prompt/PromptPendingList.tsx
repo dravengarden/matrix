@@ -19,7 +19,7 @@ import { DeliveryPicker } from "../../DeliveryPicker";
 import { stripImageTokens } from "../../attachments";
 import { QueuedAttachmentChips } from "../../QueuedAttachmentChips";
 import { fireLabel } from "../../scheduleTime";
-import { isOwnerAuthoredRow } from "../../wrapUpDelivery";
+import { isHeldWidgetDraftId, isOwnerAuthoredRow } from "../../wrapUpDelivery";
 import {
   KeyScope,
   Notice,
@@ -499,7 +499,7 @@ function PendingRow({
         </Box>
         <PendingRowSummary row={row} bodyText={bodyText} ctrl={ctrl} />
       </Box>
-      {props.kind === "queued" && (
+      {(props.kind === "queued" || isHeldWidgetDraftId(row.id)) && (
         <Box
           sx={{
             display: "flex",
@@ -511,8 +511,8 @@ function PendingRow({
         >
           {queueRowBadges(
             row,
-            index === undefined ? undefined : index + (props.queueHeadOffset ?? 0),
-            props.paused,
+            props.kind === "draft" || index === undefined ? undefined : index + (props.queueHeadOffset ?? 0),
+            props.kind === "queued" && props.paused,
             held,
           ).map((badge) => (
             <PendingBadge key={badge.label} {...badge} />

@@ -352,7 +352,7 @@ async fn reopened(path: &std::path::Path) -> (Fixture, Arc<Host>, mpsc::Receiver
 }
 
 #[tokio::test]
-#[ignore = "killed between the widget commit and its answer"]
+#[ignore = "killed before or after the widget recovery commit"]
 async fn widget_recovery_child() {
     let Some(path) = std::env::var_os(SAVED) else {
         return;
@@ -360,16 +360,19 @@ async fn widget_recovery_child() {
     let (fixture, host, _left) = reopened(std::path::Path::new(&path)).await;
     let clicks = host.ledger().read(|db| home::undelivered(db, 0)).unwrap();
     let admission = crate::store::session_widgets::sequence::recovered(&clicks[0], "first");
-    recover(&fixture.state, &admission).await;
+    super::super::recover_widget(
+        &fixture.state,
+        &admission,
+        clicks[0].message.clone(),
+        clicks[0].cmid.clone(),
+    )
+    .await;
     panic!("recovery returned without the kill");
 }
 
-#[tokio::test]
-async fn a_home_click_survives_a_kill_between_commit_and_answer() {
+async fn kill_recovery(desk: Desk, point: &str) -> tempfile::TempDir {
     use std::os::unix::process::ExitStatusExt as _;
     let dir = tempfile::tempdir().unwrap();
-    let mut desk = Desk::new("codex").await;
-    let admission = pending(&mut desk).await;
     desk.host.shutdown().await.unwrap();
     let home = dir.path().join("home");
     std::fs::create_dir(&home).unwrap();
@@ -387,14 +390,59 @@ async fn a_home_click_survives_a_kill_between_commit_and_answer() {
         .env("TMPDIR", dir.path())
         .env(
             crate::store::preferences::faults::KILL_AT,
-            format!("after {CLICK}"),
+            format!("{point} {CLICK}"),
         )
         .status()
         .unwrap();
     assert_eq!(status.signal(), Some(9));
-    let (fixture, host, _left) = reopened(&home).await;
+    dir
+}
+
+#[tokio::test]
+async fn a_home_click_survives_a_kill_between_commit_and_answer() {
+    let mut desk = Desk::new("codex").await;
+    let admission = pending(&mut desk).await;
+    let dir = kill_recovery(desk, "after").await;
+    let (fixture, host, _left) = reopened(&dir.path().join("home")).await;
     one_prompt(&host);
     assert!(recover(&fixture.state, &admission).await);
     one_prompt(&host);
+    host.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_paused_click_survives_a_crash_past_the_send_window_as_unsent() {
+    let mut desk = Desk::new("codex").await;
+    let text = "My full decision\nincluding the second line";
+    let at = chrono::Utc::now().timestamp_millis() - 25 * HOUR;
+    pending_at(&mut desk, at, text).await;
+    pause(&mut desk, true).await;
+    let dir = kill_recovery(desk, "before").await;
+    let (fixture, host, mut left) = reopened(&dir.path().join("home")).await;
+    assert!(state_of(&host, ACTOR).is_paused());
+    let mut clicks = host.ledger().read(|db| home::undelivered(db, 0)).unwrap();
+    assert_eq!(clicks.len(), 1);
+    let click = clicks.pop().unwrap();
+    let admission = crate::store::session_widgets::sequence::recovered(&click, "first");
+    assert!(
+        super::super::recover_widget(&fixture.state, &admission, click.message, click.cmid).await
+    );
+    let Some(Outbound::SyncPatch { value, .. }) = fixture.state.hub.queue_resync(ACTOR) else {
+        panic!("no visible drafts");
+    };
+    assert_eq!(value["queue"], json!([]));
+    let drafts = value["drafts"].as_array().unwrap();
+    assert_eq!(drafts.len(), 1);
+    assert_eq!(drafts[0]["text"], text);
+    assert!(
+        drafts[0]["id"]
+            .as_str()
+            .unwrap()
+            .starts_with("recovery-held-widget-")
+    );
+    assert_eq!(drafts[0]["cmid"], format!("recovery-{CLICK}"));
+    assert!(state_of(&host, ACTOR).is_paused());
+    assert_eq!(host.scalar("SELECT count(*) FROM effects"), 0);
+    assert!(left.try_recv().is_err());
     host.shutdown().await.unwrap();
 }
