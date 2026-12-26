@@ -5,7 +5,10 @@
 //! do not belong together, because one file was put back from a copy, only this session
 //! is in doubt until a person chooses, see `settle`. No other session waits for that, and
 //! no start. `ledger_place` does the same for a part that moves as a whole.
-use std::{collections::BTreeSet, path::Path};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Context as _, Result, bail, ensure};
 use rusqlite::OptionalExtension as _;
@@ -22,7 +25,7 @@ use super::{
 };
 use crate::{
     actor_ledger::{Connection, CoreTables, CoreTx, Ledger, WriteClass},
-    file_origin::{has_table, recorded_restore},
+    file_origin::{has_table, ledger_restored_since, recorded_restore},
     ledger_format,
 };
 
@@ -131,36 +134,35 @@ pub(in crate::store) struct Stay<'a> {
 }
 
 impl Stay<'_> {
-    /// Read one part under the operation's guard. Compare its generation
-    /// in the same snapshot as its rows.
+    /// Read one part under the operation's guard. Check the generation and
+    /// the file's restore history in the same snapshot as the rows.
     pub(in crate::store) async fn read_part<D: SessionDomain>(
         &self,
         session: &str,
     ) -> Result<D::Rows> {
         let (ledger, pool) = self.store.by_session::<D>()?;
-        let Some(generation) = self.side_of::<D>(session).await? else {
+        let Some(here) = self.side_of::<D>(session).await? else {
             return D::read_main(&mut *sql::acquire(pool).await?, session).await;
         };
         let ledger = ledger.clone();
-        let session = session.to_owned();
         spawn_blocking(move || {
             ledger.read(|db| {
                 let tx = db.unchecked_transaction()?;
-                check::<D>(&tx, &session, &generation)?;
-                D::read(&tx, &session)
+                here.check::<D>(&tx)?;
+                D::read(&tx, &here.session)
             })
         })
         .await?
     }
 
-    /// The generation of the ledger's rows, or `None` if the main Store has the session.
+    /// The rows in the ledger, or `None` if the main Store has the session.
     ///
     /// # Errors
     /// When the session is in doubt, or a store cannot be read.
     pub(in crate::store) async fn side_of<D: SessionDomain>(
         &self,
         session: &str,
-    ) -> Result<Option<String>> {
+    ) -> Result<Option<Here>> {
         let (mark, there, side) = self.store.both_marks::<D>(session, false).await?;
         let ended = |mark: &String| mark.starts_with("home:");
         ensure!(
@@ -170,7 +172,10 @@ impl Stay<'_> {
         );
         match side {
             Side::Main => Ok(None),
-            Side::Home => Ok(there.map(|there| there.generation)),
+            Side::Home => {
+                let there = there.context("the ledger has no such rows")?;
+                self.store.here(session, there.generation).map(Some)
+            }
             Side::Doubt(reason) => bail!("{} of this session lost: {reason}", D::NAME),
         }
     }
@@ -285,17 +290,32 @@ pub(in crate::store) fn forget<D: SessionDomain>(tx: &CoreTx<'_, D>, session: &s
     Ok(())
 }
 
-/// The ledger has the session, from the move that the main Store knows. Ask it in each
-/// transaction that reads or changes its rows, with the generation of [`Stay::side_of`].
-pub(in crate::store) fn check<D: SessionDomain>(
-    db: &Connection,
-    session: &str,
-    generation: &str,
-) -> Result<()> {
-    let there = there(db, D::NAME, session)?;
-    let same = there.is_some_and(|there| there.step == HOME && there.generation == generation);
-    ensure!(same, "{} of this session are not here", D::NAME);
-    Ok(())
+/// The ledger has the session, from the move that the main Store knows.
+pub(in crate::store) struct Here {
+    session: String,
+    generation: String,
+    /// The state directory of the Home.
+    home: PathBuf,
+}
+
+impl Here {
+    /// Ask it in each transaction that reads or changes the rows, before that. Another
+    /// file can be in the place of the ledger since [`Stay::side_of`], also an older copy
+    /// from the same move.
+    ///
+    /// # Errors
+    /// When this ledger does not have the session, or not from that move, or was put back.
+    pub(in crate::store) fn check<D: SessionDomain>(&self, db: &Connection) -> Result<()> {
+        let there = there(db, D::NAME, &self.session)?;
+        let there = there.filter(|there| there.step == HOME && there.generation == self.generation);
+        let there = there.with_context(|| format!("{} of this session are not here", D::NAME))?;
+        ensure!(
+            !ledger_restored_since(db, &self.home, there.restored)?,
+            "{} of this session lost: {OLDER_COPY}",
+            D::NAME
+        );
+        Ok(())
+    }
 }
 
 async fn read_mark(db: &mut sqlx::SqliteConnection, name: &str) -> Result<Option<String>> {
@@ -381,6 +401,15 @@ impl Store {
         let ledger = self.moved.by_session.ledger.get();
         let ledger = ledger.with_context(|| format!("{}: the Home is not open", D::NAME))?;
         Ok((ledger, &db.pool))
+    }
+
+    fn here(&self, session: &str, generation: String) -> Result<Here> {
+        let home = self.moved.directory.get();
+        Ok(Here {
+            session: session.to_owned(),
+            generation,
+            home: home.context("the Home is not open")?.clone(),
+        })
     }
 
     /// Of both stores. `after_all` waits for each commit that somebody has sent before, and
@@ -658,16 +687,16 @@ impl Store {
         step("before the main commit")?;
         sql::commit(tx).await?;
         step("after the mark")?;
-        let of = session.to_owned();
+        let (of, here) = (session.to_owned(), self.here(session, generation)?);
         let leave = move |tx: &CoreTx<'_, D>| {
-            check::<D>(tx, &of, &generation)?;
+            here.check::<D>(tx)?;
             ensure!(
                 D::read(tx, &of)? == rows,
                 "the ledger has other {}",
                 D::NAME
             );
             D::clear(tx, &of)?;
-            put(tx, &of, "main", &generation)
+            put(tx, &of, "main", &here.generation)
         };
         ledger.core(WriteClass::Control, leave).await?;
         step("after the ledger commit")?;

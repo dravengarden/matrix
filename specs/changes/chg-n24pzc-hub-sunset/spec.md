@@ -2085,7 +2085,11 @@ the turn.
 
 The Hub's drain and the actor's drain both decide this from the state they hold
 when they take the head. Maintenance may have read the session before it was
-interrupted, so its own answer is not the last one.
+interrupted, so its own answer is not the last one. In the Hub a prompt counts
+as returned before its row is back, and the end of an earlier send does not clear
+the wait of a prompt that came back since
+(`a_retry_that_meets_a_returning_prompt_knows_that_it_came_back`,
+`the_late_end_of_a_send_keeps_the_wait_of_its_returned_prompt`).
 
 This rule is for a prompt that came back. A new wakeup, completion notice or
 other automatic prompt still starts an interrupted session, also one that a
@@ -5908,6 +5912,7 @@ loses, and `accept`. The choice is
 - Verified-by: `test:components/store/src/store/machines/ledger_tests/settle_tests.rs::a_choice_that_breaks_off_brings_no_machine_back`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_holds.rs::a_choice_between_two_stores_releases_no_account`
 - Verified-by: `test:components/server-runtime/src/server/local_operator/tests.rs::lost_holds_are_shown_and_settled_without_a_home`
+- Verified-by: `test:components/server-runtime/src/server/local_operator/tests.rs::holds_and_machines_are_not_settled_without_a_doubt`
 
 ##### The same choice for every other domain, and the purge of a session
 
@@ -5952,6 +5957,8 @@ in the ledger are then those of the session, both with the generation of its las
   in `before-choices` go by themselves.
 - A restored ledger asks once for each session that it had at that time. It does not ask
   for one that moves later.
+- Every transaction on its rows in the ledger asks first whether this file is still the
+  one of the move, and not a copy that was put back.
 - What either side has begun and not ended is held as uncertain after a choice. Nothing
   sends it again.
 - Verified-by: `test:components/store/src/store/by_session/model_tests.rs::one_session_can_always_be_chosen`
@@ -5962,6 +5969,7 @@ in the ledger are then those of the session, both with the generation of its las
 - Verified-by: `test:components/store/src/store/by_session/model_tests.rs::a_host_that_was_restored_once_asks_only_for_what_had_moved`
 - Verified-by: `test:components/store/src/store/by_session/model_tests.rs::one_operation_asks_for_several_parts_while_a_move_waits`
 - Verified-by: `test:components/store/src/store/by_session/model_tests.rs::a_move_replaces_the_fence_of_another_release`
+- Verified-by: `test:components/store/src/store/by_session/model_tests.rs::an_older_copy_of_the_same_move_answers_no_reader`
 
 ##### Who decides by a hold and commits in the main Store
 

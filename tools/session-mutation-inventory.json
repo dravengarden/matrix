@@ -468,8 +468,9 @@
   },
   "components/server-runtime/src/server/background_jobs/dispatch.rs": {
     "call:clear_in_flight": 2,
-    "call:clear_resource_wait_unless_held": 2,
+    "call:clear_resource_wait_unless_held": 1,
     "call:drop_dispatch": 1,
+    "call:finish_sent_dispatch": 1,
     "call:record_prompt_dispatch": 2,
     "call:record_prompt_dispatch_if_compatible": 1,
     "call:reserve_in_flight_dispatch_cmid": 1,
@@ -2879,8 +2880,9 @@
     "store_write:UpdateSessionUsage": 1
   },
   "src/core/dispatch_wait.rs": {
-    "call:edit_resource_wait": 1,
+    "call:edit_resource_wait_locked": 1,
     "call:set_resource_wait": 1,
+    "ordering:sessions": 4,
     "setting:SESSION_RESOURCE_WAIT_PREFIX": 1
   },
   "src/core/experiments.rs": {
@@ -3115,6 +3117,7 @@
     "ordering:sessions": 19
   },
   "src/core/hub_queue/explicit_intent.rs": {
+    "call:clear_wait_unless": 2,
     "call:edit_resource_wait_locked": 7,
     "call:emit_pending": 2,
     "call:set_resource_wait": 7,
