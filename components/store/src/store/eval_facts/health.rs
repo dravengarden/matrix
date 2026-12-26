@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use anyhow::{Context as _, Result};
 
 use super::ledger::decode_projector;
-use super::{EvalLedger, EvalProjectorState, Family, read_ledger};
+use super::{EvalProjectorState, Family, read_ledger};
 use crate::store::{Store, observed_sql as sql};
 
 /// One report of a lane about itself.
@@ -38,18 +38,15 @@ impl Store {
 
     pub async fn eval_health_counts(&self, since_ms: i64) -> Result<EvalHealthCounts> {
         let ledger = self.eval_ledger()?;
-        let (backend, bytes) = match ledger {
-            EvalLedger::Postgres(_) => ("postgres", None),
-            EvalLedger::Sqlite(ledger) => {
-                let pages: i64 = sql::query_scalar("PRAGMA page_count")
-                    .fetch_one(ledger.readers())
-                    .await?;
-                let page_bytes: i64 = sql::query_scalar("PRAGMA page_size")
-                    .fetch_one(ledger.readers())
-                    .await?;
-                ("sqlite", pages.checked_mul(page_bytes))
-            }
-        };
+        let bytes = read_ledger!(ledger, |pool| {
+            let pages: i64 = sql::query_scalar("PRAGMA page_count")
+                .fetch_one(pool)
+                .await?;
+            let page_bytes: i64 = sql::query_scalar("PRAGMA page_size")
+                .fetch_one(pool)
+                .await?;
+            pages.checked_mul(page_bytes)
+        });
         let rows = read_ledger!(ledger, |pool| {
             sql::query_scalar("SELECT COUNT(*) FROM eval_facts")
                 .fetch_one(pool)
@@ -81,7 +78,7 @@ impl Store {
             .await
         })?;
         Ok(EvalHealthCounts {
-            backend,
+            backend: "sqlite",
             rows,
             bytes,
             projectors: projectors
