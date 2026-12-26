@@ -13,7 +13,7 @@ use std::{path::Path, sync::Arc};
 
 mod journal;
 mod operator;
-pub(crate) use operator::Profile;
+pub(crate) use operator::{Profile, history::journal_line};
 #[cfg(test)]
 mod tests;
 
@@ -26,6 +26,8 @@ const MAX_ARTIFACT: usize = 1024 * 1024;
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Claims {
+    commit: String,
+    review_calls: [String; 2],
     component: String,
     contract: String,
     number: u64,
@@ -51,6 +53,8 @@ struct Policy {
 }
 
 struct Verified {
+    commit: String,
+    review_calls: [String; 2],
     number: u64,
     pack: ActorPackArtifact,
 }
@@ -69,6 +73,22 @@ impl Policy {
         ensure!(
             (1..=MAX_NUMBER).contains(&claims.number),
             "invalid release number"
+        );
+        ensure!(
+            claims.commit.len() == 40
+                && claims
+                    .commit
+                    .bytes()
+                    .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+                && claims.review_calls[0] != claims.review_calls[1]
+                && claims
+                    .review_calls
+                    .iter()
+                    .all(|id| (1..=128).contains(&id.len())
+                        && id
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))),
+            "invalid review provenance"
         );
         ensure!(claims.component == self.component, "wrong component");
         ensure!(
@@ -104,6 +124,8 @@ impl Policy {
         );
         Ok(Verified {
             number: claims.number,
+            commit: claims.commit,
+            review_calls: claims.review_calls,
             pack,
         })
     }
@@ -128,6 +150,7 @@ enum Selection {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Record {
+    switched_at_ms: i64,
     generation: u64,
     // The current key or contract may no longer verify latest on restart.
     highest: u64,
@@ -141,7 +164,9 @@ impl Record {
     // available for a newer release but cannot authorize serving old bytes.
     fn restore(&self, policy: &Policy, baseline: &Release) -> Result<Option<Verified>> {
         ensure!(
-            (1..=MAX_NUMBER).contains(&self.generation) && (1..=MAX_NUMBER).contains(&self.highest),
+            self.switched_at_ms > 0
+                && (1..=MAX_NUMBER).contains(&self.generation)
+                && (1..=MAX_NUMBER).contains(&self.highest),
             "invalid record"
         );
         let selected = self.selected(baseline)?;
@@ -190,6 +215,13 @@ struct Active<V> {
 // The host prepares an isolated candidate and checks health and fixed samples
 // before handing back the exact handle which will receive requests.
 trait Prepare {
+    fn publishing(&self) {}
+    #[cfg(not(test))]
+    fn confirm_main(&self, commit: &str) -> Result<()>;
+    #[cfg(test)]
+    fn confirm_main(&self, _commit: &str) -> Result<()> {
+        Ok(())
+    }
     type View;
     fn prepare(&self, pack: &ActorPackArtifact) -> Result<Self::View>;
 
@@ -220,13 +252,16 @@ impl<P: Prepare> Home<P> {
         let first = policy.verify(&baseline)?;
         policy.admit(&first)?;
         let view = prepare.prepare(&first.pack)?;
+        prepare.confirm_main(&first.commit)?;
         let record = Record {
+            switched_at_ms: chrono::Utc::now().timestamp_millis(),
             generation: 1,
             highest: first.number,
             latest: baseline.clone(),
             previous: None,
             selected: Selection::Latest,
         };
+        prepare.publishing();
         let journal = journal::Journal::create(path, &baseline, &record)?;
         let active = Arc::new(Active {
             generation: 1,
@@ -272,7 +307,8 @@ impl<P: Prepare> Home<P> {
         let current = self.active.0.read().clone();
         let generation = self.record.generation + 1;
         ensure!(generation <= MAX_NUMBER, "generation exhausted");
-        let (next, candidate) = match change {
+        let forward = matches!(&change, Change::Forward(_));
+        let (mut next, candidate) = match change {
             Change::Forward(release) => {
                 let candidate = self.policy.verify(&release)?;
                 self.policy.admit(&candidate)?;
@@ -287,6 +323,7 @@ impl<P: Prepare> Home<P> {
                     None
                 };
                 let next = Record {
+                    switched_at_ms: 0,
                     generation,
                     highest: candidate.number,
                     latest: release,
@@ -298,6 +335,7 @@ impl<P: Prepare> Home<P> {
             Change::Previous | Change::Baseline => {
                 let active = current.context("only a forward release can restore service")?;
                 let next = Record {
+                    switched_at_ms: 0,
                     generation,
                     highest: self.record.highest,
                     latest: self.record.latest.clone(),
@@ -317,12 +355,17 @@ impl<P: Prepare> Home<P> {
         step(Step::Verified);
         let view = self.prepare.prepare(&candidate.pack)?;
         step(Step::Prepared);
+        if forward {
+            self.prepare.confirm_main(&candidate.commit)?;
+        }
+        next.switched_at_ms = chrono::Utc::now().timestamp_millis();
         let ready = Arc::new(Active {
             generation,
             number: candidate.number,
             memory_mb: candidate.pack.memory_mb,
             view,
         });
+        self.prepare.publishing();
         self.journal.commit(&next, &step)?;
         self.record = next;
         *self.active.0.write() = Some(ready);

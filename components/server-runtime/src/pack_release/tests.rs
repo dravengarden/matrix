@@ -49,6 +49,8 @@ fn artifact(number: u64) -> Value {
 fn signed(key: &SigningKey, number: u64, pack: Value, contract: &str) -> Release {
     let artifact = pack.to_string();
     let claims = Claims {
+        commit: "a".repeat(40),
+        review_calls: ["call1".into(), "call2".into()],
         component: "sample".into(),
         number,
         contract: contract.into(),

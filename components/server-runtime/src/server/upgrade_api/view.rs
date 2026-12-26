@@ -17,7 +17,7 @@ const BUILD: &str = include_str!("../../../../../tools/pack-gate/view-release.sh
 
 const HOST_FILE: &str = "/etc/matrix/upgrade-view.toml";
 
-#[derive(Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 enum Mode {
     Off,
@@ -33,6 +33,7 @@ pub(super) struct Host {
     release_dir: PathBuf,
     workerd: PathBuf,
     floor: u64,
+    remote: Option<String>,
 }
 
 impl Host {
@@ -57,9 +58,50 @@ fn host() -> Result<Option<Host>> {
         .transpose()
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Observation {
+    mode: Mode,
+    key_digest: Option<String>,
+    floor: Option<u64>,
+}
+
+impl Observation {
+    fn changed(self, last: &mut Option<Self>) -> bool {
+        if last.as_ref() == Some(&self) {
+            return false;
+        }
+        *last = Some(self);
+        true
+    }
+}
+
+fn observe(config: Option<&Host>) {
+    static LAST: parking_lot::Mutex<Option<Observation>> = parking_lot::Mutex::new(None);
+    let key_digest = config.and_then(|h| {
+        local_operator::require_root_path(&h.public_key).ok()?;
+        if !h.public_key.is_file() {
+            return None;
+        }
+        std::fs::read(&h.public_key)
+            .ok()
+            .map(|bytes| crate::digest::hex_sha256(&bytes))
+    });
+    let observation = Observation {
+        mode: config.map_or(Mode::Off, |h| h.mode),
+        key_digest,
+        floor: config.map(|h| h.floor),
+    };
+    let mut last = LAST.lock();
+    if observation.changed(&mut last) {
+        tracing::info!(policy=?*last,"upgrade view policy changed");
+    }
+}
+
 pub(super) async fn active() -> Result<Option<Host>, &'static str> {
     tokio::task::spawn_blocking(|| -> Result<_> {
-        let selected = host()?.filter(|h| h.mode != Mode::Off);
+        let config = host()?;
+        observe(config.as_ref());
+        let selected = config.filter(|h| h.mode != Mode::Off);
         ensure!(
             selected.is_none() || local_operator::uid() != 0,
             "unprivileged Controller required"
@@ -80,12 +122,14 @@ fn profile(host: Option<Host>) -> Profile {
         public_key: PathBuf::new(),
         workerd: PathBuf::new(),
         floor: 1,
+        remote: None,
     };
     if let Some(host) = host {
         profile.root = host.release_dir;
         profile.public_key = host.public_key;
         profile.workerd = host.workerd;
         profile.floor = host.floor;
+        profile.remote = host.remote;
     }
     profile
 }
@@ -100,13 +144,15 @@ pub fn view_release(args: &[String]) -> Result<()> {
                 "init" | "status" | "switch" | "rollback" | "baseline"
             ) =>
         {
-            let generation = match rest {
-                [] if action == "status" => None,
-                [value] if action != "status" => Some(value.parse()?),
-                _ => anyhow::bail!("pass the expected selection generation for a write only"),
-            };
-            let config = host()?.ok_or_else(|| anyhow::anyhow!("no view host configured"))?;
-            println!("{}", profile(Some(config)).operate(action, generation)?);
+            let config = host()
+                .and_then(|value| value.ok_or_else(|| anyhow::anyhow!("no view host configured")))
+                .inspect_err(|_| {
+                    crate::pack_release::journal_line(&serde_json::json!({
+                        "action":action,"phase":"refused","reason":"host_unavailable",
+                        "time_ms":chrono::Utc::now().timestamp_millis(),"persisted":false
+                    }));
+                })?;
+            println!("{}", profile(Some(config)).operate(action, rest)?);
             Ok(())
         }
         _ => anyhow::bail!("view-release sign | status | init|switch|rollback|baseline GENERATION"),
@@ -119,9 +165,10 @@ async fn answer(config: Host, principal: ProductPrincipal, fact: Option<Value>) 
     let fact = fact.ok_or_else(|| anyhow::anyhow!("no current inventory"))?;
     let value = tokio::time::timeout(
         Duration::from_secs(10),
-        profile(Some(config)).answer(principal, fact),
+        profile(Some(config)).answer(principal, fact.clone()),
     )
     .await??;
+    super::OverviewSnapshot::check_view_references(&fact, &value)?;
     super::OverviewSnapshot::public_answer(value)
 }
 
@@ -153,8 +200,16 @@ pub(super) async fn project(
         tokio::spawn(async move {
             let _slot = slot;
             let outcome = match answer(config, principal, fact).await {
-                Ok(actual) if actual == expected => "match",
-                Ok(_) => "different",
+                Ok(mut actual) => {
+                    if let Some(obj) = actual.as_object_mut() {
+                        obj.remove("rules");
+                    }
+                    if actual == expected {
+                        "match"
+                    } else {
+                        "different"
+                    }
+                }
                 Err(_) => "unavailable",
             };
             tracing::info!(outcome, "upgrade overview comparison");
@@ -169,6 +224,24 @@ pub(super) async fn project(
 mod tests {
     use super::*;
     use crate::product_auth::local_product_principal;
+    #[test]
+    fn view_release_logs_only_changed_policy() {
+        let mut last = None;
+        let mut observed = Observation {
+            mode: Mode::Off,
+            key_digest: None,
+            floor: None,
+        };
+        assert!(observed.clone().changed(&mut last));
+        assert!(!observed.clone().changed(&mut last));
+        observed.mode = Mode::Shadow;
+        assert!(observed.clone().changed(&mut last));
+        observed.key_digest = Some("digest".into());
+        assert!(observed.clone().changed(&mut last));
+        observed.floor = Some(2);
+        assert!(observed.changed(&mut last));
+    }
+
     #[test]
     fn view_release_host_requires_one_complete_policy() -> Result<()> {
         let input = serde_json::json!({
@@ -205,6 +278,7 @@ mod tests {
             release_dir: "/fake/releases".into(),
             workerd: "/fake/workerd".into(),
             floor: 1,
+            remote: None,
         };
         let expected = serde_json::json!({"from":"rust"});
         let shadow = project(

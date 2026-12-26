@@ -89,7 +89,7 @@ fn credential() -> Result<SigningKey> {
     Ok(SigningKey::from_seed(&seed))
 }
 
-fn durable(dir: &Path, name: &str, value: &Value) -> Result<()> {
+pub(super) fn durable(dir: &Path, name: &str, value: &Value) -> Result<()> {
     let mut file = tempfile::NamedTempFile::new_in(dir)?;
     serde_json::to_writer(&mut file, value)?;
     file.as_file().sync_all()?;
@@ -140,7 +140,12 @@ impl Profile {
             "review history changed during build"
         );
         let number = reserve(dir, review)?;
-        let (release, commit) = self.sign_for_gate(key, number, built)?;
+        let (release, commit) = self.sign_for_gate(
+            key,
+            number,
+            [&review.votes[0].call, &review.votes[1].call],
+            built,
+        )?;
         ensure!(review.commit == commit, "unexpected revision");
         let receipt = json!({"number":number,"review":review,"component":self.component,
             "contract":hex_sha256(self.descriptor),"artifact":hex_sha256(release.artifact.as_bytes()),

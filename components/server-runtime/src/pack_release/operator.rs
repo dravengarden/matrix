@@ -1,6 +1,8 @@
 //! The signer runs on a dedicated builder. The host only reads a public pin.
 //! The two commands share the claim format and the exact admission checks.
+pub(crate) mod history;
 mod isolation;
+mod mainline;
 mod signer;
 
 use super::*;
@@ -20,6 +22,7 @@ pub(crate) struct Profile {
     pub public_key: PathBuf,
     pub workerd: PathBuf,
     pub floor: u64,
+    pub remote: Option<String>,
 }
 
 impl Profile {
@@ -72,10 +75,13 @@ impl Profile {
         &self,
         signer: &SigningKey,
         number: u64,
+        review_calls: [&str; 2],
         built: &str,
     ) -> Result<(Release, String)> {
         let (commit, artifact) = self.checked_gate(built)?;
         let claims = Claims {
+            commit: commit.into(),
+            review_calls: review_calls.map(str::to_owned),
             component: self.component.into(),
             contract: hex_sha256(self.descriptor),
             number,
@@ -95,19 +101,43 @@ impl Profile {
         Ok((release, commit.into()))
     }
 
-    pub(crate) fn operate(&self, action: &str, expected: Option<u64>) -> Result<Value> {
-        ensure!(crate::local_operator::uid() == 0, "root operator required");
-        #[cfg(not(test))]
-        for path in [isolation::SANDBOX, isolation::LIBRARIES] {
-            require_root_path(Path::new(path))?;
-        }
-        self.check_paths(action != "init")?;
-        self.command(action, expected, std::io::stdin())
+    pub(crate) fn operate(&self, action: &str, args: &[String]) -> Result<Value> {
+        history::run(&self.root, action, |attempt| {
+            attempt.reason.set("invalid_arguments");
+            let expected = match args {
+                [] if action == "status" => None,
+                [value] if action != "status" => Some(value.parse()?),
+                _ => anyhow::bail!("pass the expected selection generation for a write only"),
+            };
+            attempt.reason.set("unsafe_paths");
+            #[cfg(not(test))]
+            for path in [isolation::SANDBOX, isolation::LIBRARIES] {
+                require_root_path(Path::new(path))?;
+            }
+            self.check_paths(action != "init")?;
+            self.apply(action, expected, std::io::stdin(), attempt)
+        })
     }
+
+    #[cfg(test)]
     fn command(&self, action: &str, expected: Option<u64>, stream: impl Read) -> Result<Value> {
+        history::run(&self.root, action, |attempt| {
+            self.apply(action, expected, stream, attempt)
+        })
+    }
+
+    fn apply(
+        &self,
+        action: &str,
+        expected: Option<u64>,
+        stream: impl Read,
+        attempt: &mut history::Attempt,
+    ) -> Result<Value> {
+        attempt.reason.set("invalid_policy");
         let policy = self.installed()?;
         let path = self.root.join("home");
         let prepare = Worker {
+            reason: attempt.reason.clone(),
             profile: self,
             inspect: action == "status",
             runtime: tokio::runtime::Runtime::new()?,
@@ -120,26 +150,41 @@ impl Profile {
             ensure!(input.len() <= 2 * MAX_ARTIFACT, "release too large");
             Ok(serde_json::from_slice(&input)?)
         };
+        attempt.reason.set("invalid_selection");
         let home = if action == "init" {
             ensure!(expected == Some(0), "initial generation must be zero");
-            Home::create(&path, policy, prepare, read()?)?
+            let release = read()?;
+            attempt.intent(&policy, &release, 1)?;
+            Home::create(&path, policy, prepare, release)?
         } else {
             let mut home = Home::open(&path, policy, prepare)?;
             if action != "status" {
-                ensure!(
-                    Some(home.record.generation) == expected,
-                    "selection changed, inspect status"
-                );
+                attempt.reason.set("invalid_request");
                 let change = match action {
                     "switch" => Change::Forward(read()?),
                     "rollback" => Change::Previous,
                     "baseline" => Change::Baseline,
                     _ => anyhow::bail!("unknown view command"),
                 };
+                let target = match &change {
+                    Change::Forward(release) => release,
+                    Change::Previous => {
+                        home.record.previous.as_ref().context("no prior release")?
+                    }
+                    Change::Baseline => &home.baseline,
+                };
+                attempt.intent(&home.policy, target, home.record.generation + 1)?;
+                attempt.reason.set("selection_changed");
+                ensure!(
+                    Some(home.record.generation) == expected,
+                    "selection changed, inspect status"
+                );
+                attempt.reason.set("admission_refused");
                 home.switch(change, |_| {})?;
             }
             home
         };
+        attempt.reason.set("publication_uncertain");
         let release = home.record.selected(&home.baseline)?;
         let mut receipt = json!({
             "action":action,"component":self.component,"highest":home.record.highest,
@@ -207,27 +252,62 @@ impl Profile {
         principal: ProductPrincipal,
         fact: Value,
     ) -> Result<Value> {
-        let (descriptor, pack) = tokio::task::spawn_blocking(move || -> Result<_> {
-            let policy = self.installed()?;
-            let (record, baseline) = journal::Journal::snapshot(&self.root.join("home"))?;
-            let current = record
-                .restore(&policy, &baseline)?
-                .ok_or_else(|| anyhow::anyhow!("view no longer admitted"))?;
-            Ok((self.descriptor, current.pack))
-        })
-        .await??;
+        let (descriptor, pack, number, commit, generation, switched_at_ms) =
+            tokio::task::spawn_blocking(move || -> Result<_> {
+                let policy = self.installed()?;
+                let (record, baseline) = journal::Journal::snapshot(&self.root.join("home"))?;
+                let current = record
+                    .restore(&policy, &baseline)?
+                    .context("view no longer admitted")?;
+                Ok((
+                    self.descriptor,
+                    current.pack,
+                    current.number,
+                    current.commit,
+                    record.generation,
+                    record.switched_at_ms,
+                ))
+            })
+            .await??;
         let view = View::prepare(&binary, pack.module_source, descriptor, pack.memory_mb).await?;
         let fact = Fact::new(principal.user_id.clone(), fact);
-        Ok(View::answer(Some(&view), &principal, async move |_| Ok(vec![fact])).await?)
+        let mut answer =
+            View::answer(Some(&view), &principal, async move |_| Ok(vec![fact])).await?;
+        let age_ms = chrono::Utc::now()
+            .timestamp_millis()
+            .saturating_sub(switched_at_ms)
+            .max(0);
+        answer["rules"] = json!({
+            "number":number,"commit":commit,"generation":generation,
+            "switched_at_ms":switched_at_ms,"age_ms":age_ms
+        });
+        Ok(answer)
     }
 }
 
 struct Worker<'a> {
+    reason: std::rc::Rc<std::cell::Cell<&'static str>>,
     inspect: bool,
     profile: &'a Profile,
     runtime: tokio::runtime::Runtime,
 }
 impl Prepare for Worker<'_> {
+    fn confirm_main(&self, commit: &str) -> Result<()> {
+        self.reason.set("main_not_confirmed");
+        let remote = self
+            .profile
+            .remote
+            .as_deref()
+            .context("missing main remote")?;
+        #[cfg(test)]
+        if remote == "test-main" {
+            return Ok(());
+        }
+        mainline::check(remote, commit)
+    }
+    fn publishing(&self) {
+        self.reason.set("publication_uncertain");
+    }
     type View = Option<()>;
 
     // A writer only publishes the candidate. Do not require a broken old
@@ -246,6 +326,7 @@ impl Prepare for Worker<'_> {
     }
 
     fn prepare(&self, pack: &ActorPackArtifact) -> Result<Self::View> {
+        self.reason.set("preflight_failed");
         let input = serde_json::to_vec(&(&pack.module_source, pack.memory_mb))?;
         self.runtime.block_on(async {
             tokio::time::timeout(std::time::Duration::from_secs(30), self.run_check(input)).await?
@@ -342,6 +423,7 @@ mod tests {
             workerd: root.join("workerd"),
             root,
             floor: 1,
+            remote: Some("test-main".into()),
         }
     }
 
@@ -369,6 +451,7 @@ mod tests {
             .find(|p| p.is_file())
             .unwrap();
         let worker = Worker {
+            reason: std::rc::Rc::new(std::cell::Cell::new("test")),
             profile: &profile,
             inspect: true,
             runtime: tokio::runtime::Runtime::new()?,
@@ -391,6 +474,7 @@ mod tests {
             signature: "test".into(),
         };
         let mut record = Record {
+            switched_at_ms: 1,
             generation: 1,
             highest: 1,
             latest: baseline.clone(),
@@ -410,6 +494,28 @@ mod tests {
     }
 
     #[test]
+    fn view_release_does_not_trust_refused_provenance() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let profile = sample(dir.path().into());
+        let signer = SigningKey::from_seed(&[7; SEED_LEN]);
+        fs::write(&profile.public_key, signer.public_key())?;
+        let invalid = br#"{"artifact":"private-input","signature":"fake"}"#;
+        assert!(profile.command("init", Some(0), &invalid[..]).is_err());
+        assert!(!dir.path().join("home").exists());
+        let path = fs::read_dir(dir.path().join("history"))?
+            .next()
+            .unwrap()?
+            .path();
+        let text = fs::read_to_string(path)?;
+        assert!(!text.contains("private-input"));
+        let row: Value = serde_json::from_str(&text)?;
+        assert_eq!(row["reason"], "invalid_release");
+        assert_eq!(row["phase"], "refused");
+        assert!(row["commit"].is_null() && row["artifact"].is_null());
+        Ok(())
+    }
+
+    #[test]
     fn view_release_commands_verify_the_gate_switch_and_restore() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let profile = sample(dir.path().into());
@@ -425,18 +531,32 @@ mod tests {
         let first = fixture(&profile, 1);
         assert!(
             profile
-                .sign_for_gate(&signer, 1, &(first.clone() + " "))
+                .sign_for_gate(&signer, 1, ["call1", "call2"], &(first.clone() + " "))
                 .is_err()
         );
         let start = std::time::Instant::now();
-        let (release, _) = profile.sign_for_gate(&signer, 1, &first)?;
+        let (release, _) = profile.sign_for_gate(&signer, 1, ["call1", "call2"], &first)?;
         println!("VIEW signing and verification {:?}", start.elapsed());
         let signed = serde_json::to_vec(&release)?;
+        assert!(
+            profile
+                .sign_for_gate(&signer, 1, ["same", "same"], &first)
+                .is_err()
+        );
+        let verified = profile.installed()?.verify(&release)?;
+        assert_eq!(verified.commit, "a".repeat(40));
+        assert_eq!(verified.review_calls, ["call1", "call2"]);
         let initial = profile.command("init", Some(0), &signed[..])?;
         assert_eq!(initial["generation"], 1);
-        let second =
-            serde_json::to_vec(&profile.sign_for_gate(&signer, 2, &fixture(&profile, 2))?.0)?;
+        let second = serde_json::to_vec(
+            &profile
+                .sign_for_gate(&signer, 2, ["call1", "call2"], &fixture(&profile, 2))?
+                .0,
+        )?;
         assert!(profile.command("switch", Some(0), &second[..]).is_err());
+        let mut offline = profile.clone();
+        offline.remote = None;
+        assert!(offline.command("switch", Some(1), &second[..]).is_err());
         let next = profile.command("switch", Some(1), &second[..])?;
         assert_eq!(next["number"], 2);
         assert_eq!(next["generation"], 2);
@@ -464,14 +584,19 @@ mod tests {
                 fact.clone(),
             ))
         };
-        assert_eq!(read()?["generated_at_ms"], 2);
+        let current = read()?;
+        assert_eq!(current["generated_at_ms"], 2);
+        assert_eq!(current["rules"]["commit"], "a".repeat(40));
+        assert_eq!(current["rules"]["generation"], 2);
+        assert_eq!(current["rules"]["number"], 2);
+        assert!(current["rules"]["age_ms"].as_u64().is_some());
         let path = dir.path().join("workerd");
         fs::rename(&path, dir.path().join("offline"))?;
         let unavailable = profile.command("status", None, std::io::empty())?;
         assert_eq!(unavailable["preflight"], "unavailable");
         assert_eq!(unavailable["generation"], 2);
         fs::rename(dir.path().join("offline"), &path)?;
-        let back = profile.command("rollback", Some(2), std::io::empty())?;
+        let back = offline.command("rollback", Some(2), std::io::empty())?;
         assert_eq!(back["artifact"], initial["artifact"]);
         assert_eq!(read()?["generated_at_ms"], 1);
         assert!(profile.command("switch", Some(3), &second[..]).is_err());
@@ -485,12 +610,56 @@ mod tests {
         assert_eq!(stale["preflight"], "unavailable");
         assert_eq!(stale["highest"], 2);
         assert_eq!(stale["generation"], 3);
-        let third =
-            serde_json::to_vec(&rotated.sign_for_gate(&signer, 3, &fixture(&rotated, 3))?.0)?;
+        let third = serde_json::to_vec(
+            &rotated
+                .sign_for_gate(&signer, 3, ["call1", "call2"], &fixture(&rotated, 3))?
+                .0,
+        )?;
         let recovered = rotated.command("switch", Some(3), &third[..])?;
         assert_eq!(recovered["number"], 3);
         assert_eq!(recovered["highest"], 3);
         assert_eq!(recovered["preflight"], "passed");
+        let back = offline.command("baseline", Some(4), std::io::empty())?;
+        assert_eq!(back["number"], 1);
+        let rows = fs::read_dir(dir.path().join("history"))?
+            .map(|file| -> Result<Value> { Ok(serde_json::from_slice(&fs::read(file?.path())?)?) })
+            .collect::<Result<Vec<_>>>()?;
+        assert_eq!(
+            rows.iter()
+                .filter(|r| r["phase"] == "applied" && r["action"] == "switch")
+                .count(),
+            2
+        );
+        for action in ["init", "rollback", "baseline"] {
+            assert!(
+                rows.iter()
+                    .any(|r| r["action"] == action && r["phase"] == "applied")
+            );
+        }
+        for reason in [
+            "main_not_confirmed",
+            "selection_changed",
+            "admission_refused",
+        ] {
+            assert!(
+                rows.iter()
+                    .any(|r| r["reason"] == reason && r["phase"] == "refused"),
+                "{reason}"
+            );
+        }
+        for row in &rows {
+            assert_eq!(row["commit"], "a".repeat(40));
+            assert_eq!(row["review_calls"], json!(["call1", "call2"]));
+            assert!(row["time_ms"].as_u64().is_some());
+            assert_eq!(row["artifact"].as_str().unwrap().len(), 64);
+            assert_eq!(
+                rows.iter()
+                    .filter(|other| other["attempt"] == row["attempt"]
+                        && other["phase"] != row["phase"])
+                    .count(),
+                1
+            );
+        }
         Ok(())
     }
 }

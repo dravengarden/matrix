@@ -185,6 +185,7 @@ public_key = "/etc/matrix/overview.pub"
 release_dir = "/var/lib/matrix-views/overview-v1"
 workerd = "/opt/matrix-views/bin/workerd"
 floor = 1
+remote = "https://example.invalid/project.git"
 ```
 
 Supply an existing release directory, raw hybrid public key and executable.
@@ -223,6 +224,32 @@ fails, publication fails. Never fall back to a direct worker launch.
 "$controller" view-release switch 1 < release-42.json
 "$controller" view-release rollback 2
 ```
+
+The signed claims bind the full commit and both review call IDs to the
+component, contract, release number and artifact digest. Older unsigned
+provenance is inadmissible. For init and forward switch, pin the project's
+public HTTPS remote in the host file. Provide trusted Git, CA certificates
+and timeout in the operator environment. After preflight the operator
+fetches main into a fresh bare repository. The signed commit must be the
+tip or an ancestor. An unavailable remote blocks advancement. A later
+rewrite cannot change the signed bytes. Rollback and baseline need no
+network access.
+
+Keep `history/` beside `home/`. Each verified write attempt has a durable
+intent before publication and a separate outcome with the same attempt ID.
+Each entry records time, action, generation, number, commit, artifact,
+review calls and reason. Early refusals leave unverified fields null.
+Inspect selection after an unmatched intent or uncertain outcome. Never
+replay blindly. The operator also sends a structured line to the system
+journal with stderr as backup. If the directory is unsafe or unavailable,
+only the log can record the refusal. Preserve history across upgrades.
+
+The Controller logs observed changes in mode, public key digest and floor.
+After wire validation Rust checks handoff references against the scoped
+facts, including cursor and component slots, and accepts only its known
+next hint. Served answers carry Rust-supplied `rules` metadata from that
+selection. The page shows release number, full commit and age at refresh.
+Shadow comparisons exclude that metadata and still display Rust.
 
 Each write needs the current selection generation from the previous JSON
 receipt. The examples assume a new Home. `baseline` in place of `rollback`

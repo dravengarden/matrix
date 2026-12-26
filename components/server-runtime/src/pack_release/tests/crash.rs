@@ -18,12 +18,20 @@ fn child() -> Result<()> {
     let mut p = policy(&key());
     p.key = Arc::new(PublicKey::from_bytes(p.key.alg(), &public).unwrap());
     let mut home = Home::open(Path::new("view"), p, InMemory)?;
-    let change = next.map_or(Change::Previous, Change::Forward);
-    home.switch(change, |step| {
-        if format!("{step:?}") == stop {
-            fs::write("paused", b"").unwrap();
-            thread::sleep(Duration::from_secs(30));
-        }
+    let action = if next.is_some() { "switch" } else { "rollback" };
+    operator::history::run(Path::new("."), action, |attempt| {
+        attempt.intent(
+            &home.policy,
+            next.as_ref().or(home.record.previous.as_ref()).unwrap(),
+            3,
+        )?;
+        let change = next.map_or(Change::Previous, Change::Forward);
+        home.switch(change, |step| {
+            if format!("{step:?}") == stop {
+                fs::write("paused", b"").unwrap();
+                thread::sleep(Duration::from_secs(30));
+            }
+        })
     })?;
     panic!("missed crash point")
 }
@@ -65,6 +73,13 @@ fn kill_at_each_switch_and_rollback_step() -> Result<()> {
             child.kill()?;
             assert!(!child.wait()?.success());
             let mut home = Home::open(&path, policy(&signer), InMemory)?;
+            let history =
+                fs::read_dir(dir.path().join("history"))?.collect::<std::io::Result<Vec<_>>>()?;
+            assert_eq!(history.len(), 1);
+            let row: serde_json::Value = serde_json::from_slice(&fs::read(history[0].path())?)?;
+            assert_eq!(row["phase"], "intent");
+            assert_eq!(row["generation"], 3);
+            assert_eq!(row["number"], if rollback { 1 } else { 3 });
             let committed = matches!(step, Renamed | Durable | Published);
             let number = match (committed, rollback) {
                 (false, _) => 2,
