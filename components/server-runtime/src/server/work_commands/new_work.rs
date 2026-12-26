@@ -190,6 +190,7 @@ impl<D: Desk + Sync> Admissions<D> {
                 owner: new.owner,
                 clear_generation: grants[0].clear_generation,
                 approval: new.approval.map(str::to_owned),
+                approval_until_ms: crate::store::managed_calls::approvals::deadline(),
             }));
             Ok(match self.actors.call(call, command).await? {
                 call_actor::Reply::Call { call: first, .. } if first == *call => {

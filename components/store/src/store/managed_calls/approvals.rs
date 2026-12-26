@@ -633,6 +633,38 @@ impl Store {
     }
 }
 
+// A single Start can rely on both a policy and a preset decision. Keep the
+// earliest deadline through Machine preflight and writer contention. A new
+// Start (even on the same task) must pass its own gates.
+tokio::task_local! {
+    static UNTIL: std::cell::Cell<Option<i64>>;
+}
+
+pub async fn during_start<F: std::future::Future>(start: F) -> F::Output {
+    UNTIL.scope(std::cell::Cell::new(None), start).await
+}
+
+pub fn rely_on(expires: i64) {
+    let _ = UNTIL.try_with(|until| {
+        until.set(Some(until.get().map_or(expires, |at| at.min(expires))));
+    });
+}
+
+#[must_use]
+pub fn deadline() -> Option<i64> {
+    UNTIL.try_with(std::cell::Cell::get).ok().flatten()
+}
+
+/// # Errors
+/// A decision expired while the call was waiting to enter the writer.
+pub fn check_deadline(until: Option<i64>) -> Result<()> {
+    ensure!(
+        until.is_none_or(|at| chrono::Utc::now().timestamp_millis() < at),
+        WITHDRAWN
+    );
+    Ok(())
+}
+
 /// `$1` still allows the launch of the call `$3` of the parent `$2`.
 pub(super) const STANDS: &str = "SELECT EXISTS(SELECT 1 FROM managed_call_approvals \
      WHERE approval_id = $1 AND parent_session_id = $2 AND request_id = $3 \

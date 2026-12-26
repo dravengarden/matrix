@@ -76,6 +76,23 @@ pub(super) async fn launches(url: &str) {
     }
     assert!(store.has_open_approval("p").await.unwrap());
 
+    // An ordinary call can also outwait its approval during preflight.
+    during_start(async {
+        rely_on(1);
+        rely_on(i64::MAX);
+        let late = admit(&store, &call("late", "p", "k", "late"), Leased::default()).await;
+        assert_eq!(late.unwrap_err().to_string(), WITHDRAWN);
+        assert!(
+            store
+                .managed_call_request("p", "late")
+                .await
+                .unwrap()
+                .is_none()
+        );
+    })
+    .await;
+    assert_eq!(deadline(), None);
+
     // It is for one request only.
     let other = admit(&store, &call("c", "p", "k", "b"), launch("apr-a")).await;
     assert_eq!(other.unwrap_err().to_string(), WITHDRAWN);

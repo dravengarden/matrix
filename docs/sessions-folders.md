@@ -596,9 +596,19 @@ Status: implemented 2026-10-22. Scope: sessions, folders and Drafts on both
 surfaces, the Controller retention sweep and the Matrix agent API.
 
 Delete is reversible. A deleted session or folder goes to Trash with its
-structure and stays restorable until the owner's retention ends; only then,
-or on an explicit **Delete permanently**, does the existing session deletion
-run (execution environment stop, then the 3-day storage purge).
+structure. The owner’s retention period applies when Matrix has a record
+that a person moved the item there. Automatic moves and moves of unknown
+origin stay restorable until explicit deletion. Permanent deletion still
+stops the execution environment before the 3-day storage purge.
+
+During the pause, alert deadlines and failed starts with a first prompt
+leave the session in place. Startup reports kept items and finished
+approvals past seven days. Expiry still prevents new calls.
+
+**Rollback.** Keep the pause when rolling back. Older readers can read the
+existing rows without the new settings. An unpatched Controller can still
+sweep them and launch expired decisions. Backport these guards before
+starting an older Controller on this data.
 
 ### Model
 
@@ -678,8 +688,9 @@ run (execution environment stop, then the 3-day storage purge).
   drops that binding. Restored sessions stay asleep until opened and sent
   work.
 - Retention is the owner's `preferences.trash.retention_days` (1–365, default
-  30), stored on the Controller so every device and agent agree. It applies to
-  everything already in Trash: the deadline is `trashed_at + retention`. The
+  30), stored on the Controller so every device and agent agree. For each
+  confirmed personal move the deadline is `trashed_at + retention`. Older
+  entries without proof remain in Trash even after this deadline. The
   sweep runs every minute (after a two-minute start delay so Machines can
   confirm stops), deletes expired sessions through the normal lifecycle and
   then removes expired folders that hold no session. A folder whose remote

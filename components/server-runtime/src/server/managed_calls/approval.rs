@@ -1429,6 +1429,18 @@ mod tests {
             })
             .await;
         decide_then_crash(state, &id, Durable::Once).await;
+        crate::store::managed_calls::approvals::during_start(async {
+            let decision =
+                durable::check_preset_durable(state, PARENT, &request, "codex", "astra-max")
+                    .await
+                    .unwrap();
+            assert_eq!(decision, Some(Gate::Approved));
+            assert_eq!(
+                crate::store::managed_calls::approvals::deadline(),
+                Some(row(state, &id).await.expires_at_ms)
+            );
+        })
+        .await;
         store.execute_for_test("UPDATE managed_call_approvals SET expires_at_ms=1, decided_at_ms=1, created_at_ms=1, updated_at_ms=1").await.unwrap();
         forget_projection(state);
         assert_eq!(

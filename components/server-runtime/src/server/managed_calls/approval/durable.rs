@@ -564,7 +564,10 @@ impl Approvals {
         );
         match decision {
             Decision::Decline => Gate::Declined,
-            Decision::Once | Decision::Session => Gate::Approved,
+            Decision::Once | Decision::Session => {
+                crate::store::managed_calls::approvals::rely_on(row.expires_at_ms);
+                Gate::Approved
+            }
         }
     }
 
