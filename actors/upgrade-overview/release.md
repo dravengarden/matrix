@@ -18,14 +18,20 @@ and gives an independent managed reviewer the approved and candidate
 versions of both rules as data in a fresh read-only round. The caller
 cannot set the prompt, reviewer, checkout or result. The Controller stores
 the actual reviewer account, provider and preset alongside the result and
-checks the digest of the document received by the worker.
+checks the digest of the document received by the worker. Independence
+compares the reviewer’s provider family with the requesting session’s
+provider family. It does not establish who wrote the code.
 
 An agent can move main or make a new commit. Moving the tip invalidates a
 pending build. A second commit with the same tree cannot buy a second
 review. Cancellation, refusal, loss of the managed record or a crash after
 reservation also leaves that tree unavailable. A changed tree can request
-one new review. An agent can still consume capacity or make trivial edits,
-and an independent reviewer can miss a defect. A push alone grants nothing.
+one new review. Even a comment edit changes the tree. An agent could
+repeat such edits until a reviewer misses a defect. The new reviewer
+receives no earlier findings. Passing on prior refusals for the same base
+would require a bounded, redacted record safe to share across sessions.
+Until then, monitor repeated refusals and stop signing if they suggest
+repeated attempts to obtain approval. A push alone grants nothing.
 
 On the signing machine the only request is 40 lowercase hex digits and EOF.
 After approval, a member of the request group can run
@@ -42,7 +48,16 @@ It compares its own main tip, tree and host ref to that record before tests.
 After testing and rebuilding, it checks the remote tip and local enable
 setting again. The private journal assigns increasing numbers and records
 the review, gate, digests and signed release before output. Never delete or roll
-back the journal to retry a request. A crash may consume a number.
+back the journal to retry a request. The Controller enforces one review per tree. The signer reserves by
+commit and number. A crash after reservation may consume a number.
+
+Every ordinary refusal emits one JSON line with a stage and fixed reason.
+A valid request also gets a separate `refused-*` entry in the private
+journal. These entries reserve nothing. An unsafe or unwritable journal
+leaves only the line with `journal` set to `unavailable`. Invalid requests
+and disabled jobs have no commit and leave no state file. Treat a killed
+process, lost output or a refusal during signing or delivery as uncertain.
+Inspect the reservation and signed receipt before recovery.
 
 ## Host prerequisites and service templates
 
@@ -69,15 +84,30 @@ On the signer, `/etc/matrix/view-reader.ssh` pins the `review-reader`
 destination, relay user, dedicated identity file and root-controlled
 known-hosts file. Disable password and interactive authentication.
 `/etc/matrix/view-signer.toml` sets the same `approved_base`, the dedicated
-`signer_uid` and `enabled = false`. Switching this last setting off blocks
-new jobs and jobs still building. The service manager supplies the encrypted
-signing credential only to this unit. The binary reads it after both
-sandboxes exit. Never put a seed in Git, an argument or an environment variable.
+`signer_uid` and `enabled = false`. The host must apply the following as
+one switch. Keep the socket stopped, the encrypted credential absent and
+`/etc/matrix/view-signing-enabled` absent while disabled.
+
+- Only when enabling, install the encrypted credential, set `enabled = true`,
+  create the root-owned marker in the protected directory last, then start
+  the socket. Both units check the marker before service credentials load.
+- To disable, remove the marker first, stop the socket, set `enabled = false`
+  and stop any active instances before withdrawing the credential. The
+  binary rechecks the policy after the build. Editing TOML alone cannot
+  stop systemd from decrypting a credential while the marker remains.
+- While enabled, systemd prepares credentials before the binary can check
+  input, including malformed requests. The binary only opens the seed
+  after review and both sandboxes succeed. Never put a seed in Git, an
+  argument or an environment variable.
 
 Install the following as `matrix-view-sign.socket` and
 `matrix-view-sign@.service` with the host's protected paths and identities.
 
 ```ini
+[Unit]
+ConditionPathExists=/etc/matrix/view-signing-enabled
+ConditionPathExists=/etc/matrix/view-signer.toml
+
 [Socket]
 ListenStream=/run/matrix-view-sign.sock
 Accept=yes
@@ -90,6 +120,10 @@ WantedBy=sockets.target
 ```
 
 ```ini
+[Unit]
+ConditionPathExists=/etc/matrix/view-signing-enabled
+ConditionPathExists=/etc/matrix/view-signer.toml
+
 [Service]
 User=view-signer
 Group=view-signer

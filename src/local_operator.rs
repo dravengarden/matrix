@@ -17,6 +17,18 @@ use std::time::Duration;
 
 pub mod review;
 
+/// Keep service credential bytes in a buffer wiped even on a short read.
+pub fn fixed_credential<const N: usize>(path: &Path) -> Result<zeroize::Zeroizing<[u8; N]>> {
+    let mut file = File::open(path)?;
+    ensure!(
+        file.metadata()?.len() == N as u64,
+        "invalid service credential"
+    );
+    let mut bytes = zeroize::Zeroizing::new([0; N]);
+    file.read_exact(&mut *bytes)?;
+    Ok(bytes)
+}
+
 pub const SOCKET_NAME: &str = "control.sock";
 const GRANT_NAME: &str = "grant.json";
 

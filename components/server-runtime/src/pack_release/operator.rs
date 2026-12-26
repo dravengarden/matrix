@@ -43,12 +43,7 @@ impl Profile {
         Ok(self.policy(key))
     }
 
-    fn sign_for_gate(
-        &self,
-        signer: &SigningKey,
-        number: u64,
-        built: &str,
-    ) -> Result<(Release, String)> {
+    fn checked_gate<'a>(&self, built: &'a str) -> Result<(&'a str, &'a str)> {
         let (gate, rest) = built
             .split_once('\n')
             .ok_or_else(|| anyhow::anyhow!("missing gate receipt"))?;
@@ -60,21 +55,33 @@ impl Profile {
             "invalid main revision"
         );
         let gate: Value = serde_json::from_str(gate)?;
+        ensure!(
+            artifact.len() <= MAX_ARTIFACT
+                && gate["component"] == self.component
+                && gate["contract"] == hex_sha256(self.descriptor)
+                && gate["artifact"] == hex_sha256(artifact.as_bytes())
+                && gate["unsigned"] == true
+                && gate["turns"].as_u64().is_some_and(|n| n >= 2)
+                && gate["brokenParked"] == json!([]),
+            "rebuild does not match view gate"
+        );
+        Ok((commit, artifact))
+    }
+
+    fn sign_for_gate(
+        &self,
+        signer: &SigningKey,
+        number: u64,
+        built: &str,
+    ) -> Result<(Release, String)> {
+        let (commit, artifact) = self.checked_gate(built)?;
         let claims = Claims {
             component: self.component.into(),
             contract: hex_sha256(self.descriptor),
             number,
             artifact: hex_sha256(artifact.as_bytes()),
         };
-        ensure!(
-            gate["component"] == claims.component
-                && gate["contract"] == claims.contract
-                && gate["artifact"] == claims.artifact
-                && gate["unsigned"] == true
-                && gate["turns"].as_u64().is_some_and(|n| n >= 2)
-                && gate["brokenParked"] == json!([]),
-            "rebuild does not match view gate"
-        );
+
         let policy = self.policy(
             PublicKey::from_bytes(signer.alg(), signer.public_key())
                 .map_err(|error| anyhow::anyhow!("invalid signer: {error:?}"))?,

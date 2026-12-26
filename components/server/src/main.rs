@@ -23,9 +23,15 @@ fn tokio_worker_threads() -> usize {
 fn main() -> anyhow::Result<()> {
     #[cfg(target_os = "linux")]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("view-release")) {
-        return matrix_server_runtime::server::upgrade_api::view_release(
-            &std::env::args().skip(2).collect::<Vec<_>>(),
-        );
+        let args: Vec<_> = std::env::args().skip(2).collect();
+        let result = matrix_server_runtime::server::upgrade_api::view_release(&args);
+        if args == ["sign"]
+            && let Err(ref refusal) = result
+        {
+            eprintln!("{refusal}");
+            std::process::exit(1);
+        }
+        return result;
     }
     matrix_server_runtime::server::startup_phases::begin();
     let runtime = tokio::runtime::Builder::new_multi_thread()

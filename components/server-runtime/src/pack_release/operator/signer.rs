@@ -16,13 +16,8 @@ struct Settings {
     approved_base: String,
 }
 
-fn signing_policy() -> Result<Settings> {
-    let cfg: Settings = read_host_toml(Path::new(SETTINGS))?.context("signing disabled")?;
-    ensure!(
-        cfg.enabled && cfg.signer_uid != 0 && cfg.signer_uid == uid() && oid(&cfg.approved_base),
-        "signing disabled"
-    );
-    Ok(cfg)
+fn signing_policy() -> Result<Option<Settings>> {
+    read_host_toml(Path::new(SETTINGS))
 }
 
 fn oid(s: &str) -> bool {
@@ -97,6 +92,7 @@ fn transport(commit: &str) -> Result<Review> {
             "review-reader",
         ])
         .stdin(Stdio::piped())
+        .stderr(Stdio::null())
         .stdout(Stdio::piped())
         .spawn()?;
     child
@@ -112,7 +108,7 @@ fn transport(commit: &str) -> Result<Review> {
     Ok(serde_json::from_slice(&out.stdout)?)
 }
 
-fn build(script: &str, review: &Review) -> Result<String> {
+fn build(script: &str, review: &Review) -> Result<std::process::Output> {
     let mut command = Command::new("bash");
     command
         .env_clear()
@@ -123,7 +119,7 @@ fn build(script: &str, review: &Review) -> Result<String> {
             std::env::var_os(key).context("missing pinned build environment")?,
         );
     }
-    let output = command
+    Ok(command
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_ALLOW_PROTOCOL", "https")
@@ -140,30 +136,26 @@ fn build(script: &str, review: &Review) -> Result<String> {
         ])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
-        .output()?;
-    ensure!(
-        output.status.success() && output.stdout.len() <= MAX_ARTIFACT + 65536,
-        "view build refused"
-    );
-    let built = String::from_utf8(output.stdout)?;
+        .output()?)
+}
 
-    Ok(built)
+fn build_reason(code: Option<i32>) -> &'static str {
+    match code {
+        Some(41) => "main_changed",
+        Some(42) => "review_binding_changed",
+        Some(43) => "outside_view_rules",
+        Some(44) => "gate_failed",
+        Some(45) => "rebuild_failed",
+        _ => "build_failed",
+    }
 }
 
 fn credential() -> Result<SigningKey> {
     let directory = PathBuf::from(
         std::env::var_os("CREDENTIALS_DIRECTORY").context("missing service credential")?,
     );
-    let mut file = fs::File::open(directory.join("view-seed"))?;
-    ensure!(
-        file.metadata()?.len() == SEED_LEN as u64,
-        "invalid service credential"
-    );
-    let mut seed = [0; SEED_LEN];
-    file.read_exact(&mut seed)?;
-    let key = SigningKey::from_seed(&seed);
-    seed.fill(0);
-    Ok(key)
+    let seed = crate::local_operator::fixed_credential::<SEED_LEN>(&directory.join("view-seed"))?;
+    Ok(SigningKey::from_seed(&seed))
 }
 
 fn durable(dir: &Path, name: &str, value: &Value) -> Result<()> {
@@ -176,7 +168,8 @@ fn durable(dir: &Path, name: &str, value: &Value) -> Result<()> {
 }
 
 // The directory lock covers the whole job. Reserve both identities before
-// signing. A crash may skip a number, never reuse it or reissue an old tree.
+// signing. A crash may skip a number, never reuse it or reissue a commit.
+// The Controller separately reserves the tree across commit aliases.
 fn reserve(dir: &Path, review: &Review) -> Result<u64> {
     let mut highest = 0u64;
     for entry in fs::read_dir(dir)? {
@@ -235,26 +228,147 @@ impl Profile {
     }
 
     pub(crate) fn sign(&self, script: &str) -> Result<()> {
-        let config = signing_policy()?;
-        let commit = request(std::io::stdin())?;
-        require_root_path(Path::new("/var/lib"))?;
-        let dir = Path::new(STATE);
-        let m = fs::symlink_metadata(dir)?;
+        self.sign_with(
+            &Service {
+                script,
+                identity: uid(),
+                dir: Path::new(STATE),
+                policy: signing_policy,
+                check_state: trusted_state,
+                review: transport,
+                build,
+                key: credential,
+            },
+            std::io::stdin(),
+            std::io::stdout().lock(),
+        )
+    }
+
+    fn sign_with(&self, service: &Service<'_>, input: impl Read, output: impl Write) -> Result<()> {
+        let mut audit = Attempt {
+            commit: None,
+            stage: "policy",
+            reason: "policy_unavailable",
+            trusted: false,
+        };
+        match self.run(service, input, output, &mut audit) {
+            Ok(()) => Ok(()),
+            Err(_) => anyhow::bail!("{}", audit.refusal(service.dir)),
+        }
+    }
+
+    fn run(
+        &self,
+        service: &Service<'_>,
+        input: impl Read,
+        mut output: impl Write,
+        audit: &mut Attempt,
+    ) -> Result<()> {
+        let policy = (service.policy)()?;
+        audit.at("policy", "disabled");
+        let config = policy.context("missing policy")?;
+        ensure!(config.enabled, "disabled");
+        audit.at("policy", "invalid_policy");
         ensure!(
-            m.is_dir() && m.uid() == uid() && m.mode() & 0o077 == 0,
-            "unsafe signer state"
+            config.signer_uid != 0
+                && config.signer_uid == service.identity
+                && oid(&config.approved_base),
+            "invalid policy"
         );
+        audit.at("request", "invalid_commit");
+        let commit = request(input)?;
+        audit.commit = Some(commit.clone());
+        let dir = service.dir;
+        audit.at("state", "unsafe_state");
+        (service.check_state)(dir)?;
+        audit.trusted = true;
+        audit.at("state", "state_unavailable");
         let lock = fs::File::open(dir)?;
+        audit.at("state", "lock_unavailable");
         lock.try_lock()?;
-        ensure!(!dir.join(&commit).try_exists()?, "commit already reserved");
-        let review = transport(&commit)?;
-        let built = Self::checked_build(&commit, &config.approved_base, &review, |r| {
-            build(script, r)
+        audit.at("state", "state_unavailable");
+        if dir.join(&commit).try_exists()? {
+            audit.at("state", "already_reserved");
+            anyhow::bail!("duplicate");
+        }
+        audit.at("review", "reader_unavailable");
+        let review = (service.review)(&commit)?;
+        audit.at("review", "approval_refused");
+        let built = Self::checked_build(&commit, &config.approved_base, &review, |review| {
+            audit.at("build", "build_unavailable");
+            let result = (service.build)(service.script, review)?;
+            if !result.status.success() {
+                audit.at("build", build_reason(result.status.code()));
+                anyhow::bail!("build refused");
+            }
+            audit.at("build", "invalid_receipt");
+            ensure!(result.stdout.len() <= MAX_ARTIFACT + 65536, "oversize");
+            let built = String::from_utf8(result.stdout)?;
+            let (revision, _) = self.checked_gate(&built)?;
+            ensure!(revision == commit, "revision changed");
+            Ok(built)
         })?;
-        ensure!(signing_policy()? == config, "signing policy changed");
-        let release = self.issue(dir, &review, &built, &credential()?)?;
-        serde_json::to_writer(std::io::stdout().lock(), &release)?;
+        audit.at("policy", "policy_changed");
+        ensure!((service.policy)()?.as_ref() == Some(&config), "disabled");
+        audit.at("credential", "credential_unavailable");
+        let key = (service.key)()?;
+        audit.at("sign", "issuance_failed");
+        let release = self.issue(dir, &review, &built, &key)?;
+        audit.at("output", "delivery_failed");
+        serde_json::to_writer(&mut output, &release)?;
+        output.flush()?;
         Ok(())
+    }
+}
+
+struct Service<'a> {
+    identity: u32,
+    script: &'a str,
+    dir: &'a Path,
+    policy: fn() -> Result<Option<Settings>>,
+    check_state: fn(&Path) -> Result<()>,
+    review: fn(&str) -> Result<Review>,
+    build: fn(&str, &Review) -> Result<std::process::Output>,
+    key: fn() -> Result<SigningKey>,
+}
+
+fn trusted_state(dir: &Path) -> Result<()> {
+    require_root_path(Path::new("/var/lib"))?;
+    let m = fs::symlink_metadata(dir)?;
+    ensure!(
+        m.is_dir() && m.uid() == uid() && m.mode() & 0o077 == 0,
+        "unsafe signer state"
+    );
+    Ok(())
+}
+
+struct Attempt {
+    commit: Option<String>,
+    stage: &'static str,
+    reason: &'static str,
+    trusted: bool,
+}
+
+impl Attempt {
+    fn at(&mut self, stage: &'static str, reason: &'static str) {
+        self.stage = stage;
+        self.reason = reason;
+    }
+
+    fn refusal(&self, dir: &Path) -> Value {
+        let mut event = json!({"action":"refused","stage":self.stage,"reason":self.reason,"commit":self.commit});
+        if self.commit.is_some()
+            && (!self.trusted
+                || durable(
+                    dir,
+                    &format!("refused-{:032x}", rand::random::<u128>()),
+                    &event,
+                )
+                .is_err())
+        {
+            event["journal"] = json!("unavailable");
+        }
+        event
     }
 }
 
@@ -264,11 +378,209 @@ mod tests {
     use super::*;
     use rand::{RngCore, rngs::OsRng};
 
+    fn fake(dir: &Path) -> Service<'_> {
+        Service {
+            dir,
+            script: "",
+            identity: 7,
+            policy: || {
+                Ok(Some(Settings {
+                    enabled: true,
+                    signer_uid: 7,
+                    approved_base: "c".repeat(40),
+                }))
+            },
+            check_state: |_| Ok(()),
+            review: |_| Ok(serde_json::from_value(approval())?),
+            build: |_, _| panic!("unexpected build"),
+            key: || panic!("unexpected credential"),
+        }
+    }
+
+    #[test]
+    fn view_signer_disabled_never_consumes_a_request_or_starts_work() -> Result<()> {
+        struct Unread;
+        impl Read for Unread {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                panic!("read while disabled")
+            }
+        }
+        let dir = tempfile::tempdir()?;
+        let profile = sample(dir.path().into());
+        let mut service = fake(dir.path());
+        service.review = |_| panic!("unexpected SSH");
+        service.check_state = |_| panic!("unexpected state access");
+        for missing in [true, false] {
+            service.policy = if missing {
+                || Ok(None)
+            } else {
+                || {
+                    Ok(Some(Settings {
+                        enabled: false,
+                        signer_uid: 7,
+                        approved_base: "c".repeat(40),
+                    }))
+                }
+            };
+            let refusal = profile
+                .sign_with(&service, Unread, std::io::sink())
+                .unwrap_err();
+            assert_eq!(
+                serde_json::from_str::<Value>(&refusal.to_string())?,
+                json!({"action":"refused","commit":null,"stage":"policy","reason":"disabled"})
+            );
+        }
+        assert_eq!(fs::read_dir(dir.path())?.count(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn view_signer_refusals_are_durable_and_do_not_reserve() -> Result<()> {
+        use std::os::unix::process::ExitStatusExt;
+        let dir = tempfile::tempdir()?;
+        let profile = sample(dir.path().into());
+        let id = "a".repeat(40);
+        let invalid = profile
+            .sign_with(&fake(dir.path()), &b"private input"[..], std::io::sink())
+            .unwrap_err();
+        assert_eq!(
+            serde_json::from_str::<Value>(&invalid.to_string())?,
+            json!({"action":"refused","stage":"request","reason":"invalid_commit","commit":null})
+        );
+        assert_eq!(fs::read_dir(dir.path())?.count(), 0);
+        let cases = [
+            ("41", "build", "main_changed"),
+            ("42", "build", "review_binding_changed"),
+            ("43", "build", "outside_view_rules"),
+            ("44", "build", "gate_failed"),
+            ("45", "build", "rebuild_failed"),
+            ("1", "build", "build_failed"),
+            ("0", "build", "invalid_receipt"),
+            ("spawn", "build", "build_unavailable"),
+            ("ssh", "review", "reader_unavailable"),
+            ("refuse", "review", "approval_refused"),
+            ("key", "credential", "credential_unavailable"),
+            ("policy", "policy", "policy_changed"),
+        ];
+        for (code, stage, reason) in cases {
+            let mut service = fake(dir.path());
+            service.script = code;
+            match code {
+                "spawn" => service.build = |_, _| anyhow::bail!("private"),
+                "ssh" => service.review = |_| anyhow::bail!("private"),
+                "refuse" => {
+                    service.review = |_| {
+                        let mut v = approval();
+                        v["verdict"] = json!("needs-attention");
+                        Ok(serde_json::from_value(v)?)
+                    }
+                }
+                "key" | "policy" => {
+                    service.build = |_, _| {
+                        Ok(std::process::Output {
+                            status: std::process::ExitStatus::from_raw(0),
+                            stdout: fixture(&sample(PathBuf::new()), 1).into_bytes(),
+                            stderr: vec![],
+                        })
+                    };
+                    if code == "key" {
+                        service.key = || anyhow::bail!("private")
+                    } else {
+                        thread_local! {static READ:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};}
+                        READ.with(|v| v.set(false));
+                        service.policy = || {
+                            Ok(Some(Settings {
+                                enabled: !READ.with(|v| v.replace(true)),
+                                signer_uid: 7,
+                                approved_base: "c".repeat(40),
+                            }))
+                        };
+                    }
+                }
+                _ => {
+                    service.build = |code, _| {
+                        Ok(std::process::Output {
+                            status: std::process::ExitStatus::from_raw(code.parse::<i32>()? << 8),
+                            stdout: b"private candidate".to_vec(),
+                            stderr: b"private error".to_vec(),
+                        })
+                    }
+                }
+            }
+            let error = profile
+                .sign_with(&service, id.as_bytes(), std::io::sink())
+                .unwrap_err();
+            let expected = json!({"action":"refused","commit":id,"stage":stage,"reason":reason});
+            assert_eq!(serde_json::from_str::<Value>(&error.to_string())?, expected);
+            let mut found = false;
+            for entry in fs::read_dir(dir.path())? {
+                let entry = entry?;
+                assert!(entry.file_name().to_string_lossy().starts_with("refused-"));
+                found |= serde_json::from_slice::<Value>(&fs::read(entry.path())?)? == expected;
+            }
+            assert!(found);
+        }
+        assert_eq!(fs::read_dir(dir.path())?.count(), cases.len());
+        assert_eq!(
+            reserve(dir.path(), &serde_json::from_value(approval())?)?,
+            1
+        );
+        Ok(())
+    }
+
     fn approval() -> Value {
         json!({"purpose":"view_release","commit":"a".repeat(40),"tree":"b".repeat(40),
             "base":"c".repeat(40),"requester":"claude-code","provider":"codex",
             "preset":"astra-6-3-medium","account":"default","call":"call",
             "verdict":"approve","open_high_or_critical":0})
+    }
+
+    #[test]
+    fn view_signer_audits_busy_duplicate_and_lost_output() -> Result<()> {
+        use std::os::unix::process::ExitStatusExt;
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let profile = sample(root.into());
+        let mut service = fake(root);
+        let id = "a".repeat(40);
+        let refuse = |service: &Service<'_>, reason: &str| -> Result<()> {
+            let err = profile
+                .sign_with(service, id.as_bytes(), &mut [][..])
+                .unwrap_err();
+            let line: Value = serde_json::from_str(&err.to_string())?;
+            assert_eq!(line["reason"], reason);
+            assert_eq!(line["commit"], id);
+            let mut found = false;
+            for entry in fs::read_dir(root)? {
+                let entry = entry?;
+                if entry.file_name().to_string_lossy().starts_with("refused-") {
+                    found |= serde_json::from_slice::<Value>(&fs::read(entry.path())?)? == line;
+                }
+            }
+            assert!(found);
+            Ok(())
+        };
+        let lock = fs::File::open(root)?;
+        lock.try_lock()?;
+        refuse(&service, "lock_unavailable")?;
+        drop(lock);
+        service.build = |_, _| {
+            Ok(std::process::Output {
+                status: std::process::ExitStatus::from_raw(0),
+                stdout: fixture(&sample(PathBuf::new()), 1).into_bytes(),
+                stderr: vec![],
+            })
+        };
+        service.key = || {
+            let mut seed = [0; SEED_LEN];
+            OsRng.fill_bytes(&mut seed);
+            Ok(SigningKey::from_seed(&seed))
+        };
+        refuse(&service, "delivery_failed")?;
+        assert!(root.join("signed-1").exists());
+        refuse(&service, "already_reserved")?;
+        assert!(!root.join("number-2").exists());
+        Ok(())
     }
 
     #[test]
