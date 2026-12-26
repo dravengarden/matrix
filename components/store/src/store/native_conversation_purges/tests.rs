@@ -1395,19 +1395,18 @@ async fn nothing_is_purged_in_the_scope_of_a_moved_binding() {
     let (ours, other) = (account(), account());
     let mut rows = std::collections::BTreeMap::new();
     for (id, account) in [("gone", &ours), ("claimed", &ours), ("other", &other)] {
-        store
-            .insert_session(&agy_session(id, account))
-            .await
-            .unwrap();
+        let session = agy_session(id, account);
+        store.insert_session(&session).await.unwrap();
         let root = uuid::Uuid::new_v4().to_string();
         store
             .update_agent_session_id(id, Some(&root))
             .await
             .unwrap();
         store.delete_session(id).await.unwrap();
+        let machine = &session.machine_id;
         rows.insert(
             id,
-            purge_operation_id("hawk", "antigravity", account.as_str(), id, &root),
+            purge_operation_id(machine, "antigravity", account.as_str(), id, &root),
         );
     }
     assert_eq!(store.purge_deleted(-1).await.unwrap(), 3);
