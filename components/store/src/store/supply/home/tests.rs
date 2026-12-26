@@ -122,9 +122,8 @@ impl Host {
     }
 
     async fn back(&self, part: Collection) {
-        part.return_to_main(&self.store, &self.ledger)
-            .await
-            .unwrap();
+        part.connect(&self.store, &self.ledger).await.unwrap();
+        part.return_to_main(&self.store).await.unwrap();
     }
 }
 
@@ -327,11 +326,7 @@ async fn an_older_main_copy_requires_a_fresh_explicit_choice() {
             let host = Host::open(&restored).await;
             assert!(host.locate(part).await.is_err());
             assert!(part.read(&host.store).await.is_err());
-            assert!(
-                part.return_to_main(&host.store, &host.ledger)
-                    .await
-                    .is_err()
-            );
+            assert!(part.return_to_main(&host.store).await.is_err());
             assert_guarded(&host.db(), &old);
             assert!(part.connect(&host.store, &host.ledger).await.is_err());
             let shown = part.doubt(&host.store).await.unwrap().unwrap();
@@ -360,6 +355,9 @@ async fn an_older_main_copy_requires_a_fresh_explicit_choice() {
             if keep == Keep::Home {
                 assert_eq!(place, DomainPlace::Home);
                 assert_guarded(&host.db(), &expected);
+                // Location alone permits reads, but cannot authorize a return.
+                assert!(part.return_to_main(&host.store).await.is_err());
+                assert_eq!(host.read(part).await, expected);
                 host.back(part).await;
                 assert_eq!(host.read(part).await, expected);
             } else {

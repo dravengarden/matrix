@@ -245,30 +245,12 @@ async fn send<D: Set + Domain<Rows = Rows>>(
     Ok(())
 }
 
-async fn back<D: Set + Return<Rows = Rows>>(store: &Store, ledger: &Ledger) -> Result<()> {
+// A restored copy can have the same generation. Only return from the
+// connected Home whose rows were checked, never a second caller-supplied ledger.
+async fn back<D: Set + Return<Rows = Rows>>(store: &Store) -> Result<()> {
+    let ledger = D::place(store).opened().context("the Home is not open")?;
     inspect::<D>(store).await?;
-    verify_ledger::<D>(store, ledger).await?;
-    store.return_domain::<D>(ledger).await
-}
-
-// Never clear a different ledger supplied by the caller.
-async fn verify_ledger<D: Set + Domain<Rows = Rows>>(store: &Store, ledger: &Ledger) -> Result<()> {
-    let stay = store.stay::<D>().await?;
-    let home = stay
-        .home()
-        .context("the domain is still in the main Store")?;
-    let generation = |db: &Connection| -> Result<String> {
-        let query = format!("SELECT generation FROM core_{}_moved", D::NAME);
-        Ok(db.query_row(&query, [], |r| r.get(0))?)
-    };
-    let expected = home.read::<D, _>(generation).await?;
-    let ledger = ledger.clone();
-    let found = tokio::task::spawn_blocking(move || ledger.read(generation)).await??;
-    ensure!(
-        !expected.is_empty() && found == expected,
-        "different Home ledger"
-    );
-    Ok(())
+    store.return_domain::<D>(&ledger).await
 }
 
 async fn doubt<D: Settle<With = rows::References>>(
@@ -344,9 +326,9 @@ impl Collection {
     /// Give a verified frozen copy back to the main Store.
     ///
     /// # Errors
-    /// Refuses a different generation or changed rows.
-    pub async fn return_to_main(self, store: &Store, ledger: &Ledger) -> Result<()> {
-        run!(self, back, store, ledger)
+    /// Requires a connected Home and refuses an unavailable or changed copy.
+    pub async fn return_to_main(self, store: &Store) -> Result<()> {
+        run!(self, back, store)
     }
 
     /// Register the open Home after location, including a domain in doubt.
