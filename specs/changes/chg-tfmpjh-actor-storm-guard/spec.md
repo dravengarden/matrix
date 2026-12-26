@@ -83,7 +83,9 @@ turn, the deadline of a lease. Held, it would keep the session's place taken, an
 owner's next prompt would wait for ever. Slowed, it comes seconds later. The maximum is
 as hard: size + 1,000 + refill.
 
-This table is about sessions; automations and swarms follow below.
+This table is about sessions; automations and swarms follow below. The owner decided on
+26 December that a session's own wakes, effect reports and host calls are slowed and not
+held, and that automatic prompts stay held.
 
 | Lane at zero | What waits | What never waits for the owner's release |
 | --- | --- | --- |
