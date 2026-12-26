@@ -190,49 +190,7 @@ async fn run_lifecycle_and_notice_tests(store: &Store, suffix: &str) {
     else {
         panic!("expected Claimed");
     };
-    let echo_ev = Envelope {
-        session_id: parent.clone(),
-        seq: 10,
-        cmid: Some(cid1.clone()),
-        event: Event::Update {
-            update: json!({
-                "sessionUpdate": "user_message_chunk",
-                "content": { "type": "text", "text": "[Cowboy] Subagent turn 1 complete" }
-            }),
-        },
-    };
-    let turn_end = Envelope {
-        session_id: parent.clone(),
-        seq: 11,
-        cmid: None,
-        event: Event::TurnEnd {
-            stop_reason: "EndTurn".to_owned(),
-            usage: None,
-        },
-    };
-    let highwaters = HashMap::from([(parent.clone(), 11u64)]);
-    store
-        .upsert_event_batch(&[echo_ev, turn_end], &highwaters)
-        .await
-        .unwrap();
-    let after_end = store
-        .call_notice_by_parent_completion_id(&parent, &cid1)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(after_end.state, NoticeDeliveryState::Consumed);
-    assert_eq!(after_end.echo_seq, Some(10));
-    assert_eq!(
-        store
-            .call_notice_echo_outcome(&parent, &cid1)
-            .await
-            .unwrap(),
-        NoticeEchoEvidence::Echoed {
-            echo_seq: 10,
-            turn_completed: Some(true),
-            superseded_by_user_turn: false,
-        }
-    );
+    echo_parent_notice(store, &parent, &cid1, &notice.notice_text).await;
 
     // Multi-turn send (Turn 2) + replay + busy refusal + withdrawal by max_turn_seq.
     let turn2_req = AdmitSubagentTurn {
@@ -793,4 +751,250 @@ async fn run_trash_and_turn_target_contract(url: &str) {
 #[tokio::test]
 async fn sqlite_trash_and_turn_target_contract() {
     run_trash_and_turn_target_contract("sqlite::memory:").await;
+}
+
+async fn echo_parent_notice(store: &Store, parent: &str, cid: &str, text: &str) {
+    let echo_ev = Envelope {
+        session_id: parent.to_owned(),
+        seq: 10,
+        cmid: Some(cid.to_owned()),
+        event: Event::Update {
+            update: json!({
+                "sessionUpdate": "user_message_chunk",
+                "content": { "type": "text", "text": text }
+            }),
+        },
+    };
+    let turn_end = Envelope {
+        session_id: parent.to_owned(),
+        seq: 11,
+        cmid: None,
+        event: Event::TurnEnd {
+            stop_reason: "EndTurn".to_owned(),
+            usage: None,
+        },
+    };
+    let highwaters = HashMap::from([(parent.to_owned(), 11u64)]);
+    store
+        .upsert_event_batch(&[echo_ev, turn_end], &highwaters)
+        .await
+        .unwrap();
+    let after_end = store
+        .call_notice_by_parent_completion_id(parent, cid)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(after_end.state, NoticeDeliveryState::Consumed);
+    assert_eq!(after_end.echo_seq, Some(10));
+    assert_eq!(
+        store.call_notice_echo_outcome(parent, cid).await.unwrap(),
+        NoticeEchoEvidence::Echoed {
+            echo_seq: 10,
+            turn_completed: Some(true),
+            superseded_by_user_turn: false,
+        }
+    );
+}
+
+async fn running_child(store: &Store, parent: &str, child: &str, id: &str) {
+    insert_session(store, parent).await;
+    insert_session(store, child).await;
+    store
+        .admit_subagent_start(start_req(id, parent, child, "start", "runtime"))
+        .await
+        .unwrap();
+    store
+        .mark_subagent_running(id, 1, None, None, 1_000_100)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+const FAILURE_TEXT: &str = "Child failed\nFull report with details and a final line.";
+
+async fn fail_child(store: &Store, id: &str) {
+    store
+        .settle_subagent_turn(SettleSubagentTurn {
+            subagent_id: id.into(),
+            expected_turn_seq: 1,
+            next_session_state: SubagentState::Failed,
+            turn_state: SubagentTurnState::Failed,
+            report: None,
+            error: Some("failed".into()),
+            notice_text: Some(FAILURE_TEXT.into()),
+            current_parent_clear_generation: 0,
+            now_ms: 1_000_200,
+        })
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn only_an_explicit_kill_can_stop_a_failed_child_before_cleanup() {
+    for all in [false, true] {
+        let store = open_store("sqlite::memory:").await;
+        running_child(&store, "parent", "child", "sub").await;
+        fail_child(&store, "sub").await;
+        assert!(
+            store
+                .mark_all_subagents_stopping_for_parent("parent", 1_000_300)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let stopping = if all {
+            store
+                .mark_all_subagents_for_kill("parent", 1_000_400)
+                .await
+                .unwrap()
+                .pop()
+        } else {
+            store
+                .mark_subagent_for_kill("parent", "sub", 1_000_400)
+                .await
+                .unwrap()
+        };
+        assert_eq!(stopping.unwrap().state, SubagentState::Stopping);
+        let killed = store
+            .confirm_subagent_killed("sub", 1_000_500)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(killed.state, SubagentState::Killed);
+    }
+}
+
+#[tokio::test]
+async fn a_running_child_can_still_be_killed() {
+    let store = open_store("sqlite::memory:").await;
+    running_child(&store, "parent", "child", "sub").await;
+    store
+        .mark_subagent_stopping("parent", "sub", 1_000_400)
+        .await
+        .unwrap()
+        .unwrap();
+    let killed = store
+        .confirm_subagent_killed("sub", 1_000_600)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(killed.state, SubagentState::Killed);
+}
+
+#[tokio::test]
+async fn confirmed_failure_keeps_parent_notice_after_late_cleanup() {
+    check_failure_notice(true, false).await;
+    check_failure_notice(true, true).await;
+}
+
+#[tokio::test]
+async fn failure_keeps_parent_notice_when_revocation_confirms_first() {
+    check_failure_notice(false, false).await;
+    check_failure_notice(false, true).await;
+}
+
+async fn check_failure_notice(confirmed: bool, in_flight: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        dir.path().join("store.db").display()
+    );
+    let store = open_store(&url).await;
+    let (parent, child, id) = ("parent", "child", "sub");
+    running_child(&store, parent, child, id).await;
+    fail_child(&store, id).await;
+    let text = FAILURE_TEXT;
+    let cid = completion_id_for_subagent_turn(id, 1);
+    if in_flight {
+        assert!(matches!(
+            store
+                .begin_call_notice_dispatch(parent, &cid, "first", 1_000_300)
+                .await
+                .unwrap(),
+            DispatchClaim::Claimed(_)
+        ));
+    }
+    if confirmed {
+        store
+            .mark_subagent_failed_confirmed(id, "failed", 1_000_500)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    let failed = store.subagent_session(parent, id).await.unwrap().unwrap();
+    // Revocation observed Running before the failure and closes the child later.
+    assert!(
+        store
+            .mark_subagent_stopping(parent, id, 1_000_550)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .confirm_subagent_killed(id, 1_000_600)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    drop(store);
+
+    let store = open_store(&url).await;
+    let notices = store
+        .unsettled_subagent_notices_page(None, 10)
+        .await
+        .unwrap();
+    assert_eq!(notices.len(), 1, "parent lost the failure notice");
+    assert_eq!(notices[0].completion_id, cid);
+    assert_eq!(notices[0].notice_text, text);
+    assert_eq!(notices[0].dispatch_started_at_ms.is_some(), in_flight);
+    let row = store.subagent_session(parent, id).await.unwrap().unwrap();
+    assert_eq!(row.state, SubagentState::Failed);
+    assert_eq!(row.snapshot_revision, failed.snapshot_revision);
+    if !confirmed {
+        let cleaned = store
+            .mark_subagent_failed_confirmed(id, "failed", 1_000_650)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(cleaned.state, SubagentState::Failed);
+        assert_eq!(cleaned.cleanup_state, SubagentCleanupState::Confirmed);
+    }
+    if !in_flight {
+        assert!(matches!(
+            store
+                .begin_call_notice_dispatch(parent, &cid, "first", 1_000_700)
+                .await
+                .unwrap(),
+            DispatchClaim::Claimed(_)
+        ));
+    }
+    assert!(matches!(
+        store
+            .begin_call_notice_dispatch(parent, &cid, "second", 1_000_800)
+            .await
+            .unwrap(),
+        DispatchClaim::AlreadyHandled(_)
+    ));
+    if !in_flight {
+        echo_parent_notice(&store, parent, &cid, &notices[0].notice_text).await;
+        drop(store);
+        let reopened = open_store(&url).await;
+        let delivered = reopened
+            .subagent_notice(parent, &cid)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(delivered.state, NoticeDeliveryState::Consumed);
+        assert_eq!(delivered.echo_seq, Some(10));
+        assert_eq!(delivered.notice_text, text);
+        assert!(
+            reopened
+                .unsettled_subagent_notices_page(None, 10)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
 }

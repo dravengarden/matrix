@@ -192,7 +192,17 @@ impl Handler {
         }
         // It can have been removed, with nothing to stop yet, meanwhile.
         if !self.wanted(coordinator, member_id).await? {
-            self.kill(coordinator, &worker.subagent_id).await?;
+            let store = self
+                .0
+                .store
+                .as_ref()
+                .context("durable storage unavailable")?;
+            if let Some(row) = store
+                .mark_subagent_stopping(coordinator, &worker.subagent_id, subagents::now_ms())
+                .await?
+            {
+                subagents::stop_marked_child(&self.0, row).await;
+            }
             return Ok(refused(member_id, "the member was removed"));
         }
         Ok(applied(json!({

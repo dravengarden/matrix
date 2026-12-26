@@ -149,7 +149,20 @@ impl Store {
     ) -> Result<Option<SubagentSessionRecord>> {
         dispatch!(
             self,
-            mark_subagent_stopping(parent_session_id, subagent_id, now_ms)
+            mark_subagent_stopping(parent_session_id, subagent_id, now_ms, false)
+        )
+    }
+
+    /// An explicit kill may stop a failed child until cleanup is confirmed.
+    pub async fn mark_subagent_for_kill(
+        &self,
+        parent_session_id: &str,
+        subagent_id: &str,
+        now_ms: i64,
+    ) -> Result<Option<SubagentSessionRecord>> {
+        dispatch!(
+            self,
+            mark_subagent_stopping(parent_session_id, subagent_id, now_ms, true)
         )
     }
 
@@ -160,7 +173,19 @@ impl Store {
     ) -> Result<Vec<SubagentSessionRecord>> {
         dispatch!(
             self,
-            mark_all_subagents_stopping_for_parent(parent_session_id, now_ms)
+            mark_all_subagents_stopping_for_parent(parent_session_id, now_ms, false)
+        )
+    }
+
+    /// An explicit kill may stop a failed child until cleanup is confirmed.
+    pub async fn mark_all_subagents_for_kill(
+        &self,
+        parent_session_id: &str,
+        now_ms: i64,
+    ) -> Result<Vec<SubagentSessionRecord>> {
+        dispatch!(
+            self,
+            mark_all_subagents_stopping_for_parent(parent_session_id, now_ms, true)
         )
     }
 

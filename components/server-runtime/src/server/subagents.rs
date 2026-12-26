@@ -944,7 +944,7 @@ pub async fn kill_subagents(
         .ok_or_else(|| SubagentError::new("storage_unavailable", "durable storage unavailable"))?;
     let targets = if all {
         store
-            .mark_all_subagents_stopping_for_parent(parent_session_id, now_ms())
+            .mark_all_subagents_for_kill(parent_session_id, now_ms())
             .await
             .map_err(|e| SubagentError::new("storage_error", e.to_string()))?
     } else {
@@ -958,7 +958,7 @@ pub async fn kill_subagents(
         let mut out = Vec::new();
         for sid in ids {
             if let Some(rec) = store
-                .mark_subagent_stopping(parent_session_id, &sid, now_ms())
+                .mark_subagent_for_kill(parent_session_id, &sid, now_ms())
                 .await
                 .map_err(|e| SubagentError::new("storage_error", e.to_string()))?
             {
@@ -969,17 +969,21 @@ pub async fn kill_subagents(
     };
     let mut views = Vec::with_capacity(targets.len());
     for rec in targets {
-        let _ = state
-            .supervisor
-            .send(&rec.child_session_id, AgentCommand::Cancel);
-        emit_parent_subagent_update(state, &rec, None).await;
         views.push(SubagentView::from_record(&rec));
-        let st = Arc::clone(state);
-        tokio::spawn(async move {
-            reconcile::cleanup_stopping_subagent(&st, &rec).await;
-        });
+        stop_marked_child(state, rec).await;
     }
     Ok(views)
+}
+
+pub(super) async fn stop_marked_child(state: &Arc<AppState>, rec: SubagentSessionRecord) {
+    let _ = state
+        .supervisor
+        .send(&rec.child_session_id, AgentCommand::Cancel);
+    emit_parent_subagent_update(state, &rec, None).await;
+    let st = Arc::clone(state);
+    tokio::spawn(async move {
+        reconcile::cleanup_stopping_subagent(&st, &rec).await;
+    });
 }
 
 /// Submit `subagent-notice:<subagent_id>:<turn_seq>` to Hub if its durable notice
