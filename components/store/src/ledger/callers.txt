@@ -111,6 +111,7 @@ components/server-runtime/src/server/session_actor/import.rs
 components/server-runtime/src/server/session_actor/import/moves.rs
 components/server-runtime/src/server/session_actor/import/rehearsal.rs
 components/server-runtime/src/server/session_actor/import/tests.rs
+components/server-runtime/src/server/session_actor/import/tests/drill.rs
 components/server-runtime/src/server/session_actor/import/tests/held_prompts.rs
 components/server-runtime/src/server/session_actor/inbox.rs
 components/server-runtime/src/server/session_actor/queue.rs
@@ -196,6 +197,7 @@ components/store/src/store/library/rows.rs
 components/store/src/store/library/side.rs
 components/store/src/store/library/switch.rs
 components/store/src/store/library/trash.rs
+components/store/src/store/machines.rs
 components/store/src/store/machines/ledger.rs
 components/store/src/store/machines/ledger_tests.rs
 components/store/src/store/managed_calls/ledger.rs
@@ -203,6 +205,8 @@ components/store/src/store/managed_calls/ledger/approval_reads.rs
 components/store/src/store/managed_calls/ledger/reads.rs
 components/store/src/store/managed_calls/ledger/tests.rs
 components/store/src/store/managed_calls/place.rs
+components/store/src/store/move_rehearsal_tests.rs
+components/store/src/store/move_rehearsal_tests/group.rs
 components/store/src/store/notices/asked.rs
 components/store/src/store/notices/asked_tests.rs
 components/store/src/store/notices/handoffs.rs
