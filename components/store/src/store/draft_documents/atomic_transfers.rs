@@ -377,8 +377,7 @@ impl Store {
                         args.session_id,
                         args.next_queue,
                         args.next_drafts,
-                        now,
-                        sqlite
+                        now
                     );
                     sql::commit(tx).await?;
                     return Ok(DraftResult::Applied(doc));
@@ -437,8 +436,7 @@ impl Store {
                     args.session_id,
                     args.next_queue,
                     args.next_drafts,
-                    now,
-                    sqlite
+                    now
                 );
                 sql::commit(tx).await?;
             }
@@ -543,14 +541,7 @@ impl Store {
                 now,
                 Some(receipt)
             );
-            update_session_pending_tx!(
-                tx,
-                args.session_id,
-                args.next_queue,
-                args.next_drafts,
-                now,
-                sqlite
-            );
+            update_session_pending_tx!(tx, args.session_id, args.next_queue, args.next_drafts, now);
             sql::commit(tx).await?;
             AtomicRestoreOutcome::Committed { purged_revision }
         })

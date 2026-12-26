@@ -162,20 +162,7 @@ impl Store {
     }
     pub(in crate::store) async fn verify_policy_index(&self) -> Result<()> {
         // Live Agent advance also reads this index. Leave concurrent registrations intact.
-        let db = {
-            return verify_sqlite_policies(&mut *sql::acquire(&self.sqlite().pool).await?).await;
-        };
-        ensure!(!self.pending_intent(None).await?, "pending_policy_intent");
-        let rows: Vec<Evidence> = sql::query_as(evidence!(
-            "round(extract(epoch FROM s.created_at) * 1000)::bigint",
-            all
-        ))
-        .fetch_all(&db.pool)
-        .await?;
-        for row in rows {
-            row.verify()?;
-        }
-        Ok(())
+        verify_sqlite_policies(&mut *sql::acquire(&self.sqlite().pool).await?).await
     }
     pub async fn frozen_policy(&self, session: &str) -> Result<Option<Snapshot>> {
         ensure!(

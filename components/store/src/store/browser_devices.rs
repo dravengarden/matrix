@@ -71,6 +71,10 @@ mod tests {
     async fn binding_contract(store: &Store) {
         store.migrate().await.unwrap();
         store
+            .bind_browser_device("cowboy_user", "expired", "key-old", 50, 150)
+            .await
+            .unwrap();
+        store
             .bind_browser_device("cowboy_user", "token", "key-a", 100, 500)
             .await
             .unwrap();
@@ -103,6 +107,15 @@ mod tests {
                 .bind_browser_device("cowboy_user", "token", "key-b", 200, 900)
                 .await
                 .is_err()
+        );
+        // The refused binding also takes back its clean-up of expired rows.
+        assert_eq!(
+            store
+                .browser_device_key("cowboy_user", "expired", 149)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("key-old")
         );
         assert_eq!(
             store

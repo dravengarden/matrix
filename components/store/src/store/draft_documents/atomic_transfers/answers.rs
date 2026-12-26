@@ -91,7 +91,7 @@ impl Store {
         let new = record != before;
         if let Some((queue, drafts)) = &lists {
             ensure!(new, "a draft moves only with a new answer");
-            update_session_pending_tx!(tx, session, queue, drafts, now, sqlite);
+            update_session_pending_tx!(tx, session, queue, drafts, now);
         }
         // A session that is gone keeps nothing. It cannot take a draft either.
         if found.is_some()
