@@ -295,7 +295,7 @@ fn restored(which: CopyBack, actor: bool) {
                     .await;
                     assert_eq!(said, Admission::Accepted);
                 } else {
-                    controller.submit(MOVED, "new text", "new").await;
+                    controller.submit(MOVED, "new", "new text").await;
                     assert!(
                         controller
                             .hub()

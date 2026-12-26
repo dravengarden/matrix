@@ -103,6 +103,10 @@ impl Home {
     }
 
     fn commit(&mut self, command: Command, open: bool) -> bool {
+        self.at(command, open, 1)
+    }
+
+    fn at(&mut self, command: Command, open: bool, ms: i64) -> bool {
         let facts = Facts {
             open,
             unread: false,
@@ -110,7 +114,7 @@ impl Home {
             known: vec![],
             prompts_held: false,
         };
-        let Ok(out) = Session::decide(&self.state, Input { facts, command }, Now::from_unix_ms(1))
+        let Ok(out) = Session::decide(&self.state, Input { facts, command }, Now::from_unix_ms(ms))
         else {
             return false;
         };
@@ -250,6 +254,34 @@ impl Node {
 
     fn successors(&self, mut visit: impl FnMut(Self)) {
         let env = self.env;
+        // A transcript can show an earlier write after its proved return,
+        // even while a new command waits or a successor is in flight.
+        for (i, cmid) in ["message", IDS[1]].into_iter().enumerate() {
+            if self.sink.echo[i].is_some() {
+                continue;
+            }
+            if self.sink.frames.iter().any(|(n, _, _)| {
+                let old = self.home.commands[*n - 1];
+                old.item == i
+                    && self
+                        .home
+                        .state
+                        .sent
+                        .as_ref()
+                        .is_none_or(|s| s.epoch != old.epoch)
+            }) {
+                let mut late = self.apply(
+                    "late echo",
+                    Command::Shown {
+                        cmid: cmid.into(),
+                        origin: None,
+                    },
+                    env.phase,
+                );
+                late.sink.echo[i] = Some(BODIES[i]);
+                visit(late);
+            }
+        }
         if !env.restarted {
             let mut next = self.next("restart");
             next.env.restarted = true;
@@ -516,6 +548,12 @@ impl Report {
                 report("new command without proof", cmd.item);
             }
         }
+        for &(command, _, _) in &after.sink.frames[before.sink.frames.len()..] {
+            let item = after.home.commands[command - 1].item;
+            if before.sink.echo[item].is_some() {
+                report("frame after echo", item);
+            }
+        }
         if let Some(&(command, _, _)) = after.sink.frames.last()
             && after.sink.frames.iter().filter(|f| f.0 == command).count() > 1
         {
@@ -524,16 +562,90 @@ impl Report {
     }
 }
 
+// Check all three clock cuts at each deadline. With only silence the
+// actor cannot construct proof of non-use. These probes need no separate
+// graph nodes when the entire durable result is identical.
+fn silence(home: &Home, connected: bool, report: &mut Report) {
+    for boundary in [15_000, 30_000, 60_000] {
+        for ms in [boundary - 1, boundary, boundary + 1] {
+            let mut later = home.clone();
+            later.at(drain(), connected, ms);
+            assert_eq!(
+                later.commands, home.commands,
+                "silence granted an attempt at {ms}"
+            );
+            assert_eq!(
+                later.state.sent, home.state.sent,
+                "silence cleared the attempt at {ms}"
+            );
+            assert_eq!(later.bodies, home.bodies);
+            assert_eq!(later.notice, home.notice);
+            assert_eq!(
+                later.state, home.state,
+                "deadline changed durable state at {ms}"
+            );
+            *report.coverage.entry("silence").or_default() += 1;
+        }
+    }
+}
+
+fn stale(home: &Home, epoch: u64, report: &mut Report) {
+    for command in [
+        Command::Delivered {
+            epoch,
+            from_seq: Some(1),
+        },
+        Command::Over { epoch: Some(epoch) },
+        Command::WorkerIdle { epoch },
+        Command::Returned {
+            epoch,
+            keeps_request: true,
+            passes: true,
+            reason: None,
+        },
+        Command::NoTrace {
+            epoch,
+            absent: vec!["message".into(), IDS[1].into()],
+            own: vec![],
+        },
+    ] {
+        let mut next = home.clone();
+        for _ in 0..2 {
+            next.commit(command.clone(), true);
+            assert_eq!(next.commands, home.commands, "stale {command:?}");
+            assert_eq!(next.bodies, home.bodies, "stale {command:?}");
+            assert_eq!(next.notice, home.notice, "stale {command:?}");
+            assert_eq!(next.state, home.state, "stale {command:?}");
+            *report.coverage.entry("stale").or_default() += 1;
+        }
+    }
+}
+
 fn explore(first: usize, start: Instant) -> Report {
     let mut todo = VecDeque::from([Node::root(first)]);
     let mut seen = HashSet::new();
     let mut report = Report::default();
+    let mut probed = HashSet::new();
     while let Some(node) = todo.pop_front() {
         assert!(
-            start.elapsed() < Duration::from_secs(180),
+            start.elapsed() < Duration::from_secs(60),
             "search timeout {report:?}"
         );
         report.states += 1;
+        // These probes call only Session with committed facts. Worker and
+        // socket history cannot affect them once open and the rows match.
+        let h = &node.home;
+        if let Some(sent) = &h.state.sent {
+            let open = node.env.connection != 1;
+            let key = serde_json::to_vec(&(&h.state, &h.notice, h.bodies, open)).unwrap();
+            if probed.insert(key) {
+                silence(h, open, &mut report);
+                stale(h, sent.epoch + 1, &mut report);
+                if sent.epoch > 1 {
+                    stale(h, sent.epoch - 1, &mut report);
+                }
+            }
+        }
         node.successors(|next| {
             // The experiment ends at the second attempt for either item.
             if (0..2).any(|i| {
@@ -580,9 +692,12 @@ fn delivery_a6_committed_decisions() {
         "delivery_a6_ two search threads {:?} {reports:#?}",
         start.elapsed()
     );
-    assert!(start.elapsed() < Duration::from_secs(180));
+    assert!(start.elapsed() < Duration::from_secs(60));
     for report in &reports {
         for required in [
+            "late echo",
+            "silence",
+            "stale",
             "local veto",
             "unclear refusal",
             "broker refusal",
