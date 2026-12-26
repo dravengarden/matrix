@@ -7,7 +7,10 @@ use super::*;
 use crate::actor_ledger::{HomeWriter, RecoveryEvidence, Startup};
 use crate::agent_model::{Event, Status};
 use crate::session_binding::rows::{Native, Part, Place};
-use crate::session_binding::{Binding, Release, workers::Epoch};
+use crate::session_binding::{
+    Binding, Release,
+    workers::{Epoch, Fit},
+};
 use crate::transcript::{
     position::Position,
     projection::ProjectionState,
@@ -110,21 +113,28 @@ fn row(session: &str, epoch: &str, seq: u64) -> SessionCommit {
 
 struct Home {
     home: HomeWriter,
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
+}
+
+fn open(dir: &tempfile::TempDir) -> HomeWriter {
+    let evidence = RecoveryEvidence {
+        deleted: &[],
+        revoked: &[],
+    };
+    let mut home = HomeWriter::open(dir.path(), 10, 1_000, Startup::Live, evidence).unwrap();
+    home.install_core::<SessionTables>().unwrap();
+    home.install_core::<TranscriptTables>().unwrap();
+    home
 }
 
 impl Home {
     /// A session of an actor whose state is here.
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let evidence = RecoveryEvidence {
-            deleted: &[],
-            revoked: &[],
+        let mut home = Self {
+            home: open(&dir),
+            dir,
         };
-        let mut home = HomeWriter::open(dir.path(), 10, 1_000, Startup::Live, evidence).unwrap();
-        home.install_core::<SessionTables>().unwrap();
-        home.install_core::<TranscriptTables>().unwrap();
-        let mut home = Self { home, _dir: dir };
         home.rows(|tx| {
             tx.execute_batch(rows::STEP)?;
             session_rows::take(tx, S)?;
@@ -133,6 +143,14 @@ impl Home {
             rows::put(tx, S, &binding(), &[native("before", 0)])
         });
         home
+    }
+
+    /// The Controller is killed and starts again.
+    fn restart(self) -> Self {
+        let Self { home, dir } = self;
+        drop(home);
+        let home = open(&dir);
+        Self { home, dir }
     }
 
     fn rows<T>(&mut self, act: impl FnOnce(&Tx<'_>) -> Result<T>) -> T {
@@ -347,6 +365,89 @@ fn output_of_a_worker_that_does_not_fit_is_not_stored() {
         ..report("one")
     };
     assert_eq!(home.one(1, &default), None);
+}
+
+/// Killed after the reload was stored and before the old worker was stopped.
+#[test]
+fn a_worker_of_before_a_reload_gets_no_prompt_after_a_restart() {
+    let release = |version: &str| Release {
+        version: Some(version.into()),
+        ..binding().release
+    };
+    let mut home = Home::new();
+    assert_eq!(home.one(1, &report("one")), None);
+    let reload = Change::Reload {
+        release: release("2"),
+        login: Login::Generation(Some(4)),
+        rollback: None,
+    };
+    let done = home.operate(WRITER, "reload", 1, reload);
+    assert!(matches!(done, Operated::Done(_)));
+
+    let mut home = home.restart();
+    let after = home.dump();
+    let mut workers = home.rows(|tx| rows::workers(tx, S));
+    assert_eq!(workers.current(), None);
+    // Whatever its Machine says of it, and also if it says nothing.
+    for fit in [Fit::Untold, Fit::No, Fit::Yes] {
+        assert!(!workers.connected("one", fit).takes_prompts(), "{fit:?}");
+    }
+    let silent = Report {
+        launch: None,
+        ..report("one")
+    };
+    for said in [report("one"), silent] {
+        let fence = home.one(2, &said);
+        assert_eq!(fence, Some(Fence::Worker(Seen::Outdated)));
+    }
+    assert_eq!(home.dump(), after);
+
+    // If the reload is undone, it is the worker again.
+    let undo = Change::Undo {
+        release: release("1"),
+        target: crate::session_binding::Target {
+            version: "2",
+            digest: "digest",
+        },
+        login: Login::Generation(Some(4)),
+    };
+    let done = home.operate(WRITER, "undo", 2, undo);
+    assert!(matches!(done, Operated::Done(_)));
+    let workers = home.rows(|tx| rows::workers(tx, S));
+    assert_eq!(workers.current(), Some("one"));
+    assert_eq!(home.one(2, &report("one")), None);
+
+    // Else the worker of the new release takes its place, and it is over.
+    let reload = Change::Reload {
+        release: release("2"),
+        login: Login::Generation(Some(4)),
+        rollback: None,
+    };
+    let done = home.operate(WRITER, "again", 3, reload);
+    assert!(matches!(done, Operated::Done(_)));
+    let mut next = report("two");
+    next.launch.as_mut().unwrap().version = Some("2".into());
+    assert_eq!(home.one(3, &next), None);
+    let workers = home.rows(|tx| rows::workers(tx, S));
+    assert_eq!(workers.current(), Some("two"));
+    assert_eq!(workers.get("one"), Some(Epoch::Ended));
+}
+
+/// A sign-in is no change of its own yet, so the rows say it here.
+#[test]
+fn a_worker_of_an_earlier_login_gets_no_prompt() {
+    let mut home = Home::new();
+    assert_eq!(home.one(1, &report("one")), None);
+    home.rows(|tx| {
+        tx.execute(
+            "UPDATE core_session_bindings SET provider_auth_generation=5",
+            [],
+        )?;
+        Ok(())
+    });
+    let mut home = home.restart();
+    let mut workers = home.rows(|tx| rows::workers(tx, S));
+    assert_eq!(workers.connected("one", Fit::Untold), Seen::Outdated);
 }
 
 /// The Clear is stored while an event of the worker it ends is gathered.

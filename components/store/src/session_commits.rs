@@ -11,7 +11,7 @@ use anyhow::{Context as _, Result};
 use crate::actor_ledger::CoreTx;
 use crate::session_binding::{
     Change, Login, Outcome, Stored, rows,
-    workers::{Seen, Workers},
+    workers::{Fit, Seen, Workers},
 };
 use crate::session_rows::{self, SessionTables, Tx};
 use crate::transcript::{
@@ -175,8 +175,12 @@ fn take(tx: &Tx<'_>, session: &str, report: &Report, now_ms: i64) -> Result<Opti
     let native = report.native.as_deref();
     let before = rows::workers(tx, session)?;
     let mut after: Workers = before.clone();
-    let fits = (report.launch.as_ref()).is_some_and(|launch| launch.fits(&stored));
-    let seen = after.connected(&report.epoch, fits);
+    let fit = match &report.launch {
+        None => Fit::Untold,
+        Some(launch) if launch.fits(&stored) => Fit::Yes,
+        Some(_) => Fit::No,
+    };
+    let seen = after.connected(&report.epoch, fit);
     if !seen.output_counts() {
         return Ok(Some(Fence::Worker(seen)));
     }
