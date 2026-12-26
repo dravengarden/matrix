@@ -9,7 +9,7 @@ use matrix_session_rules::session::{
 use matrix_session_rules::work::{
     self, Answer, LeaseState, NoticeSource, NoticeState, Role, RoundState, Work, WorkKind,
 };
-use matrix_session_rules::{Now, Outcome, Rules, Status};
+use matrix_session_rules::{Now, Outcome, Rules, Status, trash};
 use proptest::prelude::*;
 
 type Decided = Result<Outcome<State, Event, Effect>, Refusal>;
@@ -867,5 +867,38 @@ proptest! {
                 }
             }
         }
+    }
+}
+
+/// Its draft is a new text without the message ID, so the notice counts as taken back
+/// and not as one that may have arrived, whatever the session hears first.
+#[test]
+fn a_notice_that_a_restore_makes_a_draft_is_withdrawn() {
+    for first in [Command::KeepMissed, Command::Pause { on: true }] {
+        let mut world = World::paused();
+        world.tell("a");
+        world.state.in_trash(trash::State {
+            trashed: Some(trash::Trashed {
+                at_ms: 1,
+                with: None,
+            }),
+            ..trash::State::default()
+        });
+        world.give(Command::KeepMissed).unwrap();
+        assert_eq!(world.row("a"), NoticeState::Waiting);
+
+        world.state.in_trash(trash::State::default());
+        world.give(first).unwrap();
+        assert_eq!(world.row("a"), NoticeState::Withdrawn);
+        assert!(world.state.queue.is_empty());
+        let drafts = &world.state.drafts;
+        let drafts: Vec<_> = drafts.iter().map(|it| (&*it.id, &it.cmid)).collect();
+        assert_eq!(drafts, [("a", &None)]);
+
+        // Nor does it come again, or leave by itself.
+        world.tell("a");
+        world.give(Command::Pause { on: false }).unwrap();
+        assert!(world.state.queue.is_empty() && world.sent.is_empty());
+        assert_eq!(world.state.drafts.len(), 1);
     }
 }
