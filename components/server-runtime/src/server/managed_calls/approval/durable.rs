@@ -187,7 +187,7 @@ async fn gate(
 ) -> Result<(Gate, Option<String>), Value> {
     let approvals = &state.managed_calls.approvals;
     let Some(store) = state.store.as_ref() else {
-        return Ok(approvals.refused_asked(parent, &request.request_id, scope, asked));
+        return Err(ledger_unavailable());
     };
     let now = now_ms();
     let (kind, value) = scope.durable();
@@ -208,8 +208,11 @@ async fn gate(
         ApprovalLookup::Missing => {}
     }
     if approvals.waiting_count(parent) >= MAX_WAITING {
-        // Still pending for this agent, just not listed.
-        return Ok((Gate::Pending, None));
+        let mut refusal = error("capacity", "not_submitted");
+        refusal["error"]["reason"] = json!("approval_queue_full");
+        refusal["error"]["hint"] =
+            json!("No approval was requested. The owner must resolve pending requests first.");
+        return Err(refusal);
     }
     let approval = NewApproval {
         approval_id: super::approval_id(),

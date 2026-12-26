@@ -1117,6 +1117,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_approval_without_a_store_is_not_reported_pending() {
+        let mut fixture = crate::server::peer_notices::tests::fixture().await;
+        let state = Arc::get_mut(&mut fixture.state).unwrap();
+        state.store = None;
+        let req = request("no-store");
+        let refusal = gate_preset(
+            state,
+            PARENT,
+            &req,
+            ("codex", "codex"),
+            "astra-max",
+            Some(deferred(&req)),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(refusal["error"]["reason"], "ledger_unavailable");
+        assert_eq!(refusal["error"]["admission"], "not_submitted");
+        assert_eq!(state.managed_calls.approvals.waiting_count(PARENT), 0);
+    }
+
+    #[tokio::test]
+    async fn an_approval_over_capacity_is_not_reported_pending() {
+        let fixture = durable_fixture().await;
+        let state = &fixture.state;
+        for i in 0..MAX_WAITING {
+            ask_preset(state, &request(&format!("waiting-{i}"))).await;
+        }
+        let refusal = gate_policy(
+            state,
+            PARENT,
+            &request("overflow"),
+            ("codex", "codex"),
+            None,
+            "calls_disabled",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(refusal["error"]["reason"], "approval_queue_full");
+        assert_eq!(refusal["error"]["admission"], "not_submitted");
+        assert_eq!(
+            state.managed_calls.approvals.waiting_count(PARENT),
+            MAX_WAITING
+        );
+    }
+
+    #[tokio::test]
     async fn pending_approval_survives_restart() {
         let fixture = durable_fixture().await;
         let state = &fixture.state;
