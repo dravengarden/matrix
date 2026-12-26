@@ -11,6 +11,7 @@ use serde_json::{Map, Value};
 
 use crate::model::settings_keys as keys;
 
+mod payload;
 pub mod rows;
 #[cfg(test)]
 mod tests;
