@@ -116,7 +116,8 @@ pub(crate) use output_pause::{Offer, Worker as OutputWorker};
 pub use stored_queue::{NOT_STORED, SaveTicket};
 mod session_attention;
 mod session_residency;
-pub use {session_attention::SessionAttention, session_residency::ColdRestoreProjection};
+pub use session_attention::SessionAttention;
+pub use session_residency::{ColdRestoreProjection, TranscriptView};
 mod clear_conversation;
 mod lost_execution;
 mod lost_handoffs;
@@ -242,8 +243,7 @@ fn question_chunk_text(envelope: &Envelope) -> &str {
 mod question_summary_title_tests;
 
 pub use crate::agent_model::{Event, Status};
-// Plain session model items live in crate::model; these paths stay for
-// existing callers.
+// Keep the old paths for the session model now in crate::model.
 use crate::agent_model::SCHED_PREFIX;
 pub use crate::model::{
     Delivery, DraftSchedule, Envelope, ExplicitSend, HISTORY_MAX_BYTES, HOT_TAIL,
