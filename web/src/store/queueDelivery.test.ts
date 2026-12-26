@@ -776,6 +776,52 @@ test("a refusal while rows are being stored keeps the text and sends nothing by 
   expect(sent.map((one) => (one as { cmid?: string }).cmid)).toEqual([cmid, cmid]);
 });
 
+test("a send refused while every session is held keeps its text over a reload, whatever else is refused", async () => {
+  // What IndexedDB has, as a reloaded page finds it.
+  let stored: ClientSnapshot<QValue> | null = null;
+  const local = {
+    load: () => Promise.resolve(stored),
+    save: (snapshot: ClientSnapshot<QValue>) => {
+      stored = structuredClone(snapshot);
+      return Promise.resolve();
+    },
+  };
+  const refuse = (id: string): void => handle({
+    type: "command_result", session_id: sessionId, cmid: id, outcome: "rejected",
+    message: "all sessions are held",
+  });
+  const texts = (): string[] => [
+    ...(rt.state.queues.get(sessionId) ?? []),
+    ...(rt.state.drafts.get(sessionId) ?? []),
+  ].map((row) => row.text);
+  const client = queue(local);
+  await restoreQueue(sessionId);
+  const row: QueuedMessage = { id: `opt-${cmid}`, cmid, text: "typed during the hold", attachments: [image] };
+  await mutateQueueDurably(sessionId, "addQueue", { row }, cmid);
+  expect(sent).toHaveLength(1);
+  // The send, and then the draft that the page makes of it.
+  for (let round = 0; round < 3; round++) {
+    for (const { id } of client.pending()) refuse(id);
+    for (let turn = 0; turn < 50; turn++) await Promise.resolve();
+    expect(texts()).toEqual(["typed during the hold"]);
+  }
+  const before = sent.length;
+  qClients.delete(sessionId);
+  qRestores.delete(sessionId);
+  rt.state = { ...rt.state, drafts: new Map(), queues: new Map() };
+  expect(texts()).toEqual([]);
+  queue(local);
+  await restoreQueue(sessionId);
+  expect(texts()).toEqual(["typed during the hold"]);
+  expect((draft() ?? rt.state.queues.get(sessionId)?.[0])?.attachments).toHaveLength(1);
+  expect(sent.slice(before).some((one) => one.type === "submit")).toBe(false);
+  for (const { id } of qClients.get(sessionId)?.pending() ?? []) {
+    clearOptTimers(id);
+    qStatus.delete(id);
+    qFailure.delete(id);
+  }
+});
+
 test("an addressed refusal ends the deadline immediately and retains its reason", async () => {
   const client = queue();
   await addDraft(sessionId, "refused", [image], cmid);
