@@ -28,7 +28,7 @@ use super::faults;
 use super::{
     Mark, StorageBackend, Store, begin,
     hold::now_ms,
-    settle::{PAUSE, end_requests, put},
+    settle::{PAUSE, end_requests, forget_pause, put},
     sql,
 };
 use crate::{
@@ -485,11 +485,13 @@ impl Store {
             put(&mut tx, &key, &json!(held.before).to_string()).await?;
             pause(&mut tx, session, now_ms()).await?;
         }
-        sql::query("DELETE FROM settings WHERE key = $1 AND value = $2")
+        let asked: Option<String> = sql::query_scalar("SELECT value FROM settings WHERE key = $1")
             .bind(format!("{PAUSE}{session}"))
-            .bind(hold)
-            .execute(&mut *tx)
+            .fetch_optional(&mut *tx)
             .await?;
+        if asked.as_deref() == Some(hold) {
+            forget_pause(&mut tx, session).await?;
+        }
         put(&mut tx, WORK, &serde_json::to_string(&work)?).await?;
         #[cfg(any(test, feature = "test-support"))]
         faults::hit("inside the release of a restored session")?;
