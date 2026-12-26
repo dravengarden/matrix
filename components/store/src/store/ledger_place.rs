@@ -20,7 +20,7 @@ use tokio::{
 use super::preferences::faults;
 use super::{
     StorageBackend, Store, agent_api_operations::ReceiptTables, experiments::ExperimentTables,
-    observed_sql as sql,
+    observed_sql as sql, session_lineage::purge_list,
 };
 use crate::{
     actor_ledger::{CoreTables, CoreTx, Ledger, LocalCas, ObjectRef, WriteClass},
@@ -78,7 +78,7 @@ pub(in crate::store) trait Domain: CoreTables + Sized {
     }
     /// Deleting a session takes its rows in the `GUARDED` tables with it, also the old
     /// ones that a move left behind. They are guarded against every other change. The
-    /// domain then has to be in `session_lineage::purge_list`.
+    /// domain then has to be in `session_lineage::purge_list`, or it does not move.
     const WITH_SESSION: bool = false;
     /// What shows a person how to settle it once its place is in doubt.
     const COMMAND: &'static str = "";
@@ -1165,7 +1165,11 @@ impl Store {
         let opened = Arc::clone(&D::place(self).ledger);
         let _ = opened.set(ledger.clone());
         let install = ledger.clone();
-        spawn_blocking(move || install.install_core::<D>()).await??;
+        let install = move || {
+            install.install_core::<D>()?;
+            install.read(|db| purge_list::reached(db, D::NAME, D::WITH_SESSION))
+        };
+        spawn_blocking(install).await??;
         Ok(Some(Leaving {
             name: D::NAME,
             place,
