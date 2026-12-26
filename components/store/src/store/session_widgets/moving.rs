@@ -23,7 +23,7 @@ use crate::{
     },
 };
 
-const TABLES: [&str; 3] = [
+const SESSION_TABLES: [&str; 3] = [
     "session_widget_clears",
     "session_widgets",
     "session_widget_interactions",
@@ -114,6 +114,8 @@ fn cas(db: &Connection) -> Result<LocalCas> {
 impl Domain for WidgetTables {
     const FORMAT: u32 = ledger_format::WIDGETS;
     const REPEATS: bool = true;
+    // Unlike session rows, the return witness must never cascade away.
+    const GUARDED: &'static [&'static str] = &["widget_return_witness"];
     type Rows = Rows;
 
     fn place(store: &Store) -> &Place<Self> {
@@ -369,15 +371,19 @@ impl Back for WidgetTables {
             })
         }
         Ok(vec![
-            table(TABLES[0], &["session_id"], &rows.data.clears)?,
+            table(SESSION_TABLES[0], &["session_id"], &rows.data.clears)?,
             table(
-                TABLES[1],
+                SESSION_TABLES[1],
                 &["session_id", "widget_id"],
                 &rows.data.documents,
             )?,
-            table(TABLES[2], &["session_id", "cmid"], &rows.data.clicks)?,
             table(
-                "widget_return_witness",
+                SESSION_TABLES[2],
+                &["session_id", "cmid"],
+                &rows.data.clicks,
+            )?,
+            table(
+                Self::GUARDED[0],
                 &["singleton"],
                 &[json!({"singleton":1,"generation":rows.returned})],
             )?,
@@ -478,15 +484,33 @@ impl Store {
         .await?
     }
 
+    /// Both transfers install all guards before publishing a mark. A purge can
+    /// cascade through the old session rows only once the transfer has ended.
+    async fn fence_widgets(&self) -> Result<()> {
+        self.fence_deletions::<WidgetTables>(&SESSION_TABLES)
+            .await?;
+        #[cfg(test)]
+        crate::store::preferences::faults::hit("after widget deletion fences")?;
+        self.fence_moved::<WidgetTables>(&SESSION_TABLES, &["INSERT", "UPDATE"])
+            .await?;
+        self.fence_moved::<WidgetTables>(WidgetTables::GUARDED, &["INSERT", "UPDATE", "DELETE"])
+            .await
+    }
+
     /// Find the owner before serving any widgets. An uncertain answer closes the domain.
     ///
     /// # Errors
     /// If the Store and Home cannot prove which copy is current.
     pub async fn locate_widgets(&self, home: &Path, ledger: &Ledger) -> Result<DomainPlace> {
+        // Shared restore settlement belongs at this boundary. Until a choice
+        // has been recorded, a mismatch must keep both copies untouched.
         if let Err(error) = self.check_widgets(ledger).await {
             self.close_domain::<WidgetTables>("cannot establish the widget generation")
                 .await;
             return Err(error);
+        }
+        if self.moved_mark::<WidgetTables>().await?.is_some() {
+            self.fence_widgets().await?;
         }
         self.locate_domain::<WidgetTables>(Some(home.to_owned()))
             .await?;
@@ -540,12 +564,7 @@ impl Store {
             .await?;
         #[cfg(test)]
         crate::store::preferences::faults::hit("after widget witness")?;
-        // Once moved, a session purge still cascades to its old rows in main.
-        self.fence_deletions::<WidgetTables>(&TABLES).await?;
-        #[cfg(test)]
-        crate::store::preferences::faults::hit("after widget deletion fences")?;
-        self.fence_moved::<WidgetTables>(&TABLES, &["INSERT", "UPDATE"])
-            .await?;
+        self.fence_widgets().await?;
         self.move_domain::<WidgetTables>(home, ledger, floor, writes)
             .await
     }
@@ -590,7 +609,7 @@ impl Store {
         self.check_widgets(ledger).await?;
         self.forget_purged_widgets().await?;
         let back = self.go_back::<WidgetTables>().await?;
-        self.fence_deletions::<WidgetTables>(&TABLES).await?;
+        self.fence_widgets().await?;
         self.return_together(vec![back], ledger, Box::new(|_| Ok(())))
             .await
     }

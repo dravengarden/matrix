@@ -115,7 +115,7 @@ async fn widget_round_trip() -> Result<()> {
             .is_err()
     );
     h.take().await?;
-    for table in TABLES {
+    for table in SESSION_TABLES {
         for stmt in [
             format!("UPDATE {table} SET session_id=session_id"),
             format!("INSERT INTO {table} SELECT * FROM {table}"),
@@ -285,7 +285,7 @@ async fn purge_after_widget_move_removes_both_copies() -> Result<()> {
     h.take().await?;
     h.store.delete_session("a").await?;
     assert_eq!(h.store.purge_deleted(-1).await?, 1);
-    for table in TABLES {
+    for table in SESSION_TABLES {
         let sql = format!("SELECT count(*) FROM {table} WHERE session_id='a'");
         assert_eq!(
             h.db.query_row(&sql, [], |r| r.get::<_, i64>(0))?,
@@ -323,7 +323,7 @@ async fn widget_deletes_are_fenced_during_each_move() -> Result<()> {
         move || {
             let db = Connection::open(&path).unwrap();
             db.execute_batch("PRAGMA foreign_keys=ON").unwrap();
-            for table in TABLES {
+            for table in SESSION_TABLES {
                 let stmt = format!("DELETE FROM {table} WHERE session_id='a'");
                 let error = db.execute(&stmt, []).unwrap_err();
                 assert!(
@@ -397,18 +397,29 @@ async fn old_restore_does_not_block_widget_moves() -> Result<()> {
 fn probe_widget_writes(db: &Connection, tables: &[&str], moving: bool) -> Result<()> {
     for table in tables {
         let tx = db.unchecked_transaction()?;
-        let key = if *table == "widget_return_witness" { "generation" } else { "session_id" };
+        let key = if *table == "widget_return_witness" {
+            "generation"
+        } else {
+            "session_id"
+        };
         for stmt in [
             format!("INSERT INTO {table} SELECT * FROM {table} LIMIT 1"),
             format!("UPDATE {table} SET {key}={key}"),
         ] {
             let error = tx.execute(&stmt, []).unwrap_err();
-            assert!(error.to_string().contains("widgets have moved"), "{stmt}: {error}");
+            assert!(
+                error.to_string().contains("widgets have moved"),
+                "{stmt}: {error}"
+            );
         }
         let stmt = format!("DELETE FROM {table}");
         if moving || *table == "widget_return_witness" {
             let error = tx.execute(&stmt, []).unwrap_err();
-            let reason = if *table == "widget_return_witness" { "widgets have moved" } else { "widgets are moving" };
+            let reason = if *table == "widget_return_witness" {
+                "widgets have moved"
+            } else {
+                "widgets are moving"
+            };
             assert!(error.to_string().contains(reason), "{stmt}: {error}");
         } else {
             assert!(tx.execute(&stmt, [])? > 0, "{stmt}");
@@ -423,9 +434,13 @@ async fn every_widget_table_is_fenced_in_both_directions() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let h = Host::open(dir.path()).await?;
     h.seed().await?;
-    let expected = ["session_widget_clears", "session_widgets", "session_widget_interactions", "widget_return_witness"];
+    let expected: Vec<_> = SESSION_TABLES
+        .into_iter()
+        .chain(WidgetTables::GUARDED.iter().copied())
+        .collect();
     let probe = || {
         let path = dir.path().join("main.sqlite");
+        let expected = expected.clone();
         move || {
             let db = Connection::open(&path).unwrap();
             probe_widget_writes(&db, &expected, true).unwrap();
@@ -433,12 +448,33 @@ async fn every_widget_table_is_fenced_in_both_directions() -> Result<()> {
     };
     meanwhile_at("after the mark", probe(), h.take()).await?;
     let rows = h.ledger.read(WidgetTables::for_main)?;
-    let tables: Vec<_> = WidgetTables::tables(&rows)?.into_iter().map(|table| table.name).collect();
+    let tables: Vec<_> = WidgetTables::tables(&rows)?
+        .into_iter()
+        .map(|table| table.name)
+        .collect();
     assert_eq!(tables, expected);
+    // Catch a table missed by both the transfer and the fence declarations.
+    // The retired HTML tables belong to a separate domain.
+    let mut schema = h.db.prepare(
+        "SELECT name FROM sqlite_schema WHERE type='table'
+        AND ((name GLOB 'session_widget*' AND name NOT GLOB 'session_widget_html_*')
+        OR name='widget_return_witness') ORDER BY name",
+    )?;
+    let actual = schema
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<Vec<String>, _>>()?;
+    let mut owned = tables.clone();
+    owned.sort_unstable();
+    assert_eq!(actual, owned);
     probe_widget_writes(&h.db, &tables, false)?;
     // A return must install its own guards, even on an older Store without them.
     for table in tables {
-        for suffix in ["moved_insert", "moved_update", "moved_delete", "moving_delete"] {
+        for suffix in [
+            "moved_insert",
+            "moved_update",
+            "moved_delete",
+            "moving_delete",
+        ] {
             h.db.execute_batch(&format!("DROP TRIGGER IF EXISTS {table}_{suffix}"))?;
         }
     }
