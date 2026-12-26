@@ -5,7 +5,10 @@
 //! The row stays `enqueued` until the end. Its `reason` says the rest.
 use serde::{Deserialize, Serialize};
 
-use super::{Kinds, Result, Store, moves, notice_kind_or_call, notice_table, notice_tables, sql};
+use super::{
+    Kinds, Result, StorageBackend, Store, moves, notice_kind_or_call, notice_table, notice_tables,
+    sql,
+};
 
 const PREFIX: &str = "handing_over:";
 /// As the Hub's way ends one.

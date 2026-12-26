@@ -1,5 +1,5 @@
 //! Evidence from a trusted verifier, never a label or a client assertion.
-use super::{BTreeMap, Result, Store, ensure, mint_m, sql};
+use super::{BTreeMap, Result, StorageBackend, Store, ensure, mint_m, sql};
 
 impl Store {
     /// A verifier must supply the exact observation and a vendor-qualified

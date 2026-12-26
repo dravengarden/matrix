@@ -1,5 +1,7 @@
 //! Sums over usage events, as the usage views show them.
 
+use super::super::*;
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct UsageAggregate {
@@ -56,6 +58,61 @@ pub(super) struct UsageAggregate {
 }
 
 impl UsageAggregate {
+    pub(super) fn from_row(row: &sqlx::postgres::PgRow) -> Self {
+        Self {
+            requests: row.get("requests"),
+            errors: row.get("errors"),
+            blocking_errors: row.get("blocking_errors"),
+            transient_errors: row.get("transient_errors"),
+            completed_requests: row.get("completed_requests"),
+            completion_observations: row.get("completion_observations"),
+            usage_observations: row.get("usage_observations"),
+            input_tokens: row.get("input_tokens"),
+            output_tokens: row.get("output_tokens"),
+            reasoning_tokens: row.get("reasoning_tokens"),
+            cache_hit_tokens: row.get("cache_hit_tokens"),
+            cache_miss_tokens: row.get("cache_miss_tokens"),
+            cache_observations: row.get("cache_observations"),
+            explicit_cache_observations: row.get("explicit_cache_observations"),
+            derived_cache_observations: row.get("derived_cache_observations"),
+            absent_cache_observations: row.get("absent_cache_observations"),
+            cold_cache_requests: row.get("cold_cache_requests"),
+            hot_cache_requests: row.get("hot_cache_requests"),
+            duration_ms: row.get("duration_ms"),
+            duration_observations: row.get("duration_observations"),
+            request_bytes: row.get("request_bytes"),
+            request_shape_observations: row.get("request_shape_observations"),
+            input_item_count: row.get("input_item_count"),
+            tool_count: row.get("tool_count"),
+            system_block_count: row.get("system_block_count"),
+            previous_response_requests: row.get("previous_response_requests"),
+            compatibility_fixes: row.get("compatibility_fixes"),
+            streaming_requests: row.get("streaming_requests"),
+            cache_keepalive_requests: row.get("cache_keepalive_requests"),
+            cache_keepalive_hits: row.get("cache_keepalive_hits"),
+            cache_keepalive_misses: row.get("cache_keepalive_misses"),
+            cache_keepalive_partials: row.get("cache_keepalive_partials"),
+            cache_keepalive_retryable_errors: row.get("cache_keepalive_retryable_errors"),
+            cache_keepalive_terminal_errors: row.get("cache_keepalive_terminal_errors"),
+            cache_keepalive_preemptions: row.get("cache_keepalive_preemptions"),
+            cache_keepalive_usage_observations: row.get("cache_keepalive_usage_observations"),
+            cache_keepalive_input_tokens: row.get("cache_keepalive_input_tokens"),
+            cache_keepalive_output_tokens: row.get("cache_keepalive_output_tokens"),
+            cache_keepalive_reasoning_tokens: row.get("cache_keepalive_reasoning_tokens"),
+            cache_keepalive_hit_tokens: row.get("cache_keepalive_hit_tokens"),
+            cache_keepalive_miss_tokens: row.get("cache_keepalive_miss_tokens"),
+            cache_keepalive_duration_ms: row.get("cache_keepalive_duration_ms"),
+            cache_keepalive_duration_observations: row.get("cache_keepalive_duration_observations"),
+            cache_keepalive_interval_ms: row.get("cache_keepalive_interval_ms"),
+            cache_keepalive_interval_observations: row.get("cache_keepalive_interval_observations"),
+            cache_keepalive_source_age_ms: row.get("cache_keepalive_source_age_ms"),
+            cache_keepalive_source_age_observations: row
+                .get("cache_keepalive_source_age_observations"),
+            search_requests: row.get("search_requests"),
+            fetch_requests: row.get("fetch_requests"),
+        }
+    }
+
     pub(super) fn add(&mut self, other: &Self) {
         self.requests = self.requests.saturating_add(other.requests);
         self.errors = self.errors.saturating_add(other.errors);
@@ -216,6 +273,83 @@ pub(super) struct ProviderUsageBreakdown {
         std::collections::BTreeMap<String, std::collections::BTreeMap<String, UsageAggregate>>,
     pub(super) by_agent_billing_model:
         std::collections::BTreeMap<String, std::collections::BTreeMap<String, UsageAggregate>>,
+}
+
+impl ProviderUsageBreakdown {
+    pub(super) fn add_row(&mut self, row: &sqlx::postgres::PgRow) {
+        let aggregate = UsageAggregate::from_row(row);
+        let agent = row.get::<String, _>("agent");
+        let model = row.get::<String, _>("model");
+        let resolved_model = row.get::<String, _>("resolved_model");
+        let billing_model = if resolved_model.is_empty() {
+            model.clone()
+        } else {
+            resolved_model.clone()
+        };
+        let model_family = row.get::<String, _>("model_family");
+        let request_role = row.get::<String, _>("request_role");
+        let operation = row.get::<String, _>("operation");
+        self.summary.add(&aggregate);
+        for (map, key) in [
+            (&mut self.by_agent, agent.clone()),
+            (&mut self.by_machine, row.get("machine_id")),
+            (&mut self.by_operation, operation.clone()),
+            (&mut self.by_model, model.clone()),
+            (&mut self.by_resolved_model, resolved_model),
+            (&mut self.by_billing_model, billing_model.clone()),
+            (&mut self.by_model_revision, row.get("model_revision")),
+            (&mut self.by_model_family, model_family.clone()),
+            (&mut self.by_request_role, request_role.clone()),
+            (&mut self.by_protocol, row.get("protocol")),
+            (&mut self.by_client_protocol, row.get("client_protocol")),
+            (&mut self.by_upstream_protocol, row.get("upstream_protocol")),
+            (&mut self.by_translation_mode, row.get("translation_mode")),
+            (&mut self.by_thinking_mode, row.get("thinking_mode")),
+            (&mut self.by_reasoning_effort, row.get("reasoning_effort")),
+            (
+                &mut self.by_session_attribution,
+                row.get("session_attribution"),
+            ),
+            (&mut self.by_traffic_source, row.get("traffic_source")),
+            (&mut self.by_gateway_build, row.get("gateway_build")),
+            (
+                &mut self.by_schema_version,
+                row.get::<i32, _>("schema_version").to_string(),
+            ),
+        ] {
+            map.entry(key).or_default().add(&aggregate);
+        }
+        self.by_agent_model
+            .entry(agent.clone())
+            .or_default()
+            .entry(model)
+            .or_default()
+            .add(&aggregate);
+        self.by_agent_billing_model
+            .entry(agent.clone())
+            .or_default()
+            .entry(billing_model)
+            .or_default()
+            .add(&aggregate);
+        self.by_agent_model_family
+            .entry(agent.clone())
+            .or_default()
+            .entry(model_family)
+            .or_default()
+            .add(&aggregate);
+        self.by_agent_request_role
+            .entry(agent.clone())
+            .or_default()
+            .entry(request_role)
+            .or_default()
+            .add(&aggregate);
+        self.by_agent_operation
+            .entry(agent)
+            .or_default()
+            .entry(operation)
+            .or_default()
+            .add(&aggregate);
+    }
 }
 
 #[derive(Default, serde::Serialize)]

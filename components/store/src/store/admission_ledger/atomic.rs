@@ -2,7 +2,7 @@
 //! persistence, worst-case bound clamping/reservation, and idempotent replay.
 
 use super::super::admission_shadow::{ActiveSessionAgent, SessionCohort, SessionShadowRecord};
-use super::super::{Store, observed_sql as sql};
+use super::super::{StorageBackend, Store, observed_sql as sql};
 use super::types::{
     ADMISSION_COLS, AdmissionRow, NewP10AdmissionRecord, NewP10Reservation, P10AdmissionDecision,
     P10AdmissionRecord, P10AtomicLegacyAdmissionOutcome, P10AtomicLegacyAdmissionRequest,

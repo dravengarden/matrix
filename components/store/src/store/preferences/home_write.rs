@@ -9,7 +9,7 @@ use crate::{
     actor_ledger::{Ledger, WriteClass},
     ledger_format,
     store::{
-        Store,
+        StorageBackend, Store,
         ledger_place::NO_WITNESS,
         observed_sql as sql,
         portolan::{self, Admission, BlueprintCommit},

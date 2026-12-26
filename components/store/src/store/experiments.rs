@@ -23,8 +23,8 @@ mod transitions;
 pub mod types;
 
 pub(in crate::store) use ledger::ExperimentTables;
-pub(in crate::store) use queries::enroll_session_in_tx_sqlite;
 pub use queries::{CommitProposalInput, CreateProposalInput, ExperimentMetricsReport};
+pub(in crate::store) use queries::{enroll_session_in_tx_pg, enroll_session_in_tx_sqlite};
 pub use stats::{
     ArmWindowStats, BOOTSTRAP_RESAMPLES, DECISION_RULE_INSITU_V1, DecisionPolicyParams,
     GuardrailEvaluation, InsituDecisionOutput, RatioSample, SrmSummary, VERDICT_DIAGNOSTIC,
