@@ -339,6 +339,42 @@ fn a_release_after_a_resume_sends_the_rest_and_never_the_row() {
     }
 }
 
+/// After a restore nothing leaves with the release, whatever a person did meanwhile.
+#[test]
+fn a_release_after_a_restore_sends_nothing_also_after_a_resume_and_a_request() {
+    for name in ["restore:1", "stop"] {
+        let mut state = after(Status::Running, [hold(name), submit("a"), submit("b")]);
+        let asked = Command::SendNow {
+            id: "i-b".into(),
+            by: Origin::Owner,
+            command: Some("now".into()),
+        };
+        for command in [
+            asked,
+            Command::Pause { on: true },
+            Command::Pause { on: false },
+        ] {
+            let next = decide(&state, command);
+            assert_eq!(sent(&next), None);
+            state = next.map_or(state, |next| next.state);
+        }
+        let free = decide(&state, release(name));
+        let restored = name != "stop";
+        assert_eq!(sent(&free).is_none(), restored, "{name}");
+        if !restored {
+            continue;
+        }
+        let state = free.unwrap().state;
+        assert_eq!(
+            (state.delivery_hold.as_deref(), state.queue.len()),
+            (None, 2)
+        );
+        assert!(state.is_paused() && state.queue.iter().all(|item| item.request.is_none()));
+        assert_eq!(sent(&decide(&state, RETRY)), None);
+        assert!(sent(&decide(&state, Command::PersonResumes)).is_some());
+    }
+}
+
 #[test]
 fn a_program_does_not_end_the_hold_of_an_unresolved_message() {
     let held = unresolved("i-a");

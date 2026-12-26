@@ -377,6 +377,22 @@ impl Store {
         }))
     }
 
+    /// As if this start had found a restore and held these sessions.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn suppose_restored(&self, sessions: &[&str]) {
+        let held = (sessions.iter()).map(|id| ((*id).to_owned(), Held::default()));
+        *self.moved.sessions.delivery.write() = Some(Known {
+            unclear: None,
+            work: Some(Work {
+                main: Some(1),
+                ledger: None,
+                ledger_unknown: false,
+                at_ms: now_ms(),
+                held: held.collect(),
+            }),
+        });
+    }
+
     /// Whether something of a restored copy still waits for a person. While it does,
     /// nothing starts, ends or removes work by itself.
     #[must_use]
