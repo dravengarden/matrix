@@ -32,7 +32,7 @@ mod fences;
 mod fits;
 mod settle;
 mod together_back;
-pub(in crate::store) use copies::write_copy;
+pub(crate) use copies::write_copy;
 pub use settle::Keep;
 pub(in crate::store) use settle::Settle;
 pub(crate) use settle::{confirm_choice, present_choice};

@@ -4,7 +4,7 @@
 //! protocols and a new comparison must all succeed before another seal.
 use super::closure::boundary;
 use super::*;
-use crate::store::{Keep, confirm_choice, present_choice};
+use crate::store::{Keep, confirm_choice, present_choice, session_marks, write_copy};
 use serde_json::{Value, json};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -13,9 +13,8 @@ pub struct Retirement {
     home: String,
     epoch: i64,
     generation: Option<String>,
-    proof: Option<String>,
-    witness: Option<String>,
-    pin: Option<String>,
+    witness: Option<Vec<u8>>,
+    pin: Option<Vec<u8>>,
     main: Value,
     ledger: Value,
     auth: Value,
@@ -30,9 +29,10 @@ impl Retirement {
 
     /// Review closure evidence only. Each domain still needs its own settlement.
     pub fn shown(&self) -> Result<Value> {
+        let digest = |bytes: &Option<Vec<u8>>| bytes.as_deref().map(crate::digest::hex_sha256);
         let mut shown = json!({
             "reason": "The external evidence and the Home closure need review.",
-            "files": {"witness": self.witness, "pin": self.pin, "auth": self.auth},
+            "files": {"witness": digest(&self.witness), "pin": digest(&self.pin), "auth": self.auth},
         });
         let mut home = json!({
             "rows": self.ledger,
@@ -62,9 +62,9 @@ fn origin(db: &Connection) -> Result<Value> {
     Ok(json!({"count": count, "run": run, "restored": restored}))
 }
 
-fn file_digest(path: &Path) -> Result<Option<String>> {
+fn contents(path: &Path) -> Result<Option<Vec<u8>>> {
     match fs::read(path) {
-        Ok(bytes) => Ok(Some(crate::digest::hex_sha256(&bytes))),
+        Ok(bytes) => Ok(Some(bytes)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.into()),
     }
@@ -124,26 +124,61 @@ impl Home<'_> {
         } else {
             None
         };
-        let actors = owners(&tx)?;
+        let handled: Option<Value> = if saved.is_some() {
+            let text: String = tx.query_row(
+                "SELECT handled FROM core_start_proof WHERE singleton=1",
+                [],
+                |r| r.get(0),
+            )?;
+            Some(serde_json::from_str(&text)?)
+        } else {
+            None
+        };
+        let owners = session_owners(&tx)?;
+        let actors = active_owners(&owners);
         let main = database(self.main)?;
         let main = main.unchecked_transaction()?;
-        let (matched, remaining) = crate::store::session_marks::closure_sessions(&main, &actors)?;
+        let (matched, mut unmatched) = session_marks::closure_sessions(&main, &actors)?;
+        let remaining = unmatched.len();
+        unmatched.extend(session_marks::orphan_marks(&main)?);
+        let previous = saved.iter().flat_map(|(record, _)| record.sessions.keys());
+        for id in actors.keys().chain(previous) {
+            if !matched.contains_key(id) {
+                unmatched.entry(id.clone()).or_default();
+            }
+        }
+        let unmatched: Vec<_> = unmatched
+            .into_iter()
+            .map(|(id, mark)| json!({"id":id, "mark":mark, "owner":owners.get(&id)}))
+            .collect();
         let moves = generations(&tx, self.domains, &Marks::Compare);
+        let mut readable = BTreeMap::new();
+        let mut errors = BTreeMap::new();
+        if moves.is_err() {
+            for &name in self.domains {
+                match generation(&tx, name, &Marks::Compare) {
+                    Ok(mark) => {
+                        readable.insert(name, mark);
+                    }
+                    Err(error) => {
+                        errors.insert(name, format!("{error:#}"));
+                    }
+                }
+            }
+        }
         Ok(Retirement {
-            main: json!({"origin": origin(&main)?, "matched": matched, "remaining": remaining}),
-            ledger: json!({"origin": origin(&tx)?, "epoch": epoch(&tx)?, "owners": actors,
-                "moves": moves.as_ref().ok(), "incomplete": moves.is_err(), "closure": saved}),
+            main: json!({"origin": origin(&main)?, "matched": matched, "remaining": remaining,
+                "unmatched": unmatched}),
+            ledger: json!({"origin": origin(&tx)?, "epoch": epoch(&tx)?, "owners": owners,
+                "moves": moves.as_ref().map_or_else(|_| json!(readable), |m| json!(m)),
+                "move_errors": errors, "reason":moves.as_ref().err().map(|e|format!("{e:#}")),
+                "incomplete": moves.is_err(), "closure": saved, "handled":handled}),
             auth: origin(&database(self.auth)?)?,
             home: self.id.into(),
             epoch: epoch(&tx)?,
             generation: saved.as_ref().map(|(r, _)| r.generation.clone()),
-            proof: saved
-                .map(|pair| {
-                    serde_json::to_vec(&pair).map(|bytes| crate::digest::hex_sha256(&bytes))
-                })
-                .transpose()?,
-            witness: file_digest(&self.dir.join(crate::file_origin::WITNESS))?,
-            pin: file_digest(&self.dir.join(PIN))?,
+            witness: contents(&self.dir.join(crate::file_origin::WITNESS))?,
+            pin: contents(&self.dir.join(PIN))?,
         })
     }
 
@@ -182,7 +217,6 @@ impl Home<'_> {
             keep == Keep::Main || review.generation.is_some(),
             "missing Home closure"
         );
-        let evidence = json!({"choice":choice, "review": review}).to_string();
         // Decision time is not part of the idempotency key.
         let digest = crate::digest::hex_sha256(&serde_json::to_vec(&(keep, accept))?);
         let pin = Pin {
@@ -200,18 +234,50 @@ impl Home<'_> {
             current.pin.clone_from(&review.pin);
         }
         ensure!(&current == review, "closure evidence changed");
+        // Use the same private, synced copy as other settlements. Also
+        // retain the original in the ledger before replacing the pin. Even
+        // after a fresh review or expiry of the file the old bytes survive.
+        let mut copy = choice.clone();
+        copy["domain"] = Proof::NAME.into();
+        copy["review"] = json!(review);
+        let path = write_copy(self.dir, Proof::NAME, copy)?;
+        let evidence = json!({"choice":choice, "review":review, "both_sides":path}).to_string();
         writer.install_core::<Proof>()?;
-        writer.core::<Proof, _>(|tx| self.check_writer(tx))?;
+        let pending = format!("pending:{digest}");
+        writer.core::<Proof, _>(|tx| {
+            self.check_writer(tx)?;
+            ledger_format::mark_as(tx, self.floor, HOME_START, writes)?;
+            tx.execute(
+                "INSERT INTO core_start_retired VALUES(?,?,
+                (SELECT record FROM core_start_proof WHERE singleton=1))
+                ON CONFLICT(digest) DO NOTHING",
+                [&pending, &evidence],
+            )?;
+            let stored: String = tx.query_row(
+                "SELECT evidence FROM core_start_retired WHERE digest=?",
+                [&pending],
+                |r| r.get(0),
+            )?;
+            let saved: Value = serde_json::from_str(&stored)?;
+            ensure!(
+                saved["review"] == json!(review)
+                    && saved["choice"]["keep"] == json!(keep)
+                    && saved["choice"]["accept"] == accept,
+                "different staged retirement"
+            );
+            Ok(())
+        })?;
         boundary("before retirement pin")?;
         pin.publish(self.dir)?;
         boundary("after retirement pin")?;
         writer.core::<Proof, _>(|tx| {
-            ledger_format::mark_as(tx, self.floor, HOME_START, writes)?;
-            tx.execute(
-                "INSERT INTO core_start_retired VALUES(?,?,
-                (SELECT record FROM core_start_proof WHERE singleton=1))",
-                [digest, evidence],
-            )?;
+            ensure!(
+                tx.execute(
+                    "UPDATE core_start_retired SET digest=? WHERE digest=?",
+                    [digest, pending]
+                )? == 1,
+                "missing retirement evidence"
+            );
             tx.execute("DELETE FROM core_start_proof WHERE singleton=1", [])?;
             boundary("before retirement commit")
         })?;

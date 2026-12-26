@@ -306,6 +306,17 @@ fn child() -> Result<()> {
         return Ok(());
     };
     let home = fixture!(Path::new(&root));
+    if home.dir.join("disputed").exists() {
+        let mut writer = HomeWriter::open_before_start(home.dir, 1024)?;
+        let review = home.retirement()?;
+        return home.retire_as(
+            &mut writer,
+            &review,
+            Keep::Main,
+            &acceptance(&review),
+            &[HOME_START],
+        );
+    }
     let mut writer = setup(&home)?;
     home.close(&mut writer)?;
     restore(&home)?;
@@ -621,3 +632,5 @@ fn single_move_and_every_session_must_be_proven() -> Result<()> {
     assert!(matches!(home.decision(), Decision::Stop(_)));
     Ok(())
 }
+
+mod evidence;

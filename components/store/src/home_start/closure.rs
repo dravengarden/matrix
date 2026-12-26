@@ -61,6 +61,7 @@ impl Home<'_> {
             let actors = owners(tx)?;
             let (sessions, remaining) =
                 crate::store::session_marks::closure_sessions(&main, &actors)?;
+            let remaining = remaining.len();
             ensure!(
                 remaining == 0,
                 "Sessions still in Main or without a matching actor ({remaining})"

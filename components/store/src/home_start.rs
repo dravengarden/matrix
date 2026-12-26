@@ -136,6 +136,54 @@ fn legacy(db: &Connection, name: &str, at: i64, mode: &Marks) -> Result<String> 
     Ok(format!("{at}:{generation}"))
 }
 
+fn generation(db: &Connection, name: &str, mode: &Marks) -> Result<String> {
+    ensure!(
+        !name.is_empty()
+            && name
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_'),
+        "invalid domain"
+    );
+    let table = format!("core_{name}_moved");
+    let versioned: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?) WHERE name='generation')",
+        [&table],
+        |r| r.get(0),
+    )?;
+    let generation: String = if versioned {
+        db.query_row(
+            &format!("SELECT generation FROM {table} WHERE singleton=1"),
+            [],
+            |r| r.get(0),
+        )?
+    } else {
+        ensure!(
+            matches!(
+                name,
+                "receipts"
+                    | "experiments"
+                    | "pins"
+                    | "preferences"
+                    | "signal"
+                    | "translations"
+                    | "library_orders"
+                    | "library_folders"
+                    | "library_drafts"
+                    | "notifications"
+                    | "acknowledgements"
+            ),
+            "missing domain generation"
+        );
+        let at: i64 = db.query_row(
+            &format!("SELECT at_ms FROM {table} WHERE singleton=1"),
+            [],
+            |r| r.get(0),
+        )?;
+        legacy(db, name, at, mode)?
+    };
+    Ok(generation)
+}
+
 fn generations(
     db: &Connection,
     domains: &[&str],
@@ -143,50 +191,7 @@ fn generations(
 ) -> Result<BTreeMap<String, String>> {
     let mut moves = BTreeMap::new();
     for &name in domains {
-        ensure!(
-            !name.is_empty()
-                && name
-                    .bytes()
-                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_'),
-            "invalid domain"
-        );
-        let table = format!("core_{name}_moved");
-        let versioned: bool = db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?) WHERE name='generation')",
-            [&table],
-            |r| r.get(0),
-        )?;
-        let generation: String = if versioned {
-            db.query_row(
-                &format!("SELECT generation FROM {table} WHERE singleton=1"),
-                [],
-                |r| r.get(0),
-            )?
-        } else {
-            ensure!(
-                matches!(
-                    name,
-                    "receipts"
-                        | "experiments"
-                        | "pins"
-                        | "preferences"
-                        | "signal"
-                        | "translations"
-                        | "library_orders"
-                        | "library_folders"
-                        | "library_drafts"
-                        | "notifications"
-                        | "acknowledgements"
-                ),
-                "missing domain generation"
-            );
-            let at: i64 = db.query_row(
-                &format!("SELECT at_ms FROM {table} WHERE singleton=1"),
-                [],
-                |r| r.get(0),
-            )?;
-            legacy(db, name, at, mode)?
-        };
+        let generation = generation(db, name, mode).with_context(|| format!("read {name} move"))?;
         ensure!(
             moves.insert(name.to_owned(), generation).is_none(),
             "duplicate domain"
@@ -217,22 +222,46 @@ fn generations(
     Ok(moves)
 }
 
-fn owners(db: &Connection) -> Result<BTreeMap<String, u64>> {
+#[derive(Serialize)]
+struct SessionOwner {
+    owner: String,
+    generation: u64,
+    deleted: bool,
+}
+
+fn session_owners(db: &Connection) -> Result<BTreeMap<String, SessionOwner>> {
     let mut query = db.prepare(
-        "SELECT session_id,owner,generation FROM core_session_owners
-        WHERE NOT EXISTS(SELECT 1 FROM deleted WHERE actor='session:' || session_id)",
+        "SELECT session_id,owner,generation,
+         EXISTS(SELECT 1 FROM deleted WHERE actor='session:' || session_id)
+         FROM core_session_owners",
     )?;
-    let mut rows = query.query([])?;
-    let mut all = BTreeMap::new();
-    while let Some(row) = rows.next()? {
-        let id: String = row.get(0)?;
-        let owner: String = row.get(1)?;
-        let generation: u64 = row.get(2)?;
-        // Keep unsettled owners visible while counting all unmatched Main rows.
-        let settled = owner == "actor" && !id.is_empty();
-        all.insert(id, if settled { generation } else { 0 });
-    }
-    Ok(all)
+    let rows = query.query_map([], |r| {
+        Ok((
+            r.get(0)?,
+            SessionOwner {
+                owner: r.get(1)?,
+                generation: r.get(2)?,
+                deleted: r.get(3)?,
+            },
+        ))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+// Zero is only a comparison sentinel. Preserve the actual owner and
+// generation, including Hub owners, in the review.
+fn active_owners(all: &BTreeMap<String, SessionOwner>) -> BTreeMap<String, u64> {
+    all.iter()
+        .filter(|(_, row)| !row.deleted)
+        .map(|(id, row)| {
+            let settled = row.owner == "actor" && !id.is_empty();
+            (id.clone(), if settled { row.generation } else { 0 })
+        })
+        .collect()
+}
+
+fn owners(db: &Connection) -> Result<BTreeMap<String, u64>> {
+    Ok(active_owners(&session_owners(db)?))
 }
 
 /// A later birth can add another actor. Only a durable tombstone can
