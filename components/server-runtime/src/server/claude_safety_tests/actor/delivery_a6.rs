@@ -103,3 +103,117 @@ async fn delivery_a6_background_ack_without_echo_survives_two_opens() {
     };
     after_exit(Some((&id, body, command))).await;
 }
+
+// No effect lane or Machine exists in this compatibility fixture. In
+// particular the previous rules never get a chance to overwrite Sent.
+const ORIGINAL: &str = "Keep this line exactly.\n第二行  ";
+
+fn read_unshown(host: &Host) {
+    let current = state(host, "s");
+    let sent = current
+        .sent
+        .expect("a turn end alone cannot retire the text");
+    assert!(sent.over);
+    assert_eq!(sent.stage, Stage::Delivered);
+    assert_eq!(sent.item.cmid.as_deref(), Some("message"));
+    assert_eq!(sent.item.id, "item");
+    let db_text = host
+        .ledger()
+        .read(|db| crate::session_rows::item(db, host.cas(), "s", &sent.item.id))
+        .unwrap()
+        .unwrap();
+    let body: Text = serde_json::from_str(&db_text).unwrap();
+    assert_eq!(body.text, ORIGINAL);
+    assert_eq!(current.queue.len(), 1);
+    assert_eq!(current.queue[0].id, "successor");
+}
+
+async fn written(path: &Path) {
+    let host = home(path).await;
+    super::begin(&host, "s").await;
+    let mut prompt = submit("message");
+    let Command::Decide {
+        rule: Rule::Submit { new, .. },
+        text: Some(body),
+        ..
+    } = &mut prompt
+    else {
+        unreachable!()
+    };
+    new.id = "item".to_owned();
+    body.text = ORIGINAL.into();
+    give(&host, "s", "first", &prompt).await;
+    give(&host, "s", "drain", &drain()).await;
+    let epoch = state(&host, "s").sent.unwrap().epoch;
+    give(&host, "s", "second", &submit("successor")).await;
+    give(
+        &host,
+        "s",
+        "ack",
+        &decide(
+            Rule::Delivered {
+                epoch,
+                from_seq: Some(1),
+            },
+            None,
+        ),
+    )
+    .await;
+    give(
+        &host,
+        "s",
+        "end",
+        &decide(Rule::Over { epoch: Some(epoch) }, None),
+    )
+    .await;
+    read_unshown(&host);
+}
+
+#[tokio::test]
+async fn delivery_a6_unshown_survives_a_cold_ledger_open() {
+    let dir = tempfile::tempdir().unwrap();
+    written(dir.path()).await;
+    let host = home(dir.path()).await;
+    read_unshown(&host);
+}
+
+// Run only in the separately built prior test executable. A receipt is
+// required because libtest succeeds when an exact filter selects zero tests.
+#[tokio::test]
+#[ignore = "child of the two-build compatibility run"]
+async fn delivery_a6_previous_reader() {
+    let path = std::path::PathBuf::from(std::env::var_os("MATRIX_TEST_A6_HOME").unwrap());
+    assert!(path.join("actors/home.sqlite3").is_file());
+    let host = home(&path).await;
+    read_unshown(&host);
+    std::fs::write(path.join("read"), ORIGINAL).unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires the separately built test executable from 19f4b37c7d"]
+async fn delivery_a6_previous_rules_read_current_ledger() {
+    let reader = std::env::var_os("MATRIX_TEST_A6_PREVIOUS").unwrap();
+    assert_ne!(
+        std::fs::canonicalize(&reader).unwrap(),
+        std::env::current_exe().unwrap()
+    );
+    let dir = tempfile::tempdir().unwrap();
+    written(dir.path()).await;
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let status = std::process::Command::new(reader)
+        .args([
+            "--ignored",
+            "--exact",
+            &format!("{module}::delivery_a6_previous_reader"),
+        ])
+        .env("MATRIX_TEST_A6_HOME", dir.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert_eq!(
+        std::fs::read(dir.path().join("read")).unwrap(),
+        ORIGINAL.as_bytes()
+    );
+    let host = home(dir.path()).await;
+    read_unshown(&host);
+}
