@@ -24,8 +24,11 @@ save)
     git clone -q --shared --no-checkout "$(git rev-parse --path-format=absolute --git-common-dir)" "$stage/tree"
     git -C "$stage/tree" update-ref --no-deref HEAD "$revision"
     git -C "$stage/tree" read-tree "$revision"
-    # Copy actual files and mtimes together. Never backdate a checkout.
-    git ls-files -z | xargs -0 cp --parents -a --reflink=always -t "$stage/tree" --
+    # Build scripts watch directories too. Copy complete tracked subtrees so
+    # their mtimes survive. Reject extra files, including ignored inputs.
+    git ls-files --others --exclude=/target/ -z >"$stage/extra"
+    [[ ! -s $stage/extra ]] || die 'publish only from a clean build tree'
+    git ls-tree -z --name-only HEAD | xargs -0 cp -a --reflink=always -t "$stage/tree" --
     git -C "$stage/tree" diff --quiet HEAD -- || die 'source snapshot mismatch'
     mkdir "$stage/tree/target"
     cp -a --reflink=always target/test-graph "$stage/tree/target/"

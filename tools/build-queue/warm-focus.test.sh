@@ -40,6 +40,13 @@ fn warm_focus_probe() {
     println!("observed {observed}");
 }
 RUST
+mkdir -p components/evals-stats/watched/inputs
+echo fixture > components/evals-stats/watched/inputs/value
+cat >components/evals-stats/build.rs <<'RUST'
+fn main() {
+    println!("cargo:rerun-if-changed=watched");
+}
+RUST
 printf base > marker
 cargo metadata --offline --format-version 1 >/dev/null
 git add .
