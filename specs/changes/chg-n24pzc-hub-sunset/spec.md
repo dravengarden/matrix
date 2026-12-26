@@ -1832,111 +1832,140 @@ a ledger that stays silent for more than a minute.
 
 #### The rest of a session's state
 
-Proposed on 2026-12-26. Nothing of it is built. The queue, drafts, title and
-options of a moved session are with its actor. The rest is still written to the
-main Store, by the Hub and by the Controller. It moves in two parts, after the
-queue: **details**, then **binding**. The binding half is a proposal until whoever
-builds the worker lane agrees.
+Agreed between the session track and the worker track on 2026-12-26. Not built. The
+queue, drafts, title and options of a moved session are with its actor. The rest of it,
+details and worker binding, is still in the main Store. It moves after the queue as
+**one part**, in one step, with one format and one way back.
 
-**Fields and their home.** All rows belong to the domain `session`. The state of the
+**Fields and their home.** The rows belong to the domain `session`. The state of the
 actor gets no new field: what a rule needs comes in with the command as a fact.
 
-| Home | Fields of today | One writer |
+| Home | Fields of today | Written by |
 | --- | --- | --- |
-| Frozen in the main row until Stage 11, copied to `core_session_records` | `id`, `owner_user_id`, `provider`, `provider_account_id`, `machine_id`, `created_at_ms`, `system`, `origin` | Nobody after the move. Changing the agent of a moved session is refused already. So joins of other domains stay correct |
-| **Details**: `core_session_details` | `workspace_*`, `cwd`, `mobile_review_state`, `required_policy_schema`, the policy intent, the active spec | Actor turn |
-| **Details**: `core_session_settings`, one row per name with value and revision | The settings that the import lists as `Stays`, except those in the rows below. Names are a closed enum | Actor turn |
-| **Details**: `core_session_agents`, `_segments`, `_lineage`, `_completions` | `session_agents` without its copy of the binding, `session_agent_segments`, `session_lineage_edges`, `session_turn_completions` | Actor turn |
-| **Details**: `core_session_observed` | `config_options`, `last_usage` | Ingest |
-| **Binding**: `core_session_bindings`, one row with a revision | `execution_binding`, `provider_version`, `provider_generation_digest`, `provider_auth_generation`, `provider_behavior`, `agent_session_id`, `colocated_*`; settings for Provider update, reload rollback, login recovery, MCP bindings, cleared native context and cleared worker | One function, compare-and-set on the revision |
-| **Binding**: `core_session_natives` | `session_native_conversations` | The same function, in the same commit as `agent_session_id` |
-| Library and Trash | `folder_id`, `position` (moved already); `trashed_at_ms`, `purge_after_at_ms`, `deleted_at_ms`, `trashed_with`, `trash_kept` | Unchanged here. Purge in the ledger takes them |
-| Derived | `status`, `next_seq`, `updated_at_ms` | Read from the actor, the transcript and the last commit |
-| Removed | `auto_resume`, `awaiting_user`, `done`, `judge_runs`. No code reads or writes them | |
+| Frozen in the main row until Stage 11, copied to `core_session_records` | `id`, `owner_user_id`, `provider`, `provider_account_id`, `machine_id`, `created_at_ms`, `system`, `origin` | Nobody. Changing the agent of a moved session is refused already, so joins of other domains stay right |
+| `core_session_details` | `workspace_*`, `mobile_review_state`, `required_policy_schema`, policy intent, active spec, agents and their segments | Actor turn |
+| `core_session_settings`, one row per name | The settings that the import lists as `Stays` and that no other row names, also config revert, MCP default and Provider auto-update. A closed enum | Actor turn |
+| `core_session_observed`, `core_session_completions` | `config_options`, `last_usage`; `session_turn_completions` | Ingest |
+| `core_session_bindings`, one row with a revision | Agent number, `provider_version`, `provider_generation_digest`, `provider_behavior`, `provider_auth_generation`, `execution_binding`, `cwd`, `agent_session_id`, cleared native IDs, `colocated_*`, reload rollback, login recovery, update when idle, MCP bindings | Binding commit; ingest for a native ID |
+| `core_session_natives` | `session_native_conversations` | With the native ID |
+| `core_session_workers`, one row per epoch | New, instead of the cleared worker: agent number, version, digest, login generation, and `current`, `ended` or `cleared` | Binding commit and ingest |
+| Stays in the main Store, without a fence | Lineage edges and archived segments, until both can move. Clearing or purging a parent goes on writing the edge of a moved child. Also the output pause, written when the ledger takes no commit | As today |
+| Library and Trash | `folder_id`, `position`, `trashed_at_ms`, `purge_after_at_ms`, `deleted_at_ms`, `trashed_with`, `trash_kept` | As today |
+| Derived, or removed | `status`, `next_seq`, `updated_at_ms` come from the actor, the transcript and the last commit. No code uses `auto_resume`, `awaiting_user`, `done` and `judge_runs` | |
 
-The binding type is a struct with these fields and a revision. `execution_binding`
-stays the opaque JSON of the wire. Archived lineage goes with the context work,
-experiment assignments and duplicate receipts with purge, account requirements with
-the registry.
+The binding of the active agent is in one place only. `session_agents` of a moved
+session is neither mirrored nor reconciled; the way back builds its active row anew in
+the commit of the binding. Agents that are not active keep their own values.
 
-**Who writes what in which transaction**
+**Commits**
 
-| Commit | Holds | Condition |
-| --- | --- | --- |
-| **Actor turn** | State, details, settings, agents, completions | The lane of the session, as today |
-| **Ingest** (`Stream`) | Transcript rows, position of the source, inbox entry, observed values, and a new native ID with its binding revision | Owner generation, and the epoch of the worker. The worker gets its acknowledgement only after it |
-| **Binding** | Binding, native IDs, and the ID of the operation that caused it | Owner generation and expected revision. A repeat with the same operation ID changes nothing |
+| Commit | Holds |
+| --- | --- |
+| **Actor turn** | State, details, settings |
+| **Ingest** (`Stream`) | Transcript rows and position, inbox entry, observed values, completion of a turn, a new native ID, the first sight of an epoch. The worker gets its acknowledgement only after it |
+| **Binding** | Binding, native IDs, workers, the ID of the operation, and an inbox entry if the status or title follows from it. It names the revision it expects. A repeat of the operation changes nothing |
 
-Status stays an observation that reaches the actor through the inbox.
+**Every ledger writer** names place and generation of the part, and they are compared
+inside its commit; ingest also names the owner of the transcript and the epoch. If one
+differs, nothing is written, the position stays and nothing is acknowledged. The event
+stays with the Machine and is asked for again after the switch, as after today's pause.
 
-Accounts and Machines may still be in the main Store. The order is then always the
-same: open the main transaction, check and lock account and Machine, commit the
-ledger, finish the main transaction, and only where today's code writes a frame, write
-it at the point where it is written today. Nobody opens a main transaction
-while holding a ledger commit. **The ledger commit decides.** Changing a login writes
-a receipt in the main Store too. If the process dies between the two commits, the
-binding names the operation, and the repeat writes only the missing receipt. It asks
-the worker nothing and sends nothing.
+**Admission of an account** keeps the order of today, for every session: gate of the
+binding, transaction in the main Store with its lock on account and Machine, checks,
+**frame, then the end of the transaction**. No revocation fits in between. For a moved
+session only the check of the row changes: with the main lock held, it compares place,
+generation, revision and the same fields in the ledger. Each binding commit takes the
+same gate. A login change that writes both stores commits the ledger inside the main
+transaction. If the ledger is busy, it fails at once, the main transaction is rolled back
+and no frame leaves, so a busy ledger never blocks other sessions. If the process dies
+between the two commits, the binding names the operation, and the repeat writes only the
+missing receipt. A frame that may have left stays uncertain.
 
-**Switching one session**
+**Native IDs and their clean-up.** Whoever writes a native ID (ingest, binding, fork)
+takes the main write lock, checks that no purge claims the ID in its scope, commits the
+ledger, and ends the main transaction. It does not wait for the ledger either. The claim
+takes the same lock and reads the ledger as well, so one of the two always sees the
+other. Until all of them do this, a mark makes the clean-up wait for the **whole scope**
+of Machine, Provider and account, also for a claim made earlier. That refusal goes live
+before anything can write a mark, and a move is refused while its scope has a claim.
+Until the claim reads the ledger, no Provider whose conversations are cleaned up may move
+the part. That is Antigravity today.
 
-1. The queue is with the actor. Without that, a part is refused.
-2. Nothing is open: no turn, reload, login change, context change or unacknowledged
-   output. Otherwise the session is skipped. Nothing is cancelled or held back.
-3. A mark of the part, `moving` with a new generation, goes into the main Store. From
-   then on triggers refuse INSERT, UPDATE and DELETE of the part's columns, rows and
-   settings keys, whoever writes. The triggers are created with the first mark.
-4. The rows are read behind the mark and written in one ledger commit together with
-   `core_session_parts(session, part, place, generation)`. A row that is there already
-   is compared, and a difference stops the move. **This commit decides.**
-5. The rows are read back and compared field by field. The mark becomes `moved`.
+**Purge.** The commit that deletes the ledger rows stores in the "purging" entry what the
+main purge has to clean up: native IDs with their scopes, `execution_binding`, `cwd`, and
+the kind of workspace. The main purge takes them from there and not from its old row. It
+may repeat. The entry goes last.
 
-A crash before step 4 takes the mark away. A crash after it finishes step 5. If the
-generation of mark and ledger differ, or the comparison fails, the session is held
-with the reason and sends nothing.
+**The worker**
 
-Details go first, then the binding. The way back is the reverse: binding, details,
-queue. Each step raises the generation, writes the main rows and compares them under
-the mark, and one ledger commit gives the part back. The queue cannot go back while a
-part is in the ledger. New sessions get all parts in the commit that creates them,
-once both parts can be written.
+- Epochs have no order. Only a snapshot with a connected owner whose launch fits the
+  binding makes one `current`, and ends the one before in the same commit. `ended` and
+  `cleared` never become current again; if a snapshot says so, the session is held.
+- An event of an unknown epoch without such a snapshot is not acknowledged. A late event
+  of an old epoch changes nothing in the binding.
+- Known epochs are rebuilt from the rows. Machine lineage, lifecycle epoch, code
+  incarnation and background work are not stored: the Machine reports them or the process
+  makes them. Until then they are unknown, not zero.
+- While the worker is unknown, the session does not move, and nothing starts by itself:
+  no start, reload, update, hibernation or login recovery. Finding out sends nothing. It
+  waits for what the Machine reports.
 
-Only an operator command moves a part. A start finishes a begun move and begins none.
+To check before that table is written: whether a Machine can bring back an earlier process
+with its old epoch. Then `ended` needs the report that the process is gone.
 
-**What a rollback target must read.** Two formats, `SESSION_DETAILS` and
-`SESSION_BINDING`, provisional until their readers ship. For each: first a release
-that reads it, then the host floor, then the release that writes it. The target must
+**Switching one session.** The ledger keeps `core_session_parts(session, place,
+generation)`, also after a return. Place is `main`, `actor` or `leaving`. The mark in the
+main Store has the direction and the generations before and after.
 
-- open the ledger with both parts, and list, show and run such a session from them;
-- finish or take back a begun move, and bring both parts back to the main Store;
-- keep the triggers and never read the old rows behind a mark;
-- hold the session if a part is unreadable.
+1. Take the lane of the session, then close admission of effects, binding and ingest.
+   They stay closed until step 5. A queue return needs the same lane and is refused while
+   the part is in the ledger.
+2. Write the mark `moving in`. Triggers now refuse INSERT, UPDATE and DELETE of what
+   moves, in columns, tables and settings keys. Wait for writes that were accepted.
+3. Look **behind the mark**: the queue is with the actor. No turn, effect, reload, login
+   change, context change, start-up clean-up, output pause or unacknowledged output. The
+   fork is settled, a pending one too. The worker is absent, or connected, idle and
+   fitting. If not, the mark goes and the session is skipped. Nothing is cancelled.
+4. Read the rows and write them in one ledger commit that expects the generation before
+   and sets the one after. **This decides.** Rows of an earlier stay are not there: the
+   return deleted them. A row that is there is an error, never ignored.
+5. Read back and compare each field. Then the mark becomes `moved`, and all is opened.
 
-A release that knows only `SESSIONS` would show old values and start the worker with
-an old binding. So the floor has to exclude it before the first part moves.
+**Back.** Step 1 is the same. A ledger commit sets `leaving` with the same generation, and
+as a writer also names the place, every earlier one is invalid from then on. Then look as in step 3, and read the rows. One commit
+of the main Store writes them and changes the mark to `moving out`, so that mark only
+stands beside complete rows. They are compared. One ledger commit deletes the payload and
+sets `main` with a new generation. **This decides.** Then the mark goes. Another move
+begins from that generation, so rows changed in the meantime are no contradiction.
 
-**Claude sessions.** A part needs a session that its actor owns, checked in the
-deciding commit, and `PROVIDERS` lets no Claude session have one. This is the
-Provider list, not the account: the sessions of other Providers on Claude accounts are
-not in it either. Without a mark, every read and write keeps the statement, the
-transaction and the order of today. Proof for each step:
+| After a crash, the ledger has | Then |
+| --- | --- |
+| The generation from before, also with `leaving` | Undecided. The side that had the part keeps it: `leaving` becomes `actor` again, and then the mark is `moved`, or it goes |
+| The generation that the mark names as after | Decided. The start finishes step 5, or removes the mark |
+| Anything else, a missing ledger or a failed comparison | Damage or an older copy. The session is held with the reason and sends nothing until a person decides |
 
-- recorded answers of old and new code for the same rows are equal;
-- the SQL of a session without a mark is the same, and no commit is added before a
-  send or a start;
-- `claude-boundary-check` passes without an update. If moving code changes its
-  baseline, the work stops and the change is asked for.
+Only an operator command begins a move. New sessions get the part in the commit that
+creates them, once it can be written.
 
-**Before the first switch**, every reader outside this domain that needs a moved field
-reads it through one function that knows the place. Frozen fields may stay in joins. The
-cleanup of native conversations is the dangerous one: with old rows it could delete a
-conversation in use. It refuses a session whose binding has moved until it reads the
-ledger.
+**What a rollback target must read.** One format, `SESSION_STATE`, provisional until its
+reader ships; it needs `SESSIONS`. First a release reads it, then the host's floor, then
+a release writes it. The target must open, list, show and run a session with the part in
+either place, settle each row of the table above, bring the part back, and never read the
+old rows behind a mark. A release that knows only `SESSIONS` would start a worker with an
+old binding, so the floor excludes it first.
 
-**Order of the code.** (1) One list of the fields and one function per part, still on
-the main Store. (2) Tables and types in the ledger, unused. (3) Readers that know the
-place. (4) Copy, fence, way back and kill tests at each step. (5) The command. (6)
-Births. Each is dark until the command runs. New code has SQLite only.
+**Claude sessions.** The move needs a session that its actor owns, checked in the deciding
+commit, and `PROVIDERS` lets no Claude session have one. It is refused before anybody
+looks at its worker. Without a mark every statement, transaction and order stays as it is,
+and no commit is added before a start or a send. Proof at each step: recorded answers of
+old and new code are equal, and `claude-boundary-check` passes without an update.
+Otherwise the work stops and the change is asked for.
+
+**Order of the code.** (1) The refusal of the clean-up. (2) One list of the fields and
+one function per group, still on the main Store. (3) Tables and types, unused. (4) Readers
+that know the place, also those of other domains. (5) Copy, fence, both ways, and a kill
+test at each step. (6) The command. (7) Births. Each is dark until the command runs. New
+code has SQLite only.
 
 #### Clear, fork, Trash and purge
 
