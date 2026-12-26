@@ -139,7 +139,7 @@ fn automatic_after(
 /// rather than unattended replacement, so they must never advertise an
 /// automatic countdown or `on_open` trigger that will not fire.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn offer_auto_schedule(
+fn offer_auto_schedule(
     status: Status,
     opted_in: bool,
     when_idle: bool,

@@ -1,6 +1,4 @@
 //! Decisions over a single session snapshot. No timers, writes or worker calls.
-use std::time::Duration;
-
 use anyhow::{Context as _, Result, ensure};
 use cowboy::session_binding::{Binding, Change, Login, Release, Target};
 use serde::{Deserialize, Serialize};
@@ -8,20 +6,21 @@ use serde_json::Value;
 
 use super::{Action, ActorCall, Now, State, Step, View, Worker};
 use crate::{
-    core::{ProviderUpdateOffer, Status as Shown},
+    core::ProviderUpdateOffer,
     matrix_session_rules::{
         Rules, Status, release,
         reload::{Phase, Rollback},
         session::{Command, Context, Facts, Input, Session},
         stop,
     },
-    server::session_provider_updates::{newer, offer_auto_schedule},
+    server::session_provider_updates::newer,
 };
 
 #[derive(Serialize, Deserialize)]
 struct Pending {
     #[serde(flatten)]
     record: Rollback<Value>,
+    format: u32,
     owner: u64,
     part: u64,
     epoch: String,
@@ -132,14 +131,9 @@ impl View {
         {
             return None;
         }
-        let status = match state.status {
-            Status::Running => Shown::Running,
-            Status::Busy => Shown::Busy,
-            Status::Exited => Shown::Exited,
-            Status::Crashed => Shown::Crashed,
-            Status::Interrupted => Shown::Interrupted,
-            Status::Starting => return None,
-        };
+        if state.status == Status::Starting {
+            return None;
+        }
         let binding = &self.stored.binding;
         let current = target(&binding.release).ok()?;
         let next = target(self.installed().ok()?).ok()?;
@@ -147,24 +141,12 @@ impl View {
             return None;
         }
         let when_idle = binding.update_when_idle == Some(Value::Bool(true));
-        let (automatic_after, on_open) = offer_auto_schedule(
-            status,
-            false,
-            false,
-            false,
-            false,
-            matches!(self.worker, Worker::Idle { .. }),
-            None,
-            Duration::ZERO,
-            Duration::ZERO,
-            false,
-        );
         Some(ProviderUpdateOffer {
             version: next.version.into(),
             digest: next.digest.into(),
             when_idle,
-            automatic_after,
-            on_open,
+            automatic_after: None,
+            on_open: false,
         })
     }
 
@@ -227,6 +209,7 @@ impl View {
             };
             Some(serde_json::to_value(Pending {
                 record,
+                format: super::FORMAT,
                 owner: generation,
                 part: self.part,
                 epoch: self.idle(from)?.into(),
@@ -262,7 +245,8 @@ impl View {
         let pin = target(&binding.release)?;
         let stored = pending.record.stored(pin.version, pin.digest, Some(raw));
         ensure!(
-            stored.same_operation
+            pending.format == super::FORMAT
+                && stored.same_operation
                 && stored.at_target
                 && pending.owner == generation
                 && pending.part == self.part

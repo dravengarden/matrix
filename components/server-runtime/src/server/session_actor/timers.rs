@@ -176,6 +176,7 @@ mod tests {
             owner_username: None,
         });
         SessionActor {
+            releases: None,
             cas: cas.clone(),
             hub: Some(hub),
             started_ms,
