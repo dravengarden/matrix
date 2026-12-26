@@ -50,6 +50,21 @@ fn interaction(row: Row) -> Result<StoredInteraction> {
 const COLUMNS: &str =
     "cmid, revision, node_id, group_key, signature, labels, message, created_at_ms";
 
+// Only a confirmed absence permits recovery. An uncertain click stays pending.
+fn needs_delivery(session: &str, delivered: Result<bool>) -> bool {
+    match delivered {
+        Ok(found) => !found,
+        Err(error) => {
+            tracing::warn!(
+                error = %format_args!("{error:#}"),
+                session,
+                "cannot tell whether a widget decision arrived"
+            );
+            false
+        }
+    }
+}
+
 impl Store {
     /// The widget's decisions, newest first: `active` keeps only those no
     /// update retired (the authoritative decided state, unbounded because at
@@ -232,10 +247,10 @@ impl Store {
                 .await?;
             let mut pending = Vec::new();
             for click in clicks {
-                if self
+                let delivered = self
                     .already_delivered(owner, &click.session, &click.cmid)
-                    .await?
-                {
+                    .await;
+                if !needs_delivery(&click.session, delivered) {
                     continue;
                 }
                 let mut admission = WidgetAdmission::recorded(click.session, click.generation);
@@ -262,18 +277,8 @@ impl Store {
         };
         let mut pending = Vec::with_capacity(rows.len());
         for (session_id, cmid, message, generation) in rows {
-            match self.prompt_echoed(&session_id, &cmid).await {
-                Ok(false) => {}
-                Ok(true) => continue,
-                // It may have arrived, so it stays with its widget.
-                Err(error) => {
-                    tracing::warn!(
-                        error = %format_args!("{error:#}"),
-                        session = %session_id,
-                        "cannot tell whether a widget decision arrived"
-                    );
-                    continue;
-                }
+            if !needs_delivery(&session_id, self.prompt_echoed(&session_id, &cmid).await) {
+                continue;
             }
             // A record without a generation predates it: it was admitted in
             // the generation current now unless a Clear tombstoned its widget,

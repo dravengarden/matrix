@@ -613,6 +613,39 @@ async fn retire_child() -> Result<()> {
 }
 
 #[tokio::test]
+async fn unreadable_transcript_does_not_block_other_home_clicks() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let h = Host::open(dir.path()).await?;
+    h.seed().await?;
+    h.db.execute_batch(
+        r#"
+        INSERT INTO session_widgets VALUES
+            ('b','two','w2',1,2,0,0,'{}',0,1);
+        INSERT INTO session_widget_interactions VALUES
+            ('b','two','second',1,'n','g','s','["ok"]','ok',0,2,0,0);
+        "#,
+    )?;
+    h.take().await?;
+
+    // The older click belongs to a transcript missing from its ledger.
+    h.store.mark_transcript("a", true).await?;
+    assert!(h.store.prompt_echoed("a", "c").await.is_err());
+    let pending = h.store.undelivered_widget_decisions(0).await?;
+    assert_eq!(pending.len(), 1);
+    let (admission, cmid, _) = &pending[0];
+    assert!(admission.movement().is_some());
+    assert_eq!((admission.session_id(), cmid.as_str()), ("b", "second"));
+
+    // Uncertain delivery was neither retried nor settled.
+    h.store.unmark_transcript("a").await?;
+    let pending = h.store.undelivered_widget_decisions(0).await?;
+    assert_eq!(pending.len(), 2);
+    assert_eq!(pending[0].0.session_id(), "a");
+    assert_eq!(pending[0].1, "c");
+    Ok(())
+}
+
+#[tokio::test]
 async fn restart_never_offers_a_click_retired_only_in_home() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let h = Host::open(dir.path()).await?;
