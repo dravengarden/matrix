@@ -433,6 +433,13 @@ fn session(actor: &str) -> Result<&str> {
     id.context("not a session")
 }
 
+/// The message ID, if this session has or had a command or a prompt under it.
+fn ever_used(db: &Connection, session: &str, cmid: &str) -> Result<Option<String>> {
+    let taken = rows::command(db, session, ClientId::Message(cmid))?.is_some()
+        || rows::used(db, session, cmid, Use::Ever)?;
+    Ok(taken.then(|| cmid.to_owned()))
+}
+
 impl RustActor for SessionActor {
     const COMPONENT: &'static str = "session";
     const PREFIX: &'static str = PREFIX;
@@ -481,9 +488,7 @@ impl RustActor for SessionActor {
             }
             if let widgets::Action::Deliver { cmid, .. } = &write.action {
                 // Submit and a saved recovery draft claim the same original ID.
-                let taken = rows::command(db, id, ClientId::Message(cmid))?.is_some()
-                    || rows::used(db, id, cmid, Use::Ever)?;
-                known.messages.extend(taken.then(|| cmid.clone()));
+                known.messages.extend(ever_used(db, id, cmid)?);
                 let record = crate::store::session_widgets::home::interaction(db, id, cmid)?
                     .context("missing widget click")?;
                 known.widget_at = Some(record.created_at_ms);
@@ -496,21 +501,15 @@ impl RustActor for SessionActor {
             brought.look(db, id, &mut known, |from| self.payer(from))?;
         }
         if let ActorInput::Command(Command::Supervise { cmid, .. }) = input {
-            let taken = rows::command(db, id, ClientId::Message(cmid))?.is_some()
-                || rows::used(db, id, cmid, Use::Ever)?;
-            known.messages.extend(taken.then(|| cmid.clone()));
+            known.messages.extend(ever_used(db, id, cmid)?);
         }
         if let Some(cmid) = inbox::wakes_as(id, input) {
-            let taken = rows::command(db, id, ClientId::Message(&cmid))?.is_some()
-                || rows::used(db, id, &cmid, Use::Ever)?;
-            known.messages.extend(taken.then_some(cmid));
+            known.messages.extend(ever_used(db, id, &cmid)?);
         }
         if let Some(command) = inbox::asked(input)? {
             known.work = inbox::Rows::read(db, id, &command)?;
             if let Some(notice) = &inbox::told(&command) {
-                let taken = rows::command(db, id, ClientId::Message(notice))?.is_some()
-                    || rows::used(db, id, notice, Use::Ever)?;
-                known.messages.extend(taken.then(|| notice.clone()));
+                known.messages.extend(ever_used(db, id, notice)?);
             }
         }
         let ActorInput::Command(Command::Decide {
@@ -529,9 +528,7 @@ impl RustActor for SessionActor {
         match rule {
             Rule::AddDraft { new, .. } => {
                 if let Some(cmid) = saved(new) {
-                    let taken = rows::command(db, id, ClientId::Message(cmid))?.is_some()
-                        || rows::used(db, id, cmid, Use::Ever)?;
-                    known.messages.extend(taken.then(|| cmid.to_owned()));
+                    known.messages.extend(ever_used(db, id, cmid)?);
                 }
             }
             Rule::Submit { new, .. }
@@ -548,15 +545,11 @@ impl RustActor for SessionActor {
                 }
             }
             Rule::Steer { operation, .. } | Rule::HoldDelivery { operation } => {
-                let taken = rows::command(db, id, ClientId::Message(operation))?.is_some()
-                    || rows::used(db, id, operation, Use::Ever)?;
-                known.messages.extend(taken.then(|| operation.clone()));
+                known.messages.extend(ever_used(db, id, operation)?);
             }
             Rule::Inherited { new, .. } => {
                 if let Some(cmid) = &new.cmid {
-                    let taken = rows::command(db, id, ClientId::Message(cmid))?.is_some()
-                        || rows::used(db, id, cmid, Use::Ever)?;
-                    known.messages.extend(taken.then(|| cmid.clone()));
+                    known.messages.extend(ever_used(db, id, cmid)?);
                 }
             }
             // The draft's own ID is in the state, which is not at hand here.

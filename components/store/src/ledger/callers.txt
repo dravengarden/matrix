@@ -297,6 +297,7 @@ components/store/src/transcript/tests/purges.rs
 components/store/src/transcript/tests/readers.rs
 components/store/src/transcript/tests/reads.rs
 src/lib.rs
+src/local_operator/unshown.rs
 src/project_placement/home.rs
 src/project_placement/home_tests.rs
 src/project_placement/rehearsal_tests.rs
