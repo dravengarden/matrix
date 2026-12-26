@@ -739,7 +739,7 @@ async fn asked<B: PoolBackend, E: ActorPackExecutor>(
 }
 
 /// Who asks. What names nobody counts as the host's.
-fn source(command: &Command) -> Source {
+pub(super) fn source(command: &Command) -> Source {
     let Command::Decide { rule, .. } = command else {
         return Source::Host;
     };
@@ -815,7 +815,7 @@ pub(super) fn read_projection(
     Ok((view(id, Some(generation), &state), rows))
 }
 
-fn load(state: Option<Value>) -> Result<State> {
+pub(super) fn load(state: Option<Value>) -> Result<State> {
     let state = state.context("the session has no state")?;
     Ok(snapshot::decode::<Session>(&serde_json::to_vec(&state)?)?)
 }
