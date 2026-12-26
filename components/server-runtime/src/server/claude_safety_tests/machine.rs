@@ -440,6 +440,30 @@ impl Machine {
         self.0.lock().event(session, event);
     }
 
+    /// The worker of `session` says `event`, whatever it runs.
+    pub(super) fn tell(&self, session: &str, event: RuntimeEvent) {
+        self.0.lock().event(session, event);
+    }
+
+    /// Nobody asked for this worker of `session`, which runs `turn`.
+    pub(super) fn run_another(&self, session: &str, turn: &str) {
+        let mut state = self.0.lock();
+        let last = &state.workers[session];
+        let worker = Worker {
+            launch: last.launch.clone(),
+            native: last.native.clone(),
+            replaced: last.replaced + 1,
+            turn: Some(turn.into()),
+            ..Worker::default()
+        };
+        state.register(session.to_owned(), worker);
+    }
+
+    /// The turn that the worker of `session` runs.
+    pub(super) fn turn(&self, session: &str) -> Option<String> {
+        self.0.lock().workers[session].turn.clone()
+    }
+
     /// The agent of `session` asks to be woken in a minute.
     pub(super) fn ask_wakeup(&self, session: &str, text: &str) {
         let event = RuntimeEvent::ScheduleWakeup {

@@ -860,9 +860,14 @@ pub fn force_cancel_with_watchdog(state: &AppState, session_id: &str) -> Result<
     state.supervisor.request_cancel_for_recycle(session_id)?;
     let hub = state.hub.clone();
     let supervisor = Arc::clone(&state.supervisor);
+    let store = state.store.clone();
     let session_id = session_id.to_owned();
     tokio::spawn(async move {
         tokio::time::sleep(grace).await;
+        // No other worker could start for the message, and this one still reports.
+        if account_is_off(&hub, store.as_ref(), &session_id).await {
+            return;
+        }
         if !hub.set_status_if_revision(
             &session_id,
             Some(cancelled_revision),
@@ -884,6 +889,28 @@ pub fn force_cancel_with_watchdog(state: &AppState, session_id: &str) -> Result<
         }
     });
     Ok(())
+}
+
+/// Whether the account of `session` is known to be disabled or revoked.
+async fn account_is_off(
+    hub: &crate::core::Hub,
+    store: Option<&crate::store::Store>,
+    session: &str,
+) -> bool {
+    let meta = hub.session_info(session).map(|info| info.meta);
+    let Some(meta) = meta.filter(|meta| !meta.provider_account_id.is_default()) else {
+        return false;
+    };
+    let (Some(store), Some(owner)) = (store, meta.owner_user_id.as_deref()) else {
+        return false;
+    };
+    let accounts = store.provider_accounts(owner).await;
+    accounts.is_ok_and(|registry| {
+        let on = |account: &crate::store::provider_accounts::Account| {
+            account.id == meta.provider_account_id && account.available()
+        };
+        !registry.accounts.iter().any(on)
+    })
 }
 
 /// Build the ACP prompt blocks for a queued message: parse the stored content

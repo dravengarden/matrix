@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use super::prompts::{asked, asleep, say, send_now, turn_of};
 use super::*;
+use crate::core::ACCOUNT_OFF_DETAIL;
 use crate::machine_protocol::PortableCredentialBundle;
 use crate::provider_account::ProviderAccountId;
 use crate::server::agents::tests_support::changed_package;
@@ -276,6 +277,35 @@ async fn off_in_a_turn(dir: &Path, machine: &Machine, case: Case) -> HubControll
     controller
 }
 
+/// The turn goes on like any other once its account is on again.
+#[test]
+fn a_turn_whose_account_is_on_again_ends_as_usual() {
+    for actor in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let (dir, machine) = (directory.path(), Machine::default());
+        with_a_key(dir, &machine);
+        let off = Off::Disabled;
+        process(async {
+            let controller = begun(dir, &machine, Case { actor, off }).await;
+            say(&controller, "one").await;
+            assert!(machine.wait_for(1).await, "{}", controller.explain().await);
+            machine.echo(MOVED, "one", "one");
+            taken(&machine, MOVED).await;
+            say(&controller, "two").await;
+            turn_off(&controller, off).await;
+            machine.say(MOVED, "one", "the answer");
+            nothing_leaves(&machine, 1).await;
+            taken(&machine, MOVED).await;
+            assert!(turn_on(&controller).await);
+            machine.finish(MOVED);
+            assert!(machine.wait_for(2).await, "{}", controller.explain().await);
+            assert_eq!(machine.settled().await.len(), 2, "actor: {actor}");
+            controller.end(End::Release).await;
+        });
+        gone(dir);
+    }
+}
+
 /// This is no proof of the check of the account: the session stays busy, and that alone
 /// holds the prompt back, also over the restarts. Only the last step, where a person asks
 /// for it, needs the check.
@@ -286,10 +316,11 @@ fn a_disabled_account_sends_nothing_when_its_turn_ends() {
         process(async {
             let controller = off_in_a_turn(dir, machine, case).await;
             let seen = kept(&controller, "the worker ended the turn", "two").await;
-            // Nothing of the turn is taken after the switch, also not its end. That is
-            // not wanted, and the case changes with its repair.
-            assert_eq!(seen.status, crate::agent_model::Status::Busy, "{seen:?}");
-            assert!(seen.last.contains("user_message_chunk"), "{seen:?}");
+            assert_eq!(seen.status, crate::agent_model::Status::Interrupted);
+            assert!(seen.last.contains(ACCOUNT_OFF_DETAIL), "{seen:?}");
+            let (log, _) = controller.hub().snapshot(MOVED).unwrap();
+            let said = serde_json::to_string(&log).unwrap();
+            assert_eq!(said.matches("the answer").count(), 1, "{said}");
             story.push(seen);
             controller.end(End::Release).await;
         });
@@ -298,7 +329,6 @@ fn a_disabled_account_sends_nothing_when_its_turn_ends() {
     });
 }
 
-/// What helps a person whose session still shows the turn, without a restart.
 #[test]
 fn a_person_stops_a_turn_of_a_disabled_account() {
     alike(|dir, machine, case| {

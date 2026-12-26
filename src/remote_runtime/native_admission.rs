@@ -15,12 +15,16 @@ impl RemoteRuntime {
 }
 
 mod awaiting_evidence;
+mod off_turn;
 mod portable;
 mod snapshot_epochs;
 mod survivor;
 pub(super) use awaiting_evidence::{
     retain as retain_awaiting_evidence, retry as retry_awaiting_evidence,
 };
+#[cfg(any(test, feature = "test-support"))]
+pub(super) use off_turn::event_for_test;
+use off_turn::snapshot_admission;
 use portable::{admit_portable_snapshot, portable_vault};
 pub(super) use snapshot_epochs::SnapshotAdmission;
 use snapshot_epochs::{
@@ -162,6 +166,7 @@ pub(super) async fn event(
     shared: &Shared,
     session_id: &str,
     worker_epoch: &str,
+    event: &RuntimeEvent,
     call: PortableCall,
     project: impl FnOnce() + Send,
 ) -> EventAdmission {
@@ -224,7 +229,7 @@ pub(super) async fn event(
     }
     let projected = AtomicBool::new(false);
     let missing_worker = AtomicBool::new(false);
-    let outcome = snapshot_admission(shared, &worker, call, || {
+    let outcome = snapshot_admission(shared, &worker, Some(event), call, || {
         // Recheck after the asynchronous DB admission. Drop the cache mutex
         // before invoking `project()` because projection itself updates that
         // cache (`update_snapshot_from_event`).
@@ -269,7 +274,8 @@ pub(super) async fn snapshot(
     }
     super::refused_start::observe(shared, worker);
     let awaiting_evidence = awaiting_evidence::begin(shared, worker);
-    let outcome = snapshot_admission(shared, worker, PortableCall::WorkerSnapshot, project).await;
+    let call = PortableCall::WorkerSnapshot;
+    let outcome = snapshot_admission(shared, worker, None, call, project).await;
     if awaiting_evidence {
         awaiting_evidence::hold(shared, worker);
     }
@@ -446,7 +452,7 @@ async fn recover_restarted_reload_rollback(
     }
 }
 
-async fn snapshot_admission(
+async fn account_admission(
     shared: &Shared,
     worker: &WorkerSnapshot,
     call: PortableCall,
@@ -789,7 +795,7 @@ fn reserve_for_write(
     drop(pending);
     drop(recovery_fences);
     drop(startups);
-    true
+    super::btw::goes(shared, command)
 }
 
 fn send_superseded_or_disconnected(shared: &Shared, expected: Option<(&str, u64)>) -> bool {
@@ -2662,7 +2668,7 @@ mod tests {
         }
         *rt1.shared.native_store.lock() = Some(("hawk".into(), store.clone()));
         assert_eq!(
-            snapshot_admission(&rt1.shared, &worker, PortableCall::Other, || {}).await,
+            snapshot_admission(&rt1.shared, &worker, None, PortableCall::Other, || {}).await,
             EventAdmission::Retryable {
                 transient_store: true
             },
@@ -2981,7 +2987,7 @@ mod tests {
 
         // While SQL still holds 2.0.0, snapshot_admission stays Retryable!
         assert_eq!(
-            snapshot_admission(&rt1.shared, &worker, PortableCall::Other, || {}).await,
+            snapshot_admission(&rt1.shared, &worker, None, PortableCall::Other, || {}).await,
             EventAdmission::Retryable {
                 transient_store: true
             }
@@ -2998,7 +3004,7 @@ mod tests {
         // Next snapshot_admission reconciles Hub directly from SQL and admits!
         let mut projected = false;
         assert_eq!(
-            snapshot_admission(&rt1.shared, &worker, PortableCall::Other, || {
+            snapshot_admission(&rt1.shared, &worker, None, PortableCall::Other, || {
                 projected = true;
             })
             .await,

@@ -202,6 +202,7 @@ pub(super) async fn record_event(
             shared,
             session,
             worker_epoch,
+            event,
             PortableCall::EventObservation,
             || {},
         )

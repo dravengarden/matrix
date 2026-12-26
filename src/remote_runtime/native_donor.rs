@@ -187,7 +187,10 @@ pub(super) fn mark_projected_provider_auth_expired(
     else {
         return;
     };
-    if !crate::provider_behavior::is_provider_auth_required_error(detail) {
+    // The sign-in of an account that is off is nobody's business.
+    if !crate::provider_behavior::is_provider_auth_required_error(detail)
+        || shared.hub.off_turn(session_id).is_some()
+    {
         return;
     }
     let Some(meta) = shared.hub.session_info(session_id).map(|info| info.meta) else {
@@ -357,6 +360,9 @@ pub(super) fn notify_native_auth_expired_for_session(
     explicit_launch: Option<&StartSession>,
     stable_observed_at_ms: Option<i64>,
 ) {
+    if shared.hub.off_turn(session_id).is_some() {
+        return;
+    }
     let Some(notification) = resolve_native_expiry_notification(
         shared,
         session_id,

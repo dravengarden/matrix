@@ -1,4 +1,5 @@
 //! Bound to one broker connection. No declaration, recovery or replay.
+use super::native_admission::SendOutcome;
 use super::{CoreCommand, Ordering, RemoteRuntime, Shared, WorkerSnapshot, WorkerState, mpsc};
 use crate::acp::AgentCommand;
 use crate::runtime_wire::{BTW_PROTOCOL_VERSION, BtwCapabilities, BtwEventPayload};
@@ -14,6 +15,8 @@ const CONNECTION_LOST: &str =
 const UNCERTAIN: &str = "It is uncertain whether this side question was sent, because the \
      connection to the Machine was lost. It is not sent again.";
 const NOT_ADMITTED: &str = "Side questions cannot be checked now.";
+const NO_ACCOUNT: &str =
+    "This side question was not sent, because the account of this session cannot be used now.";
 
 /// How a side question ended, as far as its worker says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -217,9 +220,37 @@ impl Drop for Attached {
     }
 }
 
-/// The last look at `command` before it is written. A question whose worker or
+/// Write `command`. A question goes as every other command does, only while its
+/// account may be used; one that does not go is dropped, and the person hears so.
+pub(super) async fn write<W: tokio::io::AsyncWrite + Unpin + Send>(
+    shared: &Shared,
+    writer: &mut W,
+    command: CoreCommand,
+) -> anyhow::Result<()> {
+    let CoreCommand::BtwAsk { command_id, .. } = &command else {
+        return super::write_broker_frame(writer, &super::Frame::CoreCommand { command }).await;
+    };
+    let id = command_id.clone();
+    if !admit(shared, &command) {
+        return Ok(());
+    }
+    if super::native_admission::send(shared, writer, None, command).await? != SendOutcome::Sent {
+        refuse(shared, &id, NO_ACCOUNT.into());
+    }
+    Ok(())
+}
+
+/// The question `id` is not written.
+fn refuse(shared: &Shared, id: &str, message: String) {
+    let asked = shared.btw.live.lock().pending.remove(id);
+    if let Some(asked) = asked {
+        shared.btw.unsent(&shared.hub, asked, message);
+    }
+}
+
+/// The last look at a question before it is written. One whose worker or
 /// account changed while it waited is dropped, and the person hears so.
-pub(super) fn admit(shared: &Shared, command: CoreCommand) -> Option<CoreCommand> {
+fn admit(shared: &Shared, command: &CoreCommand) -> bool {
     let CoreCommand::BtwAsk {
         session_id,
         worker_epoch,
@@ -227,9 +258,9 @@ pub(super) fn admit(shared: &Shared, command: CoreCommand) -> Option<CoreCommand
         request_id,
         conversation_id,
         ..
-    } = &command
+    } = command
     else {
-        return Some(command);
+        return true;
     };
     let gate = shared.btw.gate.lock().clone();
     let admitted = live_worker(shared, session_id)
@@ -240,23 +271,24 @@ pub(super) fn admit(shared: &Shared, command: CoreCommand) -> Option<CoreCommand
             let gate = gate.ok_or(NOT_ADMITTED)?;
             gate(session_id, request_id, conversation_id)
         });
-    let refused = {
-        let mut live = shared.btw.live.lock();
-        match admitted {
-            Ok(()) => {
-                live.pending.get_mut(command_id)?.kind = Kind::Written;
-                return Some(command);
-            }
-            Err(message) => live
-                .pending
-                .remove(command_id)
-                .map(|asked| (asked, message)),
-        }
-    };
-    if let Some((asked, message)) = refused {
-        shared.btw.unsent(&shared.hub, asked, message);
+    if let Err(message) = admitted {
+        refuse(shared, command_id, message);
+        return false;
     }
-    None
+    shared.btw.live.lock().pending.contains_key(command_id)
+}
+
+/// [`admit`] with nothing between it and the write.
+pub(super) fn goes(shared: &Shared, command: &CoreCommand) -> bool {
+    if !admit(shared, command) {
+        return false;
+    }
+    if let CoreCommand::BtwAsk { command_id, .. } = command
+        && let Some(asked) = shared.btw.live.lock().pending.get_mut(command_id)
+    {
+        asked.kind = Kind::Written;
+    }
+    true
 }
 
 fn live_worker(shared: &Shared, session: &str) -> Option<WorkerSnapshot> {
@@ -522,7 +554,7 @@ mod tests {
             question: "why?".into(),
             history: vec![],
         };
-        assert!(admit(shared, queued).is_none());
+        assert!(!goes(shared, &queued));
         assert!(matches!(
             events.try_recv().unwrap().outbound(),
             Outbound::BtwEvent { event: BtwEventPayload::Error { message }, .. }
@@ -744,15 +776,15 @@ mod tests {
         let mut btw = Attached::new(&runtime.shared);
         // Nothing goes out unchecked.
         ask("0");
-        assert!(admit(shared, btw.next().await.unwrap()).is_none());
+        assert!(!goes(shared, &btw.next().await.unwrap()));
         assert_eq!(told().as_deref(), Some(NOT_ADMITTED));
         runtime.set_btw_controls(Arc::new(|_, _, _| Ok(())), listener);
         ask("1");
-        assert!(admit(shared, btw.next().await.unwrap()).is_some());
+        assert!(goes(shared, &btw.next().await.unwrap()));
         assert!(told().is_none() && endings.lock().is_empty());
         ask("2");
         (shared.workers.lock().get_mut("s").unwrap()).worker_epoch = "epoch-2".into();
-        assert!(admit(shared, btw.next().await.unwrap()).is_none());
+        assert!(!goes(shared, &btw.next().await.unwrap()));
         assert_eq!(told().as_deref(), Some(NOT_RUNNING));
         // The connection ends: only what was not written is over.
         ask("3");

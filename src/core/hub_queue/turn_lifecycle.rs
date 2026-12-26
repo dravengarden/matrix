@@ -257,6 +257,9 @@ impl Hub {
     /// not hide a restart-interruption that just recorded the lost prompt, nor
     /// free the slot of a turn whose end may still be repeated.
     pub fn project_runtime_status(&self, session_id: &str, status: Status, detail: Option<String>) {
+        if self.stays_off(session_id, status) {
+            return;
+        }
         let revision = self.status_revision(session_id);
         if status == Status::Running
             && (revision.is_some_and(|(status, _)| status == Status::Interrupted)
@@ -285,7 +288,7 @@ impl Hub {
         status: Status,
         detail: Option<String>,
     ) {
-        if status == Status::Running {
+        if status == Status::Running || self.stays_off(session_id, status) {
             self.project_runtime_status(session_id, status, detail);
         } else {
             self.set_status(session_id, status, detail);

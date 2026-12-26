@@ -37,6 +37,15 @@ test("clean exits stay out of the transcript", () => {
   );
 });
 
+test("an interruption by the account says so", () => {
+  const off = "the account of this session is switched off; what waits in its queue stays there";
+  const label = (detail: string | null) =>
+    transcriptLifecycleLabel("interrupted", detail, (text) => text);
+  assert(label(off)?.startsWith("The account of this session is switched off."));
+  assertEquals(label(null), "Last turn was interrupted before it finished");
+  assertEquals(label("another reason"), "Last turn was interrupted before it finished");
+});
+
 test("conversation skeletons mix assistant lines and user bubbles", () => {
   assert(CONVERSATION_SKELETON_TURNS.length >= 10);
   assert(CONVERSATION_SKELETON_TURNS.some((turn) => turn.mine));

@@ -17,11 +17,13 @@ pub(super) const MACHINE: &str = "hawk";
 const LOGIN: &str = "claude-safety-login";
 const LOGIN_AGAIN: &str = "claude-safety-login-again";
 const LOGIN_TO_CODEX: &str = "codex-safety-login";
+const LOGIN_TO_ANTIGRAVITY: &str = "antigravity-safety-login";
 
 /// The Provider, how one signs in, and who knows the identity.
 type Kind = (&'static str, &'static str, &'static str);
 const CLAUDE: Kind = ("claude-code", "claude-subscription", "claude-ai");
 const CODEX: Kind = ("codex", "chatgpt-subscription", "chatgpt");
+const ANTIGRAVITY: Kind = ("antigravity", "google-account", "google");
 
 /// The version, digest and login contract that a Provider had at the sign-in.
 type Release = (String, String, String);
@@ -74,18 +76,20 @@ async fn enroll_and_sign_in(
 
 /// The same for an account of Codex, once this Machine has the one of Claude.
 pub(super) async fn sign_in_to_codex(store: &Store) -> NativeProfileReceipt {
+    sign_in_beside(store, (LOGIN_TO_CODEX, CODEX)).await
+}
+
+/// The same for one of Antigravity, which the Service has yet to admit.
+pub(super) async fn sign_in_to_antigravity(store: &Store) -> NativeProfileReceipt {
+    sign_in_beside(store, (LOGIN_TO_ANTIGRAVITY, ANTIGRAVITY)).await
+}
+
+async fn sign_in_beside(store: &Store, login: (&'static str, Kind)) -> NativeProfileReceipt {
     let revision = store.provider_accounts(OWNER_ID).await.unwrap().revision;
-    let account = create(store, "codex", revision).await;
+    let account = create(store, login.1.0, revision).await;
     let recipient = store.machine_encryption_public_key(MACHINE).await.unwrap();
-    let login = (LOGIN_TO_CODEX, CODEX);
-    let login = begin(
-        store,
-        login,
-        unknown_release(),
-        account,
-        &recipient.unwrap(),
-    )
-    .await;
+    let recipient = recipient.unwrap();
+    let login = begin(store, login, unknown_release(), account, &recipient).await;
     let profile = login.completion.profile.clone();
     finish(store, login).await;
     profile

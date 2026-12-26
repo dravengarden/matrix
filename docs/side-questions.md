@@ -64,6 +64,9 @@ A Claude account also has a time limit, however its questions ended:
 A person who reads the answers stays below this. Other Providers have no time
 limit.
 
+A question goes to the worker only while the account of its session may be used,
+as every other command does, for every Provider.
+
 A question can wait in the Controller until the connection writes it. Right
 before that, the worker, the uninstall fence, the session's account and its
 checks above are looked at again. A question that fails there, or whose connection ends first, is

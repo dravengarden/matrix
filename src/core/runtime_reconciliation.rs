@@ -18,6 +18,8 @@ use crate::runtime_wire::WorkerState;
 
 mod absent_turns;
 pub use absent_turns::{ABSENT_WORKER_DETAIL, BusySession};
+mod off_turns;
+pub use off_turns::{ACCOUNT_OFF_DETAIL, OffTurn};
 
 fn stop_asked_key(session_id: &str) -> String {
     format!(
@@ -56,6 +58,7 @@ pub(super) struct Restored {
     /// Held while a turn is judged: from the look at it to the row about it, and
     /// while its wait begins or its end arrives.
     judging: Mutex<()>,
+    off_turns: Mutex<HashMap<String, OffTurn>>,
 }
 
 type Decided = Outcome<restart::State, restart::Event, restart::Effect>;

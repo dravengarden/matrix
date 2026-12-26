@@ -9,10 +9,10 @@ use crate::{
     store::account_controls::{StateChange, test_home},
 };
 
-const OWNER: &str = "0123456789abcdef0123456789abcdef";
-const MACHINE: &str = "ovh";
+pub(super) const OWNER: &str = "0123456789abcdef0123456789abcdef";
+pub(super) const MACHINE: &str = "ovh";
 
-async fn store(root: &std::path::Path) -> Store {
+pub(super) async fn store(root: &std::path::Path) -> Store {
     let url = format!("sqlite://{}", root.join("db.sqlite3").display());
     let store = Store::connect(&url, root.join("artifacts")).await.unwrap();
     store.migrate().await.unwrap();
@@ -44,7 +44,7 @@ async fn store(root: &std::path::Path) -> Store {
     store
 }
 
-async fn create(store: &Store, revision: i64, label: &str) -> ProviderAccountId {
+pub(super) async fn create(store: &Store, revision: i64, label: &str) -> ProviderAccountId {
     let input = Mutation {
         expected_revision: revision,
         change: Change::Create {

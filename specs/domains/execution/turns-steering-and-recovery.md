@@ -109,6 +109,15 @@ interruption: an automatic prompt that came back undelivered waits for a person,
 also one that waited for its execution Machine, and after another restart. A turn
 that finishes before the stop reaches it lets the queue go on, as without a restart.
 
+An account that is disabled or revoked while a turn runs does not take the rest of
+that turn away. What the turn reports is recorded until it ends or its worker is
+gone, bound to its session, worker epoch and turn ID, also after a restart and after
+the revocation is complete. Nothing is sent because of it. The session is then
+Interrupted with the account as the reason, and its queue waits for a person. Reports
+of any other turn, worker or session are refused. A revocation never waits for them.
+A message that a person sends now may stop such a turn, but its worker is not replaced
+when it does not stop.
+
 In a running Controller, a turn whose Machine is connected and reports no worker
 for it is over after 60 seconds of unbroken connection and absence. The session is
 Interrupted with a reason of its own, and everything in its queue waits for a
@@ -120,6 +129,8 @@ interruption. A managed call whose child lost its worker fails once; what comes
 later does not reopen it.
 
 Source: `src/remote_runtime/turn_end.rs`, `src/core/runtime_reconciliation.rs`,
+`src/core/runtime_reconciliation/off_turns.rs`,
+`src/remote_runtime/native_admission/off_turn.rs`,
 `src/core/runtime_reconciliation/absent_turns.rs`, `src/remote_runtime/absent_worker.rs`,
 `src/acp_prompt_finish.rs`.
 
@@ -136,6 +147,13 @@ Source: `src/remote_runtime/turn_end.rs`, `src/core/runtime_reconciliation.rs`,
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/interrupted.rs::a_stop_that_is_answered_late_still_waits_for_a_person`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/interrupted.rs::a_turn_that_finishes_despite_a_stop_lets_the_queue_go_on`
 - Verified-by: `test:components/session-rules/tests/session.rs::a_normal_end_after_a_stop_lets_the_queue_go_on_as_without_a_restart`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/account_off.rs::what_a_running_turn_reports_is_kept_and_nothing_leaves`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/account_off.rs::another_controller_goes_on_with_what_the_turn_reports`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/account_off.rs::a_worker_that_is_gone_ends_the_turn_for_this_reason`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/account_off.rs::nothing_of_another_turn_or_worker_comes_in`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/account_off.rs::a_person_stops_the_turn`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/account_off.rs::an_account_that_is_off_sends_nothing_that_is_asked_for`
+- Verified-by: `test:components/store/src/store/provider_accounts/portable/off_tests.rs::only_the_bound_session_of_an_account_that_is_off_is_admitted`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/without_worker.rs::a_turn_without_a_worker_is_over_after_a_while_and_what_waits_stays`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/without_worker.rs::a_late_worker_has_its_turn_again_and_its_end_goes_on`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/without_worker.rs::a_stop_without_a_worker_ends_the_turn_at_once_and_sends_nothing`

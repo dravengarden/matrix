@@ -4272,7 +4272,9 @@ mod compaction_usage_tests;
 mod session_meta_wire_tests;
 
 pub(crate) use runtime_reconciliation::normal_turn_completion;
-pub use runtime_reconciliation::{ABSENT_WORKER_DETAIL, BusySession, REPEAT_LIMIT, RESTART_DETAIL};
+pub use runtime_reconciliation::{
+    ABSENT_WORKER_DETAIL, ACCOUNT_OFF_DETAIL, BusySession, OffTurn, REPEAT_LIMIT, RESTART_DETAIL,
+};
 #[cfg(test)]
 pub(crate) use {dispatch_wait::*, runtime_reconciliation::BEFORE_THE_ROW};
 

@@ -431,7 +431,11 @@ fn project_admitted_worker_event(
     } else if !resetting && snapshot::admits_event(shared, session_id, worker_epoch, event) {
         *record_diagnostics = true;
         commit_cache_observation(shared, key, event, prepared.cache_attempt);
-        let auto_permission = snapshot::codex_full_access_permission(shared, session_id, event);
+        // Nobody answers for an account that is off.
+        let answers = shared.hub.off_turn(session_id).is_none();
+        let auto_permission = answers
+            .then(|| snapshot::codex_full_access_permission(shared, session_id, event))
+            .flatten();
         let is_config_options = matches!(event, RuntimeEvent::ConfigOptions { .. });
         notice_recovery::resolve_steering_update(shared, session_id, event);
         update_snapshot_from_event(shared, session_id, runtime_seq, event);
@@ -650,6 +654,7 @@ async fn record_before_projection(
             shared,
             &key.0,
             &key.1,
+            event,
             PortableCall::EventObservation,
             || {},
         )
@@ -727,6 +732,7 @@ async fn try_handle_new_worker_event(
         shared,
         &key.0,
         &key.1,
+        event,
         PortableCall::EventProjection,
         || {
             // Re-check inside `projection_fence` in case a superseded runtime
@@ -879,6 +885,7 @@ async fn prepare_admitted_worker_images(
             shared,
             &key.0,
             &key.1,
+            event,
             PortableCall::EventObservation,
             || {},
         )
@@ -896,7 +903,9 @@ async fn prepare_admitted_worker_images(
             }
         }
     }
-    shared.hub.prepare_worker_images(&key.0, update).await?;
+    if let RuntimeEvent::Update { update, .. } = event {
+        shared.hub.prepare_worker_images(&key.0, update).await?;
+    }
     Ok(None)
 }
 

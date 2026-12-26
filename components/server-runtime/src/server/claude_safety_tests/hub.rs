@@ -240,8 +240,8 @@ impl HubController {
             SERVICE,
             Some(&url),
             Some(shutdown.clone()),
-            // Claude runs only on the Machine it is pinned to.
-            &[format!("claude-code={MACHINE}")],
+            // These run only on the Machine they are pinned to.
+            &["claude-code", "antigravity"].map(|one| format!("{one}={MACHINE}")),
             // An existing catalog also means the database has its owner already.
             restarted.then_some(directory),
         )

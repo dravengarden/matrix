@@ -144,6 +144,17 @@ impl InFlightPrompts {
         Some(entry)
     }
 
+    pub(super) fn is_sent(&self, session: &str, turn: &str) -> bool {
+        (self.entries.values()).any(|entry| entry.session_id == session && entry.turn_id == turn)
+    }
+
+    /// The turn of the newest prompt that no worker has ended or returned.
+    pub(super) fn sent_turn(&self, session: &str) -> Option<String> {
+        let entries = (self.order.iter().rev()).filter_map(|id| self.entries.get(id));
+        let mut its = entries.filter(|entry| entry.session_id == session);
+        its.next().map(|entry| entry.turn_id.clone())
+    }
+
     pub(super) fn turn_cmid(&self, command: &str, session: &str, turn: &str) -> Option<String> {
         let entry = self.entries.get(command)?;
         if entry.session_id != session || entry.turn_id != turn {
@@ -1007,6 +1018,11 @@ pub(super) fn project_turn_ended(
             crate::core::Status::Crashed,
             Some(crate::core::MODEL_REFUSAL_DETAIL.to_owned()),
         );
+    }
+    if hub.off_turn(session_id).is_some() {
+        hub.stop_for_account(session_id);
+        hub.end_turn(session_id, Some(turn_id), false);
+        return;
     }
     let normal = crate::core::normal_turn_completion(stop_reason);
     if !refused {

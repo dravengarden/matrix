@@ -57,7 +57,8 @@ async fn sqlite_existing(
     meta: &crate::model::SessionMeta,
     owner: &str,
     origin: &'static str,
-    serves: &(dyn Fn(&Account) -> bool + Sync),
+    // None: the account must be off.
+    serves: Option<&(dyn Fn(&Account) -> bool + Sync)>,
     action: BoxedAsyncAction<'_>,
 ) -> Result<()> {
     let mut retry = false;
@@ -74,13 +75,19 @@ async fn sqlite_existing(
         .bind(meta.provider_auth_generation.map(i64::try_from).transpose()?).fetch_optional(&mut *tx).await?;
         let (value, bound) = row.ok_or_else(|| anyhow::anyhow!("account_unavailable"))?;
         let registry: Registry = serde_json::from_str(&value)?;
-        ensure!(
-            registry
-                .accounts
-                .iter()
-                .any(|a| a.id == meta.provider_account_id && a.available() && serves(a)),
-            "account_unavailable"
-        );
+        match serves {
+            Some(serves) => ensure!(
+                registry
+                    .accounts
+                    .iter()
+                    .any(|a| a.id == meta.provider_account_id && a.available() && serves(a)),
+                "account_unavailable"
+            ),
+            None => ensure!(
+                is_off(&registry, &meta.provider_account_id),
+                "account_available"
+            ),
+        }
         ensure!(bound, "portable_session_binding_changed");
         if !retry && !promote_snapshot(&mut tx, origin).await? {
             sql::rollback(tx).await?;
@@ -91,6 +98,11 @@ async fn sqlite_existing(
         sql::commit(tx).await?;
         return Ok(());
     }
+}
+
+/// Whether `account` is disabled, being revoked or gone.
+fn is_off(registry: &Registry, account: &ProviderAccountId) -> bool {
+    !(registry.accounts.iter()).any(|a| &a.id == account && a.available())
 }
 
 /// Lock the owner and load a portable revocation still in progress.
@@ -196,6 +208,9 @@ pub enum Use<'a> {
     ),
     /// Lock an exact persisted binding for a bounded write or projection.
     Existing(&'a crate::model::SessionMeta),
+    /// The same binding while the account is off, to record what a turn of it still
+    /// reports. It says nothing about a credential and is never enough to send.
+    Off(&'a crate::model::SessionMeta),
     /// Admit one bounded usage query or reset dispatch: the account stays
     /// available and unrevoked until the dispatch is enqueued.
     Observe,
@@ -326,7 +341,11 @@ impl Store {
         action: BoxedAsyncAction<'a>,
     ) -> Result<()> {
         ensure!(!account.is_default(), "named_account_required");
-        if let Use::Insert(m) | Use::InsertWithEnrollment(m, _, _) | Use::Existing(m) = &usage {
+        if let Use::Insert(m)
+        | Use::InsertWithEnrollment(m, _, _)
+        | Use::Existing(m)
+        | Use::Off(m) = &usage
+        {
             ensure!(
                 m.owner_user_id.as_deref() == Some(owner)
                     && &m.provider_account_id == account
@@ -338,7 +357,10 @@ impl Store {
             );
         }
         if let (StorageBackend::Sqlite(db), Use::Existing(meta)) = (&self.backend, &usage) {
-            return sqlite_existing(&db.pool, meta, owner, origin, serves, action).await;
+            return sqlite_existing(&db.pool, meta, owner, origin, Some(serves), action).await;
+        }
+        if let (StorageBackend::Sqlite(db), Use::Off(meta)) = (&self.backend, &usage) {
+            return sqlite_existing(&db.pool, meta, owner, origin, None, action).await;
         }
         match &usage {
             Use::Commit => self
@@ -360,6 +382,7 @@ impl Store {
             Use::Insert(_)
             | Use::InsertWithEnrollment(_, _, _)
             | Use::Existing(_)
+            | Use::Off(_)
             | Use::Observe => {}
         }
         let holds = match &usage {
@@ -375,7 +398,12 @@ impl Store {
                 .bind(owner).fetch_one(&mut *tx).await?;
             let registry: Registry = serde_json::from_str(&value)?;
             let index = registry.accounts.iter().position(|a| &a.id == account && a.available() && serves(a));
-            let index = index.ok_or_else(|| anyhow::anyhow!("account_unavailable"))?;
+            let admitted = match usage {
+                Use::Off(_) => is_off(&registry, account),
+                _ => index.is_some(),
+            };
+            ensure!(admitted, "account_unavailable");
+            let index = index.unwrap_or_default();
             match usage {
                 Use::Commit | Use::SignIn(_) => {
                     // Marked (and bound) durably by `mark_portable` before this
@@ -402,7 +430,7 @@ impl Store {
                 Use::Observe => {
                     observe_account_admitted!(holds, tx, account, &registry.accounts[index].provider_id);
                 }
-                Use::Existing(m) => {
+                Use::Existing(m) | Use::Off(m) => {
                     let row = sql::query("UPDATE sessions SET id=id WHERE id=$1 AND COALESCE(owner_user_id,CASE WHEN required_policy_schema=1 THEN 'local' END)=$2 AND provider_account_id=$3 AND machine_id=$4 AND provider=$5 AND provider_version=$6 AND provider_generation_digest=$7 AND provider_auth_generation=$8")
                         .bind(&m.id).bind(owner).bind(account.as_str()).bind(&m.machine_id).bind(&m.provider)
                         .bind(&m.provider_version).bind(&m.provider_generation_digest)
@@ -573,6 +601,8 @@ impl Store {
 
 mod sign_in;
 pub use sign_in::SignInLogin;
+#[cfg(test)]
+mod off_tests;
 #[cfg(test)]
 mod sign_in_tests;
 #[cfg(test)]

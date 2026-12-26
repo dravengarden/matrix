@@ -38,6 +38,10 @@ export function shouldPaintTranscriptLifecycle(status: Status): boolean {
   return status === "crashed" || status === "interrupted";
 }
 
+/** `ACCOUNT_OFF_DETAIL` of the Controller. */
+const ACCOUNT_OFF_DETAIL =
+  "the account of this session is switched off; what waits in its queue stays there";
+
 export function transcriptLifecycleLabel(
   status: Status,
   detail: string | null,
@@ -45,6 +49,9 @@ export function transcriptLifecycleLabel(
 ): string | null {
   if (status === "crashed") {
     return detail ? prettifyDetail(detail) : "Agent stopped unexpectedly";
+  }
+  if (status === "interrupted" && detail === ACCOUNT_OFF_DETAIL) {
+    return "The account of this session is switched off. What waits in its queue stays there.";
   }
   if (status === "interrupted") {
     return "Last turn was interrupted before it finished";

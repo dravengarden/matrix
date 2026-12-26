@@ -1187,17 +1187,8 @@ impl RemoteRuntime {
                 .insert(worker.session_id.clone(), worker.clone());
         }
         let projected = AtomicBool::new(false);
-        let admitted = native_admission::event(
-            &self.shared,
-            &worker.session_id,
-            epoch,
-            crate::store::provider_accounts::portable::PortableCall::Other,
-            || {
-                projected.store(true, Ordering::Release);
-            },
-        )
-        .await
-            == native_admission::EventAdmission::Admitted;
+        let project = || projected.store(true, Ordering::Release);
+        let admitted = native_admission::event_for_test(&self.shared, worker, epoch, project).await;
         assert_eq!(admitted, projected.load(Ordering::Acquire));
         admitted
     }
@@ -2148,10 +2139,8 @@ async fn connected(
             Some(command) = btw.next() => {
                 // What was withheld may refuse the account.
                 pump_observation::observe_phase!(pump, "drain_ready_ingress", inventory::drain_ready_ingress(shared, &mut writer))?;
-                if !shared.shutdown.load(Ordering::Acquire)
-                    && let Some(command) = btw::admit(shared, command)
-                {
-                    write_broker_frame(&mut writer, &Frame::CoreCommand { command }).await?;
+                if !shared.shutdown.load(Ordering::Acquire) {
+                    btw::write(shared, &mut writer, command).await?;
                 }
             }
             Some(taken) = handoffs.next() => {
