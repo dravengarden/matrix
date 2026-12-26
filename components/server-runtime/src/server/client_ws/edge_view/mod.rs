@@ -65,6 +65,7 @@ pub(in crate::server) struct View {
     events: broadcast::Receiver<Arc<FanoutFrame>>,
     pending: Vec<String>,
     lagged: bool,
+    global_retry: Option<std::time::Duration>,
     current: Option<(Position, Snapshot)>,
     history: VecDeque<(Position, Vec<Arc<Outbound>>)>,
 }
@@ -89,6 +90,7 @@ impl View {
             deltas,
             pending: Vec::new(),
             lagged: false,
+            global_retry: None,
             current: None,
             history: VecDeque::new(),
         }
@@ -133,6 +135,16 @@ impl View {
     }
 
     pub async fn changed(&mut self) -> Result<()> {
+        match self.global_retry {
+            None => self.wait_for_change().await,
+            Some(delay) if delay.is_zero() => Ok(()),
+            Some(delay) => tokio::time::timeout(delay, self.wait_for_change())
+                .await
+                .unwrap_or(Ok(())),
+        }
+    }
+
+    async fn wait_for_change(&mut self) -> Result<()> {
         while !self.lagged && self.pending.is_empty() {
             tokio::select! {
                 result = self.commits.changed() => return Ok(result?),
@@ -146,20 +158,25 @@ impl View {
         Ok(())
     }
 
-    fn drain(&mut self) {
+    // Global inputs can predate these buffered publications, including on
+    // the first read when there is no installed projection yet.
+    fn drain(&mut self) -> bool {
+        let mut raced = false;
         // Bound work to what was waiting when this read began.
         for _ in 0..self.events.len() {
             match self.events.try_recv() {
                 Ok(frame) => {
+                    raced |= frame.sessions_seq().is_some() || global::wake(frame.outbound());
                     self.observe(&frame);
                 }
                 Err(broadcast::error::TryRecvError::Lagged(_)) => {
                     self.reset();
-                    break;
+                    return true;
                 }
                 Err(_) => break,
             }
         }
+        raced
     }
 
     /// A failed read or projection leaves the prior position untouched.
@@ -170,15 +187,19 @@ impl View {
         principal: &ProductPrincipal,
         after: Option<Position>,
     ) -> Result<Batch> {
-        let next = self.capture(principal).await?;
+        ensure!(principal == &self.principal, "client identity changed");
+        self.drain();
+        let next = self.capture().await?;
         self.publish(next, after)
     }
 
-    async fn capture(&mut self, principal: &ProductPrincipal) -> Result<Snapshot> {
-        ensure!(principal == &self.principal, "client identity changed");
-        self.drain();
+    async fn capture(&self) -> Result<Snapshot> {
         let (ledger, hub) = (self.ledger.clone(), self.hub.clone());
-        let (scope, person, open) = (self.scope.clone(), principal.clone(), self.open.clone());
+        let (scope, person, open) = (
+            self.scope.clone(),
+            self.principal.clone(),
+            self.open.clone(),
+        );
         tokio::task::spawn_blocking(move || {
             Snapshot::read(&ledger, &hub, &scope, &person, open.as_deref())
         })

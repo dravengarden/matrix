@@ -2,8 +2,9 @@
 //! Each publishing domain supplies its version with its complete snapshot.
 use std::collections::BTreeMap;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use serde_json::Value;
+use std::time::Duration;
 
 use super::{Batch, Outbound, Position, ProductPrincipal, View};
 use crate::{core::SessionAttention, machine_protocol::MachineSummary, store::Store};
@@ -70,8 +71,10 @@ impl Public {
     }
 }
 
+#[derive(Clone)]
 struct Session {
     owner: Option<String>,
+    provider: String,
     pending: Option<Pending>,
     review: Outbound,
 }
@@ -96,55 +99,73 @@ impl View {
     ) -> Result<Batch> {
         ensure!(principal == &self.principal, "client identity changed");
         use matrix_server_auth::server::principal_can_see_session_meta;
+        // The caller already took public and notices. A frame drained here
+        // may be newer. Keep a wakeup through errors and cancellation too.
+        let previous = self.global_retry.replace(Duration::ZERO);
         ensure!(self.scope == notices.scope, "wrong publication scope");
+        let raced = self.drain();
         let documents = store.committed_reviews().await?;
-        let mut next = self.capture(principal).await?;
+        let mut next = self.capture().await?;
         ensure!(
             next.receipt == notices.receipt,
             "publication and ledger differ"
         );
+        let prior = self
+            .current
+            .as_ref()
+            .and_then(|(_, snapshot)| snapshot.global.as_ref());
         let mut sessions = BTreeMap::new();
+        let mut waiting = false;
         for (id, owner, value) in documents {
             let Some(meta) = self.hub.session_row(&id) else {
                 continue;
             };
-            if !principal_can_see_session_meta(principal, &meta) {
+            if !principal_can_see_session_meta(principal, &meta)
+                || meta.owner_user_id != owner
+                || self.hub.is_left_out(&id)
+            {
                 continue;
             }
-            ensure!(meta.owner_user_id == owner, "session owner changed");
-            let review = self
-                .hub
-                .committed_review(&id, value)
-                .context("review not committed")?;
             let pending = notices.pending.get(&id);
-            if let Some(pending) = pending {
-                ensure!(
-                    pending.owner == owner && pending.provider == meta.provider,
-                    "pending inputs belong to another session identity"
-                );
+            if pending.is_some_and(|p| p.owner != owner || p.provider != meta.provider) {
+                continue;
             }
+            let Some(review) = self.hub.committed_review(&id, &value) else {
+                // The Hub can run ahead of SQLite. Keep only a previously
+                // verified publication for the same visible identity.
+                waiting = true;
+                if let Some(old) = prior.and_then(|p| p.sessions.get(&id))
+                    && old.owner == owner
+                    && old.provider == meta.provider
+                {
+                    sessions.insert(id, old.clone());
+                }
+                continue;
+            };
             sessions.insert(
                 id,
                 Session {
                     owner,
+                    provider: meta.provider,
                     pending: pending.cloned(),
                     review,
                 },
             );
         }
-        // The authenticated snapshot is complete. A request seen only by
-        // the live worker cannot advance the edge ahead of the commit.
         for meta in &mut next.list {
-            let session = sessions
+            // Left-out rows and not-yet-inserted sessions still have a place
+            // in the list. Never fall back to live, uncommitted attention.
+            let session = sessions.get(&meta.id);
+            if session.is_some_and(|s| s.owner != meta.owner_user_id || s.provider != meta.provider)
+            {
+                sessions.remove(&meta.id);
+            }
+            if !sessions.contains_key(&meta.id) && !self.hub.is_left_out(&meta.id) {
+                waiting = true;
+            }
+            meta.attention = sessions
                 .get(&meta.id)
-                .context("missing committed session")?;
-            ensure!(
-                meta.owner_user_id == session.owner,
-                "session audience changed"
-            );
-            meta.attention = session
-                .pending
-                .as_ref()
+                .and_then(|s| s.pending.as_ref())
                 .map(|p| p.attention.clone())
                 .unwrap_or_default();
         }
@@ -158,7 +179,20 @@ impl View {
             settings: notices.settings,
             sessions,
         });
-        self.publish(next, after)
+        let batch = self.publish(next, after)?;
+        // Review writes can finish silently. Back off when a write never
+        // arrives, while still waking immediately on unrelated publications.
+        self.global_retry = if raced {
+            Some(Duration::ZERO)
+        } else if waiting {
+            Some(
+                (previous.unwrap_or_default() * 2)
+                    .clamp(Duration::from_millis(100), Duration::from_secs(30)),
+            )
+        } else {
+            None
+        };
+        Ok(batch)
     }
 }
 
@@ -167,7 +201,7 @@ impl Projection {
         prior.sessions.iter().all(|(id, old)| {
             self.sessions
                 .get(id)
-                .is_some_and(|now| now.owner == old.owner)
+                .is_some_and(|now| now.owner == old.owner && now.provider == old.provider)
         })
     }
 
@@ -203,7 +237,7 @@ impl Projection {
             let Some(before) = old.sessions.get(id) else {
                 continue;
             };
-            if before.owner != session.owner {
+            if before.owner != session.owner || before.provider != session.provider {
                 continue;
             }
             ensure!(

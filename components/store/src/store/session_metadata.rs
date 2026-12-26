@@ -147,16 +147,15 @@ impl Store {
     /// Mobile review documents and their owners in one committed SQLite snapshot.
     ///
     /// # Errors
-    /// Returns an error outside SQLite or if a document cannot be read.
-    pub async fn committed_reviews(
-        &self,
-    ) -> Result<Vec<(String, Option<String>, serde_json::Value)>> {
+    /// Returns an error outside SQLite or if the query fails. Return raw bytes
+    /// so a single invalid document cannot abort decoding the other rows.
+    pub async fn committed_reviews(&self) -> Result<Vec<(String, Option<String>, Vec<u8>)>> {
         let StorageBackend::Sqlite(db) = &self.backend else {
             anyhow::bail!("edge review reader requires SQLite");
         };
         Ok(sql::query_as(
             "SELECT id, COALESCE(owner_user_id, CASE WHEN required_policy_schema=1
-             THEN 'local' END), mobile_review_state FROM sessions WHERE deleted_at_ms IS NULL",
+             THEN 'local' END), CAST(mobile_review_state AS BLOB) FROM sessions WHERE deleted_at_ms IS NULL",
         )
         .fetch_all(&db.pool)
         .await?)
