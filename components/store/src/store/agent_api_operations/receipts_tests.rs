@@ -264,6 +264,8 @@ fn the_statements_on_receipts_are_in_known_files() {
             "rehearsal_tests.rs",
             // A test of those marks.
             "restored.rs",
+            // Session purge reads only the outbox move mark to remove retained route receipts.
+            "sqlite.rs",
             // A start of the server that finds the mark of an open move.
             "startup.rs",
             // A test that changes the note of the library's move.
