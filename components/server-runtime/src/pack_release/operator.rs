@@ -98,9 +98,18 @@ impl Profile {
     pub(crate) fn operate(&self, action: &str, expected: Option<u64>) -> Result<Value> {
         ensure!(crate::local_operator::uid() == 0, "root operator required");
         #[cfg(not(test))]
-        for path in [isolation::SANDBOX, isolation::LIBRARIES] {
+        for path in [
+            isolation::SANDBOX,
+            isolation::LIBRARIES,
+            isolation::PUBLIC_ROOTS,
+        ] {
             require_root_path(Path::new(path))?;
         }
+        #[cfg(not(test))]
+        ensure!(
+            Path::new(isolation::PUBLIC_ROOTS).is_file(),
+            "missing public trust bundle"
+        );
         self.check_paths(action != "init")?;
         self.command(action, expected, std::io::stdin())
     }

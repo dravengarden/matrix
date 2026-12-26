@@ -1,5 +1,12 @@
 //! Start the checker without a host filesystem, credentials or host network.
+use matrix_codeact_runtime::supervisor::CA_BUNDLE;
 use std::{path::Path, process::Command};
+
+// Workerd loads public trust roots at startup even on a loopback-only network.
+#[cfg(not(test))]
+pub(super) const PUBLIC_ROOTS: &str = "/opt/matrix-views/ca-bundle.crt";
+#[cfg(test)]
+const PUBLIC_ROOTS: &str = CA_BUNDLE;
 
 #[cfg(not(test))]
 pub(super) const SANDBOX: &str = "/opt/matrix-views/bin/bwrap";
@@ -42,6 +49,9 @@ pub(crate) fn launch(worker: &Path, checker: &Path, root: bool) -> Command {
             "--ro-bind",
             LIBRARIES,
             "/nix/store",
+            "--ro-bind",
+            PUBLIC_ROOTS,
+            CA_BUNDLE,
             "--proc",
             "/proc",
             "--dev",
@@ -77,6 +87,9 @@ fn view_release_host_sandbox_cannot_read_state() -> std::io::Result<()> {
         while read -r iface rest; do
             case "$iface" in lo:|*[!:] ) ;; *) exit 36 ;; esac
         done < /proc/net/dev
+        test -s /etc/ssl/certs/ca-certificates.crt
+        test ! -w /etc/ssl/certs/ca-certificates.crt
+        test ! -e /etc/passwd
         test -x /workerd
     "#;
     let result = launch(&bash, &bash, false)

@@ -207,6 +207,10 @@ public records (0644). Protect durable storage from restoring old records.
 The group-writable Nix store parent fails the path checks. At installation,
 root must copy the pinned workerd and bubblewrap executables into
 `/opt/matrix-views/bin/` as `workerd` and `bwrap` (0555, no setuid).
+Copy the pinned public CA bundle from the build's cacert package into
+`/opt/matrix-views/ca-bundle.crt` as a root-owned regular file (0444).
+Workerd requires it at startup even on loopback. The checker receives this
+single file read-only at `/etc/ssl/certs/ca-certificates.crt`.
 Resolve input links first. Stage and verify the bytes against the reviewed
 release before publishing them. Populate `/opt/matrix-views/runtime/` with
 only the Controller and worker runtime libraries and loaders at their Nix
