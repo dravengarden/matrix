@@ -190,7 +190,7 @@ const CASE: Case<NoteTables> = Case {
             store.execute_for_test(table).await?;
             for row in [
                 format!("INSERT INTO note_deliveries VALUES('{session}-x','{session}','unknown')"),
-                format!("INSERT INTO settings(key,value) VALUES('notes:{session}','x')"),
+                format!("INSERT INTO settings(key,value) VALUES('notes:{session}','\"x\"')"),
             ] {
                 store.execute_for_test(&row).await?;
             }
@@ -371,7 +371,7 @@ async fn both_files_agree_after_a_crash_and_offer_a_choice_after_a_restore() {
             for session in ["a", "b", "c"] {
                 let rows = kept::<NoteTables>(&store, session).await;
                 assert_eq!(states(&rows), [DONE], "{name}: {session}");
-                assert_eq!(rows.seen.as_deref(), Some("x"), "{name}: {session}");
+                assert_eq!(rows.seen.as_deref(), Some("\"x\""), "{name}: {session}");
             }
         }
     }

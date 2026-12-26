@@ -5908,6 +5908,7 @@ loses, and `accept`. The choice is
 - Verified-by: `test:components/store/src/store/machines/ledger_tests/settle_tests.rs::a_choice_that_breaks_off_brings_no_machine_back`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_holds.rs::a_choice_between_two_stores_releases_no_account`
 - Verified-by: `test:components/server-runtime/src/server/local_operator/tests.rs::lost_holds_are_shown_and_settled_without_a_home`
+- Verified-by: `test:components/server-runtime/src/server/local_operator/tests.rs::holds_and_machines_are_not_settled_without_a_doubt`
 
 ##### The same choice for every other domain, and the purge of a session
 
