@@ -174,7 +174,7 @@ impl Stop<'_> {
         }
         let value = serde_json::to_string(&AgentStop::Current { evidence })?;
         self.save(tx, old.as_deref(), &value)?;
-        self.aggregate(tx, &agents, legacy.as_deref(), &merged)
+        self.aggregate(tx, &agents, legacy.as_deref(), incoming)
     }
 
     // The caller captures a retired agent under the session lease. An
@@ -203,7 +203,7 @@ impl Stop<'_> {
                 recipient_fingerprint: String::new(),
                 tree_exit: None,
             };
-            self.aggregate(tx, &agents, None, &serde_json::to_string(&aggregate)?)?;
+            self.aggregate(tx, &agents, None, &aggregate)?;
         }
         Ok(())
     }
@@ -222,20 +222,50 @@ impl Stop<'_> {
         Ok(())
     }
 
-    fn aggregate(&self, tx: &Tx<'_>, agents: &[u32], old: Option<&str>, value: &str) -> Result<()> {
+    fn aggregate(
+        &self,
+        tx: &Tx<'_>,
+        agents: &[u32],
+        old: Option<&str>,
+        scope: &Evidence,
+    ) -> Result<()> {
+        // Use agent one's strongest observation regardless of arrival order.
+        // A retirement alone never supplies a worker observation.
+        let mut primary = None;
         for &agent in agents {
-            if (Stop { agent, ..*self }).prior(tx)?.is_none() {
+            let Some(raw) = (Stop { agent, ..*self }).prior(tx)? else {
                 return Ok(());
+            };
+            let stop: AgentStop =
+                serde_json::from_str(&raw).map_err(|e| invalid("agent stop", &e))?;
+            if stop.retired() {
+                continue;
+            }
+            let AgentStop::Current { evidence } = stop else {
+                anyhow::bail!("retirement incomplete")
+            };
+            ensure!(
+                evidence.account_id == scope.account_id
+                    && evidence.machine_id == scope.machine_id
+                    && evidence.session_id == self.session
+                    && !evidence.recipient_fingerprint.is_empty(),
+                "stop scope mismatch"
+            );
+            if let Some(tree) = &evidence.tree_exit {
+                evidence.require_tree_exit()?;
+                ensure!(tree.request.agent_no.unwrap_or(1) == agent, "wrong agent");
+            }
+            if agent == 1 {
+                primary = Some(evidence);
             }
         }
-        // Keep the legacy slot for agent one. Never replace stronger evidence
-        // there with another agent's acknowledgement.
-        if self.agent != 1 && old.is_some() {
+        if old.is_some() && primary.is_none() {
             return Ok(());
         }
+        let value = serde_json::to_string(primary.as_ref().unwrap_or(scope))?;
         let next = match old {
-            Some(raw) => merge_text("provider_account_stops", raw, value)?,
-            None => value.to_owned(),
+            Some(raw) => merge_text("provider_account_stops", raw, &value)?,
+            None => value,
         };
         if Some(next.as_str()) != old {
             tx.execute("INSERT INTO core_account_registry_provider_account_stops

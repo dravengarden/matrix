@@ -127,7 +127,12 @@ impl Login<'_> {
 
     pub(super) fn clear(&self, tx: &Tx<'_>, generation: u64, started: i64) -> Result<bool> {
         let [owner, account, machine] = self.scope()?;
-        ensure!(generation > 0 && started > 0, "invalid renewal check");
+        ensure!(
+            generation > 0
+                && started > 0
+                && i64::try_from(generation)? <= capacity::generation(tx, owner, account, machine)?,
+            "invalid renewal check"
+        );
         Ok(tx.execute(
             "UPDATE core_account_registry_provider_native_login_renewals SET active=0,
             cleared_at_ms=CASE WHEN generation=?4 THEN max(cleared_at_ms,?5) ELSE cleared_at_ms END
