@@ -103,6 +103,24 @@ impl Host {
         Rows::main(&mut db, "a").await.unwrap()
     }
 
+    // After return or purge there is no handle. Check that no physical
+    // rows remain only after proving the ledger no longer owns the parent.
+    fn assert_removed(&self) {
+        self.ledger
+            .read(|db| {
+                let tx = db.unchecked_transaction()?;
+                let sessions = by_session::sessions(&tx, Observations::NAME)?;
+                assert!(!sessions.iter().any(|id| id == "a"));
+                for table in ["core_observations_events", "core_observations_tasks"] {
+                    let sql = format!("SELECT count(*) FROM {table} WHERE session_id=?");
+                    let left: i64 = tx.query_row(&sql, ["a"], |r| r.get(0))?;
+                    assert_eq!(left, 0, "{table}");
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+
     fn fenced(&self, fenced: bool) {
         let fixtures = [
             ("subagent_events", "'a','new',1,1,'e',1,'{}',1"),
@@ -345,10 +363,7 @@ async fn crash_at_each_observation_commit_boundary() {
             );
             if back {
                 assert_eq!(host.main().await, rows);
-                assert_eq!(
-                    host.ledger.read(|db| Rows::home(db, "a")).unwrap(),
-                    Rows::default()
-                );
+                host.assert_removed();
             }
         }
     }
@@ -358,6 +373,7 @@ async fn crash_at_each_observation_commit_boundary() {
 async fn purge_requires_a_receipt_and_clears_rows_and_marks() {
     let dir = tempfile::tempdir().unwrap();
     let host = Host::new(dir.path()).await;
+    let original = host.main().await;
     host.transfer(Home).await;
     host.ledger.install_core::<SessionTables>().unwrap();
     host.db
@@ -373,19 +389,17 @@ async fn purge_requires_a_receipt_and_clears_rows_and_marks() {
         )
         .unwrap();
     assert_eq!(host.store.forget_purged_session_rows().await.unwrap(), 0);
-    assert_ne!(
-        host.ledger.read(|db| Rows::home(db, "a")).unwrap(),
-        Rows::default()
-    );
+    {
+        let stay = host.store.sessions_stay().await;
+        let here = stay.side_of::<Observations>("a").await.unwrap().unwrap();
+        assert_eq!(here.rows(Observations::read).await.unwrap(), original);
+    }
     host.db
         .execute("INSERT INTO session_purges VALUES('a',?)", [at])
         .unwrap();
     assert_eq!(host.store.forget_purged_session_rows().await.unwrap(), 1);
     assert_eq!(host.store.forget_purged_session_rows().await.unwrap(), 0);
-    assert_eq!(
-        host.ledger.read(|db| Rows::home(db, "a")).unwrap(),
-        Rows::default()
-    );
+    host.assert_removed();
     assert!(
         host.store
             .marked_sessions(Observations::NAME)
@@ -485,10 +499,7 @@ async fn restored_ledger_uses_shared_choice_or_confirmed_purge() {
                         .is_empty()
                 );
                 if moved {
-                    assert_eq!(
-                        host.ledger.read(|db| Rows::home(db, "a")).unwrap(),
-                        Rows::default()
-                    );
+                    host.assert_removed();
                 }
             } else {
                 host.store
@@ -579,4 +590,31 @@ async fn observation_reader_refuses_a_snapshot_of_the_same_move() {
     );
     db.pragma_update(None, "application_id", live).unwrap();
     assert_eq!(host.read().await.unwrap(), Some(rows));
+}
+
+#[tokio::test]
+async fn observation_change_within_another_commit_rolls_back_with_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::new(dir.path()).await;
+    host.transfer(Home).await;
+    host.ledger.install_core::<SessionTables>().unwrap();
+    let stay = host.store.sessions_stay().await;
+    let here = stay.side_of::<Observations>("a").await.unwrap().unwrap();
+    let before = here.rows(Observations::read).await.unwrap();
+    let error = host
+        .ledger
+        .core::<SessionTables, ()>(WriteClass::Control, move |tx| {
+            let part = here.within(tx)?;
+            Observations::clear(&part, "a")?;
+            assert_eq!(Observations::read(&part, "a")?, Rows::default());
+            anyhow::bail!("rollback outer commit")
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("rollback outer commit"),
+        "{error}"
+    );
+    drop(stay);
+    assert_eq!(host.read().await.unwrap(), Some(before));
 }
