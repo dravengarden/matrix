@@ -139,6 +139,7 @@ async fn review_record_fetches_remote_only_and_detects_rewrites() -> Result<()> 
     fs::write(view.join("rules.ts"), "candidate")?;
     git(&["commit", "-qam", "rules"])?;
     let id = git(&["rev-parse", "HEAD"])?;
+    assert_eq!(capture::main_tip(&p.remote).await?, id);
     fs::write(view.join("rules.ts"), "local edit")?;
     let (tree, doc) = capture::from_remote(tempfile::tempdir()?.path(), &p, &id).await?;
     assert_eq!(tree, git(&["rev-parse", "HEAD^{tree}"])?);
@@ -146,6 +147,7 @@ async fn review_record_fetches_remote_only_and_detects_rewrites() -> Result<()> 
     fs::write(view.join("worker.ts"), "outside")?;
     git(&["add", "."])?;
     git(&["commit", "-qm", "outside"])?;
+    assert_ne!(capture::main_tip(&p.remote).await?, id);
     for commit in [id, git(&["rev-parse", "HEAD"])?] {
         assert!(
             capture::from_remote(tempfile::tempdir()?.path(), &p, &commit)

@@ -5,7 +5,10 @@ use crate::local_operator::{read_host_toml, uid};
 use std::{io::Write, os::unix::fs::MetadataExt, process::Command};
 
 const SETTINGS: &str = "/etc/matrix/view-signer.toml";
-use crate::view_review::{Journal, Review};
+use super::handover::Lease;
+#[cfg(test)]
+use crate::view_review::Journal;
+use crate::view_review::Review;
 const STATE: &str = "/var/lib/matrix-view-signer";
 
 #[derive(Deserialize, PartialEq)]
@@ -33,8 +36,13 @@ fn request(input: impl Read) -> Result<String> {
     Ok(commit)
 }
 
-// No relay response or caller-supplied file can authorize signing. The
-// isolated reviewer host that would populate this journal does not exist yet.
+// The same-host Controller is trusted for call custody. The signer checks
+// both verdicts, then compares the locked second response before issuance.
+fn remote_review(dir: &Path, commit: &str) -> Result<Review> {
+    Lease::connect(dir, commit)?.finish(0)
+}
+
+#[cfg(test)]
 fn local_review(dir: &Path, commit: &str) -> Result<Review> {
     Journal::open(dir)?.for_signing(commit)
 }
@@ -89,14 +97,7 @@ fn credential() -> Result<SigningKey> {
     Ok(SigningKey::from_seed(&seed))
 }
 
-fn durable(dir: &Path, name: &str, value: &Value) -> Result<()> {
-    let mut file = tempfile::NamedTempFile::new_in(dir)?;
-    serde_json::to_writer(&mut file, value)?;
-    file.as_file().sync_all()?;
-    file.persist_noclobber(dir.join(name))?;
-    fs::File::open(dir)?.sync_all()?;
-    Ok(())
-}
+use super::history::durable;
 
 // The directory lock covers the whole job. Reserve both identities before
 // signing. A crash may skip a number, never reuse it or reissue a commit.
@@ -129,24 +130,37 @@ fn reserve(dir: &Path, review: &Review) -> Result<u64> {
 }
 
 impl Profile {
-    fn issue(&self, dir: &Path, review: &Review, built: &str, key: &SigningKey) -> Result<Release> {
+    fn issue(
+        &self,
+        service: &Service<'_>,
+        review: &Review,
+        built: &str,
+        key: &SigningKey,
+    ) -> Result<Release> {
         ensure!(
             built.split('\n').nth(1) == Some(review.commit.as_str()),
             "wrong build"
         );
-        let mut journal = Journal::open(dir)?;
+        let dir = service.dir;
+        let lease = (service.lease)(dir, &review.commit)?;
         ensure!(
-            journal.for_signing(&review.commit)? == *review,
+            lease.review == *review,
             "review history changed during build"
         );
+        lease.review.check(&review.commit, &review.base)?;
         let number = reserve(dir, review)?;
-        let (release, commit) = self.sign_for_gate(key, number, built)?;
+        let (release, commit) = self.sign_reviewed(
+            key,
+            number,
+            built,
+            review.votes.each_ref().map(|v| v.call.clone()),
+        )?;
         ensure!(review.commit == commit, "unexpected revision");
         let receipt = json!({"number":number,"review":review,"component":self.component,
             "contract":hex_sha256(self.descriptor),"artifact":hex_sha256(release.artifact.as_bytes()),
             "gate":built.lines().next(),"release":release});
         durable(dir, &format!("signed-{number}"), &receipt)?;
-        journal.signed(review, number)?;
+        lease.finish(number)?;
         eprintln!(
             "{}",
             json!({"action":"signed","number":number,"commit":commit,"tree":review.tree,"calls":[review.votes[0].call,review.votes[1].call],"artifact":receipt["artifact"]})
@@ -172,7 +186,8 @@ impl Profile {
                 dir: Path::new(STATE),
                 policy: signing_policy,
                 check_state: trusted_state,
-                review: local_review,
+                review: remote_review,
+                lease: Lease::connect,
                 build,
                 key: credential,
             },
@@ -186,11 +201,31 @@ impl Profile {
             commit: None,
             stage: "policy",
             reason: "policy_unavailable",
-            trusted: false,
         };
-        match self.run(service, input, output, &mut audit) {
-            Ok(()) => Ok(()),
-            Err(_) => anyhow::bail!("{}", audit.refusal(service.dir)),
+        let mut history = (service.check_state)(service.dir)
+            .and_then(|()| {
+                history::Attempt::begin(service.dir, "sign", None, "sign reviewed commit")
+            })
+            .context("signer audit unavailable")?;
+        let result = self.run(service, input, output, &mut audit);
+        history.stage = audit.stage;
+        match result {
+            Ok(()) => history
+                .end("signed", &json!({"commit":audit.commit}))
+                .map(drop),
+            Err(cause) => {
+                let mut event = json!({"action":"refused","stage":audit.stage,"reason":audit.reason,"commit":audit.commit});
+                if let Err(error) = history.end("refused", &event) {
+                    event["journal"] = json!("unavailable");
+                    tracing::warn!(%error, causes=cause.chain().count(), "signer outcome could not be recorded");
+                }
+                tracing::warn!(
+                    causes = cause.chain().count(),
+                    stage = audit.stage,
+                    "signing refused"
+                );
+                anyhow::bail!("{event}")
+            }
         }
     }
 
@@ -216,9 +251,6 @@ impl Profile {
         let commit = request(input)?;
         audit.commit = Some(commit.clone());
         let dir = service.dir;
-        audit.at("state", "unsafe_state");
-        (service.check_state)(dir)?;
-        audit.trusted = true;
         audit.at("state", "state_unavailable");
         let lock = fs::File::open(dir)?;
         audit.at("state", "lock_unavailable");
@@ -250,7 +282,7 @@ impl Profile {
         audit.at("credential", "credential_unavailable");
         let key = (service.key)()?;
         audit.at("sign", "issuance_failed");
-        let release = self.issue(dir, &review, &built, &key)?;
+        let release = self.issue(service, &review, &built, &key)?;
         audit.at("output", "delivery_failed");
         serde_json::to_writer(&mut output, &release)?;
         output.flush()?;
@@ -264,6 +296,7 @@ struct Service<'a> {
     dir: &'a Path,
     policy: fn() -> Result<Option<Settings>>,
     check_state: fn(&Path) -> Result<()>,
+    lease: fn(&Path, &str) -> Result<Lease>,
     review: fn(&Path, &str) -> Result<Review>,
     build: fn(&str, &Review) -> Result<std::process::Output>,
     key: fn() -> Result<SigningKey>,
@@ -283,29 +316,12 @@ struct Attempt {
     commit: Option<String>,
     stage: &'static str,
     reason: &'static str,
-    trusted: bool,
 }
 
 impl Attempt {
     fn at(&mut self, stage: &'static str, reason: &'static str) {
         self.stage = stage;
         self.reason = reason;
-    }
-
-    fn refusal(&self, dir: &Path) -> Value {
-        let mut event = json!({"action":"refused","stage":self.stage,"reason":self.reason,"commit":self.commit});
-        if self.commit.is_some()
-            && (!self.trusted
-                || durable(
-                    dir,
-                    &format!("refused-{:032x}", rand::random::<u128>()),
-                    &event,
-                )
-                .is_err())
-        {
-            event["journal"] = json!("unavailable");
-        }
-        event
     }
 }
 
@@ -314,6 +330,11 @@ mod tests {
     use super::super::tests::{fixture, sample};
     use super::*;
     use rand::{RngCore, rngs::OsRng};
+
+    fn test_lease(dir: &Path, commit: &str) -> Result<Lease> {
+        let socket = crate::server::managed_calls::release::test_peer(&dir.join("controller"))?;
+        Lease::request(socket, commit)
+    }
 
     fn fake(dir: &Path) -> Service<'_> {
         Service {
@@ -328,6 +349,7 @@ mod tests {
                 }))
             },
             check_state: |_| Ok(()),
+            lease: test_lease,
             review: |_, _| Ok(serde_json::from_value(approval())?),
             build: |_, _| panic!("unexpected build"),
             key: || panic!("unexpected credential"),
@@ -346,7 +368,7 @@ mod tests {
         let profile = sample(dir.path().into());
         let mut service = fake(dir.path());
         service.review = |_, _| panic!("unexpected review read");
-        service.check_state = |_| panic!("unexpected state access");
+
         for missing in [true, false] {
             service.policy = if missing {
                 || Ok(None)
@@ -367,7 +389,15 @@ mod tests {
                 json!({"action":"refused","commit":null,"stage":"policy","reason":"disabled"})
             );
         }
-        assert_eq!(fs::read_dir(dir.path())?.count(), 0);
+        service.policy = || anyhow::bail!("invalid settings");
+        let failed = profile
+            .sign_with(&service, Unread, std::io::sink())
+            .unwrap_err();
+        assert_eq!(
+            serde_json::from_str::<Value>(&failed.to_string())?["reason"],
+            "policy_unavailable"
+        );
+        assert_eq!(fs::read_dir(dir.path())?.count(), 6);
         Ok(())
     }
 
@@ -384,7 +414,7 @@ mod tests {
             serde_json::from_str::<Value>(&invalid.to_string())?,
             json!({"action":"refused","stage":"request","reason":"invalid_commit","commit":null})
         );
-        assert_eq!(fs::read_dir(dir.path())?.count(), 0);
+        assert_eq!(fs::read_dir(dir.path())?.count(), 2);
         let cases = [
             ("41", "build", "main_changed"),
             ("42", "build", "review_binding_changed"),
@@ -452,12 +482,14 @@ mod tests {
             let mut found = false;
             for entry in fs::read_dir(dir.path())? {
                 let entry = entry?;
-                assert!(entry.file_name().to_string_lossy().starts_with("refused-"));
-                found |= serde_json::from_slice::<Value>(&fs::read(entry.path())?)? == expected;
+                if entry.path().extension().is_some_and(|x| x == "outcome") {
+                    found |= serde_json::from_slice::<Value>(&fs::read(entry.path())?)?["detail"]
+                        == expected;
+                }
             }
             assert!(found);
         }
-        assert_eq!(fs::read_dir(dir.path())?.count(), cases.len());
+        assert_eq!(fs::read_dir(dir.path())?.count(), 2 * (cases.len() + 1));
         assert_eq!(
             reserve(dir.path(), &serde_json::from_value(approval())?)?,
             1
@@ -523,8 +555,9 @@ mod tests {
             let mut found = false;
             for entry in fs::read_dir(root)? {
                 let entry = entry?;
-                if entry.file_name().to_string_lossy().starts_with("refused-") {
-                    found |= serde_json::from_slice::<Value>(&fs::read(entry.path())?)? == line;
+                if entry.path().extension().is_some_and(|x| x == "outcome") {
+                    found |= serde_json::from_slice::<Value>(&fs::read(entry.path())?)?["detail"]
+                        == line;
                 }
             }
             assert!(found);
@@ -546,9 +579,12 @@ mod tests {
             OsRng.fill_bytes(&mut seed);
             Ok(SigningKey::from_seed(&seed))
         };
-        seed_reviews(root, 2)?;
+        fs::create_dir(root.join("controller"))?;
+        seed_reviews(&root.join("controller"), 2)?;
+        service.review = |dir, id| test_lease(dir, id)?.finish(0);
         refuse(&service, "delivery_failed")?;
         assert!(root.join("signed-1").exists());
+        assert!(local_review(&root.join("controller"), &id).is_err());
         refuse(&service, "already_reserved")?;
         assert!(!root.join("number-2").exists());
         Ok(())
@@ -600,6 +636,44 @@ mod tests {
     }
 
     #[test]
+    fn view_signer_controller_handover_binds_both_calls_to_visible_release() -> Result<()> {
+        use std::os::unix::process::ExitStatusExt;
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let controller = root.join("controller");
+        fs::create_dir(&controller)?;
+        seed_reviews(&controller, 2)?;
+        let mut service = fake(root);
+        service.review = |dir, id| test_lease(dir, id)?.finish(0);
+        service.build = |_, _| {
+            Ok(std::process::Output {
+                status: std::process::ExitStatus::from_raw(0),
+                stdout: fixture(&sample(PathBuf::new()), 1).into_bytes(),
+                stderr: vec![],
+            })
+        };
+        let profile = sample(root.into());
+        thread_local! { static TEST_SEED:std::cell::RefCell<[u8;SEED_LEN]>=const{std::cell::RefCell::new([0;SEED_LEN])}; }
+        let mut output = vec![];
+        let id = "a".repeat(40);
+        let mut seed = [0; SEED_LEN];
+        OsRng.fill_bytes(&mut seed);
+        let key = SigningKey::from_seed(&seed);
+        service.key = || TEST_SEED.with(|slot| Ok(SigningKey::from_seed(&slot.borrow())));
+        TEST_SEED.with(|slot| *slot.borrow_mut() = seed);
+        fs::write(root.join("release.pub"), key.public_key())?;
+        profile.sign_with(&service, id.as_bytes(), &mut output)?;
+        let release: Release = serde_json::from_slice(&output)?;
+        let checked = profile.installed()?.verify(&release)?;
+        assert_eq!(checked.claims.commit, id);
+        assert_eq!(checked.claims.calls, ["codex", "claude-code"]);
+        assert!(!root.join("reviews.json").exists());
+        assert!(local_review(&controller, &id).is_err());
+        assert!(root.join("signed-1").exists());
+        Ok(())
+    }
+
+    #[test]
     fn view_signer_logs_before_return_and_never_reissues() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let root = dir.path();
@@ -612,13 +686,14 @@ mod tests {
             Ok(fixture(&profile, 1))
         })?;
         let wrong = built.replace(&review.commit, &"d".repeat(40));
-        assert!(profile.issue(root, &review, &wrong, &key).is_err());
-        seed_reviews(root, 2)?;
-        let signed = profile.issue(root, &review, &built, &key)?;
+        assert!(profile.issue(&fake(root), &review, &wrong, &key).is_err());
+        fs::create_dir(root.join("controller"))?;
+        seed_reviews(&root.join("controller"), 2)?;
+        let signed = profile.issue(&fake(root), &review, &built, &key)?;
         let audit: Value = serde_json::from_slice(&fs::read(root.join("signed-1"))?)?;
         assert_eq!(audit["release"]["signature"], signed.signature);
         assert_eq!(audit["review"], approval());
-        assert!(profile.issue(root, &review, &built, &key).is_err());
+        assert!(profile.issue(&fake(root), &review, &built, &key).is_err());
         let mut next = review;
         next.commit = "d".repeat(40);
         assert_eq!(reserve(root, &next)?, 2);

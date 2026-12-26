@@ -210,6 +210,7 @@ export interface ServiceOverview {
 }
 
 export interface UpgradeOverview {
+  rules?: { source: "rust" } | { source: "release"; number: number; commit: string };
   schema: "cowboy.upgrade-overview/v1";
   generated_at_ms: number;
   service: ServiceOverview;
@@ -463,6 +464,15 @@ function fullOverview(value: unknown): value is UpgradeOverview {
     record(value) &&
     value.schema === "cowboy.upgrade-overview/v1" &&
     number(value.generated_at_ms) &&
+    (value.rules === undefined ||
+      (record(value.rules) &&
+        (value.rules.source === "rust" ||
+          (value.rules.source === "release" &&
+            typeof value.rules.number === "number" &&
+            Number.isSafeInteger(value.rules.number) &&
+            value.rules.number > 0 &&
+            typeof value.rules.commit === "string" &&
+            /^[0-9a-f]{40}$/.test(value.rules.commit))))) &&
     service(value.service) &&
     summary(value.summary) &&
     fields(

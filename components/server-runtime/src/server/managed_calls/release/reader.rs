@@ -1,35 +1,36 @@
-//! The dedicated relay can query a full commit, never submit a decision.
+//! The local signer receives both bound verdicts. Only a release number returns.
 use super::*;
-use crate::server::AppState;
+use crate::{server::AppState, view_review::Review};
 use std::{
     os::unix::fs::{FileTypeExt, PermissionsExt},
     sync::Arc,
     time::Duration,
 };
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::AsyncReadExt,
     net::{UnixListener, UnixStream},
 };
 
-type Lookup = Result<Vec<u8>, &'static str>;
+type Lookup = Result<Review, &'static str>;
 
 async fn lookup(
     claim: Result<Claim>,
     read: impl AsyncFnOnce(&Claim) -> Result<Option<Record>, &'static str>,
-) -> Lookup {
+) -> Result<Record, &'static str> {
     let Ok(claim) = claim else {
         return Err("claim_unavailable");
     };
     let record = read(&claim).await?.ok_or("missing_record")?;
-    let Ok(evidence) = claim.evidence(&record) else {
+    if claim.evidence(&record).is_err() {
         return Err("verdict_refused");
     };
-    Ok(evidence.to_string().into_bytes())
+    Ok(record)
 }
 
 async fn reply(
     mut peer: UnixStream,
     reader: Option<u32>,
+    dir: &Path,
     find: impl AsyncFnOnce(String) -> Lookup,
 ) {
     let uid = peer.peer_cred().ok().map(|cred| cred.uid());
@@ -38,6 +39,9 @@ async fn reply(
         let mut buf = Vec::new();
         if (&mut peer).take(41).read_to_end(&mut buf).await.is_err() {
             return Err("query_read_failed");
+        }
+        if buf.len() != 41 || buf.pop() != Some(b'!') {
+            return Err("invalid_query");
         }
         commit = String::from_utf8(buf).ok().filter(|s| oid(s));
         if uid.is_none() {
@@ -49,18 +53,50 @@ async fn reply(
         if uid != reader {
             return Err("wrong_peer");
         }
-        let bytes = find(commit.clone().ok_or("invalid_query")?).await?;
-        if peer.write_all(&bytes).await.is_err() {
-            return Err("reply_failed");
-        }
-        Ok(())
+        find(commit.clone().ok_or("invalid_query")?).await
     };
     let reason = match tokio::time::timeout(Duration::from_secs(3), operation).await {
-        Ok(Ok(())) => return,
+        Ok(Ok(review)) => {
+            let path = dir.to_owned();
+            if tokio::task::spawn_blocking(move || exchange(&path, peer, &review))
+                .await
+                .is_ok_and(|r| r.is_ok())
+            {
+                return;
+            }
+            "reply_failed"
+        }
         Ok(Err(reason)) => reason,
         Err(_) => "timeout",
     };
     log(json!({"reason":reason,"peer_uid":uid,"commit":commit}));
+}
+
+// Run the short final handover on a blocking thread. The signer disconnects
+// before building, then requests the same proof again for issuance.
+fn exchange(dir: &Path, peer: UnixStream, review: &Review) -> Result<()> {
+    use std::io::{Read, Write};
+    let mut stream = peer.into_std()?;
+    stream.set_nonblocking(false)?;
+    let timeout = Some(Duration::from_secs(5));
+    stream.set_write_timeout(timeout)?;
+    stream.set_read_timeout(timeout)?;
+    let mut journal = Journal::open(dir)?;
+    ensure!(
+        journal.for_signing(&review.commit)? == *review,
+        "changed review"
+    );
+    let data = serde_json::to_vec(review)?;
+    stream.write_all(&u32::try_from(data.len())?.to_be_bytes())?;
+    stream.write_all(&data)?;
+    let mut bytes = [0; 8];
+    stream.read_exact(&mut bytes)?;
+    let number = u64::from_be_bytes(bytes);
+    if number > 0 {
+        journal.signed(review, number)?;
+    }
+    stream.write_all(b"ok")?;
+    Ok(())
 }
 
 fn listen() -> Result<UnixListener> {
@@ -99,25 +135,41 @@ pub fn start(state: &Arc<AppState>) {
             let (Ok((peer, _)), Some(state)) = (connection, state.upgrade()) else {
                 break;
             };
-            reply(peer, policy().ok().map(|p| p.reader_uid), async |commit| {
-                let journal = recovery::current(&state).await.map_err(|cause| {
-                    tracing::warn!(%commit, %cause, "release journal reconciliation failed");
-                    "journal_unavailable"
-                })?;
-                let review = journal.review(&commit).map_err(|cause| {
-                    tracing::warn!(%commit, %cause, "release journal refused review");
-                    "verdict_refused"
-                })?;
-                drop(journal);
-                lookup(Claim::load(&commit, &review.votes[0].call), async |claim| {
-                    let store = state.store.as_ref().ok_or("store_unavailable")?;
-                    match store.managed_call(&claim.parent, &claim.call).await {
-                        Ok(found) => Ok(found),
-                        Err(_) => Err("record_read_failed"),
+            reply(
+                peer,
+                policy().ok().map(|p| p.reader_uid),
+                Path::new(ROOT),
+                async |commit| {
+                    let journal = recovery::current(&state).await.map_err(|cause| {
+                        tracing::warn!(%commit, %cause, "release journal reconciliation failed");
+                        "journal_unavailable"
+                    })?;
+                    let review = journal.for_signing(&commit).map_err(|cause| {
+                        tracing::warn!(%commit, %cause, "release journal refused review");
+                        "verdict_refused"
+                    })?;
+                    drop(journal);
+                    for vote in &review.votes {
+                        let record = lookup(Claim::load(&commit, &vote.call), async |claim| {
+                            let store = state.store.as_ref().ok_or("store_unavailable")?;
+                            match store.managed_call(&claim.parent, &claim.call).await {
+                                Ok(found) => Ok(found),
+                                Err(_) => Err("record_read_failed"),
+                            }
+                        })
+                        .await?;
+                        if record.input_revision.as_ref() != Some(&vote.revision)
+                            || record.provider_account_id.as_ref().map(|a| a.as_str())
+                                != Some(vote.account.as_str())
+                            || record.result.as_ref().and_then(|r| r["text"].as_str())
+                                != Some(vote.text.as_str())
+                        {
+                            return Err("verdict_refused");
+                        }
                     }
-                })
-                .await
-            })
+                    Ok(review)
+                },
+            )
             .await;
         }
     });
@@ -126,6 +178,7 @@ pub fn start(state: &Arc<AppState>) {
 #[cfg(test)]
 #[tokio::test(start_paused = true)]
 async fn review_record_reader_audits_each_refusal() -> Result<()> {
+    use tokio::io::AsyncWriteExt;
     let id = "a".repeat(40);
     for reason in [
         "wrong_peer",
@@ -141,11 +194,12 @@ async fn review_record_reader_audits_each_refusal() -> Result<()> {
         let (mut client, server) = UnixStream::pair()?;
         let uid = server.peer_cred()?.uid();
         let invalid = reason == "invalid_query";
+        let frame = format!("{id}!");
         client
             .write_all(if invalid {
                 b"raw secret query"
             } else {
-                id.as_bytes()
+                frame.as_bytes()
             })
             .await?;
         client.shutdown().await?;
@@ -154,7 +208,7 @@ async fn review_record_reader_audits_each_refusal() -> Result<()> {
             "policy_unavailable" => None,
             _ => Some(uid),
         };
-        reply(server, reader, async |commit| {
+        reply(server, reader, Path::new("."), async |commit| {
             assert_eq!(commit, id);
             assert!(!matches!(
                 reason,
@@ -172,7 +226,8 @@ async fn review_record_reader_audits_each_refusal() -> Result<()> {
                 "store_unavailable" | "record_read_failed" => Err(reason),
                 _ => panic!("lookup should have failed before accessing the store"),
             })
-            .await
+            .await?;
+            unreachable!()
         })
         .await;
         let event = EVENTS.with(|e| e.borrow_mut().pop().unwrap());
@@ -182,4 +237,32 @@ async fn review_record_reader_audits_each_refusal() -> Result<()> {
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn test_peer(path: &Path) -> Result<std::os::unix::net::UnixStream> {
+    let (client, server) = std::os::unix::net::UnixStream::pair()?;
+    server.set_nonblocking(true)?;
+    let dir = path.to_owned();
+    std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let stream = UnixStream::from_std(server).unwrap();
+                let uid = stream.peer_cred().unwrap().uid();
+                reply(stream, Some(uid), &dir, async |commit| {
+                    let Ok(j) = Journal::open(&dir) else {
+                        return Err("journal_unavailable");
+                    };
+                    let Ok(review) = j.for_signing(&commit) else {
+                        return Err("verdict_refused");
+                    };
+                    Ok(review)
+                })
+                .await;
+            });
+    });
+    Ok(client)
 }

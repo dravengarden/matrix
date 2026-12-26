@@ -11,6 +11,7 @@ use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use std::{path::Path, sync::Arc};
 
+mod history;
 mod journal;
 mod operator;
 pub(crate) use operator::Profile;
@@ -28,6 +29,8 @@ const MAX_ARTIFACT: usize = 1024 * 1024;
 struct Claims {
     component: String,
     contract: String,
+    commit: String,
+    calls: [String; 2],
     number: u64,
     artifact: String,
 }
@@ -51,6 +54,7 @@ struct Policy {
 }
 
 struct Verified {
+    claims: Claims,
     number: u64,
     pack: ActorPackArtifact,
 }
@@ -69,6 +73,19 @@ impl Policy {
         ensure!(
             (1..=MAX_NUMBER).contains(&claims.number),
             "invalid release number"
+        );
+        ensure!(
+            claims.commit.len() == 40
+                && claims
+                    .commit
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                && claims.calls[0] != claims.calls[1]
+                && claims
+                    .calls
+                    .iter()
+                    .all(|s| !s.trim().is_empty() && s.len() <= 256),
+            "invalid review provenance"
         );
         ensure!(claims.component == self.component, "wrong component");
         ensure!(
@@ -104,6 +121,7 @@ impl Policy {
         );
         Ok(Verified {
             number: claims.number,
+            claims,
             pack,
         })
     }
@@ -216,10 +234,22 @@ struct Home<P: Prepare> {
 }
 
 impl<P: Prepare> Home<P> {
+    #[cfg(test)]
     fn create(path: &Path, policy: Policy, prepare: P, baseline: Release) -> Result<Self> {
+        Self::create_checked(path, policy, prepare, baseline, |_| Ok(()))
+    }
+
+    fn create_checked(
+        path: &Path,
+        policy: Policy,
+        prepare: P,
+        baseline: Release,
+        check: impl FnOnce(&Claims) -> Result<()>,
+    ) -> Result<Self> {
         let first = policy.verify(&baseline)?;
         policy.admit(&first)?;
         let view = prepare.prepare(&first.pack)?;
+        check(&first.claims)?;
         let record = Record {
             generation: 1,
             highest: first.number,
@@ -267,7 +297,17 @@ impl<P: Prepare> Home<P> {
         })
     }
 
+    #[cfg(test)]
     fn switch(&mut self, change: Change, step: impl Fn(journal::Step)) -> Result<()> {
+        self.switch_checked(change, step, |_| Ok(()))
+    }
+
+    fn switch_checked(
+        &mut self,
+        change: Change,
+        step: impl Fn(journal::Step),
+        check: impl FnOnce(&Claims) -> Result<()>,
+    ) -> Result<()> {
         use journal::Step;
         let current = self.active.0.read().clone();
         let generation = self.record.generation + 1;
@@ -317,6 +357,7 @@ impl<P: Prepare> Home<P> {
         step(Step::Verified);
         let view = self.prepare.prepare(&candidate.pack)?;
         step(Step::Prepared);
+        check(&candidate.claims)?;
         let ready = Arc::new(Active {
             generation,
             number: candidate.number,

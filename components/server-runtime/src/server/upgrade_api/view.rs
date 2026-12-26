@@ -100,16 +100,21 @@ pub fn view_release(args: &[String]) -> Result<()> {
                 "init" | "status" | "switch" | "rollback" | "baseline"
             ) =>
         {
-            let generation = match rest {
-                [] if action == "status" => None,
-                [value] if action != "status" => Some(value.parse()?),
-                _ => anyhow::bail!("pass the expected selection generation for a write only"),
+            let (generation, reason) = match rest {
+                [] if action == "status" => (None, "inspect"),
+                [value, reason] if action != "status" => (Some(value.parse()?), reason.as_str()),
+                _ => anyhow::bail!("writes require GENERATION REASON"),
             };
             let config = host()?.ok_or_else(|| anyhow::anyhow!("no view host configured"))?;
-            println!("{}", profile(Some(config)).operate(action, generation)?);
+            println!(
+                "{}",
+                profile(Some(config)).operate(action, generation, reason)?
+            );
             Ok(())
         }
-        _ => anyhow::bail!("view-release sign | status | init|switch|rollback|baseline GENERATION"),
+        _ => anyhow::bail!(
+            "view-release sign | status | init|switch|rollback|baseline GENERATION REASON"
+        ),
     }
 }
 
@@ -152,7 +157,13 @@ pub(super) async fn project(
         let expected = rust.clone();
         tokio::spawn(async move {
             let _slot = slot;
-            let outcome = match answer(config, principal, fact).await {
+            let actual = answer(config, principal, fact).await.map(|mut value| {
+                if let Some(fields) = value.as_object_mut() {
+                    fields.remove("rules");
+                }
+                value
+            });
+            let outcome = match actual {
                 Ok(actual) if actual == expected => "match",
                 Ok(_) => "different",
                 Err(_) => "unavailable",
@@ -162,7 +173,7 @@ pub(super) async fn project(
     } else {
         tracing::info!(outcome = "busy", "upgrade overview comparison");
     }
-    Ok(rust)
+    Ok(super::rust_rules(rust))
 }
 
 #[cfg(test)]
@@ -214,7 +225,7 @@ mod tests {
             || Ok(expected.clone()),
         )
         .await;
-        assert_eq!(shadow, Ok(expected));
+        assert_eq!(shadow, Ok(super::super::rust_rules(expected)));
         let live = project(config(Mode::Serve), local_product_principal(), None, || {
             panic!("unexpected fallback")
         })

@@ -139,3 +139,21 @@ test("busy view keeps the previous snapshot and offers a retry even on first loa
   assert.doesNotMatch(first, /Waiting for fleet evidence|previous snapshot/);
   assert.match(first, /aria-label="Refresh upgrades"/);
 });
+
+test("rules attribution stays with the displayed snapshot on desktop and touch", () => {
+  const report = upgradeOverviewFixture();
+  const commit = "abc1234567".repeat(4);
+  for (const compact of [false, true]) {
+    assert.match(
+      render("fleet", compact, { report: { ...report, rules: { source: "rust" } } }),
+      /Built-in Rust rules/,
+    );
+    const html = render("fleet", compact, {
+      read: { status: "busy" },
+      report: { ...report, rules: { source: "release", number: 42, commit } },
+    });
+    assert.match(html, /Rules release 42/);
+    assert.ok(html.includes(commit));
+    assert.doesNotMatch(html, /Built-in Rust rules/);
+  }
+});

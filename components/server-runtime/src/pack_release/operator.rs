@@ -1,5 +1,8 @@
 //! The signer runs on a dedicated builder. The host only reads a public pin.
 //! The two commands share the claim format and the exact admission checks.
+#[cfg(test)]
+mod audit_tests;
+mod handover;
 mod isolation;
 mod signer;
 
@@ -68,14 +71,27 @@ impl Profile {
         Ok((commit, artifact))
     }
 
+    #[cfg(test)]
     fn sign_for_gate(
         &self,
         signer: &SigningKey,
         number: u64,
         built: &str,
     ) -> Result<(Release, String)> {
+        self.sign_reviewed(signer, number, built, ["first".into(), "second".into()])
+    }
+
+    fn sign_reviewed(
+        &self,
+        signer: &SigningKey,
+        number: u64,
+        built: &str,
+        calls: [String; 2],
+    ) -> Result<(Release, String)> {
         let (commit, artifact) = self.checked_gate(built)?;
         let claims = Claims {
+            commit: commit.into(),
+            calls,
             component: self.component.into(),
             contract: hex_sha256(self.descriptor),
             number,
@@ -95,9 +111,26 @@ impl Profile {
         Ok((release, commit.into()))
     }
 
-    pub(crate) fn operate(&self, action: &str, expected: Option<u64>) -> Result<Value> {
+    pub(crate) fn operate(
+        &self,
+        action: &str,
+        expected: Option<u64>,
+        reason: &str,
+    ) -> Result<Value> {
         ensure!(crate::local_operator::uid() == 0, "root operator required");
-        #[cfg(not(test))]
+        require_root_path(&self.root)?;
+        self.logged(
+            action,
+            expected,
+            reason,
+            std::io::stdin(),
+            crate::server::managed_calls::release::main_tip,
+            |_| {},
+        )
+    }
+
+    #[cfg(not(test))]
+    fn dependencies(&self, action: &str) -> Result<()> {
         for path in [
             isolation::SANDBOX,
             isolation::LIBRARIES,
@@ -105,15 +138,70 @@ impl Profile {
         ] {
             require_root_path(Path::new(path))?;
         }
-        #[cfg(not(test))]
         ensure!(
             Path::new(isolation::PUBLIC_ROOTS).is_file(),
             "missing public trust bundle"
         );
-        self.check_paths(action != "init")?;
-        self.command(action, expected, std::io::stdin())
+        self.check_paths(action != "init")
     }
+
+    #[cfg(test)]
     fn command(&self, action: &str, expected: Option<u64>, stream: impl Read) -> Result<Value> {
+        self.logged(
+            action,
+            expected,
+            "test",
+            stream,
+            || Ok("a".repeat(40)),
+            |_| {},
+        )
+    }
+
+    fn logged(
+        &self,
+        action: &str,
+        expected: Option<u64>,
+        reason: &str,
+        stream: impl Read,
+        tip: impl FnOnce() -> Result<String>,
+        step: impl Fn(journal::Step),
+    ) -> Result<Value> {
+        let mut audit = history::Attempt::begin(&self.root, action, expected, reason)?;
+        let result = (|| {
+            ensure!(
+                !reason.trim().is_empty() && reason.len() <= 1024,
+                "release reason required"
+            );
+            #[cfg(not(test))]
+            self.dependencies(action)?;
+            self.execute(action, expected, stream, tip, step, &mut audit)
+        })();
+        match result {
+            Ok(mut receipt) => {
+                receipt["audit"] = audit.end("completed", &receipt)?;
+                Ok(receipt)
+            }
+            Err(cause) => {
+                let outcome = if audit.stage == "publication" {
+                    "uncertain"
+                } else {
+                    "refused"
+                };
+                audit.end(outcome, &json!({"reason":cause.to_string()}))?;
+                Err(cause)
+            }
+        }
+    }
+
+    fn execute(
+        &self,
+        action: &str,
+        expected: Option<u64>,
+        stream: impl Read,
+        tip: impl FnOnce() -> Result<String>,
+        step: impl Fn(journal::Step),
+        audit: &mut history::Attempt,
+    ) -> Result<Value> {
         let policy = self.installed()?;
         let path = self.root.join("home");
         let prepare = Worker {
@@ -129,23 +217,56 @@ impl Profile {
             ensure!(input.len() <= 2 * MAX_ARTIFACT, "release too large");
             Ok(serde_json::from_slice(&input)?)
         };
+        let publish = |audit: &mut history::Attempt, claims: &Claims| -> Result<()> {
+            if matches!(action, "init" | "switch") {
+                audit.stage = "main";
+                ensure!(
+                    tip()? == claims.commit,
+                    "signed commit differs from fresh main"
+                );
+            }
+            audit.stage = "publication";
+            Ok(())
+        };
         let home = if action == "init" {
             ensure!(expected == Some(0), "initial generation must be zero");
-            Home::create(&path, policy, prepare, read()?)?
+            let input = read()?;
+            audit.stage = "verification";
+            audit.candidate(&input, &policy.verify(&input)?.claims, 1)?;
+            audit.stage = "preflight";
+            Home::create_checked(&path, policy, prepare, input, |claims| {
+                publish(audit, claims)
+            })?
         } else {
             let mut home = Home::open(&path, policy, prepare)?;
+            audit.previous(&home.record, &home.baseline, &home.policy)?;
             if action != "status" {
+                audit.stage = "generation";
                 ensure!(
                     Some(home.record.generation) == expected,
                     "selection changed, inspect status"
                 );
+                audit.stage = "verification";
                 let change = match action {
                     "switch" => Change::Forward(read()?),
                     "rollback" => Change::Previous,
                     "baseline" => Change::Baseline,
                     _ => anyhow::bail!("unknown view command"),
                 };
-                home.switch(change, |_| {})?;
+                let input = match &change {
+                    Change::Forward(r) => r,
+                    Change::Previous => {
+                        home.record.previous.as_ref().context("no previous view")?
+                    }
+                    Change::Baseline => &home.baseline,
+                };
+                audit.candidate(
+                    input,
+                    &home.policy.verify(input)?.claims,
+                    home.record.generation + 1,
+                )?;
+                audit.stage = "preflight";
+                home.switch_checked(change, step, |claims| publish(audit, claims))?;
             }
             home
         };
@@ -161,6 +282,10 @@ impl Profile {
                     active.generation == home.record.generation,
                     "inconsistent generation"
                 );
+                let claims = home.policy.verify(release)?.claims;
+                receipt["commit"] = json!(claims.commit);
+                receipt["calls"] = json!(claims.calls);
+                receipt["selection"] = json!(home.record.selected);
                 receipt["number"] = json!(active.number);
                 receipt["preflight"] = if active.view.is_some() {
                     json!("passed")
@@ -216,18 +341,23 @@ impl Profile {
         principal: ProductPrincipal,
         fact: Value,
     ) -> Result<Value> {
-        let (descriptor, pack) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let (descriptor, current) = tokio::task::spawn_blocking(move || -> Result<_> {
             let policy = self.installed()?;
             let (record, baseline) = journal::Journal::snapshot(&self.root.join("home"))?;
             let current = record
                 .restore(&policy, &baseline)?
                 .ok_or_else(|| anyhow::anyhow!("view no longer admitted"))?;
-            Ok((self.descriptor, current.pack))
+            Ok((self.descriptor, current))
         })
         .await??;
+        let pack = current.pack;
         let view = View::prepare(&binary, pack.module_source, descriptor, pack.memory_mb).await?;
         let fact = Fact::new(principal.user_id.clone(), fact);
-        Ok(View::answer(Some(&view), &principal, async move |_| Ok(vec![fact])).await?)
+        let mut answer =
+            View::answer(Some(&view), &principal, async move |_| Ok(vec![fact])).await?;
+        answer["rules"] =
+            json!({"source":"release","number":current.number,"commit":current.claims.commit});
+        Ok(answer)
     }
 }
 
@@ -474,6 +604,10 @@ mod tests {
             ))
         };
         assert_eq!(read()?["generated_at_ms"], 2);
+        assert_eq!(
+            read()?["rules"],
+            json!({"source":"release","number":2,"commit":"a".repeat(40)})
+        );
         let path = dir.path().join("workerd");
         fs::rename(&path, dir.path().join("offline"))?;
         let unavailable = profile.command("status", None, std::io::empty())?;
@@ -483,6 +617,7 @@ mod tests {
         let back = profile.command("rollback", Some(2), std::io::empty())?;
         assert_eq!(back["artifact"], initial["artifact"]);
         assert_eq!(read()?["generated_at_ms"], 1);
+        assert_eq!(read()?["rules"]["number"], 1);
         assert!(profile.command("switch", Some(3), &second[..]).is_err());
         assert_eq!(
             profile.command("status", None, std::io::empty())?["generation"],

@@ -367,10 +367,16 @@ async fn overview(
     }
     snapshot
         .project(&query, unresolved, &fences)
+        .map(rust_rules)
         .map_err(|error| {
             tracing::warn!(%error, "projecting upgrade overview failed");
             "upgrade overview evidence unavailable"
         })
+}
+
+fn rust_rules(mut value: serde_json::Value) -> serde_json::Value {
+    value["rules"] = serde_json::json!({"source":"rust"});
+    value
 }
 
 pub async fn api_upgrade_overview(

@@ -114,3 +114,20 @@ test("only an authenticated view capacity refusal preserves the last read", asyn
     globalThis.fetch = original;
   }
 });
+
+test("a malformed release identity cannot label a snapshot", async () => {
+  const original = globalThis.fetch;
+  const fixture = upgradeOverviewFixture();
+  try {
+    globalThis.fetch = () =>
+      Promise.resolve(
+        Response.json({
+          ...fixture,
+          rules: { source: "release", number: 1, commit: "not a commit" },
+        }),
+      );
+    assert.equal((await fetchUpgradeOverview()).status, "error");
+  } finally {
+    globalThis.fetch = original;
+  }
+});

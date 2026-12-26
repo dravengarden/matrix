@@ -1,17 +1,10 @@
 # Releasing the upgrade overview
 
-**Do not enable this on either current host.** On both the Controller
-machine and the proposed build machine the agent login has passwordless
-sudo. Separate service users cannot protect the key, review records, host
-policy, executable or the page served there. The code may merge disabled.
-Keep the socket stopped, the key absent and the view off.
-
-The owner still has to choose an isolated host. No host selection, direct
-signer-managed reviewer calls or provisioning are implemented. The signer
-requires its own trusted local review journal. It cannot use the Controller
-relay. There is deliberately no production path to populate that journal
-yet. Do not copy it from an agent-accessible machine. All operational
-examples below describe prerequisites for a future approved installation.
+**Keep signing disabled and the view off until rollout is authorized.**
+The Controller and signer run on the same host. These checks guard against
+mistakes. They cannot protect against a malicious agent with shell access.
+In particular a privileged shell can replace programs and policy, modify the
+journal or obtain the key. Separate service identities limit accidental access.
 
 ## Two reviews of one tree
 
@@ -43,12 +36,16 @@ The reset settles remaining starts as lost and starts a fresh counting period.
 The signer waits for all pending calls. Cut or malformed answers become
 refusals with the available text presented as a finding requiring an answer. A signed release begins a new counting
 period. Once blocked, only a trusted person can reset the budget. The
-journal exposes an operator-only reset with a reason and no agent or relay
-route. Neither boundary erases earlier findings or reopens a used tree.
+root operator runs `"$controller" view-review-reset "why the calls were abandoned"`
+after stopping new reviews and confirming all earlier calls have ended. The
+command requires the existing Controller journal, records the reason and
+preserves Controller ownership. It never starts a review or erases findings.
+A reset invalidates existing approvals. Use a new tree for the next review.
+Neither a reset nor a release reopens a used tree.
 All refusal text remains in the journal, even beyond the last 20. If the
 review document would be too large the review stops without truncation.
 
-## Future signing procedure
+## Signing procedure
 
 On the signing machine the only request is 40 lowercase hex digits and EOF.
 After approval, a member of the request group can run
@@ -58,7 +55,7 @@ printf %s "$commit" | socat -t 180 STDIO UNIX-CONNECT:/run/matrix-view-sign.sock
 ```
 
 A refused or interrupted job may return no bytes. Only use a complete
-release verified by the receiving operator. The signer checks both local
+release verified by the receiving operator. The signer checks both Controller
 approvals, provider families, distinct call IDs, prompt and document
 digests, findings, commit, tree and approved base. It checks the journal
 again under lock before issuing the release.
@@ -69,26 +66,33 @@ the review, gate, digests and signed release before output. Never delete or roll
 back the journal to retry a request. Review claims protect both slots of a tree.
 The signer reserves by commit and number. A crash after reservation may consume a number.
 
-Every ordinary refusal emits one JSON line with a stage and fixed reason.
-A valid request also gets a separate `refused-*` entry in the private
-journal. These entries reserve nothing. An unsafe or unwritable journal
-leaves only the line with `journal` set to `unavailable`. Invalid requests
-and disabled jobs have no commit and leave no state file. Treat a killed
-process, lost output or a refusal during signing or delivery as uncertain.
-Inspect the reservation and signed receipt before recovery.
+The signer opens a durable attempt in its private directory before reading
+settings or input. Disabled, malformed and refused requests have an outcome
+with a fixed stage and reason. These records reserve nothing. If the audit
+directory cannot be trusted or written, the operation fails before signing.
+An intent without an outcome, a lost response or failure during signing or
+delivery needs manual reconciliation with the reservations and signed receipt.
 
 ## Host prerequisites and service templates
 
 Keep policy files and parents root-owned without group or other write
-access. The signing host must be outside agent control, including logins,
-administration, recovery and hosting credentials. Protect the review store,
-worker and review inputs. Preserve the journal and disable signing after
+access. Protect the review store, worker and review inputs. Preserve the journal and disable signing after
 any loss or restore until the records are reconciled.
 
 The Controller experiment uses `/etc/matrix/review-record.toml` with the
 public HTTPS `remote`, fully gated `approved_base`, `controller_uid` and
 `reader_uid`. Its private claims belong in `/var/lib/matrix-reviews`.
-The existing read-only socket has no role in signing. Keep it off.
+Set `reader_uid` to the distinct signer UID. The Controller owns both
+`/var/lib/matrix-reviews` (0700) and `/run/matrix-reviews` (0755).
+The protected `/run/matrix-reviews/record.sock` checks the peer UID.
+The signer checks the socket owner and parent before connecting.
+The Controller reconciles unfinished calls, checks both stored records and
+sends the complete approval pair. The signer checks the pair independently.
+It releases the lock during build, then asks again and compares under lock.
+After saving the signed receipt it returns the number over that connection.
+The Controller records the boundary and acknowledges it before the signer
+returns bytes. A failed acknowledgement requires inspection of both journals.
+The signer never writes the Controller journal directly.
 
 `/etc/matrix/view-signer.toml` sets the same `approved_base`, the dedicated
 `signer_uid` and `enabled = false`. The host must apply the following as
@@ -166,7 +170,7 @@ supply a baseline. It runs `just check-actors actors/upgrade-overview`,
 including typecheck, typed lint, Rust comparison cases, generation check,
 health and replay. A second sandbox rebuilds without importing the worker.
 The signer checks the gate receipt against the exact rebuilt bytes and
-signs the component, contract digest, artifact digest and number.
+signs the component, contract digest, artifact digest, number, full commit and both review call IDs.
 
 **Why the Rust gate can be reused.** These two source files are outside the
 Controller build inputs. The host, its sandbox, the query and user checks,
@@ -181,7 +185,7 @@ Never move that ref just to get a change through.
 
 ## Switch or return
 
-Both Controller and operator read **only** `/etc/matrix/upgrade-view.toml`.
+Both Controller and operator read view settings from `/etc/matrix/upgrade-view.toml`.
 There are no Service settings for this. Example host file:
 
 ```toml
@@ -227,14 +231,30 @@ directory is mounted. The checker refuses UID 0. If isolation or preflight
 fails, publication fails. Never fall back to a direct worker launch.
 
 ```sh
-"$controller" view-release init 0 < baseline.json
+"$controller" view-release init 0 "establish baseline" < baseline.json
 "$controller" view-release status
-"$controller" view-release switch 1 < release-42.json
-"$controller" view-release rollback 2
+"$controller" view-release switch 1 "publish reviewed rules" < release-42.json
+"$controller" view-release rollback 2 "restore previous rules"
 ```
 
-Each write needs the current selection generation from the previous JSON
-receipt. The examples assume a new Home. `baseline` in place of `rollback`
+Each write requires the expected generation and a nonempty reason. After
+preflight, init and switch compare the signed commit with the current main
+tip of the HTTPS remote pinned in `review-record.toml`. A mismatch or a failed
+lookup refuses publication. Rollback and baseline work offline. They select
+only earlier signed bytes already retained in this Home and recheck the
+current key, contract, floor, limits and preflight.
+
+The release directory retains immutable `attempt-<id>.intent`, `.candidate`
+and `.outcome` files. Intent precedes processing. A verified candidate
+includes the signed artifact, both review calls and the previous selection.
+The outcome includes timestamps, effective UID, login UID when available,
+reason and result. A refusal before verification may have no candidate.
+If the outcome is missing or uncertain, check selection before proceeding.
+Keep these records through rollback. The API and dashboard identify the
+release number and full commit from the same snapshot as the answer.
+Off and shadow identify the built-in Rust rules.
+
+ The examples assume a new Home. `baseline` in place of `rollback`
 selects the initial version. After a lost response inspect `status` and match
 generation, number and artifact before another write. The receipt describes
 the durable selection and fixed-sample preflight. Check an actual overview

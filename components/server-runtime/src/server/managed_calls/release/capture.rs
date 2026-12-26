@@ -133,3 +133,27 @@ pub(super) async fn from_remote(dir: &Path, p: &Policy, commit: &str) -> Result<
     );
     Ok((tree, document))
 }
+
+pub(super) async fn main_tip(remote: &str) -> Result<String> {
+    let dir = tempfile::tempdir()?;
+    let out = tokio::time::timeout(
+        Duration::from_secs(12),
+        git(
+            dir.path(),
+            &[
+                "ls-remote",
+                "--exit-code",
+                "--refs",
+                remote,
+                "refs/heads/main",
+            ],
+        ),
+    )
+    .await??;
+    let text = std::str::from_utf8(&out)?;
+    let id = text
+        .strip_suffix("\trefs/heads/main\n")
+        .context("invalid remote response")?;
+    ensure!(oid(id), "invalid remote tip");
+    Ok(id.into())
+}

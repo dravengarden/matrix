@@ -281,6 +281,18 @@ export function UpgradesDashboardView({
                     : "No snapshot available"}
             </Text>
           </div>
+          {c.report?.rules && (
+            <Text role="caption" tone="secondary">
+              {c.report.rules.source === "rust" ? (
+                "Built-in Rust rules"
+              ) : (
+                <>
+                  Rules release {c.report.rules.number} ·{" "}
+                  <code style={{ overflowWrap: "anywhere" }}>{c.report.rules.commit}</code>
+                </>
+              )}
+            </Text>
+          )}
         </Stack>
         {c.report && <OverviewNotices report={c.report} handoff={c.handoff} compact={compact} />}
         <UpgradeTabs

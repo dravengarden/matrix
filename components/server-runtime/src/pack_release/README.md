@@ -11,7 +11,7 @@ workers and disposable Homes.
 For one component the host supplies the public key, target, contract digest,
 minimum release number and resource ceiling. The JWS type is
 `matrix-view-release-v1+jws`. Its closed payload binds the component, contract
-digest, positive safe integer release number and lowercase SHA-256 digest of
+digest, full commit, both review call IDs, positive safe integer release number and lowercase SHA-256 digest of
 the exact `actor-pack/v1` file. Changing whitespace changes that digest.
 The worker generation is the digest of the module source.
 

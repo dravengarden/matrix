@@ -19,6 +19,8 @@ mod reader;
 mod recovery;
 pub use reader::start;
 #[cfg(test)]
+pub(crate) use reader::test_peer;
+#[cfg(test)]
 mod tests;
 
 const LABEL: &str = "release_commit";
@@ -396,4 +398,12 @@ pub(super) fn bind(
             ))
         }
     }
+}
+
+pub(crate) fn main_tip() -> Result<String> {
+    let p = crate::local_operator::review::host_policy()?;
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(capture::main_tip(&p.remote))
 }
