@@ -65,10 +65,6 @@ function view(g: Group, chars: number) {
 }
 
 export function transcript(q: T_Transcript): unknown {
-  const limit = q.limit ?? 20;
-  if (limit === 0 || limit > 100) return { error: "invalid_argument: limit must be 1..=100" };
-  const chars = Math.min(q.chars ?? 400, 4000);
-  if (chars === 0) return { error: "invalid_argument: chars must be an integer 1..=4000" };
   const include = new Set<string>();
   for (const raw of q.kinds ?? kinds.slice(0, -1)) {
     const kind = normalize(raw);
@@ -83,6 +79,11 @@ export function transcript(q: T_Transcript): unknown {
       };
     include.add(kind);
   }
+  const limit = q.limit ?? 20;
+  if (limit > 100) return { error: "invalid_argument: limit must be an integer 0..=100" };
+  if (limit === 0) return { error: "invalid_argument: limit must be 1..=100" };
+  const chars = Math.min(q.chars ?? 400, 4000);
+  if (chars === 0) return { error: "invalid_argument: chars must be an integer 1..=4000" };
   const visible = (x: Group): boolean => include.has(x.kind);
   const window = q.window;
   // Determine raw boundaries first. An update on a later page must not be

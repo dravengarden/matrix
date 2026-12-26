@@ -22,14 +22,14 @@ model Plan { tag: PlanTag; nowMs: Nat; catalog: Catalog; query: Query; rows?: Ro
 model Cost { kinds: Names; bytes: Nat; nodes: Nat; rows: Nat; cards: Nat; expanded: Nat; heavy: Nat; page: Flag; }
 model Proposal { mode: Key; kind: Key; take: Nat; sources: Names; cost: Cost; direct?: Names; }
 model Row { ref: Key; rev: Key; kind?: Key; name?: Key; summary?: Key; state?: Key; links?: Names; }
-alias Rows = List<Row, 2048>;
+alias Rows = List<Row, 4096>;
 model Count { name: Key; count: Nat; }
 alias Counts = List<Count, 64>;
 model Page { total: Nat; take: Nat; next?: Nat; rows: Rows; states: Counts; }
 model Entry { status?: Key; content?: Body; }
 alias Entries = List<Entry, 256>;
-model Tool { id: Key; title?: Key; status?: Key; kind?: Key; }
-model Event { seq: Nat; kind: Key; text?: Body; tool?: Tool; entries?: Entries; block?: Key; detail?: Key; }
+model Tool { id: Key; title?: Body; status?: Key; kind?: Key; }
+model Event { seq: Nat; kind: Key; text?: Body; tool?: Tool; entries?: Entries; block?: Key; detail?: Body; }
 alias Events = List<Event, 2000>;
 alias EventsTag = "events";
 model Transcript { tag: EventsTag; nowMs: Nat; window: Events; reachedStart: Flag; after?: Nat; limit?: Nat; chars?: Nat; kinds?: Names; }

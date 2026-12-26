@@ -193,7 +193,7 @@ export function leaf(k: T_Kind, f: string, path: string): boolean {
   );
 }
 
-// Assemble the declaration in key order, including nested configuration paths.
+// Preserve the Rust declaration order, including nested configuration paths.
 type Tree = string | ReadonlyMap<string, Tree>;
 function treeFor(k: T_Kind, f: string | undefined): Tree {
   const tree = new Map<string, Tree>();
@@ -223,8 +223,8 @@ function treeFor(k: T_Kind, f: string | undefined): Tree {
     parent.set(
       parts.at(-1) ?? "",
       new Map([
-        ["activation", field.activation ?? ""],
         ["type", field.type],
+        ["activation", field.activation ?? ""],
       ]),
     );
   }
@@ -234,10 +234,7 @@ function display(tree: Tree): string {
   if (typeof tree === "string") return JSON.stringify(tree);
   return (
     "{" +
-    [...tree.keys()]
-      .sort()
-      .map((key) => JSON.stringify(key) + ":" + display(tree.get(key) ?? ""))
-      .join(",") +
+    [...tree].map(([key, value]) => JSON.stringify(key) + ":" + display(value)).join(",") +
     "}"
   );
 }

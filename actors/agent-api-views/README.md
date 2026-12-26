@@ -37,7 +37,25 @@ query fails at the host deadline (10 seconds). Neither failure commits a
 reply. Resolve the operations journal retention and deletion requirements
 before routing any user data here.
 
+## Large inputs and fallback
+
+The operations host caps each serialized turn and reply at 1 MiB, including
+the envelope. Measure UTF-8 bytes after serialization. For a transcript,
+Rust can trim each message chunk to 4,001 Unicode scalars before packing.
+The visible maximum is 4,000, so the extra scalar preserves the truncation
+flag even when chunks coalesce. Keep tool titles whole. If an event field
+still exceeds its contract bound (65,536 scalars for a title or lifecycle
+detail), or the complete window or index exceeds the byte cap, keep the
+Rust answer. The same applies to an oversized reply. Never drop events,
+split the index or change page boundaries to make a turn fit. Even 2,000
+events or 4,096 rows within their count limits can exceed the byte cap.
+
+## Parity
+
 The Bun tests share 26 discovery, filter, refusal and paging expectations
-with the Rust query fixture. Worker replay covers synthetic successes and a
+with the Rust query fixture. Both readers also check the complete answers
+in `tests/edges.json`. Run the Rust test `agent_api_view_edges` with
+`--nocapture` to export the Rust answers. Only repeated input is abbreviated.
+Worker replay covers synthetic successes and a
 malformed request. No live endpoint or complete replacement of the Rust
 reader is exercised.

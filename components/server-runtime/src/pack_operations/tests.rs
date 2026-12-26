@@ -553,7 +553,7 @@ async fn selection_failure_does_not_hide_ledger_errors_or_conflicts() -> Result<
 async fn bounded_text_query_checks_unicode_and_unavailable_pack() -> Result<()> {
     let mut registry = Registry::default();
     let descriptor = include_bytes!(
-        "../../../../actors/agent-api-views/9d8d9a9a36dd677ddabda9073924e636964471b0c71dbc89e05b7833138a95f9.json"
+        "../../../../actors/agent-api-views/b58806555db60fba072238b4c27bb280aab2c1adb78ed965afa53e26b0307682.json"
     );
     registry.register(
         NAME,

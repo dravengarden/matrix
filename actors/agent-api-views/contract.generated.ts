@@ -181,7 +181,7 @@ export function decodeEntry(raw: unknown): T_Entry | Refusal {
   return { ...(v_status === undefined ? {} : { status: v_status }), ...(v_content === undefined ? {} : { content: v_content }) };
 }
 
-export type T_Event = { readonly seq: T_Nat; readonly kind: T_Key; readonly text?: T_Body; readonly tool?: T_Tool; readonly entries?: T_Entries; readonly block?: T_Key; readonly detail?: T_Key };
+export type T_Event = { readonly seq: T_Nat; readonly kind: T_Key; readonly text?: T_Body; readonly tool?: T_Tool; readonly entries?: T_Entries; readonly block?: T_Key; readonly detail?: T_Body };
 
 export function decodeEvent(raw: unknown): T_Event | Refusal {
   if (!record(raw)) return refusal;
@@ -201,7 +201,7 @@ export function decodeEvent(raw: unknown): T_Event | Refusal {
   if (v_entries instanceof Refusal) return refusal;
   const v_block = Object.hasOwn(raw, "block") ? decodeKey(raw["block"]) : undefined;
   if (v_block instanceof Refusal) return refusal;
-  const v_detail = Object.hasOwn(raw, "detail") ? decodeKey(raw["detail"]) : undefined;
+  const v_detail = Object.hasOwn(raw, "detail") ? decodeBody(raw["detail"]) : undefined;
   if (v_detail instanceof Refusal) return refusal;
   return { seq: v_seq, kind: v_kind, ...(v_text === undefined ? {} : { text: v_text }), ...(v_tool === undefined ? {} : { tool: v_tool }), ...(v_entries === undefined ? {} : { entries: v_entries }), ...(v_block === undefined ? {} : { block: v_block }), ...(v_detail === undefined ? {} : { detail: v_detail }) };
 }
@@ -657,7 +657,7 @@ export function decodeRow(raw: unknown): T_Row | Refusal {
 export type T_Rows = readonly T_Row[];
 
 export function decodeRows(raw: unknown): T_Rows | Refusal {
-  if (!array(raw) || raw.length > 2048) return refusal;
+  if (!array(raw) || raw.length > 4096) return refusal;
   const values = new Array<T_Row>();
   for (const item of raw) {
     const value = decodeRow(item);
@@ -690,7 +690,7 @@ export function decodeState(raw: unknown): T_State | Refusal {
   return { ...(v_error === undefined ? {} : { error: v_error }), ...(v_text === undefined ? {} : { text: v_text }), ...(v_proposal === undefined ? {} : { proposal: v_proposal }), ...(v_page === undefined ? {} : { page: v_page }), ...(v_transcript === undefined ? {} : { transcript: v_transcript }), ...(v_index === undefined ? {} : { index: v_index }), ...(v_problem === undefined ? {} : { problem: v_problem }) };
 }
 
-export type T_Tool = { readonly id: T_Key; readonly title?: T_Key; readonly status?: T_Key; readonly kind?: T_Key };
+export type T_Tool = { readonly id: T_Key; readonly title?: T_Body; readonly status?: T_Key; readonly kind?: T_Key };
 
 export function decodeTool(raw: unknown): T_Tool | Refusal {
   if (!record(raw)) return refusal;
@@ -699,7 +699,7 @@ export function decodeTool(raw: unknown): T_Tool | Refusal {
   if (!Object.hasOwn(raw, "id")) return refusal;
   const v_id = decodeKey(raw["id"]);
   if (v_id instanceof Refusal) return refusal;
-  const v_title = Object.hasOwn(raw, "title") ? decodeKey(raw["title"]) : undefined;
+  const v_title = Object.hasOwn(raw, "title") ? decodeBody(raw["title"]) : undefined;
   if (v_title instanceof Refusal) return refusal;
   const v_status = Object.hasOwn(raw, "status") ? decodeKey(raw["status"]) : undefined;
   if (v_status instanceof Refusal) return refusal;
