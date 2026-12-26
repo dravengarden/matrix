@@ -1,3 +1,4 @@
+use super::moved_purge::Decided;
 use super::worktree_deletions::ISOLATED_WEB;
 use crate::store::observed_sql as sql;
 use std::collections::{HashMap, HashSet};
@@ -15,6 +16,7 @@ use super::{
 };
 use crate::store::Store;
 use crate::store::eval_sources::pre_delete::Prepared;
+use crate::store::native_conversation_purges::PurgedSessionNativeScope;
 use crate::store::sqlite::SqliteStorage;
 use crate::store::transcripts::Within;
 
@@ -735,19 +737,12 @@ async fn lock_purge_candidates_sqlite<'a>(
     Ok((tx, purging, prepared, guards))
 }
 
-/// See `purge_deleted_pg`. Uses `BEGIN IMMEDIATE` so WAL write upgrades never
-/// fail with `SQLITE_BUSY_SNAPSHOT` under ordinary concurrent writes.
-pub(in crate::store) async fn purge_deleted_sqlite(
-    store: &crate::store::Store,
-    storage: &SqliteStorage,
-    retention_days: i64,
-) -> Result<u64> {
-    let now_ms = Utc::now().timestamp_millis();
-    let retention_ms = retention_days.saturating_mul(86_400_000);
-    let (mut tx, purging, prepared, guards) =
-        lock_purge_candidates_sqlite(store, storage, retention_ms, now_ms).await?;
-
-    let purging_json = serde_json::to_string(&purging)?;
+/// What sessions that stay show of the purged ones.
+async fn seal_purged_sqlite(
+    tx: &mut Transaction<'_, Sqlite>,
+    purging: &[String],
+    now_ms: i64,
+) -> Result<()> {
     let to_archive: Vec<(String, i64)> = if purging.is_empty() {
         Vec::new()
     } else {
@@ -763,15 +758,102 @@ pub(in crate::store) async fn purge_deleted_sqlite(
                ) \
              GROUP BY e.parent_session_id",
         )
-        .bind(&purging_json)
-        .fetch_all(&mut *tx)
+        .bind(serde_json::to_string(purging)?)
+        .fetch_all(&mut **tx)
         .await
         .context("compute SQLite display-reachable lineage ancestors before purge")?
     };
 
     for (session_id, max_before) in to_archive {
-        seal_session_prefix_sqlite(&mut tx, &session_id, max_before, "purge", now_ms).await?;
+        seal_session_prefix_sqlite(tx, &session_id, max_before, "purge", now_ms).await?;
     }
+    Ok(())
+}
+
+/// Everything else that ends with these sessions, in the transaction that has deleted them.
+async fn after_delete_sqlite(
+    tx: &mut Transaction<'_, Sqlite>,
+    purged: &[(String, Option<String>)],
+    purging_json: &str,
+    now_ms: i64,
+    natives: impl Fn(&str) -> Vec<PurgedSessionNativeScope>,
+) -> Result<()> {
+    let purged_json = serde_json::to_string(&purged.iter().map(|(id, _)| id).collect::<Vec<_>>())?;
+    sql::query(
+        "DELETE FROM prompt_dispatches WHERE session_id IN (SELECT value FROM json_each(?1))",
+    )
+    .bind(&purged_json)
+    .execute(&mut **tx)
+    .await
+    .context("purge SQLite prompt_dispatches of purged sessions")?;
+    crate::store::session_pinned_docs::purge_session_pins_sqlite(tx, purged, now_ms).await?;
+    for (session_id, _) in purged {
+        for scope in &natives(session_id) {
+            crate::store::native_conversation_purges::writers::enqueue_purged_session_scope_sqlite(
+                tx, scope, now_ms,
+            )
+            .await?;
+        }
+    }
+    sql::query(
+        "UPDATE session_duplicate_receipts SET state = 'deleted', updated_at_ms = ?2 \
+         WHERE destination_session_id IN (SELECT value FROM json_each(?1)) \
+           AND destination_session_id NOT IN (SELECT id FROM sessions) \
+           AND state <> 'deleted'",
+    )
+    .bind(purging_json)
+    .bind(now_ms)
+    .execute(&mut **tx)
+    .await
+    .context("mark SQLite purged duplicate receipts deleted")?;
+    Ok(())
+}
+
+/// Delete one session whose purge the ledger has decided. Its rows here can be old, so
+/// nothing about its worktree and its conversations is read from them.
+pub(super) async fn delete_decided_sqlite(
+    tx: &mut Transaction<'_, Sqlite>,
+    purge: &Decided,
+    now_ms: i64,
+) -> Result<()> {
+    let id = &purge.session;
+    let purging = [id.clone()];
+    seal_purged_sqlite(tx, &purging, now_ms).await?;
+    crate::store::turn_cache_facts::project_missing_for_session_sqlite(tx, id).await?;
+    let purged: Vec<(String, Option<String>)> = sql::query_as(
+        "DELETE FROM sessions WHERE id=$1 AND deleted_at_ms=$2 RETURNING id, owner_user_id",
+    )
+    .bind(id)
+    .bind(purge.deleted_at_ms)
+    .fetch_all(&mut **tx)
+    .await
+    .context("delete a session that was purged in the ledger")?;
+    ensure!(purged.len() == 1, "the deleted session is not there");
+    if let Some(worktree) = &purge.rest.worktree {
+        super::worktree_deletions::put_sqlite(tx, id, worktree).await?;
+    }
+    let purging = serde_json::to_string(&purging)?;
+    after_delete_sqlite(tx, &purged, &purging, now_ms, |_| {
+        purge.rest.natives.clone()
+    })
+    .await?;
+    gc_lineage_edges_sqlite(tx).await
+}
+
+/// See `purge_deleted_pg`. Uses `BEGIN IMMEDIATE` so WAL write upgrades never
+/// fail with `SQLITE_BUSY_SNAPSHOT` under ordinary concurrent writes.
+pub(in crate::store) async fn purge_deleted_sqlite(
+    store: &crate::store::Store,
+    storage: &SqliteStorage,
+    retention_days: i64,
+) -> Result<u64> {
+    let now_ms = Utc::now().timestamp_millis();
+    let retention_ms = retention_days.saturating_mul(86_400_000);
+    let (mut tx, purging, prepared, guards) =
+        lock_purge_candidates_sqlite(store, storage, retention_ms, now_ms).await?;
+
+    let purging_json = serde_json::to_string(&purging)?;
+    seal_purged_sqlite(&mut tx, &purging, now_ms).await?;
     let mut native_scopes = std::collections::HashMap::new();
     for session_id in &purging {
         crate::store::turn_cache_facts::project_missing_for_session_sqlite(&mut tx, session_id)
@@ -801,41 +883,10 @@ pub(in crate::store) async fn purge_deleted_sqlite(
             .await
             .context("purge soft-deleted SQLite sessions")?;
         let actually_purged = super::worktree_deletions::archive_sqlite(&mut tx, rows).await?;
-        // Same transaction as the session DELETE: exactly the purged set.
-        let purged_json =
-            serde_json::to_string(&actually_purged.iter().map(|(id, _)| id).collect::<Vec<_>>())?;
-        sql::query(
-            "DELETE FROM prompt_dispatches WHERE session_id IN (SELECT value FROM json_each(?1))",
-        )
-        .bind(&purged_json)
-        .execute(&mut *tx)
-        .await
-        .context("purge SQLite prompt_dispatches of purged sessions")?;
-        crate::store::session_pinned_docs::purge_session_pins_sqlite(
-            &mut tx,
-            &actually_purged,
-            now_ms,
-        )
+        after_delete_sqlite(&mut tx, &actually_purged, &purging_json, now_ms, |id| {
+            native_scopes.get(id).cloned().unwrap_or_default()
+        })
         .await?;
-        for (session_id, _) in &actually_purged {
-            for scope in native_scopes.get(session_id).into_iter().flatten() {
-                crate::store::native_conversation_purges::writers::enqueue_purged_session_scope_sqlite(
-                    &mut tx, scope, now_ms,
-                )
-                .await?;
-            }
-        }
-        sql::query(
-            "UPDATE session_duplicate_receipts SET state = 'deleted', updated_at_ms = ?2 \
-             WHERE destination_session_id IN (SELECT value FROM json_each(?1)) \
-               AND destination_session_id NOT IN (SELECT id FROM sessions) \
-               AND state <> 'deleted'",
-        )
-        .bind(&purging_json)
-        .bind(now_ms)
-        .execute(&mut *tx)
-        .await
-        .context("mark SQLite purged duplicate receipts deleted")?;
         u64::try_from(actually_purged.len()).unwrap_or(0)
     };
 

@@ -188,8 +188,9 @@ pub enum NativeConversationPurgeClaim {
 
 /// Snapshot of a session's native conversation scope captured before
 /// `DELETE FROM sessions` cascades its child rows.
-#[derive(Debug, Clone)]
-pub(in crate::store) struct PurgedSessionNativeScope {
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PurgedSessionNativeScope {
     pub agent_no: i32,
     pub machine_id: String,
     pub provider_id: String,

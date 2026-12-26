@@ -4,6 +4,7 @@ use super::{StorageBackend, Store};
 use crate::execution_environment::ExecutionBinding;
 use crate::store::observed_sql as sql;
 use anyhow::Result;
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Evidence {
@@ -15,6 +16,31 @@ pub enum Evidence {
         execution: String,
         incarnation: String,
     },
+}
+
+/// The worktree that belongs to one session alone, and nobody needs after it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Worktree {
+    pub runtime: String,
+    pub execution: String,
+    pub incarnation: String,
+}
+
+/// Record it in the transaction that deletes the session.
+pub(super) async fn put_sqlite(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    id: &str,
+    worktree: &Worktree,
+) -> Result<()> {
+    sql::query(PUT_SQLITE)
+        .bind(id)
+        .bind(&worktree.runtime)
+        .bind(&worktree.execution)
+        .bind(&worktree.incarnation)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
 }
 
 fn placement(
@@ -131,9 +157,14 @@ impl Store {
     }
 }
 
+const PUT_SQLITE: &str = "INSERT INTO worktree_deletions \
+    (session_id,runtime,execution,incarnation) VALUES (?1,?2,?3,?4) \
+    ON CONFLICT(session_id) DO UPDATE SET runtime=excluded.runtime, \
+    execution=excluded.execution, incarnation=excluded.incarnation";
+
 type DeletedRow = (String, Option<String>, String, Option<String>, bool);
 macro_rules! archive {
-    ($name:ident, $database:ty, $query:literal) => {
+    ($name:ident, $database:ty, $query:expr) => {
         pub(super) async fn $name(
             tx: &mut sqlx::Transaction<'_, $database>,
             rows: Vec<DeletedRow>,
@@ -165,11 +196,7 @@ archive!(
     sqlx::Postgres,
     "INSERT INTO worktree_deletions (session_id,runtime,execution,incarnation) VALUES ($1,$2,$3,$4) ON CONFLICT(session_id) DO UPDATE SET runtime=excluded.runtime, execution=excluded.execution, incarnation=excluded.incarnation"
 );
-archive!(
-    archive_sqlite,
-    sqlx::Sqlite,
-    "INSERT INTO worktree_deletions (session_id,runtime,execution,incarnation) VALUES (?1,?2,?3,?4) ON CONFLICT(session_id) DO UPDATE SET runtime=excluded.runtime, execution=excluded.execution, incarnation=excluded.incarnation"
-);
+archive!(archive_sqlite, sqlx::Sqlite, PUT_SQLITE);
 
 // These indexed receipts predate the worktree table. Both record
 // terminal decisions. Ordinary lineage, cache facts and missing rows

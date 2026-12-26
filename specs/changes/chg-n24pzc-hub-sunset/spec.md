@@ -1865,6 +1865,49 @@ a ledger that stays silent for more than a minute.
   Hub. A missing row in `sessions` is no proof of a purge: the main Store may be an
   older backup than the ledger. No ledger row is deleted for that reason.
 
+#### Purge in the ledger
+
+The three commits below are built (`store/session_lineage/moved_purge.rs`), with
+SQLite only. Nothing calls them yet: a deletion still brings the session back to the
+Hub first. That stays until a session can have its details and its binding in the ledger.
+
+| Commit | What it does | After a crash behind it |
+| --- | --- | --- |
+| 0. Main Store, stays open | Takes the write lock. The session was deleted, its time is over, no work keeps it, and its mark says "moved" | Nothing has happened |
+| 1. Ledger. **This decides** | Compares the generation. Removes the rows of the session, and writes `core_purge_sessions` with what the main Store has to record: the worktree, and for each agent the native conversations with Machine, Provider and account. The owner entry stays | The Hub does not get the session, and no clean-up touches it. The start goes on with 2 |
+| 2. Main Store, the same transaction | Lifts the fence, deletes the row, and records worktree and conversations as commit 1 named them. The trigger notes the purge | The start does 3 |
+| 3. Ledger | Removes the owner entry and marks the purge as done | - |
+
+- **Evidence.** After the move the row of a session in the main Store is old. Its
+  `execution_binding` can name a worktree of an earlier time. So commit 2 reads nothing
+  from it. Whatever is not certain in commit 1, such as a binding that cannot be read,
+  refuses the purge there, before anything is gone.
+- **Older copies.** Commit 2 needs the generation of the mark and the exact time of the
+  deletion that commit 1 saw. A main Store without them is another copy: nothing is
+  removed, the purge stays open, and the log says why. The row of a finished purge stays
+  for good. If the main Store has such a session again, the start holds it, and nothing
+  sends, purges or cleans up until a person decides. An older ledger gives a purged
+  session to an actor that the main Store does not know; that is held as well.
+- **Clean-up of worktrees.** While a session has a mark of any kind, its worktree stays.
+  This is no longer only a matter of the ledger's purge: before, a session that the start had
+  put aside could lose the worktree that its old row names.
+- **`worktree_deletions` and `native_conversation_purges` stay in the main Store** until
+  the last session has moved. They are only written in the commit that deletes a session
+  there, so a second place before that would need a commit between two databases. Then
+  each moves once and completely, with generation and fence, as the work does.
+- **`session_duplicate_receipts`** is marked in commit 2 as today. It moves with the birth
+  of forks, which writes it.
+- **`session_experiment_assignments`** is written by the registration of a session and goes
+  with its row. It moves completely after the last session, like the worktrees.
+
+Still open: the end of the actor itself, whose state stays; the purge has to call it in
+commit 1. And `library` as the owner of the operation.
+
+- Verified-by: `test:components/store/src/store/session_lineage/moved_purge_tests.rs::a_purge_records_what_the_ledger_says_and_not_the_old_rows`
+- Verified-by: `test:components/store/src/store/session_lineage/moved_purge_tests.rs::a_kill_at_any_step_purges_all_of_it_or_nothing`
+- Verified-by: `test:components/store/src/store/session_lineage/moved_purge_tests.rs::an_older_main_store_gives_nothing_away`
+- Verified-by: `test:components/server-runtime/src/server/session_trash/worktree_cleanup.rs::a_worktree_stays_while_its_session_has_a_mark`
+
 #### Work leases, notices and rounds
 
 Agreed with the calls track; the types are in
