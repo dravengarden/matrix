@@ -2,7 +2,7 @@
 //! that read them with their own rows are named by the test in `store/auth.rs`.
 
 use super::portolan::{Edit, NotificationUpdate, tombstone};
-use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
+use super::{PostgresStorage, SqliteStorage, Store};
 use crate::store::observed_sql as sql;
 use anyhow::{Context as _, Result};
 
@@ -152,120 +152,116 @@ impl Store {
     }
 
     pub async fn web_push_subscriptions(&self, owner: &str) -> Result<Vec<StoredSubscription>> {
-        dispatch_auth!(self, web_push_subscriptions(owner))
+        self.sqlite_auth()?.web_push_subscriptions(owner).await
     }
 
     pub async fn web_push_subscription(
         &self,
         endpoint_sha256: &str,
     ) -> Result<Option<StoredSubscription>> {
-        dispatch_auth!(self, web_push_subscription(endpoint_sha256))
+        self.sqlite_auth()?
+            .web_push_subscription(endpoint_sha256)
+            .await
     }
 }
 
-macro_rules! implementation {
-    ($backend:ty, $db:ty, $begin:literal) => {
-        impl $backend {
-            /// Change the rows and the journal in one commit.
-            pub(super) async fn change_push(
-                &self,
-                change: &PushChange<'_>,
-                capture: bool,
-            ) -> Result<i64> {
-                let label = if matches!(change, PushChange::Settings(_)) {
-                    "automations::upsert_automation_push_settings"
-                } else {
-                    "push_subscriptions::change_push"
-                };
-                // The journal reads the rows first, and SQLite does not let a
-                // transaction wait for another writer after it has read.
-                let mut tx = sql::labeled_begin(&self.pool, $begin, label).await?;
-                let (answer, edits) = Self::apply_push(&mut tx, change, capture).await?;
-                for edit in &edits {
-                    self.append_portolan(&mut tx, edit.entry()).await?;
-                }
-                sql::commit(tx).await?;
-                Ok(answer)
-            }
+impl SqliteStorage {
+    /// Change the rows and the journal in one commit.
+    pub(super) async fn change_push(&self, change: &PushChange<'_>, capture: bool) -> Result<i64> {
+        let label = if matches!(change, PushChange::Settings(_)) {
+            "automations::upsert_automation_push_settings"
+        } else {
+            "push_subscriptions::change_push"
+        };
+        // The journal reads the rows first, and SQLite does not let a
+        // transaction wait for another writer after it has read.
+        let mut tx = sql::labeled_begin(&self.pool, "BEGIN IMMEDIATE", label).await?;
+        let (answer, edits) = Self::apply_push(&mut tx, change, capture).await?;
+        for edit in &edits {
+            self.append_portolan(&mut tx, edit.entry()).await?;
+        }
+        sql::commit(tx).await?;
+        Ok(answer)
+    }
 
-            /// Change only the rows. The answer is the generation for settings,
-            /// and otherwise how many subscriptions changed.
-            pub(super) async fn apply_push(
-                tx: &mut sqlx::Transaction<'_, $db>,
-                change: &PushChange<'_>,
-                capture: bool,
-            ) -> Result<(i64, Vec<PushEdit>)> {
-                let ends = match change {
-                    PushChange::Settings(settings) => {
-                        return Self::apply_push_settings(tx, settings, capture).await;
-                    }
-                    PushChange::Subscribe { row, .. } => (
-                        (Some(row.endpoint_sha256.as_str()), None),
-                        None,
-                        Some(row.owner_user_id.as_str()),
-                    ),
-                    PushChange::Unsubscribe {
-                        endpoint,
-                        generation,
-                    } => ((Some(*endpoint), *generation), None, None),
-                    PushChange::SignOut { session } => ((None, None), Some(*session), None),
-                };
-                let edits = if capture {
-                    Self::removed_push_edits(tx, ends.0, ends.1, ends.2).await?
-                } else {
-                    Vec::new()
-                };
-                let changed = match change {
-                    PushChange::Subscribe {
-                        row,
-                        session,
-                        now_ms,
-                    } => Self::subscribe_push(tx, row, *session, *now_ms).await?,
-                    PushChange::Unsubscribe {
-                        endpoint,
-                        generation: None,
-                    } => sql::query("DELETE FROM web_push_subscriptions WHERE endpoint_sha256 = $1")
-                        .bind(*endpoint)
-                        .execute(&mut **tx)
-                        .await
-                        .context("DELETE Web Push subscription")?
-                        .rows_affected(),
-                    PushChange::Unsubscribe {
-                        endpoint,
-                        generation: Some(generation),
-                    } => sql::query(
-                        "DELETE FROM web_push_subscriptions \
+    /// Change only the rows. The answer is the generation for settings,
+    /// and otherwise how many subscriptions changed.
+    pub(super) async fn apply_push(
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        change: &PushChange<'_>,
+        capture: bool,
+    ) -> Result<(i64, Vec<PushEdit>)> {
+        let ends = match change {
+            PushChange::Settings(settings) => {
+                return Self::apply_push_settings(tx, settings, capture).await;
+            }
+            PushChange::Subscribe { row, .. } => (
+                (Some(row.endpoint_sha256.as_str()), None),
+                None,
+                Some(row.owner_user_id.as_str()),
+            ),
+            PushChange::Unsubscribe {
+                endpoint,
+                generation,
+            } => ((Some(*endpoint), *generation), None, None),
+            PushChange::SignOut { session } => ((None, None), Some(*session), None),
+        };
+        let edits = if capture {
+            Self::removed_push_edits(tx, ends.0, ends.1, ends.2).await?
+        } else {
+            Vec::new()
+        };
+        let changed = match change {
+            PushChange::Subscribe {
+                row,
+                session,
+                now_ms,
+            } => Self::subscribe_push(tx, row, *session, *now_ms).await?,
+            PushChange::Unsubscribe {
+                endpoint,
+                generation: None,
+            } => sql::query("DELETE FROM web_push_subscriptions WHERE endpoint_sha256 = $1")
+                .bind(*endpoint)
+                .execute(&mut **tx)
+                .await
+                .context("DELETE Web Push subscription")?
+                .rows_affected(),
+            PushChange::Unsubscribe {
+                endpoint,
+                generation: Some(generation),
+            } => sql::query(
+                "DELETE FROM web_push_subscriptions \
                          WHERE endpoint_sha256 = $1 AND subscription_generation = $2",
-                    )
-                    .bind(*endpoint)
-                    .bind(*generation)
+            )
+            .bind(*endpoint)
+            .bind(*generation)
+            .execute(&mut **tx)
+            .await
+            .context("DELETE Web Push subscription with generation guard")?
+            .rows_affected(),
+            PushChange::SignOut { session } => {
+                sql::query("DELETE FROM web_push_subscriptions WHERE enrolled_session_id = $1")
+                    .bind(*session)
                     .execute(&mut **tx)
                     .await
-                    .context("DELETE Web Push subscription with generation guard")?
-                    .rows_affected(),
-                    PushChange::SignOut { session } => {
-                        sql::query("DELETE FROM web_push_subscriptions WHERE enrolled_session_id = $1")
-                            .bind(*session)
-                            .execute(&mut **tx)
-                            .await
-                            .context("DELETE Web Push subscriptions of a session")?
-                            .rows_affected()
-                    }
-                    PushChange::Settings(_) => unreachable!("applied above"),
-                };
-                Ok((i64::try_from(changed)?, edits))
+                    .context("DELETE Web Push subscriptions of a session")?
+                    .rows_affected()
             }
+            PushChange::Settings(_) => unreachable!("applied above"),
+        };
+        Ok((i64::try_from(changed)?, edits))
+    }
 
-            async fn subscribe_push(
-                tx: &mut sqlx::Transaction<'_, $db>,
-                subscription: &StoredSubscription,
-                enrolled_session_id: Option<&str>,
-                now_ms: i64,
-            ) -> Result<u64> {
-                // Advance subscription_generation whenever owner or encryption keys change so
-                // pending Automation Push v2 deliveries bound to a prior enrollment can never
-                // encrypt to replacement keys or delete a replacement subscription on late 410.
-                let done = sql::query(
+    async fn subscribe_push(
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        subscription: &StoredSubscription,
+        enrolled_session_id: Option<&str>,
+        now_ms: i64,
+    ) -> Result<u64> {
+        // Advance subscription_generation whenever owner or encryption keys change so
+        // pending Automation Push v2 deliveries bound to a prior enrollment can never
+        // encrypt to replacement keys or delete a replacement subscription on late 410.
+        let done = sql::query(
                     "INSERT INTO web_push_subscriptions(endpoint_sha256, endpoint, owner_user_id, \
                      enrolled_session_id, p256dh, auth, preferences, updated_at_ms, subscription_generation) \
                      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1) \
@@ -293,36 +289,42 @@ macro_rules! implementation {
                 .execute(&mut **tx)
                 .await
                 .context("UPSERT Web Push subscription")?;
-                Ok(done.rows_affected())
-            }
+        Ok(done.rows_affected())
+    }
 
-            async fn web_push_subscriptions(&self, owner: &str) -> Result<Vec<StoredSubscription>> {
-                let rows: Vec<SubscriptionRow> = sql::query_as(&format!(
-                    "SELECT {SUBSCRIPTION_COLUMNS} FROM web_push_subscriptions WHERE owner_user_id = $1"
-                ))
-                .bind(owner)
-                .fetch_all(&self.pool)
-                .await
-                .context("SELECT Web Push subscriptions")?;
-                Ok(rows.into_iter().map(subscription).collect())
-            }
+    async fn web_push_subscriptions(&self, owner: &str) -> Result<Vec<StoredSubscription>> {
+        let rows: Vec<SubscriptionRow> = sql::query_as(&format!(
+            "SELECT {SUBSCRIPTION_COLUMNS} FROM web_push_subscriptions WHERE owner_user_id = $1"
+        ))
+        .bind(owner)
+        .fetch_all(&self.pool)
+        .await
+        .context("SELECT Web Push subscriptions")?;
+        Ok(rows.into_iter().map(subscription).collect())
+    }
 
-            async fn web_push_subscription(
-                &self,
-                endpoint_sha256: &str,
-            ) -> Result<Option<StoredSubscription>> {
-                let row: Option<SubscriptionRow> = sql::query_as(&format!(
-                    "SELECT {SUBSCRIPTION_COLUMNS} FROM web_push_subscriptions WHERE endpoint_sha256 = $1"
-                ))
-                .bind(endpoint_sha256)
-                .fetch_optional(&self.pool)
-                .await
-                .context("SELECT Web Push subscription")?;
-                Ok(row.map(subscription))
-            }
-        }
-    };
+    async fn web_push_subscription(
+        &self,
+        endpoint_sha256: &str,
+    ) -> Result<Option<StoredSubscription>> {
+        let row: Option<SubscriptionRow> = sql::query_as(&format!(
+            "SELECT {SUBSCRIPTION_COLUMNS} FROM web_push_subscriptions WHERE endpoint_sha256 = $1"
+        ))
+        .bind(endpoint_sha256)
+        .fetch_optional(&self.pool)
+        .await
+        .context("SELECT Web Push subscription")?;
+        Ok(row.map(subscription))
+    }
 }
 
-implementation!(PostgresStorage, sqlx::Postgres, "BEGIN");
-implementation!(SqliteStorage, sqlx::Sqlite, "BEGIN IMMEDIATE");
+// auth::push still dispatches to this method until its backend match goes.
+impl PostgresStorage {
+    pub(super) fn change_push(
+        &self,
+        _change: &PushChange<'_>,
+        _capture: bool,
+    ) -> std::future::Ready<Result<i64>> {
+        std::future::ready(Err(anyhow::anyhow!("unsupported database URL scheme")))
+    }
+}

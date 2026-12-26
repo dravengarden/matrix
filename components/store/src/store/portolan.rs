@@ -140,7 +140,8 @@ pub fn agent_index_projection(
     )?)
 }
 macro_rules! journal {
-    ($storage:ty, $db:ty) => {
+    ($(#[$attr:meta])* $storage:ty, $db:ty) => {
+        $(#[$attr])*
         impl $storage {
             pub(super) async fn append_portolan(
                 &self, tx: &mut sqlx::Transaction<'_, $db>, edit: Edit<'_>,
@@ -214,139 +215,216 @@ macro_rules! journal {
                 Ok(())
             }
 
-            /// What the journal has to learn when these push rows go.
-            pub(super) async fn removed_push_edits(
-                tx: &mut sqlx::Transaction<'_, $db>,
-                (endpoint, generation): (Option<&str>, Option<i64>),
-                session: Option<&str>,
-                new_owner: Option<&str>,
-            ) -> Result<Vec<PushEdit>> {
-                let rows:Vec<(String,String)>=sql::query_as("SELECT p.owner_user_id,p.binding_id FROM automation_notification_prefs p JOIN web_push_subscriptions s ON s.endpoint_sha256=p.endpoint_sha256 AND s.owner_user_id=p.owner_user_id
-                    WHERE p.binding_id IS NOT NULL AND (s.endpoint_sha256=$1 OR s.enrolled_session_id=$2)
-                    AND s.subscription_generation=COALESCE($3,s.subscription_generation) AND p.owner_user_id<>COALESCE($4,'') ORDER BY p.binding_id")
-                    .bind(endpoint).bind(session).bind(generation).bind(new_owner).fetch_all(&mut **tx).await?;
-                Ok(rows.into_iter().map(|(owner,id)| PushEdit::removed(owner,&id)).collect())
-            }
-            /// The preferences of each browser as the journal has them.
-            pub(super) async fn push_documents(tx:&mut sqlx::Transaction<'_,$db>)->Result<Vec<(String,String)>>{
-                let mut documents=Vec::new();
-                let notifications:Vec<(String,String,bool,bool,bool)>=sql::query_as(
-                    "SELECT p.owner_user_id,p.endpoint_sha256,p.completed,p.needs_attention,p.failed
-                     FROM automation_notification_prefs p JOIN web_push_subscriptions s
-                     ON s.endpoint_sha256=p.endpoint_sha256 AND s.owner_user_id=p.owner_user_id
-                     ORDER BY p.owner_user_id,p.endpoint_sha256"
-                ).fetch_all(&mut **tx).await?;
-                for (owner,endpoint,completed,attention,failed) in notifications {
-                    let id:String=sql::query_scalar("UPDATE automation_notification_prefs
-                        SET binding_id=COALESCE(binding_id,$3) WHERE owner_user_id=$1 AND endpoint_sha256=$2 RETURNING binding_id")
-                        .bind(&owner).bind(endpoint).bind(crate::model::short_id::mint_l("notify"))
-                        .fetch_one(&mut **tx).await?;
-                    let doc=json!({"version":1,"kind":"notifications","id":id,
-                        "fields":{"completed":completed,"needs_attention":attention,"failed":failed}});
-                    documents.push((owner,doc.to_string()));
-                }
-                Ok(documents)
-            }
-            async fn baseline(&self,prefs:Vec<(String,String)>,defaults_owner:Option<&str>,reconcile:bool,shadow:bool,push:PushDocuments) -> Result<()> {
-                let mut tx=sql::begin(&self.pool).await?;
-                let inserted=sql::query("INSERT INTO portolan_watermark(singleton) VALUES(1)
-                    ON CONFLICT(singleton) DO NOTHING").execute(&mut *tx).await?;
-                let gap:bool=sql::query_scalar("SELECT capture_gap FROM portolan_watermark WHERE singleton=1").fetch_one(&mut *tx).await?;
-                ensure!(!gap || reconcile,"capture_gap: verify DB state then start once with --config-reconcile");
-                sql::query("UPDATE portolan_watermark SET capture_gap=FALSE WHERE singleton=1").execute(&mut *tx).await?;
-                let history:Vec<(String,String)>=sql::query_as("SELECT owner_id,projection FROM portolan_audit ORDER BY revision").fetch_all(&mut *tx).await?;
-                let known=match &push{
-                    PushDocuments::Unknown=>baseline::notifications(history.clone())?.into_iter().map(|((owner,_),doc)|(owner,doc)).collect(),
-                    _=>Vec::new(),
-                };
-                let mut documents=Vec::new();
-                for (owner,raw) in prefs {
-                    if let Some(doc)=project(&serde_json::from_str(&raw)?)? {
-                        documents.push((owner,doc));
-                    }
-                }
-                let agents:Vec<(String,String,String,String)>=sql::query_as(
-                    "SELECT a.owner_user_id,a.id,a.name,r.payload FROM agents a JOIN agent_revisions r
-                     ON r.owner_user_id=a.owner_user_id AND r.agent_id=a.id AND r.revision=a.current_revision
-                     WHERE a.archived=FALSE ORDER BY a.owner_user_id,a.id"
-                ).fetch_all(&mut *tx).await?;
-                for (owner,id,name,raw) in agents {
-                    let doc=self.policy_projection(&mut tx,&owner,&id,&name,&serde_json::from_str(&raw)?).await?;
-                    documents.push((owner,doc));
-                }
-                let mut derived=std::collections::BTreeSet::new();
-                for table in ["skills","mcp_servers","policy_profiles"]{
-                    let query=format!("SELECT r.owner_user_id,r.id,r.revision,r.archived,r.payload,r.digest,r.schema_version,
-                       (SELECT a.payload FROM agent_{table} b JOIN agent_revisions a ON a.owner_user_id=b.owner_user_id AND a.agent_id=b.agent_id AND a.revision=b.agent_revision
-                        WHERE b.owner_user_id=r.owner_user_id AND b.resource_id=r.id AND b.resource_revision=r.revision AND b.constraints IS NULL AND b.agent_revision>=4503599627370496 ORDER BY b.agent_revision LIMIT 1) AS automation
-                       FROM {table} r WHERE NOT EXISTS(SELECT 1 FROM {table} n WHERE n.owner_user_id=r.owner_user_id AND n.id=r.id AND n.revision>r.revision) ORDER BY r.owner_user_id,r.id");
-                    for row in sql::query_as::<_,baseline::RegistryHead>(&query).fetch_all(&mut *tx).await?{
-                        if let Some(doc)=row.document(table,&mut derived)?{documents.push(doc);}
-                    }
-                }
-                let routes:Vec<(String,String,String,Option<String>)>=sql::query_as(
-                    "SELECT owner_user_id,id,agent_ids,overlay FROM routes ORDER BY owner_user_id,id"
-                ).fetch_all(&mut *tx).await?;
-                for (owner,id,members,overlay) in routes {
-                    let ids:Vec<String>=serde_json::from_str(&members)?;
-                    documents.push((owner,routes::document(&id,&ids,overlay.as_deref())?));
-                }
-                documents.extend(match push {
-                    PushDocuments::InMain=>Self::push_documents(&mut tx).await?,
-                    PushDocuments::Moved(push)=>push,
-                    PushDocuments::Unknown=>known,
-                });
-                let settings:Vec<(String,serde_json::Value)>=sql::query_as("SELECT key,value FROM settings WHERE substr(key,1,12)='agent_tools:' OR substr(key,1,20)='agent_review_effort:' OR substr(key,1,18)='agent_turn_budget:'").fetch_all(&mut *tx).await?;
-                if let Some(owner)=defaults_owner.filter(|_| shadow) {
-                    let providers=settings.iter().filter_map(|(key,_)|key.split_once(':').map(|(_,p)|p)).collect::<std::collections::BTreeSet<_>>();
-                    for provider in providers{self.shadow_defaults(&mut tx,owner,provider).await?;}
-                }
-                documents.extend(baseline::defaults(settings,defaults_owner)?);
-                let p10_profiles: Vec<(String, String, String, String, String)> = sql::query_as(
-                    super::p10_management::CURRENT_PROFILES,
-                )
-                .fetch_all(&mut *tx)
-                .await?;
-                for (owner, kind_str, slug, payload_json, deps_json) in p10_profiles {
-                    let kind = super::p10_management::P10ProfileKind::parse(&kind_str)?;
-                    let deps: Vec<super::p10_management::P10ProfileDependency> =
-                        serde_json::from_str(&deps_json)?;
-                    let doc = super::p10_management::portolan_profile_projection(
-                        kind,
-                        &slug,
-                        &payload_json,
-                        &deps,
-                        false,
-                    )?;
-                    documents.push((owner, doc));
-                }
-                for (owner,projection) in baseline::changes(history,documents,&derived,inserted.rows_affected()==1 || reconcile)? {
-                    let digest=hex_sha256(projection.as_bytes());
-                    self.append_portolan(&mut tx,Edit{
-                        owner:&owner,operation:&crate::model::short_id::mint_l("baseline"),digest:&digest,
-                        agent_session:None,base:None,projection,privileged:false
-                    }).await?;
-                }
-                sql::commit(tx).await?;
-                Ok(())
-            }
         }
     };
 }
 journal!(SqliteStorage, sqlx::Sqlite);
-journal!(PostgresStorage, sqlx::Postgres);
-macro_rules! rows {
-    ($backend:expr,$db:ident,$body:block) => {
-        match $backend {
-            StorageBackend::Postgres($db) => $body,
-            StorageBackend::Sqlite($db) => $body,
+journal!(
+    #[allow(
+        dead_code,
+        reason = "Open Agent writers still call these journal methods"
+    )]
+    PostgresStorage,
+    sqlx::Postgres
+);
+impl SqliteStorage {
+    /// What the journal has to learn when these push rows go.
+    pub(super) async fn removed_push_edits(
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        (endpoint, generation): (Option<&str>, Option<i64>),
+        session: Option<&str>,
+        new_owner: Option<&str>,
+    ) -> Result<Vec<PushEdit>> {
+        let rows:Vec<(String,String)>=sql::query_as("SELECT p.owner_user_id,p.binding_id FROM automation_notification_prefs p JOIN web_push_subscriptions s ON s.endpoint_sha256=p.endpoint_sha256 AND s.owner_user_id=p.owner_user_id
+                    WHERE p.binding_id IS NOT NULL AND (s.endpoint_sha256=$1 OR s.enrolled_session_id=$2)
+                    AND s.subscription_generation=COALESCE($3,s.subscription_generation) AND p.owner_user_id<>COALESCE($4,'') ORDER BY p.binding_id")
+                    .bind(endpoint).bind(session).bind(generation).bind(new_owner).fetch_all(&mut **tx).await?;
+        Ok(rows
+            .into_iter()
+            .map(|(owner, id)| PushEdit::removed(owner, &id))
+            .collect())
+    }
+    /// The preferences of each browser as the journal has them.
+    pub(super) async fn push_documents(
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    ) -> Result<Vec<(String, String)>> {
+        let mut documents = Vec::new();
+        let notifications: Vec<(String, String, bool, bool, bool)> = sql::query_as(
+            "SELECT p.owner_user_id,p.endpoint_sha256,p.completed,p.needs_attention,p.failed
+                     FROM automation_notification_prefs p JOIN web_push_subscriptions s
+                     ON s.endpoint_sha256=p.endpoint_sha256 AND s.owner_user_id=p.owner_user_id
+                     ORDER BY p.owner_user_id,p.endpoint_sha256",
+        )
+        .fetch_all(&mut **tx)
+        .await?;
+        for (owner, endpoint, completed, attention, failed) in notifications {
+            let id:String=sql::query_scalar("UPDATE automation_notification_prefs
+                        SET binding_id=COALESCE(binding_id,$3) WHERE owner_user_id=$1 AND endpoint_sha256=$2 RETURNING binding_id")
+                        .bind(&owner).bind(endpoint).bind(crate::model::short_id::mint_l("notify"))
+                        .fetch_one(&mut **tx).await?;
+            let doc = json!({"version":1,"kind":"notifications","id":id,
+                        "fields":{"completed":completed,"needs_attention":attention,"failed":failed}});
+            documents.push((owner, doc.to_string()));
         }
-    };
+        Ok(documents)
+    }
+    async fn baseline_settings(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        defaults_owner: Option<&str>,
+        shadow: bool,
+        documents: &mut Vec<(String, String)>,
+    ) -> Result<()> {
+        let settings:Vec<(String,serde_json::Value)>=sql::query_as("SELECT key,value FROM settings WHERE substr(key,1,12)='agent_tools:' OR substr(key,1,20)='agent_review_effort:' OR substr(key,1,18)='agent_turn_budget:'").fetch_all(&mut **tx).await?;
+        if let Some(owner) = defaults_owner.filter(|_| shadow) {
+            let providers = settings
+                .iter()
+                .filter_map(|(key, _)| key.split_once(':').map(|(_, p)| p))
+                .collect::<std::collections::BTreeSet<_>>();
+            for provider in providers {
+                self.shadow_defaults(tx, owner, provider).await?;
+            }
+        }
+        documents.extend(baseline::defaults(settings, defaults_owner)?);
+        let p10_profiles: Vec<(String, String, String, String, String)> =
+            sql::query_as(super::p10_management::CURRENT_PROFILES)
+                .fetch_all(&mut **tx)
+                .await?;
+        for (owner, kind_str, slug, payload_json, deps_json) in p10_profiles {
+            let kind = super::p10_management::P10ProfileKind::parse(&kind_str)?;
+            let deps: Vec<super::p10_management::P10ProfileDependency> =
+                serde_json::from_str(&deps_json)?;
+            let doc = super::p10_management::portolan_profile_projection(
+                kind,
+                &slug,
+                &payload_json,
+                &deps,
+                false,
+            )?;
+            documents.push((owner, doc));
+        }
+        Ok(())
+    }
+
+    async fn baseline(
+        &self,
+        prefs: Vec<(String, String)>,
+        defaults_owner: Option<&str>,
+        reconcile: bool,
+        shadow: bool,
+        push: PushDocuments,
+    ) -> Result<()> {
+        let mut tx = sql::begin(&self.pool).await?;
+        let inserted = sql::query(
+            "INSERT INTO portolan_watermark(singleton) VALUES(1)
+                    ON CONFLICT(singleton) DO NOTHING",
+        )
+        .execute(&mut *tx)
+        .await?;
+        let gap: bool =
+            sql::query_scalar("SELECT capture_gap FROM portolan_watermark WHERE singleton=1")
+                .fetch_one(&mut *tx)
+                .await?;
+        ensure!(
+            !gap || reconcile,
+            "capture_gap: verify DB state then start once with --config-reconcile"
+        );
+        sql::query("UPDATE portolan_watermark SET capture_gap=FALSE WHERE singleton=1")
+            .execute(&mut *tx)
+            .await?;
+        let history: Vec<(String, String)> =
+            sql::query_as("SELECT owner_id,projection FROM portolan_audit ORDER BY revision")
+                .fetch_all(&mut *tx)
+                .await?;
+        let known = match &push {
+            PushDocuments::Unknown => baseline::notifications(history.clone())?
+                .into_iter()
+                .map(|((owner, _), doc)| (owner, doc))
+                .collect(),
+            _ => Vec::new(),
+        };
+        let mut documents = Vec::new();
+        for (owner, raw) in prefs {
+            if let Some(doc) = project(&serde_json::from_str(&raw)?)? {
+                documents.push((owner, doc));
+            }
+        }
+        let agents:Vec<(String,String,String,String)>=sql::query_as(
+                    "SELECT a.owner_user_id,a.id,a.name,r.payload FROM agents a JOIN agent_revisions r
+                     ON r.owner_user_id=a.owner_user_id AND r.agent_id=a.id AND r.revision=a.current_revision
+                     WHERE a.archived=FALSE ORDER BY a.owner_user_id,a.id"
+                ).fetch_all(&mut *tx).await?;
+        for (owner, id, name, raw) in agents {
+            let doc = self
+                .policy_projection(&mut tx, &owner, &id, &name, &serde_json::from_str(&raw)?)
+                .await?;
+            documents.push((owner, doc));
+        }
+        let mut derived = std::collections::BTreeSet::new();
+        for table in ["skills", "mcp_servers", "policy_profiles"] {
+            let query=format!("SELECT r.owner_user_id,r.id,r.revision,r.archived,r.payload,r.digest,r.schema_version,
+                       (SELECT a.payload FROM agent_{table} b JOIN agent_revisions a ON a.owner_user_id=b.owner_user_id AND a.agent_id=b.agent_id AND a.revision=b.agent_revision
+                        WHERE b.owner_user_id=r.owner_user_id AND b.resource_id=r.id AND b.resource_revision=r.revision AND b.constraints IS NULL AND b.agent_revision>=4503599627370496 ORDER BY b.agent_revision LIMIT 1) AS automation
+                       FROM {table} r WHERE NOT EXISTS(SELECT 1 FROM {table} n WHERE n.owner_user_id=r.owner_user_id AND n.id=r.id AND n.revision>r.revision) ORDER BY r.owner_user_id,r.id");
+            for row in sql::query_as::<_, baseline::RegistryHead>(&query)
+                .fetch_all(&mut *tx)
+                .await?
+            {
+                if let Some(doc) = row.document(table, &mut derived)? {
+                    documents.push(doc);
+                }
+            }
+        }
+        let routes: Vec<(String, String, String, Option<String>)> = sql::query_as(
+            "SELECT owner_user_id,id,agent_ids,overlay FROM routes ORDER BY owner_user_id,id",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        for (owner, id, members, overlay) in routes {
+            let ids: Vec<String> = serde_json::from_str(&members)?;
+            documents.push((owner, routes::document(&id, &ids, overlay.as_deref())?));
+        }
+        documents.extend(match push {
+            PushDocuments::InMain => Self::push_documents(&mut tx).await?,
+            PushDocuments::Moved(push) => push,
+            PushDocuments::Unknown => known,
+        });
+        self.baseline_settings(&mut tx, defaults_owner, shadow, &mut documents)
+            .await?;
+        for (owner, projection) in baseline::changes(
+            history,
+            documents,
+            &derived,
+            inserted.rows_affected() == 1 || reconcile,
+        )? {
+            let digest = hex_sha256(projection.as_bytes());
+            self.append_portolan(
+                &mut tx,
+                Edit {
+                    owner: &owner,
+                    operation: &crate::model::short_id::mint_l("baseline"),
+                    digest: &digest,
+                    agent_session: None,
+                    base: None,
+                    projection,
+                    privileged: false,
+                },
+            )
+            .await?;
+        }
+        sql::commit(tx).await?;
+        Ok(())
+    }
 }
+
+// Route writes still use this block form.
 macro_rules! both {
-    ($store:expr,$db:ident,$body:block) => {
-        rows!(&$store.backend, $db, $body)
-    };
+    ($store:expr,$db:ident,$body:block) => {{
+        let StorageBackend::Sqlite($db) = &$store.backend else {
+            unreachable!("a Store is built on SQLite only");
+        };
+        $body
+    }};
 }
 impl Store {
     pub fn report_exporter_health(&self, remote: bool, quarantined: bool) {
@@ -364,9 +442,8 @@ impl Store {
     pub async fn suspend_capture(&self) -> Result<()> {
         let guard = self.portolan.state.lock().await;
         ensure!(!guard.enabled, "capture still active");
-        both!(self, db, {
-            sql::query("UPDATE portolan_watermark SET capture_gap=TRUE WHERE singleton=1 AND capture_gap=FALSE").execute(&db.pool).await?;
-        });
+        let db = self.sqlite();
+        sql::query("UPDATE portolan_watermark SET capture_gap=TRUE WHERE singleton=1 AND capture_gap=FALSE").execute(&db.pool).await?;
         Ok(())
     }
     pub async fn start_capture(
@@ -385,10 +462,9 @@ impl Store {
         // The profiles in the ledger follow the defaults once the Home is open.
         let shadow = self.catalog_domain_place().await == super::DomainPlace::Main;
         let push = self.moved_push_documents().await?;
-        both!(self, db, {
-            db.baseline(prefs, defaults_owner, reconcile, shadow, push)
-                .await?;
-        });
+        let db = self.sqlite();
+        db.baseline(prefs, defaults_owner, reconcile, shadow, push)
+            .await?;
         guard.defaults_owner = defaults_owner.map(String::from);
         guard.enabled = true;
         Ok(())
@@ -409,21 +485,17 @@ impl Store {
     /// Indexed range scan for scheduling. Never re-read exported projections
     /// or touch the Git object database while waiting for the debounce timer.
     pub async fn portolan_pending(&self) -> Result<Vec<Revision>> {
-        Ok(both!(self, db, {
-            sql::query_as(
-                "SELECT a.revision,actor,privileged,accepted_ms,owner_id,projection,commit_oid
+        Ok(sql::query_as(
+            "SELECT a.revision,actor,privileged,accepted_ms,owner_id,projection,commit_oid
                 FROM portolan_audit a JOIN portolan_outbox o ON o.revision=a.revision
                 WHERE a.revision > (SELECT exported FROM portolan_watermark WHERE singleton=1)
                 ORDER BY a.revision",
-            )
-            .fetch_all(&db.pool)
-            .await?
-        }))
+        )
+        .fetch_all(&self.sqlite().pool)
+        .await?)
     }
     pub async fn portolan_history(&self) -> Result<Vec<Revision>> {
-        Ok(both!(self, db, {
-            sql::query_as("SELECT a.revision,actor,privileged,accepted_ms,owner_id,projection,commit_oid FROM portolan_audit a JOIN portolan_outbox o ON o.revision=a.revision ORDER BY a.revision").fetch_all(&db.pool).await?
-        }))
+        Ok(sql::query_as("SELECT a.revision,actor,privileged,accepted_ms,owner_id,projection,commit_oid FROM portolan_audit a JOIN portolan_outbox o ON o.revision=a.revision ORDER BY a.revision").fetch_all(&self.sqlite().pool).await?)
     }
     pub async fn acknowledge_export(&self, first: i64, last: i64, oid: &str) -> Result<()> {
         ensure!(
@@ -433,17 +505,16 @@ impl Store {
                 && oid.bytes().all(|c| c.is_ascii_hexdigit()),
             "invalid_range"
         );
-        both!(self, db, {
-            let mut tx = sql::begin(&db.pool).await?;
-            let changed=sql::query("UPDATE portolan_watermark SET exported=$1 WHERE singleton=1 AND exported=$2 AND accepted >= $1").bind(last).bind(first-1).execute(&mut *tx).await?;
-            ensure!(changed.rows_affected() == 1, "export_conflict");
-            let rows=sql::query("UPDATE portolan_outbox SET commit_oid=$1 WHERE revision BETWEEN $2 AND $3 AND commit_oid IS NULL").bind(oid).bind(first).bind(last).execute(&mut *tx).await?;
-            ensure!(
-                rows.rows_affected() == (last - first + 1).cast_unsigned(),
-                "export_gap"
-            );
-            sql::commit(tx).await?;
-        });
+        let db = self.sqlite();
+        let mut tx = sql::begin(&db.pool).await?;
+        let changed=sql::query("UPDATE portolan_watermark SET exported=$1 WHERE singleton=1 AND exported=$2 AND accepted >= $1").bind(last).bind(first-1).execute(&mut *tx).await?;
+        ensure!(changed.rows_affected() == 1, "export_conflict");
+        let rows=sql::query("UPDATE portolan_outbox SET commit_oid=$1 WHERE revision BETWEEN $2 AND $3 AND commit_oid IS NULL").bind(oid).bind(first).bind(last).execute(&mut *tx).await?;
+        ensure!(
+            rows.rows_affected() == (last - first + 1).cast_unsigned(),
+            "export_gap"
+        );
+        sql::commit(tx).await?;
         Ok(())
     }
 }
@@ -481,10 +552,8 @@ impl Store {
             guard.enabled && crate::managed_calls::valid_id(&edit.operation),
             "invalid_notification_operation"
         );
-        let endpoint: String = rows!(self.auth_rows()?, db, {
-            sql::query_scalar("SELECT endpoint_sha256 FROM automation_notification_prefs WHERE owner_user_id=$1 AND binding_id=$2")
-                .bind(owner).bind(&edit.binding).fetch_one(&db.pool).await?
-        });
+        let endpoint: String = sql::query_scalar("SELECT endpoint_sha256 FROM automation_notification_prefs WHERE owner_user_id=$1 AND binding_id=$2")
+                .bind(owner).bind(&edit.binding).fetch_one(&self.sqlite_auth()?.pool).await?;
         let change = PushChange::Settings(PushSettings {
             endpoint: &endpoint,
             owner,
@@ -503,27 +572,24 @@ impl Store {
 
 impl Store {
     pub async fn next_portolan_push(&self) -> Result<Option<(i64, i64, String)>> {
-        Ok(both!(self, db, {
-            sql::query_as("SELECT MIN(revision),MAX(revision),commit_oid FROM portolan_outbox
+        Ok(sql::query_as("SELECT MIN(revision),MAX(revision),commit_oid FROM portolan_outbox
                 WHERE pushed=FALSE AND commit_oid IS NOT NULL GROUP BY commit_oid ORDER BY MIN(revision) LIMIT 1")
-                .fetch_optional(&db.pool).await?
-        }))
+                .fetch_optional(&self.sqlite().pool).await?)
     }
     pub async fn confirm_portolan_push(&self, first: i64, last: i64, commit: &str) -> Result<()> {
         ensure!(first > 0 && last >= first, "invalid push range");
-        both!(self, db, {
-            let mut tx = sql::begin(&db.pool).await?;
-            let cursor=sql::query("UPDATE portolan_watermark SET pushed=$1 WHERE singleton=1 AND pushed=$2 AND exported >= $1")
+        let db = self.sqlite();
+        let mut tx = sql::begin(&db.pool).await?;
+        let cursor=sql::query("UPDATE portolan_watermark SET pushed=$1 WHERE singleton=1 AND pushed=$2 AND exported >= $1")
                 .bind(last).bind(first-1).execute(&mut *tx).await?;
-            ensure!(cursor.rows_affected() == 1, "push cursor conflict");
-            let rows=sql::query("UPDATE portolan_outbox SET pushed=TRUE WHERE revision BETWEEN $1 AND $2 AND commit_oid=$3 AND pushed=FALSE")
+        ensure!(cursor.rows_affected() == 1, "push cursor conflict");
+        let rows=sql::query("UPDATE portolan_outbox SET pushed=TRUE WHERE revision BETWEEN $1 AND $2 AND commit_oid=$3 AND pushed=FALSE")
                 .bind(first).bind(last).bind(commit).execute(&mut *tx).await?;
-            ensure!(
-                rows.rows_affected() == (last - first + 1).cast_unsigned(),
-                "push gap"
-            );
-            sql::commit(tx).await?;
-        });
+        ensure!(
+            rows.rows_affected() == (last - first + 1).cast_unsigned(),
+            "push gap"
+        );
+        sql::commit(tx).await?;
         Ok(())
     }
     pub async fn notification_revision(
@@ -531,12 +597,10 @@ impl Store {
         owner: &str,
         binding: &str,
     ) -> Result<Option<(i64, i64)>> {
-        Ok(rows!(self.auth_rows()?, db, {
-            sql::query_as("SELECT p.revision,s.subscription_generation FROM automation_notification_prefs p JOIN web_push_subscriptions s
+        Ok(sql::query_as("SELECT p.revision,s.subscription_generation FROM automation_notification_prefs p JOIN web_push_subscriptions s
                 ON p.endpoint_sha256=s.endpoint_sha256 AND p.owner_user_id=s.owner_user_id
                 WHERE p.owner_user_id=$1 AND p.binding_id=$2")
-                .bind(owner).bind(binding).fetch_optional(&db.pool).await?
-        }))
+                .bind(owner).bind(binding).fetch_optional(&self.sqlite_auth()?.pool).await?)
     }
 }
 
@@ -553,15 +617,13 @@ impl Store {
             crate::managed_calls::valid_id(operation),
             "invalid_operation_id"
         );
-        let receipt: Option<(String, String)> = both!(self, db, {
-            sql::query_as(
-                "SELECT actor,digest FROM portolan_audit WHERE owner_id=$1 AND operation_id=$2",
-            )
-            .bind(owner)
-            .bind(operation)
-            .fetch_optional(&db.pool)
-            .await?
-        });
+        let receipt: Option<(String, String)> = sql::query_as(
+            "SELECT actor,digest FROM portolan_audit WHERE owner_id=$1 AND operation_id=$2",
+        )
+        .bind(owner)
+        .bind(operation)
+        .fetch_optional(&self.sqlite().pool)
+        .await?;
         let Some((actor, old)) = receipt else {
             return Ok(false);
         };
@@ -579,22 +641,9 @@ pub mod routes;
 pub mod defaults;
 
 macro_rules! confirm {
-    ($store:ty,$db:ty) => {
+    ($(#[$attr:meta])* $store:ty,$db:ty) => {
+        $(#[$attr])*
         impl $store {
-            /// Reserve the SQLite writer before short reads of the main Store.
-            /// A deferred transaction cannot wait to upgrade its read snapshot.
-            pub(super) async fn portolan_tx(
-                &self,
-                label: &'static str,
-                reserve_writer: bool,
-            ) -> Result<sqlx::Transaction<'static, $db>> {
-                if reserve_writer {
-                    self.policy_write_tx(label).await
-                } else {
-                    Ok(sql::begin(&self.pool).await?)
-                }
-            }
-
             // Lock the same owner row as policy writers, even when capture is off.
             pub(super) async fn confirm_agent_patch(
                 &self, tx:&mut sqlx::Transaction<'_,$db>,owner:&str,operation:&str,
@@ -671,9 +720,30 @@ macro_rules! confirm {
     };
 }
 confirm!(SqliteStorage, sqlx::Sqlite);
-confirm!(PostgresStorage, sqlx::Postgres);
+confirm!(
+    #[allow(
+        dead_code,
+        reason = "Open Agent writers still call these journal methods"
+    )]
+    PostgresStorage,
+    sqlx::Postgres
+);
 
 impl SqliteStorage {
+    /// Reserve the SQLite writer before short reads of the main Store.
+    /// A deferred transaction cannot wait to upgrade its read snapshot.
+    pub(super) async fn portolan_tx(
+        &self,
+        label: &'static str,
+        reserve_writer: bool,
+    ) -> Result<sqlx::Transaction<'static, sqlx::Sqlite>> {
+        if reserve_writer {
+            self.policy_write_tx(label).await
+        } else {
+            Ok(sql::begin(&self.pool).await?)
+        }
+    }
+
     /// The ID of a sign-in that is valid now, and stays so until this request
     /// has committed: in the same transaction, or behind the gate if the
     /// sign-ins are in a file of their own.
@@ -696,6 +766,15 @@ impl SqliteStorage {
 }
 
 impl PostgresStorage {
+    #[allow(dead_code, reason = "Open Agent writers still call this method")]
+    pub(super) async fn portolan_tx(
+        &self,
+        _label: &'static str,
+        _reserve_writer: bool,
+    ) -> Result<sqlx::Transaction<'static, sqlx::Postgres>> {
+        Ok(sql::begin(&self.pool).await?)
+    }
+
     async fn live_session(
         &self,
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
@@ -716,9 +795,6 @@ impl Store {
     /// The completeness gate checks the real catalog after applying every
     /// migration. Temporary rewrite tables are classified separately.
     pub async fn portolan_catalog(&self) -> Result<Vec<String>> {
-        Ok(match &self.backend {
-            StorageBackend::Sqlite(db)=>sql::query_scalar("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name <> '_sqlx_migrations' ORDER BY name").fetch_all(&db.pool).await?,
-            StorageBackend::Postgres(db)=>sql::query_scalar("SELECT tablename::text FROM pg_catalog.pg_tables WHERE schemaname=current_schema() AND tablename <> '_sqlx_migrations' ORDER BY tablename").fetch_all(&db.pool).await?,
-        })
+        Ok(sql::query_scalar("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name <> '_sqlx_migrations' ORDER BY name").fetch_all(&self.sqlite().pool).await?)
     }
 }
