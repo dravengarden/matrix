@@ -67,25 +67,36 @@ impl SessionTarget {
     }
 }
 
+/// Whoever stops an agent needs its number. The last one stands for those that nobody knows.
+pub(in crate::store) fn valid_number(number: i64) -> bool {
+    (1..i64::from(i32::MAX)).contains(&number)
+}
+
 /// An agent of the account, with its session and its Machine.
-pub(super) type AgentRow = (String, Option<String>, i32);
+pub(super) type AgentRow = (String, Option<String>, i64);
 
 /// The agents of an account by the main Store, for `$1` the owner and `$2` the account.
 pub(super) const AGENTS_HERE: &str = "SELECT s.id,s.machine_id,a.agent_no FROM sessions s JOIN session_agents a ON a.session_id=s.id WHERE COALESCE(s.owner_user_id,CASE WHEN s.required_policy_schema=1 THEN 'local' END)=$1 AND a.provider_account_id=$2 UNION SELECT s.id,s.machine_id,1 FROM sessions s WHERE COALESCE(s.owner_user_id,CASE WHEN s.required_policy_schema=1 THEN 'local' END)=$1 AND s.provider_account_id=$2 AND NOT EXISTS(SELECT 1 FROM session_agents a WHERE a.session_id=s.id) ORDER BY 1,3";
 
 /// Those that are really here, and those that are in the ledger. An agent counts by its
-/// own account, also if its session has another one.
+/// own account, also if its session has another one. The agents of a session are unknown
+/// when one that is here has no valid number.
 pub(super) fn all_agents(
     mut here: Vec<AgentRow>,
-    moved: &Moved,
+    moved: &mut Moved,
     account: &ProviderAccountId,
-) -> Result<Vec<AgentRow>> {
+) -> Vec<AgentRow> {
+    here.retain(|(session, ..)| moved.is_here(session));
+    for (session, _, number) in &here {
+        if !valid_number(*number) {
+            moved.leave_open(session.clone());
+        }
+    }
     here.retain(|(session, ..)| moved.is_here(session));
     for (session, machine, agent) in moved.of_account(account.as_str()) {
-        let number = i32::try_from(agent.agent_no)?;
-        here.push((session.clone(), machine.clone(), number));
+        here.push((session.clone(), machine.clone(), agent.agent_no));
     }
-    Ok(here)
+    here
 }
 
 fn session_targets(agents: Vec<AgentRow>) -> Vec<SessionTarget> {
@@ -99,7 +110,7 @@ fn session_targets(agents: Vec<AgentRow>) -> Vec<SessionTarget> {
                 agent_nos: Vec::new(),
             })
             .agent_nos
-            .push(u32::try_from(agent_no).expect("positive agent number"));
+            .push(u32::try_from(agent_no).expect("valid agent number"));
     }
     targets.into_values().collect()
 }
@@ -171,7 +182,7 @@ impl Plan {
         account: &ProviderAccountId,
         logins: Vec<(String, String)>,
         grants: Vec<(String, String)>,
-        sessions: Vec<(String, Option<String>, i32)>,
+        sessions: Vec<AgentRow>,
         browsers: Vec<(String, String)>,
     ) -> Result<Self> {
         let mut plan = Self {

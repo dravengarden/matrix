@@ -526,7 +526,7 @@ impl Store {
                 return Ok(MutationResult::Invalid("account_revoking"));
             }
             // After the lock of the registry, so that no agent changes there any more.
-            let moved = if let Change::BeginRevocation { id } = &input.change {
+            let mut moved = if let Change::BeginRevocation { id } = &input.change {
                 let known = format!("{KNOWN} WHERE COALESCE(s.owner_user_id,CASE WHEN s.required_policy_schema=1 THEN 'local' END)=$1");
                 let mut moved = self.moved_agents(sql::query_as(&known).bind(owner).fetch_all(&mut *tx).await?).await;
                 // An advance only goes forward once its Machine was asked. The account is off
@@ -554,7 +554,7 @@ impl Store {
                     .bind(owner).bind(account_id.as_str()).fetch_all(&mut *tx).await?;
                 let sessions: Vec<revocation::AgentRow> = sql::query_as(revocation::AGENTS_HERE)
                     .bind(owner).bind(account_id.as_str()).fetch_all(&mut *tx).await?;
-                let sessions = revocation::all_agents(sessions, &moved, &account_id)?;
+                let sessions = revocation::all_agents(sessions, &mut moved, &account_id);
                 let browsers: Vec<(String, String)> = sql::query_as("SELECT machine_id,instance_id FROM browser_placements WHERE owner_user_id=$1 AND account_id=$2 ORDER BY machine_id")
                     .bind(owner).bind(account_id.as_str()).fetch_all(&mut *tx).await?;
                 let portable = registry.accounts.iter().any(|account| account.id == account_id && account.portable_credentials);

@@ -403,6 +403,29 @@ async fn a_session_with_unknown_agents_keeps_the_revocation_open() {
     }
 }
 
+/// The account goes off all the same, and the agents are known when the number is right.
+#[tokio::test]
+async fn an_agent_here_without_a_valid_number_is_unknown() {
+    for number in [i64::from(i32::MAX), 3_000_000_000] {
+        let (_dir, store, account) = main_store().await;
+        let set = |number: i64| {
+            format!("UPDATE session_agents SET agent_no={number} WHERE session_id='{NAMED}'")
+        };
+        store.execute_for_test(&set(number)).await.unwrap();
+        let begun = revoke(&store, &account).await.unwrap();
+        assert_eq!(unknown(&begun), [NAMED], "{number}");
+        let accounts = store.provider_accounts(OWNER).await.unwrap().accounts;
+        assert!(accounts.iter().all(|one| !one.enabled && one.revoking));
+        store.find_revoked_agents(OWNER, "revoke").await.unwrap();
+        assert_eq!(unknown(&plan_of(&store).await), [NAMED], "{number}");
+        store.execute_for_test(&set(1)).await.unwrap();
+        store.find_revoked_agents(OWNER, "revoke").await.unwrap();
+        let whole = plan_of(&store).await;
+        assert_eq!(plan(&whole), [(NAMED, vec![1])], "{number}");
+        assert!(!whole.has_unknown_agents());
+    }
+}
+
 /// The ledger can be older than the mark, or a person has to look at the session.
 #[tokio::test]
 async fn agents_in_a_ledger_that_does_not_fit_the_mark_are_unknown() {
@@ -453,7 +476,8 @@ async fn a_plan_that_cannot_be_read_does_not_hold_up_the_others() {
     // The recovery finds it first.
     let newer =
         "INSERT INTO provider_account_operations(owner_user_id,operation_id,request_hash,result)
-        SELECT owner_user_id,'a-newer-one',request_hash,json_set(result,'$.revocation.newer',1)
+        SELECT owner_user_id,'a-newer-one',request_hash,json_set(result,'$.revocation.newer',1,
+        '$.account_id','22222222-2222-4222-8222-222222222222')
         FROM provider_account_operations WHERE operation_id='revoke'";
     store.execute_for_test(newer).await.unwrap();
     let broken =
@@ -466,6 +490,9 @@ async fn a_plan_that_cannot_be_read_does_not_hold_up_the_others() {
     assert_eq!(operations, ["revoke"]);
     let ended = store.completed_provider_account_revocations(OWNER).await;
     assert!(ended.unwrap().is_empty());
+    let found = store.provider_account_revocation(OWNER, &account).await;
+    let (operation, _) = found.unwrap().unwrap();
+    assert_eq!(operation, "revoke");
 }
 
 /// `OTHER` is about to get an agent of the account. It stops first, and the revocation

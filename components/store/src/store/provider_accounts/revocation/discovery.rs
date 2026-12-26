@@ -68,8 +68,8 @@ impl Store {
             return Err(LookupError::AccountNotFound.into());
         }
         let mut rows = sql::query_as::<_, (String, String)>("SELECT operation_id,result FROM provider_account_operations WHERE owner_user_id=$1 AND \
-            json_extract(result, '$.account_id')=$2 AND \
-            json_type(result, '$.revocation') IS NOT NULL AND json_type(result, '$.revocation') <> 'null' \
+            CASE WHEN json_valid(result) THEN json_extract(result, '$.account_id')=$2 AND \
+            COALESCE(json_type(result, '$.revocation'), 'null') <> 'null' ELSE FALSE END \
             ORDER BY operation_id LIMIT 2")
             .bind(owner).bind(account.as_str()).fetch_all(&self.sqlite().pool).await?;
         if rows.len() > 1 {

@@ -8,6 +8,7 @@ use crate::{
     ledger_format::has_table,
     session_binding::rows::{Place, part},
     session_details::rows::{Agent, agents},
+    store::provider_accounts::revocation::valid_number,
 };
 use std::collections::BTreeSet;
 
@@ -140,11 +141,12 @@ fn is_there(db: &Connection, session: &str, mark: Option<&str>) -> Result<bool> 
     }
 }
 
-/// All its agents. Whoever stops one needs its number, and the last one stands for those
-/// that nobody knows.
+/// All its agents.
 fn numbered(db: &Connection, cas: &LocalCas, session: &str) -> Result<Vec<Agent>> {
     let all = agents(db, cas, session)?;
-    let valid = |agent: &Agent| (1..i64::from(i32::MAX)).contains(&agent.agent_no);
-    ensure!(all.iter().all(valid), "an agent without a valid number");
+    ensure!(
+        all.iter().all(|agent| valid_number(agent.agent_no)),
+        "an agent without a valid number"
+    );
     Ok(all)
 }

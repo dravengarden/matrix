@@ -68,17 +68,17 @@ impl Store {
             .fetch_all(&mut *tx)
             .await?;
         to_account(pending, &account).for_each(|session| moved.leave_open(session));
-        found.retain(|session| !moved.unknown.contains(session));
-        if found.is_empty() {
-            return Ok(());
-        }
-        let here: Vec<AgentRow> = sql::query_as(AGENTS_HERE)
+        let mut here: Vec<AgentRow> = sql::query_as(AGENTS_HERE)
             .bind(owner)
             .bind(account.as_str())
             .fetch_all(&mut *tx)
             .await?;
-        let mut agents = all_agents(here, &moved, &account)?;
-        agents.retain(|(session, ..)| found.contains(session));
+        here.retain(|(session, ..)| found.contains(session));
+        let agents = all_agents(here, &mut moved, &account);
+        found.retain(|session| !moved.unknown.contains(session));
+        if found.is_empty() {
+            return Ok(());
+        }
         plan.sessions
             .retain(|target| !found.contains(&target.session_id));
         plan.sessions.extend(session_targets(agents));
