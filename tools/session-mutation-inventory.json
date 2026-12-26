@@ -294,6 +294,9 @@
   "components/server-runtime/src/actor_runtime/guard.rs": {
     "call:note_runtime_incident": 1
   },
+  "components/server-runtime/src/actor_runtime/guard/doubts.rs": {
+    "call:put_setting": 1
+  },
   "components/server-runtime/src/server.rs": {
     "call:begin_turn_cache_reconcile": 1,
     "call:purge_deleted": 1,
@@ -902,9 +905,6 @@
     "call:freeze_audience": 1,
     "call:remove_web_push_subscription": 2,
     "call:upsert_web_push_subscription": 1
-  },
-  "components/server-runtime/src/server/notifications/place.rs": {
-    "call:note_notifications_moved": 1
   },
   "components/server-runtime/src/server/peer_notices.rs": {
     "call:note_superseded_startup_failures": 1,
@@ -1903,7 +1903,7 @@
     "sql:insert_into:settings": 1
   },
   "components/store/src/store/ledger_place.rs": {
-    "call:close_domain": 1,
+    "call:close_domain": 2,
     "call:move_together": 1,
     "call:note_end": 1,
     "call:note_found": 2,

@@ -80,7 +80,9 @@ impl Doubts {
                     let error = format!("{error:#}");
                     tracing::warn!(error, "nobody knows what the owner was told of a domain");
                 }
-                Err(_) => tracing::warn!("the store does not say in time what the owner was told"),
+                Err(error) => {
+                    tracing::warn!(%error, "the store does not say in time what the owner was told")
+                }
             }
             let waits = self.again.as_ref().is_some_and(|again| again.at > now);
             let Some(alarm) = doubt.alarm(&self.home).filter(|_| !waits) else {
