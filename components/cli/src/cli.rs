@@ -430,14 +430,7 @@ impl Cli {
             #[cfg(feature = "full")]
             Command::MachineEnroll(args) => enroll_machine(args).await,
             #[cfg(feature = "full")]
-            Command::MachineRevoke(args) => {
-                let database_url = machine_database_url(args.database_url, &args.data_dir)?;
-                let store =
-                    crate::store::Store::connect(&database_url, args.data_dir.join("artifacts"))
-                        .await?;
-                store.migrate().await?;
-                store.revoke_machine(&args.machine_id).await
-            }
+            Command::MachineRevoke(args) => revoke_machine(args).await,
             #[cfg(feature = "full")]
             Command::StoreCopy(_) => Err(store_copy_refused()),
             #[cfg(feature = "full")]
@@ -505,15 +498,25 @@ fn machine_database_url(database: Option<String>, root: &Path) -> anyhow::Result
 #[cfg(feature = "full")]
 async fn enroll_machine(args: MachineEnrollArgs) -> anyhow::Result<()> {
     let database_url = machine_database_url(args.database_url, &args.data_dir)?;
-    let store =
-        crate::store::Store::connect(&database_url, args.data_dir.join("artifacts")).await?;
-    store.migrate().await?;
+    let artifacts = args.data_dir.join("artifacts");
+    let store = crate::store::Store::connect_beside_server(&database_url, artifacts).await?;
     let token = store
         .create_machine_enrollment(&args.machine_id, &args.display_name, args.ttl_seconds)
         .await?;
     println!("{token}");
     Ok(())
 }
+
+#[cfg(feature = "full")]
+async fn revoke_machine(args: MachineRevokeArgs) -> anyhow::Result<()> {
+    let database_url = machine_database_url(args.database_url, &args.data_dir)?;
+    let artifacts = args.data_dir.join("artifacts");
+    let store = crate::store::Store::connect_beside_server(&database_url, artifacts).await?;
+    store.revoke_machine(&args.machine_id).await
+}
+
+#[cfg(all(test, feature = "full"))]
+mod machine_tests;
 
 #[cfg(feature = "full")]
 async fn login_client(args: LoginArgs) -> anyhow::Result<()> {

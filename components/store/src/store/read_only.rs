@@ -3,7 +3,6 @@
 //! A `SQLite` reader still shares the live WAL index (`-shm`) as any reader
 //! does, and holds a read lock that can delay a checkpoint while it reads.
 
-#[cfg(test)]
 use crate::store::observed_sql as sql;
 use std::str::FromStr as _;
 use std::time::Duration;
@@ -29,6 +28,34 @@ impl Store {
 }
 
 impl Store {
+    /// Open the existing database for a command that can run beside the serving Controller.
+    /// Only a start of the Controller migrates and settles what an earlier one left open:
+    /// here that would take away the work of the one that runs now.
+    ///
+    /// # Errors
+    /// When there is no database, or its schema is older than this release.
+    pub async fn connect_beside_server(
+        url: &str,
+        artifact_dir: std::path::PathBuf,
+    ) -> Result<Self> {
+        let seen = Self::connect_read_only(url, artifact_dir.clone()).await?;
+        let applied = sql::query_scalar::<_, i64>("SELECT version FROM _sqlx_migrations")
+            .fetch_all(&seen.sqlite().pool)
+            .await;
+        seen.sqlite().pool.close().await;
+        let applied = applied.context("the database has no schema of Matrix yet")?;
+        let missing = super::sqlite::SQLITE_MIGRATIONS
+            .iter()
+            .any(|migration| !applied.contains(&migration.version));
+        anyhow::ensure!(
+            !missing,
+            "the database is older than this release of Matrix, and only its server updates it: \
+             start the server of this release first, or use the command of the one that runs. \
+             Nothing was changed"
+        );
+        Self::connect(url, artifact_dir).await
+    }
+
     /// Open an existing database read-only. `SQLite` opens the file with
     /// `SQLITE_OPEN_READONLY` (a missing file is an error, never created).
     /// No migration runs, so queries see the schema the serving Controller left.

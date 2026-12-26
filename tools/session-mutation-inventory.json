@@ -4635,12 +4635,6 @@
   "src/worker/remote_sink.rs": {
     "call:finish_turn": 1
   },
-  "components/cli/src/cli.rs": {
-    "main:open:Main:Cli::run:1bc8cefb3301f772": 1,
-    "main:open:Main:Cli::run:6e652d90ee25de39": 1,
-    "main:open:Main:enroll_machine:1bc8cefb3301f772": 1,
-    "main:open:Main:enroll_machine:6e652d90ee25de39": 1
-  },
   "components/store/src/file_origin.rs": {
     "main:create table if not exists:file_start:Origins::observe:6853d9338dfa6b3f": 1,
     "main:create table if not exists:file_restores:Origins::observe:6853d9338dfa6b3f": 1,

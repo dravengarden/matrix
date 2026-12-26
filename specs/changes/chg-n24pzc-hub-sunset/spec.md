@@ -6351,7 +6351,7 @@ file.
 
 | Command | Today | Before group C moves |
 | --- | --- | --- |
-| `machine-enroll`, `machine-revoke` | A second process migrates the main Store and writes `machines` or a token | They ask the Controller. A second process is outside the barrier, and after the move it would write the rows left behind: a revocation would report success and revoke nothing |
+| `machine-enroll`, `machine-revoke` | A second process writes `machines` or a token in the main Store. It migrates nothing and settles nothing that a start of the Controller settles, and refuses a schema older than its release | They ask the Controller. A second process is outside the barrier, and after the move it would write the rows left behind: a revocation would report success and revoke nothing |
 | `store-copy` | Copies PostgreSQL into a new SQLite file | It refuses a source with a mark of a moved domain, because the copy would be without the ledger's part. Ends with PostgreSQL in Stage 11 |
 
 Until the first two can ask the Controller they have to fail, with a clear text,

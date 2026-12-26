@@ -381,7 +381,7 @@ read an old state, when the data has moved.
 | Backup on the host and off-site, in Columbus | The whole main Store, required; the Home ledger with its Objects, where a failure is only a warning | A missing Home has to fail as well once it holds what no other file has; preferences are there already. At the end both without the main Store |
 | Daily model audit `.agents/skills/model-intel/scripts/field.ts`, `periodic-audit.ts` | `managed_agent_calls`, `provider_usage_events` | A read API or a projection, before calls and usage move |
 | `tools/context-rollover-report.ts` | `events` | Refuses a moved session already on the branch of the transcript reader; then the read API |
-| CLI `machine-enroll`, `machine-revoke`, `store-copy` in `components/cli/src/cli.rs` | Open and migrate the main Store | The first two with the Machine registry; the last one ends |
+| CLI `machine-enroll`, `machine-revoke`, `store-copy` in `components/cli/src/cli.rs` | Open the main Store; the first two do not migrate it | The first two with the Machine registry; the last one ends |
 
 ### Reads inside the Controller that go stale without an error
 
