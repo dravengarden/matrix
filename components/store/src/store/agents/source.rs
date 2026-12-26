@@ -3,7 +3,7 @@
 //! change reads what it decides on inside its own transaction. The few reads
 //! that join other tables use the copy there; `sequence.rs` names their files.
 use crate::store::{
-    StorageBackend, Store, ledger_place::Stay, observed_sql as sql, policy_profiles::pins,
+    SqliteStorage, Store, ledger_place::Stay, observed_sql as sql, policy_profiles::pins,
     reader_floor::AgentDecision,
 };
 use anyhow::Result;
@@ -12,7 +12,7 @@ mod ledger;
 
 /// The catalog, wherever it is. It does not move while this value lives.
 pub(in crate::store) struct Source<'a> {
-    main: &'a StorageBackend,
+    main: &'a SqliteStorage,
     place: Stay<'a>,
 }
 
@@ -22,7 +22,7 @@ impl Store {
     /// back to the copy in the main Store.
     pub(in crate::store) async fn catalog(&self) -> Result<Source<'_>> {
         Ok(Source {
-            main: &self.backend,
+            main: self.sqlite(),
             place: self.catalog_place().await?,
         })
     }
@@ -71,20 +71,12 @@ pub(in crate::store) struct ProfileHead {
 /// Run one query where the catalog is. The ledger answers the text for SQLite.
 macro_rules! fetch {
     ($source:expr, $how:ident, $as:ident($query:expr) $(, $value:expr)*) => {
-        fetch!($source, $how, $as($query, $query) $(, $value)*)
-    };
-    ($source:expr, $how:ident, $as:ident($postgres:expr, $sqlite:expr) $(, $value:expr)*) => {
-        match ($source.place.home(), $source.main) {
-            (Some(home), _) => {
-                ledger::$how(home, $sqlite, vec![$(ledger::Value::from($value.to_owned())),*])
+        match $source.place.home() {
+            Some(home) => {
+                ledger::$how(home, $query, vec![$(ledger::Value::from($value.to_owned())),*])
                     .await?
             }
-            (None, StorageBackend::Postgres(db)) => {
-                sql::$as($postgres)$(.bind($value))*.$how(&db.pool).await?
-            }
-            (None, StorageBackend::Sqlite(db)) => {
-                sql::$as($sqlite)$(.bind($value))*.$how(&db.pool).await?
-            }
+            None => sql::$as($query)$(.bind($value))*.$how(&$source.main.pool).await?,
         }
     };
 }
@@ -207,30 +199,19 @@ impl Source<'_> {
         ))
     }
 
-    /// Both engines support the JSON text extraction operator. Restrict the
-    /// join to already authorized keys, including for policy counting.
+    /// Restrict the join to already authorized keys, including for policy counting.
     pub async fn policy_count(&self, owner: &str, keys: &str) -> Result<i64> {
         Ok(fetch!(
             self,
             fetch_one,
-            query_scalar(
-                concat!(
-                    "SELECT COUNT(*) FROM (SELECT DISTINCT ",
-                    agent_join!(
-                        "r.payload::jsonb->>'backend_id',r.payload::jsonb->>'account_id'",
-                        "SELECT jsonb_array_elements_text($2::jsonb)"
-                    ),
-                    ") AS pairs"
+            query_scalar(concat!(
+                "SELECT COUNT(*) FROM (SELECT DISTINCT ",
+                agent_join!(
+                    "r.payload->>'backend_id',r.payload->>'account_id'",
+                    "SELECT value FROM json_each($2)"
                 ),
-                concat!(
-                    "SELECT COUNT(*) FROM (SELECT DISTINCT ",
-                    agent_join!(
-                        "r.payload->>'backend_id',r.payload->>'account_id'",
-                        "SELECT value FROM json_each($2)"
-                    ),
-                    ") AS pairs"
-                )
-            ),
+                ") AS pairs"
+            )),
             owner,
             keys
         ))
@@ -240,22 +221,13 @@ impl Source<'_> {
         Ok(fetch!(
             self,
             fetch_all,
-            query_as(
-                concat!(
-                    "SELECT ",
-                    agent_join!(
-                        "a.id,a.name,a.archived,r.payload::jsonb->>'runtime' AS runtime,r.payload::jsonb->>'backend_id' AS backend,r.payload::jsonb->>'account_id' AS account,r.payload::jsonb->'override_policy'->>'preset' AS preset,r.payload::jsonb->>'model' AS model,r.payload::jsonb->>'effort' AS effort,r.payload::jsonb->>'tools' AS tools,r.payload::jsonb->>'skills' AS skills",
-                        "SELECT jsonb_array_elements_text($2::jsonb)"
-                    )
-                ),
-                concat!(
-                    "SELECT ",
-                    agent_join!(
-                        "a.id,a.name,a.archived,r.payload->>'runtime' AS runtime,r.payload->>'backend_id' AS backend,r.payload->>'account_id' AS account,r.payload->'override_policy'->>'preset' AS preset,r.payload->>'model' AS model,r.payload->>'effort' AS effort,r.payload->>'tools' AS tools,r.payload->>'skills' AS skills",
-                        "SELECT value FROM json_each($2)"
-                    )
+            query_as(concat!(
+                "SELECT ",
+                agent_join!(
+                    "a.id,a.name,a.archived,r.payload->>'runtime' AS runtime,r.payload->>'backend_id' AS backend,r.payload->>'account_id' AS account,r.payload->'override_policy'->>'preset' AS preset,r.payload->>'model' AS model,r.payload->>'effort' AS effort,r.payload->>'tools' AS tools,r.payload->>'skills' AS skills",
+                    "SELECT value FROM json_each($2)"
                 )
-            ),
+            )),
             owner,
             keys
         ))
@@ -435,27 +407,23 @@ impl Source<'_> {
         let query = format!(
             "SELECT b.resource_revision,b.agent_id FROM agent_{table} b JOIN agents a ON a.owner_user_id=b.owner_user_id AND a.id=b.agent_id AND a.current_revision=b.agent_revision WHERE b.owner_user_id=$1 AND b.resource_id=$2 AND NOT a.archived ORDER BY b.agent_id,b.resource_revision"
         );
-        macro_rules! each {
-            ($db:expr) => {{
-                let mut rows = sql::query_as::<_, (i64, String)>(&query)
-                    .bind(owner)
-                    .bind(id)
-                    .fetch(&$db.pool);
-                while let Some((revision, agent)) = rows.try_next().await? {
-                    each(revision, agent);
-                }
-            }};
-        }
-        match (self.place.home(), self.main) {
-            (Some(home), _) => {
+        match self.place.home() {
+            Some(home) => {
                 let bound = vec![owner.to_owned().into(), id.to_owned().into()];
                 let rows: Vec<(i64, String)> = ledger::fetch_all(home, &query, bound).await?;
                 for (revision, agent) in rows {
                     each(revision, agent);
                 }
             }
-            (None, StorageBackend::Postgres(db)) => each!(db),
-            (None, StorageBackend::Sqlite(db)) => each!(db),
+            None => {
+                let mut rows = sql::query_as::<_, (i64, String)>(&query)
+                    .bind(owner)
+                    .bind(id)
+                    .fetch(&self.main.pool);
+                while let Some((revision, agent)) = rows.try_next().await? {
+                    each(revision, agent);
+                }
+            }
         }
         Ok(())
     }
