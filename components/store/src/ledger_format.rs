@@ -86,6 +86,8 @@ pub const AUTH: u32 = 1015;
 pub const HOLDS: u32 = 1016;
 /// Observed child timelines and native task reports of one parent.
 pub const OBSERVATIONS: u32 = 1025;
+/// Frozen Supply and Portolan rows, each with its own move generation.
+pub const SUPPLY_PORTOLAN: u32 = 1030;
 /// Everything that writes notices.
 pub const NOTICE_WRITERS: &[u32] = &[WORK];
 
@@ -112,6 +114,7 @@ const KINDS: &[u32] = &[
     AUTH,
     HOLDS,
     OBSERVATIONS,
+    SUPPLY_PORTOLAN,
 ];
 
 /// The newest format this release reads.
