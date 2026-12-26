@@ -16,6 +16,7 @@ use crate::store::notices::{
     reads as rows,
 };
 use crate::store::observed_sql as sql;
+use crate::store::session_widgets::delivery::Delivery as WidgetDelivery;
 use crate::store::tasks::steps::Step;
 use crate::store::transcript_steps::Claim;
 use crate::store::transcripts::Within;
@@ -679,7 +680,8 @@ impl Store {
             .await?;
         let now = chrono::Utc::now().timestamp_millis();
         let moved = self.moved_echoes(session_id, released_claims).await?;
-        dispatch!(
+        let widgets = WidgetDelivery::pending(self, queue, drafts, retired_dispatches).await?;
+        let applied = dispatch!(
             self,
             update_pending_with_notice_ops(
                 session_id,
@@ -690,10 +692,12 @@ impl Store {
                 retired_dispatches,
                 consumed_wakeup,
                 false,
+                widgets.main(),
                 &moved,
                 now,
             )
-        )
+        )?;
+        Ok(widgets.committed(session_id, applied).await)
     }
 
     /// Atomically release/reopen a notice claim AND update the session's
@@ -714,7 +718,8 @@ impl Store {
         let _here = self.change_notices_in_main(&[], released_claims).await?;
         let now = chrono::Utc::now().timestamp_millis();
         let moved = self.moved_echoes(session_id, released_claims).await?;
-        dispatch!(
+        let widgets = WidgetDelivery::pending(self, queue, drafts, &[]).await?;
+        let applied = dispatch!(
             self,
             update_pending_with_notice_ops(
                 session_id,
@@ -725,10 +730,12 @@ impl Store {
                 &[],
                 None,
                 true,
+                widgets.main(),
                 &moved,
                 now,
             )
-        )
+        )?;
+        Ok(widgets.committed(session_id, applied).await)
     }
 }
 
@@ -1287,6 +1294,7 @@ impl SqliteStorage {
         retired_dispatches: &[String],
         consumed_wakeup: Option<i64>,
         require_claim_release: bool,
+        main_clicks: &[String],
         moved: &echo::MovedEchoes,
         now_ms: i64,
     ) -> Result<bool> {
@@ -1370,15 +1378,8 @@ impl SqliteStorage {
                 .execute(&mut *tx)
                 .await?;
         }
-        // The pending snapshot and delivery settlement share this
-        // transaction. The widget's UI decision is not retired.
-        for cmid in queue
-            .iter()
-            .chain(drafts)
-            .filter_map(|row| row.cmid.as_deref())
-            .chain(retired_dispatches.iter().map(String::as_str))
-            .filter(|cmid| cmid.starts_with("widget-"))
-        {
+        // Main clicks share the pending commit. Home clicks are settled by the actor.
+        for cmid in main_clicks {
             sql::query("UPDATE session_widget_interactions SET delivery_settled = TRUE WHERE session_id = $1 AND cmid = $2")
                 .bind(session_id).bind(cmid).execute(&mut *tx).await?;
         }

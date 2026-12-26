@@ -246,6 +246,27 @@ pre_delete!(
     false, "", retention_ms: i64, now_ms: i64
 );
 
+/// Like the purge of all expired sessions, for one. `None` if its transcript cannot be read.
+pub(in crate::store) async fn begin_purge_of(
+    store: &Store,
+    pool: &sqlx::SqlitePool,
+    session: &str,
+) -> Result<Option<(sqlx::Transaction<'static, sqlx::Sqlite>, Prepared)>> {
+    let evals = store.evals_mode().enabled();
+    loop {
+        let candidates = vec![session.to_owned()];
+        let (mut prepared, _) = prepare_candidates(store, candidates, evals).await?;
+        let Some(prepared) = prepared.remove(session) else {
+            return Ok(None);
+        };
+        let mut tx = begin_sqlite(pool).await?;
+        if ready_sqlite(&mut tx, session, Some(&prepared), evals).await? {
+            return Ok(Some((tx, prepared)));
+        }
+        tx.rollback().await?;
+    }
+}
+
 impl Store {
     /// Hard-purge expired soft-deleted sessions. Their `prompt_dispatches`
     /// rows are deleted inside the same purge transaction for exactly the

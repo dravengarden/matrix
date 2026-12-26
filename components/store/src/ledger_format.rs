@@ -73,7 +73,7 @@ pub const WORK: u32 = 1002;
 /// Stable creation keys for the remaining kinds of session births.
 pub const SESSION_BIRTHS: u32 = 1028;
 /// Widgets are in the ledger. All of them move at once, after the last session.
-pub const WIDGETS: u32 = 1003;
+pub const WIDGETS: u32 = 1022;
 /// The catalog is in the ledger, and each of its moves has a generation. A reader of
 /// `CATALOG` alone would write its mark without one.
 pub const CATALOG_MOVE: u32 = 1004;
