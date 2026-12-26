@@ -3186,7 +3186,7 @@
     "sql:insert_into:session_births": 1,
     "sql:insert_into:settings": 1,
     "main:insert into:settings:Store::begin_at_actors:bd37534661ee09fa": 1,
-    "main:insert into:session_births:Store::plan_birth:87de3d6f8c18deff": 1,
+    "main:insert into:session_births:Store::save_birth:87de3d6f8c18deff": 1,
     "main:delete from:session_births:Store::give_birth:6c29e3c89dfafdbf": 1,
     "main:delete from:session_births:drop_unregistered:6c29e3c89dfafdbf": 1
   },
