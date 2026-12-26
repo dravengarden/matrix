@@ -1172,12 +1172,11 @@ What to do:
 2. If one side loses nothing, go on with it:
    `$M home-domains --domain catalog --to home --accept <accept>`, or `--to main`. With
    `main` the catalog is in the main Store afterwards and can move again later.
-3. A side with `bound_sessions` above 0 is refused. Otherwise a session could start
+3. The ledger with `bound_sessions` above 0 is refused, and `main` always works. Otherwise a session could start
    with another Agent or with other rights than it had.
 4. Afterwards read the Agents, and send the waiting prompts by hand.
 
-If the ledger is from before the move, the catalog is `lost`. The difference then only
-has the number of rows in the main Store. First look for the right ledger. `--to main`
+If the ledger is from before the move, the difference has no `home`. First look for the right ledger. `--to main`
 goes on with the copy, which can lack the very last change.
 
 In a debug build the first of these tests needs more than 1.5 MB of stack; a test

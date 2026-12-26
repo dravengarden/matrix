@@ -139,3 +139,34 @@ test("Main separates backend macro arguments and finds array return types", () =
     ["archive_sqlite", "digest"],
   );
 });
+
+test("only the two moved-table updates on the ledger transaction stay out of Main", async () => {
+  for (const [file, column, variable] of [
+    ["ledger_place.rs", "restored", "query"],
+    ["ledger_place/settle.rs", "generation", "moved"],
+  ] as const) {
+    const path = "components/store/src/store/" + file;
+    const source = await Bun.file(path).text();
+    const sql = "UPDATE {} SET " + column + "=?";
+    const statement = `format!("${sql}", moved_table(D::NAME));`;
+    const execute = `tx.execute(&${variable},`;
+    const start = source.indexOf(statement);
+    assert.ok(start >= 0 && source.indexOf(execute, start) > start);
+    const writes = (text: string) =>
+      mainAccess(path, text, stripRustTests(rustCode(text)).code).filter(
+        (e) => e.write && e.sql === sql,
+      ).length;
+    assert.equal(writes(source), 0);
+    assert.equal(
+      writes(source.replace(statement, statement.replace("moved_table", "other_table"))),
+      1,
+    );
+    const changed =
+      source.slice(0, start) + source.slice(start).replace(execute, `db.execute(&${variable},`);
+    assert.equal(writes(changed), 1);
+    assert.equal(
+      writes(source + `\nfn unrelated() { let ${variable} = ${statement} ${execute} [1]); }`),
+      1,
+    );
+  }
+});

@@ -370,17 +370,7 @@ impl Origins {
         } else {
             None
         };
-        let start = if has_table(tx, "file_start")? {
-            tx.query_row("SELECT count, run FROM file_start", [], |row| {
-                Ok(Start {
-                    count: row.get(0)?,
-                    run: row.get(1)?,
-                })
-            })
-            .optional()?
-        } else {
-            None
-        };
+        let start = last_start(tx)?;
         let (mut witness, known) = read(dir, file)?;
         let in_file = InFile {
             marked,
@@ -568,6 +558,51 @@ pub(crate) fn has_table(db: &Connection, name: &str) -> Result<bool> {
         [name],
         |row| row.get(0),
     )?)
+}
+
+fn last_start(db: &Connection) -> Result<Option<Start>> {
+    if !has_table(db, "file_start")? {
+        return Ok(None);
+    }
+    Ok(db
+        .query_row("SELECT count, run FROM file_start", [], |row| {
+            Ok(Start {
+                count: row.get(0)?,
+                run: row.get(1)?,
+            })
+        })
+        .optional()?)
+}
+
+/// The epoch of the last restore that a start has recorded in the file.
+pub(crate) fn recorded_restore(db: &Connection) -> Result<Option<i64>> {
+    if !has_table(db, "file_restores")? {
+        return Ok(None);
+    }
+    Ok(db.query_row("SELECT max(epoch) FROM file_restores", [], |row| row.get(0))?)
+}
+
+/// Whether the ledger `db` in `dir` was put back from a copy after the restore epoch
+/// `dealt_with`. Like [`Origins::restored_since`], but it also sees a restore that no
+/// start has recorded yet, because the rows are read before the Home opens. Writes
+/// nothing.
+pub(crate) fn ledger_restored_since(
+    db: &Connection,
+    dir: &Path,
+    dealt_with: Option<i64>,
+) -> Result<bool> {
+    if recorded_restore(db)? != dealt_with {
+        return Ok(true);
+    }
+    let file = InFile {
+        marked: is_marked(db)? || has_table(db, "snapshot_origin")?,
+        empty: false,
+        start: last_start(db)?,
+    };
+    let (_, known) = read(dir, DataFile::Ledger)?;
+    // Nothing has ever observed it.
+    let unknown = file.start.is_none() && matches!(known, Known::NoEntry { .. });
+    Ok(file.marked || !unknown && matches!(judge(&file, &known), Finding::Restored(_)))
 }
 
 /// Whether the witness in `dir` can come from before the first start of a new
