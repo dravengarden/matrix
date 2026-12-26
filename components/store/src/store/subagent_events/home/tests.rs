@@ -238,6 +238,30 @@ async fn crash_at_each_observation_commit_boundary() {
                 .unwrap();
             assert_eq!(status.signal(), Some(9), "{point}: {status}");
             let host = Host::open(dir.path()).await;
+            if matches!(
+                point,
+                "after the mark"
+                    | "before the ledger commit"
+                    | "between ledger rows and mark"
+                    | "after the ledger commit"
+            ) {
+                for delete in [
+                    "DELETE FROM sessions WHERE id='a'",
+                    "DELETE FROM subagent_events WHERE session_id='a'",
+                    "DELETE FROM session_worker_task_observations WHERE session_id='a'",
+                ] {
+                    let tx = host.db.unchecked_transaction().unwrap();
+                    assert!(tx.execute(delete, []).is_err(), "{point}: {delete}");
+                }
+                let other = tempfile::tempdir().unwrap();
+                let foreign = Host::open(other.path()).await;
+                assert!(
+                    host.store
+                        .observation_snapshot(&foreign.ledger, "a")
+                        .await
+                        .is_err()
+                );
+            }
             let committed = matches!(
                 point,
                 "after the ledger commit"
