@@ -559,3 +559,49 @@ async fn a_call_speaks_for_itself() -> Result<()> {
     host.shutdown().await?;
     Ok(())
 }
+
+async fn ending(host: &Host, store: &Store, system: bool) -> Result<(Record, Call)> {
+    if system {
+        store.execute_for_test("UPDATE sessions SET system=TRUE WHERE id='a'").await?;
+    }
+    let (record, request) = managed_call(["a","end","child","request"],"look",true,1);
+    let owner = store.managed_call_parent_owner("a").await?;
+    let new = Call::Admit(Box::new(Admit { record: record.clone(), request, owner_turn: None, owner, clear_generation: 0, approval: None }));
+    say(host,"new","end",&new).await?;
+    let failed = managed_call_in(&record, Phase::Failed, 2);
+    Ok((record.clone(),advance(&record,&[failed])))
+}
+
+#[tokio::test]
+async fn single_queue_system_parent_has_no_push() -> Result<()> {
+    let dir = tempdir()?;
+    let store = main_store(dir.path()).await?;
+    let host = calls_home(dir.path()).await?;
+    let (_, end) = ending(&host,&store,true).await?;
+    say(&host,"finish","end",&end).await?;
+    assert!(row(&host,"end").unwrap().record.state.terminal());
+    assert_eq!(host.scalar("SELECT count(*) FROM core_calls_occurrences"),0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn single_queue_hold_until_choice() -> Result<()> {
+    let dir = tempdir()?;
+    let store = main_store(dir.path()).await?;
+    let host = calls_home(dir.path()).await?;
+    let (old,end) = ending(&host,&store,false).await?;
+    say(&host,"finish","end",&end).await?;
+    assert_eq!(row(&host,"end").unwrap().record.revision,old.revision);
+    Ok(())
+}
+
+#[tokio::test]
+async fn single_queue_one_commit() -> Result<()> {
+    let dir = tempdir()?;
+    let store = main_store(dir.path()).await?;
+    let host = calls_home(dir.path()).await?;
+    let (_,end) = ending(&host,&store,false).await?;
+    say(&host,"finish","end",&end).await?;
+    assert_eq!(host.scalar("SELECT count(*) FROM core_calls_occurrences"),0);
+    Ok(())
+}

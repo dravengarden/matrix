@@ -1139,3 +1139,35 @@ mod writers {
         Ok(())
     }
 }
+
+#[tokio::test]
+async fn single_queue_work_needs_an_undisputed_outbox() -> Result<()> {
+    for disputed in [false, true] {
+        let dir = tempfile::tempdir()?;
+        let h = Host::new(dir.path()).await?;
+        if disputed {
+            h.move_to(DomainPlace::Home).await?;
+            h.store.set_moved_mark::<Outbox>(Some("moved:older")).await?;
+            assert!(h.locate().await.is_err());
+        }
+        let hold = h.store.hold_notices()?;
+        let moved = h.store.move_notices_for_test(&hold, &dir.path().join("home"), &h.ledger, &dir.path().join("floor")).await;
+        assert!(moved.unwrap_err().to_string().contains("outbox"));
+        assert_eq!(h.store.work_place().await, DomainPlace::Main);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn single_queue_work_must_return_first() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let h = Host::new(dir.path()).await?;
+    h.move_to(DomainPlace::Home).await?;
+    let hold = h.store.hold_notices()?;
+    h.store.move_notices_for_test(&hold, &dir.path().join("home"), &h.ledger, &dir.path().join("floor")).await?;
+    let back = h.move_to(DomainPlace::Main).await;
+    assert!(back.unwrap_err().to_string().contains("WORK"));
+    assert_eq!(h.locate().await?, DomainPlace::Home);
+    assert_eq!(h.store.due_intents(i64::MAX, 10).await?.len(), 1);
+    Ok(())
+}
