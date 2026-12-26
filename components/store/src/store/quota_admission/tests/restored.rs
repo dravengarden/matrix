@@ -547,3 +547,67 @@ async fn merged_holds_above_the_cap_leave_no_usable_grant() -> Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn either_choice_preserves_dispatch_evidence_against_non_dispatch() -> Result<()> {
+    use crate::store::admission_ledger::{
+        P10HardKind, P10ReservationKey, P10ReservationState, P10ReservationTransition,
+    };
+
+    let key = P10ReservationKey {
+        owner_user_id: "owner".into(),
+        operation_id: "operation".into(),
+        effect_id: "effect".into(),
+        pool: "pool".into(),
+        window_id: "window".into(),
+        kind: P10HardKind::Tokens,
+    };
+    let release = P10ReservationTransition::MarkNonDispatch {
+        receipt_ref: "no-send".into(),
+    };
+    let group = Group::Admission;
+    let prepared = "state='prepared',dispatched=0,charged_amount=NULL,receipt_ref=NULL";
+    for evidence in [
+        "state='dispatched',dispatched=1",
+        "state='unknown',dispatched=1",
+        // A final receipt can follow Unknown without a dispatch bit.
+        "state='final',dispatched=0,charged_amount=20,receipt_ref='charged'",
+    ] {
+        for (main, home) in [(prepared, evidence), (evidence, prepared)] {
+            for keep in [Keep::Main, Keep::Home] {
+                let start = restored_with(
+                    group,
+                    DataFile::Main,
+                    &format!("UPDATE p10_reservation_ledger SET {main},freeze_keys_json=json_array(json_array('scope','cap'))"),
+                    &format!("UPDATE p10_reservation_ledger SET {home}"),
+                ).await?;
+                let report = difference(&start, group).await?;
+                settle(&start, group, keep, report["accept"].as_str().unwrap()).await?;
+                if keep == Keep::Home {
+                    // Exercise the real writer after the return so that a
+                    // Main fence alone cannot make this assertion pass.
+                    group.export(&start.store, &start.ledger).await?;
+                }
+                let refused = start
+                    .store
+                    .p10_transition_reservation(&key, &release, 3)
+                    .await
+                    .unwrap_err();
+                assert_eq!(
+                    refused.to_string(),
+                    "cannot mark dispatched or final reservation as non_dispatch",
+                    "{keep:?}, Main {main}, Home {home}"
+                );
+                let row = start
+                    .store
+                    .load_p10_reservation(&key)
+                    .await?
+                    .context("missing reservation")?;
+                assert_eq!(row.state, P10ReservationState::Unknown);
+                assert!(row.dispatched);
+                assert_eq!(row.bound_amount, 42);
+            }
+        }
+    }
+    Ok(())
+}

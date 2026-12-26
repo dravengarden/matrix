@@ -232,7 +232,14 @@ fn counted(table: &str, row: &Value) -> Result<(i64, bool)> {
     })
 }
 
+fn dispatch_evidence(row: &Value) -> bool {
+    row["dispatched"] == 1 || matches!(row["state"].as_str(), Some("dispatched" | "final"))
+}
+
 fn combine(name: &str, kept: &mut Value, other: &Value) -> Result<()> {
+    // The larger amount can come from a prepared row. A dispatch or a
+    // receipt on either side still rules out releasing it as non-dispatch.
+    let dispatched = name == RESERVATIONS && (dispatch_evidence(kept) || dispatch_evidence(other));
     let replace = match name {
         RESERVATIONS | HOLDS | SPEND => counted(name, other)? > counted(name, kept)?,
         ACCOUNTS => kept["revoked_at_ms"].is_null() && !other["revoked_at_ms"].is_null(),
@@ -242,6 +249,14 @@ fn combine(name: &str, kept: &mut Value, other: &Value) -> Result<()> {
     };
     if replace {
         kept.clone_from(other);
+    }
+    if dispatched
+        && matches!(
+            kept["state"].as_str(),
+            Some("prepared" | "dispatched" | "unknown")
+        )
+    {
+        kept["dispatched"] = 1.into();
     }
     Ok(())
 }
