@@ -165,6 +165,19 @@ merge_fence!(merge_clear_fence_pg, sqlx::Postgres);
 merge_fence!(merge_clear_fence_sqlite, sqlx::Sqlite);
 
 impl Store {
+    /// The account of every agent that the session has or had, without repeats. The table
+    /// knows an agent only since it exists: of a session from before, only the one that it
+    /// had then, and nothing of a change that was made in place. Nothing at all means that
+    /// nobody knows.
+    pub async fn session_accounts(&self, session_id: &str) -> Result<Vec<String>> {
+        let query = "SELECT DISTINCT provider_account_id FROM session_agents \
+             WHERE session_id = $1 ORDER BY 1";
+        Ok(sql::query_scalar(query)
+            .bind(session_id)
+            .fetch_all(&self.sqlite().pool)
+            .await?)
+    }
+
     /// List sessions with an unfinished change of agent so startup can hold them individually.
     pub async fn pending_agent_advances(&self) -> Result<Vec<(String, String)>> {
         let query = "SELECT session_id,operation_id FROM session_agent_advances WHERE phase NOT IN ('committed','aborted')";
