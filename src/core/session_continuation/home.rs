@@ -30,6 +30,8 @@ impl CoreTables for Tables {
             fork TEXT,
             context TEXT,
             initial INTEGER NOT NULL CHECK(initial IN (0,1) AND (initial=0 OR place='main')),
+            returned BLOB,
+            CHECK((returned IS NOT NULL) = (place='main' AND initial=0)),
             CHECK(place <> 'main' OR (fork IS NULL AND context IS NULL))
         ) STRICT;
         CREATE UNIQUE INDEX core_session_context_operations ON core_session_context_rows(

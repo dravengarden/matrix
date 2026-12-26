@@ -157,6 +157,14 @@ fn empty_payload_still_needs_a_generation_and_an_old_store_is_refused() -> Resul
         commit(&mut main, |tx| restore_context_rows(tx, db, AT, "back"))
     })?;
     w.core::<SessionTables, _>(|tx| finish_return(tx, &main, AT))?;
+    let copy = dir.path().join("damaged");
+    main.execute("VACUUM INTO ?", [copy.to_str().unwrap()])?;
+    let mut damaged = Connection::open(copy)?;
+    damaged.execute_batch(
+        "DROP TRIGGER session_context_guard_INSERT;
+        INSERT INTO settings VALUES('session_context:s','null');",
+    )?;
+    assert!(recover(&mut w, &mut damaged).is_err());
     assert!(recover(&mut w, &mut old).is_err());
     assert_eq!(recover(&mut w, &mut main)?, Place::Main);
     let again = At {

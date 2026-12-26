@@ -122,20 +122,35 @@ pub(super) fn import(tx: &Tx<'_>, main: &Connection, at: At<'_>) -> Result<()> {
         ensure!(removed == 1, "missing previous context generation");
     }
     tx.execute(
-        "INSERT INTO core_session_context_rows VALUES(?,?,?,'actor',?,?,0)",
+        "INSERT INTO core_session_context_rows VALUES(?,?,?,'actor',?,?,0,NULL)",
         params![at.session, at.owner, at.generation, rows.fork, rows.context],
     )?;
     Ok(())
 }
 
-fn switch(tx: &Tx<'_>, at: At<'_>, from: &str, to: &str, generation: &str) -> Result<()> {
+fn switch(
+    tx: &Tx<'_>,
+    at: At<'_>,
+    from: &str,
+    to: &str,
+    generation: &str,
+    returned: Option<&[u8]>,
+) -> Result<()> {
     at.check(tx)?;
     let changed = tx.execute(
-        "UPDATE core_session_context_rows SET place=?1,generation=?6,
+        "UPDATE core_session_context_rows SET place=?1,generation=?6,returned=?7,
          fork=CASE WHEN ?1<>'main' THEN fork END,
          context=CASE WHEN ?1<>'main' THEN context END
          WHERE session=?2 AND owner=?3 AND generation=?4 AND place=?5",
-        params![to, at.session, at.owner, at.generation, from, generation],
+        params![
+            to,
+            at.session,
+            at.owner,
+            at.generation,
+            from,
+            generation,
+            returned
+        ],
     )?;
     ensure!(changed == 1, "context generation changed");
     Ok(())
@@ -143,7 +158,7 @@ fn switch(tx: &Tx<'_>, at: At<'_>, from: &str, to: &str, generation: &str) -> Re
 
 pub fn leave(tx: &Tx<'_>, at: At<'_>) -> Result<()> {
     at.read(tx)?.settled()?;
-    switch(tx, at, "actor", "leaving", at.generation)
+    switch(tx, at, "actor", "leaving", at.generation, None)
 }
 
 fn set(tx: &Transaction<'_>, at: At<'_>, place: &str, other: Option<&str>) -> Result<()> {
@@ -198,7 +213,16 @@ pub fn finish_return(tx: &Tx<'_>, main: &Connection, at: At<'_>) -> Result<()> {
     ensure!(mark.place == "returning", "missing return mark");
     let next = mark.other.context("missing return generation")?;
     compare(main, tx, at)?;
-    switch(tx, at, "leaving", "main", &next)
+    let digest = returned_digest(main, at.session)?;
+    switch(tx, at, "leaving", "main", &next, Some(&digest))
+}
+
+/// The ledger has already dropped both values when a restart completes
+/// the return. Keep evidence of exactly what was compared before that.
+fn returned_digest(main: &Connection, id: &str) -> Result<Vec<u8>> {
+    use sha2::{Digest as _, Sha256};
+    let rows = main_rows(main, id)?;
+    Ok(Sha256::digest(serde_json::to_vec(&(rows.fork, rows.context))?).to_vec())
 }
 
 fn compare(main: &Connection, db: &Connection, at: At<'_>) -> Result<()> {
@@ -223,7 +247,7 @@ pub fn witness(tx: &Tx<'_>, at: At<'_>, floor: &std::path::Path) -> Result<()> {
 pub(super) fn seed(tx: &Tx<'_>, at: At<'_>) -> Result<()> {
     at.check(tx)?;
     tx.execute(
-        "INSERT INTO core_session_context_rows VALUES(?,?,?,'main',NULL,NULL,1)",
+        "INSERT INTO core_session_context_rows VALUES(?,?,?,'main',NULL,NULL,1,NULL)",
         params![at.session, at.owner, at.generation],
     )?;
     Ok(())
@@ -251,7 +275,7 @@ pub fn recover_home(tx: &Tx<'_>, main: &Connection, id: &str) -> Result<()> {
         matches!(mark.place.as_str(), "actor" | "returning"),
         "unexpected context mark"
     );
-    switch(tx, at, "leaving", "actor", at.generation)
+    switch(tx, at, "leaving", "actor", at.generation, None)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -301,7 +325,15 @@ pub fn recover_main(tx: &Transaction<'_>, home: &Connection, id: &str) -> Result
         && other.as_ref() == Some(&generation)
         && owner == expected
     {
-        compare(tx, home, at)?;
+        let expected: Vec<u8> = home.query_row(
+            "SELECT returned FROM core_session_context_rows WHERE session=?",
+            [id],
+            |row| row.get(0),
+        )?;
+        ensure!(
+            expected == returned_digest(tx, id)?,
+            "returned context differs"
+        );
         set(
             tx,
             At {
