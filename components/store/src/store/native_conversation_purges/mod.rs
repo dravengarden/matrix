@@ -251,7 +251,10 @@ pub(super) fn uuid_advisory_lock_key(native_conversation_id: &str) -> i64 {
     ])
 }
 
-pub(super) fn supports_native_conversation_purge(provider_id: &str, account_id: &str) -> bool {
+pub(in crate::store) fn supports_native_conversation_purge(
+    provider_id: &str,
+    account_id: &str,
+) -> bool {
     provider_id == "antigravity" && !account_id.is_empty() && account_id != "default"
 }
 

@@ -182,7 +182,7 @@ impl SessionDomain for NoteTables {
 }
 
 /// What the shared test needs.
-const CASE: Case<NoteTables> = Case {
+pub(in crate::store) const CASE: Case<NoteTables> = Case {
     main: |store, session| {
         Box::pin(async move {
             let table = "CREATE TABLE IF NOT EXISTS note_deliveries(id TEXT PRIMARY KEY, \

@@ -356,7 +356,7 @@ mod tests {
     async fn a_purge_in_the_ledger_gives_only_the_worktree_that_it_names() {
         use crate::session_rows::{self, SessionTables};
         use crate::store::preferences::faults;
-        use crate::store::session_lineage::moved_purge::{AtRest, PurgeTables, Rest, Tx};
+        use crate::store::session_lineage::moved_purge::{PurgeTables, Tx, fixtures};
 
         let id = "sess-ledger";
         let candidate = WorktreeCandidate {
@@ -393,18 +393,21 @@ mod tests {
                     session_rows::take(tx, id)?;
                     let actor = format!("session:{id}");
                     tx.execute("INSERT INTO actors VALUES(?,'scope',1,x'')", [actor])?;
-                    Ok(())
+                    // It works in place.
+                    let state = fixtures::State {
+                        machine: "host",
+                        cwd: "/work",
+                        source: "",
+                        native: "native",
+                    };
+                    fixtures::put(tx, id, &state)
                 })
             };
             store.move_session(&ledger, id, take).await.unwrap();
             assert!(!authorized(&fixture.state, "host", &candidate).await);
             // Its owner is not certain.
-            let at_rest = |_: &Tx<'_>, _| {
-                Ok(AtRest {
-                    rest: Rest::default(),
-                    revision: 1,
-                })
-            };
+            let at_rest = |_: &Tx<'_>, _| Ok(1);
+            store.purges_for_test(home.path());
             // The writer can still be busy with the end of the write before.
             tokio::time::sleep(Duration::from_millis(200)).await;
             let purge = store.purge_moved(&ledger, id, 3, at_rest);

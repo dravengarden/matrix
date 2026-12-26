@@ -54,7 +54,7 @@ pub(super) async fn fill<D: SessionDomain>(case: &Case<D>, store: &Store, sessio
     (case.main)(store, session).await.unwrap();
 }
 
-pub(super) async fn move_there<D: SessionDomain>(
+pub(in crate::store) async fn move_there<D: SessionDomain>(
     store: &Store,
     dir: &Path,
     session: &str,

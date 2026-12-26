@@ -299,6 +299,7 @@
   },
   "components/server-runtime/src/server.rs": {
     "call:begin_turn_cache_reconcile": 1,
+    "call:finish_open_purges": 1,
     "call:purge_deleted": 1,
     "call:purge_expired_unpinned_docs": 1,
     "call:purge_provider_usage": 1,
@@ -3106,7 +3107,12 @@
   },
   "components/store/src/store/session_lineage/moved_purge.rs": {
     "call:delete_decided_sqlite": 2,
+    "call:finish_purges": 1,
+    "call:purge_format": 1,
+    "call:purge_gate": 2,
     "call:put_sqlite": 1,
+    "call:set_floor": 1,
+    "call:write_formats": 1,
     "sql:insert_into:session_purges": 1,
     "sql:insert_into:settings": 1,
     "main:insert into:session_purges:Store::stay_deleted:a6b20638e7b3dc90": 1,
@@ -3224,6 +3230,7 @@
     "main:delete from:settings:Store::store_hold:62cbfb23bd57ce0d": 1
   },
   "components/store/src/store/session_marks/settle.rs": {
+    "call:purge_again": 1,
     "setting:SESSION_HELD_SENDS_PREFIX": 1,
     "setting:SESSION_PAUSE_REASON_PREFIX": 1,
     "setting:SESSION_QUEUE_PAUSED_PREFIX": 1,
@@ -4723,6 +4730,9 @@
     "main:insert into:file_restores:Origins::observe:71315ce0686a4ada": 1,
     "main:insert into:file_start:Origins::observe:d1d3147ecd88980f": 1
   },
+  "components/store/src/session_rows/purge.rs": {
+    "main:delete from:{table}:forget:207a6b5027ee357a": 1
+  },
   "components/store/src/store/admission_ledger.rs": {
     "main:insert into:p10_reservation_ledger:reserve_one_tx!:b04d672af36b5697": 1,
     "main:update:p10_admission_freezes:Store::p10_freeze_admission:e10408ec99bbb99e": 1,
@@ -5682,8 +5692,5 @@
   },
   "migrations/sqlite/0133_session_births.sql": {
     "main:create table:session_births:<migration>:445b71a76af7e5cd": 1
-  },
-  "components/store/src/session_rows/purge.rs": {
-    "main:delete from:{table}:forget:207a6b5027ee357a": 1
   }
 }

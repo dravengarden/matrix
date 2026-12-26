@@ -463,12 +463,29 @@ pub fn spawn_purge_sweeper(
     }))
 }
 
+/// Go on with the purges that the ledger has decided and the main Store has not finished.
+async fn finish_open_purges(store: &Store) {
+    match store.finish_open_purges().await {
+        Ok(0) => {}
+        Ok(purged) => {
+            tracing::info!(purged, "finished the purge of sessions with actors");
+            native_conversation_gc::nudge();
+        }
+        Err(error) => {
+            let error = format!("{error:#}");
+            tracing::warn!(error, "open purges of sessions with actors stay for now");
+        }
+    }
+}
+
 /// Periodically hard-delete sessions soft-deleted past [`PURGE_RETENTION_DAYS`],
 /// reclaiming their event storage. Errors are logged, never fatal.
 pub async fn run_purge_sweeper(store: Store, config: crate::config::Handle) {
     let mut tick = purge_sweep_interval();
+    finish_open_purges(&store).await;
     loop {
         tick.tick().await;
+        finish_open_purges(&store).await;
         match store.purge_deleted(PURGE_RETENTION_DAYS).await {
             Ok(0) => {}
             Ok(n) => {

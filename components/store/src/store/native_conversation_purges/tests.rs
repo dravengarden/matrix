@@ -1484,3 +1484,5 @@ async fn nothing_is_purged_in_the_scope_of_a_moved_binding() {
     assert!(claimed(&claim("gone", now).await, false));
     assert!(claimed(&claim("claimed", now).await, true));
 }
+
+mod ledger;

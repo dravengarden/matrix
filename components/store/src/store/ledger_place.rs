@@ -449,6 +449,12 @@ impl Places {
         ledger_format::WRITES
     }
 
+    /// Go on as the first release that writes the rest of a session's state.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(in crate::store) fn write_formats(&self, formats: &'static [u32]) {
+        let _ = self.later.set(formats);
+    }
+
     #[cfg(test)]
     pub(super) fn write_receipts(&self) {
         self.later

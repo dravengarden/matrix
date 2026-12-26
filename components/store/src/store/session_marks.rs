@@ -14,7 +14,10 @@
 use std::{
     collections::{BTreeMap, HashSet},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -86,6 +89,25 @@ pub(super) struct AtStart {
     runs_actors: AtomicBool,
     /// Why no session at all may act, see [`hold`].
     hold: parking_lot::RwLock<Option<String>>,
+    /// The file with the reader floor of the host.
+    floor: parking_lot::RwLock<Option<PathBuf>>,
+    ledger: OnceLock<Ledger>,
+}
+
+impl AtStart {
+    /// The ledger of this Home, once it is open.
+    pub(super) fn ledger(&self) -> Option<&Ledger> {
+        self.ledger.get()
+    }
+
+    pub(super) fn floor(&self) -> Option<PathBuf> {
+        self.floor.read().clone()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn set_floor(&self, floor: PathBuf) {
+        *self.floor.write() = Some(floor);
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -429,6 +451,12 @@ impl Store {
         })
     }
 
+    /// The Home is open. Purges go on in its ledger, and it is asked who uses a
+    /// conversation of a Provider.
+    pub fn open_session_ledger(&self, ledger: &Ledger) {
+        let _ = self.moved.sessions.ledger.set(ledger.clone());
+    }
+
     /// Compare the marks with the ledger, before anything reads a session.
     /// `home` is the state directory of the configured Home. A ledger that
     /// cannot be read makes the sessions with a mark unavailable, not the start.
@@ -442,6 +470,7 @@ impl Store {
         home: Option<PathBuf>,
         floor: Option<&Path>,
     ) -> Result<()> {
+        *self.moved.sessions.floor.write() = floor.map(Path::to_owned);
         let births = self.settle_births().await?;
         let marks = self.session_marks().await?;
         // A Store that never had a ledger is no evidence of anything.

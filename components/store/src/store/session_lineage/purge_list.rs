@@ -17,6 +17,7 @@ use crate::{
         Store,
         by_session::{self, SessionDomain},
         ledger_place::{Domain, Source, copies, has},
+        session_lineage::moved_purge::birth,
     },
 };
 
@@ -150,6 +151,7 @@ impl Store {
             return Ok(0);
         }
         let forgotten = self.forget_purged_in_domains().await;
+        let forgotten = self.forget_purged_births().await.and(forgotten);
         // Whatever a person has left between the files keeps no row in the ledger.
         self.forget_purged_in_copies().await.and(forgotten)
     }
@@ -198,6 +200,31 @@ impl Store {
             forgotten += gone.len();
         }
         Ok(forgotten)
+    }
+
+    /// The digests in the creation keys of sessions that went back and were purged there.
+    async fn forget_purged_births(&self) -> Result<()> {
+        let Some(ledger) = self.moved.sessions.ledger() else {
+            return Ok(());
+        };
+        let look = ledger.clone();
+        let sessions = spawn_blocking(move || look.read(birth::with_digests)).await??;
+        let purged = self
+            .missing_sessions(sessions.into_iter().collect())
+            .await?;
+        if purged.purged.is_empty() {
+            return Ok(());
+        }
+        ledger
+            .core::<SessionTables, _>(WriteClass::Control, move |tx| {
+                for session in &purged.purged {
+                    if !lives_here(tx, session)? {
+                        birth::forget(tx, session)?;
+                    }
+                }
+                Ok(())
+            })
+            .await
     }
 
     /// Remove the purged sessions from what a person can still read of earlier choices,

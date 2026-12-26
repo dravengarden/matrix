@@ -14,8 +14,9 @@ const LIBRARY: &str = "the library's own Forget";
 const SESSION: &str = "session_rows::forget, in the commit that decides the purge";
 const STATE: &str = "moved_purge::forget_state, in the same commit";
 /// It proves that the key was used. Without it a late retry would create the session again,
-/// and send its first prompt twice. It has an ID and digests, and nothing removes it.
-const BIRTH: &str = "stays for ever, so that a creation key works only once";
+/// and send its first prompt twice. `moved_purge::birth` takes the digests of the
+/// request and the plan out of it. The IDs stay, and nothing removes them.
+const BIRTH: &str = "the key stays for ever, so that it works only once, without its digests";
 const KEPT: &str = "stays, as in the main Store";
 
 /// Tables of domains that are not in `DOMAINS`, and what removes their rows, or why they

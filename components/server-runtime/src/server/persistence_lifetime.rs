@@ -188,6 +188,7 @@ impl PersistenceLifetime {
                 }
             }
             if let (Some(store), Some(ledger)) = (&state.store, &ledger) {
+                store.open_session_ledger(ledger);
                 store.hold_fork_rows_in(ledger.clone());
                 // What a crash left between the two databases.
                 if let Err(error) = store.settle_fork_holds(None).await {

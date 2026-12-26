@@ -46,7 +46,7 @@ pub enum Side {
     Hub,
     /// The ledger.
     Actor,
-    /// Neither: the ledger has deleted the session for good, and it stays deleted.
+    /// Neither: one of them has deleted the session for good, and it stays deleted.
     Deleted,
 }
 
@@ -273,7 +273,8 @@ impl Store {
     /// # Errors
     /// When one of them cannot be read.
     pub async fn show_held_session(&self, ledger: &Ledger, session: &str) -> Result<Value> {
-        let deleted = self.is_purged_in(ledger, session).await?;
+        let deleted =
+            self.is_purged_in(ledger, session).await? || self.purged_here(session).await?.is_some();
         let (ledger, id) = (ledger.clone(), session.to_owned());
         let actor = spawn_blocking(move || ledger.read(|db| in_ledger(db, &id)));
         let (actor, _) = actor.await?.context("read the session in the ledger")?;
@@ -309,16 +310,24 @@ impl Store {
             matches!(left_out.get(session), Some(LeftOut::Unavailable(_))),
             "this session is not held"
         );
-        let purged = self.is_purged_in(ledger, session).await?;
+        let noted = self.is_purged_in(ledger, session).await?;
+        // This ledger can be older than the purge, and then it still has the actor.
+        let receipt = self.purged_here(session).await?.filter(|_| !noted);
+        let purged = noted || receipt.is_some();
         if purged != (keep == Side::Deleted) {
             bail!(if purged {
-                "the ledger has deleted this session for good, so it can only stay deleted"
+                "this session was deleted for good, so it can only stay deleted"
             } else {
-                "the ledger has not deleted this session for good"
+                "this session was not deleted for good"
             });
         }
         if purged {
             let seen = self.show_held_session(ledger, session).await?;
+            if let Some(decision) = receipt {
+                self.purge_again(ledger, session, decision).await?;
+                #[cfg(any(test, feature = "test-support"))]
+                faults::hit("after a purge was noted again")?;
+            }
             let at_ms = now_ms();
             let decision = json!({"at_ms": at_ms, "by": by, "kept": keep, "seen": seen});
             let key = format!("{DECISION}{session}:{at_ms}");

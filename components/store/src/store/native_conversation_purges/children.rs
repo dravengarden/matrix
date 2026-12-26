@@ -3,10 +3,14 @@
 use std::collections::{BTreeSet, HashSet};
 use std::ops::ControlFlow;
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, ensure};
+use tokio::task::spawn_blocking;
 
+use crate::actor_ledger::Connection;
+use crate::file_origin::has_table;
 use crate::store::managed_calls::ledger::{CallTables, reads};
 use crate::store::observed_sql as sql;
+use crate::store::session_fence::MARK;
 use crate::store::transcript_steps::Segments;
 use crate::store::transcripts::{Find, Kind, Transcript};
 use crate::store::{StorageBackend, Store};
@@ -92,7 +96,62 @@ pub(super) struct Moved {
     pub(super) called: Option<bool>,
 }
 
+/// What the ledger says of the bindings that it has.
+#[derive(Default)]
+struct InLedger {
+    /// A session has or had the conversation. One that it cleared counts too, until its
+    /// purge: its session can be in the Trash.
+    named: bool,
+    /// The sessions with an agent of the Provider. Their rows in the main Store can name
+    /// another one. Which Machine and account they have is not asked.
+    sessions: Vec<String>,
+}
+
+fn in_ledger(db: &Connection, conversation: &str, provider: &str) -> Result<InLedger> {
+    if !has_table(db, "core_session_bindings")? || !has_table(db, "core_session_details")? {
+        return Ok(InLedger::default());
+    }
+    let named = "SELECT EXISTS(SELECT 1 FROM core_session_natives WHERE native_id=?1) \
+                 OR EXISTS(SELECT 1 FROM core_session_bindings WHERE native_id=?1)";
+    // A large value is not in the row, and is taken for one that matches.
+    let sessions = "SELECT DISTINCT session_id FROM core_session_details \
+         WHERE (part='frozen' AND key='provider' AND (body IS NULL OR body=json_quote(?1))) \
+            OR (part='agent' AND (body IS NULL OR json_extract(body,'$.provider')=?1)) \
+         ORDER BY session_id";
+    let mut query = db.prepare(sessions)?;
+    let sessions = query.query_map([provider], |row| row.get(0))?;
+    Ok(InLedger {
+        named: db.query_row(named, [conversation], |row| row.get(0))?,
+        sessions: sessions.collect::<rusqlite::Result<_>>()?,
+    })
+}
+
 impl Store {
+    /// Without the ledger nobody knows what the sessions use that have moved to it.
+    async fn ledger_references(&self, target: &Target) -> Result<InLedger> {
+        let StorageBackend::Sqlite(db) = &self.backend else {
+            return Ok(InLedger::default());
+        };
+        let Some(ledger) = self.moved.sessions.ledger().cloned() else {
+            let left: bool = sql::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM settings WHERE substr(key,1,length($1))=$1)",
+            )
+            .bind(MARK)
+            .fetch_one(&db.pool)
+            .await
+            .context("look for sessions that have left the main Store")?;
+            ensure!(
+                !left,
+                "the ledger with the bindings of sessions is not open"
+            );
+            return Ok(InLedger::default());
+        };
+        let (conversation, provider) = (target.conversation.clone(), target.provider.clone());
+        spawn_blocking(move || ledger.read(|db| in_ledger(db, &conversation, &provider)))
+            .await?
+            .context("ask the ledger who uses a native conversation")
+    }
+
     pub(super) async fn moved_references(&self, target: &Target, source: &str) -> Result<Moved> {
         let StorageBackend::Sqlite(db) = &self.backend else {
             return Ok(Moved::default());
@@ -108,7 +167,15 @@ impl Store {
         .await
         .context("list the sessions of a native conversation's scope")?;
         let mut moved = Moved::default();
-        for session in self.moved_among(sessions).await? {
+        let ledger = self.ledger_references(target).await?;
+        moved.named = ledger.named;
+        let mut asked = self.moved_among(sessions).await?;
+        for session in ledger.sessions {
+            if !asked.contains(&session) {
+                asked.push(session);
+            }
+        }
+        for session in asked {
             if !moved.named {
                 let mut rows = self.transcript(&session).await?;
                 moved.named = names_child(&mut rows, &target.conversation).await?;

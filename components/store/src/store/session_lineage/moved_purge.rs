@@ -11,10 +11,13 @@
 //! bring it back, and nothing is deleted because of it: a person decides. Only the receipt
 //! of this very decision says that the main Store has done its part. Another copy can have
 //! purged the session on its own, from rows that name another worktree.
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Context as _, Result, bail, ensure};
-use rusqlite::params;
+use rusqlite::{OptionalExtension as _, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::task::spawn_blocking;
@@ -25,7 +28,7 @@ use crate::store::preferences::faults;
 use crate::{
     actor_ledger::{Connection, CoreTables, CoreTx, Ledger, WriteClass},
     file_origin::has_table,
-    session_binding, session_details,
+    ledger_format, session_binding, session_details,
     session_rows::{self, SessionTables},
     store::{
         eval_sources::pre_delete::begin_purge_of,
@@ -34,6 +37,17 @@ use crate::{
         session_marks::generation_of, session_work::moved_purge_guards,
     },
 };
+
+pub(super) mod birth;
+#[cfg(any(test, feature = "test-support"))]
+pub mod fixtures;
+mod found;
+
+/// The format of the rest of a session's state, with the notes of purges: an older release
+/// would give a purged session back to the Hub. Only tests have a number for it. The real
+/// one comes into `ledger_format` with the reader, and until then nothing is purged.
+#[cfg(any(test, feature = "test-support"))]
+const TEST_SESSION_STATE: u32 = 1017;
 
 /// The key in `settings` of the decision that this main Store has carried out. The session
 /// ID follows.
@@ -79,14 +93,6 @@ pub struct Rest {
     /// Store then notes that nothing may be removed for it.
     pub worktree: Option<Worktree>,
     pub natives: Vec<PurgedSessionNativeScope>,
-}
-
-/// A session at rest, as the caller found it in the commit that decides.
-#[derive(Clone, Debug)]
-pub struct AtRest {
-    pub rest: Rest,
-    /// The revision of the actor whose state said so. A turn since then refuses the purge.
-    pub revision: i64,
 }
 
 /// A purge that the ledger has decided, and the main Store has not finished.
@@ -161,21 +167,46 @@ fn decided(db: &Connection) -> Result<Vec<Decided>> {
     Ok(found)
 }
 
+/// What may write the note of a purge.
+struct Gate {
+    format: u32,
+    writes: &'static [u32],
+    /// The file with the reader floor of the host.
+    floor: PathBuf,
+}
+
+impl Gate {
+    fn open(&self, tx: &Tx<'_>) -> Result<()> {
+        ledger_format::mark_as(tx, &self.floor, self.format, self.writes)
+    }
+}
+
 /// The owner entry stays, so the rows of the main Store cannot pass for a session of the
 /// Hub before they are gone.
-fn decide(tx: &Tx<'_>, purge: &Decided, revision: i64, at_ms: i64) -> Result<()> {
+fn decide(tx: &Tx<'_>, purge: &Decided, revision: i64, at_ms: i64, gate: &Gate) -> Result<()> {
     let id = &purge.session;
     ensure!(
         session_rows::generation(tx, id)? == Some(purge.generation),
         "another move of this session has happened"
     );
+    ensure!(
+        purge.rest.natives.iter().all(|of| of.session_id == *id),
+        "a conversation of another session"
+    );
+    gate.open(tx)?;
+    tx.end_actor(&format!("{ACTOR}{id}"), revision)?;
+    note(tx, purge, Some(&purge.rest), at_ms)
+}
+
+/// Note the purge, and remove what the ledger has of the session but its owner entry.
+fn note(tx: &Tx<'_>, purge: &Decided, rest: Option<&Rest>, at_ms: i64) -> Result<()> {
+    let id = &purge.session;
     let transfer: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM core_session_transfers WHERE session_id=? AND ended=0)",
         [id],
         |row| row.get(0),
     )?;
     ensure!(!transfer, "a draft is on its way to or from this session");
-    tx.end_actor(&format!("{ACTOR}{id}"), revision)?;
     tx.execute(
         "INSERT INTO core_purge_sessions VALUES(?,?,?,?,?,?)",
         params![
@@ -183,12 +214,13 @@ fn decide(tx: &Tx<'_>, purge: &Decided, revision: i64, at_ms: i64) -> Result<()>
             purge.generation,
             purge.decision,
             purge.deleted_at_ms,
-            serde_json::to_string(&purge.rest)?,
+            rest.map(serde_json::to_string).transpose()?,
             at_ms
         ],
     )?;
     session_rows::forget(&tx.of::<SessionTables>(), id)?;
     forget_state(&tx.of::<SessionTables>(), id)?;
+    birth::forget(tx, id)?;
     purge_list::forget(tx, id)
 }
 
@@ -254,10 +286,56 @@ async fn read<T: Send + 'static>(
 }
 
 impl Store {
-    /// Purge a deleted session that its actor has. `rest` is called in the commit that
-    /// decides, which also ends the actor. It refuses when the session is not at rest or
-    /// something about it is not certain, and it may not wait for the main Store, which is
-    /// locked meanwhile. `false`: its time is not over, or work keeps it.
+    /// Go on as the first release that purges the sessions of actors, on a host that
+    /// refuses every older one. `directory` gets the file with its floor.
+    ///
+    /// # Panics
+    /// When the file cannot be written.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn purges_for_test(&self, directory: &Path) {
+        let floor = directory.join("purge-floor.json");
+        let text = format!(r#"{{"schema":1,"readerSchema":{TEST_SESSION_STATE}}}"#);
+        std::fs::write(&floor, text).unwrap();
+        self.moved.sessions.set_floor(floor);
+        self.moved.write_formats(&[TEST_SESSION_STATE]);
+    }
+
+    /// The format of the notes, if this release writes it.
+    #[cfg(any(test, feature = "test-support"))]
+    fn purge_format(&self) -> Option<u32> {
+        let writes = self.moved.writes().contains(&TEST_SESSION_STATE);
+        writes.then_some(TEST_SESSION_STATE)
+    }
+
+    #[cfg(not(any(test, feature = "test-support")))]
+    #[expect(clippy::unused_self, reason = "a test asks a later release")]
+    const fn purge_format(&self) -> Option<u32> {
+        None
+    }
+
+    /// Whether the note of a purge may come into the ledger.
+    fn purge_gate(&self) -> Result<Gate> {
+        let format = self.purge_format();
+        let format = format.context("this release does not purge the sessions of actors")?;
+        let floor = self.moved.sessions.floor();
+        let floor = floor.context("rollback_release_unverified")?;
+        ensure!(
+            ledger_format::reader_floor(&floor) >= format,
+            "rollback_release_unverified"
+        );
+        Ok(Gate {
+            format,
+            writes: self.moved.writes(),
+            floor,
+        })
+    }
+
+    /// Purge a deleted session that its actor has. `at_rest` is called in the commit that
+    /// decides, which also ends the actor. It answers with the revision of the actor whose
+    /// state said that the session is at rest, and a turn since then refuses the purge. It
+    /// may not wait for the main Store, which is locked meanwhile. What the main Store has
+    /// to do comes from the rows of the ledger in that commit. `false`: its time is not
+    /// over, or work keeps it.
     ///
     /// # Errors
     /// Before the decision nothing has changed, and `LedgerBusy` asks for another try
@@ -267,7 +345,7 @@ impl Store {
         ledger: &Ledger,
         session: &str,
         retention_days: i64,
-        rest: impl FnOnce(&Tx<'_>, u64) -> Result<AtRest> + Send + 'static,
+        at_rest: impl FnOnce(&Tx<'_>, u64) -> Result<i64> + Send + 'static,
     ) -> Result<bool> {
         let StorageBackend::Sqlite(db) = &self.backend else {
             bail!("only a SQLite Store has a ledger")
@@ -276,6 +354,8 @@ impl Store {
             self.every_session_held().is_none(),
             "all sessions are held, so none is purged"
         );
+        let gate = self.purge_gate()?;
+        install(ledger).await?;
         let now_ms = chrono::Utc::now().timestamp_millis();
         let moved = self.moved_work(None, now_ms).await?;
         let Some((mut tx, _)) = Box::pin(begin_purge_of(self, &db.pool, session)).await? else {
@@ -309,13 +389,18 @@ impl Store {
             deleted_at_ms,
             rest: Rest::default(),
         };
+        let others: Vec<String> = sql::query_scalar("SELECT cwd FROM sessions WHERE id<>$1")
+            .bind(session)
+            .fetch_all(&mut *tx)
+            .await
+            .context("look where the other sessions work")?;
         let done = {
             let mut purge = purge.clone();
             // The main Store is locked, so this may not stand in line.
             ledger.core_now::<PurgeTables, _>(move |tx| {
-                let at_rest = rest(tx, generation)?;
-                purge.rest = at_rest.rest;
-                decide(tx, &purge, at_rest.revision, now_ms)?;
+                let revision = at_rest(tx, generation)?;
+                purge.rest = found::rest(tx, &purge.session, &others)?;
+                decide(tx, &purge, revision, now_ms, &gate)?;
                 #[cfg(any(test, feature = "test-support"))]
                 faults::hit("inside the purge commit")?;
                 Ok(())
@@ -337,6 +422,18 @@ impl Store {
         faults::hit("after the purge commit")?;
         self.finish(ledger, tx, &purge, now_ms).await?;
         Ok(true)
+    }
+
+    /// [`Self::finish_purges`] in the ledger of this Home, once it is open. For each start
+    /// and each sweep: an error of the main Store after the decision leaves the rest to it.
+    ///
+    /// # Errors
+    /// When the ledger cannot be read.
+    pub async fn finish_open_purges(&self) -> Result<usize> {
+        match self.moved.sessions.ledger() {
+            Some(ledger) => self.finish_purges(ledger).await,
+            None => Ok(0),
+        }
     }
 
     /// Go on with every purge that the ledger has decided. Repeating it does no harm. One
@@ -409,6 +506,67 @@ impl Store {
         end(ledger, purge.session.clone(), purge.generation).await
     }
 
+    /// The decision that this main Store has carried out, if it has nothing else of the
+    /// session. An older ledger does not know it.
+    pub(in crate::store) async fn purged_here(&self, session: &str) -> Result<Option<String>> {
+        let StorageBackend::Sqlite(db) = &self.backend else {
+            return Ok(None);
+        };
+        let receipt: Option<String> = sql::query_scalar(
+            "SELECT value FROM settings WHERE key=$1 \
+             AND NOT EXISTS(SELECT 1 FROM sessions WHERE id=$2)",
+        )
+        .bind(format!("{RECEIPT}{session}"))
+        .bind(session)
+        .fetch_optional(&db.pool)
+        .await
+        .context("look whether this session was purged here")?;
+        let decision = receipt.map(|receipt| serde_json::from_str(&receipt));
+        decision.transpose().context("read the receipt of a purge")
+    }
+
+    /// A person says that this ledger is older than the purge that the main Store has
+    /// carried out. End the actor, which would get the session back otherwise, and note the
+    /// same decision. [`Self::stay_deleted`] does the rest, also after an error here.
+    ///
+    /// # Errors
+    /// Nothing has changed when the actor has open work.
+    pub(in crate::store) async fn purge_again(
+        &self,
+        ledger: &Ledger,
+        session: &str,
+        decision: String,
+    ) -> Result<()> {
+        let gate = self.purge_gate()?;
+        install(ledger).await?;
+        let (session, now_ms) = (session.to_owned(), chrono::Utc::now().timestamp_millis());
+        let commit = move |tx: &Tx<'_>| {
+            gate.open(tx)?;
+            let owned = session_rows::generation(tx, &session)?;
+            let actor = format!("{ACTOR}{session}");
+            let query = "SELECT revision FROM actors WHERE actor=? \
+                         AND actor NOT IN (SELECT actor FROM deleted)";
+            let revision = tx.query_row(query, [&actor], |row| row.get(0)).optional()?;
+            if let Some(revision) = revision {
+                tx.end_actor(&actor, revision)?;
+            }
+            let purge = Decided {
+                generation: owned.unwrap_or(0),
+                decision,
+                deleted_at_ms: now_ms,
+                rest: Rest::default(),
+                session,
+            };
+            note(tx, &purge, None, now_ms)?;
+            if let Some(generation) = owned {
+                session_rows::disown(&tx.of::<SessionTables>(), &purge.session, generation)?;
+            }
+            Ok(())
+        };
+        let done = ledger.core::<PurgeTables, _>(WriteClass::Control, commit);
+        done.await.context("note a purge in an older ledger")
+    }
+
     /// A person says that a session stays deleted, although this main Store is another
     /// copy than the one in which it was deleted. Its rows here go. Nothing outside the
     /// databases does: not the worktree, and no conversation at the Provider, because it is
@@ -472,8 +630,14 @@ impl Store {
                 .bind(now_ms)
                 .execute(&mut *tx)
                 .await?;
+            let own: Option<String> = sql::query_scalar("SELECT value FROM settings WHERE key=$1")
+                .bind(format!("{RECEIPT}{session}"))
+                .fetch_optional(&mut *tx)
+                .await?;
             // This copy can have purged it on its own, with a worktree of another time.
-            super::worktree_deletions::put_sqlite(&mut tx, session, None).await?;
+            if own != Some(receipt_of(&purge.decision)) {
+                super::worktree_deletions::put_sqlite(&mut tx, session, None).await?;
+            }
         }
         confirm(&mut tx, session, &purge.decision).await?;
         put_setting(&mut tx, note.0, &note.1.to_string()).await?;
@@ -485,6 +649,16 @@ impl Store {
         }
         Ok(())
     }
+}
+
+/// The tables come with the first purge. A write just before it would only make the writer
+/// busy.
+async fn install(ledger: &Ledger) -> Result<()> {
+    if read(ledger, has_tables).await? {
+        return Ok(());
+    }
+    let ledger = ledger.clone();
+    spawn_blocking(move || ledger.install_core::<PurgeTables>()).await?
 }
 
 async fn put_setting(tx: &mut sqlx::SqliteConnection, key: &str, value: &str) -> Result<()> {
