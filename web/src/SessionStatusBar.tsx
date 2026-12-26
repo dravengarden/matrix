@@ -1,4 +1,5 @@
 import { useContext, useEffect, useState } from "react";
+import { useStoreSelector } from "./store";
 import type { Status } from "./protocol";
 import { ComposerRecovery, PutBackButton } from "./PutBackButton";
 import { SessionReloadDialog } from "./SessionReloadDialog";
@@ -22,6 +23,9 @@ export function SessionStatusBar({
   const recoveryEnabled = useContext(ComposerRecovery);
   const recoverableLiveWorker = useRecoverableLiveWorker(sessionId);
   const session = useSessionById(sessionId);
+  const queued = useStoreSelector(
+    (snapshot) => (snapshot.queues.get(sessionId)?.length ?? 0) > 0,
+  );
   const [continuing, setContinuing] = useState(false);
   const [reloadOpen, setReloadOpen] = useState(false);
   useEffect(() => {
@@ -39,6 +43,7 @@ export function SessionStatusBar({
       <SessionStatusBarView
         status={status}
         desktop={desktop}
+        queued={queued}
         crashDetail={crashDetail}
         crashKey={crashKey}
         recoverableLiveWorker={recoverableLiveWorker}

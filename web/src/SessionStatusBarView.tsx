@@ -14,6 +14,8 @@ export interface SessionStatusBarViewProps {
   status: Status;
   /** The Desktop reader supplies its own quiet Asleep indicator. */
   desktop?: boolean;
+  /** Messages wait in the queue. After an interruption none is sent by itself. */
+  queued?: boolean;
   crashDetail: string | null;
   crashKey: string | null;
   recoverableLiveWorker?: boolean;
@@ -28,6 +30,7 @@ export interface SessionStatusBarViewProps {
 export function SessionStatusBarView({
   status,
   desktop = false,
+  queued = false,
   crashDetail,
   crashKey,
   recoverableLiveWorker = false,
@@ -51,7 +54,9 @@ export function SessionStatusBarView({
   if (status === "interrupted") {
     tone = "warning";
     icon = <WarningAmberRounded fontSize="small" />;
-    text = "Last turn was interrupted before it finished — send a message to start a new one.";
+    text = queued
+      ? "Last turn was interrupted before it finished — the queued messages wait. Press Send now on one of them to go on."
+      : "Last turn was interrupted before it finished — send a message to start a new one.";
   } else if (status === "crashed") {
     tone = "error";
     icon = <ErrorOutline fontSize="small" />;
