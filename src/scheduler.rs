@@ -242,24 +242,16 @@ impl Timers {
                 && self
                     .hub
                     .session_runtime_reconciliation_pending(p.session_id());
-            let account_fired = account
-                .as_ref()
-                .and_then(|account| self.hub.timer_fired_at(account));
-            let at = Now::from_unix_ms(now);
-            let due = p
-                .timer
-                .due(at, reconnecting, account_fired, self.overdue_gap_ms);
+            let (due, turn) =
+                self.hub
+                    .take_timer_turn(account, p.timer, reconnecting, now, self.overdue_gap_ms);
             if let Due::Wait { until_ms } = due {
                 p.timer.not_before_ms = until_ms;
                 continue;
             }
-            let Some(p) = self.pending.remove(&key) else {
-                continue;
-            };
-            if self.fire(p)
-                && let Some(account) = account
-            {
-                self.hub.timer_fired(account, now);
+            let fired = self.pending.remove(&key).is_some_and(|p| self.fire(p));
+            if let Some(turn) = turn.filter(|_| !fired) {
+                self.hub.return_timer_turn(turn);
             }
         }
     }

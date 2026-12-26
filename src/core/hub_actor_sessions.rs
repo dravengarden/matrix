@@ -119,7 +119,7 @@ pub(super) struct ActorSessions {
     /// The Clears of this process that are not over.
     clears: HashMap<String, String>,
     /// When a timer last fired, by provider and account.
-    timers: HashMap<(String, String), i64>,
+    timers: HashMap<(String, String), timers::Fired>,
     /// The Hub's number of what holds a session's slot, and the actor's number
     /// of the same prompt. None: the worker had it before this process.
     pub(super) slots: HashMap<String, (u64, Option<u64>)>,

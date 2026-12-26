@@ -303,3 +303,47 @@ fn a_late_timer_of_an_actor_waits_for_the_machine() {
     assert_eq!(ask(0), Due::Fire);
     assert_eq!(ask(0), wait(10_015_000));
 }
+
+/// The Hub and an actor ask at the same moment, also while the session of the Hub's
+/// timer goes to an actor. One of them fires, and the other waits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_timer_of_the_hub_and_one_of_an_actor_never_fire_together() {
+    use crate::matrix_session_rules::schedule::Due;
+    for round in 0..60 {
+        let (hub, mut rx) = hub();
+        for id in ["hubs", "actors"] {
+            session(&hub, id, "claude-code");
+        }
+        start(&hub, 60_000);
+        hub.rearm_wakeup("hubs", 1, "wake".into());
+        let leaves = round % 2 == 1;
+        let asking = tokio::task::spawn_blocking({
+            let hub = hub.clone();
+            move || {
+                // At a different moment in each round.
+                std::thread::sleep(Duration::from_micros(round * 20));
+                if leaves {
+                    hub.left_for_actor("hubs");
+                }
+                let id = if leaves { "hubs" } else { "actors" };
+                let now = || chrono::Utc::now().timestamp_millis();
+                let mut fired = [0, 0];
+                let (began, mut settled) = (Instant::now(), None::<Instant>);
+                // For a while after one of them, whether the other follows.
+                while settled.is_none_or(|at| at.elapsed() < Duration::from_millis(20)) {
+                    let asked = hub.actor_timer(id, now() - 1_000, true, now());
+                    fired[0] += usize::from(asked == Due::Fire);
+                    fired[1] += usize::from(rx.try_recv().is_ok());
+                    if fired != [0, 0] {
+                        settled.get_or_insert_with(Instant::now);
+                    }
+                    assert!(began.elapsed() < Duration::from_secs(10), "nobody fires");
+                    std::thread::sleep(Duration::from_micros(100));
+                }
+                fired
+            }
+        });
+        let [actor, of_hub] = asking.await.unwrap();
+        assert_eq!(actor + of_hub, 1, "round {round}: {actor}, {of_hub}");
+    }
+}

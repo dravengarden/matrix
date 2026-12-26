@@ -2860,6 +2860,9 @@
     "call:sync_first_seen": 1,
     "ordering:settings": 1
   },
+  "src/core/hub_actor_timers.rs": {
+    "call:take_timer_turn": 1
+  },
   "src/core/hub_config.rs": {
     "call:apply_config_option_filter": 6,
     "call:set_owner_config_preference": 2,
@@ -3628,7 +3631,8 @@
   "src/scheduler.rs": {
     "call:clear_persisted_wakeup_if_current": 1,
     "call:fire_scheduled_draft_at": 1,
-    "call:fire_wakeup": 1
+    "call:fire_wakeup": 1,
+    "call:take_timer_turn": 1
   },
   "src/session_context.rs": {
     "call:record_generated_preambles": 1,
