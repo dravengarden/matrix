@@ -26,12 +26,10 @@ struct Images;
 
 impl CoreTables for Images {
     const NAME: &'static str = "images";
-    const STEPS: &'static [&'static str] = &[
-        "CREATE TABLE core_images_place (
+    const STEPS: &'static [&'static str] = &["CREATE TABLE core_images_place (
             singleton INTEGER PRIMARY KEY CHECK(singleton=1),
             place TEXT NOT NULL
-        ) STRICT;",
-    ];
+        ) STRICT;"];
 }
 
 fn digest(name: &str) -> Result<String> {
@@ -60,7 +58,13 @@ fn place(db: &Connection) -> Result<Option<String>> {
     if !ledger_format::has_table(db, "core_images_place")? {
         return Ok(None);
     }
-    Ok(db.query_row("SELECT place FROM core_images_place WHERE singleton=1", [], |r| r.get(0)).optional()?)
+    Ok(db
+        .query_row(
+            "SELECT place FROM core_images_place WHERE singleton=1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?)
 }
 
 /// Validated at startup, before admitting work. Moves require offline access.
@@ -89,14 +93,18 @@ impl ImageReader {
             if !self.in_home() {
                 return Ok(None);
             }
-            let held: Option<String> = tx.query_row(
-                "SELECT digest FROM core_objects WHERE domain='images' AND holder=?",
-                [name], |r| r.get(0),
-            ).optional()?;
+            let held: Option<String> = tx
+                .query_row(
+                    "SELECT digest FROM core_objects WHERE domain='images' AND holder=?",
+                    [name],
+                    |r| r.get(0),
+                )
+                .optional()?;
             held.map(|hash| {
                 ensure!(digest(name)? == hash, "wrong image holder");
                 self.ledger.cas().read(&hash)
-            }).transpose()
+            })
+            .transpose()
         })?;
         if found.is_some() {
             return Ok(found);
@@ -131,9 +139,14 @@ struct Batch<'a> {
 
 impl<'a> Batch<'a> {
     fn new(reader: &'a ImageReader) -> Result<Self> {
-        ensure!(reader.in_home() && reader.writes.contains(&ledger_format::IMAGES),
-            "image writer disabled");
-        Ok(Self { reader, pins: Default::default() })
+        ensure!(
+            reader.in_home() && reader.writes.contains(&ledger_format::IMAGES),
+            "image writer disabled"
+        );
+        Ok(Self {
+            reader,
+            pins: Default::default(),
+        })
     }
 
     fn commit(self) -> Result<()> {
@@ -142,12 +155,14 @@ impl<'a> Batch<'a> {
             return Ok(());
         }
         let mark = self.reader.mark.clone();
-        self.reader.ledger.write(crate::actor_ledger::WriteClass::Command, move |home| {
-            home.core::<Images,_>(|tx| {
-                ensure!(place(tx)? == mark, "image generation changed");
-                publish(tx, pins)
+        self.reader
+            .ledger
+            .write(crate::actor_ledger::WriteClass::Command, move |home| {
+                home.core::<Images, _>(|tx| {
+                    ensure!(place(tx)? == mark, "image generation changed");
+                    publish(tx, pins)
+                })
             })
-        })
     }
 }
 
@@ -162,7 +177,9 @@ fn publish(tx: &CoreTx<'_, Images>, pins: BTreeMap<String, ObjectRef>) -> Result
 impl ImageSink for Batch<'_> {
     fn put_bytes_for(&self, bytes: &[u8], mime: &str, _: ArtifactCaller) -> Result<String> {
         let url = ArtifactStore::url_for(bytes, mime);
-        let name = url.strip_prefix("/api/artifacts/").context("artifact URL")?;
+        let name = url
+            .strip_prefix("/api/artifacts/")
+            .context("artifact URL")?;
         let pin = self.reader.ledger.cas().stage(bytes)?;
         self.pins.borrow_mut().insert(name.to_owned(), pin);
         Ok(url)
@@ -175,7 +192,9 @@ impl ImageSink for Batch<'_> {
         let Some(bytes) = self.reader.read(name)? else {
             return Ok(false);
         };
-        self.pins.borrow_mut().insert(name.to_owned(), self.reader.ledger.cas().stage(&bytes)?);
+        self.pins
+            .borrow_mut()
+            .insert(name.to_owned(), self.reader.ledger.cas().stage(&bytes)?);
         Ok(true)
     }
 }
