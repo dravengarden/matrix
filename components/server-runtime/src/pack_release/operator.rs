@@ -286,6 +286,28 @@ mod tests {
     }
 
     #[test]
+    fn view_release_records_are_readable_after_each_rename() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir()?;
+        let home = dir.path().join("home");
+        let baseline = Release { artifact: "sample".into(), signature: "test".into() };
+        let mut record = Record {
+            generation: 1, highest: 1, latest: baseline.clone(),
+            previous: None, selected: Selection::Latest,
+        };
+        let mut journal = journal::Journal::create(&home, &baseline, &record)?;
+        for generation in 1..=2 {
+            record.generation = generation;
+            journal.commit(&record, |_| {})?;
+            for path in [&home, &home.join("baseline"), &home.join("selection")] {
+                let expected = if path == &home { 0o755 } else { 0o644 };
+                assert_eq!(fs::metadata(path)?.permissions().mode() & 0o777, expected);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn view_release_commands_verify_the_gate_switch_and_restore() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let profile = sample(dir.path().into());
@@ -327,6 +349,7 @@ mod tests {
                     .answer(local_product_principal(), fact.clone()),
             )
         };
+        assert!(read().is_err(), "Controller accepted its own writable release tree");
         assert_eq!(read()?["generated_at_ms"], 2);
         let path = dir.path().join("workerd");
         fs::rename(&path, dir.path().join("offline"))?;

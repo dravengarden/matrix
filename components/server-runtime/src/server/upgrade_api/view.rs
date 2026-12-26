@@ -142,5 +142,10 @@ mod tests {
         })
         .await;
         assert_eq!(live, Err("upgrade overview evidence unavailable"));
+        let _occupied = SLOTS.acquire_many(2).await.unwrap();
+        let busy = project(config("serve"), local_product_principal(), Some(Value::Null), || {
+            panic!("unexpected fallback")
+        }).await;
+        assert_eq!(busy, Err("upgrade overview readers busy"));
     }
 }
