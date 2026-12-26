@@ -22,7 +22,7 @@ fn check_tree(dir: &Path) -> Result<()> {
         let path = entry?.path();
         let item = fs::symlink_metadata(&path)?;
         ensure!(
-            item.uid() == owner && item.mode() & 0o077 == 0,
+            item.uid() == owner && item.mode() & 0o777 == item.mode() & 0o700,
             "private files only"
         );
         if item.is_dir() {
