@@ -197,9 +197,6 @@ async fn send<D: Set + Domain<Rows = Rows>>(
         "rollback_release_unverified"
     );
     locate::<D>(store, home).await?;
-    store
-        .fence_moved::<D>(D::GUARDED, &["INSERT", "UPDATE", "DELETE"])
-        .await?;
     store.move_domain::<D>(home, ledger, floor, writes).await?;
     inspect::<D>(store).await?;
     Ok(())
