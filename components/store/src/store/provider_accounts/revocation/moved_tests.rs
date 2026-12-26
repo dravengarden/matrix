@@ -531,10 +531,10 @@ async fn a_machine_is_busy_with_whatever_runs_there() {
     revoke(&store, &account).await.unwrap();
     let of_account =
         |row: String| row.replace("'o', 'a'", &format!("'{OWNER}', '{}'", account.as_str()));
-    let command = work::command("one", OTHER, "running", "none");
+    let command = work::command("one", OTHER, "running", "pending");
     let command = of_account(command).replace("'hawk'", "'far'");
     store.execute_for_test(&command).await.unwrap();
-    let subagent = work::subagent("two", OTHER, "child", "running", "none");
+    let subagent = work::subagent("two", OTHER, "child", "running", "pending");
     let subagent = of_account(subagent).replace("'hawk', 'hawk'", "'near', 'tools'");
     store.execute_for_test(&subagent).await.unwrap();
     let receipt = store.provider_account_receipt(OWNER, "revoke").await;
@@ -700,6 +700,14 @@ async fn a_session_whose_agents_are_here_gives_the_same_plan() {
             store.connect_moved_agents(&ledger);
         }
         if marked {
+            let write = |home: &mut HomeWriter| {
+                home.core::<SessionTables, _>(|tx| {
+                    let owner = "INSERT INTO core_session_owners VALUES(?,'actor',1)";
+                    Ok(tx.execute(owner, [NAMED])?)
+                })
+            };
+            let class = crate::actor_ledger::WriteClass::Control;
+            ledger.write_async(class, write).await.unwrap();
             mark(&store, NAMED).await;
         }
         let begun = revoke(&store, &account).await.unwrap();

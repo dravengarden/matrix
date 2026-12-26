@@ -427,7 +427,8 @@ async fn a_profile_of_an_account_stays_where_an_agent_can_still_run() {
             vec![waits("far", unnamed), waits("near", unnamed)],
         ),
         (sessions(known), [0, 1], vec![waits("far", agent)]),
-        (ended, [1, 1], vec![]),
+        // The answer of the other one was not noted, as it is not enrolled: it is asked again.
+        (ended, [1, 2], vec![]),
     ] {
         store.execute_for_test(&change).await.unwrap();
         let results = account_browser::revocation::run(&state, OWNER, "revoke")
