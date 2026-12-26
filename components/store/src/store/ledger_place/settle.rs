@@ -368,6 +368,8 @@ impl Store {
             let (path, both) = write.await?.context("keep a copy of both sides")?;
             #[cfg(test)]
             faults::hit("after the evidence is durable")?;
+            #[cfg(test)]
+            faults::hit("after the private choice copy")?;
             choice["both_sides"] = path.display().to_string().into();
             both
         } else {
@@ -381,6 +383,8 @@ impl Store {
             }
             Keep::Home => Source::Home(self.settle_on_home(both, rows).await?),
         };
+        #[cfg(test)]
+        faults::hit("after the final choice mark")?;
         D::settled(self, keep);
         *place = settled;
         tracing::warn!(domain = D::NAME, ?keep, "a person has settled a domain");
@@ -438,6 +442,8 @@ impl Store {
         if both.mark.as_deref() != Some(UNREADABLE) {
             self.note_found::<D>(UNREADABLE).await?;
         }
+        #[cfg(test)]
+        faults::hit("before the chosen ledger rows")?;
         let now = chrono::Utc::now().timestamp_millis();
         let (there, known) = (last.generation.clone(), last.generation.clone());
         let home = path.clone();
