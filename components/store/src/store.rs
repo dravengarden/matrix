@@ -75,6 +75,11 @@ pub use auth_generation_retention::{NativeAuthRetentionSnapshot, SessionAuthGene
 pub mod automations;
 pub mod background_commands;
 mod browser_devices;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the first domain comes with its move")
+)]
+mod by_session;
 mod cardea_operations;
 pub mod child_capacity;
 mod context_start;
@@ -124,6 +129,7 @@ pub use managed_calls::{
 };
 mod card_reads;
 mod creation_receipts;
+pub use creation_receipts::home::ReceiptDomain;
 pub mod operation_probe;
 pub mod portolan;
 pub mod preferences;
