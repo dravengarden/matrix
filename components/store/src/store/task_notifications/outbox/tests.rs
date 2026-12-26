@@ -508,6 +508,7 @@ async fn outbox_choice_survives_interruptions() {
     a_choice_always_works(&Restored::<Outbox> {
         main: |store| {
             Box::pin(async move {
+                handover::prepare(&store.sqlite().pool).await?;
                 store.execute_for_test(RETURN_TABLE).await?;
                 store.insert_session(&session("a")).await?;
                 store
@@ -922,4 +923,219 @@ async fn return_after_choosing_home_archives_sessions_unknown_to_older_main() ->
     assert_eq!(evidence["home"]["intents"], json!([intent]));
     assert_eq!(evidence["home"]["receipts"], json!([receipt]));
     Ok(())
+}
+
+mod writers {
+    use super::*;
+    use crate::store::{
+        managed_calls::{complete_steps, make_notify_call},
+        transcripts::NewRows,
+    };
+    use crate::task_notifications::Category;
+
+    fn expected(call: bool) -> Occurrence {
+        if call {
+            Occurrence::call("parent", "call-1", Category::Completion, 200)
+        } else {
+            occurrence(8)
+        }
+    }
+
+    async fn cause(h: &Host, call: bool) -> Result<bool> {
+        if call {
+            let (record, _) = make_notify_call("parent", "call-1", "req-1", true);
+            return h
+                .store
+                .advance_managed_call_through(&record, &complete_steps(&record, 200))
+                .await;
+        }
+        let row = crate::model::Envelope {
+            session_id: "parent".into(),
+            seq: 8,
+            cmid: None,
+            event: crate::agent_model::Event::Update {
+                update: json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"test"}}),
+            },
+        };
+        h.store
+            .upsert_event_batch_with_anchors(
+                &[row],
+                &std::collections::HashMap::from([("parent".into(), 9)]),
+                &[],
+                &[expected(false)],
+            )
+            .await?;
+        Ok(true)
+    }
+
+    async fn count(h: &Host, call: bool) -> Result<usize> {
+        let wanted = expected(call);
+        let batch = h.store.due_intents(i64::MAX, 10).await?;
+        let mut count = 0;
+        for item in batch
+            .iter()
+            .filter(|row| row.dedupe_key == wanted.dedupe_key)
+        {
+            assert_eq!(item.owner_user_id, "owner");
+            assert_eq!(item.session_id, "parent");
+            assert_eq!(item.category, wanted.category);
+            assert_eq!(item.marker, wanted.marker);
+            assert_eq!(item.destination, wanted.destination);
+            count += 1;
+        }
+        Ok(count)
+    }
+
+    #[tokio::test]
+    #[ignore = "crash subprocess"]
+    async fn writer_child() {
+        let Some(dir) = std::env::var_os(DIR) else {
+            return;
+        };
+        let h = Host::open(Path::new(&dir)).await.unwrap();
+        assert_eq!(h.locate().await.unwrap(), DomainPlace::Home);
+        let call = h.dir.join("call").exists();
+        assert!(cause(&h, call).await.unwrap());
+        count(&h, call).await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn outbox_writer_crashes() -> Result<()> {
+        let (_, module) = module_path!().split_once("::").unwrap();
+        for call in [false, true] {
+            for point in [
+                "outbox before cause commit",
+                "outbox cause committed",
+                "outbox home committed",
+                "outbox acknowledged",
+            ] {
+                let dir = tempfile::tempdir()?;
+                let h = Host::new(dir.path()).await?;
+                h.move_to(DomainPlace::Home).await?;
+                if call {
+                    std::fs::write(dir.path().join("call"), "")?;
+                    let (record, request) = make_notify_call("parent", "call-1", "req-1", true);
+                    h.store.admit_managed_call(&record, &request).await?;
+                }
+                drop(h);
+                let status = std::process::Command::new(std::env::current_exe()?)
+                    .args([&format!("{module}::writer_child"), "--exact", "--ignored"])
+                    .env(DIR, dir.path())
+                    .env(KILL_AT, point)
+                    .stdout(std::process::Stdio::null())
+                    .status()?;
+                assert_eq!(status.signal(), Some(9), "{point} call={call}: {status}");
+                let h = Host::open(dir.path()).await?;
+                let committed = point != "outbox before cause commit";
+                let query = if call {
+                    "SELECT revision=4 FROM managed_agent_calls WHERE call_id='call-1'"
+                } else {
+                    "SELECT EXISTS(SELECT 1 FROM events WHERE session_id='parent' AND seq=8)"
+                };
+                assert_eq!(
+                    h.db.query_row(query, [], |r| r.get::<_, bool>(0))?,
+                    committed
+                );
+                assert_eq!(h.locate().await?, DomainPlace::Home);
+                assert_eq!(
+                    count(&h, call).await?,
+                    usize::from(committed),
+                    "restart {point}"
+                );
+                assert_eq!(cause(&h, call).await?, !call || !committed);
+                assert_eq!(count(&h, call).await?, 1, "repeat {point}");
+                h.store
+                    .finish_intent(&expected(call).dedupe_key, "resolved")
+                    .await?;
+                cause(&h, call).await?;
+                assert_eq!(count(&h, call).await?, 0, "resolved {point}");
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn outbox_writer_repeat_after_restart() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let h = Host::new(dir.path()).await?;
+        h.move_to(DomainPlace::Home).await?;
+        cause(&h, false).await?;
+        assert_eq!(count(&h, false).await?, 1);
+        h.store
+            .finish_intent(&expected(false).dedupe_key, "resolved")
+            .await?;
+        drop(h);
+        let h = Host::open(dir.path()).await?;
+        assert_eq!(h.locate().await?, DomainPlace::Home);
+        cause(&h, false).await?;
+        assert_eq!(
+            count(&h, false).await?,
+            0,
+            "repeat reopened a resolved intent"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn outbox_writer_older_copy() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let h = Host::new(dir.path()).await?;
+        h.move_to(DomainPlace::Home).await?;
+        cause(&h, false).await?;
+        h.copy("old")?;
+        assert_eq!(count(&h, false).await?, 1);
+        h.store
+            .finish_intent(&expected(false).dedupe_key, "resolved")
+            .await?;
+        drop(h);
+        let h = restore(dir.path()).await?;
+        assert_eq!(h.locate().await?, DomainPlace::Home);
+        assert_eq!(
+            count(&h, false).await?,
+            0,
+            "older copy reopened a resolved intent"
+        );
+        assert!(
+            !h.store
+                .record_occurrence_inserted(&expected(false), 123)
+                .await?
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn outbox_writer_return_open() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let h = Host::new(dir.path()).await?;
+        h.move_to(DomainPlace::Home).await?;
+        cause(&h, false).await?;
+        let rows = NewRows {
+            from: 9,
+            to: 10,
+            rows: vec![],
+            ended: vec![],
+            prompts: vec![],
+        };
+        let pending = occurrence(9);
+        h.store
+            .settle_new_rows(
+                "parent",
+                &rows,
+                &[(pending.clone(), 100), (occurrence(10), 0)],
+                100 + pending.category.ttl_ms() - 1,
+                false,
+            )
+            .await?;
+        h.move_to(DomainPlace::Main).await?;
+        assert_eq!(count(&h, false).await?, 1, "open event missing on return");
+        let rows = h.store.due_intents(i64::MAX, 10).await?;
+        assert_eq!(rows.len(), 3);
+        let row = rows
+            .iter()
+            .find(|r| r.dedupe_key == pending.dedupe_key)
+            .unwrap();
+        assert_eq!(row.expires_at_ms, 100 + pending.category.ttl_ms());
+        assert!(!h.store.record_occurrence_inserted(&pending, 300).await?);
+        Ok(())
+    }
 }

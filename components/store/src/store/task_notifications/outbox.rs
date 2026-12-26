@@ -1,7 +1,6 @@
 //! The startup-only handoff of accepted occurrences and route advice.
-//! No caller requests a move in this release. Event and call transactions
-//! must stop using `INSERT_INTENT` before enabling it. The fence aborts any
-//! such transaction in full, never acknowledging an event without its intent.
+//! While Home owns the outbox, Main transactions owe it the occurrences
+//! of their committed causes. No caller requests a move in this release.
 use crate::{
     actor_ledger::{CoreTables, CoreTx, Ledger},
     ledger_format,
@@ -16,6 +15,7 @@ use rusqlite::{Connection, OptionalExtension as _};
 use std::path::Path;
 
 pub(super) mod access;
+pub(in crate::store) mod handover;
 mod rows;
 mod settle;
 #[cfg(test)]
@@ -174,6 +174,8 @@ impl Store {
         })
         .await??;
         if let Some(home) = self.stay::<Outbox>().await?.home() {
+            handover::prepare(&self.sqlite().pool).await?;
+            handover::complete(&self.sqlite().pool, home).await?;
             home.write::<Outbox, _>(acknowledge_taken).await?;
         }
         Ok(())
@@ -201,6 +203,7 @@ impl Store {
         if self.locate_outbox(home, ledger).await? == DomainPlace::Home {
             return Ok(());
         }
+        handover::prepare(&self.sqlite().pool).await?;
         sql::query(RETURN_TABLE)
             .execute(&self.sqlite().pool)
             .await?;

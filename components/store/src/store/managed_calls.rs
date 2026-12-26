@@ -5,6 +5,8 @@ mod history;
 pub mod ledger;
 mod notice_delivery;
 pub(in crate::store) use notice_delivery::joined_a_turn;
+#[cfg(test)]
+pub(in crate::store) use notice_delivery::tests::{complete_steps, make_notify_call};
 mod peer_approval_notices;
 pub mod rules;
 mod wait_observation;
@@ -440,6 +442,7 @@ impl SqliteStorage {
         &self,
         previous: &Record,
         steps: &[Record],
+        home: Option<&super::ledger_place::Home>,
     ) -> Result<bool> {
         let mut tx = sql::begin(&self.pool).await?;
         let mut current = previous;
@@ -469,18 +472,14 @@ impl SqliteStorage {
             }
             if let Some(occurrence) = rules::occurrence(next) {
                 let now = chrono::Utc::now().timestamp_millis();
-                let category = occurrence.category;
-                sql::query(crate::store::task_notifications::INSERT_INTENT)
-                    .bind(&occurrence.dedupe_key)
-                    .bind(category.code())
-                    .bind(&occurrence.destination)
-                    .bind(&occurrence.marker)
-                    .bind(now.saturating_add(category.delay_ms()))
-                    .bind(now.saturating_add(category.ttl_ms()))
-                    .bind(now)
-                    .bind(&occurrence.session_id)
-                    .execute(&mut *tx)
-                    .await?;
+                self.record_occurrence_inserted(
+                    Some(&mut tx),
+                    home,
+                    &occurrence,
+                    &occurrence.session_id,
+                    now,
+                )
+                .await?;
             }
             current = next;
         }

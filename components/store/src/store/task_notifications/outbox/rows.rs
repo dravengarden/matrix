@@ -3,7 +3,7 @@
 //! caller is different: silently omitting it would change escalation.
 use super::{
     Back, Connection, CoreTables as _, CoreTx, Domain, Outbox, Place, Result, Store, Table,
-    delivery_present, delivery_ready, ensure, ensure_empty, last_return, ledger_format,
+    delivery_present, delivery_ready, ensure, ensure_empty, handover, last_return, ledger_format,
     main_return, return_id, sql,
 };
 use crate::store::managed_calls::ledger::CallTables;
@@ -86,7 +86,7 @@ impl Domain for Outbox {
         Self::GUARDED
             .iter()
             .copied()
-            .chain(["outbox_returned"])
+            .chain(["outbox_returned", "outbox_owed"])
             .map(String::from)
             .collect()
     }
@@ -106,10 +106,26 @@ impl Domain for Outbox {
         let pool = &store.sqlite().pool;
         let query = format!("SELECT {INTENTS} FROM notification_intents ORDER BY dedupe_key");
         let texts: Vec<String> = sql::query_scalar(&query).fetch_all(pool).await?;
-        let intents = texts
+        let mut intents: Vec<Value> = texts
             .iter()
             .map(|text| serde_json::from_str(text))
             .collect::<Result<_, _>>()?;
+        // A restore choice must include unpaid causes, even if the other
+        // file predates them. The shared join holds uncertain rows.
+        if handover::installed(pool).await? {
+            let query = format!(
+                "SELECT {INTENTS} FROM
+                (SELECT *, 'pending' AS state, NULL AS expanded_at_ms FROM outbox_owed)
+                WHERE dedupe_key NOT IN (SELECT dedupe_key FROM notification_intents)"
+            );
+            for text in sql::query_scalar::<_, String>(&query)
+                .fetch_all(pool)
+                .await?
+            {
+                intents.push(serde_json::from_str(&text)?);
+            }
+            intents.sort_by(|a, b| a["dedupe_key"].as_str().cmp(&b["dedupe_key"].as_str()));
+        }
         let query = format!(
             "SELECT {RECEIPTS}, EXISTS(SELECT 1 FROM sessions WHERE id=r.parent_session_id)
             AND NOT (r.execution_kind='delegation' AND EXISTS(
@@ -216,6 +232,10 @@ impl Back for Outbox {
     ) -> Result<Rows> {
         use crate::store::ledger_place::{Settle, copies::write_copy};
 
+        let pending: bool = sql::query_scalar("SELECT EXISTS(SELECT 1 FROM outbox_owed)")
+            .fetch_one(&store.sqlite().pool)
+            .await?;
+        ensure!(!pending, "outbox received another cause during return");
         (rows.absent, rows.purged) = rows.missing_sessions(store).await?;
         let omitted = rows.take_excluded();
         if omitted.intents.is_empty() && omitted.receipts.is_empty() {

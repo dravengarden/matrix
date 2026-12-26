@@ -150,6 +150,16 @@ impl Settle for Outbox {
         }
         sql::query("UPDATE notification_intents SET expanded_at_ms=? WHERE state='pending' AND expanded_at_ms IS NULL")
             .bind(UNCERTAIN).execute(&mut *db).await?;
+        if sql::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='outbox_owed')",
+        )
+        .fetch_one(&mut *db)
+        .await?
+        {
+            sql::query("DELETE FROM outbox_owed")
+                .execute(&mut *db)
+                .await?;
+        }
         sql::query(RETURN_TABLE).execute(&mut *db).await?;
         sql::query("DELETE FROM outbox_returned")
             .execute(&mut *db)

@@ -1400,7 +1400,7 @@ impl SqliteStorage {
 }
 
 #[cfg(test)]
-mod tests;
+pub(in crate::store) mod tests;
 
 #[cfg(test)]
 mod repeat_tests;

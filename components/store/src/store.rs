@@ -1290,10 +1290,13 @@ impl Store {
         occurrences: &[crate::task_notifications::Occurrence],
     ) -> Result<()> {
         let _changing = self.changing(events);
-        let ready = dispatch_storage!(
-            self,
-            upsert_event_batch(events, highwaters, anchors, occurrences)
-        )?;
+        let ready = {
+            let outbox = self.outbox_for(!occurrences.is_empty()).await?;
+            dispatch_storage!(
+                self,
+                upsert_event_batch(events, highwaters, anchors, occurrences, outbox.home())
+            )?
+        };
         self.write_ready_facts(&ready).await;
         eval_sources::mark_session_dirty(self, events);
         self.note_rows_for_notices(events);
