@@ -8,8 +8,14 @@ tmp=$(mktemp -d -p "$scratch")
 trap 'rm -rf -- "$tmp"' EXIT
 export CARGO_NET_OFFLINE=true
 mkdir "$tmp/source"
-git archive HEAD Cargo.lock components/{evals-stats,signal-codes} | tar -x -C "$tmp/source"
+git archive HEAD Cargo.lock components/{evals-stats,signal-codes,store/build.rs} | tar -x -C "$tmp/source"
 cd "$tmp/source"
+# Use Store's actual inventory generator with a tiny library. A nested
+# package makes it watch existing children individually, as in the workspace.
+mv components/signal-codes/* components/store/
+mkdir -p plugins/existing
+echo '{}' > plugins/existing/package.json
+echo 'pub const PLUGINS: &[&str] = include!(concat!(env!("OUT_DIR"), "/first_party_plugins.rs"));' >>components/store/src/lib.rs
 git init -q
 git config user.name fixture
 git config user.email fixture@example.invalid
@@ -17,7 +23,7 @@ printf '/target/\n' >.gitignore
 cat >Cargo.toml <<'MANIFEST'
 [workspace]
 resolver = "3"
-members = ["components/evals-stats", "components/signal-codes"]
+members = ["components/evals-stats", "components/store"]
 MANIFEST
 cat >>components/evals-stats/Cargo.toml <<'MANIFEST'
 
@@ -25,13 +31,19 @@ cat >>components/evals-stats/Cargo.toml <<'MANIFEST'
 probe = []
 
 [dependencies.signal-codes]
-path = "../signal-codes"
+path = "../store"
 MANIFEST
-echo 'pub const PROBE: &str = "dep0";' >>components/signal-codes/src/lib.rs
+echo 'pub const PROBE: &str = "dep0";' >>components/store/src/lib.rs
 cat >>components/evals-stats/src/lib.rs <<'RUST'
+
+#[cfg(test)]
+fn root_plugin_present() -> bool {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/added/plugin.json").exists()
+}
 
 #[test]
 fn warm_focus_probe() {
+    assert_eq!(signal_codes::PLUGINS.len(), usize::from(root_plugin_present()));
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../marker");
     let observed = format!("src0 {} {} {} {} {}",
         signal_codes::PROBE, cfg!(feature = "probe"), env!("PROBE_VALUE"),
@@ -104,7 +116,13 @@ check source "src1 dep0 false env0 original"
     grep '^observed ' "$tmp/moved.log" | sed 's/^/moved /'
 )
 git switch --detach -q "$tip"
-sed -i 's/dep0/dep1/' components/signal-codes/src/lib.rs
+mkdir plugins/added
+echo '{}' > plugins/added/plugin.json
+git add plugins/added
+git commit -qm plugin
+check plugin "src0 dep0 false env0 original"
+git switch --detach -q "$tip"
+sed -i 's/dep0/dep1/' components/store/src/lib.rs
 git commit -qam dependency
 check dependency "src0 dep1 false env0 original"
 grep -q 'Compiling signal-codes ' "$tmp/dependency.log"

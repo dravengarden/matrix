@@ -58,6 +58,14 @@ run)
     # the current time, preserving the base times of unchanged inputs.
     git -C "$work/tree" reset -q --hard
     git -C "$work/tree" clean -qfdx -e /target/
+    # Store watches existing children individually under package roots.
+    # New plugin paths can otherwise leave the embedded inventory stale.
+    # Invalidate before moving HEAD, including when reusing a branch copy.
+    if ! git -C "$work/tree" diff --quiet HEAD "$revision" -- plugins examples/authentication; then
+        script=$work/tree/components/store/build.rs
+        [[ -f $script && ! -L $script ]] || die 'cannot invalidate plugin inventory'
+        touch -- "$script"
+    fi
     git -C "$work/tree" checkout -q --detach "$revision"
     # env!("CARGO_MANIFEST_DIR"), OUT_DIR and absolute dep-info must resolve
     # to this branch throughout compilation AND test execution.
