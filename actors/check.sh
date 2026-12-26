@@ -33,7 +33,7 @@ oxlint --disable-nested-config --type-aware --tsconfig actors/tsconfig.json -c a
 if [[ -z ${1:-} ]]; then
   fixture=components/server-runtime/src/pack_views
   bun contract/build.ts "$fixture" --check
-  bun test "./$fixture/contract.test.ts" ./contract ./tools/pack-gate ./contracts/actor-sdk-v1 ./tools/replay-supervisor-strategy_test.ts ./actors
+  bun test ./contract ./tools/pack-gate "./$fixture/contract.test.ts" ./contracts/actor-sdk-v1 ./tools/replay-supervisor-strategy_test.ts ./actors
 else
   timeout 5s bun test "${packs[0]}"
 fi
