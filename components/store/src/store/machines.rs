@@ -336,13 +336,14 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-    const ALLOWED: [&str; 27] = [
+    const ALLOWED: [&str; 28] = [
         // A fixture of tests.
         "components/server-runtime/src/server/agents/policy/parity.rs",
         // The copy from PostgreSQL to SQLite.
         "components/store/src/store/copy.rs",
         "components/store/src/store/machines.rs",
         "components/store/src/store/machines/ledger.rs",
+        "components/store/src/store/machines/ledger/settle.rs",
         "components/store/src/store/machines/postgres.rs",
         "components/store/src/store/machines/sqlite.rs",
         // Locks the Machine and compares its epoch in the transaction of the journal.

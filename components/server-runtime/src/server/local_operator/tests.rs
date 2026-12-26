@@ -120,7 +120,8 @@ async fn unix_identity_requires_a_private_grant_and_ignores_supplied_credentials
 
 /// The routes of a Controller without a Home, over a socket of their own.
 struct Fixture {
-    _root: tempfile::TempDir,
+    root: tempfile::TempDir,
+    store: Store,
     directory: PathBuf,
     client: reqwest::Client,
     server: tokio::task::JoinHandle<()>,
@@ -129,6 +130,7 @@ struct Fixture {
 async fn without_a_home() -> Fixture {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let fixture = super::super::peer_notices::tests::fixture().await;
+    let store = fixture.state.store.clone().unwrap();
     let root = tempfile::tempdir().unwrap();
     let directory = directory(root.path()).unwrap();
     let socket = directory.join("fixture.sock");
@@ -154,7 +156,8 @@ async fn without_a_home() -> Fixture {
         .build()
         .unwrap();
     Fixture {
-        _root: root,
+        root,
+        store,
         directory,
         client,
         server,
@@ -210,6 +213,97 @@ async fn a_domain_is_shown_and_moved_only_with_a_grant() {
     assert_eq!(ask("transcripts", "home").await, unknown);
     let unknown = (no_home, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(ask("placement", "elsewhere").await, unknown);
+    operator.server.abort();
+    let _ = operator.server.await;
+}
+
+/// The ledger that took the holds is gone, so no Home is open. A person sees it and
+/// settles it here, and only then.
+#[tokio::test]
+async fn lost_holds_are_shown_and_settled_without_a_home() {
+    let operator = without_a_home().await;
+    operator
+        .store
+        .execute_for_test(
+            "INSERT INTO agent_api_operations \
+                 (owner_user_id,parent_session_id,operation_id,request_hash,created_at_ms) \
+             VALUES('matrix.moved','','holds','moved:gone',0)",
+        )
+        .await
+        .unwrap();
+    let home = operator.root.path().join("no-ledger");
+    operator.store.locate_holds(Some(home)).await.unwrap();
+    let ask = async |body| {
+        let (path, to) = ("home-domains", "home-domains/holds/move");
+        operator.ask(path, to, body).await
+    };
+    let refused = (StatusCode::FORBIDDEN, StatusCode::FORBIDDEN);
+    let unseen = serde_json::json!({"to": "main"});
+    assert_eq!(ask(unseen.clone()).await, refused);
+    operator.grant();
+    let not_yet = (StatusCode::OK, StatusCode::CONFLICT);
+    assert_eq!(ask(unseen).await, not_yet);
+    let other = serde_json::json!({"to": "main", "accept": "other"});
+    assert_eq!(ask(other).await, not_yet);
+    let url = "http://localhost/v1/home-domains";
+    let shown = operator.client.get(url).send().await.unwrap();
+    let shown: serde_json::Value = shown.json().await.unwrap();
+    let accept = &shown["domains"]["holds"]["difference"]["accept"];
+    assert!(shown["domains"]["machines"].is_null(), "{shown}");
+    let body = serde_json::json!({"to": "main", "accept": accept});
+    assert_eq!(ask(body).await, (StatusCode::OK, StatusCode::OK));
+    assert!(operator.store.holds_doubt().await.unwrap().is_none());
+    operator.server.abort();
+    let _ = operator.server.await;
+}
+
+/// Nobody can choose a side while both domains are where they always were.
+#[tokio::test]
+async fn holds_and_machines_are_not_settled_without_a_doubt() {
+    let operator = without_a_home().await;
+    let run = async |sql: String| operator.store.execute_for_test(&sql).await.unwrap();
+    run("CREATE TABLE written(at TEXT)".into()).await;
+    for table in [
+        "settings",
+        "agent_api_operations",
+        "provider_account_controls",
+        "provider_account_fences",
+        "machines",
+        "machine_enrollment_tokens",
+    ] {
+        for change in ["INSERT", "UPDATE", "DELETE"] {
+            run(format!(
+                "CREATE TRIGGER seen_{table}_{change} AFTER {change} ON {table} \
+                 BEGIN INSERT INTO written VALUES('{table}'); END"
+            ))
+            .await;
+        }
+    }
+    run("CREATE TABLE no_more(rows INTEGER CHECK(rows=0))".into()).await;
+    run("CREATE TABLE before AS SELECT name,sql FROM sqlite_schema".into()).await;
+    let ask = async |answer| {
+        for domain in ["holds", "machines"] {
+            let to = format!("home-domains/{domain}/move");
+            for side in ["main", "home"] {
+                for body in [
+                    serde_json::json!({"to": side}),
+                    serde_json::json!({"to": side, "accept": "seen"}),
+                ] {
+                    let (_, sent) = operator.ask("home-domains", &to, body).await;
+                    assert_eq!(sent, answer, "{domain} to {side}");
+                }
+            }
+        }
+        // Fails if there is one.
+        run("INSERT INTO no_more SELECT count(*) FROM written".into()).await;
+        run("INSERT INTO no_more SELECT count(*) FROM sqlite_schema \
+             WHERE name<>'before' AND (name,sql) NOT IN (SELECT name,sql FROM before)"
+            .into())
+        .await;
+    };
+    ask(StatusCode::FORBIDDEN).await;
+    operator.grant();
+    ask(StatusCode::CONFLICT).await;
     operator.server.abort();
     let _ = operator.server.await;
 }

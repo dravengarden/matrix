@@ -110,6 +110,8 @@ fn admit(dir: &Path) {
     let ledger = Connection::open(state(dir).join("home.sqlite3")).unwrap();
     let lower = "UPDATE ledger_use SET reader=min(reader,?)";
     assert_eq!(ledger.execute(lower, [ledger_format::READER]).unwrap(), 1);
+    // As on that host: nothing without a reader has moved there.
+    set_floor(dir, ledger_format::READER);
 }
 
 /// A real start answers `before`, already before the Home is open. Returns the

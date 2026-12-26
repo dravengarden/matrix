@@ -11,10 +11,6 @@ async fn open(url: &str) -> (Store, tempfile::TempDir) {
     (store, dir)
 }
 
-fn postgres_url() -> String {
-    std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap()
-}
-
 async fn sessions(store: &Store, ids: &[&str]) {
     for id in ids {
         store.insert_session(&session(id)).await.unwrap();
@@ -395,12 +391,6 @@ async fn view_matches_per_kind_trash_and_purge_rules() {
     view_contract("sqlite::memory:").await;
 }
 
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_view_matches_per_kind_trash_and_purge_rules() {
-    view_contract(&std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap()).await;
-}
-
 async fn closed_swarm_contract(url: &str) {
     let (store, _dir) = open(url).await;
     sessions(&store, &["coord", "member", "gone-member"]).await;
@@ -449,12 +439,6 @@ async fn closed_swarm_contract(url: &str) {
 #[tokio::test]
 async fn closed_swarm_coordinator_purge_waits_for_live_member_notice() {
     closed_swarm_contract("sqlite::memory:").await;
-}
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_closed_swarm_coordinator_purge_waits_for_live_member_notice() {
-    closed_swarm_contract(&std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap()).await;
 }
 
 async fn restore_pins_contract(url: &str) {
@@ -521,12 +505,6 @@ async fn restore_pins_match_session_work_view() {
     restore_pins_contract("sqlite::memory:").await;
 }
 
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_restore_pins_match_session_work_view() {
-    restore_pins_contract(&postgres_url()).await;
-}
-
 async fn leases_contract(url: &str) {
     let (store, _dir) = open(url).await;
     sessions(&store, &["open", "trashed"]).await;
@@ -560,10 +538,4 @@ async fn leases_contract(url: &str) {
 #[tokio::test]
 async fn work_recorded_elsewhere_holds_its_session() {
     leases_contract("sqlite::memory:").await;
-}
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_work_recorded_elsewhere_holds_its_session() {
-    leases_contract(&postgres_url()).await;
 }

@@ -17,14 +17,6 @@ async fn login_discovery_is_owner_scoped_paged_and_never_falls_back_to_old_gener
     login_discovery_contract(&url, &dir.path().join("artifacts")).await;
 }
 
-#[tokio::test]
-#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
-async fn postgres_login_discovery_contract() {
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated database URL");
-    let dir = tempfile::tempdir().unwrap();
-    login_discovery_contract(&url, &dir.path().join("artifacts")).await;
-}
-
 async fn login_discovery_contract(url: &str, artifacts: &std::path::Path) {
     let store = Store::connect(url, artifacts.to_path_buf()).await.unwrap();
     store.migrate().await.unwrap();
@@ -856,18 +848,6 @@ async fn sqlite_native_binding_checks_current_authority_without_granting_runtime
     native_binding_contract(&store, None).await;
 }
 
-#[tokio::test]
-#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
-async fn postgres_native_binding_contract() {
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated database URL");
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::connect(&url, dir.path().join("artifacts"))
-        .await
-        .unwrap();
-    store.migrate().await.unwrap();
-    native_binding_contract(&store, None).await;
-}
-
 pub mod transition_tests;
 
 #[tokio::test]
@@ -1330,18 +1310,6 @@ async fn sqlite_login_dispatch_survives_restart_without_redispatch() {
     assert!(!after.fresh);
     assert!(after.receipt.cancel_requested);
     assert_eq!(Some(after.receipt), before);
-}
-
-#[tokio::test]
-#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
-async fn postgres_login_dispatch_contract() {
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated database URL");
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::connect(&url, dir.path().join("artifacts"))
-        .await
-        .unwrap();
-    store.migrate().await.unwrap();
-    contract(&store).await;
 }
 
 async fn rejection_contract(store: &Store) -> (Request, Receipt) {

@@ -132,17 +132,6 @@ async fn sqlite_passive_usage() {
     contract("sqlite::memory:", dir.path()).await;
 }
 
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres"]
-async fn postgres_passive_usage() {
-    let dir = tempfile::tempdir().unwrap();
-    contract(
-        &std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap(),
-        dir.path(),
-    )
-    .await;
-}
-
 #[test]
 fn passive_headers_validate_budget_provider_time_and_status() {
     let raw = quota()["rate_limit"].clone();

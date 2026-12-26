@@ -460,14 +460,18 @@ impl Hub {
                 .expect("preference announcements serialize"),
             _ if state.starts_with("mobile-review:") => {
                 let session_id = &state["mobile-review:".len()..];
-                let sessions = self.inner.sessions.lock();
-                sessions
-                    .get(session_id)
-                    .and_then(|session| serde_json::to_value(&session.mobile_review).ok())
-                    .unwrap_or(serde_json::Value::Null)
+                self.mobile_review_value(session_id)
             }
             _ => serde_json::Value::Null,
         }
+    }
+
+    pub(super) fn mobile_review_value(&self, session_id: &str) -> serde_json::Value {
+        let sessions = self.inner.sessions.lock();
+        sessions
+            .get(session_id)
+            .and_then(|session| serde_json::to_value(&session.mobile_review).ok())
+            .unwrap_or(serde_json::Value::Null)
     }
 
     /// Whether `id` was already applied for `state` (a retried delivery), without

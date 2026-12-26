@@ -75,6 +75,11 @@ pub use auth_generation_retention::{NativeAuthRetentionSnapshot, SessionAuthGene
 pub mod automations;
 pub mod background_commands;
 mod browser_devices;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the first domain comes with its move")
+)]
+mod by_session;
 mod cardea_operations;
 pub mod child_capacity;
 mod context_start;
@@ -94,7 +99,7 @@ pub use in_flight_prompts::{
     apply_mutation_to_state, apply_op_to_state, encode_persisted_in_flight_state,
     parse_persisted_in_flight_state, persisted_in_flight_key,
 };
-pub use ledger_place::{DomainPlace, LedgerUnavailable};
+pub use ledger_place::{DomainPlace, Keep, LedgerUnavailable};
 pub mod colocated_binding;
 pub mod colocated_recovery;
 pub mod managed_calls;
@@ -124,6 +129,7 @@ pub use managed_calls::{
 };
 mod card_reads;
 mod creation_receipts;
+pub use creation_receipts::home::ReceiptDomain;
 pub mod operation_probe;
 pub mod portolan;
 pub mod preferences;

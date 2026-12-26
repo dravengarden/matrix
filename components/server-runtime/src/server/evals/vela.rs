@@ -23,11 +23,7 @@ const BATCH: i64 = 1_000;
 const YIELD: Duration = Duration::from_millis(250);
 /// Where writes are serialized, a fact is in Vela a moment after this.
 const IDLE: Duration = Duration::from_secs(2);
-const IDLE_SETTLING: Duration = Duration::from_secs(10);
 const TIMEOUT: Duration = Duration::from_secs(30);
-/// Longer than a write to the ledger takes where writes run beside each other.
-/// See `Store::eval_facts_after`.
-const SETTLE_MS: i64 = 60_000;
 
 #[derive(Debug, PartialEq)]
 pub(super) enum Answer {
@@ -72,22 +68,15 @@ impl Copy {
 
     pub(super) async fn run(self, store: Store, mut shutdown: watch::Receiver<bool>) {
         let mut backoff = Duration::from_secs(2);
-        let serialized = store.eval_writes_are_serialized();
-        let idle = if serialized { IDLE } else { IDLE_SETTLING };
         loop {
-            let until = if serialized {
-                i64::MAX
-            } else {
-                super::projectors::now_ms() - SETTLE_MS
-            };
             let result = tokio::select! {
                 _ = shutdown.wait_for(|stop| *stop) => return,
-                result = self.step(&store, until) => result,
+                result = self.step(&store, i64::MAX) => result,
             };
             let pause = match result {
                 Ok(more) => {
                     backoff = Duration::from_secs(2);
-                    if more { YIELD } else { idle }
+                    if more { YIELD } else { IDLE }
                 }
                 Err(error) => {
                     tracing::warn!(%error, ?backoff, "sending eval facts to Vela failed");

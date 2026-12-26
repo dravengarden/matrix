@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
-    EvalFact, EvalLedger, EvalSessionKey, Family, canonical_json, is_lower_hex, is_token48, now_ms,
+    EvalFact, EvalSessionKey, Family, canonical_json, is_lower_hex, is_token48, now_ms,
     read_ledger, write_ledger,
 };
 use crate::digest::hex_sha256;

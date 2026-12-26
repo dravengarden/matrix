@@ -148,8 +148,7 @@ Home                                       Cloudflare
 `nix develop -c just control-plane-check` from the repository root. It installs the pinned
 packages of this directory, checks types and format, and runs all tests: the rules with a
 clock that the test moves, and the whole program in the local Workers runtime (`workerd`)
-with the real reporter. No Cloudflare account is used. It is not part of
-`check-compact` yet.
+with the real reporter. No Cloudflare account is used. The full `check-compact` gate runs this recipe.
 
 ## Deploy
 

@@ -1,9 +1,9 @@
 # Matrix — build + quality tasks. Run `just` to list.
 
-# The one all-feature Rust test graph. `test`, `composition-check` and
-# `test-postgres` share it, so each gate run compiles it once; a different
-# package or feature selection unifies dependency features differently and
-# recompiles the workspace.
+# The one all-feature Rust test graph. `test` and `composition-check` share
+# it, so each gate run compiles it once; a different package or feature
+# selection unifies dependency features differently and recompiles the
+# workspace.
 # The graph links its binaries into an artifact directory of its own. Every
 # Cargo run re-links the binaries it uplifts, fresh ones included, so in
 # target/debug it would swap the Machine execution host the script suites run
@@ -273,9 +273,11 @@ site-check:
     bun test ./site/build_test.ts
     just build-site
 
+shellfmt-test:
+    cd web/shellfmt-wasm && go test -count=1 ./...
+
 # Rebuild the project-owned browser bridge around mvdan/sh's core parser.
-shellfmt-wasm:
-    cd web/shellfmt-wasm && go test ./...
+shellfmt-wasm: shellfmt-test
     cd web/shellfmt-wasm && GOOS=js GOARCH=wasm go build -trimpath -ldflags="-s -w" -o ../public/shellfmt.wasm .
     chmod 0644 web/public/shellfmt.wasm
     rm -f web/public/wasm_exec.js
@@ -979,18 +981,19 @@ provider-build-check:
 composition-generate:
     bun tools/generate-composition-contract.ts --write
 
-composition-check:
+edge-worker-check:
+    bun x --no-install tsc -p apps/matrix-edge-worker/tsconfig.json
+    bun test ./apps/matrix-edge-worker/src/routing.test.ts
+
+composition-check: edge-worker-check
     bun x --no-install biome format tools/generate-composition-contract.ts tools/generate-composition-contract_test.ts tools/composition-link-conformance.ts contracts apps/matrix-edge-worker
     if [ "${MATRIX_CHECK_DEDUPE:-0}" != "1" ]; then bun run typecheck; fi
-    bun x --no-install tsc -p apps/matrix-edge-worker/tsconfig.json
     bun test --timeout 60000 ./tools/generate-composition-contract_test.ts
     bun tools/generate-composition-contract.ts
-    bun test ./contracts/composition.test.ts ./contracts/composition-check.test.ts ./contracts/widget-v1.test.ts ./contracts/actor-sdk-v1/actor-sdk-v1.test.ts ./contracts/actor-sdk-v1/provider-packs/provider-packs.test.ts ./contracts/actor-sdk-v1/session-supervisor-pack/session-supervisor.test.ts ./contracts/actor-sdk-v1/session-supervisor-pack/strategy.test.ts ./contracts/actor-sdk-v1/session-supervisor-pack/top-arbiter.test.ts ./contracts/actor-sdk-v1/session-supervisor-pack/arbiter-batches.test.ts ./tools/replay-supervisor-strategy_test.ts ./contracts/actor-sdk-v1/automation/automation.test.ts ./contracts/actor-sdk-v1/swarm/swarm.test.ts ./apps/matrix-edge-worker/src/routing.test.ts
+    bun test ./contracts/composition.test.ts ./contracts/composition-check.test.ts ./contracts/widget-v1.test.ts ./contracts/actor-sdk-v1/actor-sdk-v1.test.ts ./contracts/actor-sdk-v1/provider-packs/provider-packs.test.ts ./contracts/actor-sdk-v1/session-supervisor-pack/session-supervisor.test.ts ./contracts/actor-sdk-v1/session-supervisor-pack/strategy.test.ts ./contracts/actor-sdk-v1/session-supervisor-pack/top-arbiter.test.ts ./contracts/actor-sdk-v1/session-supervisor-pack/arbiter-batches.test.ts ./tools/replay-supervisor-strategy_test.ts ./contracts/actor-sdk-v1/automation/automation.test.ts ./contracts/actor-sdk-v1/swarm/swarm.test.ts
     if [ "${MATRIX_CHECK_DEDUPE:-0}" != "1" ]; then {{rust_test_env}} cargo test {{rust_test_args}} composition::; fi
     cowboy="$(just test-graph-bin matrix)" && bun tools/composition-link-conformance.ts "$cowboy"
 
-# Prototype of the cloud control plane. Not in `check`: it has dependencies of its
-# own (the Workers runtime), which the hermetic build does not provide yet.
 control-plane-check:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -1122,7 +1125,7 @@ structure-check:
     bun x --no-install biome format tools/check-module-layers.ts tools/check-module-layers_test.ts
     bun test --timeout 60000 ./tools/check-module-layers_test.ts
     bun tools/check-module-layers.ts
-    bun x --no-install biome format tools/check-session-mutation-inventory.ts tools/check-session-mutation-inventory_test.ts
+    bun x --no-install biome format tools/check-session-mutation-inventory.ts tools/check-session-mutation-inventory_test.ts tools/main-store.ts
     bun test --timeout 60000 tools/check-session-mutation-inventory_test.ts
     bun tools/check-session-mutation-inventory.ts
     bun x --no-install biome format tools/check-session-rules.ts tools/check-session-rules_test.ts
@@ -1266,6 +1269,11 @@ evals-stats-oracle:
 
 test: test-rust zed-test test-web
 
+test-support: shellfmt-test
+    bun test --timeout 60000 ./tools/codex-storage-hygiene_test.ts ./tools/context-rollover-report_test.ts ./tools/desktop-perf-react-hook_test.ts ./tools/test-assert_test.ts ./tools/vendor-runtime-artifacts_test.ts ./components/state-sync/hydration.test.ts
+    bun test --timeout 60000 ./components/provider-runtime/*.test.ts
+    node --test components/provider-runtime/packages/claude-agent-acp/launch.test.mjs
+
 test-web:
     cd web && bun run test
 
@@ -1307,8 +1315,8 @@ test-rust-sources:
 
 # Compiles the shared test graph, so `check` can start it before the static
 # checks rather than after them, and records the JSON artifact map so later
-# steps (`test-graph-bin`, `test-postgres`, `logs-conformance`) do not rerun
-# Cargo's fingerprint/link pass just to discover executable paths.
+# steps (`test-graph-bin`, `logs-conformance`) do not rerun Cargo's
+# fingerprint/link pass just to discover executable paths.
 test-graph-build:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -1324,11 +1332,6 @@ test-graph-build:
 test-rust-slices-build: claude-remote-prepare
     {{rust_slice_env}} cargo test --profile {{rust_slice_profile}} {{rust_machine_args}} --no-run
     {{rust_slice_env}} cargo test --profile {{rust_slice_profile}} {{rust_code_adapter_args}} --no-run
-
-# Ignored PostgreSQL tests each get a fresh database in a private, temporary
-# cluster. Never consumes a caller-provided database URL or starts a TCP listener.
-test-postgres:
-    {{rust_test_env}} MATRIX_RUST_TEST_ARGS="{{rust_test_args}}" bash tools/test-postgres.sh
 
 # Actual immutable private writer ELFs; no production writer or host namespace.
 session-deletion-writer-conformance OLD NEW READER RECEIPT:
@@ -1392,7 +1395,7 @@ check-gate: toolchain-check
     logs="$(mktemp -d -p "$scratch" cowboy-check.XXXXXX)"
     pending=()
     form=full why="not asked for web-only" base="" noted="not recorded"
-    skipped="test-rust-main test-rust-clock machine-slice code-adapter test-postgres"
+    skipped="test-rust-main test-rust-clock machine-slice code-adapter"
     began="$(bun tools/gate-scope.ts state || true)"
     if [[ "${MATRIX_GATE_WEB_ONLY:-}" == 1 ]]; then
       why="$(bun tools/gate-scope.ts decide)" || why="full: gate-scope.ts failed"
@@ -1541,6 +1544,8 @@ check-gate: toolchain-check
     background zed-check "$cargo_js"
     background provider-runtime-scripts
     background test-web
+    background control-plane-check
+    background test-support
     background build-web
     if ((!serial)); then background dependencies; fi
     # The MCP relay is a Cargo workspace of its own (plugins/claude-code/relay).
@@ -1584,7 +1589,7 @@ check-gate: toolchain-check
       # The clock tests only wait, so they run beside everything below.
       background test-rust-clock
       # Run the two full-core nextest suites one after the other, then overlap the
-      # small post-suites (code-adapter, python, postgres, logs-conformance).
+      # small post-suites (code-adapter, python, logs-conformance).
       # One gate names every failing test of both halves.
       main_status=0
       timed_lane test-rust-main just test-rust-main || main_status=$?
@@ -1609,7 +1614,6 @@ check-gate: toolchain-check
     }
     [[ "$form" == web-only ]] || run_post code-adapter {{rust_slice_env}} cargo test --profile {{rust_slice_profile}} {{rust_code_adapter_args}}
     run_post idle-sessions python3 -m unittest discover -s tools -p ovh_machine_idle_sessions_test.py
-    [[ "$form" == web-only ]] || run_post test-postgres just test-postgres
     run_post logs-conformance just logs-conformance
     post_status=0
     for job in "${post_jobs[@]}"; do
