@@ -7,7 +7,18 @@ use super::{
     is_runtime_ledger_notice_cmid,
 };
 use crate::core::{ActorPromptEnd, Of};
-use crate::supervisor::p10::EgressVendor;
+
+/// Only the notices of these Providers go back into the queue by themselves after their
+/// worker was replaced. Any other Provider, also one that is not known here, may have an
+/// account that nothing is sent to again without a person.
+pub(super) const RETRIED_PROVIDERS: [&str; 6] = [
+    "codex",
+    "codex-deepseek",
+    "deepseek-harness",
+    "grok",
+    "matrix-pi-deepseek",
+    "matrix-pi-openai",
+];
 
 struct UnsentDisconnectNotice {
     session_id: String,
@@ -749,14 +760,13 @@ fn runs(worker: &WorkerSnapshot) -> bool {
 }
 
 /// Whether a person decides about this notice although no worker had it: a report of
-/// another worker that ran came before the refusal, and the account is one that nothing
-/// is sent to again by itself. An unknown session may have such an account.
+/// another worker that ran came before the refusal, and the session is not known to be of
+/// one of [`RETRIED_PROVIDERS`].
 pub(super) fn refused_for_a_person(shared: &Shared, session: &str, key: &str) -> bool {
     let replaced = shared.superseded_notices.lock().get(key) == Some(&true);
     replaced
-        && (shared.hub.session_info(session)).is_none_or(|info| {
-            EgressVendor::from_provider(&info.meta.provider) != EgressVendor::Ordinary
-        })
+        && (shared.hub.session_info(session))
+            .is_none_or(|info| !RETRIED_PROVIDERS.contains(&info.meta.provider.as_str()))
 }
 
 /// The Machine names what is not a worker by an epoch of its own.

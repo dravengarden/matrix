@@ -6,9 +6,21 @@ use crate::remote_runtime::{Frame, RemoteRuntime, config_sync, tests::snapshot};
 use std::time::Duration;
 
 const NOTICE: &str = "call-notice:n";
-const PROVIDERS: [&str; 4] = ["claude-code", "codex", "antigravity", "grok"];
-/// Nothing is sent to their accounts again by itself.
-const PROTECTED: [&str; 2] = ["claude-code", "antigravity"];
+const PROVIDERS: [&str; 6] = [
+    "claude-code",
+    "codex",
+    "antigravity",
+    "grok",
+    "claude-code-next",
+    "not-known",
+];
+/// Nothing is sent to their accounts again by itself. The last two are not known.
+const PROTECTED: [&str; 4] = [
+    "claude-code",
+    "antigravity",
+    "claude-code-next",
+    "not-known",
+];
 
 struct World {
     hub: Hub,
@@ -132,6 +144,16 @@ async fn a_clear_refusal_after_the_report_leaves_the_notice_once() {
         assert!(world.waits_for_an_answer(), "{provider}");
         let why = "unhanded: worker epoch changed before prompt admission";
         world.is_refused_twice(provider, why).await;
+    }
+}
+
+#[test]
+fn no_protected_provider_is_tried_again() {
+    use crate::supervisor::p10::EgressVendor;
+    for provider in teardown::RETRIED_PROVIDERS {
+        let vendor = EgressVendor::from_provider(provider);
+        assert_eq!(vendor, EgressVendor::Ordinary, "{provider}");
+        assert!(!PROTECTED.contains(&provider), "{provider}");
     }
 }
 
