@@ -7,6 +7,7 @@
 //! account accepts anything until this start has looked at both files and stored
 //! the holds.
 use super::*;
+use crate::store::Keep;
 
 /// How far this start is.
 #[derive(Default)]
@@ -41,7 +42,43 @@ pub(super) fn usage_open(state: &AppState, provider: &str) -> bool {
             .get(&crate::config::schema::ACCOUNT_HOLD_AFTER_RESTORE)
 }
 
+/// A person says which holds go on, after a restore left nobody certain about them.
+/// Every named Claude account is held then. Nothing is asked of the Provider.
+///
+/// # Errors
+/// When nothing is in doubt, or `accept` does not stand for the holds that are there.
+/// After any other failure every account stays closed.
+pub async fn settle_holds(state: &Arc<AppState>, keep: Keep, accept: &str) -> anyhow::Result<()> {
+    let controls =
+        of(state).ok_or_else(|| anyhow::anyhow!("account controls need the durable store"))?;
+    controls.settle_holds(keep, accept).await
+}
+
 impl Controls {
+    /// The Claude accounts of the sessions with their owners.
+    fn used_accounts(&self) -> Vec<(String, String)> {
+        let sessions = self.env.sessions().into_iter().filter(claude::holds);
+        let account = |meta: SessionMeta| {
+            let account = meta.provider_account_id.as_str().to_owned();
+            (account, meta.owner_user_id.unwrap_or_default())
+        };
+        sessions.map(account).collect()
+    }
+
+    async fn settle_holds(&self, keep: Keep, accept: &str) -> anyhow::Result<()> {
+        let (used, now_ms) = (self.used_accounts(), self.env.now_ms());
+        let write = self.cache.writes.lock().await;
+        self.store.settle_holds(keep, accept, &used, now_ms).await?;
+        self.refresh().await.map_err(anyhow::Error::msg)?;
+        drop(write);
+        let controls = self.store.account_controls().await?;
+        let owners: BTreeSet<_> = controls.iter().map(|one| &one.owner_user_id).collect();
+        for owner in owners {
+            self.env.account_changed(owner);
+        }
+        Ok(())
+    }
+
     /// Whether it is still open if a restore holds the Claude account of `meta`.
     pub(super) fn restore_open(&self, meta: &SessionMeta) -> bool {
         claude::holds(meta)
@@ -59,16 +96,7 @@ impl Controls {
         {
             return;
         }
-        let used: Vec<_> = self
-            .env
-            .sessions()
-            .into_iter()
-            .filter(claude::holds)
-            .map(|meta| {
-                let account = meta.provider_account_id.as_str().to_owned();
-                (account, meta.owner_user_id.unwrap_or_default())
-            })
-            .collect();
+        let used = self.used_accounts();
         let write = self.cache.writes.lock().await;
         if self.put_back(None).await.is_err() {
             return;

@@ -230,10 +230,11 @@ export type BtwEventPayload =
   | { kind: "error"; message: string };
 
 export interface SessionMeta extends AgentBinding {
+  /** Absent without negotiation. False support marks remote execution as unavailable. */
   btw?: BtwCapabilities;
   created_at_ms?: number;
   parent_session_id?: string;
-  /** Presentation-only override when the original parent was Replaced. */
+  /** Presentation-only Replace override or owner attachment of an independent row. */
   sidebar_parent_id?: string;
   /** Explicit Trash root of this still-trashed batch member. */
   trashed_with?: string;
@@ -339,6 +340,8 @@ export interface SessionMeta extends AgentBinding {
    *  beside an earlier worker. Beside it the kind is absent, since older
    *  clients would read any as something else. */
   resource_wait_action?: "reload";
+  /** Automatic prompts wait for the owner. Another number: other holds. */
+  prompts_held_mark?: number;
   /** Full latest ACP usage update. `raw` retains optional standard cost and
    * provider `_meta` rate-limit fields for the Info → Usage panel. */
   usage?: {

@@ -416,13 +416,6 @@ mod tests {
         conformance("sqlite::memory:").await;
     }
 
-    #[tokio::test]
-    #[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-    async fn postgres_managed_calls_have_the_same_admission_and_retention_contract() {
-        let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated database URL");
-        conformance(&url).await;
-    }
-
     async fn conformance(url: &str) {
         let root = std::env::temp_dir().join(format!(
             "cowboy-call-store-{}-{}",

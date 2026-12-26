@@ -1,0 +1,7 @@
+name = "signal-views"
+language = "typescript"
+prefix = "signal-views:"
+spec = "chg-swqe90"
+capabilities = ["read"]
+receives = []
+hot_update = false

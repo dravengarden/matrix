@@ -4,6 +4,7 @@ use super::{Definition, Disposition, FieldKind, Level};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(usize)]
 pub enum SignalCode {
+    ActorWorkHeld,
     BrowserAdoptNetworkReplaced,
     BrowserControlFailed,
     BrowserGraceRenewed,
@@ -335,6 +336,7 @@ impl SignalCode {
 
 #[rustfmt::skip]
 pub static DEFINITIONS: &[Definition] = &[
+    Definition { code: SignalCode::ActorWorkHeld, name: "actor.work_held", level: Level::Error, channel: "tracing", owner: "components/server-runtime/src/actor_runtime/guard.rs", disposition: Disposition::Fix, description: "work of an actor was stopped and waits for the owner", fields: &[("age_ms", FieldKind::Scalar), ("count", FieldKind::Scalar), ("operation", FieldKind::Scalar), ("pending", FieldKind::Scalar), ("reason", FieldKind::Scalar), ("session_id", FieldKind::Scalar)], fingerprint: &["reason", "operation"], legacy_name: None, budget: None, locked_by: &[], retired: false },
     Definition { code: SignalCode::BrowserAdoptNetworkReplaced, name: "browser.adopt.network_replaced", level: Level::Warning, channel: "tracing", owner: "components/machine/src/machine_browser/manager/reconcile.rs", disposition: Disposition::Fix, description: "browser adopt network replaced", fields: &[], fingerprint: &[], legacy_name: None, budget: None, locked_by: &[], retired: false },
     Definition { code: SignalCode::BrowserControlFailed, name: "browser.control.failed", level: Level::Warning, channel: "tracing", owner: "components/machine/src/machine_browser/manager/supervision.rs", disposition: Disposition::Fix, description: "browser control failed", fields: &[("browser_instance", FieldKind::Scalar)], fingerprint: &[], legacy_name: None, budget: None, locked_by: &[], retired: false },
     Definition { code: SignalCode::BrowserGraceRenewed, name: "browser.grace.renewed", level: Level::Info, channel: "tracing", owner: "components/machine/src/machine_browser/manager/supervision.rs", disposition: Disposition::Info, description: "browser grace renewed", fields: &[("browser_instance", FieldKind::Scalar)], fingerprint: &[], legacy_name: None, budget: None, locked_by: &[], retired: false },

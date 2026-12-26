@@ -263,8 +263,9 @@ enum OperatorCommand {
         machine: String,
     },
     /// Show which parts of the Controller are in the Home ledger, or move one
-    /// there or back with --domain and --to. The library is only asked to move:
-    /// the next start of the Controller does it, and `asked` shows the result.
+    /// there or back with --domain and --to. The library and the sign-ins are only
+    /// asked to move: the next start of the Controller does it, and `asked` shows
+    /// the result. The sign-ins go to `auth.sqlite3` and do not move back.
     HomeDomains {
         #[arg(long, requires = "to")]
         domain: Option<String>,
@@ -273,6 +274,8 @@ enum OperatorCommand {
         to: Option<String>,
         /// Only after a restore, for a catalog that shows a `difference`: go on
         /// with the rows of `--to` and lose what it lists. The value is its `accept`.
+        /// `holds` and `machines` are shown only then, also without an open Home. Until
+        /// a person has chosen, no account and no Machine may be used.
         #[arg(long, requires = "domain")]
         accept: Option<String>,
     },

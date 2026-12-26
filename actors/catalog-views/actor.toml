@@ -1,0 +1,7 @@
+name = "catalog-views"
+language = "typescript"
+prefix = "catalog-views:"
+spec = "chg-swqe90"
+capabilities = ["read"]
+receives = []
+hot_update = false

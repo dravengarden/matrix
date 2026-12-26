@@ -115,6 +115,7 @@ The in-memory request ledger of `external_intake` becomes `seen_ops` (Stage 10).
 | `transcript_anchors.calls_since_admission` | Ends when the anchors move | 6 |
 | `agent_tools`, `agent_review_effort`, `agent_turn_budget` | `agent` | 10 |
 | `cowboy.permissions`, `cowboy.admin.identities`, `cowboy.registration`, `cowboy.session_limits` | Core auth | 10 |
+| `unavailable_domain` | Ends with the move of the holds and the Machines: what the owner was told while their store is in doubt, which no ledger may keep | 10 |
 | `machine_maintenance` | Core Machine record | 10 |
 | `provider_account_logout` | Core account record and its effect | 10 |
 
@@ -153,7 +154,7 @@ All retire with Stages 7 and 8. The code is deleted in Stage 11.
 
 | Fields | Target | Stage |
 | --- | --- | --- |
-| `sessions`, `reserved_session_ids`, `clear_epochs`, `context_edits`, `config_in_flight`, `restart_interrupted`, `lost_execution`, `lost_drafts` | `session` | 7 |
+| `sessions`, `reserved_session_ids`, `clear_epochs`, `context_edits`, `config_in_flight`, `restart_interrupted`, `lost_execution`, `lost_drafts`, `left_handoffs` | `session` | 7 |
 | `residency_store`, `residency_metrics`, `memory_ceilings` | Committed state in memory; the residency loader ends | 7 |
 | `moved` | Not needed: the ledger position and hold of a moved session, which the `session` actor reads itself | 7 |
 | `agent_advance_reservations`, `agent_advance_gates` | Effect of `session` | 7 |

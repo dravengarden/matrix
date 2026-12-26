@@ -48,7 +48,10 @@ export class Fleet extends RealFleet {
     };
   }
 
-  override fetch(): Response {
+  override async fetch(request: Request): Promise<Response> {
+    if (new URL(request.url).pathname === "/drained") {
+      return Response.json({ drained: await this.look() });
+    }
     return Response.json(this.#meter());
   }
 }

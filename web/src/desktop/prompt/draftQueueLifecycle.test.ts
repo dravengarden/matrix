@@ -437,6 +437,10 @@ test("queue badges describe delivery mode, true queue priority, edit holds and p
     { label: "Wrap up", tone: "accent" },
     { label: "Next #1", tone: "accent" },
   ]);
+  assert.deepEqual(queueRowBadges(row("recovery-q1"), undefined, false, false), [
+    { label: "This may already be running.", tone: "warning" },
+  ]);
+  assert.deepEqual(queueRowBadges(row("q1"), undefined, false, false), []);
   assert(
     !queueRowBadges(row("failed", { status: "failed" }), 2, true, false).some(
       (badge) => badge.label === "Paused",

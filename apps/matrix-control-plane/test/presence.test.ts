@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import type { ReportAnswer } from "../src/report";
-import { MINUTE, Simulation } from "./fixtures";
+import { accepted, MINUTE, Simulation } from "./fixtures";
 
 test("a missing report gives one alarm, however long it lasts", async () => {
   const fleet = new Simulation();
@@ -243,7 +243,7 @@ test("a Home in the settings that never reports is one alarm, 15 minutes later",
   await fleet.run(60, "home-2");
   expect(fleet.summary).toEqual(["home-1 home_silent opened"]);
   expect(fleet.told[0]?.reason).toBe("never_reported");
-  expect(fleet.report("home-1")).toEqual({ accepted: true, state: "back" });
+  expect(fleet.report("home-1")).toEqual(accepted("back"));
   await fleet.run(7, "home-1");
   expect(fleet.told[1]).toMatchObject({ state: "resolved", reason: "never_reported" });
 });

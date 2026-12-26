@@ -78,7 +78,7 @@ version.
 |---|---|---|
 | `--bind` | `127.0.0.1:3333` | listen address |
 | `--workspace-root` | `.` | root the session pickers scope to |
-| `--database-url` | — | enable PostgreSQL or SQLite persistence ([Storage](05-storage.md)); in-memory if absent |
+| `--database-url` | — | enable SQLite persistence ([Storage](05-storage.md)); in-memory if absent |
 | `--web-root` | `web/dist` | separately deployed SPA directory |
 
 The hidden legacy `--postgres-url` spelling remains accepted for existing
