@@ -120,8 +120,14 @@ export function pythonList(log: string, read: (file: string) => string) {
   );
   const ids: string[] = [];
   const skips: string[] = [];
+  const idle = [
+    ...read("justfile").matchAll(
+      /^ +run_post idle-sessions python3 -m unittest discover -s tools -p (\w+\.py)$/gm,
+    ),
+  ];
+  requireEvidence(idle.length === 1, "missing or ambiguous idle test recipe");
   for (const [i, m] of modules.entries()) {
-    const file = m[1] ?? "ovh_machine_idle_sessions_test.py";
+    const file = m[1] ?? idle[0][1];
     const source = read("tools/" + file);
     requireEvidence(!/^def load_tests\b/m.test(source), "dynamic Python suite");
     let owner = "";

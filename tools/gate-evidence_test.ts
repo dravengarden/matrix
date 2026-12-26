@@ -178,11 +178,15 @@ function sample() {
     );
   return lines.join("\n");
 }
-const read = () => "class Suite(unittest.TestCase):\n    def test_one(self): pass";
+const read = (path = "") =>
+  path === "justfile"
+    ? "  run_post idle-sessions python3 -m unittest discover -s tools -p idle_test.py"
+    : "class Suite(unittest.TestCase):\n    def test_one(self): pass";
 
 test("timings can change but suite membership, including repeats across suites, matters", () => {
   const text = sample();
   const original = inventory(text, read);
+  assertEquals(original.python.ids.includes("idle_test.py Suite.test_one"), true);
   assertEquals(original.lists.clock, ["pkg test_6"]);
   assertEquals(
     inventory(text.replaceAll("0.543", "3.456").replace("0.12ms", "1.20s"), read),
@@ -211,7 +215,8 @@ test("missing parts, retries, duplicates and incomplete test output fail closed"
   ]) {
     assertThrows(() => inventory(text.replace(from, to), read));
   }
-  assertThrows(() => inventory(text, () => read() + "\ndef load_tests(): pass"));
+  assertThrows(() => inventory(text, (path) => read(path) + "\ndef load_tests(): pass"));
+  assertThrows(() => inventory(text, (path) => read(path) + "\n" + read(path)));
   assertThrows(() => inventory(text, () => ""));
 });
 
