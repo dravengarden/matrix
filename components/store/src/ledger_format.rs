@@ -71,7 +71,7 @@ pub const WIDGETS: u32 = 1003;
 /// `CATALOG` alone would write its mark without one.
 pub const CATALOG_MOVE: u32 = 1004;
 /// Frozen Supply and Portolan rows, each with its own move generation.
-pub const SUPPLY_PORTOLAN: u32 = 1029;
+pub const SUPPLY_PORTOLAN: u32 = 1030;
 /// Everything that writes notices.
 pub const NOTICE_WRITERS: &[u32] = &[WORK];
 
