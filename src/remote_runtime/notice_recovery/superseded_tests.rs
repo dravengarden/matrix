@@ -303,6 +303,8 @@ enum Ends {
 enum Before {
     Nothing,
     Shown,
+    /// Its echo was seen, but nobody knows any more whose it was.
+    Unclear,
     /// The return to the queue is stored after the recovery began.
     Returned,
     /// The Store refuses that return.
@@ -346,6 +348,7 @@ async fn a_recovery_makes_a_draft_only_of_a_notice_that_is_nowhere_else() {
     for before in [
         Before::Nothing,
         Before::Shown,
+        Before::Unclear,
         Before::Returned,
         Before::NotReturned,
         Before::TimedOut,
@@ -357,6 +360,9 @@ async fn a_recovery_makes_a_draft_only_of_a_notice_that_is_nowhere_else() {
         let mut world = written_in(hub, "codex");
         if before == Before::Shown {
             world.is_shown();
+        }
+        if before == Before::Unclear {
+            world.hub.forget_echo_row("s", NOTICE);
         }
         world.report(worker("codex", "epoch-2")).await;
         assert!(world.waits_for_an_answer(), "{before:?}");
@@ -408,7 +414,7 @@ async fn a_recovery_makes_a_draft_only_of_a_notice_that_is_nowhere_else() {
             (queue.len(), drafts.len())
         };
         let expected = match before {
-            Before::Nothing | Before::NotReturned | Before::TimedOut => (0, 1),
+            Before::Nothing | Before::Unclear | Before::NotReturned | Before::TimedOut => (0, 1),
             Before::Shown | Before::Claimed(_) => (0, 0),
             Before::Returned => (1, 0),
         };

@@ -42,6 +42,13 @@ fn shows(s: &Session, cmid: &str) -> Option<bool> {
     }
 }
 
+/// The ID of the draft of a notice, the same for one command however it is made, also after
+/// a restart. The prefix says that the agent may have it: every client shows that with the
+/// draft, and only a person who asks for this draft sends it.
+fn notice_draft_id(command: &str) -> String {
+    format!("recovery-notice-{command}")
+}
+
 /// Whether this notice no longer depends on `command`: it is queued, or claimed by another
 /// command, whose own end keeps it.
 fn is_elsewhere(s: &Session, claims: &NoticeClaims, key: &(String, String), command: &str) -> bool {
@@ -90,9 +97,7 @@ impl Hub {
             // Its wait for an answer may have ended while this waited for its turn.
             // The text says nothing: two notices can have the same one. A draft without
             // a name was stored together with the end of its notice.
-            // The prefix says that the agent may have it: every client shows that with the
-            // draft, and only a person who asks for this draft sends it.
-            let id = format!("recovery-notice-{command}");
+            let id = notice_draft_id(command);
             let made = self
                 .inner
                 .lost_drafts
@@ -623,7 +628,8 @@ impl Hub {
     }
 
     /// The same for the prompt of `command`. False when no draft is needed: the
-    /// transcript shows this notice, or it is back in the queue or has left again since.
+    /// transcript shows this notice, it has its draft, or it is back in the queue or has
+    /// left again since.
     pub(crate) fn park_dispatched_draft(
         &self,
         session_id: &str,
@@ -669,7 +675,9 @@ impl Hub {
             };
             let mut claims = self.inner.notice_claims.lock();
             let key = (session_id.to_owned(), notice_cid.clone());
+            let id = notice_draft_id(command.unwrap_or(&self.next_qid()));
             if is_shown(s, &notice_cid)
+                || s.drafts.iter().any(|draft| draft.id == id)
                 || command.is_some_and(|command| {
                     // On its way into the queue or to the owner.
                     claims.withdrawing.contains(&key) || is_elsewhere(s, &claims, &key, command)
@@ -678,7 +686,7 @@ impl Hub {
                 return false;
             }
             let draft = QueuedMessage {
-                id: self.next_qid(),
+                id,
                 text,
                 content,
                 cmid: None,
@@ -709,6 +717,12 @@ impl Hub {
         for sent in &mut s.dispatched_cmids {
             sent.echoed |= sent.cmid == cmid;
         }
+    }
+
+    /// As after a restart, which knows a draft only by its ID.
+    #[cfg(test)]
+    pub(crate) fn forget_lost_drafts(&self) {
+        self.inner.lost_drafts.lock().clear();
     }
 
     /// Whether the transcript of this process shows a notice. None: not clear.

@@ -87,7 +87,8 @@ fn record_of(command: &str, cmid: &str) -> (String, serde_json::Value) {
 }
 
 async fn first(directory: &std::path::Path) -> (Start, Store) {
-    let (sink, writes) = StoreSink::channel(64, Arc::new(PersistenceHealth::default()));
+    // Room for the writes of thousands of sessions that a test creates at once.
+    let (sink, writes) = StoreSink::channel(32_768, Arc::new(PersistenceHealth::default()));
     let hub = Hub::with_store(Some(sink));
     let store = seed_deferred_notice_fixture(directory, &hub).await;
     (start(hub, writes, &store, "cmd-1"), store)
@@ -900,4 +901,92 @@ async fn nothing_is_kept_about_a_notice_whose_record_is_gone() {
     hub.has_waited(S, "cmd-1", why);
     assert!(!start.record());
     assert_eq!(hub.known_handoffs(), 0);
+}
+
+/// A worker ends with a notice that is not clear, on the way that asks nobody.
+#[tokio::test]
+async fn every_way_to_the_draft_of_a_notice_makes_the_same_one() {
+    use crate::prompt_origin::RequestCaller;
+    let text = || "the whole notice".to_owned();
+    let notice = ("cmd-1".to_owned(), text(), Vec::new(), NOTICE.to_owned());
+    for (parked_first, unclear) in [(true, true), (true, false), (false, false)] {
+        let directory = tempfile::tempdir().unwrap();
+        let (start, _store) = first(directory.path()).await;
+        let hub = &start.hub;
+        if unclear {
+            hub.forget_echo_row(S, NOTICE);
+        }
+        let park = || {
+            let cmid = Some(NOTICE.to_owned());
+            hub.park_dispatched_draft(S, text(), Vec::new(), cmid, Some("cmd-1"))
+        };
+        let recover = async || {
+            let one = std::slice::from_ref(&notice);
+            let (mut preview, stored) = hub.preview_park_recovery_notices(S, one).unwrap();
+            assert!(matches!(stored.await, Ok(Ok(true))));
+            hub.commit_park_recovery_notices(&mut preview);
+        };
+        if parked_first {
+            assert!(park());
+        } else {
+            recover().await;
+        }
+        // The next process knows the draft only by its ID.
+        hub.forget_lost_drafts();
+        recover().await;
+        assert!(!park());
+        for caller in [RequestCaller::Person, RequestCaller::agent("other")] {
+            hub.activate_all_drafts(S, &caller);
+        }
+        assert_eq!(start.drafts(), ["the whole notice"]);
+        let (_, drafts) = hub.queue_and_drafts(S, |_| true).unwrap();
+        assert_eq!(drafts[0].id, "recovery-notice-cmd-1");
+    }
+}
+
+#[tokio::test]
+async fn a_late_echo_removes_the_untouched_draft_of_a_worker_that_ended() {
+    let directory = tempfile::tempdir().unwrap();
+    let (start, _store) = first(directory.path()).await;
+    let cmid = Some(NOTICE.to_owned());
+    let text = "the whole notice".to_owned();
+    assert!((start.hub).park_dispatched_draft(S, text, Vec::new(), cmid, None));
+    let (_, drafts) = start.hub.queue_and_drafts(S, |_| true).unwrap();
+    assert!(drafts[0].id.starts_with("recovery-notice-q"), "{drafts:?}");
+    let update = serde_json::json!({ "sessionUpdate": "user_message_chunk",
+        "content": { "type": "text", "text": "the whole notice" },
+        "promptOrigin": crate::prompt_origin::origin_from_cmid(Some(NOTICE)) });
+    let event = crate::core::Event::Update { update };
+    start.hub.push_tagged(S, event, Some(NOTICE.to_owned()));
+    assert!(start.drafts().is_empty());
+}
+
+#[tokio::test]
+async fn a_restart_knows_the_number_of_the_draft_of_a_notice() {
+    let directory = tempfile::tempdir().unwrap();
+    let (start, _store) = first(directory.path()).await;
+    let cmid = Some(NOTICE.to_owned());
+    let text = "the whole notice".to_owned();
+    assert!((start.hub).park_dispatched_draft(S, text, Vec::new(), cmid, None));
+    let (_, mut drafts) = start.hub.queue_and_drafts(S, |_| true).unwrap();
+    "recovery-notice-q70".clone_into(&mut drafts[0].id);
+    let twice = [drafts[0].clone(), drafts[0].clone()].to_vec();
+    let next = Hub::new();
+    next.restore_reconciling_runtime(vec![crate::core::RestoredSession {
+        meta: start.hub.session_info(S).unwrap().meta,
+        log: Vec::new(),
+        event_count: 0,
+        reached_start: true,
+        next_seq: 1,
+        queue: Vec::new(),
+        drafts: twice,
+        config_options: None,
+        config_preferences: serde_json::json!({}),
+        mobile_review_state: serde_json::json!({}),
+        folder_id: None,
+        last_event_at_ms: None,
+    }]);
+    let (_, drafts) = next.queue_and_drafts(S, |_| true).unwrap();
+    let ids: Vec<_> = drafts.iter().map(|draft| draft.id.as_str()).collect();
+    assert_eq!(ids, ["recovery-notice-q70", "recovery-notice-q71"]);
 }
