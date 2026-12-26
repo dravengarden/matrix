@@ -144,6 +144,10 @@ impl InFlightPrompts {
         Some(entry)
     }
 
+    pub(super) fn carries(&self, command_id: &str) -> bool {
+        self.entries.contains_key(command_id)
+    }
+
     pub(super) fn turn_cmid(&self, command: &str, session: &str, turn: &str) -> Option<String> {
         let entry = self.entries.get(command)?;
         if entry.session_id != session || entry.turn_id != turn {
@@ -472,7 +476,14 @@ impl Shown {
     /// After the transcript has it: until then a draft can still be made of it.
     pub(super) fn withdraw_draft(self, shared: &Shared, session_id: &str) {
         if let Some(cmid) = self.0 {
-            shared.hub.withdraw_echoed_draft(session_id, &cmid);
+            // A message of somebody else under the same ID does not show the notice.
+            let hub = &shared.hub;
+            if !crate::agent_model::is_runtime_ledger_notice_cmid(&cmid)
+                || hub.is_actor_session(session_id)
+                || hub.shows_notice(session_id, &cmid) == Some(true)
+            {
+                hub.withdraw_echoed_draft(session_id, &cmid);
+            }
         }
     }
 }

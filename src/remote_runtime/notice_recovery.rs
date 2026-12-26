@@ -22,6 +22,11 @@ mod of_actors_tests;
 #[cfg(test)]
 mod superseded_tests;
 mod teardown;
+mod unanswered;
+#[cfg(test)]
+mod unanswered_tests;
+#[cfg(test)]
+mod unstored_tests;
 pub(super) use acknowledged::{settle_rejected_steer, take_acked_command};
 use teardown::{aborted_for_actor, strip_prompt_preamble_and_text};
 pub(super) use teardown::{
@@ -32,6 +37,7 @@ pub(super) use teardown::{
     retire_unbound_prompts_after_reset, revive_and_try_prompt, set_connected,
     set_connected_if_active,
 };
+pub use unanswered::{Left, Look, recover_notices_of_connection};
 
 /// Per-session execution-recovery send fence owned exclusively by
 /// [`recover_execution_durable`] (Finding 3 & Finding 8). Never cleared by
@@ -74,6 +80,13 @@ pub(super) struct PendingUndeliveredNotice {
     pub(super) content: Vec<serde_json::Value>,
     pub(super) error: String,
     pub(super) admitted: bool,
+}
+
+impl PendingUndeliveredNotice {
+    /// The worker says this when it no longer knows the command. It may mean any attempt.
+    fn is_nameless(&self) -> bool {
+        self.command_id == "unknown-command"
+    }
 }
 
 /// Clear in-flight send/attempt/fence tracking once `CommandAck` arrives.
@@ -269,6 +282,34 @@ pub(super) fn handle_rejected_ack(
     super::prompt_tracking::retire_command(shared, session_id, command_id);
 }
 
+/// A former worker, or one that is being reset, gives back a notice of an actor. The
+/// command names the attempt, and the record of it has to be there. An error keeps the
+/// return with the Machine until the actor has stored it.
+async fn return_former_notice_to_actor(
+    shared: &Shared,
+    notice: PendingUndeliveredNotice,
+) -> Result<()> {
+    if teardown::refused_for_a_person(shared, &notice.session_id) {
+        // As in the Hub: nothing sends it again by itself.
+        let end = crate::core::ActorPromptEnd::Unconfirmed {
+            reason: notice.error,
+        };
+        let of = crate::core::Of::Command(&notice.command_id);
+        shared.hub.end_actor_prompt(&notice.session_id, of, end);
+        return Ok(());
+    }
+    let returned = super::prompt_tracking::PendingUndeliveredPrompt {
+        session_id: notice.session_id,
+        worker_epoch: notice.worker_epoch,
+        runtime_seq: notice.runtime_seq,
+        command_id: notice.command_id,
+        cmid: Some(notice.cmid),
+        content: notice.content,
+        error: notice.error,
+    };
+    super::prompt_tracking::settle_undelivered_prompt(shared, returned).await
+}
+
 /// Settle a `call-notice:` `UndeliveredPrompt` returned either from an admitted
 /// worker event (`admitted == true`) or from an earlier worker epoch whose
 /// snapshot was already replaced (`admitted == false`, requiring durable
@@ -288,8 +329,9 @@ pub(super) async fn settle_event_undelivered(
     };
     match pending {
         None => Ok(()),
-        // The Hub has no claim on it.
-        Some(PendingUndelivered::Notice(_)) if shared.hub.is_actor_session(&key.0) => Ok(()),
+        Some(PendingUndelivered::Notice(notice)) if shared.hub.is_actor_session(&key.0) => {
+            return_former_notice_to_actor(shared, notice).await
+        }
         Some(PendingUndelivered::Notice(notice)) => {
             settle_undelivered_notice(shared, Some(notice)).await
         }
@@ -601,14 +643,13 @@ async fn reconcile_already_committed_undelivered(
     pending: &PendingUndeliveredNotice,
     delivery: &crate::store::CallNoticeDelivery,
     receipt_key: &str,
-    legacy_unknown_cmd: bool,
 ) -> Result<()> {
     if delivery.state == NoticeDeliveryState::Enqueued
         && delivery.dispatch_started_at_ms.is_none()
         && let Some((text, content)) =
             canonical_notice_payload(store, &pending.session_id, &pending.cmid).await?
     {
-        let replay_cmd = (!legacy_unknown_cmd).then_some(pending.command_id.as_str());
+        let replay_cmd = (!pending.is_nameless()).then_some(pending.command_id.as_str());
         match shared.hub.preview_and_send_reconcile_notice_requeue(
             &pending.session_id,
             text,
@@ -668,7 +709,6 @@ fn match_undelivered_claim(
     shared: &Shared,
     pending: &PendingUndeliveredNotice,
     delivery: &crate::store::CallNoticeDelivery,
-    legacy_unknown_cmd: bool,
 ) -> Option<(Option<String>, bool)> {
     let reopenable = delivery.state == NoticeDeliveryState::Enqueued
         || (delivery.state == NoticeDeliveryState::Unknown
@@ -685,18 +725,46 @@ fn match_undelivered_claim(
         Some(persisted_epoch) => (persisted_epoch == pending.worker_epoch, true),
         None => (pending.admitted && epoch_is_current, false),
     };
-    let (cmd_matches, expected_cmd) = if legacy_unknown_cmd {
-        (
-            pending.admitted && epoch_is_current,
-            delivery.dispatch_command_id.clone(),
-        )
-    } else {
-        (
-            delivery.dispatch_command_id.as_deref() == Some(pending.command_id.as_str()),
-            Some(pending.command_id.clone()),
-        )
-    };
+    let cmd_matches = delivery.dispatch_command_id.as_deref() == Some(pending.command_id.as_str());
+    let expected_cmd = Some(pending.command_id.clone());
     (cmd_matches && epoch_matches).then_some((expected_cmd, require_epoch_match))
+}
+
+/// The worker of the current attempt gives a notice back without saying which attempt it
+/// means. That does not prove that this one was not used: a person decides. If this does
+/// not get to its end, the stored record of the attempt is still there for the next start.
+async fn keep_nameless_notice(
+    shared: &Shared,
+    store: &crate::store::Store,
+    pending: &PendingUndeliveredNotice,
+    delivery: &crate::store::CallNoticeDelivery,
+) -> Result<()> {
+    let open = delivery.state == NoticeDeliveryState::Enqueued
+        || (delivery.state == NoticeDeliveryState::Unknown
+            && delivery.reason.as_deref() == Some("dispatch_unconfirmed"));
+    let its_worker = match delivery.dispatch_worker_epoch.as_deref() {
+        Some(epoch) => epoch == pending.worker_epoch,
+        None => (shared.workers.lock().get(&pending.session_id))
+            .is_some_and(|worker| worker.worker_epoch == pending.worker_epoch),
+    };
+    if !open || !its_worker || delivery.dispatch_started_at_ms.is_none() {
+        return Ok(());
+    }
+    let (session, cmid) = (&pending.session_id, &pending.cmid);
+    let Some(command) = delivery.dispatch_command_id.clone() else {
+        return Ok(());
+    };
+    let told = canonical_notice_payload(store, session, cmid).await?;
+    let (text, content) = told.unwrap_or_else(|| {
+        strip_prompt_preamble_and_text(&shared.hub, session, Some(cmid), pending.content.clone())
+    });
+    if content.is_empty() {
+        return Ok(());
+    }
+    teardown::retire_settled_notice(shared, session, cmid, &command);
+    let notice = (command, text, content, cmid.clone());
+    teardown::park_notice(shared, session.clone(), notice, pending.error.clone());
+    Ok(())
 }
 
 /// Durably validate, deduplicate, requeue (rebuilt from the Call ledger), and
@@ -723,7 +791,6 @@ pub(super) async fn settle_undelivered_notice(
         .lock()
         .as_ref()
         .map(|(_, store)| store.clone());
-    let legacy_unknown_cmd = pending.command_id == "unknown-command";
     let (requeue_text, requeue_content, expected_command_id, require_worker_epoch_match) =
         if let Some(store) = store.as_ref() {
             let Some(delivery) = store
@@ -739,19 +806,22 @@ pub(super) async fn settle_undelivered_notice(
                     &pending,
                     &delivery,
                     &receipt_key,
-                    legacy_unknown_cmd,
                 )
                 .await?;
                 return Ok(());
             }
+            if pending.is_nameless() {
+                keep_nameless_notice(shared, store, &pending, &delivery).await?;
+                return Ok(());
+            }
             let Some((expected_cmd, require_epoch_match)) =
-                match_undelivered_claim(shared, &pending, &delivery, legacy_unknown_cmd)
+                match_undelivered_claim(shared, &pending, &delivery)
             else {
                 let reopenable = delivery.state == NoticeDeliveryState::Enqueued
                     || (delivery.state == NoticeDeliveryState::Unknown
                         && delivery.reason.as_deref() == Some("dispatch_unconfirmed"));
-                let cmd_matches = legacy_unknown_cmd
-                    || delivery.dispatch_command_id.as_deref() == Some(pending.command_id.as_str());
+                let cmd_matches =
+                    delivery.dispatch_command_id.as_deref() == Some(pending.command_id.as_str());
                 if reopenable
                     && delivery.dispatch_started_at_ms.is_some()
                     && delivery.dispatch_worker_epoch.is_none()
@@ -794,13 +864,13 @@ pub(super) async fn settle_undelivered_notice(
             };
             (text, content, expected_cmd, require_epoch_match)
         } else {
-            if !pending.admitted {
+            if !pending.admitted || pending.is_nameless() {
                 return Ok(());
             }
             (
                 pending.text.clone(),
                 pending.content.clone(),
-                (!legacy_unknown_cmd).then(|| pending.command_id.clone()),
+                Some(pending.command_id.clone()),
                 false,
             )
         };
@@ -1403,7 +1473,7 @@ pub(super) fn reset_shared(shared: &Shared, mut session: StartSession, fence_id:
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     #[tokio::test]
@@ -1772,7 +1842,7 @@ mod tests {
         );
     }
 
-    async fn seed_deferred_notice_fixture(
+    pub(super) async fn seed_deferred_notice_fixture(
         root: &std::path::Path,
         hub: &crate::core::Hub,
     ) -> crate::store::Store {

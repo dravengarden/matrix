@@ -76,6 +76,27 @@ pub(super) async fn outcome(
     })
 }
 
+impl Store {
+    /// Whether the transcript shows a notice, also one that joined a running turn. None: it
+    /// does not say so clearly. Something names the notice that this release cannot read,
+    /// or the Controller has no record that it sent the notice itself.
+    pub async fn shows_notice(&self, session: &str, cmid: &str) -> Result<Option<bool>> {
+        let sent = self.sqlite().notice_dispatch_trusted(session, cmid).await?;
+        let mut rows = self.transcript(session).await?;
+        if !echoes(&mut rows, cmid).await?.is_empty() {
+            return Ok(sent.then_some(true));
+        }
+        let unclear = rows.unclear_echo(cmid, None).await?.is_some();
+        Ok((!unclear).then_some(false))
+    }
+
+    /// Whether this user message can be the echo of the notice, by its own origin.
+    #[must_use]
+    pub fn is_echo_of_notice(kind: NoticeKind, update: &serde_json::Value) -> bool {
+        echo_origin_compatible(kind, update)
+    }
+}
+
 /// What ends the turn of a notice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum TurnEnd {

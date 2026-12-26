@@ -117,6 +117,12 @@ impl Prompts {
         }
     }
 
+    #[cfg(test)]
+    pub(in crate::server) const fn with_patience(mut self, patience: Duration) -> Self {
+        self.patience = patience;
+        self
+    }
+
     /// The text of the prompt. None when the actor no longer takes it for one that
     /// leaves: then nobody knows whether it did. A notice also needs its row, which
     /// takes the place of the Hub's claim: only an actor of this Home has told it, and

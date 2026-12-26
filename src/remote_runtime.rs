@@ -65,7 +65,7 @@ pub use highwaters::RuntimeHighwaters;
 use highwaters::update_snapshot_from_event;
 mod native_admission;
 mod native_donor;
-mod notice_recovery;
+pub mod notice_recovery;
 mod paused_output;
 mod pending_commands;
 mod prompt_tracking;

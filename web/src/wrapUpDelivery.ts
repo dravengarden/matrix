@@ -242,6 +242,7 @@ export function isHeldWidgetDraftId(id: string): boolean {
 /** A manual steer can reach the agent and leave both draft IDs unchanged
  * when its outcome is unknown. Only automatic delivery can be ruled out. */
 export function recoveryDraftLabel(row: { readonly id: string; readonly cmid?: string }): string {
+  if (row.id.startsWith("recovery-notice-")) return "The agent may already have this notice.";
   return isHeldWidgetDraftId(row.id) && row.cmid?.startsWith("recovery-widget-")
     ? "Not sent automatically"
     : "This may already be running.";

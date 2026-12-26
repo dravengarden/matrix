@@ -306,6 +306,9 @@ async fn conflicting_echo_origin(store: &Store) {
             .unwrap(),
         crate::store::NoticeEchoEvidence::Absent
     );
+    // They say nothing about the notice, so its text is still to be shown.
+    let shown = store.shows_notice("sender", cmid).await;
+    assert_eq!(shown.unwrap(), Some(false));
     echo_with(
         store,
         5,
@@ -321,6 +324,8 @@ async fn conflicting_echo_origin(store: &Store) {
             .unwrap(),
         crate::store::NoticeEchoEvidence::Echoed { echo_seq: 5, .. }
     ));
+    let shown = store.shows_notice("sender", cmid).await;
+    assert_eq!(shown.unwrap(), Some(true));
 }
 
 async fn trusted_echo_and_rebind(store: &Store) {
@@ -330,6 +335,9 @@ async fn trusted_echo_and_rebind(store: &Store) {
     dispatch(store, single, DeliveryOrigin::Owner).await;
     echo(store, 1, single).await;
     assert_eq!(state(store, single).await, NoticeDeliveryState::Enqueued);
+    // Nor does it say that the notice is lost.
+    let shown = store.shows_notice("sender", single).await;
+    assert_eq!(shown.unwrap(), None);
     assert_eq!(
         store
             .notice_dispatch_provenance("sender", single)

@@ -20,13 +20,17 @@ struct World {
 
 /// The notice waits in the connection of the Machine.
 fn world() -> World {
+    world_of("codex")
+}
+
+fn world_of(provider: &str) -> World {
     let (sink, writes) = StoreSink::channel(256, Arc::new(PersistenceHealth::default()));
     let hub = Hub::with_store(Some(sink));
     let text = |text: &str| text.to_owned();
     let origin = crate::model::SessionOrigin::Web;
     hub.create_local_session(
         text("s"),
-        text("codex"),
+        text(provider),
         text("/tmp"),
         text("t"),
         origin,
@@ -124,4 +128,44 @@ async fn an_attempt_on_its_way_is_not_taken_twice() {
     assert_eq!(again.err(), Some(crate::core::ATTEMPT_TAKEN));
     assert!(world.wait.end.try_recv().is_err(), "the first one goes on");
     assert_eq!(world.wait.command().as_ref(), Some(&world.command));
+}
+
+/// A worker that was replaced gives the notice back. Its actor hears it, and the Machine
+/// keeps the return until the actor has stored it.
+#[tokio::test(start_paused = true)]
+async fn delivery_a1_g5_a_return_of_a_former_worker_reaches_the_actor() {
+    for (provider, other) in [("codex", false), ("claude-code", false), ("codex", true)] {
+        let mut world = world_of(provider);
+        let shared = &world.runtime.shared;
+        let mut now = snapshot("s");
+        now.worker_epoch = "epoch-2".into();
+        shared.workers.lock().insert("s".into(), now);
+        let event = RuntimeEvent::UndeliveredPrompt {
+            command_id: if other {
+                "another".into()
+            } else {
+                world.command.clone()
+            },
+            cmid: Some(NOTICE.into()),
+            content: Vec::new(),
+            error: "not taken".into(),
+        };
+        let key = ("s".to_owned(), "epoch-1".to_owned());
+        let settle = || settle_event_undelivered(shared, &key, 9, &event, false, None);
+        let settled = settle().await;
+        // Nobody stores here what the actor hears.
+        let kept = provider == "codex" && !other;
+        assert_eq!(settled.is_err(), kept, "{provider} {other}");
+        assert_eq!(settle().await.is_err(), kept, "{provider} {other}");
+        let end = world.wait.end.try_recv().ok();
+        let expected = match &end {
+            Some(ActorPromptEnd::Returned { passes: false, .. }) => kept,
+            Some(ActorPromptEnd::Unconfirmed { .. }) => provider == "claude-code",
+            None => other,
+            _ => false,
+        };
+        assert!(expected, "{provider} {other}: {end:?}");
+        let (queue, drafts) = world.hub.own_rows("s");
+        assert!(queue.is_empty() && drafts.is_empty());
+    }
 }

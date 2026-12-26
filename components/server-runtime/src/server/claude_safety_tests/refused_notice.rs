@@ -15,6 +15,8 @@ use crate::core::Outbound;
 use crate::prompt_origin::RequestCaller;
 use crate::server::managed_calls::wake_notices_for_machine;
 
+mod reconnected;
+
 const S: &str = "claude";
 const CLAUDE: &str = "claude-code";
 const NOTICE: &str = "call-notice:refused";

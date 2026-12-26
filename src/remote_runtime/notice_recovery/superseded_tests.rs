@@ -5,7 +5,7 @@ use crate::core::Hub;
 use crate::remote_runtime::{Frame, RemoteRuntime, config_sync, tests::snapshot};
 use std::time::Duration;
 
-const NOTICE: &str = "call-notice:n";
+pub(super) const NOTICE: &str = "call-notice:n";
 const PROVIDERS: [&str; 6] = [
     "claude-code",
     "codex",
@@ -22,13 +22,13 @@ const PROTECTED: [&str; 4] = [
     "not-known",
 ];
 
-struct World {
-    hub: Hub,
-    runtime: Arc<RemoteRuntime>,
-    command: String,
+pub(super) struct World {
+    pub(super) hub: Hub,
+    pub(super) runtime: Arc<RemoteRuntime>,
+    pub(super) command: String,
 }
 
-fn worker(provider: &str, epoch: &str) -> WorkerSnapshot {
+pub(super) fn worker(provider: &str, epoch: &str) -> WorkerSnapshot {
     let mut worker = snapshot("s");
     worker.worker_epoch = epoch.to_owned();
     worker.state = WorkerState::Running;
@@ -47,7 +47,7 @@ fn written(provider: &str) -> World {
     written_in(Hub::new(), provider)
 }
 
-fn written_in(hub: Hub, provider: &str) -> World {
+pub(super) fn written_in(hub: Hub, provider: &str) -> World {
     let text = str::to_owned;
     let origin = crate::model::SessionOrigin::Web;
     let (tmp, title) = (text("/tmp"), text("t"));
@@ -77,13 +77,13 @@ fn written_in(hub: Hub, provider: &str) -> World {
 }
 
 impl World {
-    async fn report(&self, worker: WorkerSnapshot) {
+    pub(super) async fn report(&self, worker: WorkerSnapshot) {
         let worker = Box::new(worker);
         let frame = Frame::Snapshot { worker };
         self.runtime.project_trace_fixture(frame).await;
     }
 
-    async fn answer(&self, accepted: bool, reason: Option<&str>) {
+    pub(super) async fn answer(&self, accepted: bool, reason: Option<&str>) {
         let frame = Frame::CommandAck {
             busy: None,
             session_id: "s".into(),
@@ -96,7 +96,7 @@ impl World {
     }
 
     /// The proof of its worker that it never ran the notice.
-    fn returned(&self) -> NoticeRequeueRequest {
+    pub(super) fn returned(&self) -> NoticeRequeueRequest {
         NoticeRequeueRequest {
             session_id: "s".to_owned(),
             text: "done".to_owned(),

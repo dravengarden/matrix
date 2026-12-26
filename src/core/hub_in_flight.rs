@@ -423,10 +423,12 @@ impl Hub {
         let mut state = parse_persisted_in_flight_state(settings.get(&key));
         if apply_op_to_state(&mut state, op) {
             let encoded = encode_persisted_in_flight_state(&state);
+            self.forget_ended_handoffs(session_id, &state.prompts);
             if encoded.is_null() {
                 settings.remove(&key);
             } else {
                 settings.insert(key, encoded);
+                self.note_open_handoff(session_id);
             }
         }
     }
@@ -526,10 +528,12 @@ impl Hub {
             let changed = apply_mutation_to_state(&mut state, &mutation);
             if changed {
                 let encoded = encode_persisted_in_flight_state(&state);
+                self.forget_ended_handoffs(session_id, &state.prompts);
                 if encoded.is_null() {
                     settings.remove(&key);
                 } else {
                     settings.insert(key, encoded);
+                    self.note_open_handoff(session_id);
                 }
             }
             changed
@@ -630,10 +634,12 @@ impl Hub {
                 let applied = apply_op_to_state(&mut state, &op);
                 if applied {
                     let encoded = encode_persisted_in_flight_state(&state);
+                    self.forget_ended_handoffs(&session_id, &state.prompts);
                     if encoded.is_null() {
                         settings.remove(&key);
                     } else {
                         settings.insert(key, encoded);
+                        self.note_open_handoff(&session_id);
                     }
                 }
                 applied
