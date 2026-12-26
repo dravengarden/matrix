@@ -1,5 +1,7 @@
 //! The signer runs on a dedicated builder. The host only reads a public pin.
 //! The two commands share the claim format and the exact admission checks.
+mod isolation;
+
 use super::*;
 use crate::local_operator::require_root_path;
 use crate::pack_views::{Fact, View};
@@ -121,6 +123,10 @@ impl Profile {
 
     pub(crate) fn operate(&self, action: &str, expected: Option<u64>) -> Result<Value> {
         ensure!(crate::local_operator::uid() == 0, "root operator required");
+        #[cfg(not(test))]
+        for path in [isolation::SANDBOX, isolation::LIBRARIES] {
+            require_root_path(Path::new(path))?;
+        }
         self.check_paths(action != "init")?;
         self.command(action, expected, std::io::stdin())
     }
@@ -248,7 +254,7 @@ struct Worker<'a> {
     runtime: tokio::runtime::Runtime,
 }
 impl Prepare for Worker<'_> {
-    type View = Option<View>;
+    type View = Option<()>;
 
     // A writer only publishes the candidate. Do not require a broken old
     // worker to start before a rollback. Status still probes the selection.
@@ -266,26 +272,83 @@ impl Prepare for Worker<'_> {
     }
 
     fn prepare(&self, pack: &ActorPackArtifact) -> Result<Self::View> {
-        let sample: Value = serde_json::from_str(self.profile.sample)?;
+        let input = serde_json::to_vec(&(&pack.module_source, pack.memory_mb))?;
+        self.runtime.block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(30), self.run_check(input)).await?
+        })?;
+        Ok(Some(()))
+    }
+}
+
+impl Worker<'_> {
+    async fn run_check(&self, input: Vec<u8>) -> Result<()> {
+        use tokio::io::AsyncWriteExt;
+        let mut cmd = isolation::launch(
+            &self.profile.workerd,
+            &std::env::current_exe()?,
+            crate::local_operator::uid() == 0,
+        );
+        #[cfg(not(test))]
+        cmd.args(["view-release", "check-worker"]);
+        #[cfg(test)]
+        cmd.args([
+            "--exact",
+            "pack_release::operator::tests::view_release_host_isolated_preflight",
+            "--nocapture",
+        ]);
+        let mut child = tokio::process::Command::from(cmd)
+            .kill_on_drop(true)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        child
+            .stdin
+            .take()
+            .context("no preflight pipe")?
+            .write_all(&input)
+            .await?;
+        let result = child.wait_with_output().await?;
+        ensure!(
+            result.status.success() && result.stdout.windows(PROOF.len()).any(|s| s == PROOF),
+            "isolated view preflight failed"
+        );
+        Ok(())
+    }
+}
+
+const PROOF: &[u8] = b"view sample passed";
+
+impl Profile {
+    // Only the isolated process compiles and starts the candidate. The parent
+    // retains the journal lock and sends just the verified module and limit.
+    pub(crate) fn check_worker(&self) -> Result<()> {
+        ensure!(
+            crate::local_operator::uid() != 0 && std::env::current_exe()? == Path::new("/checker"),
+            "isolated checker required"
+        );
+        let (module, memory): (String, u32) =
+            serde_json::from_reader(std::io::stdin().take(2 * MAX_ARTIFACT as u64))?;
+        let sample: Value = serde_json::from_str(self.sample)?;
         let turn = &sample["turns"][0];
         let principal = local_product_principal();
         let fact = Fact::new(principal.user_id.clone(), turn["input"]["facts"][0].clone());
-        let view = self.runtime.block_on(View::prepare(
-            &self.profile.workerd,
-            pack.module_source.clone(),
-            self.profile.descriptor,
-            pack.memory_mb,
-        ))?;
-        let answer =
-            self.runtime
-                .block_on(View::answer(Some(&view), &principal, async move |_| {
-                    Ok(vec![fact])
-                }))?;
-        ensure!(
-            answer == turn["expect"]["events"][0],
-            "view sample mismatch"
-        );
-        Ok(Some(view))
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(async {
+                let view =
+                    View::prepare(Path::new("/workerd"), module, self.descriptor, memory).await?;
+                let answer =
+                    View::answer(Some(&view), &principal, async move |_| Ok(vec![fact])).await?;
+                ensure!(
+                    answer == turn["expect"]["events"][0],
+                    "view sample mismatch"
+                );
+                Ok::<_, anyhow::Error>(())
+            })?;
+        println!("view sample passed");
+        Ok(())
     }
 }
 
@@ -319,6 +382,29 @@ mod tests {
       "reader_version":1,"writer_version":1,"memory_mb":64,"skills_manifest":"[]","mcp_bindings":"{}"}).to_string();
         let gate = json!({"component":profile.component,"contract":hex_sha256(profile.descriptor),"artifact":hex_sha256(artifact.as_bytes()),"turns":2,"brokenParked":[],"unsigned":true});
         format!("{gate}\n{}\n{artifact}", "a".repeat(40))
+    }
+
+    #[test]
+    fn view_release_host_isolated_preflight() -> Result<()> {
+        if std::env::current_exe()? == Path::new("/checker") {
+            return sample(PathBuf::new()).check_worker();
+        }
+        let mut profile = sample(PathBuf::new());
+        profile.workerd = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+            .map(|d| d.join("workerd"))
+            .find(|p| p.is_file())
+            .unwrap();
+        let worker = Worker {
+            profile: &profile,
+            inspect: true,
+            runtime: tokio::runtime::Runtime::new()?,
+        };
+        let input = fixture(&profile, 1);
+        let mut pack: ActorPackArtifact = serde_json::from_str(input.lines().nth(2).unwrap())?;
+        assert!(worker.prepare(&pack)?.is_some());
+        pack.module_source = "export default {}".to_owned();
+        assert!(worker.prepare(&pack).is_err());
+        Ok(())
     }
 
     #[test]

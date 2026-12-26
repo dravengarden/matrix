@@ -92,6 +92,7 @@ fn profile(host: Option<Host>) -> Profile {
 
 pub fn view_release(args: &[String]) -> Result<()> {
     match args {
+        [action] if action == "check-worker" => profile(None).check_worker(),
         [action, number, approved] if action == "build" => {
             profile(None).build(BUILD, number.parse()?, approved)
         }

@@ -90,8 +90,19 @@ fn host_toml_at<T: serde::de::DeserializeOwned>(
     // A host may not expose this optional policy directory at all. Only
     // judge ownership after lookup, and never follow a dangling final link.
     match std::fs::symlink_metadata(path) {
-        Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::NotADirectory) => return Ok(None),
-        other => { other?; }
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound
+                    | std::io::ErrorKind::PermissionDenied
+                    | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(None);
+        }
+        other => {
+            other?;
+        }
     }
     ensure!(trusted_path(path, root, owner)?, "host policy disappeared");
     ensure!(path.is_file(), "expected host file");
