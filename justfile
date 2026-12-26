@@ -1136,6 +1136,9 @@ structure-check:
     just perf-antipattern-check
     just gate-scope-check
     just ledger-format-check
+    # Offline readers must refuse incomplete Main snapshots.
+    python3 -B -m unittest discover -s tools -p claude_permission_replay_test.py
+    python3 -B -m unittest discover -s tools -p guard_load_test.py
     bun test --timeout 60000 tools/check-perf-antipatterns_test.ts tools/frontend-performance-contracts.test.ts
 
 # What starts the official Claude client, what it is told and what can make it

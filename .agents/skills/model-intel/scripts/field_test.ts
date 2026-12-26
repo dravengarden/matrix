@@ -1,5 +1,5 @@
 import { test } from "bun:test";
-import { assertEquals } from "../../../../tools/test-assert.ts";
+import { assertEquals, assertThrows } from "../../../../tools/test-assert.ts";
 import { type CacheFactInputRow } from "./cache-telemetry.ts";
 import { aggregate, type Call } from "./field.ts";
 
@@ -636,6 +636,40 @@ test("askController reports only a number that answers this question", () => {
 });
 
 import { askCompletedCalls, readCompletedCallCounts, readLedgerCalls } from "./field.ts";
+
+test("direct call reports refuse a calls move before counting stale rows", () => {
+  const dir = mkdtempSync(join(tmpdir(), "audit-move-"));
+  const path = join(dir, "main.sqlite");
+  const db = new Database(path);
+  try {
+    db.exec(`CREATE TABLE managed_agent_calls (state, document, request_document);
+      INSERT INTO managed_agent_calls VALUES ('completed',
+        '{"provider":"example","purpose":"review","configuration":{"model":"m"},"created_at_ms":1}', '{}');
+      CREATE TABLE agent_api_operations(owner_user_id, operation_id, request_hash);
+      INSERT INTO agent_api_operations VALUES ('matrix.moved','tasks','moved:g');`);
+    assertEquals(readLedgerCalls(path, 0).length, 1);
+    assertEquals(readCompletedCallCounts(path, 0, 2), { example: 1 });
+    db.exec("INSERT INTO agent_api_operations VALUES ('matrix.moved','calls','moving:g')");
+    for (const step of ["moving:g", "moved:g"]) {
+      db.query("UPDATE agent_api_operations SET request_hash=? WHERE operation_id='calls'").run(
+        step,
+      );
+      assertThrows(() => readLedgerCalls(path, 0), Error, "--controller");
+      assertThrows(() => readCompletedCallCounts(path, 0, 2), Error, "--home");
+    }
+    assertEquals(
+      readLedgerCalls(path, 0, ["review"], () => []),
+      [],
+    );
+    assertEquals(
+      readCompletedCallCounts(path, 0, 2, () => []),
+      {},
+    );
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test("completed calls come from the Controller by page, or not at all", () => {
   const dir = mkdtempSync(join(tmpdir(), "model-audit-"));

@@ -21,6 +21,7 @@ import collections
 import sqlite3
 import sys
 import time
+from pathlib import Path
 
 HOUR = 3_600_000
 SESSIONS = 50
@@ -43,8 +44,21 @@ RESTART = 15
 
 
 def main() -> None:
-    db = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True, timeout=5)
+    uri = Path(sys.argv[1]).resolve().as_uri() + "?mode=ro"
+    db = sqlite3.connect(uri, uri=True, timeout=5)
     db.execute("PRAGMA query_only=1")
+    # Keep the move check and every page of the input in one snapshot.
+    db.execute("BEGIN")
+    moved = db.execute("""
+        SELECT EXISTS (
+            SELECT 1 FROM settings
+            WHERE key GLOB 'transcript_ledger:session:*' OR key GLOB 'session_ledger:session:*'
+        ) OR EXISTS (
+            SELECT 1 FROM agent_api_operations WHERE owner_user_id='matrix.moved'
+        )
+    """).fetchone()[0]
+    if moved:
+        raise SystemExit("transcript_unavailable: guard load requires all rows in the main Store")
     at_once = {"as-it-was": False, "at-once": True}[sys.argv[2]]
     days = int(sys.argv[3]) if len(sys.argv) > 3 else 7
     since = int(time.time() * 1000) - days * 24 * HOUR
@@ -165,6 +179,8 @@ def main() -> None:
             if not rows or rows[-1][1] <= since:
                 break
             before = rows[-1][0]
+
+    db.close()
 
     def busiest(entries: list) -> tuple[int, int]:
         """The hour with the most points, and those."""

@@ -278,6 +278,19 @@ export function askCompletedCalls(
   };
 }
 
+// Keep the mark and the following query in one SQLite snapshot. Older
+// snapshots without the operations table predate work moves.
+function requireMainCalls(db: Database): void {
+  db.run("BEGIN");
+  if (!db.query("SELECT 1 FROM sqlite_schema WHERE name='agent_api_operations'").get()) return;
+  const moved = db
+    .query(
+      "SELECT 1 FROM agent_api_operations WHERE owner_user_id='matrix.moved' AND operation_id='calls'",
+    )
+    .get();
+  if (moved) throw new Error("Calls may have moved. Supply --controller and --home to read them.");
+}
+
 export function readLedgerCalls(
   database: string,
   since: number,
@@ -294,6 +307,7 @@ export function readLedgerCalls(
   }
   const db = new Database(database, { readonly: true });
   try {
+    requireMainCalls(db);
     const placeholders = purposes.map(() => "?").join(",");
     const rows = db
       .query(
@@ -349,6 +363,7 @@ export function readCompletedCallCounts(
   }
   const db = new Database(database, { readonly: true });
   try {
+    requireMainCalls(db);
     const rows = db
       .query(
         `SELECT json_extract(document,'$.provider') AS provider, COUNT(*) AS n
