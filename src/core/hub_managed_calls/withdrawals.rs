@@ -12,11 +12,10 @@ fn is_shown(s: &Session, cmid: &str) -> bool {
             .any(|entry| entry.cmid.as_deref() == Some(cmid) && is_user_message_chunk(entry))
 }
 
-/// Whether this notice no longer depends on `command`: it is queued, on its way there or
-/// to the owner, or claimed by another command.
+/// Whether this notice no longer depends on `command`: it is queued, or claimed by another
+/// command, whose own end keeps it.
 fn is_elsewhere(s: &Session, claims: &NoticeClaims, key: &(String, String), command: &str) -> bool {
     (s.queue.iter()).any(|row| row.cmid.as_deref() == Some(key.1.as_str()))
-        || claims.withdrawing.contains(key)
         || (claims.active.get(key)).is_some_and(|(_, current)| current != command)
 }
 
@@ -24,11 +23,13 @@ impl Hub {
     /// Preview parking one or more unacknowledged `call-notice:` prompts as
     /// plain drafts (`cmid: None`) with `execution_recovery_parked`, fence the
     /// session's pending snapshots, and enqueue the atomic FIFO
-    /// `StoreWrite::UpdatePending` UNDER `sessions.lock()`.
+    /// `StoreWrite::UpdatePending` UNDER `sessions.lock()`. Each prompt comes with its
+    /// command. One that the transcript shows, or that is queued or has left again since,
+    /// gets no draft.
     pub fn preview_park_recovery_notices(
         &self,
         session_id: &str,
-        prompts: &[(String, Vec<serde_json::Value>, String)],
+        prompts: &[(String, String, Vec<serde_json::Value>, String)],
     ) -> Option<(PendingRecoveryPark, StoreAckRx)> {
         if prompts.is_empty() {
             return None;
@@ -39,7 +40,12 @@ impl Hub {
         let mut drafts = s.drafts.clone();
         let mut added_drafts = Vec::with_capacity(prompts.len());
         let mut settled_notices = Vec::with_capacity(prompts.len());
-        for (text, content, cid) in prompts {
+        for (command, text, content, cid) in prompts {
+            let key = (session_id.to_owned(), cid.clone());
+            if is_shown(s, cid) || is_elsewhere(s, &self.inner.notice_claims.lock(), &key, command)
+            {
+                continue;
+            }
             let draft = QueuedMessage {
                 id: self.next_qid(),
                 text: text.clone(),
@@ -589,7 +595,10 @@ impl Hub {
             let mut claims = self.inner.notice_claims.lock();
             let key = (session_id.to_owned(), notice_cid.clone());
             if is_shown(s, &notice_cid)
-                || command.is_some_and(|command| is_elsewhere(s, &claims, &key, command))
+                || command.is_some_and(|command| {
+                    // On its way into the queue or to the owner.
+                    claims.withdrawing.contains(&key) || is_elsewhere(s, &claims, &key, command)
+                })
             {
                 return false;
             }

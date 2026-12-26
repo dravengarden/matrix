@@ -44,7 +44,10 @@ async fn replaced(provider: &str) -> World {
 }
 
 fn written(provider: &str) -> World {
-    let hub = Hub::new();
+    written_in(Hub::new(), provider)
+}
+
+fn written_in(hub: Hub, provider: &str) -> World {
     let text = str::to_owned;
     let origin = crate::model::SessionOrigin::Web;
     let (tmp, title) = (text("/tmp"), text("t"));
@@ -92,6 +95,21 @@ impl World {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 
+    /// The proof of its worker that it never ran the notice.
+    fn returned(&self) -> NoticeRequeueRequest {
+        NoticeRequeueRequest {
+            session_id: "s".to_owned(),
+            text: "done".to_owned(),
+            content: vec![serde_json::json!({"type": "text", "text": "done"})],
+            cmid: NOTICE.to_owned(),
+            expected_command_id: Some(self.command.clone()),
+            expected_worker_epoch: None,
+            require_worker_epoch_match: false,
+            receipt_key: "proof".to_owned(),
+            require_claim_release: true,
+        }
+    }
+
     fn waits_for_an_answer(&self) -> bool {
         self.runtime
             .shared
@@ -117,6 +135,22 @@ impl World {
             }
             assert_eq!(self.queued(), usize::from(!kept), "{provider}");
         }
+    }
+
+    /// The first worker shows the notice in the transcript.
+    fn is_shown(&self) {
+        let origin = crate::prompt_origin::DeliveryOrigin::cowboy("managed_call");
+        // As a dispatch does it: only then the echo belongs to the notice.
+        (self.hub).record_prompt_dispatch("s", NOTICE.into(), origin.clone(), origin, 1);
+        let content = serde_json::json!({"type": "text", "text": "done"});
+        let event = RuntimeEvent::Update {
+            update: serde_json::json!({
+                "sessionUpdate": "user_message_chunk", "content": content,
+            }),
+            cmid: Some(NOTICE.to_owned()),
+        };
+        let key = ("s".to_owned(), "epoch-1".to_owned());
+        project_worker_outcome(&self.runtime.shared, &key, "s", 1, event, None, None);
     }
 
     fn queued(&self) -> usize {
@@ -245,19 +279,7 @@ async fn a_notice_in_the_transcript_gets_no_draft() {
     for provider in PROVIDERS {
         for disconnected in [false, true] {
             let world = written(provider);
-            let origin = crate::prompt_origin::DeliveryOrigin::cowboy("managed_call");
-            // As a dispatch does it: only then the echo belongs to the notice.
-            (world.hub).record_prompt_dispatch("s", NOTICE.into(), origin.clone(), origin, 1);
-            let content = serde_json::json!({"type": "text", "text": "done"});
-            let event = RuntimeEvent::Update {
-                update: serde_json::json!({
-                    "sessionUpdate": "user_message_chunk", "content": content,
-                }),
-                cmid: Some(NOTICE.to_owned()),
-            };
-            let key = ("s".to_owned(), "epoch-1".to_owned());
-            let shared = &world.runtime.shared;
-            project_worker_outcome(shared, &key, "s", 1, event, None, None);
+            world.is_shown();
             world.report(worker(provider, "epoch-2")).await;
             if disconnected {
                 world.runtime.disconnect();
@@ -269,25 +291,144 @@ async fn a_notice_in_the_transcript_gets_no_draft() {
     }
 }
 
+/// How a command ends that delivers nothing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Ends {
+    Refused,
+    Unclear,
+    ConnectionLost,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Before {
+    Nothing,
+    Shown,
+    /// The return to the queue is stored after the recovery began.
+    Returned,
+    /// The Store refuses that return.
+    NotReturned,
+    /// Another command has claimed it since, and ends as [`Ends`] says.
+    Claimed(Ends),
+}
+
+/// The execution of the session is recovered while the Machine still owes its answer: a
+/// draft only when the text is nowhere else.
+#[tokio::test(start_paused = true)]
+async fn a_recovery_makes_a_draft_only_of_a_notice_that_is_nowhere_else() {
+    for before in [
+        Before::Nothing,
+        Before::Shown,
+        Before::Returned,
+        Before::NotReturned,
+        Before::Claimed(Ends::Refused),
+        Before::Claimed(Ends::Unclear),
+        Before::Claimed(Ends::ConnectionLost),
+    ] {
+        let health = Arc::new(crate::core::PersistenceHealth::default());
+        let (sink, mut writes) = crate::core::StoreSink::channel(64, health);
+        let hub = Hub::with_store(Some(sink));
+        let acks = hub.store_ack_sink();
+        let stored = Arc::new(std::sync::Mutex::new((0, 0)));
+        let last = Arc::clone(&stored);
+        tokio::spawn(async move {
+            while let Some(write) = writes.recv().await {
+                if let crate::core::StoreWrite::UpdatePending {
+                    ack_id: Some(id),
+                    queue,
+                    drafts,
+                    ..
+                } = write
+                {
+                    *last.lock().unwrap() = (queue.len(), drafts.len());
+                    acks.complete(id, Ok(true));
+                }
+            }
+        });
+        let mut world = written_in(hub, "codex");
+        if before == Before::Shown {
+            world.is_shown();
+        }
+        world.report(worker("codex", "epoch-2")).await;
+        assert!(world.waits_for_an_answer(), "{before:?}");
+        let hub = world.hub.clone();
+        let lock = hub.pending_commit_lock("s").await;
+        let intent = crate::execution_environment::RecoveryV1 {
+            schema: 1,
+            phase: "recovering".into(),
+            operation_id: "repair-1".into(),
+            previous: crate::execution_environment::fixture().decode().unwrap(),
+        };
+        let launch = worker("codex", "epoch-2").launch.unwrap();
+        world.runtime.recover_execution(launch, intent).unwrap();
+        if matches!(before, Before::Returned | Before::NotReturned) {
+            let UndeliveredRequeue::Pending(mut preview, stored) =
+                hub.preview_and_send_undelivered_notice_requeue(world.returned())
+            else {
+                panic!("not stored");
+            };
+            assert!(stored.await.unwrap().unwrap());
+            if before == Before::Returned {
+                hub.commit_undelivered_notice_requeue(&mut preview);
+            } else {
+                hub.abort_undelivered_notice_requeue(&mut preview, false);
+            }
+        }
+        let first = world.command.clone();
+        if let Before::Claimed(_) = before {
+            let content = vec![serde_json::json!({"type": "text", "text": "done"})];
+            world.command = world.runtime.prompt("s", content, Some(NOTICE.to_owned()));
+            hub.record_notice_claim("s", NOTICE, 2, world.command.clone());
+        }
+        drop(lock);
+        tokio::time::sleep(Duration::from_secs(31)).await;
+        assert!(
+            !world.runtime.shared.pending.lock().contains_key(&first),
+            "{before:?}"
+        );
+        let recovers =
+            |command: &CoreCommand| matches!(command, CoreCommand::RecoverExecutionSession { .. });
+        assert!(world.runtime.pending_for_test().iter().any(recovers));
+        let rows = || {
+            let (queue, drafts) = hub.queue_and_drafts("s", |_| true).unwrap();
+            let mut kept = queue.iter().chain(&drafts);
+            assert!(kept.all(|row| row.text == "done"), "{before:?}");
+            (queue.len(), drafts.len())
+        };
+        let expected = match before {
+            Before::Nothing | Before::NotReturned => (0, 1),
+            Before::Shown | Before::Claimed(_) => (0, 0),
+            Before::Returned => (1, 0),
+        };
+        assert_eq!(rows(), expected, "{before:?}");
+        // The write that ends the recovery's part has the queue row that made a draft needless.
+        assert_eq!(*stored.lock().unwrap(), expected, "{before:?}");
+        let Before::Claimed(ends) = before else {
+            continue;
+        };
+        assert!(world.waits_for_an_answer(), "{before:?}");
+        match ends {
+            Ends::Refused => world.answer(false, Some("unhanded: gone")).await,
+            Ends::Unclear => world.answer(false, Some("delivery_ambiguous: it")).await,
+            Ends::ConnectionLost => world.runtime.disconnect(),
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let kept = if ends == Ends::Unclear {
+            (0, 1)
+        } else {
+            (1, 0)
+        };
+        assert_eq!(rows(), kept, "{before:?}");
+    }
+}
+
 /// The notice went back into the queue, and its first command was not retired yet.
 #[tokio::test(start_paused = true)]
 async fn a_notice_that_is_queued_again_gets_no_draft() {
     for provider in PROVIDERS {
         let world = replaced(provider).await;
-        let request = NoticeRequeueRequest {
-            session_id: "s".to_owned(),
-            text: "done".to_owned(),
-            content: vec![serde_json::json!({"type": "text", "text": "done"})],
-            cmid: NOTICE.to_owned(),
-            expected_command_id: Some(world.command.clone()),
-            expected_worker_epoch: None,
-            require_worker_epoch_match: false,
-            receipt_key: "proof".to_owned(),
-            require_claim_release: true,
-        };
         let hub = &world.hub;
         assert!(matches!(
-            hub.preview_and_send_undelivered_notice_requeue(request),
+            hub.preview_and_send_undelivered_notice_requeue(world.returned()),
             UndeliveredRequeue::NoStore
         ));
         tokio::time::sleep(Duration::from_secs(31)).await;

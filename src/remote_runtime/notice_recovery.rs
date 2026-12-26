@@ -1328,7 +1328,7 @@ fn snapshot_pre_recovery_pending(
     session_id: &str,
 ) -> (
     HashMap<String, u64>,
-    Vec<(String, Vec<serde_json::Value>, String)>,
+    Vec<(String, String, Vec<serde_json::Value>, String)>,
     Vec<(String, Vec<serde_json::Value>, Option<String>)>,
 ) {
     let pending = shared.pending.lock();
@@ -1351,7 +1351,7 @@ fn snapshot_pre_recovery_pending(
                 .as_deref()
                 .filter(|id| is_runtime_ledger_notice_cmid(id))
             {
-                notices.push((text, cleaned, cid.to_owned()));
+                notices.push((key.clone(), text, cleaned, cid.to_owned()));
             } else {
                 others.push((text, cleaned, cmid.clone()));
             }
