@@ -412,10 +412,7 @@ impl Both {
                 );
             }
             3 => {
-                let mut tx = match &self.store.backend {
-                    crate::store::StorageBackend::Sqlite(db) => db.pool.begin().await.unwrap(),
-                    crate::store::StorageBackend::Postgres(_) => unreachable!(),
-                };
+                let mut tx = self.store.sqlite().pool.begin().await.unwrap();
                 crate::store::workflows::clear_on_transcript_clear_sqlite(&mut tx, parent, now_ms)
                     .await
                     .unwrap();
