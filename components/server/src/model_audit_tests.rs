@@ -243,7 +243,12 @@ async fn audit_events_follow_moves_and_returns_at_each_commit() -> anyhow::Resul
         } else {
             assert_eq!(settled, empty);
         }
-        assert!(store.audit_usage("fixture", 0).await?.is_empty());
+        assert!(
+            store
+                .audit_usage(&home.path(), "fixture", 0)
+                .await?
+                .is_empty()
+        );
     }
     Ok(())
 }

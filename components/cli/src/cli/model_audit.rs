@@ -75,7 +75,9 @@ pub async fn run(command: Command) -> anyhow::Result<()> {
         Command::Usage(args) => {
             let store = open(&args.window.stores).await?;
             let since = args.window.since_ms;
-            let rows = store.audit_usage(&args.provider, since).await?;
+            let rows = store
+                .audit_usage(&args.window.stores.home, &args.provider, since)
+                .await?;
             json!({"since_ms": since, "provider":args.provider, "rows":rows})
         }
         Command::CompletedCalls(args) => completed_calls(&args).await?,
