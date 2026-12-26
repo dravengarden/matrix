@@ -451,68 +451,146 @@ async fn legacy_bindings_and_unreadable_reset_text_round_trip_verbatim() -> Resu
     Ok(())
 }
 
-#[test]
-fn restore_keeps_the_selected_browser_group_and_names_every_displaced_row() -> Result<()> {
-    let snapshot = |v: i64| -> Rows {
-        let key = share_key(OWNER, ID);
-        let member = if v == 1 { ID } else { SECOND };
-        let member = format!("account:{member}");
-        let instance = format!("instance-{v}");
-        let mut rows = Rows::new();
-        for (name, row) in [
-            (
-                "browser_placements",
-                json!([OWNER, key, MACHINE, instance, v, 1]),
-            ),
-            (
-                "browser_pending_navigations",
-                json!(["nav", OWNER, key, MACHINE, INSTANCE, 1, 1, 2]),
-            ),
-            (
-                "provider_browser_shares",
-                json!([OWNER, ID, key, "private-label", 1, v, null, null]),
-            ),
-            (
-                "provider_browser_share_members",
-                json!([OWNER, member, ID, "family"]),
-            ),
-            (
-                "provider_browser_share_bindings",
-                json!([OWNER, ID, "family", member]),
-            ),
-            (
-                "provider_legacy_browsers",
-                json!([OWNER, format!("old-{v}")]),
-            ),
-        ] {
-            rows.insert(name.into(), vec![row.as_array().unwrap().clone()]);
-        }
-        rows
-    };
-    let (main, home) = (snapshot(1), snapshot(2));
-    for (selected, other) in [(&main, &home), (&home, &main)] {
-        let mut kept = selected.clone();
-        reconcile(&mut kept, other)?;
-        assert_eq!(&kept, selected);
-        let losses = Tables::loses(&kept, &[selected, other]);
-        let copy = Tables::copy(other)?;
+fn snapshot(owner: &str, v: i64) -> Rows {
+    let key = share_key(owner, ID);
+    let member = if v == 1 { ID } else { SECOND };
+    let member = format!("account:{member}");
+    let instance = format!("instance-{v}");
+    let mut rows = empty_rows();
+    for (name, row) in [
+        (
+            "browser_placements",
+            json!([owner, key, MACHINE, instance, v, 1]),
+        ),
+        (
+            "browser_pending_navigations",
+            json!([
+                format!("nav-{owner}"),
+                owner,
+                key,
+                MACHINE,
+                INSTANCE,
+                1,
+                1,
+                2
+            ]),
+        ),
+        (
+            "provider_browser_shares",
+            json!([owner, ID, key, "private-label", 1, v, null, null]),
+        ),
+        (
+            "provider_browser_share_members",
+            json!([owner, member, ID, "family"]),
+        ),
+        (
+            "provider_browser_share_bindings",
+            json!([owner, ID, "family", member]),
+        ),
+        (
+            "provider_legacy_browsers",
+            json!([owner, format!("old-{v}")]),
+        ),
+    ] {
+        rows.insert(name.into(), vec![row.as_array().unwrap().clone()]);
+    }
+    rows
+}
+
+fn check_displaced(main: &Rows, home: &Rows, joined: &Rows) -> Result<()> {
+    use super::super::CoreTables as _;
+    use crate::store::ledger_place::copies;
+    use std::os::unix::fs::PermissionsExt as _;
+    let losses = Tables::loses(joined, &[main, home]);
+    let dir = tempfile::tempdir()?;
+    let path = copies::write_copy(
+        dir.path(),
+        Tables::NAME,
+        json!({"at_ms":1,"main":Tables::copy(main)?,"home":Tables::copy(home)?}),
+    )?;
+    assert_eq!(path.metadata()?.permissions().mode() & 0o777, 0o600);
+    let saved: Value = serde_json::from_slice(&std::fs::read(path)?)?;
+    assert_eq!(saved["main"], json!(main));
+    assert_eq!(saved["home"], json!(home));
+    for (side, rows) in [main, home].into_iter().enumerate() {
         for name in GROUP {
-            assert_eq!(copy[name], json!(other[name]));
-            if name == "browser_pending_navigations" {
-                continue;
+            for (row, old) in rows[name].iter().enumerate() {
+                assert_eq!(
+                    losses
+                        .as_array()
+                        .unwrap()
+                        .contains(&json!({"side":side,"table":name,"row":row})),
+                    !joined[name].contains(old)
+                );
             }
-            assert!(
-                losses
-                    .as_array()
-                    .unwrap()
-                    .contains(&json!({"side":1,"table":name,"row":0}))
-            );
         }
-        assert!(!losses.to_string().contains("private-label"));
-        kept.remove("provider_browser_share_members");
-        assert!(reconcile(&mut kept, other).is_err());
+    }
+    assert!(!losses.to_string().contains("private-label"));
+    Ok(())
+}
+
+#[test]
+fn restore_keeps_the_selected_browser_group_on_a_tie() -> Result<()> {
+    let (main, home) = (snapshot(OWNER, 1), snapshot(OWNER, 2));
+    for (selected, other) in [(&main, &home), (&home, &main)] {
+        let mut joined = selected.clone();
+        reconcile_owners(&mut joined, other, &BTreeSet::new())?;
+        assert_eq!(&joined, selected);
+        check_displaced(&main, &home, &joined)?;
+        joined.remove("provider_browser_share_members");
+        assert!(reconcile_owners(&mut joined, other, &BTreeSet::new()).is_err());
     }
     Ok(())
+}
+
+#[test]
+fn newer_registry_selects_the_entire_browser_group_per_owner_before_fences() -> Result<()> {
+    let combine = |mut left: Rows, right: Rows| {
+        for name in GROUP {
+            left.get_mut(name)
+                .unwrap()
+                .extend(right[name].iter().cloned());
+        }
+        left
+    };
+    let mut main = combine(snapshot("alpha", 1), snapshot("beta", 2));
+    let home = combine(snapshot("alpha", 2), snapshot("beta", 1));
+    main.get_mut("provider_browser_shares").unwrap()[0][7] = json!("pending");
+    let mut expected = combine(snapshot("alpha", 2), snapshot("beta", 2));
+    expected.get_mut("provider_browser_shares").unwrap()[0][7] = json!("pending");
+    for (selected, other, newer) in [(&main, &home, "alpha"), (&home, &main, "beta")] {
+        let mut joined = selected.clone();
+        reconcile_owners(&mut joined, other, &BTreeSet::from([newer.into()]))?;
+        assert_eq!(joined, expected);
+        check_displaced(&main, &home, &joined)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn other_only_owner_remains_in_choice_and_private_copy_without_restoring_membership() -> Result<()>
+{
+    let empty = empty_rows();
+    let mut other = snapshot(OWNER, 1);
+    other.insert(
+        "provider_account_registries".into(),
+        vec![vec![
+            json!(OWNER),
+            json!(1),
+            json!(accounts(1, true, false)),
+        ]],
+    );
+    let mut joined = empty.clone();
+    reconcile_owners(&mut joined, &other, &BTreeSet::new())?;
+    for name in GROUP {
+        if matches!(name, "browser_placements" | "browser_pending_navigations") {
+            assert_eq!(joined[name], other[name]);
+        } else {
+            assert!(joined[name].is_empty());
+        }
+    }
+    check_displaced(&empty, &other, &joined)?;
+    check_displaced(&other, &empty, &joined)
 }
 
 #[tokio::test]
@@ -626,7 +704,7 @@ fn both_choices(table: &str, before: Option<Value>, after: Value) -> Result<()> 
         if table == "provider_account_operations" {
             joined = Tables::join(joined, Some(other), &())?;
         } else {
-            reconcile(&mut joined, other)?;
+            reconcile_owners(&mut joined, other, &BTreeSet::new())?;
         }
         assert_eq!(joined[table], home[table]);
     }

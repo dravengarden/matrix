@@ -13,6 +13,7 @@ use super::{Connection, CoreTx, Result, Rows, Tables, Value, ensure};
 use crate::provider_account::ProviderAccountId;
 use anyhow::Context as _;
 use rusqlite::{OptionalExtension as _, params};
+use std::collections::{BTreeMap, BTreeSet};
 
 #[cfg(test)]
 mod tests;
@@ -40,60 +41,81 @@ pub(super) const GROUP: [&str; 6] = [
     "provider_legacy_browsers",
 ];
 
-/// Membership and bindings belong to the selected snapshot. Preserve
-/// restrictions from either side and every Machine that may need cleanup.
-/// The common private copy and loss list retain all displaced rows.
-pub(super) fn reconcile(kept: &mut Rows, other: &Rows) -> Result<()> {
-    for table in GROUP {
-        ensure!(
-            kept.contains_key(table) && other.contains_key(table),
-            "missing browser table {table}"
-        );
-    }
-    for table in super::TABLES.iter().filter(|t| {
-        matches!(
-            t.name,
-            "browser_placements" | "browser_pending_navigations" | "provider_browser_shares"
-        )
-    }) {
-        let rows = kept.get_mut(table.name).context("missing browser rows")?;
-        let mut index = std::collections::BTreeMap::new();
-        for (i, row) in rows.iter().enumerate() {
-            ensure!(
-                index.insert(table.key(row), i).is_none(),
-                "duplicate browser key"
-            );
+/// Use the same owner selection as identity, made before registry denials
+/// can bump revisions. Preserve every outstanding navigation and Machine
+/// that may need cleanup. The private copies retain all displaced rows.
+pub(super) fn reconcile_owners(
+    kept: &mut Rows,
+    other: &Rows,
+    replace: &BTreeSet<String>,
+) -> Result<()> {
+    for table in super::TABLES.iter().filter(|t| GROUP.contains(&t.name)) {
+        let rows = kept
+            .get_mut(table.name)
+            .context("missing selected browser table")?;
+        let alternative = other
+            .get(table.name)
+            .context("missing other browser table")?;
+        let mut pairs = BTreeMap::new();
+        for (side, source) in [rows.as_slice(), alternative.as_slice()]
+            .into_iter()
+            .enumerate()
+        {
+            for (i, row) in source.iter().enumerate() {
+                let pair = pairs.entry(table.key(row)).or_insert([None, None]);
+                ensure!(
+                    pair[side].replace((i, row)).is_none(),
+                    "duplicate browser key"
+                );
+            }
         }
-        for (j, row) in other[table.name].iter().enumerate() {
-            let key = table.key(row);
-            let Some(&i) = index.get(&key) else {
-                if table.name != "provider_browser_shares" {
-                    index.insert(key, rows.len());
-                    rows.push(row.clone());
+        let mut joined = Vec::new();
+        for mut pair in pairs.into_values() {
+            // Navigation IDs are global. Neither side can drop a request
+            // or reuse the same ID for a different owner or payload.
+            if table.name == "browser_pending_navigations" {
+                if let [Some((i, a)), Some((j, b))] = pair {
+                    ensure!(
+                        a == b,
+                        "conflicting navigation in selected row {i} and other row {j}"
+                    );
+                }
+            } else {
+                // Every other table has the owner first in its primary key.
+                let (_, row) = pair[0].or(pair[1]).context("missing browser row")?;
+                let owner = row[0].as_str().context("invalid browser owner")?;
+                if replace.contains(owner) {
+                    pair.swap(0, 1);
+                }
+            }
+            let [preferred, fallback] = pair;
+            let Some((i, row)) = preferred else {
+                if matches!(
+                    table.name,
+                    "browser_placements" | "browser_pending_navigations"
+                ) {
+                    joined.push(fallback.context("missing browser row")?.1.clone());
                 }
                 continue;
             };
-            let selected = &mut rows[i];
-            if table.name == "browser_pending_navigations" {
+            let mut selected = row.clone();
+            if table.name == "provider_browser_shares"
+                && let Some((j, old)) = fallback
+            {
+                // Confirmation of one reset cannot safely clear another.
                 ensure!(
-                    selected == row,
-                    "conflicting navigation in selected row {i} and other row {j}"
-                );
-            } else if table.name == "provider_browser_shares" {
-                // A second reset under a different operation cannot safely
-                // be cleared by confirmation of the first.
-                ensure!(
-                    selected[7].is_null() || row[7].is_null() || selected[7] == row[7],
-                    "conflicting browser resets in selected row {i} and other row {j}"
+                    selected[7].is_null() || old[7].is_null() || selected[7] == old[7],
+                    "conflicting browser resets in preferred row {i} and alternate row {j}"
                 );
                 for field in [6, 7] {
                     if selected[field].is_null() {
-                        selected[field] = row[field].clone();
+                        selected[field] = old[field].clone();
                     }
                 }
             }
+            joined.push(selected);
         }
-        rows.sort_by_cached_key(|row| table.key(row));
+        *rows = joined;
     }
     Ok(())
 }
