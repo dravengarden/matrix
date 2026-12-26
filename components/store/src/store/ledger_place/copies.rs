@@ -1,35 +1,53 @@
 //! What both sides had before a person has chosen one, in a file for each choice.
 //!
 //! The files are beside the ledger, in no backup, and only for a person to read. The purge
-//! of a session removes its rows from them too, and each file goes after [`KEPT_MS`].
+//! of a session removes its rows from them too, and each file goes after [`KEPT_MS`]. One
+//! that nobody can read, or without any time, is perhaps all that is left of a side. It
+//! stays, with whatever sessions it has, and each pass reports it until a person acts.
 use std::{
     collections::BTreeSet,
     fs,
     io::{ErrorKind, Write as _},
-    os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _},
+    os::unix::fs::DirBuilderExt as _,
     path::{Path, PathBuf},
+    time::{Duration, UNIX_EPOCH},
 };
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, anyhow};
 use serde_json::Value;
 
 /// A file stays until then, or until a person removes it.
 const BEFORE: &str = "before-choices";
 /// 30 days, like the Trash.
 const KEPT_MS: i64 = 30 * 24 * 60 * 60 * 1000;
-/// When a file goes, in the file.
+/// When a file goes, in the file. An earlier release wrote only `at_ms`.
 const UNTIL: &str = "until_ms";
+/// Of a file that is being written. Nothing refers to it, so a crash can leave it.
+const NEW: &str = "new";
+/// Far longer than any write. Then one with that name is left from a crash.
+const LEFT_AFTER: Duration = Duration::from_hours(24);
 
 fn sync(directory: &Path) -> Result<()> {
     Ok(fs::File::open(directory)?.sync_all()?)
 }
 
-fn store(path: &Path, copy: &Value) -> Result<()> {
-    let mut options = fs::File::options();
-    let options = options.write(true).create_new(true).mode(0o600);
-    let mut file = options.open(path)?;
-    file.write_all(&serde_json::to_vec(copy)?)?;
-    Ok(file.sync_all()?)
+/// The whole file gets its name at once, so nobody ever finds half of one there.
+fn store(path: &Path, copy: &Value, replace: bool) -> Result<()> {
+    let directory = path.parent().context("a file without a directory")?;
+    // Only its owner can read it, and a failure removes it.
+    let mut new = tempfile::Builder::new()
+        .suffix(&format!(".{NEW}"))
+        .tempfile_in(directory)?;
+    new.write_all(&serde_json::to_vec(copy)?)?;
+    new.as_file().sync_all()?;
+    #[cfg(any(test, feature = "test-support"))]
+    super::faults::hit("before a copy has its name")?;
+    if replace {
+        new.persist(path)?;
+    } else {
+        new.persist_noclobber(path)?;
+    }
+    sync(directory)
 }
 
 /// Keep `copy` for a while. Its `at_ms` says since when.
@@ -42,8 +60,7 @@ pub(in crate::store) fn write_copy(home: &Path, domain: &str, mut copy: Value) -
     let at_ms = copy["at_ms"].as_i64().context("a copy without its time")?;
     copy[UNTIL] = at_ms.saturating_add(KEPT_MS).into();
     let path = directory.join(format!("{domain}-{}.json", uuid::Uuid::new_v4()));
-    store(&path, &copy)?;
-    sync(&directory)?;
+    store(&path, &copy, false)?;
     sync(home)?;
     Ok(path)
 }
@@ -100,30 +117,50 @@ fn take_out(value: &mut Value, gone: &BTreeSet<String>) -> bool {
 fn read(path: &Path) -> Result<Option<Value>> {
     match fs::read(path) {
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-        // One that cannot be read says nothing about its sessions.
-        text => Ok(Some(serde_json::from_slice(&text?).unwrap_or_default())),
+        text => Ok(Some(serde_json::from_slice(&text?)?)),
     }
 }
 
 /// A file, and the words in it that can be a session.
 type Words = (PathBuf, BTreeSet<String>);
 
-/// Remove the file if its time is over.
-fn end_copy(path: &Path, now_ms: i64) -> Result<Option<BTreeSet<String>>> {
+fn end(copy: &Value) -> Option<i64> {
+    let since = || copy["at_ms"].as_i64()?.checked_add(KEPT_MS);
+    copy[UNTIL].as_i64().or_else(since)
+}
+
+/// Remove the file if its time is over. Otherwise the words, and whether it has a time.
+fn end_copy(path: &Path, now_ms: i64) -> Result<Option<(BTreeSet<String>, bool)>> {
     let Some(copy) = read(path)? else {
         return Ok(None);
     };
-    if copy[UNTIL].as_i64().is_none_or(|until| until <= now_ms) {
+    let end = end(&copy);
+    if end.is_some_and(|end| end <= now_ms) {
         fs::remove_file(path)?;
         return Ok(None);
     }
     let mut found = BTreeSet::new();
     collect(&copy, &mut found);
-    Ok(Some(found))
+    // Without a time it stays, but a purged session still leaves it.
+    Ok(Some((found, end.is_some())))
+}
+
+/// Remove what a crash has left of a file, and nothing that is being written.
+fn end_new(path: &Path, now_ms: i64) -> Result<()> {
+    let written = match fs::metadata(path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        file => file?.modified()?,
+    };
+    let written = written.duration_since(UNIX_EPOCH).unwrap_or_default();
+    let now = Duration::from_millis(u64::try_from(now_ms).unwrap_or_default());
+    if now.saturating_sub(written) >= LEFT_AFTER {
+        fs::remove_file(path)?;
+    }
+    Ok(())
 }
 
 /// The files whose time is over go, and the others are returned. So is the last error of
-/// one that cannot be read or removed: it keeps no other file.
+/// one that has no time, or that cannot be read or removed: it keeps no other file.
 ///
 /// # Errors
 /// When nobody can say which files there are.
@@ -139,10 +176,22 @@ pub(in crate::store) fn end_copies(
     let (mut stay, mut failed) = (Vec::new(), None);
     for file in files {
         let path = file?.path();
+        let mut fails = |error: anyhow::Error| {
+            failed = Some(error.context(format!("{} stays", path.display())));
+        };
+        if path.extension().is_some_and(|kind| kind == NEW) {
+            end_new(&path, now_ms).unwrap_or_else(fails);
+            continue;
+        }
         match end_copy(&path, now_ms) {
-            Ok(Some(words)) => stay.push((path, words)),
+            Ok(Some((words, ends))) => {
+                if !ends {
+                    fails(anyhow!("nobody knows when it was written"));
+                }
+                stay.push((path, words));
+            }
             Ok(None) => {}
-            Err(error) => failed = Some(error.context(format!("read {}", path.display()))),
+            Err(error) => fails(error),
         }
     }
     sync(&directory)?;
@@ -154,23 +203,14 @@ pub(in crate::store) fn end_copies(
 /// # Errors
 /// When the file cannot be changed. It is then as it was.
 pub(in crate::store) fn forget_in_copy(path: &Path, gone: &BTreeSet<String>) -> Result<()> {
-    let directory = path.parent().context("a file without a directory")?;
     let Some(mut copy) = read(path)? else {
         return Ok(());
     };
     if take_out(&mut copy, gone) {
-        // A crash can leave it. Half of one has no time, so the next pass removes it.
-        let new = path.with_extension("new");
-        match fs::remove_file(&new) {
-            Err(error) if error.kind() != ErrorKind::NotFound => return Err(error.into()),
-            _ => {}
-        }
-        store(&new, &copy)?;
-        fs::rename(&new, path)?;
-    } else {
-        fs::remove_file(path)?;
+        return store(path, &copy, true);
     }
-    sync(directory)
+    fs::remove_file(path)?;
+    sync(path.parent().context("a file without a directory")?)
 }
 
 #[cfg(test)]
@@ -178,6 +218,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::store::preferences::faults::{failing_at, meanwhile_at};
 
     #[test]
     fn a_purged_session_leaves_every_file_and_each_file_has_an_end() {
@@ -220,10 +261,113 @@ mod tests {
         assert_eq!(left["main"], expected);
         assert_eq!(left["domain"], "x");
 
-        // What a crash has left, or nobody can read.
-        fs::write(path.with_extension("new"), "{\"rows\":").unwrap();
-        assert_eq!(end_copies(home, 5 + KEPT_MS - 1).unwrap().0.len(), 1);
         assert!(end_copies(home, 5 + KEPT_MS).unwrap().0.is_empty());
-        assert!(fs::read_dir(home.join(BEFORE)).unwrap().next().is_none());
+        assert!(files(home).is_empty());
+    }
+
+    fn files(home: &Path) -> Vec<PathBuf> {
+        let files = fs::read_dir(home.join(BEFORE)).unwrap();
+        files.map(|file| file.unwrap().path()).collect()
+    }
+
+    fn now_ms() -> i64 {
+        chrono::Utc::now().timestamp_millis()
+    }
+
+    /// An earlier release wrote no end.
+    #[test]
+    fn a_copy_of_an_earlier_release_has_the_same_end() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let path = write_copy(home, "x", json!({"at_ms": 5, "main": ["sess-1"]})).unwrap();
+        fs::write(&path, json!({"at_ms": 5, "main": ["sess-1"]}).to_string()).unwrap();
+        let (found, failed) = end_copies(home, 5 + KEPT_MS - 1).unwrap();
+        assert!(failed.is_none(), "{failed:?}");
+        assert_eq!(found[0].0, path);
+        let (found, failed) = end_copies(home, 5 + KEPT_MS).unwrap();
+        assert!(found.is_empty() && failed.is_none());
+        assert!(files(home).is_empty());
+    }
+
+    /// It is perhaps all that is left of one side.
+    #[test]
+    fn a_file_without_a_time_or_that_nobody_can_read_stays_and_is_reported() {
+        for text in ["{\"at_ms\":5,\"main\":[\"sess-1", "", "\u{0}"] {
+            let home = tempfile::tempdir().unwrap();
+            let home = home.path();
+            let path = write_copy(home, "x", json!({"at_ms": 5})).unwrap();
+            fs::write(&path, text).unwrap();
+            let (found, failed) = end_copies(home, i64::MAX).unwrap();
+            assert!(found.is_empty());
+            let failed = format!("{:#}", failed.unwrap());
+            assert!(failed.contains(&path.display().to_string()), "{failed}");
+            let gone = BTreeSet::from(["sess-1".to_owned()]);
+            assert!(forget_in_copy(&path, &gone).is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), text);
+            assert_eq!(files(home), [path]);
+        }
+
+        // One that can be read loses a purged session, also without a time.
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let path = write_copy(home, "x", json!({"at_ms": 5})).unwrap();
+        let text = json!({"main": [["sess-1"], ["sess-2"]]}).to_string();
+        fs::write(&path, text).unwrap();
+        let (found, failed) = end_copies(home, i64::MAX).unwrap();
+        assert!(failed.is_some());
+        assert!(found[0].1.contains("sess-1"));
+        forget_in_copy(&path, &BTreeSet::from(["sess-1".to_owned()])).unwrap();
+        assert_eq!(read(&path).unwrap().unwrap(), json!({"main": [["sess-2"]]}));
+    }
+
+    /// A purge looks at the files while a choice, or another purge, writes one.
+    #[tokio::test]
+    async fn no_pass_removes_a_file_that_is_being_written() {
+        const POINT: &str = "before a copy has its name";
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let pass = |finds: usize| {
+            let home = home.to_owned();
+            move || {
+                assert_eq!(files(&home).len(), finds + 1);
+                let (found, failed) = end_copies(&home, now_ms()).unwrap();
+                assert!(failed.is_none(), "{failed:?}");
+                assert_eq!(found.len(), finds);
+            }
+        };
+        let copy = json!({"at_ms": now_ms(), "main": [["sess-1"], ["sess-2"]]});
+        let write = async { write_copy(home, "x", copy) };
+        let path = meanwhile_at(POINT, pass(0), write).await.unwrap();
+        assert_eq!(files(home), [path.clone()]);
+        let gone = BTreeSet::from(["sess-1".to_owned()]);
+        let forget = async { forget_in_copy(&path, &gone) };
+        meanwhile_at(POINT, pass(1), forget).await.unwrap();
+        assert_eq!(files(home), [path.clone()]);
+        let left = read(&path).unwrap().unwrap();
+        assert_eq!(left["main"], json!([["sess-2"]]));
+
+        // A failure leaves the file as it was, and no other one.
+        let gone = BTreeSet::from(["sess-2".to_owned()]);
+        let forget = async { forget_in_copy(&path, &gone) };
+        assert!(failing_at(POINT, forget).await.is_err());
+        assert_eq!(read(&path).unwrap().unwrap(), left);
+        assert_eq!(files(home), [path.clone()]);
+
+        // What a crash has left goes after a day, whatever is in it.
+        let new = path.with_extension(NEW);
+        fs::write(&new, "{\"main\":").unwrap();
+        let day = i64::try_from(LEFT_AFTER.as_millis()).unwrap();
+        for (now, stays) in [
+            (now_ms() + day - 60_000, true),
+            (now_ms() + day + 60_000, false),
+        ] {
+            let (found, failed) = end_copies(home, now).unwrap();
+            assert!(failed.is_none(), "{failed:?}");
+            assert_eq!(found.len(), 1);
+            assert_eq!(new.exists(), stays);
+        }
+        // Nothing replaces a file with the name of a new one.
+        assert!(store(&path, &json!({}), false).is_err());
+        assert_eq!(read(&path).unwrap().unwrap(), left);
     }
 }
