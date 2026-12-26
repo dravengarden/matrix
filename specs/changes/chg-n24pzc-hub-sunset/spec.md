@@ -1899,12 +1899,20 @@ before anything can write a mark, and a move is refused while its scope has a cl
 Until the claim reads the ledger, no Provider whose conversations are cleaned up may move
 the part. That is Antigravity today.
 
-**Purge.** The commit that deletes the ledger rows stores in the "purging" entry what the
-main purge has to clean up: `execution_binding`, `cwd`, the kind of workspace, and for
-**each agent**, also a retired one, its Machine, Provider, account and native IDs. These
-come from four places: the agent, `session_native_conversations`, observed subagents, and
-the children that the transcript names. The main purge takes them from there and not from its old row. It
-may repeat. The entry goes last.
+**Purge.** The commit that deletes the ledger rows also writes the purge entry
+(`core_purge_sessions`, domain `purge`, part of the format `SESSION_STATE`). Its `rest`
+is what the main purge has to record, already worked out:
+
+- the worktree, with its runtime, execution and incarnation, or none if the session had
+  no worktree of its own;
+- for **each agent**, also a retired one, its Machine, Provider, account and native IDs.
+  These come from four places: the agent, `session_native_conversations`, observed
+  subagents, and the children that the transcript names.
+
+A binding that cannot be read refuses the purge before this commit. The main purge takes
+the rest from the entry and not from its old rows, and may repeat. Then `rest` becomes
+empty; the entry itself stays for good, so a session that an older main Store brings back
+is known as purged.
 
 **The worker**
 
