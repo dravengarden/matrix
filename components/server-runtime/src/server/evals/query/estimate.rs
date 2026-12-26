@@ -1,3 +1,6 @@
+#[cfg(target_os = "linux")]
+pub(in crate::server::evals) mod observation;
+
 use std::collections::BTreeMap;
 
 pub(super) use cowboy_plugin_sdk::{EvalMetricStatistic as Statistic, EvalMetricTerm as Term};

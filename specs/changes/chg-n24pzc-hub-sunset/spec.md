@@ -414,8 +414,7 @@ the ledger to the main Store in two steps would need a record on both sides for 
 session that nobody uses afterwards. Once new sessions are actors, the rows move
 like drafts between two actors. Until the session is back, the Hub refuses to
 start the new agent, to move the queue in either direction and to take a handoff
-back, before it makes or changes anything. An advance of the agent
-(`reserve_agent_advance`) is refused at its beginning too. An import therefore refuses a session
+back, before it makes or changes anything. An import therefore refuses a session
 whose first message still waits for its new agent.
 
 **Clicks in widgets.** A click in a widget of an actor's session is one prompt to
@@ -1371,23 +1370,17 @@ leaves for the worker that is replaced: once the reload has begun, the Hub refus
 what the actor offers (`begin_actor_prompt`). Tests for both kinds of session:
 `a_live_worker_is_replaced_after_its_turn_and_the_queue_goes_to_the_new_one`,
 `an_update_waits_for_a_prompt_and_its_turn_and_repeats_neither` and
-`a_session_without_a_worker_only_gets_a_new_binding`. An
-advance to another agent is refused for such a session (`reserve_agent_advance`), before
-anything is reserved.
+`a_session_without_a_worker_only_gets_a_new_binding`.
 
-**Before the Hub is deleted: agent advances.** No client, API, command line or job can
-start one. Only tests begin an advance (`AgentAdvanceAction::Begin`); the product only
-resumes one at its start (`recover_session_agent_advances`). On 24 December 2026 the table
-`session_agent_advances` of the live main Store had no row at all, so none is unfinished.
-The refusal therefore holds up no move of a session. Before Stage 11 deletes the Hub, one of
-two things happens. A way through the Hub is not built.
+**Agent advances.** The Controller driver and its recovery loop are retired.
+Only test builds can plan an advance. No client, plugin, CLI or job could
+start one. The only production caller resumed pending rows at startup, and the
+read-only count on 26 December 2026 found zero rows. Restore holds only the affected
+sessions and shows the reason. Existing holds and actor ownership are preserved.
+The Machine protocol, historical readers, execution
+recovery handoff and maintenance reservations stay.
 
-1. Preferred: they are removed as unused, together with the recovery at the start, the
-   reservations of the Hub, the driver and the checks for a pending advance. The count is
-   taken again right before; it must still be 0. The gate and the reservation for
-   maintenance stay: they also serve imports, deletion and recovery. The Machine protocol is
-   pinned, so its commands go in a change of their own.
-2. If a release is to start advances, they first get a path of the actor.
+- Verified-by: `test:components/server-runtime/src/server/startup_restore.rs::unfinished_legacy_advance_holds_only_its_session`
 
 **Back for a command** (`session_actor/returning.rs`). A draft that goes between a
 session with an actor and one of the Hub's is written to `session_waiting_moves:<session>`
@@ -4276,6 +4269,13 @@ It gets two parts:
 - Verified-by: `test:components/store/src/transcript/tests/deletes.rs::the_store_knows_which_turns_of_moved_sessions_lack_their_facts`
 - Verified-by: `test:components/server/src/model_audit_tests.rs::cache_facts_are_a_number_unknown_or_refused`
 
+With `--controller` and `--home`, the rollover report and periodic audit
+ask `model-audit moved-events` for the transcript fields used in their queries.
+The reports replace all rows of each listed session in a temporary view, even
+when its transcript is empty. Session IDs stay local to the join. The periodic
+audit also asks `model-audit usage` for gateway measurements. An unsettled move
+or mismatched generation makes usage unavailable.
+
 #### Before Stage 9: what Stages 6 to 8 break
 
 Calls stay in the main Store while transcripts and sessions leave it. These must
@@ -5863,12 +5863,11 @@ loses, and `accept`. The choice is
 - Verified-by: `test:components/store/src/store/machines/ledger_tests/settle_tests.rs::a_choice_that_breaks_off_brings_no_machine_back`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_holds.rs::a_choice_between_two_stores_releases_no_account`
 - Verified-by: `test:components/server-runtime/src/server/local_operator/tests.rs::lost_holds_are_shown_and_settled_without_a_home`
+- Verified-by: `test:components/server-runtime/src/server/local_operator/tests.rs::holds_and_machines_are_not_settled_without_a_doubt`
 
 ##### The same choice for every other domain, and the purge of a session
 
 Every domain that moves with a generation uses the choice above, also the catalog.
-No domain with this choice moves on a host before the purge of a session and an end date
-also reach the files in `before-choices`.
 
 - A person can always go on with one side. A domain refuses a choice only while work goes
   on that ends by itself, never for what its rows say. If both sides have different rows
@@ -5878,9 +5877,10 @@ also reach the files in `before-choices`.
   all its tables while both stores have the rows. Domains that move together all have
   generations.
 - Before anything changes, the main Store notes the choice with the generation, and a
-  file in `before-choices` beside the ledger gets the rows of both sides. A person removes
-  it. It is in no backup of Matrix, and a later purge of a session does not change it.
-  Keys and tokens of Machines are not in it.
+  file in `before-choices` beside the ledger gets the rows of both sides. It is in no
+  backup of Matrix. The purge of a session removes its rows there too, and the file goes
+  after 30 days. For Machines and holds it has only what a person is shown, without a key,
+  a token or a digest of one.
 - Once a move has ended, the main Store refuses to change the old rows of a session, but
   the purge of the session takes them along. The ledger removes its rows in the commit
   that decides the purge, if an actor has the session. Otherwise it does so once the main
@@ -5889,10 +5889,40 @@ also reach the files in `before-choices`.
 - Verified-by: `test:components/store/src/store/ledger_place/model_tests.rs::a_choice_is_refused_after_a_change_and_during_work`
 - Verified-by: `test:components/store/src/store/ledger_place/model_tests.rs::no_domain_has_forgotten_a_table`
 - Verified-by: `test:components/store/src/store/ledger_place/model_tests.rs::a_domain_does_not_move_with_another_fence`
+- Verified-by: `test:components/store/src/store/ledger_place/model_tests.rs::a_move_that_is_not_allowed_changes_no_schema`
 - Verified-by: `test:components/store/src/store/ledger_place/model_tests.rs::a_domain_without_generations_takes_no_other_along`
 - Verified-by: `test:components/store/src/store/ledger_place/model_tests.rs::a_purge_goes_through_after_the_move`
 - Verified-by: `test:components/store/src/store/ledger_place/model_tests.rs::a_purge_goes_through_after_a_choice`
 - Verified-by: `test:components/store/src/store/ledger_place/model_tests.rs::rows_stay_without_a_purge_and_with_an_actor`
+- Verified-by: `test:components/store/src/store/ledger_place/copies.rs::a_purged_session_leaves_every_file_and_each_file_has_an_end`
+
+##### The same choice for one session
+
+Some parts move with each session, not as a whole. The mark in the main Store and the row
+in the ledger are then those of the session, both with the generation of its last move.
+
+- If the two do not belong together, only this session is closed until a person chooses.
+  Every other session goes on, and so does the start. A person can always go on with one
+  side.
+- A session that is purged needs no choice. Its rows, its marks and its part of the files
+  in `before-choices` go by themselves.
+- A restored ledger asks once for each session that it had at that time. It does not ask
+  for one that moves later.
+- Every transaction on its rows in the ledger asks first whether this file is still the
+  one of the move, and not a copy that was put back. The code offers no other way to them,
+  and a check of the sources refuses one.
+- What either side has begun and not ended is held as uncertain after a choice. Nothing
+  sends it again.
+- Verified-by: `test:components/store/src/store/by_session/model_tests.rs::one_session_can_always_be_chosen`
+- Verified-by: `test:components/store/src/store/by_session/model_tests.rs::an_uncertain_delivery_stays_held_after_a_choice`
+- Verified-by: `test:components/store/src/store/by_session/model_tests.rs::both_files_agree_after_a_crash_and_offer_a_choice_after_a_restore`
+- Verified-by: `test:components/store/src/store/by_session/model_tests.rs::a_purge_goes_through_without_a_choice`
+- Verified-by: `test:components/store/src/store/by_session/model_tests.rs::a_session_with_open_work_does_not_move`
+- Verified-by: `test:components/store/src/store/by_session/model_tests.rs::a_host_that_was_restored_once_asks_only_for_what_had_moved`
+- Verified-by: `test:components/store/src/store/by_session/model_tests.rs::one_operation_asks_for_several_parts_while_a_move_waits`
+- Verified-by: `test:components/store/src/store/by_session/model_tests.rs::a_move_replaces_the_fence_of_another_release`
+- Verified-by: `test:components/store/src/store/by_session/model_tests.rs::an_older_copy_of_the_same_move_answers_no_reader`
+- Verified-by: `test:components/store/src/store/by_session/choice_tests.rs::every_part_reaches_its_rows_through_the_handle`
 
 ##### Who decides by a hold and commits in the main Store
 
