@@ -50,7 +50,7 @@ export function decodeCounts(raw: unknown): T_Counts | Refusal {
   if (!record(raw) || Object.keys(raw).length > 2) return refusal;
   const values: Record<string, T_Seq> = {};
   for (const key of Object.keys(raw)) {
-    if (Object.hasOwn(Object.prototype, key) || !key.isWellFormed() || [...key].length > 200) return refusal;
+    if (Object.hasOwn(Object.prototype, key) || !key.isWellFormed() || Array.from(key).length > 200) return refusal;
     const value = decodeSeq(raw[key]);
     if (value instanceof Refusal) return refusal;
     values[key] = value;
@@ -85,7 +85,7 @@ export function decodeEndTag(raw: unknown): T_EndTag | Refusal {
 export type T_Id = string & { readonly [brand]: "Example.Id" };
 
 export function isId(raw: unknown): raw is T_Id {
-  return typeof raw === "string" && raw.length > 0 && raw.length <= 6 && "ab".includes(raw.charAt(0)) && [...raw.slice(1)].every(c => "ab01".includes(c));
+  return typeof raw === "string" && raw.length > 0 && raw.length <= 6 && "ab".includes(raw.charAt(0)) && Array.from(raw.slice(1)).every(c => "ab01".includes(c));
 }
 export function makeId(raw: unknown): T_Id | Refusal {
   return isId(raw) ? raw : refusal;
@@ -98,7 +98,7 @@ export function decodeId(raw: unknown): T_Id | Refusal {
 export type T_Label = string & { readonly [brand]: "Example.Label" };
 
 export function isLabel(raw: unknown): raw is T_Label {
-  return typeof raw === "string" && raw.isWellFormed() && [...raw].length <= 4;
+  return typeof raw === "string" && raw.isWellFormed() && Array.from(raw).length <= 4;
 }
 export function makeLabel(raw: unknown): T_Label | Refusal {
   return isLabel(raw) ? raw : refusal;

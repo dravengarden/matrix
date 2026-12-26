@@ -1,8 +1,7 @@
 # First contract slice
 
 This directory is a development tool and a synthetic example. No host or Pack imports it.
-The actor report has no release authority. The root workspace and its lockfile stay
-unchanged for this slice.
+The root workspace and its lockfile stay unchanged for this slice.
 
 ## Reproduce
 
@@ -16,20 +15,16 @@ before adoption.
 bun contract/build.ts contract --check
 bun test ./contract/
 contract/node_modules/.bin/tsc -p contract/tsconfig.json
-bun contract/report.ts
 ```
 
 Omit `--check` to regenerate. A directory argument selects a directory containing
 `contract.tsp`. Compare the returned SHA-256 to the descriptor filename. Generation never
-deletes an older descriptor. The report runs the actor compiler and type-aware Oxlint,
-prints diagnostics and a summary, and leaves the exit status unchanged for findings.
-Zero actors means only the generated example was checked.
+deletes an older descriptor.
 
 The generator check covers the CLI, parser, IR and emitter. It uses strict TypeScript
 with declaration checking. Only that tool project omits exact optional property types
 because TypeSpec 1.9 declares `UnionVariant.node` with explicit undefined while
-`BaseType.node` omits it. The generated sample and actors use the full settings.
-The report runner and Bun tests run separately.
+`BaseType.node` omits it. Actor policy is owned by the separate SDK check.
 
 ## Closed subset
 
@@ -49,4 +44,4 @@ a bigint. Generated readonly declarations provide compile-time immutability.
 This slice has no compatibility comparison, cross-file imports, read-only evolution
 markers, encoders, Rust interpreter, Pack changes, production admission or host wiring.
 The tests use fixed examples. Differential fuzzing and stored Home validation remain
-later T1 work. Lint reports syntax and type violations, and is not a runtime sandbox.
+later T1 work.

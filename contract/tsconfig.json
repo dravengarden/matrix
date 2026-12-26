@@ -1,9 +1,36 @@
 {
-  "extends": "../actors/tsconfig.json",
   "compilerOptions": {
-    "types": ["node"],
+    "target": "ES2024",
+    "module": "Preserve",
+    "moduleResolution": "Bundler",
+    "lib": [
+      "ES2024"
+    ],
+    "types": [
+      "node"
+    ],
+    "noEmit": true,
+    "declaration": true,
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
     "exactOptionalPropertyTypes": false,
+    "noPropertyAccessFromIndexSignature": true,
+    "noImplicitOverride": true,
+    "noImplicitReturns": true,
+    "noFallthroughCasesInSwitch": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "allowUnreachableCode": false,
+    "noUncheckedSideEffectImports": true,
+    "verbatimModuleSyntax": true,
+    "isolatedModules": true,
+    "isolatedDeclarations": true,
+    "erasableSyntaxOnly": true,
+    "skipLibCheck": false,
     "allowImportingTsExtensions": true
   },
-  "include": ["build.ts"]
+  "include": [
+    "build.ts",
+    "contract.generated.ts"
+  ]
 }

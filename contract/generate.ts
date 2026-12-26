@@ -49,9 +49,9 @@ function guard(t: Shape): string | undefined {
     case "int":
       return `typeof raw === "number" && Number.isSafeInteger(raw) && raw >= ${t.min} && raw <= ${t.max}`;
     case "text":
-      return `typeof raw === "string" && raw.isWellFormed() && [...raw].length <= ${t.max}`;
+      return `typeof raw === "string" && raw.isWellFormed() && Array.from(raw).length <= ${t.max}`;
     case "token":
-      return `typeof raw === "string" && raw.length > 0 && raw.length <= ${t.max} && ${quote(t.first)}.includes(raw.charAt(0)) && [...raw.slice(1)].every(c => ${quote(t.rest)}.includes(c))`;
+      return `typeof raw === "string" && raw.length > 0 && raw.length <= ${t.max} && ${quote(t.first)}.includes(raw.charAt(0)) && Array.from(raw.slice(1)).every(c => ${quote(t.rest)}.includes(c))`;
     default:
       return undefined;
   }
@@ -116,7 +116,7 @@ function body(d: Descriptor, t: Shape, name: string): string {
       return `if (!record(raw) || Object.keys(raw).length > ${t.max}) return refusal;
   const values: Record<string, ${typeName(t.item)}> = {};
   for (const key of Object.keys(raw)) {
-    if (Object.hasOwn(Object.prototype, key) || !key.isWellFormed() || [...key].length > 200) return refusal;
+    if (Object.hasOwn(Object.prototype, key) || !key.isWellFormed() || Array.from(key).length > 200) return refusal;
     const value = ${decode(t.item)}(raw[key]);
     if (value instanceof Refusal) return refusal;
     values[key] = value;

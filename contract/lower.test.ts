@@ -1,5 +1,6 @@
 import { test } from "bun:test";
 import { assertEquals } from "../tools/test-assert.ts";
+import { build } from "./build.ts";
 import { lower } from "./lower.ts";
 import { generate } from "./generate.ts";
 
@@ -45,8 +46,8 @@ test("bound the longest path including shared references", () => {
   rejects(source + "model Contract {state:A23;}");
   lower("namespace Demo; " + source + "model Contract {state:A22;}");
   rejects(
-    "model Contract {state:A;} model A {" +
-      Array.from({ length: 257 }, (_, i) => "a" + i + ":A;").join("") +
+    "alias V = Bool; model Contract {state:A;} model A {" +
+      Array.from({ length: 257 }, (_, i) => "a" + i + ":V;").join("") +
       "}",
   );
 });
@@ -56,4 +57,16 @@ test("stable across declaration order and whitespace", () => {
   const b = lower("namespace Demo; model Contract { state: X; } alias X = Bool;");
   assertEquals(JSON.stringify(a), JSON.stringify(b));
   assertEquals(generate(a), generate(b));
+});
+
+test("the checked-in types and content-addressed descriptor are current", async () => {
+  await build(import.meta.dir, true);
+});
+
+test("bound names, nodes and bytes independently", () => {
+  const root = "alias V = Bool; model Contract {state:V;}";
+  rejects(root + Array.from({ length: 1023 }, (_, i) => "alias V" + i + " = V;").join(""));
+  const fields = Array.from({ length: 256 }, (_, i) => "a" + i + ":V;").join("");
+  rejects(root + Array.from({ length: 32 }, (_, i) => "model A" + i + "{" + fields + "}").join(""));
+  rejects(root + " ".repeat(262144));
 });
