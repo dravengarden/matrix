@@ -414,8 +414,7 @@ the ledger to the main Store in two steps would need a record on both sides for 
 session that nobody uses afterwards. Once new sessions are actors, the rows move
 like drafts between two actors. Until the session is back, the Hub refuses to
 start the new agent, to move the queue in either direction and to take a handoff
-back, before it makes or changes anything. An advance of the agent
-(`reserve_agent_advance`) is refused at its beginning too. An import therefore refuses a session
+back, before it makes or changes anything. An import therefore refuses a session
 whose first message still waits for its new agent.
 
 **Clicks in widgets.** A click in a widget of an actor's session is one prompt to
@@ -1371,23 +1370,17 @@ leaves for the worker that is replaced: once the reload has begun, the Hub refus
 what the actor offers (`begin_actor_prompt`). Tests for both kinds of session:
 `a_live_worker_is_replaced_after_its_turn_and_the_queue_goes_to_the_new_one`,
 `an_update_waits_for_a_prompt_and_its_turn_and_repeats_neither` and
-`a_session_without_a_worker_only_gets_a_new_binding`. An
-advance to another agent is refused for such a session (`reserve_agent_advance`), before
-anything is reserved.
+`a_session_without_a_worker_only_gets_a_new_binding`.
 
-**Before the Hub is deleted: agent advances.** No client, API, command line or job can
-start one. Only tests begin an advance (`AgentAdvanceAction::Begin`); the product only
-resumes one at its start (`recover_session_agent_advances`). On 24 December 2026 the table
-`session_agent_advances` of the live main Store had no row at all, so none is unfinished.
-The refusal therefore holds up no move of a session. Before Stage 11 deletes the Hub, one of
-two things happens. A way through the Hub is not built.
+**Agent advances.** The Controller driver and its recovery loop are retired.
+Only test builds can plan an advance. No client, plugin, CLI or job could
+start one. The only production caller resumed pending rows at startup, and the
+read-only count on 26 December 2026 found zero rows. Restore holds only the affected
+sessions and shows the reason. Existing holds and actor ownership are preserved.
+The Machine protocol, historical readers, execution
+recovery handoff and maintenance reservations stay.
 
-1. Preferred: they are removed as unused, together with the recovery at the start, the
-   reservations of the Hub, the driver and the checks for a pending advance. The count is
-   taken again right before; it must still be 0. The gate and the reservation for
-   maintenance stay: they also serve imports, deletion and recovery. The Machine protocol is
-   pinned, so its commands go in a change of their own.
-2. If a release is to start advances, they first get a path of the actor.
+- Verified-by: `test:components/server-runtime/src/server/startup_restore.rs::unfinished_legacy_advance_holds_only_its_session`
 
 **Back for a command** (`session_actor/returning.rs`). A draft that goes between a
 session with an actor and one of the Hub's is written to `session_waiting_moves:<session>`
@@ -2684,7 +2677,7 @@ A direct write after the move would only reach the rows left behind. A test name
 the files that may contain such SQL.
 
 - Verified-by: `test:components/store/src/store/preferences/sequence.rs::the_answers_of_the_sql_tables_are_unchanged`
-- Verified-by: `test:components/store/src/store/preferences/source.rs::only_these_files_name_the_preference_tables`
+- Verified-by: `test:tools/source-scans/preferences.rs::only_these_files_name_the_preference_tables`
 - Verified-by: `test:components/server-runtime/src/server/principal/tests.rs::the_actor_answers_like_the_tables_over_random_changes`
 - Verified-by: `test:components/server-runtime/src/server/principal/tests.rs::each_preference_decides_the_same_and_closes_when_unreadable`
 - Verified-by: `test:components/server-runtime/src/server/principal/tests.rs::supervisor_choices_are_the_same_in_both_places`
@@ -3237,7 +3230,7 @@ moves at once. Nothing of the session itself moves: no transcript, prompt,
 queue, launch or account. Neither move sends anything to a Machine. Trash of a
 Claude session sends the same single stop to its idle worker as today.
 
-- Verified-by: `test:components/store/src/store/library.rs::only_these_files_name_the_stored_orders`
+- Verified-by: `test:tools/source-scans/library.rs::only_these_files_name_the_stored_orders`
 - Verified-by: `test:components/server-runtime/src/server/library/tests.rs::both_places_give_the_same_sidebar_over_random_changes_and_restarts`
 - Verified-by: `test:components/server-runtime/src/server/library/tests.rs::nothing_moves_before_older_releases_are_refused`
 - Verified-by: `test:components/server-runtime/src/server/library/tests.rs::a_killed_move_leaves_the_orders_in_exactly_one_place`
@@ -3641,7 +3634,7 @@ as unavailable. Without the ledger every method is refused: the rows that a move
 leaves behind never answer.
 
 - Verified-by: `test:components/store/src/store/session_pinned_docs/sequence.rs::the_answers_of_the_pinned_documents_are_unchanged`
-- Verified-by: `test:components/store/src/store/session_pinned_docs/sequence.rs::only_these_files_name_the_tables_of_the_pinned_documents`
+- Verified-by: `test:tools/source-scans/session_pinned_docs.rs::only_these_files_name_the_tables_of_the_pinned_documents`
 - Verified-by: `test:components/server-runtime/src/server/principal/tests/pins.rs::the_recorded_answers_of_the_pinned_documents_come_from_the_ledger_too`
 - Verified-by: `test:components/server-runtime/src/server/principal/tests/pins.rs::a_move_and_the_way_back_change_no_answer_about_pinned_documents`
 - Verified-by: `test:components/server-runtime/src/server/principal/tests/pins.rs::pins_at_the_same_time_do_not_pass_the_limit`
@@ -4275,6 +4268,13 @@ It gets two parts:
 
 - Verified-by: `test:components/store/src/transcript/tests/deletes.rs::the_store_knows_which_turns_of_moved_sessions_lack_their_facts`
 - Verified-by: `test:components/server/src/model_audit_tests.rs::cache_facts_are_a_number_unknown_or_refused`
+
+With `--controller` and `--home`, the rollover report and periodic audit
+ask `model-audit moved-events` for the transcript fields used in their queries.
+The reports replace all rows of each listed session in a temporary view, even
+when its transcript is empty. Session IDs stay local to the join. The periodic
+audit also asks `model-audit usage` for gateway measurements. An unsettled move
+or mismatched generation makes usage unavailable.
 
 #### Before Stage 9: what Stages 6 to 8 break
 
@@ -5962,7 +5962,8 @@ in the ledger are then those of the session, both with the generation of its las
 - A restored ledger asks once for each session that it had at that time. It does not ask
   for one that moves later.
 - Every transaction on its rows in the ledger asks first whether this file is still the
-  one of the move, and not a copy that was put back.
+  one of the move, and not a copy that was put back. The code offers no other way to them,
+  and a check of the sources refuses one.
 - What either side has begun and not ended is held as uncertain after a choice. Nothing
   sends it again.
 - Verified-by: `test:components/store/src/store/by_session/model_tests.rs::one_session_can_always_be_chosen`
@@ -5974,6 +5975,7 @@ in the ledger are then those of the session, both with the generation of its las
 - Verified-by: `test:components/store/src/store/by_session/model_tests.rs::one_operation_asks_for_several_parts_while_a_move_waits`
 - Verified-by: `test:components/store/src/store/by_session/model_tests.rs::a_move_replaces_the_fence_of_another_release`
 - Verified-by: `test:components/store/src/store/by_session/model_tests.rs::an_older_copy_of_the_same_move_answers_no_reader`
+- Verified-by: `test:components/store/src/store/by_session/choice_tests.rs::every_part_reaches_its_rows_through_the_handle`
 
 ##### Who decides by a hold and commits in the main Store
 

@@ -37,12 +37,11 @@ fn floor(dir: &Path, reader: u32) -> PathBuf {
 }
 
 impl Host {
-    async fn new(url: Option<&str>) -> Self {
+    async fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("home")).unwrap();
         floor(dir.path(), ledger_format::EXPERIMENTS);
-        let file = format!("sqlite://{}/main.sqlite?mode=rwc", dir.path().display());
-        let url = url.unwrap_or(&file).to_owned();
+        let url = format!("sqlite://{}/main.sqlite?mode=rwc", dir.path().display());
         let store = Store::connect(&url, dir.path().join("artifacts"))
             .await
             .unwrap();
@@ -455,8 +454,9 @@ impl Step {
 /// The same changes get the same answers in the main Store, in the ledger,
 /// after a restart in each, and back in the main Store. A move changes no
 /// answer at all.
-async fn both_places(url: Option<&str>) {
-    let (mut moved, stays) = (Host::new(url).await, Host::new(None).await);
+#[tokio::test]
+async fn both_places_give_the_same_answers() {
+    let (mut moved, stays) = (Host::new().await, Host::new().await);
     let ledger = moved.ledger();
     let mut numbers = Numbers(13);
     let (mut sessions, mut number) = (0, 0);
@@ -530,11 +530,6 @@ async fn both_places(url: Option<&str>) {
     assert!(missing.is_empty(), "never {missing:?}:\n{seen}");
 }
 
-#[tokio::test]
-async fn both_places_give_the_same_answers() {
-    both_places(None).await;
-}
-
 async fn started(host: &Host) -> String {
     super::tests::start_experiment_for_test(&host.store, OWNER, &spec(0, 0), "first").await
 }
@@ -549,7 +544,7 @@ async fn halt(host: &Host, id: &str) {
 /// is still fenced, and stays so after the experiment is cleared.
 #[tokio::test]
 async fn a_stop_reaches_a_session_that_did_not_see_it() {
-    let host = Host::new(None).await;
+    let host = Host::new().await;
     let (store, ledger) = (&host.store, host.ledger());
     let id = started(&host).await;
     host.move_there(&ledger).await.unwrap();
@@ -609,7 +604,7 @@ async fn a_stop_reaches_a_session_that_did_not_see_it() {
 /// so does a running experiment.
 #[tokio::test]
 async fn nothing_moves_before_the_host_allows_it_or_while_an_experiment_runs() {
-    let host = Host::new(None).await;
+    let host = Host::new().await;
     let ledger = host.ledger();
     let path = floor(host.dir.path(), ledger_format::EXPERIMENTS - 1);
     let refused = host
@@ -643,7 +638,7 @@ async fn a_move_that_fails_leaves_one_place() {
         ("before the ledger commit", false),
         ("after the ledger commit", true),
     ] {
-        let host = Host::new(None).await;
+        let host = Host::new().await;
         let ledger = host.ledger();
         let id = started(&host).await;
         host.insert("sess-0").await;
@@ -677,7 +672,7 @@ async fn a_move_that_fails_leaves_one_place() {
 #[tokio::test]
 async fn definitions_that_moved_and_are_not_readable_are_lost() {
     for damage in ["missing", "damaged", "no home"] {
-        let mut host = Host::new(None).await;
+        let mut host = Host::new().await;
         let ledger = host.ledger();
         let id = started(&host).await;
         assert_eq!(host.insert("sess-0").await.len(), 1);
@@ -717,7 +712,7 @@ async fn definitions_that_moved_and_are_not_readable_are_lost() {
 /// same process finds the definitions once the ledger can be read.
 #[tokio::test]
 async fn a_ledger_that_can_be_read_again_needs_no_restart() {
-    let mut host = Host::new(None).await;
+    let mut host = Host::new().await;
     let ledger = host.ledger();
     let id = started(&host).await;
     host.insert("sess-0").await;
@@ -761,11 +756,7 @@ async fn a_ledger_that_can_be_read_again_needs_no_restart() {
 /// experiments with him, or none.
 #[tokio::test]
 async fn deleting_a_user_deletes_his_experiments_in_the_ledger() {
-    deletion_of_a_user(None).await;
-}
-
-async fn deletion_of_a_user(url: Option<&str>) {
-    let mut host = Host::new(url).await;
+    let mut host = Host::new().await;
     let ledger = host.ledger();
     for (at, point) in [
         "none",

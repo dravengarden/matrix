@@ -315,9 +315,7 @@ mod tests {
         let url = format!("sqlite://{}?mode=rwc", db.display());
         let store = Store::connect(&url, dir.path().join("artifacts")).await?;
         store.migrate().await?;
-        let StorageBackend::Sqlite(sqlite) = &store.backend else {
-            panic!("expected SQLite backend");
-        };
+        let sqlite = store.sqlite();
         let plan: Vec<(i64, i64, i64, String)> =
             sql::query_as("EXPLAIN QUERY PLAN SELECT count(*) FROM events")
                 .fetch_all(&sqlite.pool)
@@ -393,9 +391,7 @@ mod tests {
         store.insert_session(&s1).await?;
         store.insert_session(&s2).await?;
 
-        let StorageBackend::Sqlite(sqlite) = &store.backend else {
-            panic!("expected SQLite backend");
-        };
+        let sqlite = store.sqlite();
         let s2_updated_before: i64 =
             sql::query_scalar("SELECT updated_at_ms FROM sessions WHERE id = 'sess-2'")
                 .fetch_one(&sqlite.pool)

@@ -148,9 +148,7 @@ function sample() {
       .split(" ")
       .map((n) => "==> " + n + " (serial)"),
     ...["gate-audits", "test-rust-clock"].map((n) => "==> " + n + " (background, exit 0)"),
-    ...["code-adapter", "test-postgres", "logs-conformance"].map(
-      (n) => "==> " + n + " (post, exit 0)",
-    ),
+    ...["code-adapter", "logs-conformance"].map((n) => "==> " + n + " (post, exit 0)"),
     "(pass) button [0.12ms]",
     " 1 pass",
     "✔ session (0.25ms)",

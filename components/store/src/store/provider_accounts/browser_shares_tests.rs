@@ -37,14 +37,8 @@ async fn seed_cards(store: &Store) {
     registry.accounts = with_cards(std::mem::take(&mut registry.accounts));
     registry.revision += 1;
     let value = serde_json::to_string(&registry).unwrap();
-    macro_rules! write { ($db:expr) => {{
-        sql::query("INSERT INTO provider_account_registries (owner_user_id,revision,value) VALUES ($1,$2,$3) ON CONFLICT (owner_user_id) DO UPDATE SET revision=excluded.revision,value=excluded.value")
-            .bind(OWNER).bind(registry.revision).bind(&value).execute(&$db.pool).await.unwrap();
-    }}; }
-    match &store.backend {
-        StorageBackend::Postgres(db) => write!(db),
-        StorageBackend::Sqlite(db) => write!(db),
-    }
+    sql::query("INSERT INTO provider_account_registries (owner_user_id,revision,value) VALUES ($1,$2,$3) ON CONFLICT (owner_user_id) DO UPDATE SET revision=excluded.revision,value=excluded.value")
+        .bind(OWNER).bind(registry.revision).bind(&value).execute(&store.sqlite().pool).await.unwrap();
 }
 
 fn named(provider: &str, label: &str) -> Account {
@@ -499,9 +493,7 @@ async fn registry_writer_and_family_rule(store: &Store) {
 async fn the_family_rule_is_also_a_table_constraint() {
     let dir = tempfile::tempdir().unwrap();
     let store = sqlite_store(&dir).await;
-    let StorageBackend::Sqlite(db) = &store.backend else {
-        panic!("sqlite")
-    };
+    let db = store.sqlite();
     let insert = |member: &str, share: &str, family: &str| {
         sql::query("INSERT INTO provider_browser_share_members (owner_user_id,member,share_id,family) VALUES ($1,$2,$3,$4)")
             .bind(OWNER).bind(member.to_owned()).bind(share.to_owned()).bind(family.to_owned())
@@ -1313,9 +1305,7 @@ async fn an_unreadable_binding_is_kept_and_blocks_its_family_until_a_confirmed_r
     .await
     .browser_share_id
     .unwrap();
-    let StorageBackend::Sqlite(db) = &store.backend else {
-        panic!("sqlite")
-    };
+    let db = store.sqlite();
     sql::query("INSERT INTO provider_browser_share_bindings (owner_user_id,share_id,family,member) VALUES ($1,$2,$3,$4)")
         .bind(OWNER).bind(&share).bind("anthropic").bind("account:garbled")
         .execute(&db.pool).await.unwrap();
@@ -1388,9 +1378,7 @@ async fn the_retirement_cleanup_drops_card_members_and_keeps_their_bindings() {
     applied(&store, "retired-pika", join(card("openai"), &share)).await;
     let revision = store.browser_shares(OWNER).await.unwrap().shares[0].revision;
     let registry = store.provider_accounts(OWNER).await.unwrap().revision;
-    let StorageBackend::Sqlite(db) = &store.backend else {
-        panic!("sqlite")
-    };
+    let db = store.sqlite();
     // What a Controller before the retirement wrote for Claude · Lynx.
     for (table, columns, values) in [
         (
@@ -1468,9 +1456,7 @@ async fn the_retirement_cleanup_drops_card_members_and_keeps_their_bindings() {
 /// value, is idempotent, and removes a card member a rolled-back Controller
 /// wrote again on the next start (`SQLx` skips the recorded migrations).
 async fn rerun_cleanup(store: &Store, share: &str, (registry, revision): (i64, i64)) {
-    let StorageBackend::Sqlite(db) = &store.backend else {
-        panic!("sqlite")
-    };
+    let db = store.sqlite();
     let stored: (i64, String) = sql::query_as(
         "SELECT revision,value FROM provider_account_registries WHERE owner_user_id=$1",
     )
@@ -1565,9 +1551,7 @@ async fn a_failed_reset_cancellation_keeps_the_schedule_and_tries_every_lane() {
             .await
             .unwrap();
     }
-    let StorageBackend::Sqlite(db) = &store.backend else {
-        panic!("sqlite")
-    };
+    let db = store.sqlite();
     // The audit cannot be written: no deletion may commit without it.
     sql::query("DROP TABLE provider_action_logs")
         .execute(&db.pool)
@@ -1604,9 +1588,7 @@ async fn an_unenrolled_placeholder_machine_is_no_credential_recipient() {
 async fn only_live_sessions_on_a_retired_card_default_block_admission() {
     let dir = tempfile::tempdir().unwrap();
     let store = sqlite_store(&dir).await;
-    let StorageBackend::Sqlite(db) = &store.backend else {
-        panic!("sqlite")
-    };
+    let db = store.sqlite();
     for (id, provider, account, status) in [
         ("live-card", "codex", "default", "running"),
         ("busy-card", "claude-code", "default", "busy"),
@@ -1633,9 +1615,7 @@ async fn only_live_sessions_on_a_retired_card_default_block_admission() {
 async fn retirement_settles_only_rejected_enrolled_intake_registrations() {
     let dir = tempfile::tempdir().unwrap();
     let store = sqlite_store(&dir).await;
-    let StorageBackend::Sqlite(db) = &store.backend else {
-        panic!("sqlite")
-    };
+    let db = store.sqlite();
     for (id, origin, system, status, next_seq) in [
         ("intake", "api", true, "starting", 0),
         ("ordinary", "api", false, "starting", 0),
