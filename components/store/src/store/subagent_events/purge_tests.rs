@@ -140,12 +140,3 @@ async fn check(url: &str) {
 async fn sqlite_one_entry_per_child_answers_the_purge() {
     check("sqlite::memory:").await;
 }
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_one_entry_per_child_answers_the_purge() {
-    let (_, url) = std::env::vars()
-        .find(|(key, _)| key.ends_with("_TEST_POSTGRES_URL"))
-        .expect("the PostgreSQL gate names an isolated empty database");
-    check(&url).await;
-}

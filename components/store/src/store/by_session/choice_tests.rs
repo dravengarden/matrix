@@ -168,9 +168,9 @@ pub(in crate::store) async fn a_session_can_always_be_chosen<D: SessionDomain>(c
     let doubts = store.recover_sessions::<D>().await.unwrap();
     for (session, name, mark, row, keep, kill) in made {
         let agrees = match (mark, row) {
-            ("", Row::None | Row::Step("begun" | "main")) => Some(Side::Main),
-            ("moving:own", Row::Step("begun")) => Some(Side::Main),
-            ("returning:own", Row::Step("main")) => Some(Side::Main),
+            ("", Row::None | Row::Step("begun" | "main"))
+            | ("moving:own", Row::Step("begun"))
+            | ("returning:own", Row::Step("main")) => Some(Side::Main),
             ("moving:own" | "home:own" | "returning:own", Row::Step("home")) => Some(Side::Home),
             _ => None,
         };

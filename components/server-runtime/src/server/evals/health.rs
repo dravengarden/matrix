@@ -245,7 +245,7 @@ mod tests {
     #[test]
     fn evals_health_projects_bounded_diagnostics_without_cursors() {
         let counts = EvalHealthCounts {
-            backend: "postgres",
+            backend: "sqlite",
             rows: 12,
             lanes: [(3, 1), (1, 0)]
                 .map(|(emitted, dropped)| EvalLaneCounts {
@@ -281,7 +281,7 @@ mod tests {
                 "schema": "matrix.evals.health/v1",
                 "resolved_query": {},
                 "mode": "monitor",
-                "ledger": {"backend":"postgres","rows":12,"bytes":null},
+                "ledger": {"backend":"sqlite","rows":12,"bytes":null},
                 "capture": {"emitted_total":5,"dropped_total":2,"emitted_24h":4,"dropped_24h":1},
                 "projectors": [{"family":"turn","cursor_age_ms":1,"rows_projected":3,"last_error_code":"source_decode"}],
                 "facts_24h": [{"family":"turn","rows":7}],

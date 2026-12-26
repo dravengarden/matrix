@@ -359,9 +359,11 @@ async fn fence<D: SessionDomain>(db: &mut sqlx::SqliteConnection) -> Result<()> 
     Ok(())
 }
 
-fn step(_point: &str) -> Result<()> {
+fn step(point: &str) -> Result<()> {
     #[cfg(any(test, feature = "test-support"))]
-    faults::hit(_point)?;
+    faults::hit(point)?;
+    #[cfg(not(any(test, feature = "test-support")))]
+    let _ = point;
     Ok(())
 }
 
@@ -525,7 +527,7 @@ impl Store {
                 }
             }
             Side::Home => {
-                let generation = there.map(|there| there.generation).unwrap_or_default();
+                let generation = there.map_or_default(|there| there.generation);
                 let known = format!("{HOME}:{generation}");
                 if mark.as_deref() != Some(&*known) {
                     self.change_mark::<D>(session, Some(&known)).await?;
@@ -618,9 +620,9 @@ impl Store {
         step("before the ledger commit")?;
         let (of, own) = (session.to_owned(), generation.clone());
         let take = move |tx: &CoreTx<'_, D>| {
-            let begun = there(tx, D::NAME, &of)?;
-            let begun = begun.is_some_and(|row| row.step == "begun" && row.generation == own);
-            ensure!(begun, "another move");
+            let row = there(tx, D::NAME, &of)?;
+            let own_move = row.is_some_and(|row| row.step == "begun" && row.generation == own);
+            ensure!(own_move, "another move");
             D::write(tx, &of, &rows)?;
             ensure!(D::read(tx, &of)? == rows, "the imported {} differ", D::NAME);
             put(tx, &of, HOME, &own)

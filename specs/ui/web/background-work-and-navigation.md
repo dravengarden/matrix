@@ -88,6 +88,12 @@ broadcast it; cutting a root's own parent link preserves its subtree.
 Hoist orphaned/cyclic or separately explicitly filed children to their
 own row; an unplaced descendant follows its root's folder.
 
+Inside a session, `matrix session new` uses the authenticated caller as
+creator unless `--top-level` selects ordinary product creation. The owner
+may use `matrix session attach CHILD PARENT` for independent same-owner
+roots. That preference takes precedence over folder placement until
+Detach and never conveys creator rights, watches or Trash membership.
+
 One visual depth; collapsed by default, expanded parent IDs device-local
 (`cowboy:session-children:expanded`), auto-expand when a selected child
 opens and always include it past the cap. Order by live work/actionable

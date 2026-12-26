@@ -171,12 +171,4 @@ mod tests {
         );
         assert_pin_contract(&url).await;
     }
-
-    #[tokio::test]
-    #[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-    async fn postgres_session_active_spec_contract() {
-        let url = std::env::var("COWBOY_TEST_POSTGRES_URL")
-            .expect("COWBOY_TEST_POSTGRES_URL must name an isolated empty database");
-        assert_pin_contract(&url).await;
-    }
 }

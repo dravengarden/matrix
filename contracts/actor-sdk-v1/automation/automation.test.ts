@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { buildAutomationPack, packPath } from "../../../tools/build-automation-pack.ts";
+import { rebuild } from "../../../tools/pack-gate/pinned.ts";
 import type { EffectIntent, Json } from "../types.ts";
 import { proposeAutomation } from "./automation.ts";
 import type { AutomationInput } from "./input.ts";
@@ -71,16 +70,18 @@ class Host {
       this.now,
     );
     this.version += 1;
-    this.state = next.state as AutomationState;
+    if (next.state === undefined || !("automation" in next.state))
+      throw new Error("no automation state");
+    this.state = next.state;
     this.effects = next.effects;
     this.wakes = next.wakes.map((wake) => wake.atMs);
     const result = this.state.results.find((other) => other.op === op);
-    if (result?.error) throw new Error(result.error);
+    if (result?.error != null && result.error !== "") throw new Error(result.error);
     return result?.value ?? null;
   }
 
   get auto(): Automation {
-    if (!this.state) throw new Error("no state");
+    if (this.state === null) throw new Error("no state");
     return this.state.automation;
   }
 
@@ -480,12 +481,14 @@ test("old runs are forgotten, those nobody has seen last", () => {
 
 test("an import never replaces an actor's own state", () => {
   const host = approved();
-  const imported = structuredClone(host.state) as AutomationState;
+  if (host.state === null) throw new Error("no state");
+  const imported = structuredClone(host.state);
   host.slot();
   host.run({ type: "import", state: imported });
   expect(host.state?.runs).toHaveLength(1);
 });
 
 test("the checked-in Pack matches its source", async () => {
-  expect(readFileSync(packPath, "utf8")).toBe(await buildAutomationPack());
+  const { artifact, pinned } = await rebuild(import.meta.dir);
+  expect(artifact).toBe(pinned);
 });

@@ -56,7 +56,7 @@ doesn't pay the spawn + handshake cost.
 When systemd restarts `cowboy.service`, detached worker units remain alive.
 Recovery rests on four facts:
 
-1. **Transcripts are durable** (PostgreSQL or SQLite) → history survives a
+1. **Transcripts are durable** (SQLite) → history survives a
    controller restart.
 2. **Worker snapshots are authoritative** for whether a persisted Busy turn
    survived; restore does not falsely mark that turn Interrupted.

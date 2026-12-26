@@ -1,0 +1,7 @@
+name = "pack-example"
+language = "typescript"
+prefix = "example:"
+spec = "chg-swqe90"
+capabilities = ["read"]
+receives = []
+hot_update = false

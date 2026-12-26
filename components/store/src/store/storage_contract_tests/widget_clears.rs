@@ -1,10 +1,9 @@
 //! Contract tests for widget Clear generation ordering and live-widget
 //! artifact rooting (SQLite and PostgreSQL).
+use super::super::Store;
 use super::super::session_widgets::order::OrderedWidgetWrite;
 use super::super::session_widgets::{PublishOutcome, UpdateOutcome, WidgetWrite, WriteExtras};
-use super::super::{StorageBackend, Store};
 use super::{session, test_support};
-use crate::store::observed_sql as sql;
 use serde_json::{Value, json};
 
 fn sample_document(version: i64) -> Value {
@@ -108,12 +107,6 @@ async fn sqlite_writes_admitted_before_clear_are_refused() {
     writes_admitted_before_clear_are_refused(&test_support::sqlite().await.store).await;
 }
 
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_writes_admitted_before_clear_are_refused() {
-    writes_admitted_before_clear_are_refused(&test_support::postgres().await.store).await;
-}
-
 /// A recorded send is deliverable only under an admission of the current
 /// generation and while it was recorded in that generation: after a Clear a
 /// retried send answers from its record and queues nothing into the new
@@ -202,105 +195,6 @@ async fn sqlite_recorded_sends_of_cleared_widgets_are_not_deliverable() {
         .await;
 }
 
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_recorded_sends_of_cleared_widgets_are_not_deliverable() {
-    recorded_sends_of_cleared_widgets_are_not_deliverable(&test_support::postgres().await.store)
-        .await;
-}
-
-/// Waits until `count` backends of this database wait on a lock.
-async fn lock_waiters(pool: &sqlx::PgPool, count: i64) {
-    for _ in 0..500 {
-        let (waiting,): (i64,) = sql::query_as(
-            "SELECT COUNT(*) FROM pg_stat_activity \
-             WHERE datname = current_database() AND wait_event_type = 'Lock'",
-        )
-        .fetch_one(pool)
-        .await
-        .unwrap();
-        if waiting >= count {
-            return;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-    panic!("{count} lock waiters never appeared");
-}
-
-/// Publish and Clear take the session row before the generation row, so
-/// neither can hold one while waiting for the other. A third connection
-/// holds the session row until Clear and then a publish queue behind it;
-/// the old order (generation row first, then the session row through the
-/// widget insert's foreign key) deadlocked here: the publish held the
-/// generation row Clear's bump needed while waiting for the session row
-/// Clear held.
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_publish_and_clear_never_deadlock() {
-    let fixture = test_support::postgres().await;
-    let store = &fixture.store;
-    let StorageBackend::Postgres(db) = &store.backend else {
-        panic!("postgres fixture")
-    };
-    let id = "widget-lock-order";
-    store.insert_session(&session(id)).await.unwrap();
-    // The generation row exists, as it does after any earlier widget write.
-    assert!(matches!(
-        store
-            .publish_session_widget(
-                &now(store, id).await,
-                "first",
-                &sample_document(1),
-                1,
-                WriteExtras::default()
-            )
-            .await
-            .unwrap(),
-        PublishOutcome::Committed(_)
-    ));
-    let admitted = store.admit_widget_write(id).await.unwrap();
-    let mut gate = sql::begin(&db.pool).await.unwrap();
-    sql::query("SELECT id FROM sessions WHERE id = $1 FOR UPDATE")
-        .bind(id)
-        .execute(&mut *gate)
-        .await
-        .unwrap();
-    let clear = tokio::spawn({
-        let store = store.clone();
-        async move { store.clear_events(id, 0).await }
-    });
-    lock_waiters(&db.pool, 1).await;
-    let publish = tokio::spawn({
-        let store = store.clone();
-        async move {
-            let write = store.order_widget_write(&admitted).await;
-            store
-                .publish_session_widget(
-                    &write,
-                    "second",
-                    &sample_document(1),
-                    2,
-                    WriteExtras::default(),
-                )
-                .await
-        }
-    });
-    lock_waiters(&db.pool, 2).await;
-    sql::commit(gate).await.unwrap();
-    let cleared = tokio::time::timeout(std::time::Duration::from_secs(20), clear)
-        .await
-        .expect("Clear finished")
-        .unwrap();
-    let published = tokio::time::timeout(std::time::Duration::from_secs(20), publish)
-        .await
-        .expect("publish finished")
-        .unwrap();
-    cleared.expect("Clear committed without a deadlock");
-    // Clear queued first, so the publish admitted before it is refused.
-    assert_eq!(published.unwrap(), PublishOutcome::Cleared);
-    assert!(store.session_widget(id, "second").await.unwrap().is_none());
-}
-
 /// A live widget's document is a collector root: an image (or HTML poster)
 /// named only by its widget row, its notice lost or pruned, survives the
 /// collector; one named only by a cleared widget is collected.
@@ -353,12 +247,6 @@ async fn live_widget_documents_root_their_artifacts(store: &Store) {
 #[tokio::test]
 async fn sqlite_live_widget_documents_root_their_artifacts() {
     live_widget_documents_root_their_artifacts(&test_support::sqlite().await.store).await;
-}
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_live_widget_documents_root_their_artifacts() {
-    live_widget_documents_root_their_artifacts(&test_support::postgres().await.store).await;
 }
 
 /// A live widget whose document PostgreSQL's JSON types would refuse (an
@@ -416,12 +304,5 @@ async fn a_widget_the_database_cannot_cast_never_stops_collection(store: &Store)
 #[tokio::test]
 async fn sqlite_a_widget_the_database_cannot_cast_never_stops_collection() {
     a_widget_the_database_cannot_cast_never_stops_collection(&test_support::sqlite().await.store)
-        .await;
-}
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_a_widget_the_database_cannot_cast_never_stops_collection() {
-    a_widget_the_database_cannot_cast_never_stops_collection(&test_support::postgres().await.store)
         .await;
 }
