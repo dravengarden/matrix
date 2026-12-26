@@ -245,8 +245,14 @@ async fn a_choice_keeps_only_safe_logout_evidence_in_every_file() {
         assert_private_copies(&p.home, &completed, &completed);
         let record = read(&p.store).await.unwrap();
         let target = &record.logout("account").unwrap()["targets"][0];
-        assert!(target["recipient_fingerprint"] == "private-fingerprint");
-        assert!(target["login_request_id"] == "private-request");
+        assert!(matches!(
+            target["recipient_fingerprint"].as_str(),
+            Some("private-fingerprint")
+        ));
+        assert!(matches!(
+            target["login_request_id"].as_str(),
+            Some("private-request")
+        ));
     }
 }
 
@@ -362,7 +368,7 @@ fn only_completed_records_can_follow_the_newest_revision() {
     for state in ["failed", "cancelled", "signed_out"] {
         let earlier = logout(1, "m2", state);
         for (a, b) in [(&earlier, &done), (&done, &earlier)] {
-            assert!(joined(a, b).unwrap() == done);
+            assert!(joined(a, b).unwrap().eq(&done));
         }
     }
 }

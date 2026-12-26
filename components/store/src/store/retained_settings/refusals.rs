@@ -73,7 +73,7 @@ async fn registry_logout_either_side_blocks_both_choices() -> Result<()> {
                     error.to_string().as_str(),
                     "logout unresolved" | "logout evidence unavailable"
                 ));
-                assert!(doubt(&p.store).await?.unwrap() == shown);
+                assert!(doubt(&p.store).await?.unwrap().eq(&shown));
             }
             assert!(!p.home.join("before-choices").exists());
         }
@@ -98,8 +98,8 @@ async fn registry_logout_either_side_blocks_return_without_replacing_rows() -> R
                 error.to_string().as_str(),
                 "logout unresolved" | "logout evidence unavailable"
             ));
-            assert!(Tables::read_main(&p.store).await? == before);
-            assert!(snapshot(&p.store).await? == there);
+            assert!(Tables::read_main(&p.store).await?.eq(&before));
+            assert!(snapshot(&p.store).await?.eq(&there));
             assert_eq!(p.locate().await?, DomainPlace::Home);
             assert!(!p.home.join("before-choices").exists());
         }

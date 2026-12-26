@@ -28,7 +28,7 @@ async fn registry_route_requires_the_matching_committed_receipt() -> Result<()> 
         let locator = intent.commitment()?;
         assert!(grant_route(tx, &locator)?.is_none());
         request("g").resolve_grant(tx, &intent, Some(1))?;
-        assert!(grant_route(tx, &locator)? == Some((OWNER.into(), "g".into())));
+        assert_eq!(grant_route(tx, &locator)?, Some((OWNER.into(), "g".into())));
         tx.execute(
             "UPDATE core_account_registry_provider_account_grants SET value=?",
             [PREPARED],
@@ -83,7 +83,12 @@ fn check_renewal(tx: &Tx<'_>) -> Result<()> {
     put(&raw)?;
     assert!(login.record(tx, &observation)?);
     assert!(!login.record(tx, &observation)?);
-    assert!(login.renewal(tx)?.as_ref() == Some(&observation));
+    assert!(
+        login
+            .renewal(tx)?
+            .as_ref()
+            .is_some_and(|r| r == &observation)
+    );
     assert!(login.clear(tx, 2, 25).is_err());
     assert!(!login.clear(tx, 1, 21)?);
     assert!(login.clear(tx, 1, 25)?);
