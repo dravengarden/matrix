@@ -6780,6 +6780,10 @@ the queue with a reason. A possible send without a receipt is shown as unknown
 and waits for the user. After a revocation has been confirmed, no send with the
 old account generation can start.
 
+The direct sender records prompt deliveries under provisional ledger format
+`PROMPT_SENDS` (1039). It stays out of `WRITES` until a release enables it.
+
+- Verified-by: `test:components/store/src/ledger_format_tests.rs::prompt_sends_stay_provisional`
 - Verified-by: manual:Cut the Machine link before the send, after it and before the receipt, and revoke the account at the same points. Check that no second prompt and no late prompt is sent.
 
 ### ADDED req-hs7a04: Work across sessions has one deciding commit
