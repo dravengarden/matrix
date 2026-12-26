@@ -1,6 +1,7 @@
 use super::super::tests::{OWNER, fixture, mutate};
 use super::*;
-use crate::store::provider_accounts::Change;
+use crate::store::provider_accounts::portable::{PortableCall, SignInLogin, Use};
+use crate::store::provider_accounts::{Change, Mutation, MutationResult};
 use std::time::Duration;
 
 struct Moved {
@@ -182,4 +183,86 @@ async fn a_revocation_waits_for_the_write_and_a_failed_write_frees_the_lock() {
     assert_eq!(run.unwrap_err().to_string(), "the connection is lost");
     revoke.await;
     assert_eq!(it.refused(it.of()).await, "account_unavailable");
+}
+
+/// It never ends by itself, as with a Machine that reads nothing more.
+#[tokio::test]
+async fn a_write_without_an_end_stops_no_other_owner_and_yields_to_a_change() {
+    let it = Moved::new().await;
+    let (store, id) = (it.store.clone(), it.account.clone());
+    let (tell, told) = tokio::sync::oneshot::channel();
+    let action = move || async move {
+        let create = Mutation {
+            expected_revision: 0,
+            change: Change::Create {
+                provider_id: "codex-deepseek".into(),
+                label: "another".into(),
+            },
+        };
+        let other = store.mutate_provider_accounts("another-owner", "create", &create);
+        let other = tokio::time::timeout(Duration::from_millis(900), other).await;
+        assert!(matches!(other, Ok(Ok(MutationResult::Applied(_)))));
+        let change = Change::SetEnabled { id, enabled: false };
+        let off = tokio::spawn(async move { mutate(&store, "off", 1, change).await });
+        tell.send(off).unwrap();
+        std::future::pending().await
+    };
+    let run = (it.store).with_account_of_moved_session(it.of(), |_| true, action);
+    let run: Result<()> = tokio::time::timeout(Duration::from_secs(5), run)
+        .await
+        .unwrap();
+    assert_eq!(run.unwrap_err().to_string(), "account_change_waits");
+    told.await.unwrap().await.unwrap();
+    assert_eq!(it.refused(it.of()).await, "account_unavailable");
+}
+
+#[tokio::test]
+async fn no_key_is_stored_during_the_write() {
+    let it = Moved::new().await;
+    let store = &it.store;
+    let action = || async {
+        let soon = Duration::from_millis(200);
+        let key = store.with_portable_account(
+            OWNER,
+            &it.account,
+            Use::Commit,
+            PortableCall::Vault,
+            |_| true,
+            || async { Ok(()) },
+        );
+        assert!(tokio::time::timeout(soon, key).await.is_err());
+        let identity = crate::provider_account::NativeIdentity {
+            authority: "fixture".into(),
+            subject: "fixture".into(),
+            tenant: None,
+        };
+        let login = SignInLogin {
+            request_id: "none",
+            machine_id: "host-a",
+        };
+        let sign_in = store.commit_subscription_sign_in(
+            OWNER,
+            &it.account,
+            &identity,
+            login,
+            || Ok(()),
+            |generation| Ok(((), generation)),
+        );
+        assert!(tokio::time::timeout(soon, sign_in).await.is_err());
+        Ok(())
+    };
+    let run = store.with_account_of_moved_session(it.of(), |_| true, action);
+    run.await.unwrap();
+}
+
+#[tokio::test]
+async fn an_account_that_can_be_held_is_refused() {
+    let it = Moved::new().await;
+    for provider in crate::provider_account::ACCOUNT_CONTROL_PROVIDERS {
+        let of = AccountUse {
+            provider,
+            ..it.of()
+        };
+        assert_eq!(it.refused(of).await, "account_holds_unsupported");
+    }
 }

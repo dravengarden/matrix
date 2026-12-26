@@ -454,6 +454,23 @@ async fn an_unanswered_prompt_does_not_hold_up_the_next_one_for_ever() {
     assert_eq!(waits.outcome().await.outcome, Outcome::Delivered);
 }
 
+/// Whoever waits for the answer settles the prompt at the end of its time.
+#[tokio::test(start_paused = true)]
+async fn a_write_ends_with_the_time_of_its_prompt() {
+    let runtime = runtime();
+    let mut line = Attached::new(&runtime.shared);
+    let start = Instant::now();
+    let awaiting = runtime.hand_off(prompt("s", "late"), open_gate());
+    let taken = line.next().await.unwrap();
+    tokio::time::advance(LIMIT - Duration::from_secs(5)).await;
+    let (mut writer, _machine) = tokio::io::duplex(16);
+    let wrote = write(&runtime.shared, &mut writer, taken).await;
+    assert!(wrote.is_err());
+    let took = start.elapsed();
+    assert!(took < LIMIT + Duration::from_millis(10), "{took:?}");
+    assert_eq!(awaiting.outcome().await.outcome, Outcome::Unknown);
+}
+
 #[tokio::test(start_paused = true)]
 async fn the_time_runs_from_the_handoff_on() {
     let runtime = runtime();

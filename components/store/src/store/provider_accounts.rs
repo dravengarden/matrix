@@ -19,6 +19,7 @@ pub mod logins;
 pub mod portable;
 pub mod revocation;
 pub mod transitions;
+pub(super) mod writing;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -501,6 +502,7 @@ impl Store {
             return Ok(MutationResult::Invalid("invalid_argument"));
         }
         let hash = crate::digest::hex_sha256(&serde_json::to_vec(input)?);
+        let _change = self.moved.account_writes.change(owner).await;
         macro_rules! write { ($db:expr, $cancel:literal, $cancel_grants:literal, $login_account:literal, $grant_account:literal, $capture:path) => {{
             let mut tx = sql::begin(&$db.pool).await?;
             // This write acquires the owner lock before any reads, on both DBs.

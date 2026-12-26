@@ -6,9 +6,13 @@ use crate::{
     provider_service::ProviderAuthService,
     store::{
         Store,
-        provider_accounts::{Change, Mutation, MutationResult},
+        provider_accounts::{
+            Change, Mutation, MutationResult,
+            portable::{PortableCall, Use},
+        },
     },
 };
+use tokio::io::AsyncReadExt as _;
 
 const S: &str = "s-codex";
 
@@ -134,6 +138,43 @@ async fn nobody_turns_the_account_off_between_the_last_look_and_the_end_of_the_w
     assert_eq!(outcome, UNUSABLE);
 }
 
+/// The Machine stays connected and reads nothing more.
+#[tokio::test]
+async fn a_machine_that_stops_reading_stops_no_change() {
+    let it = Named::new().await;
+    let mut line = Attached::new(&it.runtime.shared);
+    let awaiting = it.runtime.hand_off(it.prompt("stuck"), open_gate());
+    let taken = line.next().await.unwrap();
+    let (mut writer, mut machine) = tokio::io::duplex(16);
+    let changes = async {
+        while it.runtime.shared.handoff.live.lock().open.is_empty() {
+            tokio::task::yield_now().await;
+        }
+        let create = Mutation {
+            expected_revision: 0,
+            change: Change::Create {
+                provider_id: "codex".into(),
+                label: "another".into(),
+            },
+        };
+        let other = (it.store).mutate_provider_accounts("another-owner", "create", &create);
+        let other = tokio::time::timeout(Duration::from_millis(900), other).await;
+        assert!(matches!(other, Ok(Ok(MutationResult::Applied(_)))));
+        change(&it.store, "off", 1, it.off()).await;
+    };
+    let writing = write(&it.runtime.shared, &mut writer, taken);
+    let both = async { tokio::join!(writing, changes) };
+    let (wrote, ()) = tokio::time::timeout(Duration::from_secs(5), both)
+        .await
+        .unwrap();
+    assert!(wrote.is_err(), "the connection has to end");
+    drop((line, writer));
+    assert_eq!(awaiting.outcome().await.outcome, Outcome::Unknown);
+    let mut wire = Vec::new();
+    machine.read_to_end(&mut wire).await.unwrap();
+    assert_eq!(wire.len(), 16, "nothing followed");
+}
+
 /// The key goes while the write still waits for the lock of the accounts.
 #[tokio::test]
 async fn a_key_that_goes_while_the_account_is_waited_for_stops_the_prompt() {
@@ -144,22 +185,15 @@ async fn a_key_that_goes_while_the_account_is_waited_for_stops_the_prompt() {
     let taken = line.next().await.unwrap();
     let mut wire = Vec::new();
     let mut writing = Box::pin(write(&it.runtime.shared, &mut wire, taken));
-    let of = AccountUse {
-        session: S,
-        owner_user: OWNER,
-        account: &it.account,
-        machine: "host-a",
-        provider: "codex",
-        auth_generation: 1,
-    };
     let (early, account) = (&mut writing, it.auth.account(&it.account).unwrap());
     let other = move || async move {
         let waits = tokio::time::timeout(Duration::from_millis(100), early);
         assert!(waits.await.is_err());
         account.logout("codex").map(drop)
     };
+    let (usage, call) = (Use::Commit, PortableCall::Vault);
     (it.store)
-        .with_account_of_moved_session(of, |_| true, other)
+        .with_portable_account(OWNER, &it.account, usage, call, |_| true, other)
         .await
         .unwrap();
     writing.await.unwrap();

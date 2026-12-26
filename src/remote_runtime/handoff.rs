@@ -57,7 +57,7 @@ pub struct Credential {
 
 /// The last look. It runs once, on the task of the connection, directly before the write.
 /// Nothing is awaited in between, and no lock of the transport is held. For a named
-/// account the lock of the main Store is held, so the gate must not use that Store.
+/// account no account of its owner changes meanwhile, and such a change waits for the gate.
 pub type FinalGate = Box<dyn FnOnce() -> Result<(), String> + Send>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -320,7 +320,9 @@ async fn last_look<W: tokio::io::AsyncWrite + Unpin + Send>(
     (shared.handoff.written.lock()).insert((session_id.clone(), id.clone()));
     let open = Open { reply, deadline };
     (shared.handoff.live.lock().open).insert(session_id, (id, open));
-    tokio::time::timeout(BROKER_FRAME_SEND_TIMEOUT, async {
+    // Whoever waits for the answer settles the prompt at `deadline`.
+    let end = deadline.min(Instant::now() + BROKER_FRAME_SEND_TIMEOUT);
+    tokio::time::timeout_at(end, async {
         writer.write_all(frame).await?;
         writer.flush().await
     })
@@ -337,7 +339,8 @@ struct Named {
 }
 
 /// Run `action` while the account is usable and its key is there, and nobody can turn it
-/// off, revoke it or change its key.
+/// off, revoke it or change its key. Whoever wants to waits for a second at most, then
+/// the write ends inside the frame, and with it the connection.
 async fn with_account<F: Future<Output = anyhow::Result<()>> + Send>(
     shared: &Shared,
     of: &Named,

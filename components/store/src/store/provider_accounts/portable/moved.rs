@@ -1,11 +1,7 @@
-//! The lock of the owner's accounts around one write for a session of an actor.
-use super::{
-    Account, ProviderAccountId, Registry, Result, StorageBackend, Store, bail, ensure,
-    promote_snapshot,
-};
+//! The accounts of the owner, unchanged during one write for a session of an actor.
+use super::{Account, ProviderAccountId, Registry, Result, StorageBackend, Store, bail, ensure};
+use crate::provider_account::supports_account_controls as can_be_held;
 use crate::store::observed_sql as sql;
-
-const ORIGIN: &str = "provider_accounts::portable::moved_session";
 
 /// Who a moved session is, from the ledger. The main Store keeps all but the
 /// generation as they were at the move, since an actor changes none of them.
@@ -21,18 +17,21 @@ pub struct AccountUse<'a> {
 }
 
 impl Store {
-    /// Run `action` while the owner's account lock holds. The account is available and
-    /// not blocked, `serves` accepts it, and it is that of the session. Turning it off,
-    /// revoking it and storing a key take the same lock, so none of them ends meanwhile.
+    /// Run `action` while nobody turns an account of the owner off, revokes it or stores a
+    /// key for it, see [`super::super::writing`]. The account is available, `serves`
+    /// accepts it, and it is that of the session. This is read before `action`, which holds
+    /// no transaction and so stops nobody else, however long it takes.
     ///
-    /// The release and the generation are for `action` to check in the ledger, which it
-    /// may read. It must not use the main Store: it would wait for this lock.
+    /// When such a change has waited for a second, `action` is dropped where it is. Its
+    /// caller has to know what that leaves behind.
     ///
-    /// A sign-in that is tied to one Machine is refused, whatever became of it.
+    /// The release and the generation are for `action` to check in the ledger. Refused are
+    /// a sign-in that is tied to one Machine, whatever became of it, and a Provider whose
+    /// accounts can be held, because nothing here waits for a hold.
     ///
     /// # Errors
     /// Before `action` runs, if anything of this does not hold. After it, if it fails or
-    /// the transaction, which changes nothing, cannot be ended.
+    /// was dropped.
     pub async fn with_account_of_moved_session<T: Send, F>(
         &self,
         of: AccountUse<'_>,
@@ -44,37 +43,29 @@ impl Store {
     {
         ensure!(!of.account.is_default(), "named_account_required");
         ensure!(of.auth_generation > 0, "account_generation_required");
+        ensure!(!can_be_held(of.provider), "account_holds_unsupported");
         let StorageBackend::Sqlite(db) = &self.backend else {
             bail!("moved_sessions_need_sqlite");
         };
-        // Before the transaction, and no hold changes until `action` is done.
-        let holds = Some(self.decide_by_holds().await);
-        let mut immediate = false;
-        loop {
-            let mut tx = if immediate {
-                sql::immediate(&db.pool, ORIGIN).await?
-            } else {
-                sql::begin(&db.pool).await?
+        let work = async {
+            let account = {
+                let mut db = db.pool.acquire().await?;
+                admit(&mut db, of, &serves).await?
             };
-            let account = admit(&mut tx, of, &serves).await?;
-            observe_account_admitted!(holds, tx, of.account, &account.provider_id);
-            if !immediate && !promote_snapshot(&mut tx, ORIGIN).await? {
-                sql::rollback(tx).await?;
-                immediate = true;
-                continue;
-            }
-            let done = {
-                let _timer = sqlite_observe::ActionTimer::start(&mut tx).await;
-                action().await?
-            };
-            sql::commit(tx).await?;
-            return Ok(done);
-        }
+            ensure!(
+                !can_be_held(&account.provider_id),
+                "account_holds_unsupported"
+            );
+            action().await
+        };
+        (self.moved.account_writes)
+            .unchanged(of.owner_user, work)
+            .await
     }
 }
 
 async fn admit(
-    tx: &mut sqlx::SqliteConnection,
+    db: &mut sqlx::SqliteConnection,
     of: AccountUse<'_>,
     serves: &(impl Fn(&Account) -> bool + Send + Sync),
 ) -> Result<Account> {
@@ -95,7 +86,7 @@ async fn admit(
     .bind(of.machine)
     .bind(of.provider)
     .bind(i64::try_from(of.auth_generation)?)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(db)
     .await?;
     let (value, bound, native) = row.ok_or_else(|| anyhow::anyhow!("account_unavailable"))?;
     let registry: Registry = serde_json::from_str(&value)?;

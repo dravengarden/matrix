@@ -339,6 +339,13 @@ impl Store {
         if let (StorageBackend::Sqlite(db), Use::Existing(meta)) = (&self.backend, &usage) {
             return sqlite_existing(&db.pool, meta, owner, origin, serves, action).await;
         }
+        let _change = match &usage {
+            Use::Commit | Use::SignIn(_) => Some(self.moved.account_writes.change(owner).await),
+            Use::Insert(_)
+            | Use::InsertWithEnrollment(_, _, _)
+            | Use::Existing(_)
+            | Use::Observe => None,
+        };
         match &usage {
             Use::Commit => self
                 .mark_portable(owner, account, None, serves, (None, None), &mut || Ok(()))

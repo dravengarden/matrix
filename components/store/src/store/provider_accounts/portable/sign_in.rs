@@ -308,6 +308,7 @@ impl Store {
         write: &mut (dyn FnMut(u64) -> Result<u64> + Send),
     ) -> Result<()> {
         let serves = |_: &Account| true;
+        let _change = self.moved.account_writes.change(owner).await;
         let floor = self
             .mark_portable(
                 owner,
