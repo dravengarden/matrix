@@ -7,6 +7,7 @@ use super::prompts::{asked, asleep, say, send_now, turn_of};
 use super::*;
 use crate::machine_protocol::PortableCredentialBundle;
 use crate::provider_account::ProviderAccountId;
+use crate::server::agents::tests_support::changed_package;
 use crate::server::capability_exposure::test_support::OWNER_ID;
 use crate::server::provider_accounts::{self, retirement};
 use crate::server::session_actor::evidence::{Evidence, Sources};
@@ -74,10 +75,7 @@ fn with_a_key(dir: &Path, machine: &Machine) {
         let accounts = store.provider_accounts(OWNER_ID).await.unwrap().accounts;
         let account = accounts.iter().find(|account| account.provider_id == CODEX);
         let account = account.unwrap().id.clone();
-        let source = include_str!("../../../../../../../plugins/codex/provider.json");
-        let source: cowboy_provider_sdk::StandardProviderSource =
-            serde_json::from_str(source).unwrap();
-        let package = cowboy_provider_sdk::build_package(source.compile().unwrap()).unwrap();
+        let package = changed_package(CODEX, &[]);
         let bundle = PortableCredentialBundle {
             portable_schema: "codex-auth-v1".into(),
             method_id: "api-key".into(),
