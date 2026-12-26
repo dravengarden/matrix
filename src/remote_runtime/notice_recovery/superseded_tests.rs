@@ -313,6 +313,32 @@ enum Before {
     Claimed(Ends),
 }
 
+/// A Hub whose Store takes every write, and the lengths of the queue and the drafts in the
+/// last one that waited for an answer.
+fn with_a_store() -> (Hub, Arc<std::sync::Mutex<(usize, usize)>>) {
+    let health = Arc::new(crate::core::PersistenceHealth::default());
+    let (sink, mut writes) = crate::core::StoreSink::channel(64, health);
+    let hub = Hub::with_store(Some(sink));
+    let acks = hub.store_ack_sink();
+    let stored = Arc::new(std::sync::Mutex::new((0, 0)));
+    let last = Arc::clone(&stored);
+    tokio::spawn(async move {
+        while let Some(write) = writes.recv().await {
+            if let crate::core::StoreWrite::UpdatePending {
+                ack_id: Some(id),
+                queue,
+                drafts,
+                ..
+            } = write
+            {
+                *last.lock().unwrap() = (queue.len(), drafts.len());
+                acks.complete(id, Ok(true));
+            }
+        }
+    });
+    (hub, stored)
+}
+
 /// The execution of the session is recovered while the Machine still owes its answer: a
 /// draft only when the text is nowhere else.
 #[tokio::test(start_paused = true)]
@@ -327,26 +353,7 @@ async fn a_recovery_makes_a_draft_only_of_a_notice_that_is_nowhere_else() {
         Before::Claimed(Ends::Unclear),
         Before::Claimed(Ends::ConnectionLost),
     ] {
-        let health = Arc::new(crate::core::PersistenceHealth::default());
-        let (sink, mut writes) = crate::core::StoreSink::channel(64, health);
-        let hub = Hub::with_store(Some(sink));
-        let acks = hub.store_ack_sink();
-        let stored = Arc::new(std::sync::Mutex::new((0, 0)));
-        let last = Arc::clone(&stored);
-        tokio::spawn(async move {
-            while let Some(write) = writes.recv().await {
-                if let crate::core::StoreWrite::UpdatePending {
-                    ack_id: Some(id),
-                    queue,
-                    drafts,
-                    ..
-                } = write
-                {
-                    *last.lock().unwrap() = (queue.len(), drafts.len());
-                    acks.complete(id, Ok(true));
-                }
-            }
-        });
+        let (hub, stored) = with_a_store();
         let mut world = written_in(hub, "codex");
         if before == Before::Shown {
             world.is_shown();
