@@ -312,6 +312,7 @@ impl Settle for Tables {
                 }
                 let rows = kept.get_mut(table.name).context("missing registry table")?;
                 reconcile(table, rows, &other[table.name])?;
+                operations::check_unique(table.name, rows)?;
             }
         }
         Ok(kept)

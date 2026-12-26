@@ -8,7 +8,9 @@ use rusqlite::{OptionalExtension as _, params};
 use crate::actor_ledger::{Connection, CoreTables, CoreTx, LocalCas, ObjectRef};
 
 mod gate;
+mod purge;
 pub use gate::Gate;
+pub(crate) use purge::{disown, forget};
 
 /// A larger text is an Object, so the ledger file stays small.
 const LARGE: usize = 4 * 1024;

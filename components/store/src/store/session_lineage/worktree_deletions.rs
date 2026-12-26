@@ -4,10 +4,13 @@ use super::{StorageBackend, Store};
 use crate::execution_environment::ExecutionBinding;
 use crate::store::observed_sql as sql;
 use anyhow::Result;
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Evidence {
     LiveOrUnsupported,
+    /// It was purged, and it is not certain that its worktree may go.
+    Kept,
     /// Nothing is known of it. This database can be an older copy, and the session can
     /// live.
     Missing,
@@ -19,6 +22,36 @@ pub enum Evidence {
         execution: String,
         incarnation: String,
     },
+}
+
+/// The worktree that belongs to one session alone, and nobody needs after it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Worktree {
+    pub runtime: String,
+    pub execution: String,
+    pub incarnation: String,
+}
+
+/// Record it in the transaction that deletes the session. `None` keeps whatever there is:
+/// that row has no Machine, so an earlier release keeps it too, and it is asked before the
+/// older receipts.
+pub(super) async fn put_sqlite(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    id: &str,
+    worktree: Option<&Worktree>,
+) -> Result<()> {
+    let (runtime, execution, incarnation) = worktree.map_or(("", "", ""), |of| {
+        (&of.runtime, &of.execution, &of.incarnation)
+    });
+    sql::query(PUT_SQLITE)
+        .bind(id)
+        .bind(runtime)
+        .bind(execution)
+        .bind(incarnation)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
 }
 
 fn placement(
@@ -107,6 +140,9 @@ impl Store {
             .await?,
         };
         if let Some((runtime, execution, incarnation)) = archived {
+            if execution.is_empty() {
+                return Ok(Evidence::Kept);
+            }
             return Ok(Evidence::Deleted {
                 runtime,
                 execution,
@@ -141,12 +177,17 @@ impl Store {
     }
 }
 
+const PUT_SQLITE: &str = "INSERT INTO worktree_deletions \
+    (session_id,runtime,execution,incarnation) VALUES (?1,?2,?3,?4) \
+    ON CONFLICT(session_id) DO UPDATE SET runtime=excluded.runtime, \
+    execution=excluded.execution, incarnation=excluded.incarnation";
+
 /// Written with every purge. A row that is only missing says nothing.
 const NOTED: &str = "SELECT EXISTS (SELECT 1 FROM session_purges WHERE session_id = $1)";
 
 type DeletedRow = (String, Option<String>, String, Option<String>, bool);
 macro_rules! archive {
-    ($name:ident, $database:ty, $query:literal) => {
+    ($name:ident, $database:ty, $query:expr) => {
         pub(super) async fn $name(
             tx: &mut sqlx::Transaction<'_, $database>,
             rows: Vec<DeletedRow>,
@@ -178,11 +219,7 @@ archive!(
     sqlx::Postgres,
     "INSERT INTO worktree_deletions (session_id,runtime,execution,incarnation) VALUES ($1,$2,$3,$4) ON CONFLICT(session_id) DO UPDATE SET runtime=excluded.runtime, execution=excluded.execution, incarnation=excluded.incarnation"
 );
-archive!(
-    archive_sqlite,
-    sqlx::Sqlite,
-    "INSERT INTO worktree_deletions (session_id,runtime,execution,incarnation) VALUES (?1,?2,?3,?4) ON CONFLICT(session_id) DO UPDATE SET runtime=excluded.runtime, execution=excluded.execution, incarnation=excluded.incarnation"
-);
+archive!(archive_sqlite, sqlx::Sqlite, PUT_SQLITE);
 
 // These indexed receipts predate the worktree table. Both record
 // terminal decisions. Ordinary lineage, cache facts and missing rows
