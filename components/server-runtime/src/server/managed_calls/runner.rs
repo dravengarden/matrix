@@ -799,7 +799,7 @@ fn review_preset_on(
 }
 
 /// A source verdict is reusable only if it ran a signed reviewer preset.
-fn reviewed_by_reviewer(original: &Record) -> bool {
+pub(super) fn reviewed_by_reviewer(original: &Record) -> bool {
     original
         .preset
         .as_deref()

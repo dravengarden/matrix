@@ -105,6 +105,29 @@ pub(super) async fn reserve_and_admit(
     ids: (&str, &str),
 ) -> Result<Record, Value> {
     let (submitted, preset, request, deadline) = retry;
+    if super::super::release::requested(request)
+        && (submitted != "auto"
+            || preset.is_some()
+            || crate::server::agents::calls::active().is_some())
+    {
+        return Err(error("invalid_contract", "not_submitted"));
+    }
+    let claim = super::super::release::prepare(
+        state,
+        generation.as_ref(),
+        request,
+        meta,
+        &target.agent,
+        target.recorded_preset(),
+        ids.0,
+    )
+    .await
+    .map_err(|cause| {
+        error(
+            super::super::release::admission(request, &meta.id, ids.0, &cause),
+            "not_submitted",
+        )
+    })?;
     let target_runtime_machine = match continued {
         Some(child) => child.machine_id.clone(),
         None => {
@@ -149,13 +172,29 @@ pub(super) async fn reserve_and_admit(
             return Err(refusal);
         }
     };
+    if let Err(cause) = super::super::release::reserve(state, claim).await {
+        let reason = super::super::release::reservation(request, &meta.id, ids.0, &cause);
+        drop(fence);
+        drop(serial);
+        super::super::p10_gate::cancel_prepared_on_preinsert_failure(
+            state, meta, ledger, request, owner_turn, false,
+        )
+        .await;
+        return Err(error(reason, "not_submitted"));
+    }
     let admission =
         preflight::admit_in(state, meta, ledger, &target.agent, request, ids, &choice).await;
     drop(fence);
     drop(serial);
     match admission {
-        Ok(record) => Ok(record),
+        Ok(record) => {
+            if record.call_id != ids.0 {
+                super::super::release::admission_lost(request, ids.0);
+            }
+            Ok(record)
+        }
         Err(preflight::AdmitError::Preflight(refusal)) => {
+            super::super::release::admission_lost(request, ids.0);
             super::super::p10_gate::cancel_prepared_on_preinsert_failure(
                 state, meta, ledger, request, owner_turn, false,
             )

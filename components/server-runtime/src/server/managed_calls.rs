@@ -19,6 +19,7 @@ pub(super) mod leased;
 )]
 pub(in crate::server) mod moved_session;
 mod notice_delivery;
+pub mod release;
 #[cfg(test)]
 pub(in crate::server) use notice_delivery::complete_and_notify;
 mod p10_gate;

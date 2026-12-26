@@ -15,7 +15,7 @@ path = "src/lib.rs"
 default = ["full"]
 full = []
 machine-host = ["cowboy/machine-host", "matrix-server-accounts/machine-host", "matrix-server-auth/machine-host", "matrix-server-code/machine-host", "matrix-server-code-buffers/machine-host", "matrix-server-plugins/machine-host", "matrix-server-telemetry/machine-host"]
-test-support = ["cowboy/test-support", "matrix-server-accounts/test-support", "matrix-server-auth/test-support", "matrix-server-code/test-support", "matrix-server-code-buffers/test-support", "matrix-server-plugins/test-support", "matrix-server-telemetry/test-support", "dep:tempfile"]
+test-support = ["cowboy/test-support", "matrix-server-accounts/test-support", "matrix-server-auth/test-support", "matrix-server-code/test-support", "matrix-server-code-buffers/test-support", "matrix-server-plugins/test-support", "matrix-server-telemetry/test-support"]
 
 [dependencies]
 signal-codes = { version = "0.1.0", path = "../signal-codes" }
@@ -64,7 +64,7 @@ rand = "0.8"
 cowboy-provider-sdk = { version = "=3.11.0", path = "../provider-sdk" }
 cowboy-plugin-sdk = { version = "=1.30.0", path = "../plugin-sdk" }
 fs2 = "0.4"
-tempfile = { version = "3", optional = true }
+tempfile = "3"
 # `@`-picker file search: gitignore-aware walk + fuzzy ranking (the matcher
 # Helix / Zed use). See src/files.rs.
 
@@ -74,7 +74,6 @@ cowboy = { version = "0.1.0", path = "../..", features = ["test-support"] }
 matrix-server-auth = { version = "0.1.0", path = "../server-auth", features = ["test-support"] }
 matrix-server-telemetry = { version = "0.1.0", path = "../server-telemetry", features = ["test-support"] }
 matrix-wire = { version = "0.1.0", path = "../wire", features = ["test-fixtures"] }
-tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }
 
 [lints.rust]

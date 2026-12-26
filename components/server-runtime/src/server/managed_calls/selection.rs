@@ -55,29 +55,7 @@ pub(super) fn reviewer_family_allowed(provider: &str, model: Option<&str>) -> bo
             .is_some_and(|f| families.contains(&f))
 }
 
-pub fn family(model: &str) -> Option<&'static str> {
-    // Signed presets may carry a context suffix such as `opus[1m]`.
-    let model = model.split_once('[').map_or(model, |(base, _)| base);
-    if model == "opus" || model.starts_with("claude-opus-") {
-        Some("opus")
-    } else if model == "fable" || model.starts_with("claude-fable-") {
-        Some("fable")
-    } else if model.starts_with("gpt-") && model.ends_with("-astra") {
-        Some("astra")
-    } else if model.starts_with("gpt-") && model.ends_with("-sol") {
-        Some("sol")
-    } else if model.starts_with("gemini-") && model.ends_with("-neon") {
-        Some("gemini-neon")
-    } else if model == "gemini-helium"
-        || (model.starts_with("gemini-") && model.ends_with("-helium"))
-    {
-        Some("gemini-helium")
-    } else if model.starts_with("gemini-") && model.ends_with("-hydrogen") {
-        Some("gemini-hydrogen")
-    } else {
-        None
-    }
-}
+pub use crate::provider_family::family;
 
 /// The preset a fresh review runs: the explicit one if its tier admits it,
 /// otherwise the tier's automatic choice. `reviewers` is every preset the

@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::{AppState, Step, Store, advance, deliver_images, output_schema, result_value};
+use super::{AppState, Step, Store, advance_record, deliver_images, output_schema, result_value};
 use crate::core::{Hub, ManagedTurn, SessionMeta, WorkOwner};
 use crate::managed_calls::lifecycle::{CallError, Record, State};
 use crate::store::agent_api_operations::peer_watches::PeerWatch;
@@ -38,9 +38,11 @@ pub(super) async fn finish_turn(
     else {
         return Step::Wait(Duration::from_secs(1));
     };
-    let wants_schema = request
-        .as_ref()
-        .is_some_and(|request| output_schema(request).is_some());
+    let release = super::super::release::recorded(record);
+    let wants_schema = release
+        || request
+            .as_ref()
+            .is_some_and(|request| output_schema(request).is_some());
     let code = stop_code(stop_reason);
     let refusal = if code == "completed" {
         provider_refusal(&turn.final_text)
@@ -50,11 +52,12 @@ pub(super) async fn finish_turn(
     let parsed = (wants_schema && code == "completed" && refusal.is_none())
         .then(|| serde_json::from_str::<Value>(turn.final_text.trim()).ok())
         .flatten();
-    let scoped_review = request.as_ref().is_some_and(|request| {
-        request
-            .labels
-            .contains_key(crate::managed_calls::review::BASE)
-    });
+    let scoped_review = release
+        || request.as_ref().is_some_and(|request| {
+            request
+                .labels
+                .contains_key(crate::managed_calls::review::BASE)
+        });
     let incomplete_review = scoped_review
         && parsed.as_ref().is_none_or(|value| {
             value.get("review_complete") != Some(&Value::Bool(true))
@@ -64,6 +67,11 @@ pub(super) async fn finish_turn(
                 )
         });
     let mut result = result_value(&turn.final_text, stop_reason, parsed.as_ref());
+    let binding_error = if release {
+        super::super::release::bind(record, &mut result)
+    } else {
+        None
+    };
     // A structured review whose verdict was dropped for size is never
     // completed, whether or not it is base-scoped.
     let truncated_review = (scoped_review || (wants_schema && record.purpose.is_review()))
@@ -100,13 +108,72 @@ pub(super) async fn finish_turn(
         image_error,
         wants_schema && parsed.is_none(),
         incomplete_review,
-    );
-    advance(state, store, record, move |next| {
+    )
+    .or(binding_error);
+    let outcome = move |next: &mut Record| {
         next.result = Some(result);
         apply_turn_outcome(next, code, error);
-    })
-    .await;
+    };
+    let committed = if release {
+        let mut candidate = record.clone();
+        outcome(&mut candidate);
+        let approval = match super::super::release::before_terminal(&candidate, &turn.final_text) {
+            Ok(approval) => approval,
+            Err(cause) => {
+                if let Err(step) = journal_failure(record, &mut candidate, &cause) {
+                    return step;
+                }
+                false
+            }
+        };
+        advance_record(state, store, record, move |next| *next = candidate)
+            .await
+            .filter(|_| approval)
+    } else {
+        advance_record(state, store, record, outcome).await
+    };
+    if release
+        && let Some(done) = committed
+        && let Err(cause) = super::super::release::commit_approval(&done, &turn.final_text)
+    {
+        tracing::warn!(%cause,call=%done.call_id,"release review did not produce a usable journal entry");
+    }
     Step::Again
+}
+
+fn journal_failure(
+    previous: &Record,
+    next: &mut Record,
+    cause: &anyhow::Error,
+) -> Result<(), Step> {
+    use std::io::ErrorKind;
+    let stopping = previous.cancel_requested_at_ms.is_some()
+        || previous.state == State::Stopping
+        || next.state == State::Cancelled;
+    let retry = !stopping
+        && cause
+            .chain()
+            .filter_map(|e| e.downcast_ref::<std::io::Error>())
+            .any(|e| {
+                matches!(
+                    e.kind(),
+                    ErrorKind::StorageFull
+                        | ErrorKind::QuotaExceeded
+                        | ErrorKind::Interrupted
+                        | ErrorKind::WouldBlock
+                        | ErrorKind::TimedOut
+                )
+            });
+    tracing::warn!(%cause,call=%previous.call_id,retry,"release review journal unavailable");
+    if retry {
+        return Err(Step::Wait(Duration::from_secs(1)));
+    }
+    next.state = State::Failed;
+    next.error = Some(CallError::new(
+        "release_review_journal_failed",
+        Some("Could not record this review. It cannot authorize signing.".into()),
+    ));
+    Ok(())
 }
 
 fn completion_error(
@@ -611,6 +678,30 @@ mod tests {
     use std::sync::Mutex;
     use tracing::field::{Field, Visit};
     use tracing::span::{Attributes, Id};
+
+    #[test]
+    fn review_record_journal_retry_stops_and_keeps_text() {
+        let mut previous = call(Purpose::Review);
+        let mut next = previous.clone();
+        next.result = Some(json!({"text":"original"}));
+        let full = anyhow::Error::from(std::io::Error::from(std::io::ErrorKind::StorageFull));
+        assert!(matches!(
+            journal_failure(&previous, &mut next, &full),
+            Err(Step::Wait(_))
+        ));
+        for failure in [
+            anyhow::anyhow!("unknown review"),
+            std::io::Error::from(std::io::ErrorKind::PermissionDenied).into(),
+        ] {
+            journal_failure(&previous, &mut next, &failure).unwrap();
+            assert_eq!(next.state, State::Failed);
+        }
+        previous.cancel_requested_at_ms = Some(1);
+        next.state = State::Stopping;
+        journal_failure(&previous, &mut next, &full).unwrap();
+        assert_eq!(next.state, State::Failed);
+        assert_eq!(next.result.unwrap()["text"], "original");
+    }
 
     fn call(purpose: Purpose) -> Record {
         serde_json::from_value(json!({

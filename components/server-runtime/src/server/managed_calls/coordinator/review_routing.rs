@@ -21,12 +21,17 @@ pub(super) struct CallAdmissionCtx<'a> {
 }
 
 impl<'a> CallAdmissionCtx<'a> {
-    pub(super) fn new(origin: &'a CallOrigin, requested: &'a str, ask: bool) -> Self {
+    pub(super) fn new(
+        origin: &'a CallOrigin,
+        requested: &'a str,
+        ask: bool,
+        request: &Request,
+    ) -> Self {
         Self {
             origin,
             requested,
             ask,
-            call_id: cowboy::model::short_id::mint_m("call"),
+            call_id: super::super::release::mint_call_id(request),
         }
     }
 }
@@ -727,11 +732,17 @@ async fn ready_target(
             readiness.account,
         )
     };
-    let runnable = agent_tools::presets_on(
+    let mut runnable = agent_tools::presets_on(
         state,
         &target.agent,
         generation.as_ref().map(|(v, d)| (v.as_str(), d.as_str())),
     );
+    super::super::release::independent_presets(request, &target.agent, &mut runnable).map_err(
+        |cause| {
+            tracing::warn!(%cause,session=%meta.id,"release review routing refused");
+            "release_review_unavailable"
+        },
+    )?;
     let quota = if request.purpose.is_review() && continued.is_none() {
         account_quota(state, meta, &account).await
     } else {
@@ -1076,12 +1087,12 @@ mod skills_routing_tests {
             ("antigravity", "gemini-neon-xhigh", "gemini-4-neon", "xhigh"),
         ] {
             let runnable = json!([{"id":id,"values":{"model":model,"reasoning_effort":effort,"effort":effort}}]);
-            let ctx = CallAdmissionCtx::new(&origin, provider, false);
             for purpose in ["review", "design_review", "analysis"] {
                 let request = serde_json::from_value(json!({
                     "schema":1,"request_id":"policy","purpose":purpose,"instruction":"Check the change",
                     "context":{"scope":"current-worktree"},"access":"read-only","conversation":{"mode":"fresh"}
                 })).unwrap();
+                let ctx = CallAdmissionCtx::new(&origin, provider, false, &request);
                 let mut target = agent_tools::CallTarget {
                     agent: provider.into(),
                     preset: None,

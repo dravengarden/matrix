@@ -98,6 +98,9 @@ impl PreflightContext<'_> {
 }
 
 async fn probe(control: &MachineControl, placement: &Placement, request: &Request) -> Outcome {
+    if super::super::release::requested(request) {
+        return Outcome::Skipped("release");
+    }
     if request.purpose.is_image() {
         return Outcome::Skipped("image");
     }

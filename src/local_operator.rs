@@ -15,8 +15,20 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+pub mod review;
+
 pub const SOCKET_NAME: &str = "control.sock";
 const GRANT_NAME: &str = "grant.json";
+
+/// Linux audit login identity, when the login session has one.
+pub fn login_uid() -> Option<u32> {
+    std::fs::read_to_string("/proc/self/loginuid")
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+        .filter(|v| *v != u32::MAX)
+}
 
 pub fn uid() -> u32 {
     rustix::process::geteuid().as_raw()
