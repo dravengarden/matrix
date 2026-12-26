@@ -167,3 +167,32 @@ fn dropped_rejection_aborts_commit() -> Result<()> {
 fn dropped_unknown_digest_aborts_commit() -> Result<()> {
     dropped_failure(false)
 }
+
+#[test]
+fn invalid_domain_aborts_before_rows() -> Result<()> {
+    struct Empty;
+    impl Tables for Empty {
+        const NAME: &'static str = "";
+    }
+    struct Malformed;
+    impl Tables for Malformed {
+        const NAME: &'static str = "My Rows";
+    }
+    let dir = tempdir()?;
+    let mut writer = Writer::open(dir.path(), 10, 65536, None, &[], &[], check)?;
+    let epoch = writer.epoch()?;
+    let empty = writer.commit::<Empty>(request(epoch), b"", |_| {
+        panic!("invalid domain reached rows")
+    });
+    assert_eq!(empty.err().unwrap().to_string(), "invalid Core domain");
+    let malformed = writer.commit::<Malformed>(request(epoch), b"", |_| {
+        panic!("invalid domain reached rows")
+    });
+    assert_eq!(malformed.err().unwrap().to_string(), "invalid Core domain");
+    assert!(
+        !writer
+            .commit::<Rows>(request(epoch), b"", |_| Ok(()))?
+            .replay
+    );
+    Ok(())
+}

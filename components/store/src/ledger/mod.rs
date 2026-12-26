@@ -250,6 +250,7 @@ impl Writer {
         state: &[u8],
         write: impl FnOnce(Transaction<'_, D>) -> Result<()>,
     ) -> Result<Receipt> {
+        inner::HomeWriter::validate_core_domain::<Domain<D>>()?;
         let check = self.check;
         let scope = turn.authority.owner_scope;
         self.writer.atomically(|writer| {

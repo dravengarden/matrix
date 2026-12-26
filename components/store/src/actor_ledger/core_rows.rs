@@ -235,8 +235,7 @@ impl<'a, D: CoreTables> CoreTx<'a, D> {
 }
 
 impl HomeWriter {
-    /// Create or extend the tables of `D`. Call at each start, before use.
-    pub fn install_core<D: CoreTables>(&mut self) -> Result<()> {
+    pub(crate) fn validate_core_domain<D: CoreTables>() -> Result<()> {
         ensure!(
             !D::NAME.is_empty()
                 && D::NAME
@@ -244,6 +243,12 @@ impl HomeWriter {
                     .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_'),
             "invalid Core domain"
         );
+        Ok(())
+    }
+
+    /// Create or extend the tables of `D`. Call at each start, before use.
+    pub fn install_core<D: CoreTables>(&mut self) -> Result<()> {
+        Self::validate_core_domain::<D>()?;
         let tx = self.immediate()?;
         let done: usize = tx
             .query_row(
