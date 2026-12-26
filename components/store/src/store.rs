@@ -500,10 +500,7 @@ pub struct Store {
     translations: std::sync::Arc<doc_translation_cache::Place>,
     acknowledgements: std::sync::Arc<task_notifications::acknowledgements::Acknowledgements>,
     incidents: std::sync::Arc<runtime_incidents::Incidents>,
-    widgets: std::sync::Arc<ledger_place::Place<session_widgets::home::WidgetTables>>,
     moved: std::sync::Arc<ledger_place::Places>,
-    quota_admission: std::sync::Arc<quota_admission::Places>,
-    plugin_journals: std::sync::Arc<plugin_journals::Location>,
 }
 
 /// How long a storage gauge observation is reused. Counting every event row

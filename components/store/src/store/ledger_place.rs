@@ -427,6 +427,9 @@ pub(in crate::store) struct Places {
     pub(super) sessions: super::session_marks::AtStart,
     pub(super) machines: Place<super::machines::ledger::MachineTables>,
     pub(super) by_session: super::by_session::BySession,
+    pub(super) widgets: Place<super::session_widgets::home::WidgetTables>,
+    pub(super) quota_admission: super::quota_admission::Places,
+    pub(super) plugin_journals: super::plugin_journals::Location,
     #[cfg_attr(not(test), allow(dead_code, reason = "pending the final purge writer"))]
     pub(super) worktree_proofs: Place<super::small_homes::Proofs>,
     #[cfg_attr(not(test), allow(dead_code, reason = "pending fork registration"))]

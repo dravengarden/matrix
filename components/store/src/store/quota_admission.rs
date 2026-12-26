@@ -102,7 +102,7 @@ macro_rules! domain {
                 &Group::$kind.table_names::<{ Group::$kind.definitions().len() }>();
             type Rows = Rows;
             fn place(store: &Store) -> &Place<Self> {
-                &store.quota_admission.$field
+                &store.moved.quota_admission.$field
             }
             async fn read_main(store: &Store) -> Result<Rows> {
                 let StorageBackend::Sqlite(db) = &store.backend else {
@@ -425,7 +425,7 @@ async fn choose<D: Back + Settle<With = ()>>(
 impl Group {
     /// After locate has attached both files, show the shared review.
     pub async fn difference(self, store: &Store) -> Result<Option<Value>> {
-        let _guard = store.quota_admission.startup.lock().await;
+        let _guard = store.moved.quota_admission.startup.lock().await;
         match self {
             Self::Resets => {
                 reviewed::<Resets>(store).await?;
@@ -451,7 +451,7 @@ impl Group {
         accept: &str,
         writes: &[u32],
     ) -> Result<()> {
-        let _guard = store.quota_admission.startup.lock().await;
+        let _guard = store.moved.quota_admission.startup.lock().await;
         match self {
             Self::Resets => choose::<Resets>(store, floor, keep, accept, writes).await,
             Self::Admission => choose::<Admission>(store, floor, keep, accept, writes).await,
@@ -468,7 +468,7 @@ impl Group {
         main: Option<i64>,
         ledger: Option<i64>,
     ) -> Result<()> {
-        let _guard = store.quota_admission.startup.lock().await;
+        let _guard = store.moved.quota_admission.startup.lock().await;
         ensure!(
             main.is_some() || ledger.is_some(),
             "no restore to acknowledge"
@@ -485,7 +485,7 @@ impl Group {
     /// Read the committed owner before any timer or admission. Refuse a
     /// restored or unobserved file until a person reconciles it.
     pub async fn locate(self, store: &Store, ledger: &Ledger) -> Result<Location> {
-        let _guard = store.quota_admission.startup.lock().await;
+        let _guard = store.moved.quota_admission.startup.lock().await;
         match self {
             Self::Resets => locate::<Resets>(store, ledger).await,
             Self::Admission => locate::<Admission>(store, ledger).await,
@@ -512,7 +512,7 @@ impl Group {
         floor: &Path,
         writes: &'static [u32],
     ) -> Result<()> {
-        let _guard = store.quota_admission.startup.lock().await;
+        let _guard = store.moved.quota_admission.startup.lock().await;
         match self {
             Self::Resets => move_rows::<Resets>(store, ledger, home, floor, writes).await,
             Self::Admission => move_rows::<Admission>(store, ledger, home, floor, writes).await,
@@ -529,7 +529,7 @@ impl Group {
     }
 
     async fn export(self, store: &Store, ledger: &Ledger) -> Result<()> {
-        let _guard = store.quota_admission.startup.lock().await;
+        let _guard = store.moved.quota_admission.startup.lock().await;
         match self {
             Self::Resets => give_back::<Resets>(store, ledger).await,
             Self::Admission => give_back::<Admission>(store, ledger).await,

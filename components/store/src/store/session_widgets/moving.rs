@@ -151,7 +151,7 @@ impl Domain for WidgetTables {
     type Rows = Rows;
 
     fn place(store: &Store) -> &Place<Self> {
-        &store.widgets
+        &store.moved.widgets
     }
 
     async fn read_main(store: &Store) -> Result<Rows> {
