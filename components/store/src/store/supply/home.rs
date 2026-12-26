@@ -4,9 +4,9 @@
 //!
 //! Before assigning a released format (1030 is provisional) or moving live rows:
 //!
-//! - Keep the shared Home::read and Home::write restore checks on every
-//!   transaction, including open ledgers. A Keep::Home join can add spent
-//!   proofs and capture_gap without changing the generation. An earlier
+//! - Keep the shared `Home::read` and `Home::write` restore checks on every
+//!   transaction, including open ledgers. A `Keep::Home` join can add spent
+//!   proofs and `capture_gap` without changing the generation. An earlier
 //!   copy could allow proof reuse or push pending deliveries automatically.
 //! - Repeat the Supply predecessor test with the real registry mover. It
 //!   must support REPEATS and pair Main's `account_registry = moved:<generation>`
