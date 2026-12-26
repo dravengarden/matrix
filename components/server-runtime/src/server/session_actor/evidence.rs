@@ -18,6 +18,7 @@ use tokio::{
 use crate::{
     core::{ActorWay, HandoffOwner, Hub, SessionMeta, is_attempt_cmid},
     matrix_session_rules::session::Stage,
+    remote_runtime::RemoteRuntime,
     runtime_router::RuntimeRouter,
     server::startup_tasks::{
         absent_workers::ABSENCE_LIMIT,
@@ -197,8 +198,14 @@ impl Evidence {
             // One of this process has no Machine that could tell.
             HandoffOwner::Gone if session.machine_id == "local" => Some(false),
             HandoffOwner::Gone => {
-                let runtime = from.router.runtime(&session.machine_id)?;
-                (runtime.connected() && runtime.worker_absent(&session.id)).then_some(true)
+                // Who asks knows that this Machine says no more.
+                let runtime = from.router.runtime(&session.machine_id);
+                let absent = |runtime: &RemoteRuntime| {
+                    runtime.connected() && runtime.worker_absent(&session.id)
+                };
+                runtime
+                    .is_none_or(|runtime| absent(&runtime))
+                    .then_some(true)
             }
         }
     }
@@ -306,9 +313,7 @@ impl Evidence {
         let waits = || left().map_or_else(|| Self::waits(from, session, settled), |left| !left);
         // An end that was heard needs no proof that the worker is gone.
         let ended = !runs && way.stage == Stage::Delivered;
-        let missing = || {
-            ended || left() == Some(true) || { Self::misses(from, session, settled) == Some(false) }
-        };
+        let missing = || ended || Self::misses(from, session, settled) == Some(false);
         if waits() {
             self.missing.end(&session.id);
             return false;

@@ -99,6 +99,16 @@ fn delivery_a3_stop_sees_an_earlier_echo() {
     assert_eq!(wait.end.try_recv(), Ok(ActorPromptEnd::Shown));
 }
 
+/// Nobody knows whose echo it is. It is not sent a second time then.
+#[test]
+fn delivery_a3_stop_counts_an_echo_of_unknown_origin() {
+    let hub = hub(true);
+    let mut wait = begin(&hub);
+    echo(&hub, CMID);
+    assert_eq!(wait.end.try_recv(), Ok(ActorPromptEnd::Shown));
+    assert!(!hub.may_be_carried(S, CMID, COMMAND));
+}
+
 /// The Hub's own prompts go on as before, whatever the transcript shows.
 #[test]
 fn delivery_a3_stop_leaves_the_prompts_of_the_hub_alone() {
@@ -113,7 +123,7 @@ fn delivery_a3_stop_leaves_the_prompts_of_the_hub_alone() {
 #[test]
 fn delivery_a3_stop_wants_the_echo_of_this_prompt() {
     let hub = hub(true);
-    let other = DeliveryOrigin::controller("schedule");
+    let other = DeliveryOrigin::controller("schedule".to_owned());
     noted(&hub, &other);
     let mut wait = begin(&hub);
     echo(&hub, CMID);

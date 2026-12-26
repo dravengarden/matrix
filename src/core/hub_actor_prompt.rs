@@ -302,7 +302,8 @@ impl Hub {
 
     /// Whether the Machine's connection may take the prompt `cmid` under this command.
     /// Not when the agent has shown an earlier attempt of it: then this one ends here.
-    /// From a yes on, the command has it. Every prompt of the Hub's own may go.
+    /// From a yes on, the command has it, and an echo between here and its bytes does
+    /// not hold it back any more. Every prompt of the Hub's own may go.
     pub(crate) fn may_be_carried(&self, session_id: &str, cmid: &str, command_id: &str) -> bool {
         if !self.is_actor_session(session_id) {
             return true;
@@ -385,12 +386,12 @@ impl Hub {
             .extract_if(|session, prompt| {
                 session == session_id && of.is(prompt) && {
                     // What nothing carries was not written, so the agent shows something
-                    // else under this message ID: an earlier attempt, or another prompt.
+                    // else under this message ID: an earlier attempt, or another prompt
+                    // if that is known.
                     let echo = end == ActorPromptEnd::Delivered && prompt.command.is_none();
                     let s = sessions.get(session_id);
                     let sent = s.and_then(|s| s.dispatched_origins.get(&prompt.cmid));
-                    let its = sent.is_some_and(|sent| sent.origin == prompt.origin);
-                    !echo || its || is_attempt_cmid(&prompt.cmid)
+                    !echo || sent.is_none_or(|sent| sent.origin == prompt.origin)
                 }
             })
             .next();

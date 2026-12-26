@@ -393,6 +393,14 @@ pub(super) async fn look(actors: &Actors, evidence: &mut Evidence) -> bool {
     !evidence.settle(&sources, settled).await
 }
 
+/// The Hub has heard that the turn is over.
+pub(super) async fn over(actors: &Actors) {
+    until("the end is heard", || {
+        actors.hub.hub().status("s") != Some(crate::core::Status::Busy)
+    })
+    .await;
+}
+
 pub(super) async fn settle(actors: &Actors) {
     let mut evidence = Evidence::default();
     for _ in 0..600 {

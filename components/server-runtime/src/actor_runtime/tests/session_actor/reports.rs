@@ -166,14 +166,22 @@ async fn the_next_prompt_leaves_when_the_hub_sees_the_turn_end() -> Result<()> {
             ),
         )
         .await?;
+        assert_eq!(stored(&host, "a").unwrap()["text"], "a");
         let heard = reports(&host, &hub);
+        let origin = crate::prompt_origin::DeliveryOrigin::Owner;
+        hub.record_prompt_dispatch(S, "a".into(), origin.clone(), origin, 1);
         hub.set_status(S, Seen::Busy, None);
         hub.note_turn_started(S, "t");
+        let update = json!({
+            "sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "a"},
+        });
+        hub.push_tagged(S, crate::core::Event::Update { update }, Some("a".into()));
         hub.end_turn(S, Some("t"), true);
         hub.set_status(S, Seen::Running, None);
         let rx = open.then_some(rx);
         bring(heard).await;
         let seen = state(&host);
+        assert_eq!(stored(&host, "a"), None, "the agent has shown it");
         assert_eq!(seen.sent.is_some(), open);
         assert_eq!(seen.queue.len(), usize::from(!open));
         assert_eq!(

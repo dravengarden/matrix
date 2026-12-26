@@ -872,6 +872,10 @@ async fn a_session_with_a_running_turn_stays_until_that_is_over() {
     desk.give(Rule::TurnEnded { turn, normal }, None)
         .await
         .unwrap();
+    let error = desk.moves().to_hub(S).await.unwrap_err();
+    assert_eq!(reasons(&error), ["prompt_in_flight"], "nobody has shown it");
+    let (cmid, origin) = (desk.state().sent.unwrap().item.id, None);
+    desk.give(Rule::Shown { cmid, origin }, None).await.unwrap();
     desk.moves().to_hub(S).await.unwrap();
     assert_eq!(desk.owned(), None);
     assert_eq!(desk.sent(), 1, "only the prompt that ran");

@@ -1,7 +1,7 @@
 //! The same for a session with an actor: a prompt that a worker accepted and never
 //! showed, and a late echo.
 use super::{
-    evidence::{Told, listen, look, settle, shown, text, until},
+    evidence::{Told, listen, look, over, settle, shown, text, until},
     renamed::take,
     *,
 };
@@ -47,14 +47,16 @@ async fn a_prompt_whose_worker_is_gone_becomes_one_draft_unless_the_agent_showed
             machine.settled().await;
             assert_eq!(kept(&actors), []);
             machine.lose_worker("s");
-            actors.stage("s", None).await;
+            over(&actors).await;
             if next {
-                // It has a new worker before anybody looks.
+                // It waits until somebody has looked, and then gets a new worker.
                 give(&actors.host, "s", "next", &submit("b")).await;
+            }
+            settle(&actors).await;
+            if next {
                 assert!(machine.wait_for(2).await, "{}", actors.hub.explain().await);
                 machine.settled().await;
             }
-            settle(&actors).await;
             let case = format!("echoed {echoed}, next {next}");
             let draft = vec![(Kind::Recovery, Some("a".to_owned()))];
             let expected = if echoed { Vec::new() } else { draft };

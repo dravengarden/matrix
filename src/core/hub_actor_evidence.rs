@@ -230,7 +230,7 @@ impl Hub {
             && !unsent
             && self.left_as(session_id, way).iter().any(|id| id == cmid)
         {
-            self.tell_shown(session_id, way, !view.taken);
+            self.tell_shown(session_id, way);
         }
         let sent = self.prompt_dispatch_record(session_id, cmid);
         // One that came back waits to leave again, or is about to.
@@ -303,8 +303,17 @@ impl Hub {
         way.sought.iter().filter(its).cloned().collect()
     }
 
-    /// The agent shows the prompt on its way, so the actor needs its text no more.
-    fn tell_shown(&self, session_id: &str, way: &ActorWay, goes_on: bool) {
+    /// The agent shows the prompt on its way, so the actor needs its text no more. One
+    /// word is enough: if it gets lost, the search after the turn finds the echo.
+    fn tell_shown(&self, session_id: &str, way: &ActorWay) {
+        let this = (way.generation, way.epoch);
+        let told = {
+            let mut actors = self.inner.actor_sessions.lock();
+            actors.told_shown.insert(session_id.to_owned(), this)
+        };
+        if told == Some(this) {
+            return;
+        }
         self.report_to_actor(ActorReport {
             session: session_id.to_owned(),
             rule: Command::Shown {
@@ -316,9 +325,6 @@ impl Hub {
             late: None,
             stored: None,
         });
-        if goes_on {
-            self.go_on(session_id);
-        }
     }
 
     /// As in the Hub, the queue may go on once nothing is in doubt.
@@ -348,7 +354,7 @@ impl Hub {
         }
         let shows = |cmid: &String| self.is_cmid_already_echoed(session_id, cmid);
         if self.left_as(session_id, &way).iter().any(shows) {
-            self.tell_shown(session_id, &way, !view.taken);
+            self.tell_shown(session_id, &way);
         }
     }
 

@@ -159,6 +159,12 @@ fn check(host: &Host) {
     assert_eq!(host.scalar(effects), 0);
 }
 
+/// The agent shows the prompt that has arrived.
+fn shown(item: &str) -> Command {
+    let (cmid, origin) = (item.to_owned(), None);
+    command(Rule::Shown { cmid, origin }, None)
+}
+
 #[tokio::test]
 async fn a_prompt_its_text_and_its_effect_are_one_commit() -> Result<()> {
     let dir = tempdir()?;
@@ -207,7 +213,10 @@ async fn a_prompt_its_text_and_its_effect_are_one_commit() -> Result<()> {
         },
         None,
     );
-    let next = sent(give(&host, "worker/2", &ended).await?);
+    // Until the agent has shown it, its text stays and nothing else leaves.
+    assert_eq!(sent(give(&host, "worker/2", &ended).await?), None);
+    assert_eq!(stored(&host, "a").unwrap()["text"], "hello");
+    let next = sent(give(&host, "worker/echo", &shown("a")).await?);
     assert!(next.is_some());
     assert_eq!(stored(&host, "a"), None);
     let expected = [("a", "ended"), ("b", "leaving")];
@@ -367,6 +376,7 @@ async fn an_id_the_controller_makes_again_is_refused_only_while_it_is_open() -> 
         ),
     )
     .await?;
+    give(&host, "worker/echo", &shown("a")).await?;
     give(
         &host,
         "worker/4",

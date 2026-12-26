@@ -1,7 +1,7 @@
 //! What a session's actor finds out about a prompt that the Machine accepted and no
 //! agent showed: a person's prompt and a notice alike.
 use super::{
-    evidence::{Told, listen, look, nothing_in_the_hub, settle, shown, text, until},
+    evidence::{Told, listen, look, nothing_in_the_hub, over, settle, shown, text, until},
     lost_workers::kept,
     notices::{NOTICE, tell},
     *,
@@ -102,10 +102,7 @@ async fn delivery_a3_both_searches_keep_a_prompt_that_no_agent_showed() {
                 } else {
                     listen(&mut actors, told);
                     machine.lose_worker("s");
-                    until("the end is heard", || {
-                        actors.hub.hub().status("s") != Some(crate::core::Status::Busy)
-                    })
-                    .await;
+                    over(&actors).await;
                 }
                 settle(&actors).await;
                 let expected = if echoed { Vec::new() } else { sent.draft() };
@@ -234,12 +231,9 @@ async fn delivery_a3_trash_settles_a_prompt_that_no_agent_showed() {
         let machine = Machine::default();
         let (mut actors, told) = accepted(directory.path(), &machine, sent).await;
         listen(&mut actors, told);
-        actors.hub.trash("s", true).await;
         machine.lose_worker("s");
-        until("the end is heard", || {
-            actors.hub.hub().status("s") != Some(crate::core::Status::Busy)
-        })
-        .await;
+        over(&actors).await;
+        actors.hub.trash("s", true).await;
         settle(&actors).await;
         assert!(state(&actors.host, "s").sent.is_none(), "{sent:?}");
         let mut found = kept(&actors);
@@ -265,6 +259,10 @@ async fn delivery_a3_retired_prompt_stays_as_one_draft() {
     let hub = actors.hub.hub();
     hub.mark_session("s", crate::core::SessionMark::Moved);
     maintain(&actors);
+    give(&actors.host, "s", "start", &submit("z")).await;
+    assert!(machine.wait_for(1).await, "{}", actors.hub.explain().await);
+    machine.finish("s");
+    actors.stage("s", None).await;
     let store = actors.hub.state().store.clone().unwrap();
     let record = crate::prompt_origin::PromptDispatchRecord {
         session_id: "s".into(),
@@ -286,7 +284,7 @@ async fn delivery_a3_retired_prompt_stays_as_one_draft() {
         kept(&actors) == Sent::Prompt.draft()
     })
     .await;
-    assert!(machine.wait_for(1).await, "{}", actors.hub.explain().await);
+    assert!(machine.wait_for(2).await, "{}", actors.hub.explain().await);
     let all = machine.settled().await;
     assert_eq!((count(&all, "a"), count(&all, "b")), (0, 1));
     machine.finish("s");
@@ -294,7 +292,7 @@ async fn delivery_a3_retired_prompt_stays_as_one_draft() {
     let actors = again(directory.path(), &machine).await;
     settle(&actors).await;
     assert_eq!(kept(&actors), Sent::Prompt.draft());
-    assert_eq!(machine.settled().await.len(), 1);
+    assert_eq!(machine.settled().await.len(), 2);
     actors.end(End::Release).await;
 }
 

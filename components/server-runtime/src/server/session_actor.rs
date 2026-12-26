@@ -687,6 +687,8 @@ impl RustActor for SessionActor {
                 let mut rule = known.transfer.tell(rule)?;
                 if let Rule::Shown { cmid, origin } = &mut rule
                     && let Some(item) = known.left
+                    // A draft knows what it left under.
+                    && turn.before.drafts.iter().all(|draft| draft.id != item)
                 {
                     (*cmid, *origin) = (item, None);
                 }
