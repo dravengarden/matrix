@@ -1406,7 +1406,11 @@ Trash ends the wish. A session that is not in the Trash is deleted only if it ca
 back at once.
 
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions.rs::a_session_stays_with_its_actor_over_restarts_and_comes_back`
-- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions.rs::a_kill_at_any_step_of_a_move_leaves_a_whole_session`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions.rs::after_the_session_mark`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions.rs::after_the_session_commit`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions.rs::after_the_session_export`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions.rs::after_the_return_mark`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions.rs::after_the_return_commit`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions.rs::a_draft_waits_for_the_end_of_an_operation_and_then_moves_in_the_hub`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions.rs::a_session_with_its_actor_still_gets_the_release_that_it_waits_for`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions.rs::a_counted_run_takes_so_many_and_stops`

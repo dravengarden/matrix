@@ -420,13 +420,31 @@ fn in_pairs<T: Send>(cases: impl IntoIterator<Item = T>, run: impl Fn(T) + Sync)
 
 // Whatever step a kill hits, one side has the session with everything in it,
 // nothing is sent, and the same move works afterwards.
-session_cases! {
-    a_kill_at_any_step_of_a_move_leaves_a_whole_session, check_move,
-    after_the_session_mark => ("home", "after the session mark", false),
-    after_the_session_commit => ("home", "after the session commit", true),
-    after_the_session_export => ("main", "after the session export", true),
-    after_the_return_mark => ("main", "after the return mark", true),
-    after_the_return_commit => ("main", "after the return commit", false),
+mod a_kill_at_any_step_of_a_move_leaves_a_whole_session {
+    #[test]
+    fn after_the_session_mark() {
+        super::check_move("home", "after the session mark", false);
+    }
+
+    #[test]
+    fn after_the_session_commit() {
+        super::check_move("home", "after the session commit", true);
+    }
+
+    #[test]
+    fn after_the_session_export() {
+        super::check_move("main", "after the session export", true);
+    }
+
+    #[test]
+    fn after_the_return_mark() {
+        super::check_move("main", "after the return mark", true);
+    }
+
+    #[test]
+    fn after_the_return_commit() {
+        super::check_move("main", "after the return commit", false);
+    }
 }
 
 fn check_move(to: &str, point: &str, actor: bool) {
