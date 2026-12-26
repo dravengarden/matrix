@@ -8,7 +8,7 @@ use super::{
 };
 use crate::actor_ledger::{
     Connection, CoreTx,
-    records::{Collection, Head, Row, Tables},
+    records::{Collection, Head, Receipt, Row, Tables},
 };
 use anyhow::{Result, ensure};
 use serde_json::Value;
@@ -73,21 +73,23 @@ pub fn forward(
     operation: &str,
     previous: Option<&str>,
 ) -> Result<String> {
-    binding(owner).change(tx, operation, &"forward", |write| {
-        let document = rows::facts(tx, owner, KEY, None)?.document;
-        let mut initial = Vec::new();
-        if let Some(body) = document {
-            let revision = serde_json::from_str::<Preferences>(&body)?.revision;
-            initial.push(Row {
-                key: KEY.into(),
-                revision,
-                shape: SHAPE.into(),
-                body,
-            });
-        }
-        fence(&tx.of())?;
-        write.import(previous, &initial)
-    })
+    binding(owner)
+        .change(tx, operation, &"forward", |write| {
+            let document = rows::facts(tx, owner, KEY, None)?.document;
+            let mut initial = Vec::new();
+            if let Some(body) = document {
+                let revision = serde_json::from_str::<Preferences>(&body)?.revision;
+                initial.push(Row {
+                    key: KEY.into(),
+                    revision,
+                    shape: SHAPE.into(),
+                    body,
+                });
+            }
+            fence(&tx.of())?;
+            write.import(previous, &initial)
+        })
+        .map(|result| result.generation)
 }
 
 fn document(mut rows: Vec<Row>) -> Result<Option<String>> {
@@ -114,7 +116,7 @@ pub fn commit(
     change: &PreferenceChange,
     authority: Authority,
     proposal: &Value,
-) -> Result<String> {
+) -> Result<Receipt> {
     binding(owner).change(
         tx,
         operation,
@@ -157,21 +159,23 @@ pub fn back(
     operation: &str,
     generation: &str,
 ) -> Result<String> {
-    binding(owner).change(tx, operation, &"back", |write| {
-        let original = rows::facts(tx, owner, KEY, None)?.document;
-        let (returned, rows) = write.export(generation)?;
-        let latest = document(rows)?;
-        if let Some(body) = &latest {
-            rows::store_document(&tx.of(), owner, KEY, body)?;
-        } else {
-            ensure!(original.is_none(), "unexpected source document");
-        }
-        ensure!(
-            rows::facts(tx, owner, KEY, None)?.document == latest,
-            "screen return mismatch"
-        );
-        Ok(returned)
-    })
+    binding(owner)
+        .change(tx, operation, &"back", |write| {
+            let original = rows::facts(tx, owner, KEY, None)?.document;
+            let (returned, rows) = write.export(generation)?;
+            let latest = document(rows)?;
+            if let Some(body) = &latest {
+                rows::store_document(&tx.of(), owner, KEY, body)?;
+            } else {
+                ensure!(original.is_none(), "unexpected source document");
+            }
+            ensure!(
+                rows::facts(tx, owner, KEY, None)?.document == latest,
+                "screen return mismatch"
+            );
+            Ok(returned)
+        })
+        .map(|result| result.generation)
 }
 
 /// Verify the inactive generation before resuming the previous writer.

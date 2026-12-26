@@ -1,5 +1,5 @@
 //! Inspect the current document and handle retries entirely inside Home.
-use super::{Change, Collection, Connection, CoreTx, MAX_BYTES, Row, Tables};
+use super::{Change, Collection, Connection, CoreTx, MAX_BYTES, Receipt, Row, Tables};
 use crate::file_origin::{has_table, ledger_restored_since, recorded_restore};
 use anyhow::{Context as _, Result, ensure};
 use rusqlite::{OptionalExtension, params};
@@ -8,6 +8,9 @@ use rusqlite::{OptionalExtension, params};
 pub struct Head {
     pub generation: String,
     pub active: bool,
+    /// Absent for generations from before operation tracking.
+    pub last_operation: Option<String>,
+    pub revision: Option<i64>,
     pub in_doubt: bool,
     /// Review is valid only for this restore, even if another copy
     /// happens to contain the same generation.
@@ -146,7 +149,20 @@ impl Collection<'_> {
         let (generation, active) = self.current(db)?;
         self.verified_head(db, &generation, active)?;
         let restored = recorded_restore(db)?;
+        // Only the receipt that produced this head can be the last one.
+        let last: Option<(String, Option<i64>)> = db
+            .query_row(
+                "SELECT operation,revision FROM core_records_operations
+             WHERE component=? AND owner=? AND generation=?",
+                params![self.namespace()?, self.owner, generation],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let (last_operation, revision) =
+            last.map_or((None, None), |(id, revision)| (Some(id), revision));
         Ok(Head {
+            last_operation,
+            revision,
             generation,
             active,
             in_doubt: in_doubt(db, self.accepted(db)?)?,
@@ -192,20 +208,28 @@ impl Collection<'_> {
         tx: &CoreTx<'_, Tables>,
         operation: &str,
         request: &impl serde::Serialize,
-        apply: impl FnOnce(Change<'_, '_, '_>) -> Result<String>,
-    ) -> Result<String> {
+        apply: impl FnOnce(Change<'_, '_, '_>) -> Result<Receipt>,
+    ) -> Result<Receipt> {
         ensure!(
             !operation.trim().is_empty() && operation.len() <= 200,
             "invalid record operation"
         );
         let namespace = self.namespace()?;
         let digest = crate::digest::hex_sha256(&serde_json::to_vec(request)?);
-        let saved: Option<(String, String)> = tx
+        let saved: Option<(String, Receipt)> = tx
             .query_row(
-                "SELECT request,generation FROM core_records_operations
+                "SELECT request,generation,revision FROM core_records_operations
              WHERE component=? AND owner=? AND operation=?",
                 params![namespace, self.owner, operation],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        Receipt {
+                            generation: row.get(1)?,
+                            revision: row.get(2)?,
+                        },
+                    ))
+                },
             )
             .optional()?;
         if let Some((prior, result)) = saved {
@@ -217,10 +241,13 @@ impl Collection<'_> {
             collection: self,
             tx,
         })?;
-        ensure!(self.current(tx)?.0 == result, "unexpected record result");
+        ensure!(
+            self.current(tx)?.0 == result.generation,
+            "unexpected record result"
+        );
         tx.execute(
-            "INSERT INTO core_records_operations VALUES(?,?,?,?,?)",
-            params![namespace, self.owner, operation, digest, result],
+            "INSERT INTO core_records_operations(component,owner,operation,request,generation,revision) VALUES(?,?,?,?,?,?)",
+            params![namespace, self.owner, operation, digest, result.generation,result.revision],
         )?;
         Ok(result)
     }

@@ -39,6 +39,14 @@ impl CoreTables for Tables {
             request TEXT NOT NULL, generation TEXT NOT NULL,
             PRIMARY KEY(component,owner,operation)
         ) STRICT;
+    ", "
+        ALTER TABLE core_records_operations ADD COLUMN revision INTEGER;
+        CREATE UNIQUE INDEX core_records_result ON core_records_operations(component,owner,generation);
+        UPDATE core_records_operations AS op SET revision=(
+            SELECT json_extract(snapshot,'$[0].revision') FROM core_records_history
+            WHERE component=op.component AND owner=op.owner AND generation=op.generation
+              AND CASE WHEN json_valid(snapshot) THEN json_array_length(snapshot)=1 ELSE 0 END
+        );
     "];
 }
 
@@ -297,6 +305,27 @@ impl Collection<'_> {
     }
 }
 
+/// A row change returns its new revision. A transfer of zero or multiple
+/// rows has no single revision, but always has a generation.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Receipt {
+    pub generation: String,
+    pub revision: Option<i64>,
+}
+
+impl Receipt {
+    fn transfer(generation: String, rows: &[Row]) -> Self {
+        let revision = match rows {
+            [row] => Some(row.revision),
+            _ => None,
+        };
+        Self {
+            generation,
+            revision,
+        }
+    }
+}
+
 /// Available only for an operation that has no receipt yet. Consuming
 /// this handle binds one mutation to that operation and its transaction.
 pub struct Change<'a, 'db, 'owner> {
@@ -305,17 +334,24 @@ pub struct Change<'a, 'db, 'owner> {
 }
 
 impl Change<'_, '_, '_> {
-    pub fn import(self, previous: Option<&str>, rows: &[Row]) -> Result<String> {
-        self.collection.import(self.tx, previous, rows)
+    pub fn import(self, previous: Option<&str>, rows: &[Row]) -> Result<Receipt> {
+        let generation = self.collection.import(self.tx, previous, rows)?;
+        Ok(Receipt::transfer(generation, rows))
     }
 
-    pub fn put(self, generation: &str, key: &str, expected: i64, body: &str) -> Result<String> {
-        self.collection
-            .put(self.tx, generation, key, expected, body)
+    pub fn put(self, generation: &str, key: &str, expected: i64, body: &str) -> Result<Receipt> {
+        let generation = self
+            .collection
+            .put(self.tx, generation, key, expected, body)?;
+        Ok(Receipt {
+            generation,
+            revision: Some(expected + 1),
+        })
     }
 
-    pub fn export(self, generation: &str) -> Result<(String, Vec<Row>)> {
-        self.collection.export(self.tx, generation)
+    pub fn export(self, generation: &str) -> Result<(Receipt, Vec<Row>)> {
+        let (returned, rows) = self.collection.export(self.tx, generation)?;
+        Ok((Receipt::transfer(returned, &rows), rows))
     }
 }
 

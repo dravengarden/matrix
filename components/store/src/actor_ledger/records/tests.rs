@@ -60,6 +60,18 @@ fn change_order(
     revision: i64,
     order: &str,
 ) -> Result<String> {
+    let result = change_receipt(home, generation, operation, revision, order)?;
+    assert_eq!(result.revision, Some(revision + 1));
+    Ok(result.generation)
+}
+
+fn change_receipt(
+    home: &mut HomeWriter,
+    generation: &str,
+    operation: &str,
+    revision: i64,
+    order: &str,
+) -> Result<Receipt> {
     let change = PreferenceChange {
         scope: "about".into(),
         expected_revision: revision,
@@ -533,6 +545,11 @@ fn lost_answer_after_each_commit_replays_the_result_without_another_write() -> R
         let changes = home.db.total_changes();
         let head = screen::inspect(&home.db, "one")?;
         assert_eq!(head.active, action != "back");
+        assert_eq!(
+            head.last_operation.as_deref(),
+            Some(if action == "commit" { "update" } else { action })
+        );
+        assert_eq!(head.revision, Some(if action == "forward" { 3 } else { 4 }));
         assert!(!head.in_doubt);
         let repeated = match action {
             "forward" => home.core(|tx| screen::forward(tx, "one", "forward", None))?,
@@ -587,7 +604,9 @@ fn changed_content_conflicts_and_later_changes_do_not_replace_receipts() -> Resu
         })
         .unwrap_err();
     assert!(err.to_string().contains("operation conflict"));
-    assert_eq!(update(&mut home, &first)?, result);
+    let replay = change_receipt(&mut home, &first, "update", 3, "new")?;
+    assert_eq!(replay.generation, result);
+    assert_eq!(replay.revision, Some(4));
     assert_eq!(screen::inspect(&home.db, "one")?.generation, returned);
     assert_eq!(home.db.total_changes(), changes);
     let again = home.core(|tx| screen::forward(tx, "one", "again", Some(&returned)))?;
@@ -611,7 +630,7 @@ fn first_screen_proposal_and_shape_pin() -> Result<()> {
         changes: json!({"usage_order":["a"]}),
     };
     let proposal = json!({"scope":"about","revision":1,"values":{"usage_order":["a"],"usage_top_bar_hidden":[],"usage_windows":[],"machine_order":[]}});
-    let generation = home.core(|tx| {
+    let receipt = home.core(|tx| {
         screen::commit(
             tx,
             "two",
@@ -622,7 +641,8 @@ fn first_screen_proposal_and_shape_pin() -> Result<()> {
             &proposal,
         )
     })?;
-    let body = screen::read(&home.db, "two", &generation)?.unwrap();
+    assert_eq!(receipt.revision, Some(1));
+    let body = screen::read(&home.db, "two", &receipt.generation)?.unwrap();
     assert_eq!(serde_json::from_str::<Value>(&body)?, proposal);
     let shape: String = home.db.query_row(
         "SELECT shape FROM core_records_rows WHERE owner='two'",
