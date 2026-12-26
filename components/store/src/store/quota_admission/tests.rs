@@ -196,12 +196,6 @@ async fn floor_fences_and_two_independent_round_trips() -> Result<()> {
             Location::Main
         );
         start.import(Group::Admission).await?;
-        for group in [Group::Resets, Group::Admission] {
-            for (table, _) in group.definitions() {
-                let count:i64 = start.db.query_row("SELECT count(*) FROM sqlite_schema WHERE type='trigger' AND tbl_name=? AND name LIKE '%_moved_%'",[table],|r|r.get(0))?;
-                assert_eq!(count, 3);
-            }
-        }
         assert!(store.claim_provider_reset("example", "lane").await.is_err());
         assert!(
             store
@@ -209,22 +203,6 @@ async fn floor_fences_and_two_independent_round_trips() -> Result<()> {
                 .await
                 .is_err()
         );
-        for sql in [
-            "INSERT INTO scheduled_provider_actions SELECT * FROM scheduled_provider_actions",
-            "UPDATE provider_account_reset_schedules SET next_attempt_at_ms=1",
-            "DELETE FROM provider_action_logs",
-            "UPDATE p10_admission_freezes SET state='open'",
-            "DELETE FROM p10_management_profiles",
-        ] {
-            assert!(
-                start
-                    .db
-                    .execute(sql, [])
-                    .unwrap_err()
-                    .to_string()
-                    .contains("have moved")
-            );
-        }
         Group::Resets.export(store, ledger).await?;
         start.restart(Group::Admission, true, &policy).await?;
         Group::Admission.export(store, ledger).await?;
@@ -445,6 +423,7 @@ async fn killed_transfers_can_move_again() -> Result<()> {
         for back in [false, true] {
             let mut points = if back {
                 vec![
+                    "after return fences",
                     "after return witness",
                     "before the main commit",
                     "after the main commit",
@@ -536,49 +515,75 @@ async fn recorded_restores_allow_only_the_reviewed_epochs() -> Result<()> {
 
 mod restored;
 
-fn assert_fenced(db:&Connection,group:Group) {
-    for &(table,keys) in group.definitions() {
-        let column=keys[0];
+fn assert_fenced(db: &Connection, group: Group) {
+    for &(table, keys) in group.definitions() {
+        let column = keys[0];
         for statement in [
             format!("INSERT OR IGNORE INTO {table} SELECT * FROM {table} LIMIT 1"),
             format!("UPDATE {table} SET {column}={column}"),
             format!("DELETE FROM {table}"),
-        ]{
-            let result=db.execute(&statement,[]);
-            assert!(result.as_ref().is_err_and(|err|err.to_string().contains("have moved to the Home ledger")), "{statement}: {result:?}");
+        ] {
+            let result = db.execute(&statement, []);
+            assert!(
+                result
+                    .as_ref()
+                    .is_err_and(|err| err.to_string().contains("have moved to the Home ledger")),
+                "{statement}: {result:?}"
+            );
         }
     }
 }
 
 #[tokio::test]
-async fn every_write_is_fenced_before_each_transfer_and_while_moved()->Result<()>{
-    for group in [Group::Resets,Group::Admission] {
-        let start=Start::new().await?;
-        let db=&start.db;
-        let failed=failing_at("before the mark",start.import(group)).await;
-        assert_eq!(failed.unwrap_err().to_string(),"failed before the mark");
-        for (table,_) in group.definitions(){
+async fn every_write_is_fenced_before_each_transfer_and_while_moved() -> Result<()> {
+    for group in [Group::Resets, Group::Admission] {
+        let start = Start::new().await?;
+        let db = &start.db;
+        let failed = failing_at("before the mark", start.import(group)).await;
+        assert_eq!(failed.unwrap_err().to_string(), "failed before the mark");
+        for (table, _) in group.definitions() {
             let count:i64=db.query_row("SELECT count(*) FROM sqlite_schema WHERE type='trigger' AND tbl_name=? AND name LIKE '%_moved_%'",[table],|r|r.get(0))?;
-            assert_eq!(count,3,"missing before the mark on {table}");
+            assert_eq!(count, 3, "missing before the mark on {table}");
         }
         start.import(group).await?;
-        assert_fenced(db,group);
+        assert_fenced(db, group);
         // A main copy prepared by a previous version can lack guards. The
         // return must install all of them before recording its first mark.
-        for (table,_) in group.definitions(){
-            for verb in ["insert","update","delete"]{
-                db.execute(&format!("DROP TRIGGER {table}_moved_{verb}"),[])?;
+        for (table, _) in group.definitions() {
+            for verb in ["insert", "update", "delete"] {
+                db.execute(&format!("DROP TRIGGER {table}_moved_{verb}"), [])?;
             }
         }
-        let failed=failing_at("after return witness",group.export(&start.store,&start.ledger)).await;
-        assert_eq!(failed.unwrap_err().to_string(),"failed after return witness");
-        assert_fenced(db,group);
-        group.export(&start.store,&start.ledger).await?;
-        let guarded=match group {
-            Group::Resets=>Resets::GUARDED,
-            Group::Admission=>Admission::GUARDED,
+        let failed = failing_at(
+            "after return witness",
+            group.export(&start.store, &start.ledger),
+        )
+        .await;
+        assert_eq!(
+            failed.unwrap_err().to_string(),
+            "failed after return witness"
+        );
+        assert_fenced(db, group);
+        group.export(&start.store, &start.ledger).await?;
+        let guarded = match group {
+            Group::Resets => Resets::GUARDED,
+            Group::Admission => Admission::GUARDED,
         };
-        assert_eq!(guarded,group.definitions().iter().map(|(name,_)|*name).collect::<Vec<_>>());
+        assert_eq!(
+            guarded.len(),
+            match group {
+                Group::Resets => 3,
+                Group::Admission => 9,
+            }
+        );
+        assert_eq!(
+            guarded,
+            group
+                .definitions()
+                .iter()
+                .map(|(name, _)| *name)
+                .collect::<Vec<_>>()
+        );
     }
     Ok(())
 }

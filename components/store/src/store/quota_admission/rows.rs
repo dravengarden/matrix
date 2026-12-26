@@ -11,14 +11,17 @@ type Definition = (&'static str, &'static [&'static str]);
 pub(super) type Rows = std::collections::BTreeMap<String, Vec<Value>>;
 
 impl Group {
-    pub(super) const fn schedules(self) -> &'static [&'static str] {
-        match self {
-            Self::Resets => &[
-                "provider_account_reset_schedules",
-                "scheduled_provider_actions",
-            ],
-            Self::Admission => &[],
+    // Domain::GUARDED is a static slice. Project the names from the same
+    // definitions that read and return the rows, including empty tables.
+    pub(super) const fn table_names<const N: usize>(self) -> [&'static str; N] {
+        let definitions = self.definitions();
+        let mut names = [""; N];
+        let mut i = 0;
+        while i < definitions.len() {
+            names[i] = definitions[i].0;
+            i += 1;
         }
+        names
     }
 
     // Parent rows before the rows that reference them.

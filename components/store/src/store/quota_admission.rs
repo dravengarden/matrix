@@ -5,13 +5,11 @@
 //! Each domain uses the shared generation and fences. Both files retain a
 //! witness after a return. An empty ledger alone never releases a mark.
 //!
-//! A restored pair with conflicting owners needs an explicit choice after
-//! acknowledgement. The normal `withdraw_resets_after_restore` operates on
-//! main and cannot pass a Home fence. Instead, `choice::decide` withdraws
-//! both kinds of schedule from the chosen Home snapshot in the ledger commit.
-//! `choice::finish` withdraws them from main before restoring its final mark.
-//! Neither path changes log outcomes or enables timers. Only a new owner
-//! request can supply a schedule after settlement.
+//! Restore epochs only acknowledge the files seen. A disagreement at
+//! `Generations::verify` is reserved for shared settlement. Until it is
+//! connected neither side can be selected. Settlement must withdraw both
+//! kinds of restored schedule in the chosen store before enabling any use.
+//! The main Store withdrawal cannot delete rows behind a Home fence.
 use std::path::Path;
 
 use super::{
@@ -28,8 +26,6 @@ use anyhow::{Context as _, Result, bail, ensure};
 use rusqlite::Connection;
 use sha2::{Digest as _, Sha256};
 
-mod choice;
-pub use choice::{Difference, Keep};
 mod rows;
 use rows::Rows;
 #[cfg(test)]
@@ -92,6 +88,8 @@ macro_rules! domain {
         impl Domain for $kind {
             const FORMAT: u32 = QUOTA_ADMISSION;
             const REPEATS: bool = true;
+            const GUARDED: &'static [&'static str] =
+                &Group::$kind.table_names::<{ Group::$kind.definitions().len() }>();
             type Rows = Rows;
             fn place(store: &Store) -> &Place<Self> {
                 &store.quota_admission.$field
@@ -247,7 +245,6 @@ async fn reviewed<D: Domain>(store: &Store) -> Result<Epochs> {
     Ok(current)
 }
 
-#[derive(serde::Serialize)]
 struct Generations {
     moved: Option<String>,
     returned: Option<String>,
@@ -312,13 +309,19 @@ async fn locate<D: Back<Rows = Rows>>(store: &Store, ledger: &Ledger) -> Result<
         })
     })
     .await??;
-    home.verify(&Generations {
+    let main = Generations {
         moved: store.moved_mark::<D>().await?,
         returned: store.mark(&witness::<D>()).await?,
         prepared: store.mark(&preparation::<D>()).await?,
-    })?;
+    };
+    // A pre-move main copy has neither marks nor triggers. Let the shared
+    // reader guard it as lost. Never clear a pending mark without proof.
+    let verified = home.verify(&main);
+    if verified.is_ok() || main.moved.is_none() {
+        store.locate_domain::<D>(Some(path)).await?;
+    }
+    verified?;
     let there = home.moved;
-    store.locate_domain::<D>(Some(path)).await?;
     store.connect_domain::<D>(ledger).await?;
     let stay = store.stay::<D>().await?;
     match stay.home() {
@@ -333,30 +336,25 @@ async fn locate<D: Back<Rows = Rows>>(store: &Store, ledger: &Ledger) -> Result<
     }
 }
 
-async fn fence<D: Domain>(group: Group, store: &Store) -> Result<()> {
-    let tables: Vec<_> = group.definitions().iter().map(|(name, _)| *name).collect();
+async fn fence<D: Domain>(store: &Store) -> Result<()> {
     store
-        .fence_moved::<D>(&tables, &["INSERT", "UPDATE", "DELETE"])
+        .fence_moved::<D>(D::GUARDED, &["INSERT", "UPDATE", "DELETE"])
         .await
 }
 
 async fn move_rows<D: Back<Rows = Rows>>(
-    group: Group,
     store: &Store,
     ledger: &Ledger,
     home: &Path,
     floor: &Path,
     writes: &'static [u32],
 ) -> Result<()> {
-    ensure!(
-        writes.contains(&D::FORMAT) && ledger_format::reader_floor(floor) >= D::FORMAT,
-        "rollback_release_unverified"
-    );
+    ledger_place::may_move::<D>(floor, writes)?;
     ensure!(
         locate::<D>(store, ledger).await? == Location::Main,
         "already moved"
     );
-    fence::<D>(group, store).await?;
+    fence::<D>(store).await?;
     checkpoint("after fences")?;
     prepare::<D>(store, ledger, floor, writes).await?;
     store.move_domain::<D>(home, ledger, floor, writes).await
@@ -367,6 +365,10 @@ async fn give_back<D: Back<Rows = Rows>>(store: &Store, ledger: &Ledger) -> Resu
         matches!(locate::<D>(store, ledger).await?, Location::Home(_)),
         "already in main"
     );
+    // Older copies may lack some triggers. Reinstate all three before
+    // publishing even the first witness of the return.
+    fence::<D>(store).await?;
+    checkpoint("after return fences")?;
     let mark = store
         .moved_mark::<D>()
         .await?
@@ -451,10 +453,8 @@ impl Group {
     ) -> Result<()> {
         let _guard = store.quota_admission.startup.lock().await;
         match self {
-            Self::Resets => move_rows::<Resets>(self, store, ledger, home, floor, writes).await,
-            Self::Admission => {
-                move_rows::<Admission>(self, store, ledger, home, floor, writes).await
-            }
+            Self::Resets => move_rows::<Resets>(store, ledger, home, floor, writes).await,
+            Self::Admission => move_rows::<Admission>(store, ledger, home, floor, writes).await,
         }
     }
 
