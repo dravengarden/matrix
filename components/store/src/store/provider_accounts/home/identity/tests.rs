@@ -21,9 +21,11 @@ impl Operations for Fake {
     }
 }
 
-fn method(provider: &str) -> Option<Method> {
-    (provider == "codex").then(|| Method {
-        kind: CredentialKind::Subscription,
+fn method(provider: &str) -> Option<SignedMethod> {
+    (provider == "codex").then(|| SignedMethod {
+        provider: provider.into(),
+        vendor: "openai".into(),
+        kind: "subscription",
         schema: "signed-v1".into(),
     })
 }

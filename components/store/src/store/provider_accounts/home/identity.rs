@@ -1,11 +1,14 @@
 //! The registry owns membership. All identity rows of an owner follow that
 //! owner's registry in a restore. Link receipts have no foreign keys and
 //! remain in the shared operation journal, even after an identity is gone.
+use super::super::{Account, Registry, identities::Group};
 use super::{BTreeMap, Connection, CoreTx, Result, Rows, TABLES, Tables, Value};
 use crate::model::short_id::{TIER_M, is_prefixed_crockford, mint_m};
 use crate::store::provider_accounts::identities::IdentityChange;
 use anyhow::{Context as _, ensure};
 use rusqlite::OptionalExtension as _;
+use rusqlite::params;
+use std::collections::BTreeSet;
 
 #[cfg(test)]
 mod tests;
@@ -48,7 +51,7 @@ fn registries(rows: &Rows) -> Result<BTreeMap<&str, (i64, &Value, usize)>> {
 pub(super) fn reconcile(kept: &mut Rows, other: &Rows) -> Result<()> {
     let selected = registries(kept)?;
     let alternative = registries(other)?;
-    let mut replace = std::collections::BTreeSet::new();
+    let mut replace = BTreeSet::new();
     for (owner, (revision, raw, index)) in selected {
         if let Some(&(next, value, j)) = alternative.get(owner) {
             ensure!(
@@ -88,14 +91,6 @@ pub(super) fn reconcile(kept: &mut Rows, other: &Rows) -> Result<()> {
     Ok(())
 }
 
-use super::super::{
-    Account, Registry,
-    identities::{Group, Method},
-};
-use cowboy_provider_sdk::backend::{CredentialKind, legacy_backend};
-use rusqlite::params;
-use std::collections::BTreeSet;
-
 type Tx<'a> = CoreTx<'a, Tables>;
 
 /// The registry reader from the operations module uses the same handle.
@@ -105,8 +100,13 @@ pub(super) trait Operations {
 
 fn registry<O: Operations>(db: &Connection, owner: &str) -> Result<Registry> {
     let (revision, raw) = O::registry(db, owner)?.context("missing registry")?;
-    let current: Registry =
-        serde_json::from_str(&raw).map_err(|_| anyhow::anyhow!("invalid registry"))?;
+    let current: Registry = serde_json::from_str(&raw).map_err(|error| {
+        anyhow::anyhow!(
+            "invalid registry at line {} column {}",
+            error.line(),
+            error.column()
+        )
+    })?;
     ensure!(
         revision >= 0 && current.revision == revision,
         "registry changed"
@@ -176,19 +176,24 @@ pub(super) fn set_agent_use(
     Ok(())
 }
 
+/// Supplied by the signed provider method lookup, independently of the
+/// stored metadata. Unknown providers or kinds must not yield a method.
+pub(super) struct SignedMethod {
+    pub provider: String,
+    pub vendor: String,
+    pub kind: &'static str,
+    pub schema: String,
+}
+
 impl Metadata {
-    fn matches(&self, account: &Account, method: &Method) -> bool {
-        let kind = match method.kind {
-            CredentialKind::ApiKey => "api_key",
-            CredentialKind::Subscription => "subscription",
-        };
+    fn matches(&self, account: &Account, method: &SignedMethod) -> bool {
         !account.revoking
             && !account.id.is_default()
             && !matches!(self.lifecycle.as_str(), "revoking" | "revoked")
-            && legacy_backend(&account.provider_id)
-                .and_then(|b| b.split_once('.'))
-                .is_some_and(|(_, v)| v == self.vendor)
-            && self.kind == kind
+            && method.provider == account.provider_id
+            && !method.vendor.is_empty()
+            && method.vendor == self.vendor
+            && self.kind == method.kind
             && !method.schema.is_empty()
             && self.schema == method.schema
             && match self.version {
@@ -281,7 +286,7 @@ fn groups(
     db: &Connection,
     owner: &str,
     registry: &Registry,
-    method: impl Fn(&str) -> Option<Method>,
+    method: impl Fn(&str) -> Option<SignedMethod>,
 ) -> Result<BTreeMap<String, Group>> {
     let mut result = BTreeMap::new();
     for (id, account) in unique(registry) {
@@ -301,7 +306,7 @@ pub(super) fn account_groups<O: Operations>(
     db: &Connection,
     owner: &str,
     expected: &Registry,
-    method: impl Fn(&str) -> Option<Method>,
+    method: impl Fn(&str) -> Option<SignedMethod>,
 ) -> Result<BTreeMap<String, Group>> {
     if registry::<O>(db, owner)? != *expected {
         return Ok(BTreeMap::new());
@@ -442,7 +447,7 @@ pub(super) fn link_account<O: Operations>(
     owner: &str,
     revision: i64,
     account: &Account,
-    method: &Method,
+    method: &SignedMethod,
 ) -> Result<Outcome> {
     let current = registry::<O>(tx, owner)?;
     let id = account.id.as_str();
@@ -494,7 +499,7 @@ pub(super) fn change_identity<O: Operations>(
     owner: &str,
     change: &IdentityChange,
     person: impl FnOnce() -> bool,
-    method: impl Fn(&str) -> Option<Method>,
+    method: impl Fn(&str) -> Option<SignedMethod>,
 ) -> Result<()> {
     ensure!(
         person() && change.confirmed && (1..=128).contains(&change.operation_id.len()),
