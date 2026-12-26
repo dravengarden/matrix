@@ -989,3 +989,43 @@ fn v2_terminal_reference_redirects_after_early_terminal_announcement() {
     assert_eq!(finished[0]["_meta"]["terminal_exit"]["exit_code"], 0);
     assert!(cast::<v1::SessionUpdate>(&finished[0]).is_ok());
 }
+
+#[test]
+fn offer_table_is_unchanged_for_present_providers() {
+    for managed in [false, true] {
+        let sink: Arc<dyn AgentSink> = Arc::new(RecordingSink {
+            ready: blocking::channel().0,
+            events: blocking::channel().0,
+            ended: Mutex::default(),
+            pins: Mutex::default(),
+            configs: Mutex::default(),
+            system: false,
+            managed_read_only: managed,
+        });
+        for profile in [false, true] {
+            let spec = fixture_spec("codex", "", profile);
+            assert_eq!(offer_for(&spec, &sink, "s"), !managed || profile);
+        }
+        for flag in [None, Some("0"), Some("1")] {
+            let mut spec = fixture_spec("claude-code", "", false);
+            spec.env.clear();
+            if let Some(value) = flag {
+                spec.env.insert("COWBOY_CLAUDE_ACP_V2".into(), value.into());
+            }
+            assert_eq!(offer_for(&spec, &sink, "s"), flag == Some("1"));
+        }
+        for id in [
+            "claude-deepseek",
+            "codex-deepseek",
+            "matrix-pi-openai",
+            "matrix-pi-anthropic",
+            "matrix-pi-gemini",
+            "matrix-pi-deepseek",
+            "deepseek-harness",
+            "antigravity",
+            "grok",
+        ] {
+            assert!(!offer_for(&fixture_spec(id, "", false), &sink, "s"), "{id}");
+        }
+    }
+}
