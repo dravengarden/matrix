@@ -74,7 +74,11 @@ fn there<D: Domain>(dir: &Path, ledger: &Ledger) -> Option<There<D::Rows>> {
     ledger.read(read).unwrap()
 }
 
-pub(super) async fn settle<D: Settle>(store: &Store, keep: Keep, with: &D::With) -> Result<Value> {
+pub(in crate::store) async fn settle<D: Settle>(
+    store: &Store,
+    keep: Keep,
+    with: &D::With,
+) -> Result<Value> {
     let shown = store.doubt::<D>(with).await?.context("no doubt")?;
     for side in ["main", "home"] {
         assert_eq!(shown[side]["refused"], Value::Null, "{} {side}", D::NAME);

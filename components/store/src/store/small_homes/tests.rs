@@ -8,8 +8,9 @@ use crate::{
     store::{
         Store,
         by_session::{SessionDomain, choice_tests as part},
-        ledger_place::{Back, Domain, DomainPlace, Settle, choice_tests as whole},
+        ledger_place::{Back, Domain, DomainPlace, Keep, Settle, choice_tests as whole},
         preferences::faults::KILL_AT,
+        session_lineage::worktree_deletions::Evidence,
     },
 };
 
@@ -100,7 +101,11 @@ async fn restored_assignments() {
     part::a_session_can_always_be_chosen(&ASSIGNMENTS).await;
 }
 
-async fn round_trip<D: Back + Settle>(case: &whole::Restored<D>, changes: [&str; 3]) {
+async fn round_trip<D: Back + Settle>(
+    case: &whole::Restored<D>,
+    earlier: &'static str,
+    changes: [&str; 3],
+) {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
     let (store, ledger) = whole::start::<D>(dir).await;
@@ -113,6 +118,14 @@ async fn round_trip<D: Back + Settle>(case: &whole::Restored<D>, changes: [&str;
         assert!(error.to_string().contains("have moved"), "{error}");
     }
     ledger.core(WriteClass::Control, case.later).await.unwrap();
+    // Inserted last, but first in Main's primary key order.
+    ledger
+        .core::<D, _>(WriteClass::Control, move |tx| {
+            tx.execute(earlier, [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
     let later = ledger.read(D::read).unwrap();
     assert!(before != later);
     return_one::<D>(&store, &ledger).await.unwrap();
@@ -124,6 +137,8 @@ async fn round_trip<D: Back + Settle>(case: &whole::Restored<D>, changes: [&str;
 async fn guard_evidence_and_return_the_latest_rows() {
     round_trip(
         &PROOFS,
+        "INSERT INTO core_worktree_proofs_rows(body)
+            SELECT json_set(body,'$.session_id','earlier') FROM core_worktree_proofs_rows",
         [
             "INSERT INTO worktree_deletions VALUES('other','r','e','new')",
             "UPDATE worktree_deletions SET runtime='changed'",
@@ -133,6 +148,8 @@ async fn guard_evidence_and_return_the_latest_rows() {
     .await;
     round_trip(
         &RECEIPTS,
+        "INSERT INTO core_fork_receipts_rows(body)
+            SELECT json_set(body,'$.operation_id','earlier') FROM core_fork_receipts_rows",
         [
             "INSERT INTO session_duplicate_receipts SELECT owner_user_id,source_session_id,'other',
         fingerprint,destination_session_id,before_seq,workspace_base,workspace_include_uncommitted,
@@ -424,29 +441,98 @@ async fn a_lost_receipt_is_not_a_new_operation_and_a_lost_proof_keeps_the_tree()
     assert_eq!(Proofs::facts(&held)[0]["kept"], true);
     let closed = Receipts::join(vec![], Some(&receipts), &()).unwrap();
     let shown = Receipts::copy(&closed).unwrap();
-    assert_eq!(shown[0]["state"], "deleted");
+    assert_eq!(shown[0]["state"], "cleared");
     assert!(!shown.to_string().contains("digest"));
     assert!(shown[0].get("workspace_base").is_none());
 }
 
 #[tokio::test]
-async fn a_pending_exposure_cannot_move_or_be_repeated_after_a_choice() {
+async fn pending_exposure_survives_both_directions() {
     let root = tempfile::tempdir().unwrap();
     let (store, _ledger) = part::start(root.path()).await;
     part::fill(&ASSIGNMENTS, &store, "a").await;
-    assert!(
-        part::move_there::<Assignments>(&store, root.path(), "a", true)
-            .await
-            .is_err()
-    );
     let rows = store
         .sessions_stay()
         .await
         .read_part::<Assignments>("a")
         .await
         .unwrap();
-    let held = Assignments::join(rows.clone(), Some(&rows), &()).unwrap();
-    let shown = Assignments::copy(&held).unwrap();
-    assert_eq!(shown[0]["exposure_state"], "fenced");
+    for there in [true, false] {
+        part::move_there::<Assignments>(&store, root.path(), "a", there)
+            .await
+            .unwrap();
+        let found = store
+            .sessions_stay()
+            .await
+            .read_part::<Assignments>("a")
+            .await
+            .unwrap();
+        assert_eq!(found, rows);
+    }
+    let shown = Assignments::copy(&rows).unwrap();
+    assert_eq!(shown[0]["exposure_state"], "assigned_pending");
     assert!(shown[0].get("resolved_target_json").is_none());
+}
+
+#[tokio::test]
+async fn a_disputed_fork_is_never_evidence_of_purge() {
+    for keep in [Keep::Main, Keep::Home] {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let old = dir.join("before.sqlite");
+        let (store, ledger) = whole::start::<Receipts>(dir).await;
+        whole::back_up(&store, &old).await;
+        (RECEIPTS.main)(&store).await.unwrap();
+        store
+            .execute_for_test(
+                "INSERT INTO session_duplicate_receipts VALUES(
+            'owner','source','second','other','pending',2,NULL,NULL,'reserved',1,2)",
+            )
+            .await
+            .unwrap();
+        whole::move_out::<Receipts>(dir, &store, &ledger).await;
+        drop((store, ledger));
+        whole::put_back(&old, &dir.join("main.sqlite"));
+        let (store, ledger) = whole::start::<Receipts>(dir).await;
+        for id in ["gone", "pending"] {
+            assert_eq!(
+                store.worktree_deletion(id).await.unwrap(),
+                Evidence::Missing
+            );
+        }
+        whole::settle::<Receipts>(&store, keep, &()).await.unwrap();
+        for id in ["gone", "pending"] {
+            assert_eq!(
+                store.worktree_deletion(id).await.unwrap(),
+                Evidence::Missing
+            );
+        }
+        let current = Receipts::current(&store).await.unwrap();
+        let shown = Receipts::facts(&current);
+        assert_eq!(current.len(), 2);
+        for i in 0..2 {
+            assert_eq!(shown[i]["state"], "cleared");
+        }
+        if keep == Keep::Home {
+            return_one::<Receipts>(&store, &ledger).await.unwrap();
+            for id in ["gone", "pending"] {
+                assert_eq!(
+                    store.worktree_deletion(id).await.unwrap(),
+                    Evidence::Missing
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_proof_copy_keeps_the_original_placement() {
+    let root = tempfile::tempdir().unwrap();
+    let (store, _ledger) = whole::start::<Proofs>(root.path()).await;
+    (PROOFS.main)(&store).await.unwrap();
+    let rows = Proofs::read_main(&store).await.unwrap();
+    let copy = Proofs::copy(&rows).unwrap();
+    assert_eq!(copy[0]["runtime"], "r");
+    assert_eq!(copy[0]["execution"], "e");
+    assert_eq!(copy[0]["incarnation"], "one");
 }

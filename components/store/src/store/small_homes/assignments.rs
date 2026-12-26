@@ -171,3 +171,80 @@ impl SessionDomain for Assignments {
         Value::Array(gone.map(Assignment::fact).collect())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(state: &str) -> Assignment {
+        Assignment {
+            session_id: "s".into(),
+            session_created_at_ms: 1,
+            experiment_id: "exp".into(),
+            experiment_revision: 2,
+            layer: "matrix_mcp".into(),
+            arm_id: Some("b".into()),
+            assignment_prob_bps: Some(5000),
+            assignment_source: "randomized".into(),
+            exposure_state: state.into(),
+            ineligible_reason: None,
+            resolved_target_json: r#"{"a":1,"b":2}"#.into(),
+            assigned_at_ms: 4,
+            agent_no: 1,
+        }
+    }
+
+    fn joined(own: &Assignment, other: &Assignment) -> Assignment {
+        let rows = Assignments::join(vec![own.clone()], Some(&vec![other.clone()]), &()).unwrap();
+        assert_eq!(rows.len(), 1);
+        rows.into_iter().next().unwrap()
+    }
+
+    #[test]
+    fn a_choice_keeps_the_stronger_exposure_without_changing_the_arm() {
+        let pending = row("assigned_pending");
+        let mut exposed = row("exposed");
+        exposed.assigned_at_ms += 1;
+        exposed.resolved_target_json = r#"{"b":2, "a":1}"#.into();
+        let fenced = row("fenced");
+        assert_eq!(joined(&pending, &pending), pending);
+        assert_eq!(joined(&pending, &exposed).exposure_state, "exposed");
+        assert_eq!(joined(&exposed, &pending), exposed);
+        assert_eq!(joined(&exposed, &fenced).exposure_state, "fenced");
+        assert_eq!(joined(&fenced, &exposed), fenced);
+        assert_eq!(
+            Assignments::join(vec![], Some(&vec![fenced.clone()]), &()).unwrap(),
+            vec![fenced]
+        );
+    }
+
+    #[test]
+    fn only_disputed_armed_targets_are_fenced() {
+        let own = row("assigned_unexposed");
+        let mut unarmed = own.clone();
+        unarmed.arm_id = None;
+        unarmed.assignment_source = "ineligible".into();
+        assert_eq!(joined(&unarmed, &own), unarmed);
+        assert_eq!(joined(&own, &own), own);
+        for other in [
+            Assignment {
+                experiment_id: "other".into(),
+                ..own.clone()
+            },
+            Assignment {
+                experiment_revision: 3,
+                ..own.clone()
+            },
+            Assignment {
+                arm_id: Some("c".into()),
+                ..own.clone()
+            },
+            Assignment {
+                resolved_target_json: "{}".into(),
+                ..own.clone()
+            },
+        ] {
+            assert_eq!(joined(&own, &other).exposure_state, "fenced");
+        }
+    }
+}
