@@ -379,9 +379,13 @@ fn every_part_reaches_its_rows_through_the_handle() {
         for entry in std::fs::read_dir(directory).unwrap() {
             let path = entry.unwrap().path();
             let name = path.file_name().unwrap().to_string_lossy();
+            let mut words = name.split(['_', '.']);
+            if words.any(|word| ["test", "tests"].contains(&word)) {
+                continue;
+            }
             if path.is_dir() {
                 directories.push(path);
-            } else if name.ends_with(".rs") && !name.contains("test") {
+            } else if name.ends_with(".rs") {
                 let text = std::fs::read_to_string(&path).unwrap();
                 let parts = purge_list::one_by_one_parts();
                 if parts
