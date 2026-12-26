@@ -18,9 +18,6 @@ mod rows;
 pub use rows::Rows;
 use rows::Table;
 
-#[cfg(test)]
-mod tests;
-
 /// These move independently. No release selects either one.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Collection {
@@ -379,3 +376,6 @@ impl Collection {
         run!(self, settle, store, ledger, keep, accept)
     }
 }
+
+#[cfg(test)]
+mod tests;
