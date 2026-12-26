@@ -532,3 +532,37 @@ fn stopped(
     }
     Ok(true)
 }
+
+// Both parts borrow this operation's connection. Neither opens a second
+// ledger transaction or consults an older registry snapshot.
+impl super::identity::Operations for Tables {
+    fn registry(db: &Connection, owner: &str) -> Result<Option<(i64, String)>> {
+        registry(db, owner)
+    }
+}
+
+impl super::browser::Operations for Tables {
+    fn registry(tx: &Tx<'_>, owner: &str) -> Result<Option<(i64, String)>> {
+        registry(tx, owner)
+    }
+
+    fn save_registry(tx: &Tx<'_>, owner: &str, expected: i64, value: &str) -> Result<()> {
+        save_registry(tx, owner, expected, value)
+    }
+
+    fn operation(tx: &Tx<'_>, owner: &str, id: &str) -> Result<Option<(String, String)>> {
+        operation(tx, owner, id)
+    }
+
+    fn insert(tx: &Tx<'_>, owner: &str, id: &str, hash: &str, result: &str) -> Result<()> {
+        insert(tx, owner, id, hash, result)
+    }
+
+    fn replace(tx: &Tx<'_>, owner: &str, id: &str, before: &str, result: &str) -> Result<()> {
+        replace(tx, owner, id, before, result)
+    }
+
+    fn confirm_retirement(tx: &Tx<'_>, owner: &str, slot: &str, hash: &str) -> Result<()> {
+        remove_retirement(tx, owner, slot, hash)
+    }
+}
