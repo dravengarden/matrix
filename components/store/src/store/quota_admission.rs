@@ -5,16 +5,17 @@
 //! Each domain uses the shared generation and fences. Both files retain a
 //! witness after a return. An empty ledger alone never releases a mark.
 //!
-//! Restore epochs only acknowledge the files seen. A disagreement at
-//! `Generations::verify` is reserved for shared settlement. Until it is
-//! connected neither side can be selected. Settlement must withdraw both
-//! kinds of restored schedule in the chosen store before enabling any use.
-//! The main Store withdrawal cannot delete rows behind a Home fence.
+//! Acknowledgement records only the observed epochs. After a disagreement
+//! the shared Settle::join withdraws both reset schedules from the chosen
+//! snapshot, including Home. withdraw_resets_after_restore cannot delete
+//! behind a Home fence. Settle::change_main deletes both when Main wins.
+//! When Home wins the old Main rows stay fenced until return replaces them.
+//! No choice runs timers, retries an action or resolves an uncertain result.
 use std::path::Path;
 
 use super::{
     StorageBackend, Store,
-    ledger_place::{self, Back, Domain, Place, Table},
+    ledger_place::{self, Back, Domain, Place, Settle, Table},
     observed_sql as sql,
 };
 use crate::{
@@ -25,6 +26,9 @@ use crate::{
 use anyhow::{Context as _, Result, bail, ensure};
 use rusqlite::Connection;
 use sha2::{Digest as _, Sha256};
+
+pub use super::ledger_place::Keep;
+use serde_json::Value;
 
 mod rows;
 use rows::Rows;
@@ -82,12 +86,18 @@ macro_rules! domain {
                     generation TEXT NOT NULL
                 ) STRICT;"
                 ),
+                concat!(
+                    "ALTER TABLE core_",
+                    $name,
+                    "_moved ADD COLUMN restored INTEGER;"
+                ),
             ];
         }
 
         impl Domain for $kind {
             const FORMAT: u32 = QUOTA_ADMISSION;
             const REPEATS: bool = true;
+            const COPY_IN_DOUBT: bool = true;
             const GUARDED: &'static [&'static str] =
                 &Group::$kind.table_names::<{ Group::$kind.definitions().len() }>();
             type Rows = Rows;
@@ -133,6 +143,54 @@ macro_rules! domain {
                 )?;
                 tx.execute(concat!("DELETE FROM core_", $name, "_prepared"), [])?;
                 checkpoint("inside the ledger commit")
+            }
+        }
+
+        impl Settle for $kind {
+            type With = ();
+            const AFTER: &'static str = Group::$kind.after();
+
+            fn join(mut kept: Rows, _: Option<&Rows>, _: &()) -> Result<Rows> {
+                for &name in Group::$kind.schedules() {
+                    kept.get_mut(name)
+                        .context("missing schedule table")?
+                        .clear();
+                }
+                Ok(kept)
+            }
+
+            fn facts(rows: &Rows) -> Value {
+                Group::$kind.describe(rows, None)
+            }
+
+            fn loses(joined: &Rows, sides: &[&Rows]) -> Value {
+                Value::Array(
+                    sides
+                        .iter()
+                        .map(|rows| Group::$kind.describe(rows, Some(joined)))
+                        .collect(),
+                )
+            }
+
+            // Schedules carry authority and admission records contain keys.
+            fn copy(rows: &Rows) -> Result<Value> {
+                Ok(Self::facts(rows))
+            }
+
+            async fn change_main(db: &mut sqlx::SqliteConnection, rows: &Rows) -> Result<()> {
+                for &name in Group::$kind.schedules() {
+                    ensure!(rows[name].is_empty(), "cannot restore a schedule");
+                    sql::query(&format!("DELETE FROM {name}"))
+                        .execute(&mut *db)
+                        .await?;
+                }
+                Ok(())
+            }
+
+            fn clear(tx: &CoreTx<'_, Self>) -> Result<()> {
+                tx.execute(concat!("DELETE FROM core_", $name, "_moved"), [])?;
+                tx.execute(concat!("DELETE FROM core_", $name, "_prepared"), [])?;
+                Ok(())
             }
         }
 
@@ -296,7 +354,7 @@ impl Generations {
 }
 
 async fn locate<D: Back<Rows = Rows>>(store: &Store, ledger: &Ledger) -> Result<Location> {
-    reviewed::<D>(store).await?;
+    let epochs = reviewed::<D>(store).await?;
     let look = ledger.clone();
     let (path, home) = tokio::task::spawn_blocking(move || {
         look.read(|db| {
@@ -314,13 +372,25 @@ async fn locate<D: Back<Rows = Rows>>(store: &Store, ledger: &Ledger) -> Result<
         returned: store.mark(&witness::<D>()).await?,
         prepared: store.mark(&preparation::<D>()).await?,
     };
-    // A pre-move main copy has neither marks nor triggers. Let the shared
-    // reader guard it as lost. Never clear a pending mark without proof.
-    let verified = home.verify(&main);
-    if verified.is_ok() || main.moved.is_none() {
-        store.locate_domain::<D>(Some(path)).await?;
+    // Only attach a conflicting ledger for an explicitly reviewed restore.
+    // Otherwise a probe of a foreign file could bind this Store to it.
+    if let Err(error) = home.verify(&main) {
+        if epochs == (None, None) {
+            if main.moved.is_none() {
+                store.locate_domain::<D>(Some(path)).await?;
+            }
+            return Err(error);
+        }
+        // Even an empty ledger can disagree about a previous return. Keep
+        // that doubt durable before the shared reader could release a mark.
+        if home.moved.is_none() && main.moved.as_deref() != Some(ledger_place::UNREADABLE) {
+            fence::<D>(store).await?;
+            store
+                .set_moved_mark::<D>(Some(ledger_place::UNREADABLE))
+                .await?;
+        }
     }
-    verified?;
+    store.locate_domain::<D>(Some(path)).await?;
     let there = home.moved;
     store.connect_domain::<D>(ledger).await?;
     let stay = store.stay::<D>().await?;
@@ -396,7 +466,68 @@ async fn give_back<D: Back<Rows = Rows>>(store: &Store, ledger: &Ledger) -> Resu
     store.return_together(vec![returning], ledger, last).await
 }
 
+async fn choose<D: Back + Settle<With = ()>>(
+    store: &Store,
+    floor: &Path,
+    keep: Keep,
+    accept: &str,
+    writes: &[u32],
+) -> Result<()> {
+    ledger_place::may_move::<D>(floor, writes)?;
+    ensure!(
+        reviewed::<D>(store).await? != (None, None),
+        "no reviewed restore"
+    );
+    store.settle::<D>(keep, accept, &()).await?;
+    if keep == Keep::Main {
+        // Keep the paired return witness even when the files came from
+        // different return cycles. A kill before this leaves a disagreement.
+        let look = D::place(store).opened().context("missing ledger")?;
+        let returned = tokio::task::spawn_blocking(move || {
+            look.read(|db| generation(db, &format!("core_{}_returned", D::NAME)))
+        })
+        .await??;
+        store.set_mark(&witness::<D>(), returned.as_deref()).await?;
+    }
+    Ok(())
+}
+
 impl Group {
+    /// After locate has attached both files, show the shared review.
+    pub async fn difference(self, store: &Store) -> Result<Option<Value>> {
+        let _guard = store.quota_admission.startup.lock().await;
+        match self {
+            Self::Resets => {
+                reviewed::<Resets>(store).await?;
+                store.doubt::<Resets>(&()).await
+            }
+            Self::Admission => {
+                reviewed::<Admission>(store).await?;
+                store.doubt::<Admission>(&()).await
+            }
+        }
+    }
+
+    pub async fn settle(self, store: &Store, floor: &Path, keep: Keep, accept: &str) -> Result<()> {
+        self.settle_as(store, floor, keep, accept, ledger_format::WRITES)
+            .await
+    }
+
+    async fn settle_as(
+        self,
+        store: &Store,
+        floor: &Path,
+        keep: Keep,
+        accept: &str,
+        writes: &[u32],
+    ) -> Result<()> {
+        let _guard = store.quota_admission.startup.lock().await;
+        match self {
+            Self::Resets => choose::<Resets>(store, floor, keep, accept, writes).await,
+            Self::Admission => choose::<Admission>(store, floor, keep, accept, writes).await,
+        }
+    }
+
     /// Explicit operator acknowledgement after reconciling this group's rows.
     /// Both epochs must still match the files reviewed. This records evidence
     /// only. It never changes a schedule, the timer gate or the independent

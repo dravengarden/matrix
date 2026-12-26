@@ -11,6 +11,54 @@ type Definition = (&'static str, &'static [&'static str]);
 pub(super) type Rows = std::collections::BTreeMap<String, Vec<Value>>;
 
 impl Group {
+    pub(super) const fn schedules(self) -> &'static [&'static str] {
+        match self {
+            Self::Resets => &[
+                "provider_account_reset_schedules",
+                "scheduled_provider_actions",
+            ],
+            Self::Admission => &[],
+        }
+    }
+
+    pub(super) const fn after(self) -> &'static str {
+        match self {
+            Self::Resets => {
+                "Both reset schedules are withdrawn. Timers stay off. Only the owner can schedule again. Uncertain actions remain uncertain."
+            }
+            Self::Admission => {
+                "The chosen policy and admission records remain. No reservation is retried or resolved."
+            }
+        }
+    }
+
+    // Identify each row by its table and primary key. Compare entire rows
+    // so that replacing a value under the same key is also a loss.
+    pub(super) fn describe(self, rows: &Rows, kept: Option<&Rows>) -> Value {
+        let mut facts = serde_json::Map::new();
+        for &(name, keys) in self.definitions() {
+            let remaining: std::collections::HashSet<_> =
+                kept.into_iter().flat_map(|all| &all[name]).collect();
+            let entries = rows[name]
+                .iter()
+                .filter(|row| !remaining.contains(*row))
+                .map(|row| {
+                    let mut entry = serde_json::Map::new();
+                    for &key in keys {
+                        entry.insert(key.into(), row[key].clone());
+                    }
+                    for key in ["state", "status", "fire_at_ms", "reset_at_ms"] {
+                        if let Some(value) = row.get(key) {
+                            entry.insert(key.into(), value.clone());
+                        }
+                    }
+                    Value::Object(entry)
+                });
+            facts.insert(name.into(), Value::Array(entries.collect()));
+        }
+        Value::Object(facts)
+    }
+
     // Domain::GUARDED is a static slice. Project the names from the same
     // definitions that read and return the rows, including empty tables.
     pub(super) const fn table_names<const N: usize>(self) -> [&'static str; N] {
