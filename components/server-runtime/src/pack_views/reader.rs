@@ -52,14 +52,14 @@ impl Reader {
     /// the principal and observation time. Neither comes from the worker.
     pub(crate) fn begin(view: &Arc<View>, owner: &str, now: i64) -> Result<Self, Unavailable> {
         if owner.trim().is_empty() || owner.len() > BODY {
-            return Err(Unavailable);
+            return Err(Unavailable::default());
         }
         Ok(Self {
             _slot: view
                 .slots
                 .clone()
                 .try_acquire_owned()
-                .map_err(|_| Unavailable)?,
+                .map_err(Unavailable::caused_by)?,
             view: view.clone(),
             owner: owner.to_owned(),
             deadline: Instant::now() + DEADLINE,
@@ -73,7 +73,7 @@ impl Reader {
 
     pub(crate) async fn answer(self, row: Fact) -> Result<Value, Unavailable> {
         if self.expired() || row.owner != self.owner {
-            return Err(Unavailable);
+            return Err(Unavailable::default());
         }
         timeout_at(self.deadline, async {
             let body = self
@@ -81,17 +81,17 @@ impl Reader {
                 .contract
                 .command(&self.owner, vec![row], self.now)?;
             if self.expired() {
-                return Err(Unavailable);
+                return Err(Unavailable::default());
             }
             let bytes = self.view.worker.run(&body).await?;
             let answer = self.view.contract.answer(&bytes)?;
             if self.expired() {
-                return Err(Unavailable);
+                return Err(Unavailable::default());
             }
             Ok(answer)
         })
         .await
-        .map_err(|_| Unavailable)?
+        .map_err(Unavailable::caused_by)?
     }
 
     pub(crate) fn compare(self, row: Fact, expected: Value, counts: Arc<Comparisons>) {
