@@ -196,6 +196,11 @@ class Gate:
         shell = [str(NIX), "develop", "./actors", "-c"]
         report["build_ms"] = self.timed("shell", [*shell, "true"], env)
         shutil.rmtree(ROOT / "actors/node_modules", ignore_errors=True)
+        # The sandbox receives no symlinks, and the typed linter needs these.
+        for folder in ("contract", "contracts", "tools"):
+            link = ROOT / folder / "tsconfig.json"
+            if not link.exists():
+                link.symlink_to("../actors/tsconfig.json")
         rules, receipts = ROOT / ACTOR / "rules.ts", {}
         source = rules.read_text(encoding="utf-8")
         if source.count(EDIT[0]) != 1:
