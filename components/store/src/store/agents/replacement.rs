@@ -3,7 +3,6 @@ use super::*;
 use crate::store::library::agent_folders::chosen;
 use crate::store::portolan;
 use crate::store::provider_accounts::identities::rows;
-use crate::store::provider_accounts::registry_rows::RegistryRows as _;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
