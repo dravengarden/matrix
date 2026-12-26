@@ -1,3 +1,4 @@
+import { isPlainObject, nonEmptyString, extractMessageContent } from "./arbiter-content.ts";
 /**
  * Pure facts-only request builder and strict response validator for the
  * configurable Top Supervisor (`supervisor.strategy_eval`, default DeepSeek API).
@@ -64,7 +65,7 @@ export const ARBITER_BASE_OUTPUT_TOKENS = 96;
 export const ARBITER_PER_SLOT_OUTPUT_TOKENS = 48;
 export const MAX_ARBITER_OUTPUT_TOKENS = 512;
 /** Strict identifier grammar for `reason_code` stored in receipts & notices. */
-export const ARBITER_REASON_CODE_PATTERN = /^[a-z0-9_]{1,64}$/;
+export const ARBITER_REASON_CODE_PATTERN: RegExp = /^[a-z0-9_]{1,64}$/;
 
 /** DeepSeek V4.1 Flash peak pricing from models/prices.toml ($/1M tokens). */
 export const DEEPSEEK_FLASH_PEAK_INPUT_USD_PER_MTOK = 0.3;
@@ -258,9 +259,7 @@ export function buildTopArbiterRequest(
   nowMs: number,
   model = "deepseek-flash",
 ): BuiltArbiterRequest {
-  if (slots.length === 0) {
-    throw new Error("buildTopArbiterRequest requires at least one slot");
-  }
+  if (slots.length === 0) throw new Error("buildTopArbiterRequest requires at least one slot");
   if (slots.length > MAX_SLOTS_PER_ARBITER_REQUEST) {
     throw new Error(
       `slot count (${slots.length}) exceeds MAX_SLOTS_PER_ARBITER_REQUEST (${MAX_SLOTS_PER_ARBITER_REQUEST}); use buildTopArbiterRequests to split`,
@@ -280,7 +279,7 @@ export function buildTopArbiterRequest(
     }
     const key = `${candidate.agentId}@${candidate.agentRevision}`;
     const existing = candKeyToToken.get(key);
-    if (existing) return existing;
+    if (existing !== undefined) return existing;
     const token = tokenIndex("cand", anonymizedCandidates.length);
     candKeyToToken.set(key, token);
     const maxAssignmentsInReply =
@@ -318,8 +317,7 @@ export function buildTopArbiterRequest(
   const orderedSlotTokens: string[] = [];
   const anonymizedSlots: AnonymizedSlotFact[] = [];
 
-  for (let i = 0; i < slots.length; i += 1) {
-    const slot = slots[i]!;
+  for (const [i, slot] of slots.entries()) {
     const slotToken = tokenIndex("slot", i);
     const allowedTokens: string[] = [];
     for (const candidate of slot.admissibleCandidates) {
@@ -466,41 +464,8 @@ function failClosed(
   };
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function nonEmptyString(value: unknown): value is string {
-  return typeof value === "string" && value.trim().length > 0;
-}
-
 export function isValidReasonCode(value: unknown): value is string {
   return typeof value === "string" && ARBITER_REASON_CODE_PATTERN.test(value);
-}
-
-function extractMessageContent(
-  rawBody: string,
-): { readonly ok: true; readonly content: string } | { readonly ok: false; readonly code: string } {
-  if (rawBody.trim().length === 0) return { ok: false, code: "empty_response_body" };
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(rawBody);
-  } catch {
-    return { ok: false, code: "malformed_outer_json" };
-  }
-  if (!isPlainObject(parsed)) return { ok: false, code: "invalid_outer_shape" };
-  if (Array.isArray(parsed.choices)) {
-    const first = parsed.choices[0];
-    if (!isPlainObject(first) || !isPlainObject(first.message)) {
-      return { ok: false, code: "missing_choice_message" };
-    }
-    const content = first.message.content;
-    if (typeof content !== "string" || content.trim().length === 0) {
-      return { ok: false, code: "empty_message_content" };
-    }
-    return { ok: true, content };
-  }
-  return { ok: true, content: rawBody };
 }
 
 interface SeededTickState {
@@ -526,26 +491,26 @@ function seedTickState(
   for (const raw of priorAcceptedAssignments) {
     if (!isPlainObject(raw)) return { ok: false, code: "invalid_prior_accepted_assignment" };
     if (
-      !nonEmptyString(raw.sessionId) ||
-      !nonEmptyString(raw.agentId) ||
-      !nonEmptyString(raw.accountId) ||
-      typeof raw.agentRevision !== "number" ||
-      !Number.isSafeInteger(raw.agentRevision) ||
-      raw.agentRevision < 0 ||
-      !isAllowedCustodyFamily(raw.custodyFamily) ||
-      (raw.observationKey !== null && typeof raw.observationKey !== "string") ||
-      (raw.source !== "l1" && raw.source !== "l3")
+      !nonEmptyString(raw["sessionId"]) ||
+      !nonEmptyString(raw["agentId"]) ||
+      !nonEmptyString(raw["accountId"]) ||
+      typeof raw["agentRevision"] !== "number" ||
+      !Number.isSafeInteger(raw["agentRevision"]) ||
+      raw["agentRevision"] < 0 ||
+      !isAllowedCustodyFamily(raw["custodyFamily"]) ||
+      (raw["observationKey"] !== null && typeof raw["observationKey"] !== "string") ||
+      (raw["source"] !== "l1" && raw["source"] !== "l3")
     ) {
       return { ok: false, code: "invalid_prior_accepted_assignment" };
     }
     const entry: AcceptedTickAssignment = {
-      sessionId: raw.sessionId,
-      agentId: raw.agentId,
-      agentRevision: raw.agentRevision,
-      accountId: raw.accountId,
-      custodyFamily: raw.custodyFamily,
-      observationKey: raw.observationKey,
-      source: raw.source,
+      sessionId: raw["sessionId"],
+      agentId: raw["agentId"],
+      agentRevision: raw["agentRevision"],
+      accountId: raw["accountId"],
+      custodyFamily: raw["custodyFamily"],
+      observationKey: raw["observationKey"],
+      source: raw["source"],
     };
     seenSwitchedSessions.add(entry.sessionId);
     const acctKey = `${entry.custodyFamily}:${entry.accountId}`;
@@ -606,7 +571,6 @@ export function validateTopArbiterResponse(
   if (!seeded.ok) {
     return reject(seeded.code);
   }
-  const { claudeObsCounts, accountSlotCounts, seenSwitchedSessions, acceptedSoFar } = seeded.state;
 
   switch (outcome.kind) {
     case "timeout":
@@ -634,52 +598,75 @@ export function validateTopArbiterResponse(
     return reject("malformed_decision_json");
   }
   if (!isPlainObject(body)) return reject("invalid_decision_root");
-  if (!nonEmptyString(body.reason_code)) return reject("missing_reason_code");
-  if (!isValidReasonCode(body.reason_code)) return reject("invalid_reason_code");
+  if (!nonEmptyString(body["reason_code"])) return reject("missing_reason_code");
+  if (!isValidReasonCode(body["reason_code"])) return reject("invalid_reason_code");
   if (
-    typeof body.confidence !== "number" ||
-    !Number.isFinite(body.confidence) ||
-    body.confidence < 0 ||
-    body.confidence > 1
+    typeof body["confidence"] !== "number" ||
+    !Number.isFinite(body["confidence"]) ||
+    body["confidence"] < 0 ||
+    body["confidence"] > 1
   ) {
     return reject("invalid_confidence");
   }
-  if (!Array.isArray(body.assignments)) return reject("missing_assignments_array");
+  if (!Array.isArray(body["assignments"])) return reject("missing_assignments_array");
 
   const shortRationale =
-    typeof body.short_rationale === "string" ? body.short_rationale.trim().slice(0, 240) : "";
+    typeof body["short_rationale"] === "string" ? body["short_rationale"].trim().slice(0, 240) : "";
 
+  return resolveAssignments(
+    body["assignments"],
+    body["reason_code"],
+    body["confidence"],
+    shortRationale,
+    tokenMap,
+    seeded.state,
+    recheckSlotPolicy,
+    reject,
+  );
+}
+
+function resolveAssignments(
+  items: readonly unknown[],
+  reasonCode: string,
+  confidence: number,
+  shortRationale: string,
+  tokenMap: ArbiterTokenMap,
+  state: SeededTickState,
+  recheckSlotPolicy: PolicyRecheckFn,
+  reject: (code: string) => ValidatedArbiterResult,
+): ValidatedArbiterResult {
+  const { claudeObsCounts, accountSlotCounts, seenSwitchedSessions, acceptedSoFar } = state;
   const seenSlots = new Set<string>();
   const resolvedBySlot = new Map<string, ValidatedSlotAssignment>();
 
-  for (const item of body.assignments) {
+  for (const item of items) {
     if (!isPlainObject(item)) return reject("invalid_assignment_item");
-    if (!nonEmptyString(item.slot_token)) return reject("missing_slot_token");
-    const slotBinding = tokenMap.slotsByToken.get(item.slot_token);
-    if (!slotBinding) return reject("unknown_slot_token");
-    if (seenSlots.has(item.slot_token)) return reject("duplicate_slot_token");
-    seenSlots.add(item.slot_token);
+    if (!nonEmptyString(item["slot_token"])) return reject("missing_slot_token");
+    const slotBinding = tokenMap.slotsByToken.get(item["slot_token"]);
+    if (slotBinding === undefined) return reject("unknown_slot_token");
+    if (seenSlots.has(item["slot_token"])) return reject("duplicate_slot_token");
+    seenSlots.add(item["slot_token"]);
 
-    const action = item.action;
+    const action = item["action"];
     if (action !== "switch" && action !== "wait" && action !== "ask_owner") {
       return reject("invalid_assignment_action");
     }
-    if (item.reason_code !== undefined && item.reason_code !== null) {
-      if (!isValidReasonCode(item.reason_code)) return reject("invalid_assignment_reason_code");
+    if (item["reason_code"] !== undefined && item["reason_code"] !== null) {
+      if (!isValidReasonCode(item["reason_code"])) return reject("invalid_assignment_reason_code");
     }
-    const itemReason = isValidReasonCode(item.reason_code) ? item.reason_code : body.reason_code;
+    const itemReason = isValidReasonCode(item["reason_code"]) ? item["reason_code"] : reasonCode;
 
     let chosenCandidate: CandidateTokenBinding | null = null;
     if (action === "switch") {
       if (seenSwitchedSessions.has(slotBinding.sessionId)) {
         return reject("duplicate_session_switch_in_tick");
       }
-      if (!nonEmptyString(item.candidate_token)) return reject("switch_missing_candidate_token");
-      if (!slotBinding.allowedCandidateTokens.has(item.candidate_token)) {
+      if (!nonEmptyString(item["candidate_token"])) return reject("switch_missing_candidate_token");
+      if (!slotBinding.allowedCandidateTokens.has(item["candidate_token"])) {
         return reject("candidate_not_allowed_for_slot");
       }
-      const boundCandidate = tokenMap.candidatesByToken.get(item.candidate_token);
-      if (!boundCandidate) return reject("unknown_candidate_token");
+      const boundCandidate = tokenMap.candidatesByToken.get(item["candidate_token"]);
+      if (boundCandidate === undefined) return reject("unknown_candidate_token");
       // Finding 12 & Finding 9 defense-in-depth recheck inside validator.
       if (!isAllowedCustodyFamily(boundCandidate.custodyFamily)) {
         return reject("unknown_custody_family");
@@ -705,7 +692,7 @@ export function validateTopArbiterResponse(
       if ((accountSlotCounts.get(acctKey) ?? 0) >= chosenCandidate.maxAssignmentsInReply) {
         return reject("account_shared_limit_exceeded");
       }
-    } else if (item.candidate_token !== null && item.candidate_token !== undefined) {
+    } else if (item["candidate_token"] !== null && item["candidate_token"] !== undefined) {
       return reject("non_switch_unexpected_candidate_token");
     }
 
@@ -719,7 +706,7 @@ export function validateTopArbiterResponse(
 
     const assignment: ValidatedSlotAssignment = {
       sessionId: slotBinding.sessionId,
-      slotToken: item.slot_token,
+      slotToken: item["slot_token"],
       action,
       agentId: chosenCandidate?.agentId ?? null,
       agentRevision: chosenCandidate?.agentRevision ?? null,
@@ -728,7 +715,7 @@ export function validateTopArbiterResponse(
       observationKey: chosenCandidate?.observationKey ?? null,
       reasonCode: itemReason,
     };
-    if (chosenCandidate) {
+    if (chosenCandidate !== null) {
       seenSwitchedSessions.add(slotBinding.sessionId);
       if (chosenCandidate.custodyFamily === "anthropic") {
         const obsKey = `${chosenCandidate.accountId}:${chosenCandidate.observationKey ?? "current"}`;
@@ -746,16 +733,17 @@ export function validateTopArbiterResponse(
         source: "l3",
       });
     }
-    resolvedBySlot.set(item.slot_token, assignment);
+    resolvedBySlot.set(item["slot_token"], assignment);
   }
 
   const assignments: ValidatedSlotAssignment[] = [];
   for (const slotToken of tokenMap.orderedSlotTokens) {
     const existing = resolvedBySlot.get(slotToken);
-    if (existing) {
+    if (existing !== undefined) {
       assignments.push(existing);
     } else {
-      const slotBinding = tokenMap.slotsByToken.get(slotToken)!;
+      const slotBinding = tokenMap.slotsByToken.get(slotToken);
+      if (slotBinding === undefined) return reject("unknown_slot_token");
       assignments.push({
         sessionId: slotBinding.sessionId,
         slotToken,
@@ -774,8 +762,8 @@ export function validateTopArbiterResponse(
     ok: true,
     assignments,
     acceptedAssignments: [...acceptedSoFar],
-    reasonCode: body.reason_code,
-    confidence: body.confidence,
+    reasonCode: reasonCode,
+    confidence: confidence,
     shortRationale,
   };
 }
