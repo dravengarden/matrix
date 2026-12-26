@@ -1,11 +1,7 @@
 //! Called with the session lane closed. Only a durable purge authorizes
 //! deletion. A restore requires a separate, explicit operator decision.
 use super::*;
-use crate::{
-    actor_ledger::HomeWriter,
-    file_origin::{DataFile, Origins},
-    session_rows::SessionTables,
-};
+use crate::{actor_ledger::HomeWriter, session_rows::SessionTables};
 use rusqlite::TransactionBehavior;
 
 fn purged(db: &Connection, id: &str) -> Result<bool> {
@@ -66,16 +62,30 @@ pub fn recover(
         purge(writer, main, id)?;
         return Ok(None);
     }
-    // Leave restored files closed until shared settlement is available.
-    for file in [DataFile::Main, DataFile::Ledger] {
-        ensure!(
-            origins.last_restore(file) == Some(None),
-            "session context restore needs review"
-        );
-    }
+    let observed = Epochs::observed(origins)?;
     let tx = main.transaction_with_behavior(TransactionBehavior::Immediate)?;
     install(&tx)?;
-    writer.core::<SessionTables, _>(|home| recover_home(home, &tx, id))?;
+    // A first witness can precede the main mark. Once present, neither
+    // file may silently adopt an epoch from a later restore.
+    let mark = tx
+        .query_row(
+            "SELECT main_epoch,ledger_epoch FROM session_context_moves WHERE session=?",
+            [id],
+            Epochs::read,
+        )
+        .optional()?;
+    writer.core::<SessionTables, _>(|home| {
+        let witness = home.query_row(
+            "SELECT main_epoch,ledger_epoch FROM core_session_context_rows WHERE session=?",
+            [id],
+            Epochs::read,
+        )?;
+        ensure!(
+            observed == witness && mark.is_none_or(|epochs| epochs == observed),
+            "session context restore needs review"
+        );
+        recover_home(home, &tx, id)
+    })?;
     let place = writer.core::<SessionTables, _>(|home| recover_main(&tx, home, id))?;
     tx.commit()?;
     Ok(Some(place))

@@ -60,7 +60,7 @@ use rusqlite::Transaction;
 fn initialize(w: &mut HomeWriter) -> Result<()> {
     w.core::<SessionTables, _>(|tx| {
         session_rows::take(tx, "s")?;
-        seed(tx, FIRST)
+        seed(tx, FIRST, &observed(None, None))
     })
 }
 
@@ -85,7 +85,9 @@ fn every_commit_of_a_move_and_return_survives_a_restart() -> Result<()> {
             let mut main = main_db(&path)?;
             initialize(&mut w)?;
             if stop >= 1 {
-                commit(&mut main, |tx| begin(tx, AT, "first"))?;
+                commit(&mut main, |tx| {
+                    begin(tx, AT, "first", &observed(None, None))
+                })?;
             }
             if stop >= 2 {
                 w.core::<SessionTables, _>(|tx| import(tx, &main, AT))?;
@@ -161,7 +163,9 @@ fn empty_payload_still_needs_a_generation_and_an_old_store_is_refused() -> Resul
     main.execute("DELETE FROM settings", [])?;
     let mut old = main_db(&dir.path().join("old"))?;
     initialize(&mut w)?;
-    commit(&mut main, |tx| begin(tx, AT, "first"))?;
+    commit(&mut main, |tx| {
+        begin(tx, AT, "first", &observed(None, None))
+    })?;
     assert!(
         w.core::<SessionTables, _>(|tx| take(tx, &main, AT, dir.path()))
             .is_err()
@@ -193,7 +197,9 @@ fn empty_payload_still_needs_a_generation_and_an_old_store_is_refused() -> Resul
         generation: "third",
         ..AT
     };
-    commit(&mut main, |tx| begin(tx, again, "back"))?;
+    commit(&mut main, |tx| {
+        begin(tx, again, "back", &observed(None, None))
+    })?;
     w.core::<SessionTables, _>(|tx| import(tx, &main, again))?;
     assert_eq!(recover(&mut w, &mut main)?, Place::Actor);
     w.core::<SessionTables, _>(|tx| {
@@ -222,7 +228,9 @@ fn fence_covers_renames_and_unsettled_receipts_never_move() -> Result<()> {
             "UPDATE settings SET value=? WHERE key='session_context:s'",
             [value.to_string()],
         )?;
-        commit(&mut main, |tx| begin(tx, AT, "first"))?;
+        commit(&mut main, |tx| {
+            begin(tx, AT, "first", &observed(None, None))
+        })?;
         for sql in [
             "INSERT INTO settings VALUES('session_fork:s','null')",
             "DELETE FROM settings WHERE key='session_context:s'",
@@ -248,7 +256,9 @@ fn renewal_joins_the_binding_commit_and_cannot_repeat_a_prompt() -> Result<()> {
     let mut main = main_db(&dir.path().join("main"))?;
     main.execute("DELETE FROM settings WHERE key='session_fork:s'", [])?;
     initialize(&mut w)?;
-    commit(&mut main, |tx| begin(tx, AT, "first"))?;
+    commit(&mut main, |tx| {
+        begin(tx, AT, "first", &observed(None, None))
+    })?;
     w.core::<SessionTables, _>(|tx| import(tx, &main, AT))?;
     assert_eq!(recover(&mut w, &mut main)?, Place::Actor);
     let before = w.core::<SessionTables, _>(|tx| AT.read(tx))?;
@@ -337,7 +347,9 @@ fn an_uncertain_context_delivery_has_no_dispatch_exception_after_restart() -> Re
     let mut main = main_db(&dir.path().join("main"))?;
     let mut w = writer(dir.path());
     initialize(&mut w)?;
-    commit(&mut main, |tx| begin(tx, AT, "first"))?;
+    commit(&mut main, |tx| {
+        begin(tx, AT, "first", &observed(None, None))
+    })?;
     w.core::<SessionTables, _>(|tx| import(tx, &main, AT))?;
     assert_eq!(recover(&mut w, &mut main)?, Place::Actor);
     w.core::<SessionTables, _>(|tx| {

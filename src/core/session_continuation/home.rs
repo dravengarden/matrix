@@ -21,7 +21,8 @@ pub struct Tables;
 
 impl CoreTables for Tables {
     const NAME: &'static str = "session_context";
-    const STEPS: &'static [&'static str] = &["
+    const STEPS: &'static [&'static str] = &[
+        "
         CREATE TABLE core_session_context_rows(
             session TEXT PRIMARY KEY,
             owner INTEGER NOT NULL,
@@ -37,7 +38,10 @@ impl CoreTables for Tables {
         CREATE UNIQUE INDEX core_session_context_operations ON core_session_context_rows(
             json_extract(fork,'$.source_session_id'),json_extract(fork,'$.operation')
         ) WHERE fork IS NOT NULL;
-    "];
+    ",
+        "ALTER TABLE core_session_context_rows ADD COLUMN main_epoch INTEGER;
+        ALTER TABLE core_session_context_rows ADD COLUMN ledger_epoch INTEGER;",
+    ];
 }
 
 /// Keep even explicit nulls and unknown fields intact on a round trip.

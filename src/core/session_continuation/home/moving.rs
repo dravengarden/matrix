@@ -4,7 +4,10 @@
 //! generation names the actor's stay and other names the main Store's stay
 //! (before the import or after the return).
 use super::*;
-use crate::ledger_format;
+use crate::{
+    file_origin::{DataFile, Origins},
+    ledger_format,
+};
 use rusqlite::Transaction;
 
 mod recovery;
@@ -39,6 +42,13 @@ fn install(tx: &Transaction<'_>) -> Result<()> {
             CHECK(other IS NULL OR (length(other)>0 AND other<>generation))
         ) STRICT;",
     )?;
+    if !tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('session_context_moves') WHERE name='main_epoch')",
+        [], |row| row.get::<_,bool>(0),
+    )? {
+        tx.execute_batch("ALTER TABLE session_context_moves ADD COLUMN main_epoch INTEGER;
+                          ALTER TABLE session_context_moves ADD COLUMN ledger_epoch INTEGER;")?;
+    }
     for (op, sides) in [
         ("INSERT", &["NEW"][..]),
         ("UPDATE", &["OLD", "NEW"][..]),
@@ -70,9 +80,36 @@ fn install(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Epochs {
+    main: Option<i64>,
+    ledger: Option<i64>,
+}
+
+impl Epochs {
+    fn observed(origins: &Origins) -> Result<Self> {
+        Ok(Self {
+            main: origins
+                .last_restore(DataFile::Main)
+                .context("unobserved main Store")?,
+            ledger: origins
+                .last_restore(DataFile::Ledger)
+                .context("unobserved ledger")?,
+        })
+    }
+
+    fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            main: row.get("main_epoch")?,
+            ledger: row.get("ledger_epoch")?,
+        })
+    }
+}
+
 /// Install the fence before the mark. The supplied generation is fresh for
 /// each attempt, including a repeat of an abandoned move.
-pub fn begin(tx: &Transaction<'_>, at: At<'_>, other: &str) -> Result<()> {
+pub fn begin(tx: &Transaction<'_>, at: At<'_>, other: &str, origins: &Origins) -> Result<()> {
+    let epochs = Epochs::observed(origins)?;
     install(tx)?;
     ensure!(
         !at.session.is_empty()
@@ -82,28 +119,38 @@ pub fn begin(tx: &Transaction<'_>, at: At<'_>, other: &str) -> Result<()> {
         "missing identity"
     );
     let changed = tx.execute(
-        "INSERT INTO session_context_moves VALUES(?,?,?,?,'moving')
+        "INSERT INTO session_context_moves VALUES(?,?,?,?,'moving',?,?)
          ON CONFLICT(session) DO UPDATE SET place='moving',owner=excluded.owner,
          other=generation,generation=excluded.generation
-         WHERE place='main' AND generation=excluded.other",
-        params![at.session, at.owner, at.generation, other],
+         WHERE place='main' AND generation=excluded.other
+           AND main_epoch IS excluded.main_epoch AND ledger_epoch IS excluded.ledger_epoch",
+        params![
+            at.session,
+            at.owner,
+            at.generation,
+            other,
+            epochs.main,
+            epochs.ledger
+        ],
     )?;
     ensure!(changed == 1, "context already marked");
     Ok(())
 }
 
 struct Mark {
+    epochs: Epochs,
     place: String,
     other: Option<String>,
 }
 
 fn mark(db: &Connection, at: At<'_>) -> Result<Mark> {
     Ok(db.query_row(
-        "SELECT place,other FROM session_context_moves
+        "SELECT place,other,main_epoch,ledger_epoch FROM session_context_moves
          WHERE session=? AND owner=? AND generation=?",
         params![at.session, at.owner, at.generation],
         |row| {
             Ok(Mark {
+                epochs: Epochs::read(row)?,
                 place: row.get(0)?,
                 other: row.get(1)?,
             })
@@ -122,19 +169,17 @@ pub(super) fn import(tx: &Tx<'_>, main: &Connection, at: At<'_>) -> Result<()> {
     ensure!(mark.place == "moving", "no move in progress");
     let rows = main_rows(main, at.session)?;
     rows.settled()?;
-    {
-        let other = mark.other.context("missing previous generation")?;
-        let removed = tx.execute(
-            "DELETE FROM core_session_context_rows
-             WHERE session=? AND generation=? AND place='main'",
-            [at.session, &other],
-        )?;
-        ensure!(removed == 1, "missing previous context generation");
-    }
-    tx.execute(
-        "INSERT INTO core_session_context_rows VALUES(?,?,?,'actor',?,?,0,NULL)",
-        params![at.session, at.owner, at.generation, rows.fork, rows.context],
+    let other = mark.other.context("missing previous generation")?;
+    let changed = tx.execute(
+        "UPDATE core_session_context_rows SET owner=?,generation=?,place='actor',
+         fork=?,context=?,initial=0,returned=NULL
+         WHERE session=? AND generation=? AND place='main' AND main_epoch IS ? AND ledger_epoch IS ?",
+        params![at.owner,at.generation,rows.fork,rows.context,at.session,other,mark.epochs.main,mark.epochs.ledger],
     )?;
+    ensure!(
+        changed == 1,
+        "missing previous context generation or restore epochs differ"
+    );
     Ok(())
 }
 
@@ -249,16 +294,23 @@ fn compare(main: &Connection, db: &Connection, at: At<'_>) -> Result<()> {
 
 /// Establish a positive witness before the first move. A missing row is never
 /// taken as evidence that an interrupted import failed.
-pub fn witness(tx: &Tx<'_>, at: At<'_>, floor: &std::path::Path) -> Result<()> {
+pub fn witness(tx: &Tx<'_>, at: At<'_>, origins: &Origins, floor: &std::path::Path) -> Result<()> {
     ledger_format::mark_in_use(tx, floor, ledger_format::SESSION_CONTEXT)?;
-    seed(tx, at)
+    seed(tx, at, origins)
 }
 
-pub(super) fn seed(tx: &Tx<'_>, at: At<'_>) -> Result<()> {
+pub(super) fn seed(tx: &Tx<'_>, at: At<'_>, origins: &Origins) -> Result<()> {
+    let epochs = Epochs::observed(origins)?;
     at.check(tx)?;
     tx.execute(
-        "INSERT INTO core_session_context_rows VALUES(?,?,?,'main',NULL,NULL,1,NULL)",
-        params![at.session, at.owner, at.generation],
+        "INSERT INTO core_session_context_rows VALUES(?,?,?,'main',NULL,NULL,1,NULL,?,?)",
+        params![
+            at.session,
+            at.owner,
+            at.generation,
+            epochs.main,
+            epochs.ledger
+        ],
     )?;
     Ok(())
 }
