@@ -77,7 +77,7 @@ pub async fn configure(
     .into_response()
 }
 
-fn newer(current: &str, target: &str) -> bool {
+pub(super) fn newer(current: &str, target: &str) -> bool {
     match (
         semver::Version::parse(current),
         semver::Version::parse(target),
@@ -139,7 +139,7 @@ fn automatic_after(
 /// rather than unattended replacement, so they must never advertise an
 /// automatic countdown or `on_open` trigger that will not fire.
 #[allow(clippy::too_many_arguments)]
-fn offer_auto_schedule(
+pub(super) fn offer_auto_schedule(
     status: Status,
     opted_in: bool,
     when_idle: bool,

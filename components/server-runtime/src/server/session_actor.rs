@@ -41,6 +41,7 @@ pub mod import;
 mod inbox;
 pub mod moving;
 pub mod queue;
+pub mod release;
 pub mod reports;
 pub mod returning;
 pub mod service;
@@ -90,6 +91,7 @@ pub enum Command {
     },
     /// The session takes over what waited in another one.
     Change(Box<changing::Brought>),
+    Release(Box<release::Request>),
     /// The session comes from the Hub, or goes back to it.
     Move(Box<import::Move>),
     /// What work done for the session wants of it.
@@ -146,6 +148,7 @@ impl std::error::Error for Refused {}
 pub struct Known {
     /// None while the Hub decides about this session.
     generation: Option<u64>,
+    release: Option<Box<release::View>>,
     messages: Vec<String>,
     /// The request was taken before, and whether it waits.
     request: Option<bool>,
@@ -159,6 +162,7 @@ pub struct Known {
 }
 
 pub struct SessionActor {
+    releases: Option<std::sync::Arc<dyn release::Lane>>,
     cas: LocalCas,
     hub: Option<Hub>,
     /// A timer whose time is before this found no process.
@@ -170,6 +174,7 @@ impl SessionActor {
     pub fn new(cas: LocalCas) -> Self {
         Self {
             cas,
+            releases: None,
             hub: None,
             started_ms: chrono::Utc::now().timestamp_millis(),
         }
@@ -361,6 +366,7 @@ impl RustActor for SessionActor {
             Command::Decide { .. }
             | Command::Work { .. }
             | Command::Supervise { .. }
+            | Command::Release(_)
             | Command::Change(_),
         ) = input
         {
@@ -368,6 +374,7 @@ impl RustActor for SessionActor {
         }
         let mut known = Known {
             generation: rows::generation(db, id)?,
+            release: self.release_view(db, id)?,
             messages: Vec::new(),
             request: None,
             texts: shown::Texts::new(),
@@ -375,7 +382,7 @@ impl RustActor for SessionActor {
             work: inbox::Rows::default(),
             transfer: transfers::Known::default(),
         };
-        if let ActorInput::Command(Command::Show) = input {
+        if let ActorInput::Command(Command::Show | Command::Release(_)) = input {
             known.texts = shown::texts(db, &self.cas, id)?;
         }
         if let ActorInput::Command(Command::Change(brought)) = input {
@@ -490,7 +497,52 @@ impl RustActor for SessionActor {
                 "the operation belongs to another session"
             );
         }
+        let pending = known.release.as_ref().is_some_and(|view| view.pending());
+        if pending {
+            ensure!(
+                !matches!(
+                    &input,
+                    ActorInput::Command(Command::Move(_) | Command::Begin { .. })
+                ),
+                "a reload is pending"
+            );
+        }
+        if let Some(answer) = release::answer(id, &input) {
+            return self.release(call, state, known, answer);
+        }
+        if let ActorInput::Command(Command::Release(request)) = input {
+            return self.release(call, state, known, release::Step::Request(*request));
+        }
+        let hold = self.stop_reload(id, &input, &known)?;
+        let mut decision = self.ordinary(id, call, state, input, known)?;
+        ensure!(
+            !pending || decision.effects.is_empty(),
+            "a reload still holds the worker"
+        );
+        if let Some(hold) = hold {
+            let rows = decision.rows.take();
+            decision.rows = Some(Box::new(move |home, receipt| {
+                if let Some(rows) = rows {
+                    rows(home, receipt)?;
+                }
+                hold(home, receipt)
+            }));
+        }
+        Ok(decision)
+    }
+}
+
+impl SessionActor {
+    fn ordinary(
+        &self,
+        id: &str,
+        call: ActorCall<'_>,
+        state: Option<Value>,
+        input: ActorInput<Command>,
+        known: Known,
+    ) -> Result<Decision<Value, Reply>> {
         match input {
+            ActorInput::Command(Command::Release(_)) => bail!("release is a separate turn"),
             ActorInput::Command(Command::Begin {
                 identity,
                 status,
