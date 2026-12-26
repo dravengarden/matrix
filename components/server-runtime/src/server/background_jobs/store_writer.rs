@@ -1008,20 +1008,6 @@ pub async fn run_store_writer_with_lane(
     if let Ok(reserved_floors) = store.load_reserved_duplicate_freeze_floors().await {
         initial_floors.extend(reserved_floors);
     }
-    run_store_writer_with_floors(store, rx, health, shutdown, acks, initial_floors, lane).await;
-}
-
-/// `lane` is where the rows of moved sessions go. Without it the main Store
-/// refuses them.
-pub async fn run_store_writer_with_floors(
-    store: Store,
-    rx: StoreReceiver,
-    health: Arc<PersistenceHealth>,
-    shutdown: watch::Receiver<bool>,
-    acks: Option<crate::core::StoreAckSink>,
-    initial_freeze_floors: Vec<(String, u64)>,
-    lane: Option<moved_lane::LaneConfig>,
-) {
     let lane = match lane {
         None => None,
         Some(config) => match MovedLane::start(&store, config, acks.clone()).await {
@@ -1036,7 +1022,23 @@ pub async fn run_store_writer_with_floors(
             }
         },
     };
-    write_until_closed(
+    run_store_writer_with_floors(store, rx, health, shutdown, acks, initial_floors, lane).await;
+}
+
+/// `lane` is where the rows of moved sessions go. Without it the main Store
+/// refuses them.
+pub async fn run_store_writer_with_floors(
+    store: Store,
+    rx: StoreReceiver,
+    health: Arc<PersistenceHealth>,
+    shutdown: watch::Receiver<bool>,
+    acks: Option<crate::core::StoreAckSink>,
+    initial_freeze_floors: Vec<(String, u64)>,
+    lane: Option<MovedLane>,
+) {
+    // On the heap: each scope around the writer moves this future on its stack, several
+    // times in an unoptimised build.
+    Box::pin(write_until_closed(
         store,
         rx,
         health,
@@ -1044,7 +1046,7 @@ pub async fn run_store_writer_with_floors(
         acks,
         initial_freeze_floors,
         lane,
-    )
+    ))
     .await;
 }
 

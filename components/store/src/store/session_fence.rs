@@ -188,26 +188,6 @@ impl super::SqliteStorage {
     }
 }
 
-/// No session of PostgreSQL ever has an actor.
-#[allow(clippy::unused_async, reason = "the same calls for both databases")]
-impl super::PostgresStorage {
-    pub(in crate::store) async fn pass_fence(
-        _: &mut sqlx::PgConnection,
-        _: &str,
-        _: bool,
-    ) -> Result<Pass> {
-        Ok(Pass::NoFence)
-    }
-
-    pub(in crate::store) async fn fence_again(
-        _: &mut sqlx::PgConnection,
-        _: &str,
-        _: Pass,
-    ) -> Result<()> {
-        Ok(())
-    }
-}
-
 /// Put back the fence that [`open`] took away.
 ///
 /// # Errors
@@ -232,9 +212,7 @@ mod tests;
 impl super::Store {
     /// Fence a session as a move does.
     pub async fn fence_session_for_test(&self, session: &str) -> Result<()> {
-        let super::StorageBackend::Sqlite(db) = &self.backend else {
-            anyhow::bail!("only a SQLite Store has a fence")
-        };
+        let db = self.sqlite();
         let mut tx = sql::begin(&db.pool).await?;
         install(&mut tx).await?;
         close(&mut tx, session, "{}").await?;

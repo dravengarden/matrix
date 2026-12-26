@@ -1,4 +1,5 @@
 //! Lifetime owner spanning Controller startup, serving and persistence teardown.
+use super::background_jobs::moved_lane::MovedLane;
 use super::native_conversation_gc::{NativeGc, STARTUP_DELAY};
 use super::*;
 use crate::core_security::ControllerLock;
@@ -125,11 +126,16 @@ impl PersistenceLifetime {
     ) -> anyhow::Result<()> {
         // Also for the rows of a purged session.
         let needed = store.marks_moved_sessions().await?;
-        let lane = (needed || self.may_move).then(|| {
+        let lane = if needed || self.may_move {
             let (moved, lane) = MovedOutput::new(needed);
+            // The writer cannot work without the list of these sessions. A start that
+            // does not get it ends here, and not after the first client has come.
+            let lane = MovedLane::start(&store, lane, Some(hub.store_ack_sink())).await?;
             self.moved_output = Some(moved);
-            lane
-        });
+            Some(lane)
+        } else {
+            None
+        };
         // Before the first client, and before the sessions are restored.
         tokio::spawn(hub.show_stored_rows_only());
         let writer = WriterWork::new(
