@@ -128,3 +128,14 @@ test("unavailable and forbidden views show no stale data and remain explicitly r
   assert.match(html, /fixture-agent/);
   assert.match(html, /data-settings-shortcut="p"/);
 });
+
+test("busy view keeps the previous snapshot and offers a retry even on first load", () => {
+  const read = { status: "busy" } as const;
+  const previous = render("plugins", false, { read });
+  assert.match(previous, /Busy · retry in 2s · previous snapshot/);
+  assert.match(previous, /fixture-agent/);
+  const first = render("fleet", true, { read, report: null });
+  assert.match(first, /Busy · retry in 2s/);
+  assert.doesNotMatch(first, /Waiting for fleet evidence|previous snapshot/);
+  assert.match(first, /aria-label="Refresh upgrades"/);
+});

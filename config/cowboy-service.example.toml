@@ -72,17 +72,6 @@ schema = 1
 # absolute path or an empty string; applies live.
 # signal_source_catalog = ""
 
-[views]
-# Upgrade overview on Linux. Shadow compares privately and keeps the Rust answer.
-# one of "off", "shadow", "serve"; applies live.
-# upgrade_mode = "off"
-# Operator directory containing the public verification key, workerd and signed view Home.
-# absolute path or an empty string; applies live.
-# upgrade_root = ""
-# Minimum allowed signed upgrade view release, including rollback.
-# integer from 1 to 9007199254740991; applies live.
-# upgrade_floor = 1
-
 [usage]
 # Rolling admission window shared by every account of one usage Provider.
 # All Service quota collectors, manual and automatic, use this durable budget.

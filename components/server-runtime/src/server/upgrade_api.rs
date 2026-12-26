@@ -217,7 +217,11 @@ async fn observe_admissions(
     admissions
 }
 
-async fn observe(state: Arc<AppState>, scope: PrincipalScope) -> anyhow::Result<OverviewSnapshot> {
+async fn observe(
+    state: Arc<AppState>,
+    scope: PrincipalScope,
+    collect_view: bool,
+) -> anyhow::Result<OverviewSnapshot> {
     let machines = state.machine_snapshots.load().await?;
     let desired = state.desired_machine_plugins.current();
     let components = state.desired_machine_components.current();
@@ -233,11 +237,7 @@ async fn observe(state: Arc<AppState>, scope: PrincipalScope) -> anyhow::Result<
         &components,
         state.convergence_freeze.current(),
         &admissions,
-        cfg!(target_os = "linux")
-            && state
-                .service_config
-                .get(&crate::config::schema::UPGRADE_VIEW_MODE)
-                != "off",
+        collect_view,
     );
     snapshot.attach_trailing(&state.hub, &scope);
     Ok(snapshot)
@@ -329,12 +329,22 @@ async fn overview(
             tracing::warn!(%error, "reading unresolved upgrade operations failed");
             "upgrade journals unavailable"
         })?;
+    #[cfg(target_os = "linux")]
+    let host = if principal.is_some() {
+        view::active().await?
+    } else {
+        None
+    };
+    #[cfg(target_os = "linux")]
+    let collect_view = host.is_some();
+    #[cfg(not(target_os = "linux"))]
+    let collect_view = false;
     let snapshot = state
         .upgrade_overview_cache
         .get(
             scope.clone(),
             query.refresh,
-            observe(Arc::clone(&state), scope.clone()),
+            observe(Arc::clone(&state), scope.clone(), collect_view),
         )
         .await?;
     // Timeline pages are fresh reads, selected at SQL before the limit;
@@ -348,15 +358,12 @@ async fn overview(
         })?;
     let fences = lifecycle_observations(&state.plugin_lifecycle_fences);
     #[cfg(target_os = "linux")]
-    if let Some(principal) = principal {
-        let config = state.service_config.current();
-        if view::enabled(&config) {
-            let fact = snapshot.view_input(&query, &unresolved, &fences);
-            return view::project(config, principal, fact, || {
-                snapshot.project(&query, unresolved, &fences)
-            })
-            .await;
-        }
+    if let (Some(principal), Some(host)) = (principal, host) {
+        let fact = snapshot.view_input(&query, &unresolved, &fences);
+        return view::project(host, principal, fact, || {
+            snapshot.project(&query, unresolved, &fences)
+        })
+        .await;
     }
     snapshot
         .project(&query, unresolved, &fences)
@@ -398,6 +405,12 @@ pub async fn api_upgrade_overview(
     .await
     {
         Ok(value) => Json(value).into_response(),
+        Err("upgrade view busy") => (
+            StatusCode::TOO_MANY_REQUESTS,
+            [("retry-after", "2"), ("x-matrix-view", "busy")],
+            Json(serde_json::json!({"error":"upgrade view busy, retry after 2s"})),
+        )
+            .into_response(),
         Err("upgrade overview refresh rate limited" | "upgrade overview readers busy") => (
             StatusCode::TOO_MANY_REQUESTS,
             [(header::RETRY_AFTER, "2")],

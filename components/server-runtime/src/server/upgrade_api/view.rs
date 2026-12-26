@@ -1,15 +1,12 @@
 //! One host-approved stateless component. No HTTP operation can sign or switch.
-use crate::{
-    config::{
-        self, Config,
-        schema::{UPGRADE_VIEW_FLOOR, UPGRADE_VIEW_MODE, UPGRADE_VIEW_ROOT},
-    },
-    pack_release::Profile,
-    product_auth::ProductPrincipal,
-};
-use anyhow::Result;
+use crate::{local_operator, pack_release::Profile, product_auth::ProductPrincipal};
+use anyhow::{Result, ensure};
+use serde::Deserialize;
 use serde_json::Value;
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 use tokio::sync::Semaphore;
 
 const DESCRIPTOR: &[u8] = include_bytes!(
@@ -18,23 +15,87 @@ const DESCRIPTOR: &[u8] = include_bytes!(
 const SAMPLE: &str = include_str!("../../../../../actors/upgrade-overview/tests/replay.json");
 const BUILD: &str = include_str!("../../../../../tools/pack-gate/view-release.sh");
 
-fn profile(config: &Config) -> Profile {
-    Profile {
+const HOST_FILE: &str = "/etc/matrix/upgrade-view.toml";
+
+#[derive(Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum Mode {
+    Off,
+    Shadow,
+    Serve,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Host {
+    mode: Mode,
+    public_key: PathBuf,
+    release_dir: PathBuf,
+    workerd: PathBuf,
+    floor: u64,
+}
+
+impl Host {
+    fn checked(self) -> Result<Self> {
+        ensure!(
+            (1..=9_007_199_254_740_991).contains(&self.floor),
+            "invalid release floor"
+        );
+        ensure!(
+            self.public_key.is_absolute()
+                && self.release_dir.is_absolute()
+                && self.workerd.is_absolute(),
+            "expected absolute host paths"
+        );
+        Ok(self)
+    }
+}
+
+fn host() -> Result<Option<Host>> {
+    local_operator::read_host_toml::<Host>(Path::new(HOST_FILE))?
+        .map(Host::checked)
+        .transpose()
+}
+
+pub(super) async fn active() -> Result<Option<Host>, &'static str> {
+    tokio::task::spawn_blocking(|| -> Result<_> {
+        let selected = host()?.filter(|h| h.mode != Mode::Off);
+        ensure!(
+            selected.is_none() || local_operator::uid() != 0,
+            "unprivileged Controller required"
+        );
+        Ok(selected)
+    })
+    .await
+    .map_err(|e| unavailable(e.into()))?
+    .map_err(unavailable)
+}
+
+fn profile(host: Option<Host>) -> Profile {
+    let mut profile = Profile {
         component: "upgrade-overview",
         descriptor: DESCRIPTOR,
         sample: SAMPLE,
-        root: config.get(&UPGRADE_VIEW_ROOT).into(),
-        floor: config.get(&UPGRADE_VIEW_FLOOR) as u64,
+        root: PathBuf::new(),
+        public_key: PathBuf::new(),
+        workerd: PathBuf::new(),
+        floor: 1,
+    };
+    if let Some(host) = host {
+        profile.root = host.release_dir;
+        profile.public_key = host.public_key;
+        profile.workerd = host.workerd;
+        profile.floor = host.floor;
     }
+    profile
 }
 
 pub fn view_release(args: &[String]) -> Result<()> {
     match args {
-        [action, number, approved] if action == "build" => profile(&Config::defaults(
-            config::Scope::Service,
-        ))
-        .build(BUILD, number.parse()?, approved),
-        [action, file, rest @ ..]
+        [action, number, approved] if action == "build" => {
+            profile(None).build(BUILD, number.parse()?, approved)
+        }
+        [action, rest @ ..]
             if matches!(
                 action.as_str(),
                 "init" | "status" | "switch" | "rollback" | "baseline"
@@ -45,31 +106,23 @@ pub fn view_release(args: &[String]) -> Result<()> {
                 [value] if action != "status" => Some(value.parse()?),
                 _ => anyhow::bail!("pass the expected selection generation for a write only"),
             };
-            let config = config::load(config::Scope::Service, Path::new(file))?;
-            println!("{}", profile(&config).operate(action, generation)?);
+            let config = host()?.ok_or_else(|| anyhow::anyhow!("no view host configured"))?;
+            println!("{}", profile(Some(config)).operate(action, generation)?);
             Ok(())
         }
         _ => anyhow::bail!(
-            "view-release build NUMBER APPROVED_COMMIT | status SERVICE | init|switch|rollback|baseline SERVICE GENERATION"
+            "view-release build NUMBER APPROVED_COMMIT | status | init|switch|rollback|baseline GENERATION"
         ),
     }
 }
 
-pub(super) fn enabled(config: &Config) -> bool {
-    config.get(&UPGRADE_VIEW_MODE) != "off"
-}
-
 static SLOTS: Semaphore = Semaphore::const_new(2);
 
-async fn answer(
-    config: Arc<Config>,
-    principal: ProductPrincipal,
-    fact: Option<Value>,
-) -> Result<Value> {
+async fn answer(config: Host, principal: ProductPrincipal, fact: Option<Value>) -> Result<Value> {
     let fact = fact.ok_or_else(|| anyhow::anyhow!("no current inventory"))?;
     let value = tokio::time::timeout(
         Duration::from_secs(10),
-        profile(&config).answer(principal, fact),
+        profile(Some(config)).answer(principal, fact),
     )
     .await??;
     super::OverviewSnapshot::public_answer(value)
@@ -85,14 +138,14 @@ fn unavailable(error: anyhow::Error) -> &'static str {
 }
 
 pub(super) async fn project(
-    config: Arc<Config>,
+    config: Host,
     principal: ProductPrincipal,
     fact: Option<Value>,
     original: impl FnOnce() -> Result<Value>,
 ) -> Result<Value, &'static str> {
-    if config.get(&UPGRADE_VIEW_MODE) == "serve" {
+    if config.mode == Mode::Serve {
         let Ok(_slot) = SLOTS.try_acquire() else {
-            return Err("upgrade overview readers busy");
+            return Err("upgrade view busy");
         };
         return answer(config, principal, fact).await.map_err(unavailable);
     }
@@ -119,39 +172,65 @@ pub(super) async fn project(
 mod tests {
     use super::*;
     use crate::product_auth::local_product_principal;
+    #[test]
+    fn view_release_host_requires_one_complete_policy() -> Result<()> {
+        let input = serde_json::json!({
+            "mode":"shadow","floor":4,"release_dir":"/release","public_key":"/pin","workerd":"/worker"
+        });
+        let parse = |v| serde_json::from_value::<Host>(v)?.checked();
+        let host = parse(input.clone())?;
+        assert!(host.mode == Mode::Shadow);
+        let selected = profile(Some(host));
+        assert_eq!(selected.root, Path::new("/release"));
+        assert_eq!(selected.public_key, Path::new("/pin"));
+        assert_eq!(selected.workerd, Path::new("/worker"));
+        assert_eq!(selected.floor, 4);
+        for (field, invalid) in [
+            ("mode", Value::from("yes")),
+            ("floor", Value::from(0)),
+            ("workerd", Value::from("bin")),
+            ("public_key", Value::Null),
+            ("release_dir", Value::from("")),
+            ("extra", Value::from(true)),
+        ] {
+            let mut changed = input.clone();
+            changed[field] = invalid;
+            assert!(parse(changed).is_err());
+        }
+        Ok(())
+    }
+
     #[tokio::test]
     async fn view_release_shadow_serves_rust_but_cutover_reports_unavailability() {
-        let config = |mode: &str| {
-            Arc::new(
-                config::check_text(
-                    config::Scope::Service,
-                    &format!("schema = 1\n[views]\nupgrade_mode = \"{mode}\"\n"),
-                    None,
-                )
-                .config
-                .unwrap(),
-            )
+        let config = |mode| Host {
+            mode,
+            public_key: "/fake/key".into(),
+            release_dir: "/fake/releases".into(),
+            workerd: "/fake/workerd".into(),
+            floor: 1,
         };
-        assert!(!enabled(&config("off")));
         let expected = serde_json::json!({"from":"rust"});
-        let shadow = project(config("shadow"), local_product_principal(), None, || {
-            Ok(expected.clone())
-        })
+        let shadow = project(
+            config(Mode::Shadow),
+            local_product_principal(),
+            None,
+            || Ok(expected.clone()),
+        )
         .await;
         assert_eq!(shadow, Ok(expected));
-        let live = project(config("serve"), local_product_principal(), None, || {
+        let live = project(config(Mode::Serve), local_product_principal(), None, || {
             panic!("unexpected fallback")
         })
         .await;
         assert_eq!(live, Err("upgrade overview evidence unavailable"));
         let _occupied = SLOTS.acquire_many(2).await.unwrap();
         let busy = project(
-            config("serve"),
+            config(Mode::Serve),
             local_product_principal(),
             Some(Value::Null),
             || panic!("unexpected fallback"),
         )
         .await;
-        assert_eq!(busy, Err("upgrade overview readers busy"));
+        assert_eq!(busy, Err("upgrade view busy"));
     }
 }

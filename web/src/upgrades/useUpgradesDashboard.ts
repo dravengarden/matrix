@@ -83,7 +83,7 @@ function useWebBundleStatus(): WebBundleStatus {
 
 /** The full evidence read is shared across tabs and local filters. Aborting at
  * unmount and on superseding Refresh prevents stale/denied data from
- * reappearing. Keep the last successful snapshot during a refresh only. */
+ * reappearing. Keep the last successful snapshot during a refresh or a view capacity refusal. */
 export function useUpgradesDashboard(initialTab: UpgradesTab = "fleet") {
   const [tab, setTab] = useState(initialTab);
   const [filters, setFilters] = useState<UpgradeFilters>({ machineId: null, status: "all" });
@@ -106,7 +106,7 @@ export function useUpgradesDashboard(initialTab: UpgradesTab = "fleet") {
             ? { ...current, machineId: null }
             : current,
         );
-      } else {
+      } else if (result.status !== "busy") {
         // A fresh denial/unavailable/error is not authority to show evidence.
         setReport(null);
       }
