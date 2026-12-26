@@ -5787,8 +5787,9 @@ Before a release can move them:
 3. `accounts.hold_after_restore` is on, which the owner decides, see "What the owner
    sees after a restore". If the main Store is put back to before the move and the
    ledger is gone as well, no mark is left, and only this holds the accounts.
-4. The reporter on the host reads the alarms of Matrix, and the control plane that knows
-   the words of the alarm below is deployed.
+4. The owner hears the alarm below, whose words are approved. The control plane that knows
+   them and the Matrix that writes the list are live first, and the reporter on the host
+   that reads it comes last.
 5. The lease of a running workflow (`workflows/reconcile.rs`) is renewed when the hold
    cannot be read. That is so today, sends nothing by itself, and is not changed here.
 
