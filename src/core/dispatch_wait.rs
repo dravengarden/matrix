@@ -1,5 +1,6 @@
 //! The wait of a prompt that came back without having reached a worker. Session
 //! maintenance sends it again; nothing else does while its session has none.
+use super::hub_queue::wait_serial;
 use super::settings_keys::SESSION_RESOURCE_WAIT_PREFIX;
 use super::{Hub, QueuedMessage, Session, next_wait};
 use crate::agent_model::Status;
@@ -13,6 +14,9 @@ const RETURNED: &str = "retry_dispatch";
 thread_local! {
     /// What a test does between a prompt's return and the wait for it.
     pub(crate) static BEFORE_THE_WAIT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+    /// The same after the look at the returned prompt.
+    pub(crate) static WITH_THE_WAIT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -41,15 +45,20 @@ impl Hub {
     /// Keep the automatic retry of `cmid`, even across a crashed worker,
     /// without acquiring an explicit send's Pause bypass.
     pub fn wait_for_dispatch(&self, session: &str, reason: &str, cmid: Option<&str>) {
+        let _serial = wait_serial();
         if cmid.is_some()
             && let Some(s) = self.inner.sessions.lock().get_mut(session)
         {
             s.explicit.returns.during = Some(s.in_flight_epoch);
         }
+        self.wait_for_dispatch_locked(session, reason, cmid);
+    }
+
+    fn wait_for_dispatch_locked(&self, session: &str, reason: &str, cmid: Option<&str>) {
         self.set_resource_wait(session, Some(reason.to_owned()));
         // The Hub serializes every wait write. The wait keeps when it began and
         // an admitted prompt's right to the execution-Machine retry.
-        self.edit_resource_wait(session, |current| {
+        self.edit_resource_wait_locked(session, |current| {
             let mut wait = next_wait(current.as_ref(), reason);
             if let Some(cmid) = cmid {
                 wait[RETURNED] = serde_json::json!(cmid);
@@ -68,22 +77,35 @@ impl Hub {
         }
     }
 
-    /// The row of `cmid` is back: write its wait, unless it has left again.
+    /// The row of `cmid` is back: write its wait, unless it has left again or
+    /// was removed. A dispatch that takes it from here on is newer than this
+    /// return, and ends the wait after it is written.
     pub fn returned_to_wait(&self, session: &str, reason: &str, cmid: &str) {
         #[cfg(test)]
         if let Some(meanwhile) = BEFORE_THE_WAIT.take() {
             meanwhile();
         }
-        let waits = self
-            .inner
-            .sessions
-            .lock()
-            .get(session)
-            .is_some_and(|s| s.explicit.returns.unwritten.as_deref() == Some(cmid));
-        if !waits {
-            return;
+        let _serial = wait_serial();
+        {
+            let mut sessions = self.inner.sessions.lock();
+            let Some(s) = sessions.get_mut(session) else {
+                return;
+            };
+            let returns = &mut s.explicit.returns;
+            if returns.unwritten.as_deref() != Some(cmid) {
+                return;
+            }
+            if !s.queue.iter().any(|row| row.cmid.as_deref() == Some(cmid)) {
+                *returns = Returns::default();
+                return;
+            }
+            returns.during = Some(s.in_flight_epoch);
         }
-        self.wait_for_dispatch(session, reason, Some(cmid));
+        #[cfg(test)]
+        if let Some(meanwhile) = WITH_THE_WAIT.take() {
+            meanwhile();
+        }
+        self.wait_for_dispatch_locked(session, reason, Some(cmid));
         if let Some(s) = self.inner.sessions.lock().get_mut(session) {
             s.explicit.returns.leaves(cmid);
         }

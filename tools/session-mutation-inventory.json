@@ -2824,7 +2824,7 @@
     "store_write:UpdateSessionUsage": 1
   },
   "src/core/dispatch_wait.rs": {
-    "call:edit_resource_wait": 1,
+    "call:edit_resource_wait_locked": 1,
     "call:set_resource_wait": 1,
     "ordering:sessions": 4,
     "setting:SESSION_RESOURCE_WAIT_PREFIX": 1

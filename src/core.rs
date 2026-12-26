@@ -4272,7 +4272,7 @@ mod session_meta_wire_tests;
 pub(crate) use runtime_reconciliation::normal_turn_completion;
 pub use runtime_reconciliation::{REPEAT_LIMIT, RESTART_DETAIL};
 #[cfg(test)]
-pub(crate) use {dispatch_wait::BEFORE_THE_WAIT, runtime_reconciliation::BEFORE_THE_ROW};
+pub(crate) use {dispatch_wait::*, runtime_reconciliation::BEFORE_THE_ROW};
 
 #[cfg(test)]
 #[test]

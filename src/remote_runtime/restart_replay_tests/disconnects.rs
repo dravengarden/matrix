@@ -2,7 +2,7 @@
 //! session: a retry that began earlier, or the end of the send itself.
 
 use super::*;
-use crate::core::{BEFORE_THE_WAIT, RESTART_DETAIL};
+use crate::core::{BEFORE_THE_WAIT, RESTART_DETAIL, WITH_THE_WAIT};
 use crate::prompt_origin::RequestCaller;
 
 const NEXT: &str = "second";
@@ -105,5 +105,39 @@ async fn the_late_end_of_a_send_keeps_the_wait_of_its_returned_prompt() {
         assert!(world.hub.returned_dispatch_head(ID).is_none(), "{of}");
         retry(&world.hub);
         assert_eq!(world.left(), [], "{of}: only once");
+    }
+}
+
+#[tokio::test]
+async fn a_retry_beside_the_wait_of_its_prompt_ends_that_wait() {
+    for provider in PROVIDERS {
+        let (mut world, sent) = handed_over(provider, false).await;
+        world.hub.finish_sent_dispatch(sent.ownership);
+        let hub = world.hub.clone();
+        WITH_THE_WAIT.set(Some(Box::new(move || retry(&hub))));
+        world.runtime.disconnect();
+        assert!(WITH_THE_WAIT.take().is_none(), "{provider}: no return");
+        let again = world.dispatches.try_recv().expect("the retry sends it");
+        assert!(world.hub.finish_sent_dispatch(again.ownership));
+        let wait = world.hub.session_info(ID).unwrap().meta.resource_wait;
+        assert_eq!(wait, None, "{provider}");
+        retry(&world.hub);
+        assert_eq!(world.left(), [], "{provider}: only once");
+    }
+}
+
+#[tokio::test]
+async fn a_returned_prompt_that_was_removed_leaves_no_wait() {
+    for (provider, stopped, of) in cases() {
+        let (world, sent) = handed_over(provider, stopped).await;
+        world.hub.finish_sent_dispatch(sent.ownership);
+        let hub = world.hub.clone();
+        BEFORE_THE_WAIT.set(Some(Box::new(move || {
+            assert!(hub.remove_queued_by_cmid(ID, NEXT));
+        })));
+        world.runtime.disconnect();
+        assert!(BEFORE_THE_WAIT.take().is_none(), "{of}: no return");
+        let wait = world.hub.session_info(ID).unwrap().meta.resource_wait;
+        assert_eq!(wait, None, "{of}");
     }
 }

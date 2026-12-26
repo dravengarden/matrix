@@ -149,7 +149,7 @@ fn held_sends_key(session_id: &str) -> String {
 /// change that must agree with it: a wait read before another writer's change
 /// is never written back over it, and installing a hold cannot interleave with
 /// a completion clearing the wait.
-fn wait_serial() -> parking_lot::MutexGuard<'static, ()> {
+pub(in crate::core) fn wait_serial() -> parking_lot::MutexGuard<'static, ()> {
     static SERIAL: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
     SERIAL.lock()
 }
@@ -576,7 +576,7 @@ impl Hub {
         self.edit_resource_wait_locked(session_id, edit);
     }
 
-    fn edit_resource_wait_locked(
+    pub(in crate::core) fn edit_resource_wait_locked(
         &self,
         session_id: &str,
         edit: impl FnOnce(Option<serde_json::Value>) -> Option<serde_json::Value>,
