@@ -21,24 +21,37 @@ candidate(){
   git update-index --add --cacheinfo "${2:-100644},$blob,$1"
   git update-ref refs/heads/main "$(git commit-tree "$(git write-tree)" -p "$base" -m test)"
 }
+refused(){
+  local expected=$1 rc=0
+  shift
+  bash "$runner" "$@" >"$dir/out" 2>"$dir/log" || rc=$?
+  if [[ $rc != "$expected" ]]; then echo "expected $expected, got $rc" >&2; exit 1; fi
+}
 for path in src/lib.rs actors/upgrade-overview/{worker.ts,actor.toml,contract.tsp,tests/view.test.ts} actors/pack-example/rules.ts; do
   candidate "$path"
-  if bash "$runner" "$(git rev-parse main)" "$(git rev-parse main^{tree})" "$base" >"$dir/out" 2>"$dir/log"; then echo "accepted $path"; exit 1; fi
+  refused 43 "$(git rev-parse main)" "$(git rev-parse main^{tree})" "$base"
   grep -q 'outside the view' "$dir/log" || { tail -5 "$dir/log"; exit 1; }
 done
 candidate actors/upgrade-overview/rules.ts 120000
-if bash "$runner" "$(git rev-parse main)" "$(git rev-parse main^{tree})" "$base" >"$dir/out" 2>"$dir/log"; then exit 1; fi
+refused 43 "$(git rev-parse main)" "$(git rev-parse main^{tree})" "$base"
 grep -q 'outside the view' "$dir/log"
 candidate actors/upgrade-overview/rules.ts
-if bash "$runner" "$base" "$(git rev-parse main^{tree})" "$base" >"$dir/out" 2>"$dir/log"; then echo "accepted unreviewed main"; exit 1; fi
+refused 41 "$base" "$(git rev-parse main^{tree})" "$base"
 grep -q 'approved commit' "$dir/log"
 tip=$(git rev-parse main)
 tree=$(git rev-parse main^{tree})
 for binding in "$base $base" "$tree $tip"; do
   read -r reviewed approved <<< "$binding"
-  if bash "$runner" "$tip" "$reviewed" "$approved" >"$dir/out" 2>"$dir/log"; then exit 1; fi
+  refused 42 "$tip" "$reviewed" "$approved"
   grep -q 'review tree or approved base changed' "$dir/log"
 done
+# A candidate cannot inject a diagnostic into the refusal journal.
+blob=$(printf 'const candidate_trace_marker = ;' | git hash-object -w --stdin)
+git update-index --cacheinfo "100644,$blob,actors/upgrade-overview/rules.ts"
+git update-ref refs/heads/main "$(git commit-tree "$(git write-tree)" -p "$base" -m broken)"
+refused 44 "$(git rev-parse main)" "$(git rev-parse main^{tree})" "$base"
+if grep -q candidate_trace_marker "$dir/out" "$dir/log"; then exit 1; fi
+git update-ref refs/heads/main "$tip"
 time bash "$runner" "$(git rev-parse main)" "$(git rev-parse main^{tree})" "$base" >"$dir/out" 2>"$dir/log" || { head -14 "$dir/log"; exit 1; }
 grep -q 'choose fewer machines' "$dir/out"
 grep -q "$(git rev-parse main)" "$dir/out"
