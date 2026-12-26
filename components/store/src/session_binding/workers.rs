@@ -48,7 +48,34 @@ impl Seen {
     }
 }
 
+impl Epoch {
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Current => "current",
+            Self::Ended => "ended",
+            Self::Cleared => "cleared",
+        }
+    }
+
+    #[must_use]
+    pub fn of(code: &str) -> Option<Self> {
+        let all = [Self::Current, Self::Ended, Self::Cleared];
+        all.into_iter().find(|epoch| epoch.code() == code)
+    }
+}
+
+impl FromIterator<(String, Epoch)> for Workers {
+    fn from_iter<I: IntoIterator<Item = (String, Epoch)>>(all: I) -> Self {
+        Self(all.into_iter().collect())
+    }
+}
+
 impl Workers {
+    pub fn iter(&self) -> impl Iterator<Item = (&str, Epoch)> {
+        self.0.iter().map(|(epoch, state)| (epoch.as_str(), *state))
+    }
+
     #[must_use]
     pub fn get(&self, epoch: &str) -> Option<Epoch> {
         self.0.get(epoch).copied()

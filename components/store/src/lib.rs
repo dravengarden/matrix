@@ -93,6 +93,7 @@ pub mod review_directory;
 pub mod session_agent_key;
 #[cfg(feature = "full")]
 pub mod session_binding;
+pub mod session_commits;
 #[cfg(feature = "full")]
 pub mod session_folders;
 #[cfg(feature = "full")]
