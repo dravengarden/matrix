@@ -810,6 +810,61 @@ async fn running_child(store: &Store, parent: &str, child: &str, id: &str) {
         .unwrap();
 }
 
+const FAILURE_TEXT: &str = "Child failed\nFull report with details and a final line.";
+
+async fn fail_child(store: &Store, id: &str) {
+    store
+        .settle_subagent_turn(SettleSubagentTurn {
+            subagent_id: id.into(),
+            expected_turn_seq: 1,
+            next_session_state: SubagentState::Failed,
+            turn_state: SubagentTurnState::Failed,
+            report: None,
+            error: Some("failed".into()),
+            notice_text: Some(FAILURE_TEXT.into()),
+            current_parent_clear_generation: 0,
+            now_ms: 1_000_200,
+        })
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn only_an_explicit_kill_can_stop_a_failed_child_before_cleanup() {
+    for all in [false, true] {
+        let store = open_store("sqlite::memory:").await;
+        running_child(&store, "parent", "child", "sub").await;
+        fail_child(&store, "sub").await;
+        assert!(
+            store
+                .mark_all_subagents_stopping_for_parent("parent", 1_000_300)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let stopping = if all {
+            store
+                .mark_all_subagents_for_kill("parent", 1_000_400)
+                .await
+                .unwrap()
+                .pop()
+        } else {
+            store
+                .mark_subagent_for_kill("parent", "sub", 1_000_400)
+                .await
+                .unwrap()
+        };
+        assert_eq!(stopping.unwrap().state, SubagentState::Stopping);
+        let killed = store
+            .confirm_subagent_killed("sub", 1_000_500)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(killed.state, SubagentState::Killed);
+    }
+}
+
 #[tokio::test]
 async fn a_running_child_can_still_be_killed() {
     let store = open_store("sqlite::memory:").await;
@@ -848,22 +903,8 @@ async fn check_failure_notice(confirmed: bool, in_flight: bool) {
     let store = open_store(&url).await;
     let (parent, child, id) = ("parent", "child", "sub");
     running_child(&store, parent, child, id).await;
-    let text = "Child failed\nFull report with details and a final line.";
-    store
-        .settle_subagent_turn(SettleSubagentTurn {
-            subagent_id: id.into(),
-            expected_turn_seq: 1,
-            next_session_state: SubagentState::Failed,
-            turn_state: SubagentTurnState::Failed,
-            report: None,
-            error: Some("failed".into()),
-            notice_text: Some(text.into()),
-            current_parent_clear_generation: 0,
-            now_ms: 1_000_200,
-        })
-        .await
-        .unwrap()
-        .unwrap();
+    fail_child(&store, id).await;
+    let text = FAILURE_TEXT;
     let cid = completion_id_for_subagent_turn(id, 1);
     if in_flight {
         assert!(matches!(
@@ -883,11 +924,20 @@ async fn check_failure_notice(confirmed: bool, in_flight: bool) {
     }
     let failed = store.subagent_session(parent, id).await.unwrap().unwrap();
     // Revocation observed Running before the failure and closes the child later.
-    store
-        .mark_subagent_stopping(parent, id, 1_000_550)
-        .await
-        .unwrap();
-    store.confirm_subagent_killed(id, 1_000_600).await.unwrap();
+    assert!(
+        store
+            .mark_subagent_stopping(parent, id, 1_000_550)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .confirm_subagent_killed(id, 1_000_600)
+            .await
+            .unwrap()
+            .is_none()
+    );
     drop(store);
 
     let store = open_store(&url).await;
@@ -902,6 +952,15 @@ async fn check_failure_notice(confirmed: bool, in_flight: bool) {
     let row = store.subagent_session(parent, id).await.unwrap().unwrap();
     assert_eq!(row.state, SubagentState::Failed);
     assert_eq!(row.snapshot_revision, failed.snapshot_revision);
+    if !confirmed {
+        let cleaned = store
+            .mark_subagent_failed_confirmed(id, "failed", 1_000_650)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(cleaned.state, SubagentState::Failed);
+        assert_eq!(cleaned.cleanup_state, SubagentCleanupState::Confirmed);
+    }
     if !in_flight {
         assert!(matches!(
             store

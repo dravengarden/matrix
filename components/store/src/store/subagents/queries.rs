@@ -693,12 +693,14 @@ impl SqliteStorage {
         parent_session_id: &str,
         subagent_id: &str,
         now_ms: i64,
+        explicit_kill: bool,
     ) -> Result<Option<SubagentSessionRecord>> {
         let sql = format!(
             "UPDATE subagent_sessions \
                      SET state = 'stopping', snapshot_revision = snapshot_revision + 1, \
                          updated_at_ms = MAX(updated_at_ms + 1, $3) \
                      WHERE parent_session_id = $1 AND subagent_id = $2 \
+                       AND ($4 OR state <> 'failed') \
                        AND NOT (state IN ('killed', 'failed') AND cleanup_state = 'confirmed') \
                      RETURNING {SESSION_COLS}"
         );
@@ -706,6 +708,7 @@ impl SqliteStorage {
             .bind(parent_session_id)
             .bind(subagent_id)
             .bind(now_ms)
+            .bind(explicit_kill)
             .fetch_optional(&self.pool)
             .await?;
         row.map(SessionRow::decode).transpose()
@@ -715,18 +718,21 @@ impl SqliteStorage {
         &self,
         parent_session_id: &str,
         now_ms: i64,
+        explicit_kill: bool,
     ) -> Result<Vec<SubagentSessionRecord>> {
         let sql = format!(
             "UPDATE subagent_sessions \
                      SET state = 'stopping', snapshot_revision = snapshot_revision + 1, \
                          updated_at_ms = MAX(updated_at_ms + 1, $2) \
                      WHERE parent_session_id = $1 \
+                       AND ($3 OR state <> 'failed') \
                        AND NOT (state IN ('killed', 'failed') AND cleanup_state = 'confirmed') \
                      RETURNING {SESSION_COLS}"
         );
         let rows = sql::query_as::<_, SessionRow>(&sql)
             .bind(parent_session_id)
             .bind(now_ms)
+            .bind(explicit_kill)
             .fetch_all(&self.pool)
             .await?;
         rows.into_iter().map(SessionRow::decode).collect()
@@ -750,7 +756,7 @@ impl SqliteStorage {
                          killed_at_ms = COALESCE(killed_at_ms, $2), \
                          updated_at_ms = MAX(updated_at_ms + 1, $2) \
                      WHERE subagent_id = $1 \
-                       AND NOT (state = 'failed' AND cleanup_state = 'confirmed') \
+                       AND state <> 'failed' \
                      RETURNING {SESSION_COLS}"
         );
         let Some(row) = sql::query_as::<_, SessionRow>(&sql)

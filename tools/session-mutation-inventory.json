@@ -1338,10 +1338,11 @@
     "call:admit_subagent_start": 1,
     "call:admit_subagent_turn": 1,
     "call:clear_all_notice_claims": 1,
-    "call:mark_all_subagents_stopping_for_parent": 2,
+    "call:mark_all_subagents_for_kill": 1,
+    "call:mark_all_subagents_stopping_for_parent": 1,
     "call:mark_call_notice_unknown": 1,
+    "call:mark_subagent_for_kill": 1,
     "call:mark_subagent_running": 1,
-    "call:mark_subagent_stopping": 1,
     "call:push": 1,
     "call:set_config_preference": 1,
     "call:set_setting": 1,
@@ -1390,6 +1391,7 @@
     "call:set_config_preference": 1
   },
   "components/server-runtime/src/server/swarms/effects.rs": {
+    "call:mark_subagent_stopping": 1,
     "call:stop_target": 1
   },
   "components/server-runtime/src/server/swarms/hold.rs": {
@@ -3452,9 +3454,9 @@
     "main:update:subagent_sessions:SqliteStorage::settle_subagent_turn:5dff5812727964ed": 1,
     "main:update:subagent_turns:SqliteStorage::settle_subagent_turn:ed9a5b06ae6c9013": 1,
     "main:insert into:subagent_notices:SqliteStorage::settle_subagent_turn:9bfb197554349fef": 1,
-    "main:update:subagent_sessions:SqliteStorage::mark_subagent_stopping:06d6a1b80949099c": 1,
-    "main:update:subagent_sessions:SqliteStorage::mark_all_subagents_stopping_for_parent:778ccdf15f115925": 1,
-    "main:update:subagent_sessions:SqliteStorage::confirm_subagent_killed:eb1a94a7a78a4080": 1,
+    "main:update:subagent_sessions:SqliteStorage::mark_subagent_stopping:4aa713aeed97abb2": 1,
+    "main:update:subagent_sessions:SqliteStorage::mark_all_subagents_stopping_for_parent:bca6142d35810f73": 1,
+    "main:update:subagent_sessions:SqliteStorage::confirm_subagent_killed:320756106930bc08": 1,
     "main:update:subagent_turns:SqliteStorage::confirm_subagent_killed:593b92caf809808f": 1,
     "main:update:subagent_notices:SqliteStorage::confirm_subagent_killed:7513908daa588001": 1,
     "main:update:subagent_sessions:SqliteStorage::mark_subagent_failed_confirmed:0f41bd764714986e": 1,
