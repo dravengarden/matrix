@@ -555,7 +555,7 @@ async fn an_actor_whose_session_failed_again_shows_why_its_prompt_waits() {
         };
         heads.insert("actor".into(), Some(waits));
         let drains = retry_waiting_sessions(world.state(), &sessions, &heads);
-        show_failed_again(hub, &sessions, &heads);
+        show_what_stays(hub, &sessions, &heads);
         drains.len()
     };
     let reason = Some(wait_reason::FAILED_AGAIN.to_owned());

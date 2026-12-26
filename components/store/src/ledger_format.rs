@@ -239,7 +239,7 @@ fn read(path: &Path, reader: u32) -> Result<LedgerState> {
     Ok(required.map_or(LedgerState::Unused, LedgerState::InUse))
 }
 
-fn has_table(db: &Connection, name: &str) -> Result<bool> {
+pub(crate) fn has_table(db: &Connection, name: &str) -> Result<bool> {
     Ok(db.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?)",
         [name],

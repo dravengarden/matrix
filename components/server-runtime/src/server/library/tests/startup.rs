@@ -218,7 +218,7 @@ async fn a_controller_start_reads_the_whole_library_where_it_is() {
 }
 
 /// The sidebar then has its default order, and the next start with the ledger
-/// has the real one again, whatever was changed in between.
+/// has the real one again. A change in between is refused.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_controller_start_without_the_ledger_replaces_no_order() {
     let (old, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -241,7 +241,13 @@ async fn a_controller_start_without_the_ledger_replaces_no_order() {
     let without = shown(&started.hub);
     assert_eq!(without[0], before[0]);
     assert_ne!(without[3], before[3]);
-    arrange(&started.hub, "lost", ["c", "e", "a"]);
+    for target in ["order", "workspace-order"] {
+        let args = json!({"order": ["c", "e", "a"]});
+        let refused = started
+            .hub
+            .sync_apply_as(&alice(), target, "lost".into(), "reorder", &args);
+        assert!(refused.is_err(), "{target}: {refused:?}");
+    }
     started.flushed().await;
     started.stop().await;
     assert_eq!(old_rows(dir), rows);

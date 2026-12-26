@@ -48,6 +48,9 @@ pub async fn restore_hub_from_store(store: &Store, hub: &Hub) -> anyhow::Result<
             .context("integrating Draft directories")?;
     }
     hub.restore_workspace_orders(store.load_workspace_orders().await?);
+    if let Some(reason) = store.orders_lost().await {
+        hub.lose_orders(reason);
+    }
     if let Some(reason) = lost {
         hub.lose_folders(reason);
     } else {

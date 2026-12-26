@@ -17,8 +17,8 @@ impl Store {
         if !matches!(self.library_writer().await, Ok(None)) {
             return Ok(());
         }
-        macro_rules! integrate { ($db:expr, $insert:expr) => {{
-            let mut tx = sql::begin(&$db.pool).await?;
+        macro_rules! integrate { ($begin:expr, $insert:expr) => {{
+            let mut tx = $begin.await?;
             let rows: Vec<(String, String)> = sql::query_as("SELECT owner_user_id, metadata FROM draft_documents ORDER BY owner_user_id, id").fetch_all(&mut *tx).await?;
             let mut imports = std::collections::HashMap::new();
             for (owner, value) in &rows {
@@ -55,11 +55,12 @@ impl Store {
         }}; }
         match &self.backend {
             StorageBackend::Postgres(db) => integrate!(
-                db,
+                sql::begin(&db.pool),
                 "INSERT INTO session_folders (id,owner_user_id,name,parent_id,position,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,to_timestamp($6::bigint::double precision/1000),to_timestamp($6::bigint::double precision/1000))"
             ),
+            // It reads before it writes, so it has the write lock from its start.
             StorageBackend::Sqlite(db) => integrate!(
-                db,
+                sql::immediate(&db.pool, "workspace_documents::draft_folders"),
                 "INSERT INTO session_folders (id,owner_user_id,name,parent_id,position,created_at_ms,updated_at_ms) VALUES ($1,$2,$3,$4,$5,$6,$6)"
             ),
         }
