@@ -36,7 +36,8 @@ impl Store {
     ///
     /// Each schema step of this release has to be there, complete and unchanged, as a start
     /// demands. A newer release can have added steps: they are additive, so this one can
-    /// still write. Steps are only added, so what is checked here stays true afterwards.
+    /// still write. The check and the write need no common transaction: steps are only added,
+    /// so what is checked here stays true afterwards.
     ///
     /// # Errors
     /// When there is no database, or its schema is not the one of this release or a newer one.
