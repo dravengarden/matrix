@@ -72,7 +72,7 @@ impl Review {
                 ]
                 .iter()
                 .all(|v| !v.trim().is_empty())
-                && !crate::server::agent_tools::same_family(&self.requester, &self.provider),
+                && !crate::provider_family::same_family(&self.requester, &self.provider),
             "no independent review for this release"
         );
         Ok(())
@@ -90,6 +90,8 @@ fn transport(commit: &str) -> Result<Review> {
             "-oBatchMode=yes",
             "-oStrictHostKeyChecking=yes",
             "-oForwardAgent=no",
+            "-oIdentitiesOnly=yes",
+            "-oIdentityAgent=none",
             "-oClearAllForwardings=yes",
             "-oConnectTimeout=5",
             "review-reader",
@@ -213,7 +215,7 @@ impl Profile {
         ensure!(review.commit == commit, "unexpected revision");
         let receipt = json!({"number":number,"review":review,"component":self.component,
             "contract":hex_sha256(self.descriptor),"artifact":hex_sha256(release.artifact.as_bytes()),
-            "gate":built.lines().next(),"signature":release.signature});
+            "gate":built.lines().next(),"release":release});
         durable(dir, &format!("signed-{number}"), &receipt)?;
         eprintln!(
             "{}",
@@ -328,7 +330,7 @@ mod tests {
         assert!(profile.issue(root, &review, &wrong, &key).is_err());
         let signed = profile.issue(root, &review, &built, &key)?;
         let audit: Value = serde_json::from_slice(&fs::read(root.join("signed-1"))?)?;
-        assert_eq!(audit["signature"], signed.signature);
+        assert_eq!(audit["release"]["signature"], signed.signature);
         assert_eq!(audit["review"], approval());
         assert!(profile.issue(root, &review, &built, &key).is_err());
         let mut next = review;

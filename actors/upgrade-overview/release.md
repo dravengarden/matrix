@@ -6,57 +6,126 @@ fixed data descriptor and preflight, the sandboxed build script, and the
 host policy reader. The default mode is `off`. Linux only.
 The HTTP API cannot sign or switch a release.
 
-## Build one signed release
+## Request one release
 
-The command exists. The dedicated signing unit and its access controls
-still need to be built and tested before provisioning a credential.
+The owner decides once whether to provision this key and enable this view.
+The code ships disabled. Installing the two services, isolating their users,
+pinning the host tools and rehearsing recovery are host work still required.
 
-The build command checks the approved full 40-character commit ID against
-main before and after the build. It cannot verify who reviewed the code.
-Before enabling routine requests, build a single-purpose command that
-accepts only that ID from an agent. The service must independently verify
-an authorized review and passing checks bound to the exact commit and
-trusted host revision, reject missing or revoked evidence, and assign the
-next release number itself. A push or a caller's assertion is insufficient.
-The owner decides once about key use and activation for this view.
+Request `review.start({purpose:"view_release",commit:"<full main tip>"})`.
+The Controller fetches the pinned HTTPS remote, checks main and ancestry,
+and gives an independent managed reviewer the approved and candidate
+versions of both rules as data in a fresh read-only round. The caller
+cannot set the prompt, reviewer, checkout or result. The Controller stores
+the actual reviewer account, provider and preset alongside the result and
+checks the digest of the document received by the worker.
 
-Run this as the signer service, with the next unused positive
-release number and a private 64-byte seed stream on standard input.
-Only the service manager supplies that stream. Never put a key in the
-checkout, environment or argument list. Save standard error in the release
-log. Transfer standard output only on success.
+An agent can move main or make a new commit. Moving the tip invalidates a
+pending build. A second commit with the same tree cannot buy a second
+review. Cancellation, refusal, loss of the managed record or a crash after
+reservation also leaves that tree unavailable. A changed tree can request
+one new review. An agent can still consume capacity or make trivial edits,
+and an independent reviewer can miss a defect. A push alone grants nothing.
+
+On the signing machine the only request is 40 lowercase hex digits and EOF.
+After approval, a member of the request group can run
 
 ```sh
-"$controller" view-release build 42 "$approved_commit" > release-42.json
+printf %s "$commit" | socat -t 180 STDIO UNIX-CONNECT:/run/matrix-view-sign.sock > release.json
 ```
 
-Set `controller` to the installed, fully gated Controller binary in its pinned Nix environment. The
-service owns a dedicated clone, authenticated origin, tool paths, scratch
-space and a protected local ref `refs/matrix/view-host` at the approved full
-host revision on main. Provision the pinned actor dependencies once with
-`just check-actors actors/upgrade-overview` at that trusted revision before
-supplying any credential. Run one signer job at a time. Keep replacement
-refs, user Git configuration and local hooks out of this account. The service
-fetches main itself. A caller cannot supply the tree, ref or artifact.
-Main can move without review. Never derive the approval from its current tip.
+A refused or interrupted job may return no bytes. Only use a complete
+release verified by the receiving operator. The signer checks the Controller
+record for this purpose, commit and approved base, an independent provider,
+an explicit complete approval and zero open high or critical findings.
+It compares its own main tip, tree and host ref to that record before tests.
+After testing and rebuilding, it checks the remote tip and local enable
+setting again. The private journal assigns increasing numbers and records
+the review, gate, digests and signed release before output. Never delete or roll
+back the journal to retry a request. A crash may consume a number.
 
-The embedded script fetches main and checks ancestry and the entire tree
-difference from the approved host. It accepts only regular, unchanged-mode
-edits to `actors/upgrade-overview/rules.ts` and `plugins.ts`. An identical
-tree can supply a baseline. A sandbox with no network, key, writable source
-or inherited environment runs `just check-actors actors/upgrade-overview`.
-This includes typecheck, typed lint, Rust comparison cases, generation check,
-the Pack gate, health and replay. An independent clean sandbox builds the
-same commit again without importing the worker. The signer checks the main
-tip, gate receipt, descriptor and exact rebuilt bytes. It signs the component,
-contract digest, artifact digest and number. Preserve the build receipt
-with the reviewed commit and artifact.
+## Host prerequisites and service templates
 
-On a local test origin with warm dependencies the isolated checks and
-independent rebuild took 2.026 seconds. A separate test with a throwaway
-key took 1.54 ms on the final focused run to sign and verify a sample. These measurements exclude
-production network latency. Use the build receipt's `elapsed_ms` for the
-whole command on the signing service.
+Keep all policy files and parents root-owned without group or other write
+access. Use separate unprivileged identities for Controller, relay, signer
+and agents. **Do not enable this on a shared account.** Protect the managed
+store, worker and review inputs from shell access. Host administrators or
+anyone controlling these identities or the reviewer runtime are trusted.
+Back up the Controller claims with its store. Disable signing after a loss
+or restore until both journals have been reconciled.
+
+On the Controller, `/etc/matrix/review-record.toml` sets `remote` (public
+HTTPS URL), `approved_base` (fully gated host commit), `controller_uid`
+and `reader_uid` (dedicated relay). Provision `/var/lib/matrix-reviews`
+0700 and `/run/matrix-reviews` 0755 owned by the Controller. Start with
+this file in place. The relay login permits only the signer's transport
+identity and a forced command equivalent to
+`socat -t 5 STDIO UNIX-CONNECT:/run/matrix-reviews/record.sock`, with no
+shell access, forwarding, startup scripts or terminal. The socket checks
+the kernel peer UID. This returns only approval metadata for one ID.
+Agents have neither that identity nor write access to the records.
+
+On the signer, `/etc/matrix/view-reader.ssh` pins the `review-reader`
+destination, relay user, dedicated identity file and root-controlled
+known-hosts file. Disable password and interactive authentication.
+`/etc/matrix/view-signer.toml` sets the same `approved_base`, the dedicated
+`signer_uid` and `enabled = false`. Switching this last setting off blocks
+new jobs and jobs still building. The service manager supplies the encrypted
+signing credential only to this unit. The binary reads it after both
+sandboxes exit. Never put a seed in Git, an argument or an environment variable.
+
+Install the following as `matrix-view-sign.socket` and
+`matrix-view-sign@.service` with the host's protected paths and identities.
+
+```ini
+[Socket]
+ListenStream=/run/matrix-view-sign.sock
+Accept=yes
+SocketMode=0660
+SocketGroup=view-request
+MaxConnections=1
+
+[Install]
+WantedBy=sockets.target
+```
+
+```ini
+[Service]
+User=view-signer
+Group=view-signer
+StateDirectory=matrix-view-signer
+StateDirectoryMode=0700
+LoadCredentialEncrypted=view-seed:/etc/credstore.encrypted/view-seed
+EnvironmentFile=/etc/matrix/view-tools
+ExecStart=/opt/matrix-views/bin/controller view-release sign
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+RuntimeMaxSec=150
+UMask=0077
+LimitCORE=0
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+```
+
+Set `controller` to the same installed binary for operator commands.
+Pin PATH, NIX_LD, SSL_CERT_FILE and TMPDIR in the tools file. Use a private
+`/var/lib/matrix-view-signer/source` clone of the same HTTPS origin with
+`refs/matrix/view-host` pinned to the approved host. Preinstall actor tools
+there at that revision before provisioning secrets. Both sandboxes use
+only the reviewed archive, pinned dependencies, tool store and scratch
+space, with separate process and network namespaces. They cannot see
+service credentials or SSH files.
+
+The embedded script permits only regular, unchanged-mode edits to
+`actors/upgrade-overview/rules.ts` and `plugins.ts`. An identical tree can
+supply a baseline. It runs `just check-actors actors/upgrade-overview`,
+including typecheck, typed lint, Rust comparison cases, generation check,
+health and replay. A second sandbox rebuilds without importing the worker.
+The signer checks the gate receipt against the exact rebuilt bytes and
+signs the component, contract digest, artifact digest and number.
 
 **Why the Rust gate can be reused.** These two source files are outside the
 Controller build inputs. The host, its sandbox, the query and user checks,
