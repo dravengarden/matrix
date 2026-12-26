@@ -27,6 +27,7 @@ use crate::store::preferences::faults::{KILL_AT, failing_at};
 
 mod beginnings;
 mod births;
+mod delivery_a6;
 mod held;
 mod held_change;
 mod prompts;

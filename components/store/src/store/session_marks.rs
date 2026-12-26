@@ -35,6 +35,7 @@ use hold::Look;
 
 pub(in crate::store) mod agents;
 pub mod births;
+pub mod delivery_hold;
 mod hold;
 mod settle;
 pub use settle::Side;

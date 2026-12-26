@@ -90,6 +90,7 @@ pub(super) const OWN: &[(&str, Why, &str)] = &[
     ("src/core/hub_wrap_up.rs", Refuses, "validate_recovery_draft_for_wrap_up wrap_up_queued_row activate_draft_wrap_up front_submit_with_outcome"),
     ("src/core/hub_wrap_up.rs", Asks, "wrap_up_hint_blocked_locked try_enqueue_wrap_up_hint"),
     ("src/core/lost_handoffs.rs", Uncertain, "recovery_draft_stored"),
+    ("src/core/runtime_reconciliation/absent_turns.rs", Slot, "end_absent_turn"),
     ("src/core/session_broadcast.rs", Asks, "derive_session_meta"),
     ("src/core/session_continuation.rs", Continuation, "begin_cancel_handoff commit_cancel_handoff_memory take_sole_queued queued_message has_movable_drafts handoff_queue_cancellable begin_transfer_pending_on_replace begin_restore_drafts_on_cancel_replay commit_transfer_pending_memory begin_cancel_handoff_with_restore commit_cancel_handoff_memory_with_restore"),
     ("src/core/session_continuation.rs", Asks, "copy_drafts_for_fork"),

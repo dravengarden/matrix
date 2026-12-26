@@ -191,7 +191,8 @@ impl Hub {
             initiator: handoff.initiator.clone(),
         };
         if sent_by_hub {
-            return self.leave_to_actor(&lost.session.id, &lost.command_id, &prompt, None);
+            let (session, command) = (&lost.session.id, &lost.command_id);
+            return self.leave_to_actor(session, command, &prompt, None, true);
         }
         self.park_with_actor(&lost.session.id, &prompt)
     }

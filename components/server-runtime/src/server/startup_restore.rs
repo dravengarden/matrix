@@ -602,6 +602,7 @@ pub async fn open_persistence(
         // Nothing has read the library yet, and nothing else writes.
         Box::pin(store.move_asked_library()).await;
         super::startup_phases::done("library_move");
+        super::delivery_checks::before_queues(&store, &hub).await?;
         restore_hub_from_store(&store, &hub).await?;
         lifetime
             .start_writer(

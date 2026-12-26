@@ -121,6 +121,17 @@ test("crashed status bar offers confirmed Reload only for non-recoverable crashe
     onReload: noop,
   });
   assertEquals(interrupted.includes("data-session-crash-reload"), false);
+  assert(interrupted.includes("send a message to start a new one."));
+
+  // A new message would only join the queue.
+  const interruptedWithQueue = render({
+    status: "interrupted",
+    queued: true,
+    crashDetail: null,
+    crashKey: null,
+  });
+  assert(interruptedWithQueue.includes("Press Send now on one of them to go on."));
+  assertEquals(interruptedWithQueue.includes("send a message"), false);
 
   // SessionStatusBar always routes crash reload through SessionReloadDialog confirmation.
   assert(statusBarSource.includes("<SessionReloadDialog"));

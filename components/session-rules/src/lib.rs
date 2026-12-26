@@ -23,6 +23,7 @@ pub mod fork;
 mod kernel;
 pub mod lineage;
 pub mod parent;
+pub mod proof;
 pub mod queue;
 pub mod release;
 pub mod reload;

@@ -927,7 +927,7 @@ impl Supervisor {
                 self.hub.note_stop_asked(session_id);
                 Some(
                     self.runtime_for_session(session_id)
-                        .map(|runtime| runtime.cancel(session_id)),
+                        .map(|runtime| runtime.stop_turn(session_id)),
                 )
             }
             AgentCommand::CancelSubagent {

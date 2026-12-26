@@ -49,6 +49,8 @@ pub use matrix_server_auth::server::secure_transport;
 pub mod actor_commands;
 pub mod actor_settings;
 pub mod colocated_preparation;
+pub mod delivery_checks;
+pub mod delivery_trial;
 pub mod send_delivery;
 pub mod session_actor;
 pub mod session_births;
@@ -418,6 +420,8 @@ mod incident_classification_tests;
 
 #[cfg(test)]
 mod claude_safety_tests;
+#[cfg(test)]
+mod delivery_a6;
 #[cfg(test)]
 mod replayed_submit_tests;
 
