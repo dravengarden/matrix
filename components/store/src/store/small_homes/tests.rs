@@ -179,7 +179,8 @@ async fn purge_forgets_only_the_chosen_sessions_assignments() {
             .unwrap();
     }
     let guard = store.sessions_stay().await;
-    let rows = guard.read_part::<Assignments>("gone").await.unwrap();
+    let gone = guard.side_of::<Assignments>("gone").await.unwrap().unwrap();
+    let rows = gone.rows(Assignments::read).await.unwrap();
     assert_eq!(rows.len(), 1);
     drop(guard);
     for change in [
@@ -193,26 +194,14 @@ async fn purge_forgets_only_the_chosen_sessions_assignments() {
     store.delete_session("gone").await.unwrap();
     assert_eq!(store.purge_deleted(-1).await.unwrap(), 1);
     store.forget_purged_session_rows().await.unwrap();
-    assert!(
-        ledger
-            .read(|db| Assignments::read(db, "gone"))
-            .unwrap()
-            .is_empty()
-    );
-    let before = ledger.read(|db| Assignments::read(db, "kept")).unwrap();
+    assert!(gone.rows(Assignments::read).await.is_err());
+    assert!(part::kept::<Assignments>(&store, "gone").await.is_empty());
+    let before = part::kept::<Assignments>(&store, "kept").await;
     assert_eq!(before.len(), 1);
     part::move_there::<Assignments>(&store, dir, "kept", false)
         .await
         .unwrap();
-    assert_eq!(
-        store
-            .sessions_stay()
-            .await
-            .read_part::<Assignments>("kept")
-            .await
-            .unwrap(),
-        before
-    );
+    assert_eq!(part::kept::<Assignments>(&store, "kept").await, before);
 }
 
 const ROOT: &str = "MATRIX_TEST_SMALL_HOME_ROOT";
@@ -363,17 +352,11 @@ async fn killed_assignment_move() {
                 part::move_there::<Assignments>(&store, dir, "a", true)
                     .await
                     .unwrap();
-                ledger
-                    .core(WriteClass::Control, |tx| (ASSIGNMENTS.later)(tx, "a"))
-                    .await
-                    .unwrap();
+                let stay = store.sessions_stay().await;
+                let here = stay.side_of::<Assignments>("a").await.unwrap().unwrap();
+                here.change(ASSIGNMENTS.later).await.unwrap();
             }
-            let expected = store
-                .sessions_stay()
-                .await
-                .read_part::<Assignments>("a")
-                .await
-                .unwrap();
+            let expected = part::kept::<Assignments>(&store, "a").await;
             drop((store, ledger));
             kill::<Assignments>(dir, back, point);
             let (store, _ledger) = part::start(dir).await;
@@ -385,12 +368,7 @@ async fn killed_assignment_move() {
                     .is_empty()
             );
             assert_eq!(
-                store
-                    .sessions_stay()
-                    .await
-                    .read_part::<Assignments>("a")
-                    .await
-                    .unwrap(),
+                part::kept::<Assignments>(&store, "a").await,
                 expected,
                 "{point}"
             );
@@ -451,22 +429,12 @@ async fn pending_exposure_survives_both_directions() {
     let root = tempfile::tempdir().unwrap();
     let (store, _ledger) = part::start(root.path()).await;
     part::fill(&ASSIGNMENTS, &store, "a").await;
-    let rows = store
-        .sessions_stay()
-        .await
-        .read_part::<Assignments>("a")
-        .await
-        .unwrap();
+    let rows = part::kept::<Assignments>(&store, "a").await;
     for there in [true, false] {
         part::move_there::<Assignments>(&store, root.path(), "a", there)
             .await
             .unwrap();
-        let found = store
-            .sessions_stay()
-            .await
-            .read_part::<Assignments>("a")
-            .await
-            .unwrap();
+        let found = part::kept::<Assignments>(&store, "a").await;
         assert_eq!(found, rows);
     }
     let shown = Assignments::copy(&rows).unwrap();
@@ -548,7 +516,8 @@ async fn assignment_reads_refuse_a_restored_file_of_the_same_generation() {
         .unwrap();
 
     let stay = store.sessions_stay().await;
-    let expected = stay.read_part::<Assignments>("a").await.unwrap();
+    let here = stay.side_of::<Assignments>("a").await.unwrap().unwrap();
+    let expected = here.rows(Assignments::read).await.unwrap();
     assert_eq!(expected.len(), 1);
 
     // The marks still agree. Only the file in the reader's transaction
@@ -559,7 +528,15 @@ async fn assignment_reads_refuse_a_restored_file_of_the_same_generation() {
         .unwrap();
     file.pragma_update(None, "application_id", crate::file_origin::SNAPSHOT_ID)
         .unwrap();
-    let refused = stay.read_part::<Assignments>("a").await.unwrap_err();
+    let refused = here.rows(Assignments::read).await.unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains(crate::store::ledger_place::OLDER_COPY),
+        "{refused:#}"
+    );
+
+    let refused = here.change(ASSIGNMENTS.later).await.unwrap_err();
     assert!(
         refused
             .to_string()
@@ -568,5 +545,5 @@ async fn assignment_reads_refuse_a_restored_file_of_the_same_generation() {
     );
 
     file.pragma_update(None, "application_id", live).unwrap();
-    assert_eq!(stay.read_part::<Assignments>("a").await.unwrap(), expected);
+    assert_eq!(here.rows(Assignments::read).await.unwrap(), expected);
 }

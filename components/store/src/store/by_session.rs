@@ -136,27 +136,6 @@ pub(in crate::store) struct Stay<'a> {
 }
 
 impl Stay<'_> {
-    /// Read one part under the operation's guard. Check the generation and
-    /// the file's restore history in the same snapshot as the rows.
-    pub(in crate::store) async fn read_part<D: SessionDomain>(
-        &self,
-        session: &str,
-    ) -> Result<D::Rows> {
-        let (ledger, pool) = self.store.by_session::<D>()?;
-        let Some(here) = self.side_of::<D>(session).await? else {
-            return D::read_main(&mut *sql::acquire(pool).await?, session).await;
-        };
-        let ledger = ledger.clone();
-        spawn_blocking(move || {
-            ledger.read(|db| {
-                let tx = db.unchecked_transaction()?;
-                here.check::<D>(&tx)?;
-                D::read(&tx, &here.session)
-            })
-        })
-        .await?
-    }
-
     /// The rows in the ledger, or `None` if the main Store has the session.
     ///
     /// # Errors

@@ -70,7 +70,7 @@ pub(in crate::store) async fn move_there<D: SessionDomain>(
 }
 
 /// The rows of the side that answers.
-pub(super) async fn kept<D: SessionDomain>(store: &Store, session: &str) -> D::Rows {
+pub(in crate::store) async fn kept<D: SessionDomain>(store: &Store, session: &str) -> D::Rows {
     let stay = store.sessions_stay().await;
     let here = stay.side_of::<D>(session).await.unwrap();
     let (ledger, pool) = store.by_session::<D>().unwrap();

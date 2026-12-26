@@ -2597,6 +2597,13 @@
     "sql:delete_from:session_work_leases": 2,
     "sql:insert_into:session_work_leases": 1
   },
+  "components/store/src/store/small_homes/assignments.rs": {
+    "call:put_rows": 1,
+    "sql:delete_from:session_experiment_assignments": 1
+  },
+  "components/store/src/store/small_homes/evidence.rs": {
+    "call:put_rows": 1
+  },
   "components/store/src/store/sqlite.rs": {
     "call:insert_session_idempotent": 1,
     "call:insert_session_idempotent_with_enrollment": 1,
