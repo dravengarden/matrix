@@ -232,6 +232,11 @@ impl Stay<'_> {
     }
 
     /// The index identifies a candidate. Only its handle can give us the receipt.
+    ///
+    /// Before enabling writes for 1027, narrow the hold on an index miss.
+    /// Only a session whose Main or Home receipt could match this source
+    /// and operation may block lookup. Test that unrelated sessions in doubt
+    /// allow a miss and that a possible match on either side prevents retry.
     pub async fn moved_fork(
         &self,
         source: &str,
