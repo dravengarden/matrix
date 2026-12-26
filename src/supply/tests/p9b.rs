@@ -2347,6 +2347,36 @@ async fn openrouter_catalog_refresh_preserves_verified_and_invalidates_breaking_
 }
 
 #[tokio::test]
+async fn concurrent_catalog_ingests_agree_on_every_pin() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let url = format!("sqlite://{}", dir.path().join("state.sqlite").display());
+    let db = Store::connect(&url, dir.path().join("artifacts")).await?;
+    db.migrate().await?;
+    let d = descriptor::openrouter()?;
+    let provider = d.register(&db, "owner", None, &GOOD).await?;
+    let registry = LineageRegistry::new(1)?;
+    let entries: Vec<OpenRouterCatalogEntry> = (0..40)
+        .map(|i| OpenRouterCatalogEntry {
+            remote_id: format!("seller-{i}/model-{i}"),
+            context_window: 65_536,
+            pricing_revision: 1,
+            data_policy: "standard".into(),
+            zdr_supported: false,
+            serving_hosts: vec!["fireworks".into()],
+        })
+        .collect();
+    let ingest = || ingest_openrouter_catalog(&db, "owner", &provider, &d, &registry, &entries);
+    let (one, two, three, four) = tokio::try_join!(ingest(), ingest(), ingest(), ingest())?;
+    assert_eq!(one.len(), 40);
+    assert!(one == two && one == three && one == four);
+    let page = db
+        .page_offerings("owner", Some(&provider.id), Some(Task::Agentic), "", 100)
+        .await?;
+    assert_eq!(page.len(), 40);
+    Ok(())
+}
+
+#[tokio::test]
 async fn persisted_offering_serving_host_pin_enforced_by_prepare_launch_and_route_even_when_caller_omits_it()
 -> Result<()> {
     let d = descriptor::openrouter()?;
