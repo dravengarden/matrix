@@ -788,3 +788,99 @@ async fn transcript_view_agent_reads_match_and_recheck_visibility() {
     .await;
     assert_eq!(wrong.unwrap_err(), "not_found");
 }
+
+#[tokio::test]
+async fn transcript_view_skips_unknown_events_across_page_boundaries() {
+    use crate::core::TranscriptView;
+    use crate::store::fixtures::TranscriptHome;
+
+    let dir = tempfile::tempdir().unwrap();
+    let url = format!("sqlite://{}?mode=rwc", dir.path().join("main.db").display());
+    let store = crate::store::Store::connect(&url, dir.path().join("images"))
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    let hub = Hub::new();
+    session(&hub, "s", None, false);
+    let meta = hub.session_info("s").unwrap().meta;
+    store.insert_session(&meta).await.unwrap();
+    let home = TranscriptHome::new(&store).await;
+    home.take(&store, "s", &[]).await;
+    let rows = (0..10)
+        .map(|seq| Envelope {
+            session_id: "s".into(),
+            seq,
+            cmid: None,
+            event: Event::TurnEnd {
+                stop_reason: format!("saved-{seq}"),
+                usage: None,
+            },
+        })
+        .collect();
+    home.append("s", rows).await;
+    // Simulate a downgrade. The middle run covers a whole fetch and its lookahead.
+    let changed = cowboy::actor_ledger::Connection::open(home.path().join("home.sqlite3"))
+        .unwrap()
+        .execute(
+            r#"UPDATE core_transcript_rows SET event_kind='later', payload='{"kind":"later"}'
+                    WHERE session_id='s' AND seq IN (0,3,4,5,6,9)"#,
+            [],
+        )
+        .unwrap();
+    assert_eq!(changed, 6);
+
+    let mut view = TranscriptView::open(store.clone(), "s").await.unwrap();
+    let expected = store.history_page("s", 10, 10).await.unwrap();
+    assert_eq!(
+        expected.0.iter().map(|e| e.seq).collect::<Vec<_>>(),
+        [1, 2, 7, 8]
+    );
+    assert_eq!(
+        json!(view.history_page(10, 10).await.unwrap()),
+        json!(expected)
+    );
+    let (first, cursor, start) = view.history_page(10, 3).await.unwrap();
+    assert_eq!(json!(first), json!(expected.0[1..]));
+    assert_eq!((cursor, start), (Some(2), false));
+    let last = view.history_page(2, 3).await.unwrap();
+    assert_eq!(
+        json!(last),
+        json!(store.history_page("s", 2, 3).await.unwrap())
+    );
+    assert_eq!((last.1, last.2), (None, true));
+    assert_eq!(
+        json!(view.snapshot(meta.status).await.unwrap()),
+        json!((&expected.0, true))
+    );
+    let window = view.log_window(meta.status, None, None, 10).await.unwrap();
+    assert_eq!(json!(window), json!((&expected.0, true)));
+
+    for seq in [0, 4, 9] {
+        let args = json!({"seq":seq});
+        let error = actor_transcript(
+            &mut view,
+            || Some(meta.clone()),
+            &meta,
+            "session.event",
+            args,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.starts_with("not_found:"), "{error}");
+    }
+    let args = json!({"query":"saved-"});
+    let search = event_reads::transcript(&hub, Some(&store), &meta, "session.search", args.clone())
+        .await
+        .unwrap();
+    let actual = actor_transcript(
+        &mut view,
+        || Some(meta.clone()),
+        &meta,
+        "session.search",
+        args,
+    )
+    .await
+    .unwrap();
+    assert_eq!(actual["scanned"], 4);
+    assert_eq!(actual, search);
+}
