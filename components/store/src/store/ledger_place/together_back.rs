@@ -119,7 +119,7 @@ async fn remove(db: &mut sqlx::SqliteConnection, table: &Table) -> Result<()> {
     Ok(())
 }
 
-async fn put(db: &mut sqlx::SqliteConnection, table: &Table) -> Result<()> {
+pub(in crate::store) async fn put(db: &mut sqlx::SqliteConnection, table: &Table) -> Result<()> {
     let columns: Vec<String> = sql::query_scalar("SELECT name FROM pragma_table_info($1)")
         .bind(table.name)
         .fetch_all(&mut *db)
