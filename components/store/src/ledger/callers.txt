@@ -65,6 +65,8 @@ components/server-runtime/src/server/claude_safety_tests/with_incidents.rs
 components/server-runtime/src/server/client_commands/actor_tests.rs
 components/server-runtime/src/server/client_commands/held_prompt_tests.rs
 components/server-runtime/src/server/client_commands/timer_tests.rs
+components/server-runtime/src/server/client_ws/edge_view/mod.rs
+components/server-runtime/src/server/client_ws/edge_view/projection.rs
 components/server-runtime/src/server/home_admission_http.rs
 components/server-runtime/src/server/home_admission_http/backend.rs
 components/server-runtime/src/server/home_admission_http/epoch_record.rs
@@ -150,6 +152,11 @@ components/store/src/store/agents/home.rs
 components/store/src/store/agents/home/place.rs
 components/store/src/store/agents/home/restored.rs
 components/store/src/store/agents/home/rows.rs
+components/store/src/store/by_session.rs
+components/store/src/store/by_session/choice_tests.rs
+components/store/src/store/creation_receipts/home.rs
+components/store/src/store/creation_receipts/home/settle.rs
+components/store/src/store/creation_receipts/home/tests.rs
 components/store/src/store/doc_translation_cache.rs
 components/store/src/store/doc_translation_cache/ledger.rs
 components/store/src/store/experiments/ledger.rs
@@ -208,12 +215,14 @@ components/store/src/store/runtime_incidents/with_rows.rs
 components/store/src/store/session_lineage/purge_list.rs
 components/store/src/store/session_marks.rs
 components/store/src/store/session_marks/births.rs
+components/store/src/store/session_marks/births/keyed.rs
 components/store/src/store/session_marks/settle.rs
 components/store/src/store/session_pinned_docs/home.rs
 components/store/src/store/session_widgets/home.rs
 components/store/src/store/session_widgets/sequence.rs
 components/store/src/store/session_widgets/sequence/place.rs
 components/store/src/store/session_work/moved.rs
+components/store/src/store/supply/dispatch.rs
 components/store/src/store/supply/home.rs
 components/store/src/store/supply/home/tests.rs
 components/store/src/store/task_notifications/acknowledgements.rs
