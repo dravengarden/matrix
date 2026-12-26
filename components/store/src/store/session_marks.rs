@@ -81,8 +81,10 @@ pub(super) struct AtStart {
     runs_actors: AtomicBool,
     /// Why no session at all may act, see [`hold`].
     hold: parking_lot::RwLock<Option<String>>,
-    /// Whether waiting work may come from a restored copy. Unset before the start looked.
-    delivery: std::sync::OnceLock<Option<delivery_hold::DeliveryHold>>,
+    /// Whether waiting work may come from a restored copy. None before the start looked.
+    delivery: parking_lot::RwLock<Option<delivery_hold::Known>>,
+    /// Held while a person releases a restored session.
+    releasing: tokio::sync::Mutex<()>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -460,7 +462,6 @@ impl Store {
             self.settle_hold(&look, floor)
                 .await
                 .context("whether any session may act")?;
-            self.settle_delivery_hold().await;
         }
         let mut left_out = BTreeMap::new();
         match look {
@@ -505,6 +506,9 @@ impl Store {
             }
         }
         *self.moved.sessions.left_out.write() = Some(left_out);
+        if sqlite {
+            self.settle_delivery_hold().await;
+        }
         Ok(())
     }
 
