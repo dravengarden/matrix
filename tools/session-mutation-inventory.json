@@ -4957,6 +4957,7 @@
     "main:insert into:providers:Store::bind_custom_endpoint:32a761cb5cb7ddf4": 1
   },
   "components/store/src/store/supply/home/rows.rs": {
+    "call:write_copy": 1,
     "main:delete from:{table}:replace:d682d1eaf2d7e902": 1,
     "main:insert into:{table}:replace:c1f56d9fb1de52cf": 1
   },

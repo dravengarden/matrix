@@ -318,6 +318,48 @@ async fn supply_refuses_to_orphan_a_tool_grant_before_choice() {
 }
 
 #[tokio::test]
+async fn supply_preserves_the_exact_pair_on_choice_and_return() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let part = Collection::Supply;
+    for keep in [Keep::Main, Keep::Home] {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, old, new) = older_main(dir.path(), part).await;
+        let host = Host::open(&root).await;
+        assert!(host.locate(part).await.is_err());
+        assert!(part.connect(&host.store, &host.ledger).await.is_err());
+        let shown = part.doubt(&host.store).await.unwrap().unwrap();
+        part.settle(&host.store, keep, shown["accept"].as_str().unwrap())
+            .await
+            .unwrap();
+        let choice = host.store.last_choice::<Supply>().await.unwrap().unwrap();
+        let path = Path::new(choice["both_sides"].as_str().unwrap());
+        let check = |file: &Path| {
+            assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+            let saved: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+            assert_eq!(saved["main"], serde_json::json!(old));
+            assert_eq!(saved["home"], serde_json::json!(new));
+            assert_eq!(saved["until_ms"], i64::MAX);
+        };
+        check(path);
+        if keep == Keep::Home {
+            std::fs::remove_file(path).unwrap();
+            drop(host);
+            let host = Host::open(&root).await;
+            host.locate(part).await.unwrap();
+            host.back(part).await;
+            let files: Vec<_> = std::fs::read_dir(path.parent().unwrap())
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .collect();
+            assert_eq!(files.len(), 1);
+            check(&files[0]);
+            assert_eq!(host.read(part).await, new);
+        }
+    }
+}
+
+#[tokio::test]
 async fn an_older_main_copy_requires_a_fresh_explicit_choice() {
     for part in BOTH {
         for keep in [Keep::Home, Keep::Main] {

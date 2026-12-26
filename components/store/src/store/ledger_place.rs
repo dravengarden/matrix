@@ -369,7 +369,7 @@ impl<D: Domain> Place<D> {
         *self.looked.lock().unwrap_or_else(PoisonError::into_inner) = home;
     }
 
-    fn looked(&self) -> Option<PathBuf> {
+    pub(in crate::store) fn looked(&self) -> Option<PathBuf> {
         let looked = self.looked.lock();
         looked.unwrap_or_else(PoisonError::into_inner).clone()
     }
