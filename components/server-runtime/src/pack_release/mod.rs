@@ -1,7 +1,7 @@
-//! Offline, first-step release switch for stateless views. No Controller entry point.
+//! Operator-controlled signed switch for stateless views.
 //! A Home here is a private directory for one component. Only the owner of its
 //! lock writes. Readers hold the warmed generation, never a path to mutable bytes.
-#![cfg(all(test, target_os = "linux"))]
+#![cfg(target_os = "linux")]
 
 use crate::{deploy_activator::ActorPackArtifact, digest::hex_sha256};
 use anyhow::{Result, ensure};
@@ -12,6 +12,9 @@ use serde::{Deserialize, Serialize};
 use std::{path::Path, sync::Arc};
 
 mod journal;
+mod operator;
+pub(crate) use operator::Profile;
+#[cfg(test)]
 mod tests;
 
 const TYPE: &str = "matrix-view-release-v1+jws";

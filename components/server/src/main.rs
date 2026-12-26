@@ -21,6 +21,12 @@ fn tokio_worker_threads() -> usize {
 }
 
 fn main() -> anyhow::Result<()> {
+    #[cfg(target_os = "linux")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("view-release")) {
+        return matrix_server_runtime::server::upgrade_api::view_release(
+            &std::env::args().skip(2).collect::<Vec<_>>(),
+        );
+    }
     matrix_server_runtime::server::startup_phases::begin();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(tokio_worker_threads())

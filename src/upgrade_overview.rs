@@ -29,6 +29,8 @@ use serde::Serialize;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod view;
+
 pub const COMPACT_BYTES: usize = 10_240;
 
 /// Only the authenticated transport constructs this scope. A product Owner
@@ -986,6 +988,8 @@ pub struct OverviewSnapshot {
     machines: Vec<MachineRow>,
     catalog_plugins: Vec<CatalogPlugin>,
     operations: Option<Vec<OperationRow>>,
+    lookahead: Option<OperationRow>,
+    inventory: Option<std::sync::Arc<serde_json::Value>>,
     history_more: bool,
     trailing: Vec<TrailingSession>,
 }
@@ -1053,7 +1057,10 @@ impl FleetPlan {
         components: &DesiredComponents,
         freeze: Option<FreezeRecord>,
         admissions: &BTreeMap<(String, String), Admission>,
+        collect_view: bool,
     ) -> OverviewSnapshot {
+        let inventory = collect_view
+            .then(|| std::sync::Arc::new(self.inventory(catalog, desired, components, admissions)));
         let Self {
             machines,
             plans,
@@ -1097,6 +1104,8 @@ impl FleetPlan {
             },
             machines,
             catalog_plugins,
+            inventory,
+            lookahead: None,
             operations: None,
             history_more: false,
             trailing: Vec::new(),
@@ -1105,27 +1114,6 @@ impl FleetPlan {
 }
 
 impl OverviewSnapshot {
-    pub fn attach_history(
-        &mut self,
-        installs: Vec<InstallOperation>,
-        uninstalls: Vec<Operation>,
-        scope: &PrincipalScope,
-        limit: usize,
-    ) {
-        let mut rows = operation_rows(installs, uninstalls, scope);
-        rows.sort_by(|a, b| {
-            (b.created_at_ms, &b.operation_id, b.kind).cmp(&(
-                a.created_at_ms,
-                &a.operation_id,
-                a.kind,
-            ))
-        });
-        let limit = limit.clamp(1, 50);
-        self.history_more = rows.len() > limit;
-        rows.truncate(limit);
-        self.operations = Some(rows);
-    }
-
     pub fn attach_trailing(&mut self, hub: &Hub, scope: &PrincipalScope) {
         self.trailing = trailing_sessions(hub, scope);
     }
@@ -2116,6 +2104,7 @@ mod tests {
             &DesiredComponents::default(),
             None,
             &admissions,
+            true,
         );
         let hub = Hub::new();
         let mut offers = std::collections::HashMap::new();

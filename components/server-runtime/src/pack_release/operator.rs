@@ -1,0 +1,307 @@
+//! The signer runs on a dedicated builder. The host only reads a public pin.
+//! The two commands share the claim format and the exact admission checks.
+use super::*;
+use crate::pack_views::{Fact, View};
+use crate::product_auth::{ProductPrincipal, local_product_principal};
+use cardea_core::kernel_v4::hybrid::{KeyAlg, SEED_LEN, SigningKey, sign_jws};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::Read,
+    path::PathBuf,
+    process::{Command, Stdio},
+    time::Instant,
+};
+
+#[derive(Clone)]
+pub(crate) struct Profile {
+    pub component: &'static str,
+    pub descriptor: &'static [u8],
+    pub sample: &'static str,
+    pub root: PathBuf,
+    pub floor: u64,
+}
+
+impl Profile {
+    fn policy(&self, key: PublicKey) -> Policy {
+        Policy {
+            key,
+            component: self.component.into(),
+            host: "local".into(),
+            contract: hex_sha256(self.descriptor),
+            floor: self.floor,
+            memory_mb: 64,
+            allow_read: true,
+        }
+    }
+
+    fn installed(&self) -> Result<Policy> {
+        ensure!(self.root.is_absolute(), "missing operator directory");
+        let bytes = fs::read(self.root.join("release.pub"))?;
+        let key = PublicKey::from_bytes(KeyAlg::Ed25519MlDsa65, &bytes)
+            .map_err(|_| anyhow::anyhow!("invalid view public key"))?;
+        Ok(self.policy(key))
+    }
+
+    fn sign_for_gate(
+        &self,
+        signer: &SigningKey,
+        number: u64,
+        built: &str,
+    ) -> Result<(Release, String)> {
+        let (gate, rest) = built
+            .split_once('\n')
+            .ok_or_else(|| anyhow::anyhow!("missing gate receipt"))?;
+        let (commit, artifact) = rest
+            .split_once('\n')
+            .ok_or_else(|| anyhow::anyhow!("missing build"))?;
+        ensure!(
+            commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit()),
+            "invalid main revision"
+        );
+        let gate: Value = serde_json::from_str(gate)?;
+        let claims = Claims {
+            component: self.component.into(),
+            contract: hex_sha256(self.descriptor),
+            number,
+            artifact: hex_sha256(artifact.as_bytes()),
+        };
+        ensure!(
+            gate["component"] == claims.component
+                && gate["contract"] == claims.contract
+                && gate["artifact"] == claims.artifact
+                && gate["unsigned"] == true
+                && gate["turns"].as_u64().is_some_and(|n| n >= 2)
+                && gate["brokenParked"] == json!([]),
+            "rebuild does not match view gate"
+        );
+        let policy = self.policy(
+            PublicKey::from_bytes(signer.alg(), signer.public_key())
+                .map_err(|_| anyhow::anyhow!("invalid signer"))?,
+        );
+        ensure!((1..=MAX_NUMBER).contains(&number), "invalid release number");
+        let release = Release {
+            artifact: artifact.into(),
+            signature: sign_jws(signer, TYPE, &serde_json::to_vec(&claims)?, &rand::random()),
+        };
+        policy.admit(&policy.verify(&release)?)?;
+        Ok((release, commit.into()))
+    }
+
+    pub(crate) fn build(&self, script: &str, number: u64) -> Result<()> {
+        let start = Instant::now();
+        // No secret on the command line, environment or build worker. Read the
+        // dedicated signer's binary credential stream only after the workers exit.
+        let output = Command::new("bash")
+            .args(["-ec", script])
+            .stdin(Stdio::null())
+            .stderr(Stdio::inherit())
+            .output()?;
+        ensure!(output.status.success(), "view build refused");
+        let mut seed = [0; SEED_LEN];
+        std::io::stdin().read_exact(&mut seed)?;
+        let key = SigningKey::from_seed(&seed);
+        seed.fill(0);
+        let (release, commit) =
+            self.sign_for_gate(&key, number, std::str::from_utf8(&output.stdout)?)?;
+        eprintln!(
+            "{}",
+            json!({"action":"built","commit":commit,"number":number,"component":self.component,"artifact":hex_sha256(release.artifact.as_bytes()),"contract":hex_sha256(self.descriptor),"elapsed_ms":start.elapsed().as_millis()})
+        );
+        println!("{}", serde_json::to_string(&release)?);
+        Ok(())
+    }
+
+    pub(crate) fn operate(&self, action: &str, expected: Option<u64>) -> Result<Value> {
+        self.command(action, expected, std::io::stdin())
+    }
+    fn command(&self, action: &str, expected: Option<u64>, stream: impl Read) -> Result<Value> {
+        let policy = self.installed()?;
+        let path = self.root.join("home");
+        let prepare = Worker {
+            profile: self,
+            runtime: tokio::runtime::Runtime::new()?,
+        };
+        let read = || -> Result<Release> {
+            let mut input = Vec::new();
+            stream
+                .take(2 * MAX_ARTIFACT as u64 + 1)
+                .read_to_end(&mut input)?;
+            ensure!(input.len() <= 2 * MAX_ARTIFACT, "release too large");
+            Ok(serde_json::from_slice(&input)?)
+        };
+        let home = if action == "init" {
+            ensure!(expected == Some(0), "initial generation must be zero");
+            Home::create(&path, policy, prepare, read()?)?
+        } else {
+            let mut home = Home::open(&path, policy, prepare)?;
+            if action != "status" {
+                ensure!(
+                    Some(home.record.generation) == expected,
+                    "selection changed, inspect status"
+                );
+                let change = match action {
+                    "switch" => Change::Forward(read()?),
+                    "rollback" => Change::Previous,
+                    "baseline" => Change::Baseline,
+                    _ => anyhow::bail!("unknown view command"),
+                };
+                home.switch(change, |_| {})?;
+            }
+            home
+        };
+        let release = home.record.selected(&home.baseline)?;
+        let active = home.active.read();
+        let _prepared = &active.view;
+        Ok(
+            json!({"action":action,"component":self.component,"number":active.number,
+        "generation":active.generation,"contract":home.policy.contract,
+        "artifact":hex_sha256(release.artifact.as_bytes()),"preflight":"passed"}),
+        )
+    }
+
+    async fn prepare(&self, pack: ActorPackArtifact) -> Result<View> {
+        Ok(View::prepare(
+            &self.root.join("workerd"),
+            pack.module_source,
+            self.descriptor,
+            pack.memory_mb,
+        )
+        .await?)
+    }
+
+    // Readers take one immutable selection, independent of an in-flight
+    // preflight. The next request observes the new generation after rename.
+    pub(crate) async fn answer(self, principal: ProductPrincipal, fact: Value) -> Result<Value> {
+        let (profile, pack) = tokio::task::spawn_blocking(move || -> Result<_> {
+            let policy = self.installed()?;
+            let (record, baseline) = journal::Journal::snapshot(&self.root.join("home"))?;
+            let current = policy.verify(record.selected(&baseline)?)?;
+            policy.admit(&current)?;
+            ensure!(
+                current.number <= policy.verify(&record.latest)?.number,
+                "invalid selection"
+            );
+            Ok((self, current.pack))
+        })
+        .await??;
+        let view = profile.prepare(pack).await?;
+        let fact = Fact::new(principal.user_id.clone(), fact);
+        Ok(View::answer(Some(&view), &principal, async move |_| Ok(vec![fact])).await?)
+    }
+}
+
+struct Worker<'a> {
+    profile: &'a Profile,
+    runtime: tokio::runtime::Runtime,
+}
+impl Prepare for Worker<'_> {
+    type View = View;
+    fn prepare(&self, pack: &ActorPackArtifact) -> Result<View> {
+        let sample: Value = serde_json::from_str(self.profile.sample)?;
+        let turn = &sample["turns"][0];
+        let principal = local_product_principal();
+        let fact = Fact::new(principal.user_id.clone(), turn["input"]["facts"][0].clone());
+        let view = self.runtime.block_on(View::prepare(
+            &self.profile.root.join("workerd"),
+            pack.module_source.clone(),
+            self.profile.descriptor,
+            pack.memory_mb,
+        ))?;
+        let answer =
+            self.runtime
+                .block_on(View::answer(Some(&view), &principal, async move |_| {
+                    Ok(vec![fact])
+                }))?;
+        ensure!(
+            answer == turn["expect"]["events"][0],
+            "view sample mismatch"
+        );
+        Ok(view)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rand::{RngCore, rngs::OsRng};
+
+    fn sample(root: PathBuf) -> Profile {
+        Profile {
+            component: "upgrade-overview",
+            descriptor: include_bytes!(
+                "../../../../actors/upgrade-overview/e5de43ae577596f669da66e05a6613c07201d7078d708df2c0d6822ba7ee9bb2.json"
+            ),
+            sample: include_str!("../../../../actors/upgrade-overview/tests/replay.json"),
+            root,
+            floor: 1,
+        }
+    }
+
+    fn fixture(profile: &Profile, number: u64) -> String {
+        let sample: Value = serde_json::from_str(profile.sample).unwrap();
+        let answer = &sample["turns"][0]["expect"]["events"][0];
+        let source = format!(
+            "export default {{async fetch(req){{if (new URL(req.url).pathname==='/healthz')return new Response('ok');const input=await req.json();const v={answer};if(input.facts[0].generated_at_ms===99)v.generated_at_ms={number};return Response.json(v)}}}}"
+        );
+        let artifact=json!({"schema":"dravengarden.matrix.actor-pack/v1","component_id":profile.component,"host_id":"local",
+      "generation_id":hex_sha256(source.as_bytes()),"module_source":source,"origin":"FirstParty","capabilities":["read"],
+      "reader_version":1,"writer_version":1,"memory_mb":64,"skills_manifest":"[]","mcp_bindings":"{}"}).to_string();
+        let gate = json!({"component":profile.component,"contract":hex_sha256(profile.descriptor),"artifact":hex_sha256(artifact.as_bytes()),"turns":2,"brokenParked":[],"unsigned":true});
+        format!("{gate}\n{}\n{artifact}", "a".repeat(40))
+    }
+
+    #[test]
+    fn view_release_commands_verify_the_gate_switch_and_restore() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let profile = sample(dir.path().into());
+        let mut seed = [0; SEED_LEN];
+        OsRng.fill_bytes(&mut seed);
+        let signer = SigningKey::from_seed(&seed);
+        fs::write(dir.path().join("release.pub"), signer.public_key())?;
+        let binary = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+            .map(|d| d.join("workerd"))
+            .find(|p| p.is_file())
+            .unwrap();
+        std::os::unix::fs::symlink(binary, dir.path().join("workerd"))?;
+        let first = fixture(&profile, 1);
+        assert!(
+            profile
+                .sign_for_gate(&signer, 1, &(first.clone() + " "))
+                .is_err()
+        );
+        let start = Instant::now();
+        let (release, _) = profile.sign_for_gate(&signer, 1, &first)?;
+        println!("VIEW signing and verification {:?}", start.elapsed());
+        let signed = serde_json::to_vec(&release)?;
+        let initial = profile.command("init", Some(0), &signed[..])?;
+        assert_eq!(initial["generation"], 1);
+        let second =
+            serde_json::to_vec(&profile.sign_for_gate(&signer, 2, &fixture(&profile, 2))?.0)?;
+        assert!(profile.command("switch", Some(0), &second[..]).is_err());
+        let next = profile.command("switch", Some(1), &second[..])?;
+        assert_eq!(next["number"], 2);
+        assert_eq!(next["generation"], 2);
+        let runtime = tokio::runtime::Runtime::new()?;
+        let mut fact =
+            serde_json::from_str::<Value>(profile.sample)?["turns"][0]["input"]["facts"][0].clone();
+        fact["generated_at_ms"] = json!(99);
+        let read = || {
+            runtime.block_on(
+                profile
+                    .clone()
+                    .answer(local_product_principal(), fact.clone()),
+            )
+        };
+        assert_eq!(read()?["generated_at_ms"], 2);
+        let back = profile.command("rollback", Some(2), std::io::empty())?;
+        assert_eq!(back["artifact"], initial["artifact"]);
+        assert_eq!(read()?["generated_at_ms"], 1);
+        assert!(profile.command("switch", Some(3), &second[..]).is_err());
+        assert_eq!(
+            profile.command("status", None, std::io::empty())?["generation"],
+            3
+        );
+        Ok(())
+    }
+}

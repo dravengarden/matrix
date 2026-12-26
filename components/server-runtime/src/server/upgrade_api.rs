@@ -1,6 +1,11 @@
 //! One read-only projection for HTTP and the product Agent API. The same
 //! authenticated scope is used for the cache and for every fresh journal read.
 
+#[cfg(target_os = "linux")]
+mod view;
+#[cfg(target_os = "linux")]
+pub use view::view_release;
+
 use super::*;
 use cowboy::analytical_query::{OperationKind, ResolvedUpgradeQuery, UPGRADE_QUERY_FIELDS};
 use cowboy::upgrade_overview::{
@@ -228,6 +233,11 @@ async fn observe(state: Arc<AppState>, scope: PrincipalScope) -> anyhow::Result<
         &components,
         state.convergence_freeze.current(),
         &admissions,
+        cfg!(target_os = "linux")
+            && state
+                .service_config
+                .get(&crate::config::schema::UPGRADE_VIEW_MODE)
+                != "off",
     );
     snapshot.attach_trailing(&state.hub, &scope);
     Ok(snapshot)
@@ -305,6 +315,7 @@ async fn attach_history(
 
 async fn overview(
     state: Arc<AppState>,
+    #[cfg(target_os = "linux")] principal: Option<crate::product_auth::ProductPrincipal>,
     scope: PrincipalScope,
     query: ResolvedUpgradeQuery,
 ) -> Result<serde_json::Value, &'static str> {
@@ -336,6 +347,17 @@ async fn overview(
             "upgrade journals unavailable"
         })?;
     let fences = lifecycle_observations(&state.plugin_lifecycle_fences);
+    #[cfg(target_os = "linux")]
+    if let Some(principal) = principal {
+        let config = state.service_config.current();
+        if view::enabled(&config) {
+            let fact = snapshot.view_input(&query, &unresolved, &fences);
+            return view::project(config, principal, fact, || {
+                snapshot.project(&query, unresolved, &fences)
+            })
+            .await;
+        }
+    }
     snapshot
         .project(&query, unresolved, &fences)
         .map_err(|error| {
@@ -350,6 +372,10 @@ pub async fn api_upgrade_overview(
     headers: HeaderMap,
     query: Result<Query<OverviewQuery>, axum::extract::rejection::QueryRejection>,
 ) -> Response {
+    #[cfg(target_os = "linux")]
+    let principal = authenticated
+        .as_ref()
+        .map(|Extension(auth)| auth.principal.clone());
     let scope = match principal_scope(&state, authenticated, &headers) {
         Ok(scope) => scope,
         Err(status) => return ([(header::CACHE_CONTROL, "no-store")], status).into_response(),
@@ -362,7 +388,15 @@ pub async fn api_upgrade_overview(
         Ok(query) => query,
         Err(message) => return super::observability_api::analytical_bad_request(message),
     };
-    let response = match overview(state, scope, query).await {
+    let response = match overview(
+        state,
+        #[cfg(target_os = "linux")]
+        principal,
+        scope,
+        query,
+    )
+    .await
+    {
         Ok(value) => Json(value).into_response(),
         Err("upgrade overview refresh rate limited" | "upgrade overview readers busy") => (
             StatusCode::TOO_MANY_REQUESTS,

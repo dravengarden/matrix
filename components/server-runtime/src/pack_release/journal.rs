@@ -1,6 +1,8 @@
 //! A rename commits artifact, signature, rollback target and high water together.
 //! No pruning or selection by directory scan. Orphan staging files are inert.
-use super::{Policy, Prepare, Record, Release, hex_sha256};
+#[cfg(test)]
+use super::{Policy, Prepare};
+use super::{Record, Release, hex_sha256};
 use anyhow::{Result, ensure};
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
@@ -52,9 +54,9 @@ impl Journal {
         })
     }
 
-    fn read<T: DeserializeOwned>(&self, name: &str) -> Result<T> {
+    fn read<T: DeserializeOwned>(dir: &Path, name: &str) -> Result<T> {
         let mut bytes = Vec::new();
-        File::open(self.dir.join(name))?
+        File::open(dir.join(name))?
             .take(MAX_BYTES + 1)
             .read_to_end(&mut bytes)?;
         ensure!(
@@ -69,15 +71,21 @@ impl Journal {
         Ok(serde_json::from_slice(data)?)
     }
 
+    // Each selection is an atomic file. The baseline never changes.
+    pub(super) fn snapshot(dir: &Path) -> Result<(Record, Release)> {
+        Ok((Self::read(dir, "selection")?, Self::read(dir, "baseline")?))
+    }
+
     pub(super) fn baseline(&self) -> Result<Release> {
-        self.read("baseline")
+        Self::read(&self.dir, "baseline")
     }
     pub(super) fn record(&self) -> Result<Record> {
-        self.read("selection")
+        Self::read(&self.dir, "selection")
     }
 
     // A previous host can read its separate pin without interpreting a
     // newer selection or lowering the forward high water. Never writable.
+    #[cfg(test)]
     pub(super) fn previous_host<P: Prepare>(
         &self,
         policy: &Policy,
