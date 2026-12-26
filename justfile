@@ -1204,12 +1204,17 @@ failure-signals-approval-check:
     echo "failure-signals approval base: $base"
     just failure-signals-diff "$base"
 
+# Build the scripts that the Controller release bundles, from the same files. A
+# list in flake.nix that misses an imported file fails here in seconds.
+release-bundles-check:
+    nix build --no-link .#matrix-review-signal-checker .#matrix-frontend-performance-report
+
 # Release packages compile hand-listed source closures which a full-checkout
 # cargo run never sees. Type-check inside the exact filtered trees with the
 # package features, including the Plugin SDK's test targets (and their embedded
 # fixtures), so a missing source fails here rather than in a release build.
 # One shared target directory keeps reruns incremental.
-release-sources-check:
+release-sources-check: release-bundles-check
     #!/usr/bin/env bash
     set -euo pipefail
     target="$PWD/target/release-sources"
@@ -1486,6 +1491,7 @@ check-gate: toolchain-check
     # Antigravity's native facade relay and PreToolUse hook live in their own workspace too.
     background antigravity-remote-relay "$cargo_js"
     background session-rules-check "$cargo_js"
+    just release-bundles-check
     just namespace-check
     just public-names-check
     just retained-worker-interface-check failure-signals-check failure-signals-approval-check fmt structure-check docs-index-check protocol-contract-check typecheck model-intel-audit
