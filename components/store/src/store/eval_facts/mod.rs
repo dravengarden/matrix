@@ -263,6 +263,7 @@ impl Store {
             anyhow::bail!("PostgreSQL is not supported: Matrix runs on SQLite only");
         };
         let eval_ledger = EvalLedger::open(main.durable_database_path()).await?;
+        let moved = super::ledger_place::Places::of_database(main.durable_database_path())?;
         #[cfg(any(test, feature = "test-support"))]
         let origins = {
             let origins = Arc::<crate::file_origin::Origins>::default();
@@ -285,7 +286,7 @@ impl Store {
             translations: std::sync::Arc::default(),
             acknowledgements: std::sync::Arc::default(),
             incidents: std::sync::Arc::default(),
-            moved: std::sync::Arc::default(),
+            moved: Arc::new(moved),
             #[cfg(any(test, feature = "test-support"))]
             advance_policy: std::sync::Arc::default(),
             portolan: std::sync::Arc::default(),

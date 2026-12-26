@@ -11,10 +11,14 @@ use crate::store::provider_accounts::portable::AccountUse;
 use anyhow::Context as _;
 use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet};
+use std::future::poll_fn;
+use std::io::ErrorKind;
+use std::pin::Pin;
 use std::sync::atomic::AtomicU8;
 use std::sync::{Arc, LazyLock};
+use std::task::Poll;
 use std::time::Duration;
-use tokio::{io::AsyncWriteExt as _, time::Instant};
+use tokio::time::Instant;
 
 /// The Providers whose prompts are handed over. All others are refused, also those that
 /// nobody has thought of: more than one runs Claude Code.
@@ -55,9 +59,15 @@ pub struct Credential {
     pub auth_generation: u64,
 }
 
-/// The last look. It runs once, on the task of the connection, directly before the write.
-/// Nothing is awaited in between, and no lock of the transport is held. For a named
-/// account no account of its owner changes meanwhile, and such a change waits for the gate.
+/// The last look. It runs at most once, on a thread where it may block, and no lock of
+/// the transport is held. For a named account no account of its owner changes meanwhile.
+///
+/// Nobody waits for it for ever: when a change of the account has waited for a second, or
+/// the time of the write is over, nothing is written whatever it still answers. So its
+/// answer alone does not say that the prompt left, only the [`Outcome`] does.
+///
+/// The connection waits for the answer. Then it looks again at the worker, the key and
+/// the time, and awaits nothing until it asks the writer to take the first byte.
 pub type FinalGate = Box<dyn FnOnce() -> Result<(), String> + Send>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -139,6 +149,9 @@ impl Drop for Reply {
         }
     }
 }
+
+/// What the gate said when it ended without an answer.
+const NO_ANSWER: &str = "the gate did not answer";
 
 struct Waiting {
     prompt: Handoff,
@@ -248,87 +261,154 @@ impl Drop for Attached {
     }
 }
 
+/// What is left of a prompt that its connection took.
+struct Last {
+    prompt: Handoff,
+    /// Until something was refused, or the write began.
+    reply: Option<Reply>,
+    deadline: Instant,
+    /// Fixed before anything is waited for. From then on no byte is written.
+    cutoff: Instant,
+}
+
+impl Last {
+    fn refuse(&mut self, why: NotWritten) {
+        if let Some(reply) = self.reply.take() {
+            reply.tell(Outcome::NotWritten(why));
+        }
+    }
+
+    fn in_time(&self) -> Result<(), NotWritten> {
+        if self.cutoff <= Instant::now() {
+            return Err(NotWritten::TooLate);
+        }
+        Ok(())
+    }
+}
+
 /// Look a last time and write. An error ends the connection.
 pub(super) async fn write<W: tokio::io::AsyncWrite + Unpin + Send>(
     shared: &Shared,
     writer: &mut W,
     Taken(waiting): Taken,
 ) -> anyhow::Result<()> {
-    let prompt = &waiting.prompt;
-    let frame = match ready(shared, prompt)
-        .and_then(|()| encoded(prompt.clone(), waiting.echo_artifacts))
-    {
-        Ok(frame) => frame,
-        Err(why) => {
-            waiting.reply.tell(Outcome::NotWritten(why));
-            return Ok(());
-        }
-    };
-    let Some(credential) = prompt.credential.clone() else {
-        return last_look(shared, writer, waiting, &frame).await;
-    };
-    let named = Named {
-        session: prompt.session_id.clone(),
-        provider: prompt.provider.clone(),
-        account: prompt.account.clone(),
-        credential,
-    };
-    let mut waiting = Some(waiting);
-    let done = with_account(shared, &named, || async {
-        let waiting = waiting.take().context("it was written already")?;
-        last_look(shared, writer, waiting, &frame).await
-    })
-    .await;
-    match waiting {
-        Some(waiting) => {
-            let why = NotWritten::Worker("its account cannot be used now");
-            waiting.reply.tell(Outcome::NotWritten(why));
-            Ok(())
-        }
-        None => done,
-    }
-}
-
-/// From the gate to the first byte nothing is awaited.
-async fn last_look<W: tokio::io::AsyncWrite + Unpin + Send>(
-    shared: &Shared,
-    writer: &mut W,
-    waiting: Waiting,
-    frame: &[u8],
-) -> anyhow::Result<()> {
     let Waiting {
         prompt,
+        echo_artifacts,
         gate,
         reply,
         deadline,
-        ..
     } = waiting;
-    // The account may have been waited for.
-    let refused = match ready(shared, &prompt) {
-        Err(why) => Some(why),
-        Ok(()) => gate().err().map(NotWritten::Gate),
+    let mut last = Last {
+        prompt,
+        reply: Some(reply),
+        deadline,
+        // Whoever waits for the answer settles the prompt at `deadline`.
+        cutoff: deadline.min(Instant::now() + BROKER_FRAME_SEND_TIMEOUT),
     };
-    let refused = refused.or_else(|| (deadline <= Instant::now()).then_some(NotWritten::TooLate));
-    if let Some(why) = refused {
-        reply.tell(Outcome::NotWritten(why));
+    let encoded =
+        ready(shared, &last.prompt).and_then(|()| encoded(last.prompt.clone(), echo_artifacts));
+    let frame = match encoded {
+        Ok(frame) => frame,
+        Err(why) => {
+            last.refuse(why);
+            return Ok(());
+        }
+    };
+    let Some(credential) = last.prompt.credential.clone() else {
+        return last_look(shared, writer, &mut last, gate, &frame).await;
+    };
+    let named = Named {
+        session: last.prompt.session_id.clone(),
+        provider: last.prompt.provider.clone(),
+        account: last.prompt.account.clone(),
+        credential,
+    };
+    let (cutoff, held) = (last.cutoff, &mut last);
+    let action = || last_look(shared, writer, held, gate, &frame);
+    let done = tokio::time::timeout_at(cutoff, with_account(shared, &named, action)).await;
+    if last.reply.is_some() {
+        // The write did not begin.
+        let why = (last.in_time().err()).unwrap_or(NotWritten::Worker(UNUSABLE));
+        last.refuse(why);
         return Ok(());
     }
+    done.context("Machine broker prompt write timed out")?
+}
+
+const UNUSABLE: &str = "its account cannot be used now";
+
+async fn last_look<W: tokio::io::AsyncWrite + Unpin + Send>(
+    shared: &Shared,
+    writer: &mut W,
+    last: &mut Last,
+    gate: FinalGate,
+    frame: &[u8],
+) -> anyhow::Result<()> {
+    if let Err(why) = admitted(shared, last, gate).await {
+        last.refuse(why);
+        return Ok(());
+    }
+    // Nothing was awaited since the gate answered, and nothing is until the first write.
+    let Some(reply) = last.reply.take() else {
+        return Ok(());
+    };
     if !reply.stage.leave(WRITING) {
         return Ok(());
     }
-    let (session_id, id) = (prompt.session_id, prompt.command_id);
+    let (session_id, id) = (&last.prompt.session_id, &last.prompt.command_id);
     (shared.handoff.written.lock()).insert((session_id.clone(), id.clone()));
+    let deadline = last.deadline;
     let open = Open { reply, deadline };
-    (shared.handoff.live.lock().open).insert(session_id, (id, open));
-    // Whoever waits for the answer settles the prompt at `deadline`.
-    let end = deadline.min(Instant::now() + BROKER_FRAME_SEND_TIMEOUT);
-    tokio::time::timeout_at(end, async {
-        writer.write_all(frame).await?;
-        writer.flush().await
-    })
-    .await
-    .context("Machine broker prompt write timed out")??;
-    Ok(())
+    (shared.handoff.live.lock().open).insert(session_id.clone(), (id.clone(), open));
+    write_until(writer, frame, last.cutoff).await
+}
+
+/// Ask the gate, and look again at what may have changed while it was waited for.
+async fn admitted(shared: &Shared, last: &Last, gate: FinalGate) -> Result<(), NotWritten> {
+    ready(shared, &last.prompt)?;
+    // Dropping it takes back a gate that no thread has begun yet.
+    let mut asked = tokio::task::JoinSet::new();
+    asked.spawn_blocking(gate);
+    let answer = tokio::time::timeout_at(last.cutoff, asked.join_next()).await;
+    match answer.map_err(|_late| NotWritten::TooLate)? {
+        Some(Ok(answer)) => answer.map_err(NotWritten::Gate)?,
+        _ => return Err(NotWritten::Gate(NO_ANSWER.into())),
+    }
+    ready(shared, &last.prompt)?;
+    if let Some(credential) = &last.prompt.credential {
+        let (provider, account) = (&last.prompt.provider, &last.prompt.account);
+        native_admission::vault(shared, provider, account, credential.auth_generation)
+            .ok_or(NotWritten::Worker(UNUSABLE))?;
+    }
+    last.in_time()
+}
+
+/// Once `cutoff` is there the writer is not asked again, even if it is ready just then.
+async fn write_until<W: tokio::io::AsyncWrite + Unpin>(
+    writer: &mut W,
+    mut frame: &[u8],
+    cutoff: Instant,
+) -> anyhow::Result<()> {
+    let mut writer = Pin::new(writer);
+    let write = poll_fn(|cx| {
+        loop {
+            if cutoff <= Instant::now() {
+                return Poll::Ready(Err(ErrorKind::TimedOut.into()));
+            }
+            if frame.is_empty() {
+                return writer.as_mut().poll_flush(cx);
+            }
+            match std::task::ready!(writer.as_mut().poll_write(cx, frame))? {
+                0 => return Poll::Ready(Err(ErrorKind::WriteZero.into())),
+                wrote => frame = frame.get(wrote..).unwrap_or_default(),
+            }
+        }
+    });
+    tokio::time::timeout_at(cutoff, write)
+        .await
+        .context("Machine broker prompt write timed out")?
+        .context("Machine broker prompt write failed")
 }
 
 struct Named {

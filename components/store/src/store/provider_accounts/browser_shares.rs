@@ -691,6 +691,7 @@ impl Store {
             return Ok(MutationResult::Invalid("invalid_argument"));
         }
         let hash = crate::digest::hex_sha256(&serde_json::to_vec(input)?);
+        let _change = self.moved.account_writes.change(owner).await;
         Ok({
             let mut tx = sql::begin(&self.sqlite().pool).await?;
             sql::query("INSERT INTO provider_account_registries (owner_user_id,revision,value) VALUES ($1,0,$2) ON CONFLICT (owner_user_id) DO UPDATE SET revision=provider_account_registries.revision")

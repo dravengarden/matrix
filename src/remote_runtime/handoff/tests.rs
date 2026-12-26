@@ -34,6 +34,14 @@ fn open_gate() -> FinalGate {
     Box::new(|| Ok(()))
 }
 
+/// Nothing was written, and that was not because the gate panicked.
+fn is_unwritten(outcome: &Outcome) -> bool {
+    match outcome {
+        Outcome::NotWritten(why) => *why != NotWritten::Gate(NO_ANSWER.into()),
+        _ => false,
+    }
+}
+
 fn answer(session: &str, id: &str, accepted: bool, reason: Option<&str>) -> Frame {
     let id = format!("{ID_PREFIX}{id}");
     raw_answer(session, &id, accepted, reason)
@@ -368,10 +376,7 @@ async fn nothing_goes_to_a_worker_that_is_not_the_expected_one_or_not_free() {
         let gate = Box::new(move || panic!("{id} reached the gate"));
         let (wire, outcome) = written(&runtime, prompt, gate).await;
         assert!(wire.is_empty(), "{id}");
-        assert!(
-            matches!(outcome, Outcome::NotWritten(_)),
-            "{id}: {outcome:?}"
-        );
+        assert!(is_unwritten(&outcome), "{id}: {outcome:?}");
     }
 }
 
@@ -468,6 +473,97 @@ async fn a_write_ends_with_the_time_of_its_prompt() {
     assert!(wrote.is_err());
     let took = start.elapsed();
     assert!(took < LIMIT + Duration::from_millis(10), "{took:?}");
+    assert_eq!(awaiting.outcome().await.outcome, Outcome::Unknown);
+}
+
+/// Its time is over while the gate still thinks, and then the gate agrees.
+#[tokio::test(start_paused = true)]
+async fn a_gate_that_agrees_too_late_begins_no_write() {
+    let runtime = runtime();
+    let mut line = Attached::new(&runtime.shared);
+    let (asked, mut was_asked) = mpsc::unbounded_channel();
+    let (agree, agreed) = std::sync::mpsc::channel::<()>();
+    let gate = Box::new(move || {
+        asked.send(()).unwrap();
+        let _ = agreed.recv_timeout(Duration::from_secs(5));
+        Ok(())
+    });
+    let awaiting = runtime.hand_off(prompt("s", "agreed-late"), gate);
+    let taken = line.next().await.unwrap();
+    let mut wire = Vec::new();
+    let late = async {
+        was_asked.recv().await.unwrap();
+        tokio::time::advance(BROKER_FRAME_SEND_TIMEOUT).await;
+        let _ = agree.send(());
+    };
+    let (wrote, ()) = tokio::join!(write(&runtime.shared, &mut wire, taken), late);
+    // The connection stays, since nothing was begun on it.
+    wrote.unwrap();
+    assert!(wire.is_empty());
+    let late = Outcome::NotWritten(NotWritten::TooLate);
+    assert_eq!(awaiting.outcome().await.outcome, late);
+}
+
+#[tokio::test]
+async fn a_gate_that_panics_begins_no_write() {
+    let runtime = runtime();
+    let gate = Box::new(|| panic!("a broken gate"));
+    let (wire, outcome) = written(&runtime, prompt("s", "panics"), gate).await;
+    assert!(wire.is_empty());
+    let none = NotWritten::Gate(NO_ANSWER.into());
+    assert_eq!(outcome, Outcome::NotWritten(none));
+}
+
+/// Takes nothing until `ready`, and then everything.
+struct ReadyAt {
+    ready: Instant,
+    took: usize,
+}
+
+impl tokio::io::AsyncWrite for ReadyAt {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        if Instant::now() < self.ready {
+            return Poll::Pending;
+        }
+        self.took += bytes.len();
+        Poll::Ready(Ok(bytes.len()))
+    }
+
+    fn poll_flush(
+        self: Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(
+        self: Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+/// The Machine reads again in the moment in which the time ends.
+#[tokio::test(start_paused = true)]
+async fn a_writer_that_is_ready_when_the_time_is_over_gets_nothing() {
+    let runtime = runtime();
+    let mut line = Attached::new(&runtime.shared);
+    let awaiting = runtime.hand_off(prompt("s", "ready-late"), open_gate());
+    let taken = line.next().await.unwrap();
+    let left = Duration::from_secs(5);
+    tokio::time::advance(LIMIT.checked_sub(left).unwrap()).await;
+    let mut writer = ReadyAt {
+        ready: Instant::now() + left,
+        took: 0,
+    };
+    let wrote = write(&runtime.shared, &mut writer, taken).await;
+    assert!(wrote.is_err(), "the connection has to end");
+    assert_eq!(writer.took, 0);
     assert_eq!(awaiting.outcome().await.outcome, Outcome::Unknown);
 }
 

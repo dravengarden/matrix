@@ -107,7 +107,7 @@ fn closed_gate(why: &'static str) -> FinalGate {
     Box::new(move || panic!("{why} reached the gate"))
 }
 
-const UNUSABLE: Outcome = Outcome::NotWritten(NotWritten::Worker("its account cannot be used now"));
+const UNUSABLE: Outcome = Outcome::NotWritten(NotWritten::Worker(super::UNUSABLE));
 
 /// Turning it off starts at the last look, and the Machine takes only a few bytes.
 #[tokio::test]
@@ -179,6 +179,49 @@ async fn a_machine_that_stops_reading_stops_no_change() {
     assert_eq!(wire.len(), 16, "nothing followed");
 }
 
+/// The gate waits for something that takes long, and nothing was written so far.
+#[tokio::test]
+async fn a_gate_that_blocks_stops_no_change() {
+    let it = Named::new().await;
+    let mut line = Attached::new(&it.runtime.shared);
+    let (asked, mut was_asked) = mpsc::unbounded_channel();
+    let (agree, agreed) = std::sync::mpsc::channel::<()>();
+    let gate = Box::new(move || {
+        asked.send(()).unwrap();
+        let _ = agreed.recv_timeout(Duration::from_secs(10));
+        Ok(())
+    });
+    let awaiting = it.runtime.hand_off(it.prompt("blocked"), gate);
+    let taken = line.next().await.unwrap();
+    let mut wire = Vec::new();
+    let off = async {
+        was_asked.recv().await.unwrap();
+        let start = Instant::now();
+        change(&it.store, "off", 1, it.off()).await;
+        let took = start.elapsed();
+        assert!(took < Duration::from_secs(5), "{took:?}");
+    };
+    let (wrote, ()) = tokio::join!(write(&it.runtime.shared, &mut wire, taken), off);
+    let _ = agree.send(());
+    wrote.unwrap();
+    assert!(wire.is_empty());
+    assert_eq!(awaiting.outcome().await.outcome, UNUSABLE);
+}
+
+/// The key goes while the gate is asked.
+#[tokio::test]
+async fn a_key_that_goes_during_the_gate_stops_the_prompt() {
+    let it = Named::new().await;
+    let account = it.auth.account(&it.account).unwrap();
+    let gate = Box::new(move || {
+        account.logout("codex").unwrap();
+        Ok(())
+    });
+    let (wire, outcome) = written(&it.runtime, it.prompt("key-gone"), gate).await;
+    assert!(wire.is_empty());
+    assert_eq!(outcome, UNUSABLE);
+}
+
 /// The key goes while the write still waits for the lock of the accounts.
 #[tokio::test]
 async fn a_key_that_goes_while_the_account_is_waited_for_stops_the_prompt() {
@@ -240,9 +283,6 @@ async fn a_named_prompt_needs_the_sign_in_of_its_worker() {
         breaks(&it, &mut prompt);
         let (wire, outcome) = written(&it.runtime, prompt, closed_gate(id)).await;
         assert!(wire.is_empty(), "{id}");
-        assert!(
-            matches!(outcome, Outcome::NotWritten(_)),
-            "{id}: {outcome:?}"
-        );
+        assert!(is_unwritten(&outcome), "{id}: {outcome:?}");
     }
 }

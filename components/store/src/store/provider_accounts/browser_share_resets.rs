@@ -98,6 +98,7 @@ impl Store {
         fresh: bool,
     ) -> Result<Option<i64>> {
         let key = super::share_key(owner, share_id);
+        let _change = self.moved.account_writes.change(owner).await;
         Ok({
             let mut tx = sql::begin(&self.sqlite().pool).await?;
             sqlite_observe::query_origin("provider_accounts::browser_share_resets", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")

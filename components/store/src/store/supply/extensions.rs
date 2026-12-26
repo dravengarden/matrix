@@ -750,6 +750,7 @@ impl Store {
         let lock_sql =
             "SELECT revision,value FROM provider_account_registries WHERE owner_user_id=$1";
         let ensured;
+        let _change = self.moved.account_writes.change(owner).await;
         write_backend!(self, tx, "supply::provision_or_reuse_custom_account", {
             let row: Option<(i64, String)> = sql::query_as(lock_sql)
                 .bind(owner)

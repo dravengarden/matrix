@@ -17,13 +17,16 @@ pub struct AccountUse<'a> {
 }
 
 impl Store {
-    /// Run `action` while nobody turns an account of the owner off, revokes it or stores a
-    /// key for it, see [`super::super::writing`]. The account is available, `serves`
+    /// Run `action` while no account of the owner changes and no key is stored for one, see [`super::super::writing`]. The account is available, `serves`
     /// accepts it, and it is that of the session. This is read before `action`, which holds
     /// no transaction and so stops nobody else, however long it takes.
     ///
     /// When such a change has waited for a second, `action` is dropped where it is. Its
     /// caller has to know what that leaves behind.
+    ///
+    /// The other rows need no lock. Only an advance of the agent changes the account of a
+    /// session, and that one refuses a session that has moved. A sign-in whose operation
+    /// is written later cannot be the one that the worker was started with.
     ///
     /// The release and the generation are for `action` to check in the ledger. Refused are
     /// a sign-in that is tied to one Machine, whatever became of it, and a Provider whose

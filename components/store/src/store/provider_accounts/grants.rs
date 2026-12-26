@@ -225,6 +225,7 @@ impl Store {
             Err(code) => return Ok(Outcome::Rejected(code)),
         };
         let request_hash = crate::digest::hex_sha256(&serde_json::to_vec(input)?);
+        let _change = self.moved.account_writes.change(owner).await;
         Ok({
             let mut tx = sql::begin(&self.sqlite().pool).await?;
             // Same owner-row lock as metadata mutation; PostgreSQL and SQLite

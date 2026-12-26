@@ -406,7 +406,7 @@ pub(in crate::store) struct Places {
     /// Held by whoever changes a hold in the ledger, and shared by whoever decides by
     /// one, see `account_controls::Deciding`.
     pub(super) hold_changes: tokio::sync::RwLock<()>,
-    pub(super) account_writes: super::provider_accounts::writing::Owners,
+    pub(super) account_writes: Arc<super::provider_accounts::writing::Owners>,
     pub(super) catalog: super::agents::home::place::Catalog,
     pub(super) supply: Place<super::supply::home::Supply>,
     pub(super) portolan: Place<super::supply::home::Portolan>,
@@ -435,6 +435,16 @@ pub(in crate::store) struct Places {
     /// What a later release may write, in a test.
     #[cfg(any(test, feature = "test-support"))]
     later: OnceLock<&'static [u32]>,
+}
+
+impl Places {
+    /// Of a Store that writes the main database at `database`.
+    pub(super) fn of_database(database: Option<&Path>) -> Result<Self> {
+        Ok(Self {
+            account_writes: super::provider_accounts::writing::Owners::of_database(database)?,
+            ..Self::default()
+        })
+    }
 }
 
 impl Places {

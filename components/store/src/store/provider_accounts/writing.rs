@@ -2,12 +2,28 @@
 //!
 //! The main Store has one writer, and a Machine that stops reading would keep it from
 //! everybody. So the write holds no transaction but this lock, which only this process
-//! knows. That is enough, because everything that turns an account off, revokes it or
-//! stores a key for it runs in this process: `mutate_provider_accounts`,
-//! `with_portable_account` and `commit_sign_in_with_source`. A new one has to take it too.
-use anyhow::{Result, bail};
+//! knows.
+//!
+//! Everything that writes the value of `provider_account_registries`, or stores a key,
+//! takes it before its transaction and keeps it until the commit. A test reads the source
+//! for those that do not. The exception is `retire_legacy_card_rows`, which runs before
+//! anything is served.
+//!
+//! All Stores of one database in this process share it, see [`Owners::of_database`]. The
+//! Controller has one for each database, under its lock file.
+//!
+//! The commands `machine-enroll` and `machine-revoke` open a Store beside it in a process
+//! of their own, where this lock does not reach. They migrate, repair what belongs to
+//! creations and agents of sessions, and write a Machine or its token. None of it changes
+//! a registry, a sign-in or a key. A test holds that for the migrations.
+use anyhow::{Context as _, Result, bail};
 use parking_lot::Mutex;
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{Arc, LazyLock, Weak},
+    time::Duration,
+};
 use tokio::sync::{OwnedRwLockWriteGuard, RwLock, watch};
 
 /// How long a write goes on once a change waits for it, and how long it waits for one.
@@ -22,6 +38,8 @@ struct Owner {
 
 #[derive(Default)]
 pub(in crate::store) struct Owners(Mutex<HashMap<String, Arc<Owner>>>);
+
+static DATABASES: LazyLock<Mutex<HashMap<PathBuf, Weak<Owners>>>> = LazyLock::new(Mutex::default);
 
 /// While it lives nothing is written for the owner.
 pub(in crate::store) struct Change {
@@ -38,12 +56,28 @@ impl Drop for Wanted {
 }
 
 impl Owners {
+    /// The same for every Store of the file at `database`. One in memory has its own.
+    pub(in crate::store) fn of_database(database: Option<&Path>) -> Result<Arc<Self>> {
+        let Some(database) = database else {
+            return Ok(Arc::default());
+        };
+        let database = (database.canonicalize()).context("finding the file of the Store")?;
+        let mut all = DATABASES.lock();
+        all.retain(|_, owners| owners.strong_count() > 0);
+        let known = all.get(&database).and_then(Weak::upgrade);
+        Ok(known.unwrap_or_else(|| {
+            let owners = Arc::<Self>::default();
+            all.insert(database, Arc::downgrade(&owners));
+            owners
+        }))
+    }
+
     fn of(&self, owner: &str) -> Arc<Owner> {
         Arc::clone(self.0.lock().entry(owner.to_owned()).or_default())
     }
 
     /// Take it before any transaction, and keep it until the commit.
-    pub(super) async fn change(&self, owner: &str) -> Change {
+    pub(in crate::store) async fn change(&self, owner: &str) -> Change {
         let of = self.of(owner);
         of.changes.send_modify(|changes| *changes += 1);
         let accounts = Arc::clone(&of.accounts);
@@ -86,3 +120,6 @@ async fn overdue(changes: &mut watch::Receiver<usize>) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -2,12 +2,14 @@ use super::super::tests::{OWNER, fixture, mutate};
 use super::*;
 use crate::store::provider_accounts::portable::{PortableCall, SignInLogin, Use};
 use crate::store::provider_accounts::{Change, Mutation, MutationResult};
+use crate::store::provider_accounts::{grants::Prepare, logins::NativeCompletion};
+use futures::{FutureExt as _, future::BoxFuture};
 use std::time::Duration;
 
 struct Moved {
     store: Store,
     account: ProviderAccountId,
-    _root: tempfile::TempDir,
+    root: tempfile::TempDir,
 }
 
 impl Moved {
@@ -33,7 +35,7 @@ impl Moved {
         let it = Self {
             store,
             account,
-            _root: root,
+            root,
         };
         it.run("INSERT INTO sessions(id,provider,machine_id,cwd,title,origin,status,next_seq,system,owner_user_id,provider_account_id,provider_auth_generation,created_at_ms) VALUES ('s','codex-deepseek','host-a','/tmp','t','web','running',0,0,$1,$2,1,0)").await;
         it
@@ -266,4 +268,123 @@ async fn an_account_that_can_be_held_is_refused() {
         };
         assert_eq!(it.refused(of).await, "account_holds_unsupported");
     }
+}
+
+/// Each of them writes the registry of the owner, whatever it changes in it.
+#[tokio::test]
+async fn every_other_writer_of_the_accounts_waits_for_the_write() {
+    let it = Moved::new().await;
+    let store = &it.store;
+    let identity = crate::provider_account::NativeIdentity {
+        authority: "fixture".into(),
+        subject: "fixture".into(),
+        tenant: None,
+    };
+    let grant = Prepare {
+        expected_revision: 1,
+        account_id: it.account.clone(),
+        provider_id: "codex-deepseek".into(),
+        machine_id: "host-a".into(),
+        recipient_fingerprint: "a".repeat(64),
+        candidate_fingerprint: "b".repeat(64),
+        expected_generation: 0,
+        identity: identity.clone(),
+    };
+    let completion = NativeCompletion {
+        machine_id: "host-a".into(),
+        recipient_fingerprint: "a".repeat(64),
+        profile: crate::provider_account::NativeProfileReceipt {
+            account_id: it.account.clone(),
+            provider_id: "codex-deepseek".into(),
+            request_id: "none".into(),
+            generation: 1,
+            method: "native".into(),
+            provider_version: "1".into(),
+            generation_digest: "digest".into(),
+            auth_contract_fingerprint: "contract".into(),
+            identity,
+        },
+    };
+    let share = Mutation {
+        expected_revision: 1,
+        change: Change::CreateBrowserShare {
+            label: "fixture".into(),
+        },
+    };
+    let writers = || -> Vec<(&str, BoxFuture<'_, ()>)> {
+        vec![
+            (
+                "grant",
+                store
+                    .prepare_provider_grant(OWNER, "grant", &grant)
+                    .map(drop)
+                    .boxed(),
+            ),
+            (
+                "binding",
+                store
+                    .bind_native_login_identity(OWNER, "none", &completion, 1)
+                    .map(drop)
+                    .boxed(),
+            ),
+            (
+                "share",
+                store
+                    .mutate_browser_shares(OWNER, "share", &share)
+                    .map(drop)
+                    .boxed(),
+            ),
+            (
+                "reset",
+                store
+                    .finish_share_reset(OWNER, ("none", "none"), true)
+                    .map(drop)
+                    .boxed(),
+            ),
+            (
+                "endpoint",
+                store
+                    .ensure_custom_endpoint_account(OWNER, "fixture", "fixture", None)
+                    .map(drop)
+                    .boxed(),
+            ),
+        ]
+    };
+    let action = || async {
+        for (name, writer) in writers() {
+            let early = tokio::time::timeout(Duration::from_millis(100), writer).await;
+            assert!(early.is_err(), "{name} did not wait");
+        }
+        Ok(())
+    };
+    let run = store.with_account_of_moved_session(it.of(), |_| true, action);
+    run.await.unwrap();
+    for (name, writer) in writers() {
+        let after = tokio::time::timeout(Duration::from_secs(5), writer).await;
+        assert!(after.is_ok(), "{name} still waits");
+    }
+}
+
+/// Such as one that a command opens beside the other in the same process.
+#[tokio::test]
+async fn a_change_through_another_store_of_the_database_waits_as_well() {
+    let it = Moved::new().await;
+    let url = format!("sqlite://{}", it.root.path().join("db.sqlite3").display());
+    let artifacts = it.root.path().join("artifacts");
+    let second = Store::connect(&url, artifacts).await.unwrap();
+    let off = Change::SetEnabled {
+        id: it.account.clone(),
+        enabled: false,
+    };
+    let mut off = Box::pin(mutate(&second, "off", 1, off));
+    let early = &mut off;
+    let action = move || async move {
+        let waits = tokio::time::timeout(Duration::from_millis(200), early).await;
+        assert!(waits.is_err(), "it was turned off during the write");
+        Ok(())
+    };
+    let run = (it.store).with_account_of_moved_session(it.of(), |_| true, action);
+    run.await.unwrap();
+    off.await;
+    assert_eq!(it.refused(it.of()).await, "account_unavailable");
 }

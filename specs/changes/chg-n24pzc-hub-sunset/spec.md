@@ -297,6 +297,14 @@ revocation reports success only when each has stopped or settled. Until accounts
 move, the existing protected write does this job
 (`src/remote_runtime/native_admission.rs:724-769`).
 
+**The last check before the frame.** Its latest end is fixed before anything is waited
+for. The check runs on a thread of its own, and the connection waits for its answer.
+Then it looks again at the worker, the key and the time, and awaits nothing until the
+first write. A check that ends too late writes nothing, and no write begins or goes on
+after that end. A change of the account that has waited for a second ends the wait.
+Whoever changes an account, revokes it or stores its key takes the same lock in the
+Controller. A command in another process changes none of these.
+
 ### Work across sessions
 
 `library` reserves for one operation at a time in the whole Home, so there is no

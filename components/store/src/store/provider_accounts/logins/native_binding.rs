@@ -19,6 +19,7 @@ impl Store {
             .fingerprint(&profile.provider_id)
             .map_err(anyhow::Error::msg)?;
         anyhow::ensure!(!profile.account_id.is_default(), "native_account_required");
+        let _change = self.moved.account_writes.change(owner).await;
         Ok({
             let mut tx = sql::begin(&self.sqlite().pool).await?;
             let locked = sqlite_observe::query_origin("provider_accounts::native_binding", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
