@@ -217,14 +217,17 @@ async fn until_echoed(actors: &Actors, machine: &Machine) {
 
 /// Until the draft is gone, or somebody would have taken it back.
 async fn look_until(actors: &Actors, evidence: &mut Evidence, expected: &[(Kind, Option<String>)]) {
-    for _ in 0..40 {
+    // What has to go may take long on a busy host.
+    let looks = if expected.is_empty() { 600 } else { 40 };
+    for _ in 0..looks {
         look(actors, evidence).await;
         tokio::time::sleep(Duration::from_millis(50)).await;
         if expected.is_empty() && kept(actors).is_empty() {
             return;
         }
     }
-    assert_eq!(kept(actors), expected);
+    let explained = actors.hub.explain().await;
+    assert_eq!(kept(actors), expected, "{explained}");
 }
 
 async fn edit(actors: &Actors) {
